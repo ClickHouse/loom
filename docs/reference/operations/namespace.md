@@ -579,7 +579,7 @@ List namespaces the caller is a member of (own + granted).
 
 ## `namespace.list_ontology`
 
-List the namespace's vocabulary: its own terms and the seed relations, each at the status every reader reads it with its layer state and warnings, by kind and then name; with `names`, those with one…
+List the namespace's vocabulary: its own terms, the org's and the seed relations, each at the status every reader reads it with its layer state and warnings, by kind and then name; with `names`…
 
 `POST /v1/namespace.list_ontology` · MCP `loom_namespace_list_ontology` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -594,7 +594,7 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` | None = both |
 | `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` | Only entries with this status; None lists every status. |
-| `origin` | `Literal['seed', 'namespace'] \| None` | `None` | Only `seed` or only `namespace` entries; None lists both. |
+| `origin` | `Literal['seed', 'org', 'namespace'] \| None` | `None` | Only `seed` or only `namespace` entries; None lists both. |
 | `names` | `list[str]` | *(computed)* | Only the entries with one of these names or aliases, compared with case, '-', '_', spaces, CamelCase and plurals folded. |
 | `counts` | `bool` | `False` | Also count the entities of each accepted entity type. |
 | `files_source` | `str \| None` | `None` | Only the applied version of this file, by the source label its apply recorded. |
@@ -613,6 +613,9 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 | `type_counts` | `dict[str, int] \| None` | With `counts`, the entities of each accepted entity type, approximate (each entity under the type most of its rows give it by their latest typing); null without `counts` or when the count failed. |
 | `files` | `list[AppliedFile]` | The last applied version of each ontology file, latest first, at most 100. |
 | `files_truncated` | `bool` | True when more files were applied than listed; send files_source to read one. |
+| `org_layer` | `bool` | True when the org layer holds vocabulary this namespace inherits. |
+| `org_changes` | `list[OrgChange]` | The org terms (and the org's changes of seed relations) changed in the last 7 days, latest first, at most 3; org_changes_total counts them all. |
+| `org_changes_total` | `int` |  |
 
 ## `namespace.mark_seen`
 

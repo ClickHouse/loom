@@ -21,7 +21,7 @@ ROWS = json.loads(
 
 @pytest.mark.parametrize("row", ROWS, ids=[r["case"] for r in ROWS])
 def test_each_fixture_row_reads_as_its_sentence(row: dict[str, Any]) -> None:
-    assert cli_audit_terms.sentence(row["event_type"], row["subject"]) == row["sentence"]
+    assert cli_audit_terms.sentence(row["event_type"], row["subject"], "acme") == row["sentence"]
 
 
 def test_a_row_of_another_event_has_no_sentence() -> None:

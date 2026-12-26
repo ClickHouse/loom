@@ -121,10 +121,11 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // reload or a copied link keeps the tab and the filters only while they are listed here.
   "admin:activity": ["tab", "period", "actor", "event", "term", "run_id"],
   // Settings carries its open tab (`?tab=memory|system`), the team vocabulary's filters
-  // (`?filter=retired|stale`, `?origin=namespace|seed`) and the term a worklist link opens at
-  // (`?term=<kind>/<name>`), which Structure drops once the term's row has the focus. The
-  // filters mean the same in every namespace, so a switch keeps them (not in SWITCH_CLEARS).
-  setup: ["tab", "filter", "origin", "term"],
+  // (`?filter=retired|stale`, `?origin=namespace|seed`), the term a worklist link opens at
+  // (`?term=<kind>/<name>`), which Structure drops once the term's row has the focus, and an
+  // org admin's vocabulary scope (`?scope=org`). The filters and the scope mean the same in
+  // every namespace, so a switch keeps them (not in SWITCH_CLEARS).
+  setup: ["tab", "filter", "origin", "term", "scope"],
   // Health carries its open tab, or a section, which opens on its tab scrolled to it
   // (`?tab=good`, `?tab=projections`).
   "admin:health": ["tab"],

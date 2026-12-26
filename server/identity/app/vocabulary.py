@@ -34,7 +34,7 @@ from server.identity.api.models_vocabulary import (
     VocabularyManifestEntry,
 )
 from server.identity.app.code_refs import readable_repo_ids
-from server.identity.domain import ontology_offer, type_tree
+from server.identity.domain import ontology_layers, ontology_offer, type_tree
 from server.identity.domain import vocabulary_render as render
 from server.identity.domain.ontology_layers import OntologySnapshot
 from server.identity.domain.vocabulary_compile import (
@@ -147,6 +147,12 @@ def forget(org: str, namespace: str) -> None:
     _generations.pop((org, namespace))
 
 
+def forget_org(org: str) -> None:
+    """Void the vocabulary of every namespace of the org, which inherits its org layer.
+    Called after an org write, in this process."""
+    _generations.pop_where(lambda key, _gen: key[0] == org)
+
+
 def _cache() -> TtlCache[tuple[str, str], tuple[int, float, CompiledVocabulary | None]]:
     """The vocabulary cache, its byte bound read from the setting at first use."""
     if not _vocabulary_cache.maxweight:
@@ -233,7 +239,14 @@ async def _build(org: str, namespace: str) -> CompiledVocabulary | None:
     the type tree links it to. An unread repository registry fails the build
     (RegistryUnread), so no compile without repository names is kept for the TTL."""
     cap = settings.vocabulary_entries_max
-    rows = await store.read_vocabulary(org, namespace, chars=DESCRIPTION_READ, cap=cap)
+    read = await store.read_vocabulary(org, namespace, chars=DESCRIPTION_READ, cap=cap)
+    if not read:
+        return None
+    # A cut read (`total` past the cap) reports what it left out; an uncut one counts
+    # what the merge delivers.
+    totals = {str(r.get("namespace")): int(r["total"]) for r in read}
+    total = sum(totals.values()) if max(totals.values()) > cap else None
+    rows = ontology_layers.delivered(read)
     if not rows:
         return None
     names: dict[str, str] = {}
@@ -245,10 +258,13 @@ async def _build(org: str, namespace: str) -> CompiledVocabulary | None:
     # a delivered type names a parent type.
     parents: Mapping[str, str] = {}
     if any(r.get("parent_type") for r in rows):
-        types = await store.read_type_parents(org, namespace)
-        accepted = (type_tree.TypeEntry(n, "accepted", parent=p) for n, p in types)
+        types = ontology_layers.delivered(await store.read_type_parents(org, namespace))
+        accepted = (
+            type_tree.TypeEntry(str(t["name"]), "accepted", parent=str(t["parent_type"]))
+            for t in types
+            if t["status"] == "accepted"
+        )
         parents = type_tree.build(accepted).parent
-    total = int(rows[0]["total"])
     if len(rows) > _OFF_LOOP_ENTRIES:
         return await asyncio.to_thread(
             compile_vocabulary,

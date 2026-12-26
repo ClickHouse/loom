@@ -866,6 +866,57 @@ def _doctor_restore_backlog_check(settings: Any) -> tuple[str, str, str]:
     )
 
 
+def _doctor_org_layer_name_check(settings: Any) -> tuple[str, str, str]:
+    """The `org_layer_name` doctor line. `_org` is the reserved namespace whose vocabulary
+    rows every namespace of their org inherits (`ontology_layers.ORG_LAYER`). WARN for a
+    directory row of that name, a namespace no token reaches since the name is reserved;
+    and, while this build's org migration is not applied, for vocabulary rows under it: a
+    build before the org layer stored them for a namespace of that name, and once the
+    migration applies every namespace of their org reads them as org terms
+    (docs/architecture/rolling-upgrades.md)."""
+    from server.identity.domain.ontology_layers import ONTOLOGY_ORG_MIGRATION, ORG_LAYER
+
+    try:
+        named = _doctor_ch_query(
+            settings,
+            "SELECT DISTINCT org FROM loom.namespaces FINAL WHERE namespace = {ns:String} "
+            "ORDER BY org LIMIT 20 FORMAT JSONEachRow",
+            {"ns": ORG_LAYER},
+        )
+        held = _doctor_ch_query(
+            settings,
+            "SELECT org, count() AS terms FROM loom.namespace_ontology FINAL "
+            "WHERE namespace = {ns:String} GROUP BY org ORDER BY org LIMIT 20 FORMAT JSONEachRow",
+            {"ns": ORG_LAYER},
+        )
+        applied = _doctor_ch_query(
+            settings,
+            "SELECT filename FROM loom._migrations FINAL WHERE startsWith(filename, {n:String}) "
+            "FORMAT JSONEachRow",
+            {"n": f"{ONTOLOGY_ORG_MIGRATION}_"},
+        )
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        return ("org_layer_name", WARN, f"could not read the namespaces named {ORG_LAYER}: {e}")
+    problems = []
+    if named:
+        orgs = ", ".join(str(r["org"]) for r in named)
+        problems.append(
+            f"a namespace named {ORG_LAYER} is registered in org {orgs}; the name is reserved "
+            "for the org's vocabulary and no request reaches it: export what it holds and "
+            "delete it"
+        )
+    if held and not applied:
+        orgs = ", ".join(f"{r['org']} ({r['terms']} terms)" for r in held)
+        problems.append(
+            f"vocabulary rows under {ORG_LAYER} in org {orgs} become org terms, which every "
+            "namespace of the org inherits, once this build's migrations apply: move them to "
+            "an ordinary namespace and retire them first"
+        )
+    if problems:
+        return ("org_layer_name", WARN, "; ".join(problems))
+    return ("org_layer_name", PASS, f"no namespace named {ORG_LAYER} holds rows of its own")
+
+
 def _doctor_repo_audience_check(settings: Any) -> tuple[str, str, str]:
     """The `repo_audience_config` doctor line, graded on every stored row of the operator
     entries that set `audience_grants` as the configuration step grades it
@@ -1279,6 +1330,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                     "run_reads_durability",
                     "block_number_columns",
                     "restore_backlog",
+                    "org_layer_name",
                     "repo_audience_config",
                     "session_search",
                     "sources_capped",
@@ -1304,6 +1356,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_run_reads_durability_check(settings),
         _doctor_block_columns_check(settings),
         _doctor_restore_backlog_check(settings),
+        _doctor_org_layer_name_check(settings),
         _doctor_repo_audience_check(settings),
         *_doctor_session_search_checks(),
         _doctor_sources_capped_check(),

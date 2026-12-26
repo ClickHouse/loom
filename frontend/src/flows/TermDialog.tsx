@@ -23,6 +23,7 @@ import {
   type TermMoved,
   type TryTerm,
   type VocabularyDelivery,
+  isOrgScope,
 } from "../api/structure";
 import { docsText, type DocsTextKey } from "../lib/docsText";
 import { firstFieldError, humanizeError, refusalLine } from "../lib/errorWords";
@@ -35,6 +36,7 @@ import { entriesMax } from "../lib/ontologyRefusals";
 import { isOpAbsent } from "../lib/opAbsent";
 import { sharedCodeRepos } from "../lib/sharedReads";
 import { confirmAction } from "../components/ConfirmDialog";
+import { confirmReach } from "../views/structure/ReachConfirm";
 import { toast } from "../components/Toast";
 import { Alert, SectionHeading, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -392,6 +394,7 @@ export function TermDialog({
   const id = useId();
   const mounted = useMounted();
   const creating = entry === null;
+  const orgScope = isOrgScope(scope);
   // The term as loaded, which a save compares the form against.
   const [loaded] = useState<TermForm>(() => formOf(entry, verb));
   const [form, setForm] = useState(loaded);
@@ -659,7 +662,9 @@ export function TermDialog({
   // The line an agent reads, asked of the fields of a save its checks read. Its refusal of a
   // field is placed as a save's would be; one that names no field is the line's own failure.
   // A taken name is not asked of: the server would render the term that holds it.
-  const ask: PreviewAsk | null = name && !taken ? { entry: { kind, name, ...checkedChanges() }, refKeys } : null;
+  // The line agents read is a namespace's: the org scope previews none.
+  const ask: PreviewAsk | null =
+    name && !taken && !orgScope ? { entry: { kind, name, ...checkedChanges() }, refKeys } : null;
   const typing = kind === "relation_verb" && beingTyped(relationFields());
   const preview = useLinePreview(
     scope,
@@ -732,6 +737,13 @@ export function TermDialog({
     setMoved(null);
     const term = { ...loaded, kind, name: creating ? name : loaded.name, sha256: sha.current, origin: entry?.origin };
     try {
+      // An org change reaches every namespace that follows the term: its dry run says where,
+      // and the save waits for the person's yes.
+      if (isOrgScope(scope)) {
+        const preview = await registerOntologyTerm(scope, term, sent, { dryRun: true });
+        if (!mounted.current) return;
+        if (!(await confirmReach(term.name, preview.reach))) return setBusy(false);
+      }
       const answer = await registerOntologyTerm(scope, term, sent);
       if (!mounted.current) return;
       // A server a release behind saves without comparing the digest, so the save may have
@@ -1031,68 +1043,71 @@ export function TermDialog({
                 </p>
               </div>
             )}
-            <fieldset className="space-y-2">
-              <legend className="mb-1 text-sm text-text">{t("ui.structure.refs")}</legend>
-              {/* No ref fields: a save would send only the refs shown, and drop the rest. */}
-              {entry?.code_refs_unread ? (
-                <p className="m-0 text-xs text-text-muted">{t("ui.structure.refs_unread")}</p>
-              ) : (
-                <>
-                  {refs.map((r, i) => {
-                    const followed = followedOf(r);
-                    return (
-                      <CodeRefField
-                        key={r.key}
-                        id={refId(r)}
-                        n={i + 1}
-                        value={r.text}
-                        error={
-                          refused.ref?.[r.key] ??
-                          (followed?.state === "missing" ? missingWords(i) : undefined) ??
-                          checked.ref?.[r.key]
-                        }
-                        note={followed && refNote(followed)}
-                        action={
-                          followed?.state === "renamed" &&
-                          followed.now && (
-                            <Button
-                              type="secondary"
-                              htmlType="button"
-                              aria-label={t("ui.structure.ref_use_now_named", { n: String(i + 1) })}
-                              onClick={() => moveRef(r, followed.now)}
-                            >
-                              {t("ui.structure.ref_use_now")}
-                            </Button>
-                          )
-                        }
-                        org={scope.org}
-                        repos={repos}
-                        onChange={(text) => editRef(r.key, text)}
-                        onRemove={() => removeRef(i)}
-                      />
-                    );
-                  })}
-                  {refsError && (
-                    <p id={`${id}refs-error`} className="m-0 text-xs text-danger">
-                      {refsError}
-                    </p>
-                  )}
-                  {/* A refusal of the list takes the focus here, and its words are read with it. */}
-                  <Unavailable reason={refsFull ? refsMax(hidden) : null}>
-                    <Button
-                      type="secondary"
-                      htmlType="button"
-                      id={`${id}ref-add`}
-                      iconLeft="plus"
-                      aria-describedby={refsError ? `${id}refs-error` : undefined}
-                      onClick={addRef}
-                    >
-                      {t("ui.structure.ref_add")}
-                    </Button>
-                  </Unavailable>
-                </>
-              )}
-            </fieldset>
+            {/* Code refs are set per namespace: the org's terms hold none. */}
+            {!orgScope && (
+              <fieldset className="space-y-2">
+                <legend className="mb-1 text-sm text-text">{t("ui.structure.refs")}</legend>
+                {/* No ref fields: a save would send only the refs shown, and drop the rest. */}
+                {entry?.code_refs_unread ? (
+                  <p className="m-0 text-xs text-text-muted">{t("ui.structure.refs_unread")}</p>
+                ) : (
+                  <>
+                    {refs.map((r, i) => {
+                      const followed = followedOf(r);
+                      return (
+                        <CodeRefField
+                          key={r.key}
+                          id={refId(r)}
+                          n={i + 1}
+                          value={r.text}
+                          error={
+                            refused.ref?.[r.key] ??
+                            (followed?.state === "missing" ? missingWords(i) : undefined) ??
+                            checked.ref?.[r.key]
+                          }
+                          note={followed && refNote(followed)}
+                          action={
+                            followed?.state === "renamed" &&
+                            followed.now && (
+                              <Button
+                                type="secondary"
+                                htmlType="button"
+                                aria-label={t("ui.structure.ref_use_now_named", { n: String(i + 1) })}
+                                onClick={() => moveRef(r, followed.now)}
+                              >
+                                {t("ui.structure.ref_use_now")}
+                              </Button>
+                            )
+                          }
+                          org={scope.org}
+                          repos={repos}
+                          onChange={(text) => editRef(r.key, text)}
+                          onRemove={() => removeRef(i)}
+                        />
+                      );
+                    })}
+                    {refsError && (
+                      <p id={`${id}refs-error`} className="m-0 text-xs text-danger">
+                        {refsError}
+                      </p>
+                    )}
+                    {/* A refusal of the list takes the focus here, and its words are read with it. */}
+                    <Unavailable reason={refsFull ? refsMax(hidden) : null}>
+                      <Button
+                        type="secondary"
+                        htmlType="button"
+                        id={`${id}ref-add`}
+                        iconLeft="plus"
+                        aria-describedby={refsError ? `${id}refs-error` : undefined}
+                        onClick={addRef}
+                      >
+                        {t("ui.structure.ref_add")}
+                      </Button>
+                    </Unavailable>
+                  </>
+                )}
+              </fieldset>
+            )}
           </section>
           {statusShown ? (
             <div className="w-56">

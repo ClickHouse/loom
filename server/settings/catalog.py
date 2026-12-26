@@ -410,8 +410,9 @@ class AuthSettings(BaseModel):
         elif is_reserved_name(v):
             error = (
                 f"LOOM_DEFAULT_NAMESPACE={v!r} has a reserved form ('acl-' or 'crs-' and 24 "
-                "hex digits, or a name ending in '~derived'), which is reserved for mirrors, "
-                "code stores and derived rows and refused on every request. Pick another name."
+                "hex digits, a name ending in '~derived', or _org), which is reserved for "
+                "mirrors, code stores, derived rows and the org's vocabulary and refused on "
+                "every request. Pick another name."
             )
         else:
             try:
@@ -10985,6 +10986,14 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.list": 200,
     "org.update": 300,
     "org.model_calls": 50,
+    # The org layer's vocabulary: the namespace ops' cores over `_org`. A dry run, a plan
+    # and the list's with_reach add the reach reads over the whole org's vocabulary.
+    "org.apply_ontology": 4000,
+    "org.export_ontology": 200,
+    "org.list_ontology": 1000,
+    "org.plan_ontology": 3000,
+    "org.register_ontology": 1000,
+    "org.set_inherited_ontology": 1000,
     "org.retention": 50,
     "org.set_model_calls": 100,
     # The backfill markers, the live builds, a claim on the org's row, its read and

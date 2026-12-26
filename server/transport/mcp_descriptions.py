@@ -2890,8 +2890,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "commits you read (admin)."
     ),
     "namespace.set_inherited_ontology": (
-        "Follow, hide or show a seed term in this namespace, or choose whether memory facts "
-        "use a seed relation; dry_run previews."
+        "Follow, hide or show an org or seed term in this namespace, or choose whether memory "
+        "facts use a seed relation; dry_run previews."
     ),
     "namespace.ontology_verbs": (
         "Verbs stored in this namespace's facts that its vocabulary does not hold, with their "
@@ -2908,6 +2908,29 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.apply_ontology": (
         "Apply a loom-ontology/1 file to this namespace; send the plan's expect to write "
         "exactly what it previewed (admin)."
+    ),
+    "org.register_ontology": (
+        "Add or change a term every namespace of the org inherits; dry_run answers where it "
+        "reaches without saving."
+    ),
+    "org.list_ontology": (
+        "List the terms every namespace of the org inherits; with_reach counts the namespaces "
+        "that copy or hide each one."
+    ),
+    "org.set_inherited_ontology": (
+        "Follow, hide or show a seed term for every namespace of the org, or choose whether "
+        "memory facts use a seed relation there; dry_run previews."
+    ),
+    "org.export_ontology": (
+        "Export the org layer's vocabulary as a loom-ontology/1 YAML or JSON file."
+    ),
+    "org.plan_ontology": (
+        "Preview what applying a loom-ontology/1 file would change in the org layer, and where "
+        "it reaches; writes nothing."
+    ),
+    "org.apply_ontology": (
+        "Apply a loom-ontology/1 file to the org layer; send the plan's expect to write exactly "
+        "what it previewed (org admin)."
     ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "

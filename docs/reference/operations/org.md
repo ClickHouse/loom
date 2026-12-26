@@ -44,6 +44,50 @@ Remove an org admin of the org, ending its tokens that carry the role; the org's
 | `is_org_admin` | `bool` | Whether the account is an org admin of the org now. |
 | `changed` | `bool \| None` | Whether this call changed the account's standing as org admin, false for a repeat that found it already so; null when the server did not say. |
 
+## `org.apply_ontology`
+
+Apply a loom-ontology/1 file to the org's vocabulary, every namespace of the org inheriting the result; send the plan's expect to apply exactly what it previewed.
+
+`POST /v1/org.apply_ontology` · MCP `loom_org_apply_ontology` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `document` | `str` | required |  |
+| `format` | `Literal['yaml', 'json']` | `'yaml'` |  |
+| `base` | `str \| None` | `None` |  |
+| `mode` | `Literal['create_update', 'create_only']` | `'create_update'` |  |
+| `prune` | `bool` | `False` |  |
+| `take_file` | `list[TermRef]` | *(computed)* |  |
+| `keep_loom` | `list[TermRef]` | *(computed)* |  |
+| `only` | `list[TermRef] \| None` | `None` |  |
+| `retarget` | `bool` | `False` |  |
+| `source` | `str \| None` | `None` |  |
+| `commit` | `str \| None` | `None` |  |
+| `keep_source` | `bool` | `False` |  |
+| `on_refusal` | `Literal['stop', 'skip']` | `'stop'` |  |
+| `status` | `Literal['accepted', 'pending']` | `'accepted'` |  |
+| `expect` | `list[ExpectRow] \| None` | `None` | Optional: a plan's expect, to write what it previewed and refuse a term changed since (changed_since_preview); left out, the apply writes what it plans now. |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `rows` | `list[OrgPlanRow]` | type: ignore[assignment] |
+| `totals` | `dict[str, int]` | Rows per action. |
+| `plan_sha256` | `str` | The plan's digest; an apply of the same plan answers the same one. |
+| `expect` | `list[ExpectRow]` | Send as apply's expect to apply exactly what this plan previewed. |
+| `scope_mismatch` | `str \| None` | Set when the file names another scope: "This file was exported from acme/billing." |
+| `last_applied` | `AppliedFile \| None` | The version of this source Loom last applied, when source is sent; null when none is recorded, and on apply. |
+| `first_types` | `str \| None` | Set when the namespace has no accepted entity type and the plan accepts one. |
+| `types_accepted` | `int` | Accepted entity types before this plan; add each row's type_delta for the count after it. |
+| `offered_per_input` | `int` | How many accepted entity types extraction offers per input, those the input names first. |
+| `applied` | `AppliedCounts` | What the apply wrote: the term rows it stored and the refused terms it left out. |
+| `reach` | `Reach \| None` |  |
+
 ## `org.create`
 
 Create an active org with a one-time owner claim, under a router on the open cell with the most room.
@@ -172,6 +216,28 @@ Record that the org holds a mail domain once DNS serves the TXT record org.domai
 | `domain` | `str` | The domain as stored: lowercase, its IDNA ASCII form, no trailing dot. |
 | `verified_at` | `str` | When the org's claim of the domain was recorded. |
 
+## `org.export_ontology`
+
+Export the org's vocabulary as a loom-ontology/1 YAML or JSON file.
+
+`POST /v1/org.export_ontology` · MCP `loom_org_export_ontology` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `format` | `Literal['yaml', 'json']` | `'yaml'` |  |
+| `with_meta` | `bool` | `False` |  |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `document` | `str` | The loom-ontology/1 document. |
+| `format` | `Literal['yaml', 'json']` | The document's format, as asked. |
+| `terms` | `int` | Terms the document holds. |
+| `partial` | `ExportPartial` | What the document leaves out. |
+
 ## `org.get`
 
 `POST /v1/org.get` · not served over MCP · role `platform_admin` · idempotent · experimental
@@ -290,6 +356,41 @@ Register or change one of the org's own end-user token issuers.
 | `next_cursor` | `str` | Pass as `cursor` for the next page; empty at the end. |
 | `unregistered` | `list[str]` | With no router: orgs that hold namespaces and have no directory row, since such an org serves as its tokens' claim. |
 
+## `org.list_ontology`
+
+List the org's vocabulary: its own terms, which every namespace of the org inherits, and its use and hiding of the seed relations.
+
+`POST /v1/org.list_ontology` · MCP `loom_org_list_ontology` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `kind` | `Literal['entity_type', 'relation_verb', 'attribute'] \| None` | `None` |  |
+| `status` | `Literal['accepted', 'pending', 'tombstoned'] \| None` | `'accepted'` |  |
+| `names` | `list[str]` | *(computed)* |  |
+| `files_source` | `str \| None` | `None` |  |
+| `with_reach` | `bool` | `False` |  |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `entries` | `list[OrgOntologyEntry]` | The matching terms, ordered by kind, then name. type: ignore[assignment] |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `derived_max_path` | `int \| None` | Steps a derived rule's path may hold on this deployment (knowledge_derived_rule_max_path); a stored rule with more is skipped at read. |
+| `delivery` | `VocabularyDelivery \| None` | Whether agents are told this namespace's entries, once per answer; null under a `kind`, a `status` other than accepted, or `origin` seed, which read only some of them. |
+| `extraction` | `ExtractionOffer \| None` | How many accepted entity types extraction chooses from, 20 per input, those the input names first. |
+| `section_warnings` | `list[TermWarning]` | Problems with the vocabulary as a whole: types_over_offer when more entity types are accepted than extraction offers per input. |
+| `type_counts` | `dict[str, int] \| None` | With `counts`, the entities of each accepted entity type, approximate (each entity under the type most of its rows give it by their latest typing); null without `counts` or when the count failed. |
+| `files` | `list[AppliedFile]` | The last applied version of each ontology file, latest first, at most 100. |
+| `files_truncated` | `bool` | True when more files were applied than listed; send files_source to read one. |
+| `org_layer` | `bool` | True when the org layer holds vocabulary this namespace inherits. |
+| `org_changes` | `list[OrgChange]` | The org terms (and the org's changes of seed relations) changed in the last 7 days, latest first, at most 3; org_changes_total counts them all. |
+| `org_changes_total` | `int` |  |
+| `shadow_checked` | `bool` | With with_reach: false when the namespaces hold too many distinct spellings to check shadowing. |
+
 ## `org.model_calls`
 
 The org's current setting; enabled and unlocked when it was never set.
@@ -312,6 +413,97 @@ The org's current setting; enabled and unlocked when it was never set.
 | `updated_at` | `datetime \| None` | When the setting last changed (UTC), None when it was never set; while off, when it was switched off, whatever else changed since. |
 | `locked` | `bool` | Whether a platform admin locked the setting: its admins cannot switch it on. |
 | `locked_by` | `str` | The platform admin who set the lock; "" when unlocked. |
+
+## `org.plan_ontology`
+
+Preview what applying a loom-ontology/1 file to the org's vocabulary would change, term by term, with where each change reaches; nothing is written.
+
+`POST /v1/org.plan_ontology` · MCP `loom_org_plan_ontology` · role `org_admin` · idempotent · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `document` | `str` | required |  |
+| `format` | `Literal['yaml', 'json']` | `'yaml'` |  |
+| `base` | `str \| None` | `None` |  |
+| `mode` | `Literal['create_update', 'create_only']` | `'create_update'` |  |
+| `prune` | `bool` | `False` |  |
+| `take_file` | `list[TermRef]` | *(computed)* |  |
+| `keep_loom` | `list[TermRef]` | *(computed)* |  |
+| `only` | `list[TermRef] \| None` | `None` |  |
+| `retarget` | `bool` | `False` |  |
+| `source` | `str \| None` | `None` |  |
+| `commit` | `str \| None` | `None` |  |
+| `keep_source` | `bool` | `False` |  |
+| `on_refusal` | `Literal['stop', 'skip']` | `'stop'` |  |
+| `status` | `Literal['accepted', 'pending']` | `'accepted'` |  |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `rows` | `list[OrgPlanRow]` | type: ignore[assignment] |
+| `totals` | `dict[str, int]` | Rows per action. |
+| `plan_sha256` | `str` | The plan's digest; an apply of the same plan answers the same one. |
+| `expect` | `list[ExpectRow]` | Send as apply's expect to apply exactly what this plan previewed. |
+| `scope_mismatch` | `str \| None` | Set when the file names another scope: "This file was exported from acme/billing." |
+| `last_applied` | `AppliedFile \| None` | The version of this source Loom last applied, when source is sent; null when none is recorded, and on apply. |
+| `first_types` | `str \| None` | Set when the namespace has no accepted entity type and the plan accepts one. |
+| `types_accepted` | `int` | Accepted entity types before this plan; add each row's type_delta for the count after it. |
+| `offered_per_input` | `int` | How many accepted entity types extraction offers per input, those the input names first. |
+| `reach` | `Reach \| None` | Where the plan reaches, over every row. |
+
+## `org.register_ontology`
+
+Register an org term every namespace of the org inherits, or change one (status `tombstoned` retires it everywhere it is followed); a namespace may follow, copy or hide it.
+
+`POST /v1/org.register_ontology` · MCP `loom_org_register_ontology` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required |  |
+| `name` | `str` | required |  |
+| `description` | `str` | `''` |  |
+| `usage_notes` | `str \| None` | `None` |  |
+| `code_refs` | `list[str] \| None` | `None` |  |
+| `transitive` | `bool \| None` | `None` |  |
+| `status` | `Literal['accepted', 'pending', 'tombstoned']` | `'accepted'` |  |
+| `cardinality` | `Literal['', 'one', 'many']` | `''` |  |
+| `inverse` | `str \| None` | `None` |  |
+| `direction` | `str \| None` | `None` |  |
+| `authority_class` | `Literal['', 'strong', 'lead'] \| None` | `None` | How far a link is trusted; left out, the relation keeps its class, and a new one follows the source's trust policy; `lead` keeps every link a lead, `strong` makes a declared link strong without a policy entry. |
+| `from_types` | `list[str] \| None` | `None` |  |
+| `to_types` | `list[str] \| None` | `None` |  |
+| `attributes` | `list[RelationAttributeIn] \| None` | `None` |  |
+| `aliases` | `list[str] \| None` | `None` |  |
+| `entity` | `EntitySpec \| None` | `None` |  |
+| `parent_type` | `str \| None` | `None` |  |
+| `derived` | `DerivedIn \| None` | `None` |  |
+| `if_match_sha256` | `str \| None` | `None` |  |
+| `dry_run` | `bool` | `False` |  |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `registered` | `bool` | Always true once the entry is written. |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `kind` | `str` | The kind registered (echoes the request). |
+| `name` | `str` | The name registered (echoes the request). |
+| `status` | `str` | The status stored (echoes the request). |
+| `previous` | `_OntologyEntry \| None` | The entry before this call: the stored one, the seed entry of the name, or null. |
+| `entry` | `_OntologyEntry \| None` | The entry as list_ontology now serves it, for a decision relation's name the namespace's own row (listed with origin `namespace`); null from a server a release behind. |
+| `sha256` | `str` | Digest of the entry now stored, as list_ontology serves it. |
+| `written` | `bool` | False when the stored entry already equalled the request: nothing was stored and nothing needs retrying. |
+| `layer_effect` | `Literal['follows', 'copies'] \| None` | On a seed relation: whether the saved row follows the seed's relation fields or keeps a copy of them; null on the namespace's own terms. |
+| `dry_run` | `bool` | True when nothing was saved. |
+| `reach` | `Reach \| None` | With dry_run, where the change reaches; null otherwise. |
 
 ## `org.retention`
 
@@ -382,6 +574,39 @@ Designate the org's identity source, or clear the designation with `clear`.
 | `kept_out` | `int \| None` | Addresses of the directory's people the last complete turn held out because an erasure or a keep-out entry holds them; null when none is designated. |
 | `depth_cut` | `int \| None` | Edges between groups held by groups that the last complete turn cut past knowledge_identity_nesting_max_depth, each counted once, so members reached only through one are not members; null when none is designated. |
 | `cycle_cut` | `int \| None` | Edges back into a cycle of groups held by groups that the last complete turn cut, one for each cycle it broke; null when none is designated. |
+
+## `org.set_inherited_ontology`
+
+Follow, hide or show a seed relation for the whole org, or choose whether memory facts use it by default; a namespace that chose its own keeps it.
+
+`POST /v1/org.set_inherited_ontology` · MCP `loom_org_set_inherited_ontology` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `kind` | `Literal['entity_type', 'relation_verb', 'attribute']` | required |  |
+| `name` | `str` | required |  |
+| `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts']` | required |  |
+| `if_match_sha256` | `str \| None` | `None` |  |
+| `dry_run` | `bool` | `False` |  |
+| `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `org` | `str` | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | The namespace the op reads or writes. |
+| `kind` | `str` |  |
+| `name` | `str` |  |
+| `action` | `Literal['follow', 'hide', 'show', 'use_for_memory_facts', 'stop_using_for_memory_facts', 'inherit_memory_facts']` |  |
+| `entry` | `_OntologyEntry` | The term as list_ontology serves it after the change (with dry_run, as it would). |
+| `previous` | `_OntologyEntry` | The term before the change, with its memory-facts use, which an undo sends back. |
+| `written` | `bool` | False when the term already had the asked state (hide on a hidden term), or with dry_run: nothing was stored. |
+| `consequence` | `str` | What the change does here, in one sentence, with the stored facts it reads differently when they could be counted. |
+| `folds` | `list[str]` | The spellings (aliases, inverse) a memory-facts action starts or stops reading as the relation; empty when the relation is hidden or its use stays as it was. |
+| `dry_run` | `bool` |  |
+| `reach` | `Reach \| None` | With dry_run, where the change reaches; null otherwise. |
 
 ## `org.set_model_calls`
 

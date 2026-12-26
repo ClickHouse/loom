@@ -108,12 +108,12 @@ def _register_verb(before: object, after: object) -> str:
     return "Accepted" if (was, now) == ("pending", "accepted") else "Changed"
 
 
-# What a set_inherited_ontology row did to a seed relation, by action, and what its dry run
-# previewed.
+# What a set_inherited_ontology row did to an inherited term, by action, and what its dry
+# run previewed.
 _INHERITED: Final = {
     "hide": ("Hid {name} in {namespace}", "hiding {name} in {namespace}"),
     "show": ("Showed {name} again in {namespace}", "showing {name} again in {namespace}"),
-    "follow": ("Followed the seed's {name} again", "following the seed's {name} again"),
+    "follow": ("Followed {source}'s {name} again", "following {source}'s {name} again"),
     "use_for_memory_facts": (
         "Started using {name} for memory facts",
         "using {name} for memory facts",
@@ -123,14 +123,27 @@ _INHERITED: Final = {
         "stopping {name}'s use for memory facts",
     ),
     "inherit_memory_facts": (
-        "Inherited {name}'s memory-facts use from the seed again",
-        "inheriting {name}'s memory-facts use from the seed again",
+        "Inherited {name}'s memory-facts use from org {org} again",
+        "inheriting {name}'s memory-facts use from org {org} again",
     ),
+}
+# The org layer's events, worded as their namespace op's with "Org acme: " first.
+ORG_EVENTS: Final = {
+    "org.register_ontology": REGISTER_OP,
+    "org.set_inherited_ontology": SET_INHERITED_OP,
+    "org.apply_ontology": APPLY_OP,
 }
 
 
-def _inherited_sentence(subject: Mapping[str, Any]) -> str:
-    words = {"name": subject.get("name") or "", "namespace": subject.get("namespace") or ""}
+def _inherited_sentence(subject: Mapping[str, Any], org: str) -> str:
+    before = subject.get("before")
+    copied = isinstance(before, Mapping) and before.get("copy_of") == "org"
+    words = {
+        "name": subject.get("name") or "",
+        "namespace": subject.get("namespace") or "",
+        "org": org,
+        "source": f"org {org}" if copied else "the seed",
+    }
     done, doing = _INHERITED.get(str(subject.get("action") or ""), ("Changed {name}", "{name}"))
     if subject.get("dry_run"):
         return f"Previewed {doing.format(**words)}"
@@ -179,11 +192,15 @@ def _applied_sentence(subject: Mapping[str, Any], term: str) -> str:
     return said
 
 
-def sentence(event_type: str, subject: Mapping[str, Any]) -> str | None:
-    """What an ontology audit row says happened to its term ("Added customer (entity
-    type)"); None for a row of another event. The dashboard words the same rows alike
-    (frontend/src/views/admin/ontologyAudit.ts); tests/fixtures/ontology_audit_rows.json
-    holds the cases for both."""
+def sentence(event_type: str, subject: Mapping[str, Any], org: str = "") -> str | None:
+    """What an ontology audit row of `org` says happened to its term ("Added customer
+    (entity type)"); None for a row of another event. An org layer's row starts "Org acme:
+    ", and names every namespace where a namespace's row names its own. The dashboard words
+    the same rows alike (frontend/src/views/admin/ontologyAudit.ts);
+    tests/fixtures/ontology_audit_rows.json holds the cases for both."""
+    if event_type in ORG_EVENTS:
+        said = sentence(ORG_EVENTS[event_type], {**subject, "namespace": "every namespace"}, org)
+        return f"Org {org}: {said}"
     kind = str(subject.get("kind") or "")
     term = f"{subject.get('name') or ''} ({KIND_WORD.get(kind, kind)})"
     if event_type == CONFIRM_OP:
@@ -199,7 +216,7 @@ def sentence(event_type: str, subject: Mapping[str, Any]) -> str | None:
             return f"Saved {term}: nothing changed"
         return f"{_register_verb(subject.get('before'), subject.get('after'))} {term}"
     if event_type == SET_INHERITED_OP:
-        return _inherited_sentence(subject)
+        return _inherited_sentence(subject, org)
     if event_type == APPLY_OP:
         return _applied_sentence(subject, term)
     return None
@@ -218,7 +235,7 @@ def lines(rows: Sequence[Row], *, org_wide: bool) -> list[str]:
             cli_output.utc_minute(row.get("ts")),
             actor_text(str(row.get("actor") or "")),
             event,
-            sentence(event, cli_output.subject_of(row)) or event,
+            sentence(event, cli_output.subject_of(row), str(row.get("org") or "")) or event,
         ]
         if org_wide:
             row_cells.insert(1, row.get("namespace") or "-")

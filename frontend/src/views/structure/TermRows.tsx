@@ -2,6 +2,7 @@ import { type CSSProperties, memo, useId, useLayoutEffect, useRef } from "react"
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import type { ConfirmAnswer, InheritedAction, OntologyEntry } from "../../api/structure";
+import { isOrgScope } from "../../api/structure";
 import { ListRow, ListTime, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { RowMenu, type RowMenuItem } from "../../components/ui/RowMenu";
@@ -133,11 +134,15 @@ export const TermRow = memo(function TermRow({
   // A relation from a server that serves the relation fields.
   const relation = e.kind === "relation_verb" && e.origin !== undefined;
   const seed = e.origin === "seed";
+  // An org term the namespace inherits: hidden and shown here, never retired (the org does).
+  const fromOrg = e.origin === "org" && !isOrgScope(scope);
   const reserved = relation && e.reserved;
   // Links read a decision relation as the seed's whatever the namespace stores, so only its
   // memory-facts use is the namespace's to change, and the Show that gives it back to a row
   // an earlier build retired.
-  const inherited = inheritedActions(e).filter((a) => !reserved || a === "show" || a.endsWith("memory_facts"));
+  const inherited = inheritedActions(e, isOrgScope(scope)).filter(
+    (a) => !reserved || a === "show" || a.endsWith("memory_facts"),
+  );
   // A shadowed namespace relation's inverse and aliases that links read as a decision
   // relation's; none when its name is one, which takes the whole relation out of links.
   const lost =
@@ -151,7 +156,7 @@ export const TermRow = memo(function TermRow({
       ? [null, null, null]
       : e.status === "pending"
         ? ["accept", "ui.structure.accept", "ui.structure.accept_named"]
-        : seed
+        : seed || fromOrg
           ? [null, null, null]
           : e.status === "accepted"
             ? ["retire", "ui.structure.retire", "ui.structure.retire_named"]
@@ -184,7 +189,7 @@ export const TermRow = memo(function TermRow({
           },
         ]
       : []),
-    ...(e.status === "pending" && !seed
+    ...(e.status === "pending" && !seed && !fromOrg
       ? [
           {
             label: docsText("ui.structure.reject"),
@@ -197,7 +202,9 @@ export const TermRow = memo(function TermRow({
     ...inherited
       .filter((a) => a !== action)
       .map((a) => ({
-        label: docsText(`ui.structure.inherited.${a}`, { namespace: scope.namespace }),
+        label: docsText(`ui.structure.inherited.${a === "follow" && fromOrg ? "follow_org" : a}`, {
+          namespace: scope.namespace,
+        }),
         reason: inheritedReason,
         disabled: busy,
         onSelect: () => onInherited(e, a),
@@ -270,10 +277,19 @@ export const TermRow = memo(function TermRow({
             </Unavailable>
           )}
           {seed && <Badge text={docsText("ui.structure.relation_seed")} state="neutral" size="sm" />}
+          {fromOrg && <Badge text={docsText("ui.structure.origin_org")} state="neutral" size="sm" />}
           {e.copy_of === "seed" && (
             <span className="text-xs text-text-muted">
               {docsText("ui.structure.seed_copy", { namespace: scope.namespace })}
             </span>
+          )}
+          {fromOrg && e.copy_of === "org" && (
+            <span className="text-xs text-text-muted">
+              {docsText("ui.structure.org_copy", { namespace: scope.namespace })}
+            </span>
+          )}
+          {fromOrg && e.off_at_org === "retired" && (
+            <span className="text-xs text-text-muted">{docsText("ui.structure.org_retired")}</span>
           )}
           {e.status !== "accepted" && (
             <Badge text={statusWord(e)} state={e.status === "pending" ? "warning" : "neutral"} size="sm" />

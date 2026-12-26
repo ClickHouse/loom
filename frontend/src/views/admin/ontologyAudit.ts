@@ -45,22 +45,36 @@ function appliedSentence(text: (k: string) => string, subject: Record<string, un
   return sourceClass === "starter" ? `${said} from starter ${starter}` : said;
 }
 
-/** What a set_inherited_ontology row did to a seed relation, by action, and what its dry
+/** What a set_inherited_ontology row did to an inherited term, by action, and what its dry
  *  run previewed. */
 const INHERITED: Record<string, [string, string]> = {
   hide: ["Hid {name} in {namespace}", "hiding {name} in {namespace}"],
   show: ["Showed {name} again in {namespace}", "showing {name} again in {namespace}"],
-  follow: ["Followed the seed's {name} again", "following the seed's {name} again"],
+  follow: ["Followed {source}'s {name} again", "following {source}'s {name} again"],
   use_for_memory_facts: ["Started using {name} for memory facts", "using {name} for memory facts"],
   stop_using_for_memory_facts: ["Stopped using {name} for memory facts", "stopping {name}'s use for memory facts"],
   inherit_memory_facts: [
-    "Inherited {name}'s memory-facts use from the seed again",
-    "inheriting {name}'s memory-facts use from the seed again",
+    "Inherited {name}'s memory-facts use from org {org} again",
+    "inheriting {name}'s memory-facts use from org {org} again",
   ],
 };
 
-function inheritedSentence(text: (k: string) => string, subject: Record<string, unknown>): string {
-  const fill = (s: string) => s.replace("{name}", text("name")).replace("{namespace}", text("namespace"));
+/** The org layer's events, worded as their namespace op's with "Org acme: " first. */
+export const ORG_ONTOLOGY_EVENTS: Record<string, string> = {
+  "org.register_ontology": REGISTER,
+  "org.set_inherited_ontology": SET_INHERITED,
+  "org.apply_ontology": APPLY,
+};
+
+function inheritedSentence(text: (k: string) => string, subject: Record<string, unknown>, org: string): string {
+  const before = subject["before"];
+  const copied = isRecord(before) && before["copy_of"] === "org";
+  const fill = (s: string) =>
+    s
+      .replace("{name}", text("name"))
+      .replace("{namespace}", text("namespace"))
+      .replace("{org}", org)
+      .replace("{source}", copied ? `org ${org}` : "the seed");
   const [done, doing] = INHERITED[text("action")] ?? ["Changed {name}", "{name}"];
   if (subject["dry_run"] === true) return `Previewed ${fill(doing)}`;
   if (subject["written"] === false) return fill("{name} already had that state in {namespace}: nothing changed");
@@ -107,9 +121,12 @@ function registerVerb(before: unknown, after: unknown): string {
   return was === "pending" && now === "accepted" ? "Accepted" : "Changed";
 }
 
-/** What an ontology audit row says happened to its term ("Added customer (entity type)");
- *  null for a row of another event. */
-export function ontologySentence(eventType: string, subject: Record<string, unknown>): string | null {
+/** What an ontology audit row of `org` says happened to its term ("Added customer (entity
+ *  type)"); null for a row of another event. An org layer's row starts "Org acme: ", and
+ *  names every namespace where a namespace's row names its own. */
+export function ontologySentence(eventType: string, subject: Record<string, unknown>, org = ""): string | null {
+  const twin = ORG_ONTOLOGY_EVENTS[eventType];
+  if (twin) return `Org ${org}: ${ontologySentence(twin, { ...subject, namespace: "every namespace" }, org)}`;
   const text = (k: string) => (typeof subject[k] === "string" ? (subject[k] as string) : "");
   const term = termWords(text("kind"), text("name"));
   // Every successful call writes its row, one that found nothing stale and wrote nothing too.
@@ -121,7 +138,7 @@ export function ontologySentence(eventType: string, subject: Record<string, unkn
     if (subject["written"] === false) return `Saved ${term}: nothing changed`;
     return `${registerVerb(subject["before"], subject["after"])} ${term}`;
   }
-  if (eventType === SET_INHERITED) return inheritedSentence(text, subject);
+  if (eventType === SET_INHERITED) return inheritedSentence(text, subject, org);
   if (eventType === APPLY) return appliedSentence(text, subject, term);
   return null;
 }

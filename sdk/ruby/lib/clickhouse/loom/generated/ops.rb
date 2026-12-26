@@ -503,23 +503,29 @@ module ClickHouse
         "ops.projection_failures.retry" => OpSpec.new("ops.projection_failures.retry", "ops", "projection_failures_retry", true, false, "org_admin", "experimental", %w[org namespace projection limit].freeze, %w[org].freeze),
         "org.admin.add" => OpSpec.new("org.admin.add", "org", "admin_add", true, false, "org_admin", "experimental", %w[org subject].freeze, %w[org subject].freeze),
         "org.admin.remove" => OpSpec.new("org.admin.remove", "org", "admin_remove", true, false, "org_admin", "experimental", %w[org subject].freeze, %w[org subject].freeze),
+        "org.apply_ontology" => OpSpec.new("org.apply_ontology", "org", "apply_ontology", true, false, "org_admin", "experimental", %w[audience org document format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status expect include_per_item].freeze, %w[org document].freeze),
         "org.create" => OpSpec.new("org.create", "org", "create", true, false, "platform_admin", "experimental", %w[name display_name].freeze, %w[name].freeze, false),
         "org.delete" => OpSpec.new("org.delete", "org", "delete", true, false, "platform_admin", "experimental", %w[name immediate reason].freeze, %w[name].freeze, false),
         "org.domain.add" => OpSpec.new("org.domain.add", "org", "domain_add", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
         "org.domain.list" => OpSpec.new("org.domain.list", "org", "domain_list", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.domain.remove" => OpSpec.new("org.domain.remove", "org", "domain_remove", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
         "org.domain.verify" => OpSpec.new("org.domain.verify", "org", "domain_verify", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
+        "org.export_ontology" => OpSpec.new("org.export_ontology", "org", "export_ontology", true, false, "org_admin", "experimental", %w[audience org format with_meta include_per_item].freeze, %w[org].freeze),
         "org.get" => OpSpec.new("org.get", "org", "get", true, false, "platform_admin", "experimental", %w[name].freeze, %w[name].freeze),
         "org.identity_source" => OpSpec.new("org.identity_source", "org", "identity_source", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.issuers.delete" => OpSpec.new("org.issuers.delete", "org", "issuers_delete", true, false, "org_admin", "experimental", %w[org issuer].freeze, %w[org issuer].freeze),
         "org.issuers.get" => OpSpec.new("org.issuers.get", "org", "issuers_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.issuers.set" => OpSpec.new("org.issuers.set", "org", "issuers_set", true, false, "org_admin", "experimental", %w[org issuer jwks_url audiences enabled required_claims].freeze, %w[org issuer].freeze),
         "org.list" => OpSpec.new("org.list", "org", "list", true, false, "platform_admin", "experimental", %w[cursor limit state cell origin unclaimed_before].freeze, [].freeze),
+        "org.list_ontology" => OpSpec.new("org.list_ontology", "org", "list_ontology", true, false, "org_admin", "experimental", %w[audience org kind status names files_source with_reach include_per_item].freeze, %w[org].freeze),
         "org.model_calls" => OpSpec.new("org.model_calls", "org", "model_calls", true, false, "org_admin", "experimental", %w[audience org include_per_item].freeze, %w[org].freeze),
+        "org.plan_ontology" => OpSpec.new("org.plan_ontology", "org", "plan_ontology", true, false, "org_admin", "experimental", %w[audience org document format base mode prune take_file keep_loom only retarget source commit keep_source on_refusal status include_per_item].freeze, %w[org document].freeze),
+        "org.register_ontology" => OpSpec.new("org.register_ontology", "org", "register_ontology", true, false, "org_admin", "experimental", %w[audience org kind name description usage_notes code_refs transitive status cardinality inverse direction authority_class from_types to_types attributes aliases entity parent_type derived if_match_sha256 dry_run include_per_item].freeze, %w[org kind name].freeze),
         "org.retention" => OpSpec.new("org.retention", "org", "retention", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.scim.issue" => OpSpec.new("org.scim.issue", "org", "scim_issue", false, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze, false),
         "org.scim.revoke" => OpSpec.new("org.scim.revoke", "org", "scim_revoke", true, false, "org_admin", "experimental", %w[org token_id].freeze, %w[org].freeze),
         "org.set_identity_source" => OpSpec.new("org.set_identity_source", "org", "set_identity_source", true, false, "org_admin", "experimental", %w[org namespace name clear].freeze, %w[org].freeze),
+        "org.set_inherited_ontology" => OpSpec.new("org.set_inherited_ontology", "org", "set_inherited_ontology", true, false, "org_admin", "experimental", %w[audience org kind name action if_match_sha256 dry_run include_per_item].freeze, %w[org kind name action].freeze),
         "org.set_model_calls" => OpSpec.new("org.set_model_calls", "org", "set_model_calls", true, false, "org_admin", "experimental", %w[audience org enabled reason locked include_per_item].freeze, %w[org enabled].freeze),
         "org.set_retention" => OpSpec.new("org.set_retention", "org", "set_retention", true, false, "org_admin", "experimental", %w[org retention_days].freeze, %w[org retention_days].freeze),
         "org.sso.delete" => OpSpec.new("org.sso.delete", "org", "sso_delete", true, false, "org_admin", "experimental", %w[org connection_id].freeze, %w[org connection_id].freeze),
@@ -978,7 +984,13 @@ module ClickHouse
         "observe.record" => { "audience" => "audience" }.freeze,
         "ops.incidents" => { "reply_offset" => "" }.freeze,
         "ops.projection_failures.list" => { "audience" => "audience" }.freeze,
+        "org.apply_ontology" => { "audience" => "audience" }.freeze,
+        "org.export_ontology" => { "audience" => "audience" }.freeze,
+        "org.list_ontology" => { "audience" => "audience" }.freeze,
         "org.model_calls" => { "audience" => "audience" }.freeze,
+        "org.plan_ontology" => { "audience" => "audience" }.freeze,
+        "org.register_ontology" => { "audience" => "audience" }.freeze,
+        "org.set_inherited_ontology" => { "audience" => "audience" }.freeze,
         "org.set_model_calls" => { "audience" => "audience" }.freeze,
         "policy.check" => { "reply_offset" => "" }.freeze,
         "policy.decisions" => { "reply_offset" => "" }.freeze,
@@ -4507,6 +4519,13 @@ module ClickHouse
           call_op("org.admin.remove", body, fields, request_options)
         end
 
+        # `org.apply_ontology` (org_admin, Idempotency-Key, experimental).
+        # Apply a loom-ontology/1 file to the org's vocabulary, every namespace of the org
+        # Required: org, document.
+        def apply_ontology(body = nil, request_options: nil, **fields)
+          call_op("org.apply_ontology", body, fields, request_options)
+        end
+
         # `org.create` (platform_admin, Idempotency-Key, no replay, experimental).
         # Required: name.
         def create(body = nil, request_options: nil, **fields)
@@ -4545,6 +4564,13 @@ module ClickHouse
         # Required: org, domain.
         def domain_verify(body = nil, request_options: nil, **fields)
           call_op("org.domain.verify", body, fields, request_options)
+        end
+
+        # `org.export_ontology` (org_admin, Idempotency-Key, experimental).
+        # Export the org's vocabulary as a loom-ontology/1 YAML or JSON file. Org admins
+        # Required: org.
+        def export_ontology(body = nil, request_options: nil, **fields)
+          call_op("org.export_ontology", body, fields, request_options)
         end
 
         # `org.get` (platform_admin, Idempotency-Key, experimental).
@@ -4586,10 +4612,31 @@ module ClickHouse
           call_op("org.list", body, fields, request_options)
         end
 
+        # `org.list_ontology` (org_admin, Idempotency-Key, experimental).
+        # List the org's vocabulary: its own terms, which every namespace of the org
+        # Required: org.
+        def list_ontology(body = nil, request_options: nil, **fields)
+          call_op("org.list_ontology", body, fields, request_options)
+        end
+
         # `org.model_calls` (org_admin, Idempotency-Key, experimental).
         # Required: org.
         def model_calls(body = nil, request_options: nil, **fields)
           call_op("org.model_calls", body, fields, request_options)
+        end
+
+        # `org.plan_ontology` (org_admin, Idempotency-Key, experimental).
+        # Preview what applying a loom-ontology/1 file to the org's vocabulary would change,
+        # Required: org, document.
+        def plan_ontology(body = nil, request_options: nil, **fields)
+          call_op("org.plan_ontology", body, fields, request_options)
+        end
+
+        # `org.register_ontology` (org_admin, Idempotency-Key, experimental).
+        # Register an org term every namespace of the org inherits, or change one (status
+        # Required: org, kind, name.
+        def register_ontology(body = nil, request_options: nil, **fields)
+          call_op("org.register_ontology", body, fields, request_options)
         end
 
         # `org.retention` (org_admin, Idempotency-Key, experimental).
@@ -4615,6 +4662,13 @@ module ClickHouse
         # Required: org.
         def set_identity_source(body = nil, request_options: nil, **fields)
           call_op("org.set_identity_source", body, fields, request_options)
+        end
+
+        # `org.set_inherited_ontology` (org_admin, Idempotency-Key, experimental).
+        # Follow, hide or show a seed relation for the whole org, or choose whether memory
+        # Required: org, kind, name, action.
+        def set_inherited_ontology(body = nil, request_options: nil, **fields)
+          call_op("org.set_inherited_ontology", body, fields, request_options)
         end
 
         # `org.set_model_calls` (org_admin, Idempotency-Key, experimental).

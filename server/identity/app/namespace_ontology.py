@@ -57,6 +57,7 @@ from server.core.error_summary import error_summary
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.log_every import LogEvery
 from server.core.repo_base import _CHClient
+from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.identity.api.models_namespace_catalog import (
     RELATION_FIELDS,
@@ -66,6 +67,7 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceListOntologyOutput,
     NamespaceRegisterOntologyInput,
     NamespaceRegisterOntologyOutput,
+    OrgChange,
     TermWarning,
     VocabularyDelivery,
     _OntologyDerivedRule,
@@ -74,9 +76,16 @@ from server.identity.api.models_namespace_catalog import (
     _OntologyRef,
     _RelationAttribute,
 )
-from server.identity.app import code_refs, ontology_lease, ontology_refs, vocabulary
+from server.identity.app import (
+    code_refs,
+    namespace_kinds,
+    ontology_lease,
+    ontology_refs,
+    vocabulary,
+)
 from server.identity.app.code_refs import ResolvedRef
 from server.identity.domain import (
+    ontology_consequences,
     ontology_hash,
     ontology_layers,
     ontology_offer,
@@ -86,9 +95,12 @@ from server.identity.domain import (
 )
 from server.identity.domain.code_refs import shown_ref, split_stored
 from server.identity.domain.ontology_layers import (
+    ORG_LAYER,
     RESERVED,
     SEED_BY_NAME,
+    Layer,
     OntologySnapshot,
+    OrgBase,
     Refused,
     counts_live,
     is_hidden,
@@ -316,7 +328,7 @@ _TEXT = {
         "does not use it, or choose another name."
     ),
     "alias_inherited": (
-        "Not registered: alias {alias} is {held} of the seed relation {other}; hide {other} "
+        "Not registered: alias {alias} is {held} of the {source} {other}; hide {other} "
         'in {namespace} with namespace.set_inherited_ontology {{action: "hide"}}{copy}.'
     ),
     "name_reserved": (
@@ -373,6 +385,15 @@ async def require_layer_fleet() -> None:
 async def handle_namespace_register_ontology(
     input: NamespaceRegisterOntologyInput,
 ) -> NamespaceRegisterOntologyOutput:
+    return await register(input)
+
+
+async def register(
+    input: NamespaceRegisterOntologyInput, *, dry_run: bool = False
+) -> NamespaceRegisterOntologyOutput:
+    """A register of `input` in its scope (a namespace, or the org layer), or with
+    `dry_run` every check and refusal of one without the scope's claim, writing nothing:
+    the answer then holds the row the save would store."""
     from server.auth.context import current_auth
 
     auth = current_auth()
@@ -396,8 +417,11 @@ async def handle_namespace_register_ontology(
         # Uncached, as the registry's gate: a build before the column would drop it.
         await machines.require_fleet(get_client(), type_tree.ONTOLOGY_TYPES_MIGRATION)
     declared = await _declared_facets(input)
-    async with ontology_lease.scope_lease(input.org, input.namespace):
-        write = await _guarded_write(input, sent, actor, declared)
+    if dry_run:
+        write = await _guarded_write(input, sent, actor, declared, dry_run=True)
+    else:
+        async with ontology_lease.scope_lease(input.org, input.namespace):
+            write = await _guarded_write(input, sent, actor, declared)
     return await _answer(write.input, write, actor)
 
 
@@ -410,6 +434,7 @@ class _Write:
     refs: Refs
     live: list[RefRow]  # the stored entry's live ref rows
     written: bool
+    org: Mapping[str, Any] | None = None  # the org layer's row of an org term
 
 
 async def _guarded_write(
@@ -417,8 +442,11 @@ async def _guarded_write(
     sent: dict[str, Any],
     actor: str,
     declared: Mapping[str, facet_counts.DeclaredField],
+    *,
+    dry_run: bool = False,
 ) -> _Write:
-    """The register's read, checks and insert, under the scope's claim. A row equal to the
+    """The register's read, checks and insert, under the scope's claim (with `dry_run`,
+    the read and checks alone). A row equal to the
     stored entry is not written, so the retry of a save that landed is answered, never
     refused; then the preconditions (409), then the checks, over the rows read here and
     never the cached snapshot, which can miss another replica's write. A seed relation's
@@ -432,12 +460,14 @@ async def _guarded_write(
             if input.parent_type:
                 # at any status: a retire may name a retired parent type (`_check_types`)
                 keys.append(("entity_type", input.parent_type))
-            rows = await store.read_layers(org, ns, keys=keys, chars=DESCRIPTION_CHARS)
-        layers = LayersView(rows)
+            layers = await layers_view(org, ns, keys)
         stored = layers.stored(input.kind, input.name)
         live = await live_rows(org, ns, stored)
     input = _binding_kept(input, stored)
-    input, status = _layered(input, stored)
+    org_row = layers.org_row(input.kind, input.name)
+    if org_row is not None and not seed_name(input.kind, input.name):
+        return await _org_term_write(input, sent, actor, declared, layers, stored, org_row, live)
+    input, status = _layered(input, stored, layers.layer)
     if isinstance(status, Refused):
         # No retry of a landed save asks for a hide or a show, so none is answered here: a
         # save sent before another admin hid or showed the relation is told who changed it
@@ -447,6 +477,8 @@ async def _guarded_write(
         raise _inherited_term(input, status)
     if status in RESERVED and (stored is None or stored["status"] not in RESERVED):
         await require_layer_fleet()
+    if ns == ORG_LAYER:
+        await require_org_fleet()
     _check_description(input, stored)
     candidate = _candidate_of(input, stored, sent, layers, declared)
     refs = await _final_refs(input, stored, live)
@@ -455,6 +487,8 @@ async def _guarded_write(
         return _Write(input, stored, stored, refs, live, written=False)
     check_precondition(input.name, input.if_match_sha256, stored, refs.view)
     _check_row(input, status, stored, row, candidate, sent, layers)
+    if dry_run:
+        return _Write(input, stored, row, refs, live, written=False)
     binding = binding_set(input, stored)
     async with (
         nullcontext() if binding is None else _live_binding_checked(org, ns, input.name, binding)
@@ -462,6 +496,113 @@ async def _guarded_write(
         await store.insert_entry(row)
     forget_rows(org, ns, [row])
     return _Write(input, stored, row, refs, live, written=True)
+
+
+async def _org_term_write(
+    input: NamespaceRegisterOntologyInput,
+    sent: dict[str, Any],
+    actor: str,
+    declared: Mapping[str, facet_counts.DeclaredField],
+    layers: LayersView,
+    stored: dict[str, Any] | None,
+    org_row: Mapping[str, Any],
+    live: list[RefRow],
+) -> _Write:
+    """A namespace's register of an org term's name: every field it does not send is the
+    term's as the namespace reads it (the org's, with the namespace's own), so a save that
+    leaves the org's shared fields as they are keeps following (`ontology_layers.follows_org`)
+    and stores the namespace's own fields alone (`as_follow`); one that changes a shared
+    field stores a copy, which later org changes no longer reach. A status sent that hides
+    or shows the term is refused (`_inherited_term`), as for a seed relation."""
+    fill = ontology_layers.followed_fill(org_row, stored)
+    unsent = {f: fill.get(f) or "" for f in ("description", "cardinality")}
+    input = input.model_copy(
+        update={f: v for f, v in unsent.items() if f not in input.model_fields_set}
+    )
+    candidate = _candidate_of(input, fill, sent, layers, declared)
+    refs = await _final_refs(input, stored, live)
+    effective = _row(input, input.status, stored, candidate, refs.final, actor, fill=fill)
+    sent_status = input.status if "status" in input.model_fields_set else None
+    status = ontology_layers.register_org_status(
+        stored["status"] if stored else None,
+        sent_status,
+        follows=ontology_layers.follows_org(effective, org_row),
+        org_status=str(org_row["status"]),
+    )
+    if isinstance(status, Refused):
+        view = await ref_view(input.org, list((stored or {}).get("code_refs") or ()), admin=True)
+        check_precondition(input.name, input.if_match_sha256, stored, view)
+        raise _inherited_term(input, status)
+    follows = status in ("follows", "tombstoned_follows")
+    served = served_status(status, seed=False)
+    if follows:
+        served = (
+            "tombstoned" if is_hidden(status) else served_status(str(org_row["status"]), seed=False)
+        )
+        await require_org_fleet()
+    input = input.model_copy(update={"status": served})
+    effective["status"] = served
+    row = {
+        **(ontology_layers.as_follow(effective, org_row) if follows else effective),
+        "status": status,
+    }
+    if stored is not None and same_row(stored, row):
+        return _Write(input, stored, stored, refs, live, written=False, org=org_row)
+    check_precondition(input.name, input.if_match_sha256, stored, refs.view)
+    _check_description(input, stored)
+    _check_row(input, served, stored, effective, candidate, sent, layers)
+    binding = binding_set(input, stored)
+    async with (
+        nullcontext()
+        if binding is None
+        else _live_binding_checked(input.org, input.namespace, input.name, binding)
+    ):
+        await store.insert_entry(row)
+    forget_rows(input.org, input.namespace, [row])
+    return _Write(input, stored, row, refs, live, written=True, org=org_row)
+
+
+async def row_refs_live(org: str, namespace: str, kind: str, name: str, status: str) -> bool:
+    """Whether a stored row's code refs are followed (`ontology_layers.refs_live`): a
+    follow's while the term it follows applies here, read from the cached snapshot (one
+    cache hit per namespace on a pass), so the refs of a follow of a term the org retired
+    or hid stop being followed."""
+    if status != "follows":
+        return refs_live(status)
+    term = (await load_snapshot(org, namespace)).terms.get(kind, name)
+    return refs_live(status, term is not None and term.status == "accepted")
+
+
+def scope_words(org: str, namespace: str) -> str:
+    """How a refusal or a consequence names the scope it changes: the org layer as the org."""
+    return f"org {org}" if namespace == ORG_LAYER else namespace
+
+
+async def require_org_fleet() -> None:
+    """A row under the org layer, or a follow of an org term, is stored only once every
+    live replica runs the org migration: an older build never reads the org layer, so it
+    would read a follow as a term the namespace does not hold."""
+    await machines.require_fleet(get_client(), ontology_layers.ONTOLOGY_ORG_MIGRATION)
+
+
+async def inherits(org: str, namespace: str) -> bool:
+    """Whether the namespace inherits its org's layer: every namespace but the org layer
+    itself and a code namespace (`namespace_kinds.kind_map`, cached per org, failing open
+    to a memory namespace)."""
+    if namespace == ORG_LAYER:
+        return False
+    return (await namespace_kinds.kind_map(org)).get(namespace) != "code"
+
+
+async def layers_view(org: str, namespace: str, keys: Sequence[tuple[str, str]]) -> LayersView:
+    """The rows a write of `keys` checks, read now (`store.read_layers`), with the org
+    layer's where the scope inherits it."""
+    layer: Layer = "org" if namespace == ORG_LAYER else "namespace"
+    rows = await store.read_layers(
+        org, namespace, keys=keys, chars=DESCRIPTION_CHARS, with_org=layer == "namespace"
+    )
+    held = layer == "namespace" and any(r["namespace"] == ORG_LAYER for r in rows)
+    return LayersView.of(rows, inherits=held and await inherits(org, namespace), layer=layer)
 
 
 def _candidate_of(
@@ -558,7 +699,9 @@ def forget_rows(org: str, namespace: str, rows: Iterable[Mapping[str, Any]]) -> 
 
 
 def _layered(
-    input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None
+    input: NamespaceRegisterOntologyInput,
+    stored: Mapping[str, Any] | None,
+    layer: Layer = "namespace",
 ) -> tuple[NamespaceRegisterOntologyInput, str | Refused]:
     """The register as it applies to the term, and the status its row stores. An own
     term's as sent. A seed relation's status is `ontology_layers.register_status`: a stored
@@ -574,7 +717,9 @@ def _layered(
     if not seed_name(input.kind, input.name):
         return input, input.status
     sent = input.status if "status" in input.model_fields_set else None
-    status = ontology_layers.register_status(stored["status"] if stored else None, sent)
+    status = ontology_layers.register_status(
+        stored["status"] if stored else None, sent, layer=layer
+    )
     if isinstance(status, Refused):
         return input, status
     update: dict[str, Any] = {"status": served_status(status, seed=True)}
@@ -610,10 +755,14 @@ def _row(
     candidate: RelationDef,
     refs: list[str],
     actor: str,
+    *,
+    fill: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The row a register stores at `status`: what it was sent, over the stored entry's
-    fields it was not sent. A seed relation's relation fields equal to the seed's are
-    stored at their defaults, so the row follows the seed (`ontology_layers.follows_seed`)."""
+    """The row a register stores at `status`: what it was sent, over the fields it was
+    not sent of `fill` (the stored entry's, or an org term's as the namespace reads it).
+    A seed relation's relation fields equal to the seed's are stored at their defaults, so
+    the row follows the seed (`ontology_layers.follows_seed`)."""
+    fill = stored if fill is None else fill
     now = naive_utc_now_seconds()
     # `version` is the second of `updated_at`: a change in the same second still wins, and
     # under the scope's claim the later of two writes holds the higher one whatever the
@@ -633,9 +782,9 @@ def _row(
         "created_at": now if stored is None else stored["created_at"],
         "updated_at": updated_at,
         **relation_columns(ontology_layers.follows_seed(candidate)),
-        **_vocabulary_columns(input, stored, refs, seed),
-        "entity_spec": _entity_spec(input, stored),
-        "parent_type": kept(input.parent_type, (stored or {}).get("parent_type"), ""),
+        **_vocabulary_columns(input, fill, refs, seed),
+        "entity_spec": _entity_spec(input, fill),
+        "parent_type": kept(input.parent_type, (fill or {}).get("parent_type"), ""),
         # carried, as `created_at`: what last set the term from a file or a starter
         "source": str((stored or {}).get("source") or ""),
     }
@@ -657,13 +806,18 @@ async def _answer(
             after = await live_rows(org, ns, write.row)
     previous: _OntologyEntry | None = None
     seed = relations.seed_entry(input.name) if input.kind == "relation_verb" else None
-    if write.stored is not None:
-        delivery = delivery_for([write.stored], unfiltered=False)
-        previous = served_entry(write.stored, write.refs.view, delivery, write.live)
+    org_row = write.org
+    if write.stored is not None or org_row is not None:
+        before = ontology_layers.merge_key(input.kind, input.name, org_row, write.stored)
+        assert before is not None and before.fields is not None  # a row makes a term
+        delivery = delivery_for([before.fields], unfiltered=False)
+        previous = served_entry(before.fields, write.refs.view, delivery, write.live, term=before)
     elif seed is not None:
         previous = seed_served(seed)
+    term = term_of(write.row, org_row)
+    shown = term.fields if term.fields is not None else write.row
     entry = served_entry(
-        write.row, write.refs.view, delivery_for([write.row], unfiltered=False), after
+        shown, write.refs.view, delivery_for([shown], unfiltered=False), after, term=term
     )
     return NamespaceRegisterOntologyOutput(
         registered=True,
@@ -676,7 +830,7 @@ async def _answer(
         entry=entry,
         sha256=entry.sha256,
         written=write.written,
-        layer_effect=ontology_layers.layer_effect(term_of(write.row)),
+        layer_effect=ontology_layers.layer_effect(term),
     )
 
 
@@ -836,7 +990,8 @@ class Preview(NamedTuple):
     row: dict[str, Any]  # the vocabulary fields, at the status the list would serve
     view: RefView  # how the caller sees the refs
     live: list[RefRow]  # the stored entry's live ref rows
-    # on a seed relation: whether the saved row would follow the seed or copy it
+    # on an inherited term (a seed relation, an org term): whether the saved row would
+    # follow the inherited term or copy it
     layer_effect: Literal["follows", "copies"] | None
 
 
@@ -857,32 +1012,36 @@ async def preview_entry(
     org, ns = input.org, input.namespace
     with sequential_reads():
         stored = await store.read_entry(org, ns, input.kind, input.name)
-        held = stored or {}
+        org_row = await _inherited_org_row(input, ns)
+        # an org term's unsent fields are the term's as the namespace reads it
+        held = ontology_layers.followed_fill(org_row, stored) if org_row else stored or {}
         update: dict[str, Any] = {
             "description": (held.get("description") or "") if description is None else description
         }
-        # A seed relation's status left out keeps its layer state (`_layered`).
-        if status is not None or not seed_name(input.kind, input.name):
+        if org_row is not None and "cardinality" not in input.model_fields_set:
+            update["cardinality"] = str(held.get("cardinality") or "")
+        # A seed relation's or an org term's status left out keeps its layer state.
+        if status is not None or not (seed_name(input.kind, input.name) or org_row):
             update["status"] = status or held.get("status") or "accepted"
         input, stored_status = _layered(input.model_copy(update=update), stored)
         if isinstance(stored_status, Refused):
             raise _inherited_term(input, stored_status)
-        rows = []
+        layers = LayersView([])
         if sent or _name_checked(input, stored):
-            rows = await store.read_snapshot(org, ns, chars=DESCRIPTION_CHARS)
+            layers = await layers_view(org, ns, [(input.kind, input.name)])
         live = await live_rows(org, ns, stored)
     _check_description(input, stored)
     relation = None
     columns: dict[str, Any] = {}
     effect = None
     if input.kind == "relation_verb":
-        relation = _candidate(input, stored, sent)
+        relation = _candidate(input, held if org_row else stored, sent)
         # the relation fields the row would store, which give the line its inverse
         columns = relation_columns(ontology_layers.follows_seed(relation))
         if seed_name(input.kind, input.name):
             after = {"kind": input.kind, "name": input.name, "status": stored_status, **columns}
             effect = ontology_layers.layer_effect(term_of(after))
-    _check_names(input, stored, relation, LayersView(rows))
+    _check_names(input, stored, relation, layers)
     refs = await _final_refs(input, stored, live)
     row = {
         "kind": input.kind,
@@ -896,7 +1055,45 @@ async def preview_entry(
         "parent_type": kept(input.parent_type, held.get("parent_type"), ""),
         **columns,
     }
+    if org_row is not None:
+        row["status"], effect = _org_term_preview(input, stored, org_row, row)
     return Preview(row, refs.view, live, effect)
+
+
+async def _inherited_org_row(
+    input: NamespaceRegisterOntologyInput, namespace: str
+) -> Mapping[str, Any] | None:
+    """The org layer's row of an org term the namespace inherits, read by its key; None
+    for a seed relation's name, at the org layer, for a code namespace, and when the org
+    holds no row of it."""
+    if namespace == ORG_LAYER or seed_name(input.kind, input.name):
+        return None
+    row = await store.read_entry(input.org, ORG_LAYER, input.kind, input.name)
+    return row if row is not None and await inherits(input.org, namespace) else None
+
+
+def _org_term_preview(
+    input: NamespaceRegisterOntologyInput,
+    stored: Mapping[str, Any] | None,
+    org_row: Mapping[str, Any],
+    row: Mapping[str, Any],
+) -> tuple[str, Literal["follows", "copies"]]:
+    """The status a namespace's save of an org term would serve, and whether it keeps
+    following the org or makes a copy, as `_org_term_write` decides it."""
+    effective = {**row, "cardinality": input.cardinality}
+    sent = input.status if "status" in input.model_fields_set else None
+    status = ontology_layers.register_org_status(
+        stored["status"] if stored else None,
+        sent,
+        follows=ontology_layers.follows_org(effective, org_row),
+        org_status=str(org_row["status"]),
+    )
+    if isinstance(status, Refused):
+        raise _inherited_term(input, status)
+    if status == "follows":
+        return served_status(str(org_row["status"]), seed=False), "follows"
+    effect: Literal["follows", "copies"] = "follows" if status == "tombstoned_follows" else "copies"
+    return served_status(status, seed=False), effect
 
 
 def delivery_for(rows: Iterable[Mapping[str, Any]], *, unfiltered: bool) -> Delivery:
@@ -935,15 +1132,33 @@ class LayersView:
     the scope's claim). Never cached: a write that checked the snapshot cache could miss
     another replica's write, which `forget` drops from the writer's process alone."""
 
+    # the scope's own rows
     rows: list[dict[str, Any]]
     # The entity types an apply's plan adds, which a retire it checks may name as a parent
     # type before their rows are written (`_check_types`); none for a register.
     types_added: frozenset[str] = frozenset()
+    # the org layer's rows by key, which a namespace inherits; none at the org layer and
+    # where `inherits` says no
+    org: Mapping[tuple[str, str], Mapping[str, Any]] = field(default_factory=dict)
+    layer: Layer = "namespace"
+
+    @classmethod
+    def of(
+        cls, rows: Iterable[Mapping[str, Any]], *, inherits: bool = True, layer: Layer = "namespace"
+    ) -> LayersView:
+        """The view of a read's rows, each with its namespace (`store.read_layers`)."""
+        own, org = ontology_layers.split(rows, layer=layer)
+        return cls([dict(r) for r in own], org=org if inherits else {}, layer=layer)
 
     @cached_property
     def terms(self) -> ontology_layers.Terms:
-        """The rows merged over the seed relations (`ontology_layers.merge`)."""
-        return ontology_layers.merge(self.rows)
+        """The rows merged over the org layer and the seed relations
+        (`ontology_layers.merge`)."""
+        return ontology_layers.merge(self.rows, self.org, layer=self.layer)
+
+    def org_row(self, kind: str, name: str) -> Mapping[str, Any] | None:
+        """The org layer's row of the term; None when it holds none."""
+        return self.org.get((kind, name))
 
     @cached_property
     def memory_fact_defs(self) -> list[RelationDef]:
@@ -986,9 +1201,14 @@ class LayersView:
 
     @cached_property
     def live_types(self) -> dict[str, type_tree.TypeEntry]:
-        """The live entity types (accepted and pending) by name, which the parent type
-        checks read (`_check_types`)."""
-        return {t.name: t for r in self.rows if (t := live_type(r)) is not None}
+        """The live entity types (accepted and pending) by name, an inherited one's at its
+        effective fields, which the parent type checks read (`_check_types`)."""
+        return {
+            e.name: e
+            for t in self.terms.by_key.values()
+            if t.kind == "entity_type" and t.fields is not None and not t.excluded
+            if (e := live_type({**t.fields, "status": t.status})) is not None
+        }
 
     @cached_property
     def type_children(self) -> dict[str, set[str]]:
@@ -1095,7 +1315,9 @@ def _check_names(
             text = _TEXT["alias_reserved"].format(**words, namespace=input.namespace)
         elif alias in (input.aliases or ()) and other.get("seed"):
             copy = f", or save a copy of {other['name']} without it" if theirs else ""
-            text = _TEXT["alias_inherited"].format(**words, namespace=input.namespace, copy=copy)
+            text = _TEXT["alias_inherited"].format(
+                **words, namespace=input.namespace, copy=copy, source=_source(other)
+            )
         elif alias in (input.aliases or ()):
             text = _TEXT["alias_taken"].format(**words)
         else:
@@ -1117,7 +1339,7 @@ def _check_names(
     if unreadable is not None:
         text = _TEXT["name_unreadable"].format(name=input.name, **_held_words(theirs, other))
     elif other.get("seed"):
-        holder = f"the seed relation {other['name']}"
+        holder = f"the {_source(other)} {other['name']}"
         if theirs is not None:
             holder = f"{theirs}, an alias of {holder}"
         key = "name_reserved" if _reserved(other) else "name_inherited"
@@ -1214,10 +1436,12 @@ class _Others(NamedTuple):
 def holder_row(t: ontology_layers.Term) -> Mapping[str, Any] | None:
     """The row a term that applies holds its words by (`LayersView.holders`); None for one
     that does not apply."""
-    if t.status != "accepted":
+    if not t.applies:
         return None
-    row = t.row or {"kind": t.kind, "name": t.name, "status": "accepted"}
-    return {**row, "seed": True} if t.origin == "seed" else row
+    row = t.fields or {"kind": t.kind, "name": t.name, "status": "accepted"}
+    if t.origin == "seed":
+        return {**row, "seed": True}
+    return {**row, "seed": True, "org_term": True} if t.origin == "org" else row
 
 
 def holder_words(row: Mapping[str, Any]) -> HolderWords:
@@ -1379,11 +1603,18 @@ def _other(row: Mapping[str, Any]) -> dict[str, str]:
     return {"kind_word": KIND_WORD.get(row["kind"], row["kind"]), "other": row["name"]}
 
 
+def _source(row: Mapping[str, Any]) -> str:
+    """How a refusal names an inherited holder of a word."""
+    return "org term" if row.get("org_term") else "seed relation"
+
+
 def _who(row: Mapping[str, Any]) -> dict[str, Any]:
-    """The detail that names the entry a refusal points at, `other_origin: seed` when it
-    is a seed relation, which a hide frees rather than a retire, and `other_reserved` when
-    it is a decision relation, which nothing frees."""
-    seed: dict[str, Any] = {"other_origin": "seed"} if row.get("seed") else {}
+    """The detail that names the entry a refusal points at, `other_origin: seed` (or
+    `org`) when it is an inherited term, which a hide frees rather than a retire, and
+    `other_reserved` when it is a decision relation, which nothing frees."""
+    seed: dict[str, Any] = {}
+    if row.get("seed"):
+        seed["other_origin"] = "org" if row.get("org_term") else "seed"
     if _reserved(row):
         seed["other_reserved"] = True
     return {"other_kind": row["kind"], "other": row["name"], **seed}
@@ -2056,6 +2287,8 @@ def served_entry(
     delivery: Delivery,
     live: Sequence[RefRow] = (),
     warnings: Sequence[tuple[str, str]] = (),
+    *,
+    term: ontology_layers.Term | None = None,
 ) -> _OntologyEntry:
     """A stored entry as the register answers it, and the list once `_listed`: at the
     status every reader reads (`ontology_layers.served_status`) with its layer state, a
@@ -2066,13 +2299,31 @@ def served_entry(
     others only counted, and only said to be stale), whether agents are told it, and the
     (code, text) of its `warnings`. A relation verb of a decision relation's name is
     `reserved`, and a live relation that loses spellings to a decision relation is
-    `shadowed`."""
+    `shadowed`. `term` is the row's term in the merged view (`term_of(row)` without one):
+    an inherited term serves its effective fields, with the org's version beside them,
+    and digests the scope's own row alone (`absent` with none)."""
+    term = term or term_of(row)
+    own: Mapping[str, Any] | None = row
+    inherited = term.inherited
+    if inherited is not None:
+        own, row = term.row, term.fields or row
     fields = _kind_fields(row)
     refs = list(row.get("code_refs") or ())
     shown, declared = shown_refs(refs, view)
     stale = stale_rows(row, live)
-    term = term_of(row)
     status = term.status
+    held = own or row
+    org_fields: dict[str, Any] = {}
+    if term.origin != "namespace" or inherited is not None:
+        org_fields["inherited"] = ontology_layers.inherited_fields(
+            str(row["kind"]), str(row["name"]), inherited
+        )
+    if inherited is not None:
+        org_fields |= {
+            "inherited_sha256": entry_sha256(inherited, ()),
+            "inherited_updated_at": inherited["updated_at"],
+            "inherited_updated_by": str(inherited.get("created_by") or ""),
+        }
     return _OntologyEntry(
         kind=str(row["kind"]),
         name=str(row["name"]),
@@ -2082,11 +2333,16 @@ def served_entry(
         hidden=term.hidden,
         memory_facts=term.memory_facts,
         memory_facts_own=term.memory_facts_own,
+        off_at_org=term.off_at_org,
+        org_hidden=term.org_hidden,
+        own_aliases=list(term.own_aliases),
+        own_fields=list(term.own_fields),
+        shadowed_spellings=list(term.shadowed),
         warnings=[TermWarning(code=c, text=t) for c, t in warnings],
         description=served_description(row),
         cardinality=str(row.get("cardinality") or ""),
-        created_by=str(row.get("created_by") or ""),
-        updated_at=row["updated_at"],
+        created_by=str(held.get("created_by") or ""),
+        updated_at=held["updated_at"],
         usage_notes=str(row.get("usage_notes") or ""),
         code_refs=shown,
         code_refs_declared=declared,
@@ -2097,12 +2353,13 @@ def served_entry(
         stale_hidden=any(view.repository(r["repo_id"]) is None for r in stale),
         rejected=term.origin == "namespace"
         and status == "tombstoned"
-        and not row.get("ever_accepted", 1),
+        and not held.get("ever_accepted", 1),
         delivered=(str(row["kind"]), str(row["name"])) in delivery.delivered,
-        sha256=entry_sha256(row, declared),
+        sha256=entry_sha256(own, declared) if own is not None else ontology_hash.ABSENT,
         reserved=row["kind"] == "relation_verb" and relations.is_reserved(str(row["name"])),
         shadowed=_shadowed(row),
-        source=str(row.get("source") or ""),
+        source=str((own or {}).get("source") or ""),
+        **org_fields,
         **fields,
     )
 
@@ -2261,36 +2518,55 @@ async def _listed_rows(
 async def handle_namespace_list_ontology(
     input: NamespaceListOntologyInput,
 ) -> NamespaceListOntologyOutput:
-    """List the namespace's vocabulary: its own terms and the seed relations, each at the
-    status every reader reads it with its layer state and warnings, by kind and then name;
-    with `names`, those with one of the names or aliases, compared in `key_text` space.
-    The filters apply to the merged view, whose statuses a stored status alone does not
-    give; the read leaves out only the rows no filtered answer needs (`read_entries`)."""
-    rows, files = await asyncio.gather(
-        store.read_entries(input.org, input.namespace, kind=input.kind, status=input.status),
-        listed_files(input.org, input.namespace, input.files_source, "namespace.list_ontology"),
+    """List the namespace's vocabulary: its own terms, the org's and the seed relations,
+    each at the status every reader reads it with its layer state and warnings, by kind
+    and then name; with `names`, those with one of the names or aliases, compared in
+    `key_text` space. The filters apply to the merged view, whose statuses a stored status
+    alone does not give; the read leaves out only the rows no filtered answer needs
+    (`read_entries`)."""
+    org, ns = input.org, input.namespace
+    read, files = await asyncio.gather(
+        store.read_entries(org, ns, kind=input.kind, status=input.status, with_org=ns != ORG_LAYER),
+        listed_files(org, ns, input.files_source, "namespace.list_ontology"),
     )
-    snap = ontology_layers.derive(_BASE, rows)
+    own, org_rows = ontology_layers.split(read, layer="org" if ns == ORG_LAYER else "namespace")
+    if org_rows and not await inherits(org, ns):
+        org_rows = {}
+    rows = [dict(r) for r in own]
+    snap = ontology_layers.derive(ontology_layers.build_base(org_rows.values()), rows)
+    return await _list_answer(input, snap, rows, list(org_rows.values()), files)
+
+
+async def _list_answer(
+    input: NamespaceListOntologyInput,
+    snap: OntologySnapshot,
+    rows: list[dict[str, Any]],
+    org_rows: list[Mapping[str, Any]],
+    files: tuple[list[AppliedFile], bool] | None,
+) -> NamespaceListOntologyOutput:
+    """The list's answer from the merged view `snap` of the scope's `rows` over the org
+    layer's `org_rows`."""
     warned = ontology_layers.term_warnings(snap)
     wanted = {key_text(n) for n in input.names}
     terms = [
         t
         for t in snap.terms.by_key.values()
-        if input.kind in (None, t.kind)
+        if t.listed
+        and input.kind in (None, t.kind)
         and input.status in (None, t.status)
         and input.origin in (None, t.origin)
     ]
     # Filtered by name before the view, so a lookup of one term checks only the
     # repositories of its own refs.
     shown = [
-        t.row
+        t
         for t in terms
-        if t.row is not None and (not wanted or _folds_to(wanted, t.name, row_aliases(t.row)))
+        if t.fields is not None and (not wanted or _folds_to(wanted, t.name, row_aliases(t.fields)))
     ]
     seeds = [
         t.relation
         for t in terms
-        if t.row is None
+        if t.fields is None
         and t.relation is not None
         and (not wanted or _folds_to(wanted, t.name, t.relation.aliases))
     ]
@@ -2300,22 +2576,39 @@ async def handle_namespace_list_ontology(
     unfiltered = (
         input.origin != "seed" and input.kind is None and input.status in (None, "accepted")
     )
-    delivery = delivery_for(rows, unfiltered=unfiltered)
+    delivered = [{**r, "namespace": ORG_LAYER} for r in org_rows] + [
+        {**r, "namespace": input.namespace} for r in rows
+    ]
+    delivery = delivery_for(ontology_layers.delivered(delivered), unfiltered=unfiltered)
+    fields = [t.fields for t in shown if t.fields is not None]
     view, counted = await asyncio.gather(
-        ref_view(input.org, [ref for r in shown for ref in r.get("code_refs") or ()]),
+        ref_view(input.org, [ref for r in fields for ref in r.get("code_refs") or ()]),
         _type_counts(input, snap.types.accepted),
     )
-    live = await _listed_rows(input.org, input.namespace, shown)
+    live = await _listed_rows(input.org, input.namespace, fields)
     if any(r["shown_state"] == "unresolved" for rows in live.values() for r in rows):
         admin = await authz.row_in_scope(input.org, input.namespace, Role.ADMIN, hides_answer=False)
         view = replace(view, admin=admin)
     entries = [
-        _listed(served_entry(r, view, delivery, live.get(key, ()), warned.get(key, ())))
-        for r in shown
-        for key in [(str(r["kind"]), str(r["name"]))]
+        _listed(
+            served_entry(t.fields, view, delivery, live.get(key, ()), warned.get(key, ()), term=t)
+        )
+        for t in shown
+        if t.fields is not None
+        for key in [(t.kind, t.name)]
     ]
     entries += [seed_served(d) for d in seeds]
     entries.sort(key=lambda e: (e.kind, e.name))
+    changes: list[OrgChange] = []
+    if org_rows:
+        kind = (await namespace_kinds.kind_map(input.org)).get(input.namespace, "")
+        changes = org_changes(
+            snap.terms,
+            org_rows,
+            naive_utc_now_seconds(),
+            namespace=input.namespace,
+            tracker=kind in ("tracker", "qa"),
+        )
     return NamespaceListOntologyOutput(
         entries=entries,
         org=input.org,
@@ -2337,7 +2630,60 @@ async def handle_namespace_list_ontology(
         type_counts=counted,
         files=files[0] if files else [],
         files_truncated=files[1] if files else False,
+        org_layer=bool(org_rows),
+        org_changes=changes[:ORG_CHANGES_MAX],
+        org_changes_total=len(changes),
     )
+
+
+# The org changes a namespace list names, of those of the last `ORG_CHANGES_DAYS` days.
+ORG_CHANGES_MAX: Final = 3
+ORG_CHANGES_DAYS: Final = 7
+
+
+def org_changes(
+    terms: ontology_layers.Terms,
+    org_rows: Iterable[Mapping[str, Any]],
+    now: datetime,
+    *,
+    namespace: str,
+    tracker: bool,
+) -> list[OrgChange]:
+    """The org layer's rows changed in the last `ORG_CHANGES_DAYS` days, latest first,
+    each with what it does in `namespace`, whose merged view is `terms`. The row holds no
+    previous version, so the change is told by kind alone: an org term `added` when
+    created in the window, `retired` when retired, else `changed`; a seed relation `hidden`
+    when the org hides it, else `changed`. A tracker namespace reads relation verbs alone,
+    so only their changes are named there."""
+    since = now - timedelta(days=ORG_CHANGES_DAYS)
+    out: list[OrgChange] = []
+    for r in org_rows:
+        at = to_naive_utc(r["updated_at"])
+        kind, name, status = str(r["kind"]), str(r["name"]), str(r["status"])
+        if at < since or (tracker and kind != "relation_verb"):
+            continue
+        change: Literal["added", "changed", "retired", "hidden"] = "changed"
+        if seed_name(kind, name):
+            change = "hidden" if is_hidden(status) else "changed"
+        elif is_hidden(status):
+            change = "retired"
+        elif to_naive_utc(r["created_at"]) >= since:
+            change = "added"
+        effect = ontology_consequences.org_change_effect(
+            change, kind, name, terms.get(kind, name), namespace=namespace, tracker=tracker
+        )
+        out.append(
+            OrgChange(
+                kind=kind,
+                name=name,
+                change=change,
+                effect=effect,
+                at=at,
+                by=str(r.get("created_by") or ""),
+            )
+        )
+    out.sort(key=lambda c: (c.at, c.kind, c.name), reverse=True)
+    return out
 
 
 async def listed_files(
@@ -2458,9 +2804,19 @@ def _canonical(value: Mapping[str, Any]) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
-# The snapshot of every namespace with no row: the seed relations, none used for memory
-# facts. Built once per process.
+# The snapshot of every namespace with no row in an org whose layer holds none: the seed
+# relations, none used for memory facts. Built once per process.
 _BASE: Final = ontology_layers.build_base()
+
+# org -> the base built from its layer's rows (`store.read_org_rows`), used while the
+# fingerprint a snapshot read returns is the one it was built from: an org write moves it.
+_org_bases: TtlCache[str, OrgBase] = TtlCache(
+    lambda: settings.namespace_ontology_cardinality_ttl_s,
+    name="identity.ontology_org_base",
+    maxsize=10_000,
+)
+# one read of an org's layer per (org, fingerprint), whichever namespaces wait for it
+_org_reads: SingleFlight[tuple[str, int], OrgBase] = SingleFlight()
 
 # (org, namespace) -> (loaded_at_monotonic, snapshot), kept the TTL read at the put; the
 # setting is live, so a reader checks the age too.
@@ -2478,11 +2834,35 @@ _registrations = 0
 
 def forget(org: str, namespace: str) -> None:
     """Drop the namespace's snapshot and void the reads under way, and move the
-    namespace's vocabulary generation."""
+    namespace's vocabulary generation; for the org layer, every namespace's of the org,
+    which inherits it."""
     global _registrations
     _registrations += 1
+    if namespace == ORG_LAYER:
+        _org_bases.pop(org, None)
+        _ontology_cache.pop_where(lambda key, _hit: key[0] == org)
+        vocabulary.forget_org(org)
+        return
     _ontology_cache.pop((org, namespace), None)
     vocabulary.forget(org, namespace)
+
+
+async def org_base(org: str, stamp: store.OrgStamp) -> OrgBase:
+    """The base of the org's namespaces at the org layer's fingerprint `stamp` (the seed's
+    alone when the layer holds no row), from this process's cache or one read."""
+    if not stamp.rows:
+        return _BASE
+    hit = _org_bases.get(org)
+    if hit is not None and hit.fingerprint == stamp.fingerprint:
+        return hit
+
+    async def build() -> OrgBase:
+        rows, read = await store.read_org_rows(org, chars=DESCRIPTION_CHARS)
+        base = ontology_layers.build_base(rows, fingerprint=read.fingerprint)
+        _org_bases.put(org, base)
+        return base
+
+    return await _org_reads.run((org, stamp.fingerprint), build)
 
 
 async def load_snapshot(org: str, namespace: str, *, fresh: bool = False) -> OntologySnapshot:
@@ -2499,8 +2879,11 @@ async def load_snapshot(org: str, namespace: str, *, fresh: bool = False) -> Ont
     registrations = _registrations
     # Sequential: the read after a registration may reach a replica its insert has not.
     with sequential_reads():
-        rows = await store.read_snapshot(org, namespace, chars=DESCRIPTION_CHARS)
-    snapshot = ontology_layers.derive(_BASE, rows)
+        rows, stamp = await store.read_snapshot(org, namespace, chars=DESCRIPTION_CHARS)
+        base = _BASE
+        if stamp.rows and await inherits(org, namespace):
+            base = await org_base(org, stamp)
+    snapshot = ontology_layers.derive(base, rows)
     _warn_of(org, namespace, snapshot)
     if _registrations == registrations:
         _ontology_cache.put(key, (now, snapshot), started=now)

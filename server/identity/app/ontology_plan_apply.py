@@ -79,8 +79,11 @@ from server.identity.domain import (
 from server.identity.domain.code_refs import split_stored
 from server.identity.domain.ontology_doc import DocumentInvalid, FileTerm, Key, TermEntry
 from server.identity.domain.ontology_layers import (
+    ORG_FIELD_REFUSED,
+    ORG_LAYER,
     RESERVED,
     SEED_BY_NAME,
+    Layer,
     Term,
     counts_live,
     is_hidden,
@@ -116,6 +119,7 @@ _RESOLVE_CONCURRENCY: Final = 4
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _REF_ROWS_CONCURRENCY: Final = 4
 _EVENT: Final = "namespace.apply_ontology"
+_ORG_EVENT: Final = "org.apply_ontology"
 # What an apply's record of its file version moves past the stored one.
 _MS: Final = timedelta(milliseconds=1)
 
@@ -503,7 +507,7 @@ class PlanView(onto.LayersView):
     def by_key(self) -> dict[Key, Term]:
         """The merged terms by key, in a map of the view's own that `put` writes each term
         into: what `terms` reads."""
-        return dict(ontology_layers.merge(self.rows).by_key)
+        return dict(ontology_layers.merge(self.rows, layer=self.layer).by_key)
 
     @cached_property
     def terms(self) -> ontology_layers.Terms:
@@ -678,6 +682,8 @@ async def _read(input: OntologyFileInput) -> _Read:
     do not already store."""
     file = await parse(input.document, input.format)
     _check_ref_counts(file)
+    if input.namespace == ORG_LAYER:
+        _refuse_org_fields(file)
     base = None
     if input.base is not None:
         base = await parse(input.base, input.format, base=True)
@@ -710,6 +716,21 @@ def _check_ref_counts(doc: ontology_doc.ParsedDocument, *, base: bool = False) -
         if isinstance(refs, list) and len(refs) > CODE_REFS_MAX:
             text = f"code_refs lists {len(refs)} refs; a term holds at most {CODE_REFS_MAX}"
             raise invalid(term.fault(text, "code_refs"), base=base)
+
+
+def _refuse_org_fields(doc: ontology_doc.ParsedDocument) -> None:
+    """422 `org_field_not_allowed` at the first org term that sets code refs or an entity
+    spec, at its line."""
+    for term in doc.terms.values():
+        for key, text in ORG_FIELD_REFUSED.items():
+            if term.values.get(key):
+                e = term.fault(text.format(name=term.name), key)
+                raise ValidationError(
+                    f"Not applied: {e.place}: {e.text}",
+                    reason="org_field_not_allowed",
+                    field=key,
+                    line=e.line or None,
+                )
 
 
 def _ref_texts(doc: ontology_doc.ParsedDocument | None) -> dict[Key, list[str]]:
@@ -949,7 +970,8 @@ async def _checked(
     added = frozenset(
         p.key[1] for p in planned if p.key[0] == "entity_type" and p.action == "add" and p.writes
     )
-    working = PlanView([dict(r) for r in rows], types_added=added)
+    layer: Layer = "org" if input.namespace == ORG_LAYER else "namespace"
+    working = PlanView([dict(r) for r in rows], types_added=added, layer=layer)
     label = _source_label(input)
     writes: list[_Write] = []
     refused: dict[Key, Refusal] = {}
@@ -1015,7 +1037,9 @@ async def _write(
         text = f"Not applied: {p.key[1]}'s {field} is one a register refuses: {first['msg']}."
         raise ValidationError(text, reason="field_invalid", field=field) from None
     declared = read.declared or {}
-    row = onto.checked_row(inp, result.stored_status(), stored, working, final, actor, declared)
+    # under the org layer, above which is only the seed's default, a follow is `unused`
+    status = ontology_layers.at_layer(result.stored_status(), working.layer)
+    row = onto.checked_row(inp, status, stored, working, final, actor, declared)
     row["source"] = str((stored or {}).get("source") or "") if label is None else label
     _check_seed_move(input, p, stored, row, working)
     # checked last, as a register checks it
@@ -1159,7 +1183,8 @@ def _answer(
         r.type_delta == 1 for r in rows if r.action not in ("refused", "untouched", "same", "kept")
     )
     first_types = None
-    if plan.types_accepted == 0 and adds_type:
+    # an org plan's reach says where a type is a namespace's first (`first_type_in`)
+    if plan.types_accepted == 0 and adds_type and input.namespace != ORG_LAYER:
         first_types = _TEXT["first_types"].format(namespace=input.namespace)
     return {
         "org": input.org,
@@ -1235,10 +1260,12 @@ async def handle_namespace_apply_ontology(
                 await store.insert_entries([w.row for w in written])
                 onto.forget_rows(input.org, input.namespace, [w.row for w in written])
                 metrics.record_ontology_apply_terms_written(len(written))
+        org_layer = input.namespace == ORG_LAYER
+        # the org layer's terms are filed as the org ops' rows are: under no namespace
         await audit.emit_many(
-            _EVENT,
+            _ORG_EVENT if org_layer else _EVENT,
             org=input.org,
-            namespace=input.namespace,
+            namespace="-" if org_layer else input.namespace,
             actor=actor,
             subjects=[_term_subject(input, w) for w in written],
         )
@@ -1303,6 +1330,8 @@ async def _gates(writes: Sequence[_Write]) -> None:
     """The fleet gates of what the rows store: a reserved status, and code refs."""
     if any(w.row["status"] in RESERVED for w in writes):
         await onto.require_layer_fleet()
+    if any(w.row["namespace"] == ORG_LAYER for w in writes):
+        await onto.require_org_fleet()
     if any(set(w.row["code_refs"]) != set((w.stored or {}).get("code_refs") or ()) for w in writes):
         await code_refs.require_code_refs_writable()
 
@@ -1381,7 +1410,7 @@ def term_audit_subject(
         "action": action,
         "status_before": before,
         "status_after": after,
-        "layer": "namespace",
+        "layer": "org" if input.namespace == ORG_LAYER else "namespace",
         "source_class": "" if input.keep_source else "file",
         "commit": input.commit or "",
         "starter": "",

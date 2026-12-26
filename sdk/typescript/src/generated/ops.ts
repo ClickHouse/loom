@@ -25109,7 +25109,7 @@ export interface NamespaceListOntologyInput {
   namespace: string;
   kind?: "entity_type" | "relation_verb" | "attribute" | null;
   status?: "accepted" | "pending" | "tombstoned" | null;
-  origin?: "seed" | "namespace" | null;
+  origin?: "seed" | "org" | "namespace" | null;
   names?: string[];
   counts?: boolean;
   files_source?: string | null;
@@ -25131,11 +25131,20 @@ export interface OntologyEntry {
   to_types?: string[];
   attributes?: RelationAttribute[];
   aliases?: string[];
-  origin?: "seed" | "namespace";
-  copy_of?: "seed" | null;
+  origin?: "seed" | "org" | "namespace";
+  copy_of?: "seed" | "org" | null;
   hidden?: boolean;
   memory_facts?: boolean | null;
   memory_facts_own?: boolean;
+  off_at_org?: "retired" | "hidden" | null;
+  org_hidden?: boolean;
+  own_aliases?: string[];
+  own_fields?: string[];
+  inherited?: Record<string, unknown> | null;
+  inherited_sha256?: string | null;
+  inherited_updated_at?: string | null;
+  inherited_updated_by?: string | null;
+  shadowed_spellings?: string[];
   warnings?: TermWarning[];
   usage_notes?: string;
   code_refs?: string[];
@@ -25218,6 +25227,15 @@ export interface ExtractionOffer {
   offered_per_input: number;
 }
 
+export interface OrgChange {
+  kind: string;
+  name: string;
+  change: "added" | "changed" | "retired" | "hidden";
+  effect: string;
+  at: string; // date-time
+  by?: string;
+}
+
 export interface NamespaceListOntologyOutput {
   audience?: string | null;
   entries: OntologyEntry[];
@@ -25230,6 +25248,9 @@ export interface NamespaceListOntologyOutput {
   type_counts?: Record<string, number> | null;
   files?: AppliedFile[];
   files_truncated?: boolean;
+  org_layer?: boolean;
+  org_changes?: OrgChange[];
+  org_changes_total?: number;
 }
 
 export interface NamespaceMarkSeenInput {
@@ -25837,6 +25858,7 @@ export interface TryEntry {
   attributes?: RelationAttributeIn[] | null;
   aliases?: string[] | null;
   parent_type?: string | null;
+  layer?: "namespace" | "org";
 }
 
 export interface NamespaceTryOntologyInput {
@@ -26508,6 +26530,99 @@ export interface OrgAdminChangeOutput {
   changed?: boolean | null;
 }
 
+export interface OrgApplyOntologyInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  document: string;
+  format?: "yaml" | "json";
+  base?: string | null;
+  mode?: "create_update" | "create_only";
+  prune?: boolean;
+  take_file?: TermRef[];
+  keep_loom?: TermRef[];
+  only?: TermRef[] | null;
+  retarget?: boolean;
+  source?: string | null;
+  commit?: string | null;
+  keep_source?: boolean;
+  on_refusal?: "stop" | "skip";
+  status?: "accepted" | "pending";
+  /** Optional: a plan's expect, to write what it previewed and refuse a term changed since (changed_since_preview); left out, the apply writes what it plans now. */
+  expect?: ExpectRow[] | null;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface OrgPlanRow {
+  kind: string;
+  name: string;
+  action: "same" | "add" | "change" | "kept" | "conflict" | "retire" | "follow" | "hide" | "show" | "refused" | "untouched";
+  cause?: string;
+  by?: string;
+  at?: string | null;
+  fields?: PlanField[];
+  consequence?: string;
+  sha256: string;
+  refusal?: PlanRefusal | null;
+  layer_move?: "follow" | "copy" | "hide" | "show" | null;
+  inherited?: Record<string, unknown> | null;
+  type_delta?: number;
+  reach_lines?: string[];
+}
+
+export interface Reach {
+  namespaces?: number;
+  copied?: NamespaceSample;
+  hidden?: NamespaceSample;
+  memory_facts_own?: NamespaceSample;
+  memory_facts_in?: number;
+  shadowed?: ShadowedSpelling[];
+  shadow_checked?: boolean;
+  loses_parent?: LostParent[];
+  delivered_in?: number;
+  offered_in?: number;
+  first_type_in?: number;
+  over_offer_in?: number;
+  lines?: string[];
+}
+
+export interface NamespaceSample {
+  total?: number;
+  names?: NamespaceName[];
+}
+
+export interface NamespaceName {
+  namespace: string;
+  can_open?: boolean;
+}
+
+export interface ShadowedSpelling {
+  namespace: string;
+  spelling: string;
+}
+
+export interface LostParent {
+  namespace: string;
+  types: string[];
+}
+
+export interface OrgApplyOntologyOutput {
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  rows: OrgPlanRow[];
+  totals: Record<string, number>;
+  plan_sha256: string;
+  expect: ExpectRow[];
+  scope_mismatch?: string | null;
+  last_applied?: AppliedFile | null;
+  first_types?: string | null;
+  types_accepted?: number;
+  offered_per_input?: number;
+  applied: AppliedCounts;
+  reach?: Reach | null;
+}
+
 export interface OrgCreateInput {
   /** The new org's name: a DNS label, 1 to 63 of a-z, 0-9 and '-', starting and ending with a letter or digit, not starting with 'xn--'. */
   name: string;
@@ -26659,6 +26774,15 @@ export interface OrgDomainVerifyOutput {
   verified_at: string;
 }
 
+export interface OrgExportOntologyInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  format?: "yaml" | "json";
+  with_meta?: boolean;
+  include_per_item?: boolean | "own" | null;
+}
+
 export interface OrgGetInput {
   /** The org's name. */
   name: string;
@@ -26767,6 +26891,88 @@ export interface OrgListOutput {
   unregistered?: string[];
 }
 
+export interface OrgListOntologyInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  kind?: "entity_type" | "relation_verb" | "attribute" | null;
+  status?: "accepted" | "pending" | "tombstoned" | null;
+  names?: string[];
+  files_source?: string | null;
+  with_reach?: boolean;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface OrgOntologyEntry {
+  kind: string;
+  name: string;
+  status: string;
+  description: string;
+  cardinality?: string;
+  created_by: string;
+  updated_at: string; // date-time
+  inverse?: string;
+  direction?: string;
+  authority_class?: string;
+  from_types?: string[];
+  to_types?: string[];
+  attributes?: RelationAttribute[];
+  aliases?: string[];
+  origin?: "seed" | "org" | "namespace";
+  copy_of?: "seed" | "org" | null;
+  hidden?: boolean;
+  memory_facts?: boolean | null;
+  memory_facts_own?: boolean;
+  off_at_org?: "retired" | "hidden" | null;
+  org_hidden?: boolean;
+  own_aliases?: string[];
+  own_fields?: string[];
+  inherited?: Record<string, unknown> | null;
+  inherited_sha256?: string | null;
+  inherited_updated_at?: string | null;
+  inherited_updated_by?: string | null;
+  shadowed_spellings?: string[];
+  warnings?: TermWarning[];
+  usage_notes?: string;
+  code_refs?: string[];
+  code_refs_declared?: string[];
+  code_refs_hidden?: number;
+  transitive?: boolean;
+  refs?: OntologyRef[];
+  possibly_stale?: boolean;
+  stale_hidden?: boolean;
+  rejected?: boolean;
+  delivered?: boolean;
+  entity?: EntitySpec | null;
+  parent_type?: string;
+  derived?: OntologyDerivedRule | null;
+  sha256?: string;
+  source?: string;
+  reserved?: boolean;
+  shadowed?: boolean;
+  copied_in?: NamespaceSample | null;
+  hidden_in?: NamespaceSample | null;
+  shadowed_in?: NamespaceSample | null;
+}
+
+export interface OrgListOntologyOutput {
+  audience?: string | null;
+  entries: OrgOntologyEntry[];
+  org: string;
+  namespace: string;
+  derived_max_path?: number | null;
+  delivery?: VocabularyDelivery | null;
+  extraction?: ExtractionOffer | null;
+  section_warnings?: TermWarning[];
+  type_counts?: Record<string, number> | null;
+  files?: AppliedFile[];
+  files_truncated?: boolean;
+  org_layer?: boolean;
+  org_changes?: OrgChange[];
+  org_changes_total?: number;
+  shadow_checked?: boolean;
+}
+
 export interface OrgModelCallsInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -26783,6 +26989,88 @@ export interface OrgModelCallsOutput {
   updated_at?: string | null;
   locked?: boolean;
   locked_by?: string;
+}
+
+export interface OrgPlanOntologyInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  document: string;
+  format?: "yaml" | "json";
+  base?: string | null;
+  mode?: "create_update" | "create_only";
+  prune?: boolean;
+  take_file?: TermRef[];
+  keep_loom?: TermRef[];
+  only?: TermRef[] | null;
+  retarget?: boolean;
+  source?: string | null;
+  commit?: string | null;
+  keep_source?: boolean;
+  on_refusal?: "stop" | "skip";
+  status?: "accepted" | "pending";
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface OrgPlanOntologyOutput {
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  rows: OrgPlanRow[];
+  totals: Record<string, number>;
+  plan_sha256: string;
+  expect: ExpectRow[];
+  scope_mismatch?: string | null;
+  last_applied?: AppliedFile | null;
+  first_types?: string | null;
+  types_accepted?: number;
+  offered_per_input?: number;
+  reach?: Reach | null;
+}
+
+export interface OrgRegisterOntologyInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  kind: "entity_type" | "relation_verb" | "attribute";
+  name: string;
+  description?: string;
+  usage_notes?: string | null;
+  code_refs?: string[] | null;
+  transitive?: boolean | null;
+  status?: "accepted" | "pending" | "tombstoned";
+  cardinality?: "" | "one" | "many";
+  inverse?: string | null;
+  direction?: string | null;
+  /** How far a link is trusted; left out, the relation keeps its class, and a new one follows the source's trust policy; `lead` keeps every link a lead, `strong` mak */
+  authority_class?: "" | "strong" | "lead" | null;
+  from_types?: string[] | null;
+  to_types?: string[] | null;
+  attributes?: RelationAttributeIn[] | null;
+  aliases?: string[] | null;
+  entity?: EntitySpec | null;
+  parent_type?: string | null;
+  derived?: DerivedIn | null;
+  if_match_sha256?: string | null;
+  dry_run?: boolean;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface OrgRegisterOntologyOutput {
+  audience?: string | null;
+  registered: boolean;
+  org: string;
+  namespace: string;
+  kind: string;
+  name: string;
+  status: string;
+  previous?: OntologyEntry | null;
+  entry?: OntologyEntry | null;
+  sha256?: string;
+  written?: boolean;
+  layer_effect?: "follows" | "copies" | null;
+  dry_run?: boolean;
+  reach?: Reach | null;
 }
 
 export interface OrgRetentionInput {
@@ -26836,6 +27124,34 @@ export interface OrgSetIdentitySourceInput {
   name?: string;
   /** Clear the designation instead. */
   clear?: boolean;
+}
+
+export interface OrgSetInheritedOntologyInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  kind: "entity_type" | "relation_verb" | "attribute";
+  name: string;
+  action: "follow" | "hide" | "show" | "use_for_memory_facts" | "stop_using_for_memory_facts";
+  if_match_sha256?: string | null;
+  dry_run?: boolean;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface OrgSetInheritedOntologyOutput {
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  kind: string;
+  name: string;
+  action: "follow" | "hide" | "show" | "use_for_memory_facts" | "stop_using_for_memory_facts" | "inherit_memory_facts";
+  entry: OntologyEntry;
+  previous: OntologyEntry;
+  written: boolean;
+  consequence: string;
+  folds?: string[];
+  dry_run?: boolean;
+  reach?: Reach | null;
 }
 
 export interface OrgSetModelCallsInput {
@@ -31584,23 +31900,29 @@ export type OpName =
   | "ops.projection_failures.retry"
   | "org.admin.add"
   | "org.admin.remove"
+  | "org.apply_ontology"
   | "org.create"
   | "org.delete"
   | "org.domain.add"
   | "org.domain.list"
   | "org.domain.remove"
   | "org.domain.verify"
+  | "org.export_ontology"
   | "org.get"
   | "org.identity_source"
   | "org.issuers.delete"
   | "org.issuers.get"
   | "org.issuers.set"
   | "org.list"
+  | "org.list_ontology"
   | "org.model_calls"
+  | "org.plan_ontology"
+  | "org.register_ontology"
   | "org.retention"
   | "org.scim.issue"
   | "org.scim.revoke"
   | "org.set_identity_source"
+  | "org.set_inherited_ontology"
   | "org.set_model_calls"
   | "org.set_retention"
   | "org.sso.delete"
@@ -32213,23 +32535,29 @@ export interface OpMap {
   "ops.projection_failures.retry": { input: OpsProjectionFailuresRetryInput; output: OpsProjectionFailuresRetryOutput };
   "org.admin.add": { input: OrgAdminChangeInput; output: OrgAdminChangeOutput };
   "org.admin.remove": { input: OrgAdminChangeInput; output: OrgAdminChangeOutput };
+  "org.apply_ontology": { input: OrgApplyOntologyInput; output: OrgApplyOntologyOutput };
   "org.create": { input: OrgCreateInput; output: OrgClaimed };
   "org.delete": { input: OrgDeleteInput; output: Org };
   "org.domain.add": { input: OrgDomainAddInput; output: OrgDomainAddOutput };
   "org.domain.list": { input: OrgDomainListInput; output: OrgDomainListOutput };
   "org.domain.remove": { input: OrgDomainRemoveInput; output: OrgDomainRemoveOutput };
   "org.domain.verify": { input: OrgDomainVerifyInput; output: OrgDomainVerifyOutput };
+  "org.export_ontology": { input: OrgExportOntologyInput; output: NamespaceExportOntologyOutput };
   "org.get": { input: OrgGetInput; output: Org };
   "org.identity_source": { input: OrgIdentitySourceInput; output: OrgIdentitySourceOutput };
   "org.issuers.delete": { input: OrgIssuersDeleteInput; output: OrgIssuersDeleteOutput };
   "org.issuers.get": { input: OrgIssuersGetInput; output: OrgIssuersOutput };
   "org.issuers.set": { input: OrgIssuersSetInput; output: OrgIssuersOutput };
   "org.list": { input: OrgListInput; output: OrgListOutput };
+  "org.list_ontology": { input: OrgListOntologyInput; output: OrgListOntologyOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
+  "org.plan_ontology": { input: OrgPlanOntologyInput; output: OrgPlanOntologyOutput };
+  "org.register_ontology": { input: OrgRegisterOntologyInput; output: OrgRegisterOntologyOutput };
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
   "org.scim.issue": { input: OrgScimIssueInput; output: OrgScimIssueOutput };
   "org.scim.revoke": { input: OrgScimRevokeInput; output: OrgScimRevokeOutput };
   "org.set_identity_source": { input: OrgSetIdentitySourceInput; output: OrgIdentitySourceOutput };
+  "org.set_inherited_ontology": { input: OrgSetInheritedOntologyInput; output: OrgSetInheritedOntologyOutput };
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
   "org.set_retention": { input: OrgSetRetentionInput; output: OrgRetentionOutput };
   "org.sso.delete": { input: OrgSsoDeleteInput; output: OrgSsoDeleteOutput };
@@ -32842,23 +33170,29 @@ export const OPS: readonly OpSpec[] = [
   { name: "ops.projection_failures.retry", group: "ops", method: "projectionFailuresRetry", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "org.admin.add", group: "org", method: "adminAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.admin.remove", group: "org", method: "adminRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "org.apply_ontology", group: "org", method: "applyOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 4000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.create", group: "org", method: "create", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "org.delete", group: "org", method: "delete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false, replays: false },
   { name: "org.domain.add", group: "org", method: "domainAdd", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.domain.list", group: "org", method: "domainList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "org.domain.remove", group: "org", method: "domainRemove", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.domain.verify", group: "org", method: "domainVerify", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false },
+  { name: "org.export_ontology", group: "org", method: "exportOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.identity_source", group: "org", method: "identitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.issuers.delete", group: "org", method: "issuersDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
   { name: "org.issuers.get", group: "org", method: "issuersGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
   { name: "org.issuers.set", group: "org", method: "issuersSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "org.list", group: "org", method: "list", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
+  { name: "org.list_ontology", group: "org", method: "listOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.model_calls", group: "org", method: "modelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "org.plan_ontology", group: "org", method: "planOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false, appliedFields: {"audience": "audience"} },
+  { name: "org.register_ontology", group: "org", method: "registerOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.scim.issue", group: "org", method: "scimIssue", idempotent: false, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, replays: false },
   { name: "org.scim.revoke", group: "org", method: "scimRevoke", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "org.set_identity_source", group: "org", method: "setIdentitySource", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "org.set_inherited_ontology", group: "org", method: "setInheritedOntology", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.set_model_calls", group: "org", method: "setModelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "org.set_retention", group: "org", method: "setRetention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "org.sso.delete", group: "org", method: "ssoDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
@@ -33352,8 +33686,14 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_observe_record": "observe.record",
   "loom_ops_capabilities": "ops.capabilities",
   "loom_ops_incidents": "ops.incidents",
+  "loom_org_apply_ontology": "org.apply_ontology",
+  "loom_org_export_ontology": "org.export_ontology",
+  "loom_org_list_ontology": "org.list_ontology",
   "loom_org_model_calls": "org.model_calls",
+  "loom_org_plan_ontology": "org.plan_ontology",
+  "loom_org_register_ontology": "org.register_ontology",
   "loom_org_retention": "org.retention",
+  "loom_org_set_inherited_ontology": "org.set_inherited_ontology",
   "loom_policy_check": "policy.check",
   "loom_policy_list": "policy.list",
   "loom_procedure_add": "procedure.add",

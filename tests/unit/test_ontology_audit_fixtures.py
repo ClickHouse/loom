@@ -115,6 +115,26 @@ def test_apply_rows_carry_the_writers_keys() -> None:
         assert set(row["subject"]) == set(written), row["case"]
 
 
+def test_org_rows_carry_their_namespace_ops_keys_and_the_org_layer() -> None:
+    """An org op's row is its namespace op's subject with `layer: org`
+    (`ops_org_ontology._org_subject`), filed under namespace `-`."""
+    events = {
+        "org.register_ontology": "namespace.register_ontology",
+        "org.set_inherited_ontology": "namespace.set_inherited_ontology",
+        "org.apply_ontology": "namespace.apply_ontology",
+    }
+    for row in (r for r in ROWS if r["event_type"] in events):
+        twin = next(
+            r
+            for r in ROWS
+            if r["event_type"] == events[row["event_type"]]
+            and (r["subject"]["kind"] == "-") == (row["subject"]["kind"] == "-")
+            and not r.get("older_build")
+        )
+        assert set(row["subject"]) == set(twin["subject"]) | {"layer"}, row["case"]
+        assert (row["namespace"], row["subject"]["layer"]) == ("-", "org"), row["case"]
+
+
 def test_every_term_event_has_a_fixture_row() -> None:
     """Fails when an event joins the term filter with no worded row: its history lines
     would read as the bare event type on both surfaces."""

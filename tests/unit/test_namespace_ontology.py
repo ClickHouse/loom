@@ -157,6 +157,12 @@ class Ontology:
     def _layers(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         keys = {tuple(k) for k in params["keys"]}
         cut = params["chars"]
+        # a namespace's read takes every row of its org layer, text whole
+        org = [
+            r
+            for r in self.final()
+            if "namespace = '_org'" in sql and (r["org"], r["namespace"]) == (params["org"], "_org")
+        ]
         return _selected(
             sql,
             [
@@ -172,7 +178,8 @@ class Ontology:
                 if r["status"] in ("accepted", "pending")
                 or r["kind"] == "relation_verb"
                 or (r["kind"], r["name"]) in keys
-            ],
+            ]
+            + org,
         )
 
     def _files(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:

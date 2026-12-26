@@ -73,6 +73,21 @@ AGENT_CALLABLE: dict[str, str] = {
         "agent tells an org admin who asks which groups a bot reads for; granting one and "
         "ending one stay hidden"
     ),
+    # The org's vocabulary: an org admin's agent reads and curates the terms every
+    # namespace inherits as it does one namespace's, through loom_op; a write answers
+    # which namespaces it reaches before it is applied.
+    **dict.fromkeys(
+        (
+            "org.apply_ontology",
+            "org.export_ontology",
+            "org.list_ontology",
+            "org.plan_ontology",
+            "org.register_ontology",
+            "org.set_inherited_ontology",
+        ),
+        "curates the terms every namespace of the org inherits, as an agent curates one "
+        "namespace's vocabulary; each write says first which namespaces it reaches",
+    ),
     "org.model_calls": (
         "reads whether the org's data may go to a model, which an agent tells the user when "
         "a model feature answers that it is switched off"

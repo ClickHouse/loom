@@ -1935,6 +1935,99 @@ def test_n_stores_a_seed_relations_row_only_once_n_1_stops(
     assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
 
 
+class _OrgLayerBuilds:
+    """N and N-1 over one org's vocabulary: N-1 answers `org.register_ontology` with
+    `base` (404: it has no such op); N refuses it 503 `rollout_incomplete` until its
+    `open_after`-th call past N-1's stop (from the first call when `early`), then stores
+    the term; a namespace lists it as the org's on N, and on N-1 only when `leaks`.
+    `steps` lists the stops, starts and N's calls."""
+
+    def __init__(
+        self, *, open_after: int, base: int = 404, early: bool = False, leaks: bool = False
+    ) -> None:
+        self.open_after, self.base, self.early, self.leaks = open_after, base, early, leaks
+        self.stopped = False
+        self.past_stop = 0
+        self.stored: set[str] = set()
+        self.steps: list[str] = []
+
+    def stop(self) -> None:
+        self.stopped = True
+        self.steps.append("stop")
+
+    def start(self) -> None:
+        self.stopped = False
+        self.steps.append("start")
+
+    def answer(
+        self, build: str, op: str, body: dict[str, Any], token: str | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        assert op == "org.register_ontology" and token == "org-admin"
+        if build == "N-1":
+            return self.base, {}
+        self.steps.append(op)
+        self.past_stop += self.stopped
+        if not (self.early or (self.stopped and self.past_stop >= self.open_after)):
+            return _ROLLOUT
+        self.stored.add(str(body["name"]))
+        return 200, {}
+
+    def call(self, build: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        assert op == "namespace.list_ontology" and body["namespace"] == "mixed"
+        held = build == "N" or self.leaks
+        rows = [{"name": n, "origin": "org"} for n in sorted(self.stored) if held]
+        return {"entries": [*rows, {"name": "closes", "origin": "seed"}]}
+
+
+@pytest.mark.parametrize(
+    ("carried", "world", "failures"),
+    [
+        # Refused beside N-1, and twice more until the fleet read drops N-1.
+        pytest.param(False, {"open_after": 3}, 0, id="waits-for-the-fleet"),
+        # The refusal missing, and the term stored beside N-1.
+        pytest.param(False, {"open_after": 1, "early": True}, 2, id="beside-n-1"),
+        # Never served within the wait, so no term to list.
+        pytest.param(False, {"open_after": 10_000}, 2, id="never-reopens"),
+        pytest.param(False, {"open_after": 1, "base": 200}, 1, id="n-1-knows-the-op"),
+        pytest.param(False, {"open_after": 1, "leaks": True}, 1, id="n-1-lists-it"),
+        pytest.param(True, {"open_after": 1}, 0, id="base-carries-it"),
+    ],
+)
+def test_n_stores_an_org_term_only_once_n_1_stops(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: bool,
+    world: dict[str, Any],
+    failures: int,
+) -> None:
+    """Fails when N stores an org term beside a replica of N-1, stores none within
+    REOPEN_WAIT_S of N-1's stop, or a namespace on N-1 lists it. N-1 starts again before
+    its read, and nothing is asked beside a base build that carries the org gate
+    migration."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    if carried:
+        (migrations / "458_ontology_org_gate.sql").write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_k: "org-admin")
+    builds = _OrgLayerBuilds(**world)
+    scenario = object.__new__(mixed_version.Scenario)
+    base = SimpleNamespace(tree=tmp_path, stop=builds.stop, start=builds.start)
+    scenario.builds = {"N-1": base}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = builds.answer  # type: ignore[method-assign,assignment]
+    scenario.call = builds.call  # type: ignore[method-assign,assignment]
+    scenario.org_layer_waits_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert builds.steps == []
+        return
+    assert (builds.steps[:2], builds.steps[-1]) == (["org.register_ontology", "stop"], "start")
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
+
+
 class _WithdrawalBuilds:
     """N and N-1 as the withdrawal case meets them, over one key's head and the texts
     refused. N-1 answers a `memory.delete_version` that carries `withdraw_version` with

@@ -25,6 +25,24 @@ const entry = (extra: Partial<OntologyEntry> = {}): OntologyEntry => ({
   ...extra,
 });
 
+describe("inheritedActions on an org term", () => {
+  // Fails if a namespace could retire an org term, or choose memory-facts use for one,
+  // which only a seed relation has.
+  it.each([
+    ["followed", {}, ["hide"]],
+    ["copied", { copy_of: "org" as const }, ["follow", "hide"]],
+    ["hidden", { hidden: true }, ["show"]],
+    ["retired at the org", { off_at_org: "retired" as const }, ["hide"]],
+  ])("a namespace offers the %s org term its actions", (_, extra, want) => {
+    const e = entry({ kind: "entity_type", name: "customer", origin: "org", memory_facts: null, ...extra });
+    expect(inheritedActions(e)).toEqual(want);
+  });
+
+  it("the org scope offers its own terms none: the org retires them", () => {
+    expect(inheritedActions(entry({ kind: "entity_type", origin: "org", memory_facts: null }), true)).toEqual([]);
+  });
+});
+
 describe("inheritedActions", () => {
   it.each([
     ["an own term", { origin: "namespace" as const }, []],

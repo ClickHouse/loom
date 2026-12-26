@@ -1807,6 +1807,93 @@ describe("StructureTab team vocabulary", () => {
       ).toEqual(["Follow the seed", "Stop using for memory facts", "Hide in team"]);
     });
 
+    // Fails if a tracker's Structure reads a memory-only panel, which its namespace cannot
+    // answer, or leaves out its vocabulary.
+    it("shows a tracker namespace its vocabulary alone, reading no memory panel", async () => {
+      signIn("admin");
+      render(<StructureTab tracker />);
+      expect(await rowOf("works_at")).toBeInTheDocument();
+      for (const read of [api.listRecordSchemas, api.listCategories]) expect(read).not.toHaveBeenCalled();
+      expect(screen.queryByLabelText("JSON Schema")).toBeNull();
+    });
+
+    // Fails if a reload loses an org admin's scope, or another role's address keeps one it
+    // has no switch for.
+    it("opens the org's vocabulary from the address for an org admin alone", async () => {
+      window.history.replaceState(null, "", "/settings?tab=structure&scope=org");
+      signIn("admin");
+      const whoami = useStore.getState().whoami as WhoAmI;
+      useStore.setState({ whoami: { ...whoami, roles: ["org_admin"] } });
+      render(<StructureTab />);
+      await waitFor(() =>
+        expect(api.listOntology).toHaveBeenCalledWith(
+          expect.objectContaining({ namespace: "_org" }),
+          expect.anything(),
+        ),
+      );
+      expect(screen.getByRole("radio", { name: "Org acme" })).toBeChecked();
+      cleanup();
+      vi.mocked(api.listOntology).mockClear();
+      signIn("admin");
+      render(<StructureTab />);
+      await rowOf("works_at");
+      expect(new URLSearchParams(window.location.search).get("scope")).toBeNull();
+      expect(api.listOntology).not.toHaveBeenCalledWith(
+        expect.objectContaining({ namespace: "_org" }),
+        expect.anything(),
+      );
+    });
+
+    // Fails if a namespace is not told what its org changed, with what each change does
+    // there, or how many more changes the notice leaves out.
+    it("lists the org's latest changes with what each does here", async () => {
+      vi.mocked(api.listOntology).mockResolvedValue({
+        ...vocabulary(term("entity_type", "invoice", { origin: "org", sha256: "absent" })),
+        orgChanges: [
+          {
+            kind: "entity_type",
+            name: "invoice",
+            change: "added",
+            effect: "extraction offers it here",
+            at: new Date().toISOString(),
+            by: "ann",
+          },
+        ],
+        orgChangesTotal: 4,
+      });
+      signIn("admin");
+      render(<StructureTab />);
+      const notice = await screen.findByRole("region", { name: "Changes by org acme" });
+      expect(notice).toHaveTextContent("Org acme changed 4 terms in the last 7 days.");
+      expect(notice).toHaveTextContent("Added invoice: extraction offers it here");
+      expect(notice).toHaveTextContent("by ann");
+      expect(notice).toHaveTextContent("3 more changes are not listed.");
+    });
+
+    // Fails if an org term's row offers Retire, or names the seed where it follows the org.
+    it("offers an org term's copy Follow the org and Hide, never Retire", async () => {
+      listed(
+        term("entity_type", "invoice", {
+          origin: "org",
+          copy_of: "org",
+          sha256: "e".repeat(64),
+        }),
+      );
+      signIn("admin");
+      render(<StructureTab />);
+      const row = await rowOf("invoice");
+      expect(row).toHaveTextContent("Org");
+      expect(row).toHaveTextContent("team's copy: later org changes do not reach it");
+      expect(within(row).queryByRole("button", { name: "Retire invoice" })).toBeNull();
+      // The entity kind is the namespace's own, which a follow of the org term keeps.
+      const menu = await menuOf("invoice");
+      expect(
+        within(menu)
+          .getAllByRole("menuitem")
+          .map((i) => i.textContent),
+      ).toEqual(["Add entity kind", "Follow the org", "Hide in team"]);
+    });
+
     // Fails if Use writes before the person read what it changes, if the confirm says a
     // spelling again apart from the consequence, which names its end, or if its Undo sends
     // the opposite choice where the namespace had made none.

@@ -7018,6 +7018,115 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::OrgModelCallsOutput>, crate::CallFailure> {
         self.call("org.model_calls", &request, options).await
     }
+    /// Call `org.register_ontology`.
+    pub async fn org_register_ontology(
+        &self,
+        request: crate::OrgRegisterOntologyInput,
+    ) -> Result<crate::OrgRegisterOntologyOutput, crate::Error> {
+        self.org_register_ontology_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.register_ontology` with per-request options and metadata.
+    pub async fn org_register_ontology_with_options(
+        &self,
+        request: crate::OrgRegisterOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgRegisterOntologyOutput>, crate::CallFailure> {
+        self.call("org.register_ontology", &request, options).await
+    }
+    /// Call `org.list_ontology`.
+    pub async fn org_list_ontology(
+        &self,
+        request: crate::OrgListOntologyInput,
+    ) -> Result<crate::OrgListOntologyOutput, crate::Error> {
+        self.org_list_ontology_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.list_ontology` with per-request options and metadata.
+    pub async fn org_list_ontology_with_options(
+        &self,
+        request: crate::OrgListOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgListOntologyOutput>, crate::CallFailure> {
+        self.call("org.list_ontology", &request, options).await
+    }
+    /// Call `org.set_inherited_ontology`.
+    pub async fn org_set_inherited_ontology(
+        &self,
+        request: crate::OrgSetInheritedOntologyInput,
+    ) -> Result<crate::OrgSetInheritedOntologyOutput, crate::Error> {
+        self.org_set_inherited_ontology_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.set_inherited_ontology` with per-request options and metadata.
+    pub async fn org_set_inherited_ontology_with_options(
+        &self,
+        request: crate::OrgSetInheritedOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgSetInheritedOntologyOutput>, crate::CallFailure> {
+        self.call("org.set_inherited_ontology", &request, options)
+            .await
+    }
+    /// Call `org.export_ontology`.
+    pub async fn org_export_ontology(
+        &self,
+        request: crate::OrgExportOntologyInput,
+    ) -> Result<crate::NamespaceExportOntologyOutput, crate::Error> {
+        self.org_export_ontology_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.export_ontology` with per-request options and metadata.
+    pub async fn org_export_ontology_with_options(
+        &self,
+        request: crate::OrgExportOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceExportOntologyOutput>, crate::CallFailure> {
+        self.call("org.export_ontology", &request, options).await
+    }
+    /// Call `org.plan_ontology`.
+    pub async fn org_plan_ontology(
+        &self,
+        request: crate::OrgPlanOntologyInput,
+    ) -> Result<crate::OrgPlanOntologyOutput, crate::Error> {
+        self.org_plan_ontology_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.plan_ontology` with per-request options and metadata.
+    pub async fn org_plan_ontology_with_options(
+        &self,
+        request: crate::OrgPlanOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgPlanOntologyOutput>, crate::CallFailure> {
+        self.call("org.plan_ontology", &request, options).await
+    }
+    /// Call `org.apply_ontology`.
+    pub async fn org_apply_ontology(
+        &self,
+        request: crate::OrgApplyOntologyInput,
+    ) -> Result<crate::OrgApplyOntologyOutput, crate::Error> {
+        self.org_apply_ontology_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.apply_ontology` with per-request options and metadata.
+    pub async fn org_apply_ontology_with_options(
+        &self,
+        request: crate::OrgApplyOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgApplyOntologyOutput>, crate::CallFailure> {
+        self.call("org.apply_ontology", &request, options).await
+    }
     /// Call `org.set_retention`.
     pub async fn org_set_retention(
         &self,
