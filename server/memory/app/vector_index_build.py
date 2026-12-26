@@ -13,7 +13,9 @@ version, and the recall check scores the two legs apart.
 
 from __future__ import annotations
 
-from server.core.vectors.index import build
+from collections.abc import Sequence
+
+from server.core.vectors.index import budget, build
 from server.core.vectors.index import state as index_state
 from server.embedding import get_embedder
 from server.erasure.app import saga_steps
@@ -68,3 +70,16 @@ async def graph_rows(org: str, namespace: str) -> int:
     `knowledge.vector_search_set` prices a memory graph by."""
     dim = await index_state.declared_width(MEMORY_INDEX) or settings.embedding_dim
     return await repo.graph_rows(org, namespace, model=_model(), dim=dim)
+
+
+async def graph_bytes(org: str, namespaces: Sequence[str]) -> int:
+    """The loaded bytes the namespaces' graphs take once built, as the build's admission
+    prices a graph: the rows each then holds (`graph_rows`) at the width the index table
+    declares; 0 for none, and while the table declares no index, which builds none. The
+    document index's discovery weighs the memory graphs still to load by it."""
+    if not namespaces:
+        return 0
+    dim = await index_state.declared_width(MEMORY_INDEX)
+    if not dim:
+        return 0
+    return budget.graph_model_bytes([await graph_rows(org, ns) for ns in namespaces], dim)

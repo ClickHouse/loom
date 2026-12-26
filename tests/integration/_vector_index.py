@@ -6,8 +6,9 @@ Postgres authority); and the build's turns for that one namespace, run in the te
 process against the test's stores. Each is called inside `tests.integration._in_process`,
 which connects the client and closes the Postgres pool. `build_until_ready` runs the
 build's turns until the index is `ready`, `build_until` until the state is as a test
-needs it. `audit_due` makes the ready index's hourly audit due at its next turn, and
-`restarted` makes its graphs read as every replica reads them after a restart.
+needs it, and `turn` runs one. `audit_due` makes the ready index's hourly audit due at
+its next turn, and `restarted` makes its graphs read as every replica reads them after a
+restart.
 `ivf_until_ready` runs the `ivf` build's turns for a namespace until it is `ready`: as one
 cluster below the scan threshold, past it once its clusters pass their recall check.
 `ivf_turn` runs one more, and `fills_aged` makes the build's last fill batch two hours
@@ -105,7 +106,7 @@ def _no_waits() -> Iterator[None]:
         vi.MERGE_SETTLE_SECONDS = settle
 
 
-async def _turn(
+async def turn(
     org: str, namespace: str, *, model: str, plane: engine.Plane = build.DOCUMENTS
 ) -> str:
     """One turn of the namespace's build of `plane`, as a pass gives it; what it left the
@@ -138,7 +139,7 @@ async def build_until_ready(
         while vi.READY not in outcomes[-1:] and len(outcomes) < 120:
             if outcomes:
                 await asyncio.sleep(0.5)
-            outcomes.append(await _turn(org, namespace, model=model, plane=plane))
+            outcomes.append(await turn(org, namespace, model=model, plane=plane))
     assert outcomes[-1] == vi.READY, outcomes[-10:]
     return await index_state.build_state(plane.spec, org, namespace)
 
@@ -155,7 +156,7 @@ async def build_until(
     state after one is `done`."""
     with _no_waits():
         for _ in range(120):
-            await _turn(org, namespace, model=model, plane=plane)
+            await turn(org, namespace, model=model, plane=plane)
             state = await index_state.build_state(plane.spec, org, namespace)
             if done(state):
                 return state

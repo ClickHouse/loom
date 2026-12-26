@@ -879,7 +879,7 @@ async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> N
         (
             engine.METHOD_SERVING_EVENT,
             SCOPE,
-            {"index": "chunk_vectors", "method": "hnsw", "recall": 1.0},
+            {"index": "chunk_vectors", "method": "hnsw", "reason": vi.RESET_SET, "recall": 1.0},
         )
     ]
     assert ch.statements(repo.FILL_STAGING)[0] == {
@@ -1054,9 +1054,16 @@ async def test_no_fill_starts_once_the_method_row_is_gone(
     ch.after_fill = None
     await build.run_once()
     assert len(ch.statements(repo.FILL_STAGING)) == 1
-    assert SCOPE not in ch.rows
     # The sweep drops the staging rows of a namespace whose build no longer runs.
     assert ch.staging[SCOPE] == [] and ch.statements(steps_index_vectors.STAGING_DROP_PARTITION)
+    # The row the walk left asks for no graph: the pass takes it to `off` through a drop,
+    # and the sweep deletes the `off` row.
+    assert ch.state().detail["phase"] == vi.PHASE_DROP
+    for _ in range(3):
+        ch.elapse(vi.FILL_TIME_LIMIT_SECONDS)
+        await build.run_once()
+    assert len(ch.statements(repo.FILL_STAGING)) == 1
+    assert SCOPE not in ch.rows
 
 
 async def test_ready_needs_a_catch_up_pass_that_inserts_nothing(ch: _CH) -> None:
@@ -2265,7 +2272,9 @@ async def test_a_build_row_of_the_release_before_the_staging_table_begins_again(
         "reset": 0,
         "model": MODEL,
         "width": WIDTH,
+        "method": vi.HNSW,
         "phase": vi.PHASE_DROP,
+        "began": vi.BEGAN_STAGING,
         vi.STAGING: True,
         vi.SERVING: vi.BRUTE_FORCE,
         vi.STAMPED: True,
@@ -3692,20 +3701,120 @@ async def test_an_erased_writes_reset_rebuilds_an_index_turned_on_again_before_i
 
 
 async def test_a_partition_with_no_method_row_is_dropped(ch: _CH) -> None:
-    """Hourly: index rows of a namespace with no `method` row are dropped, and a
-    `build` row with no `method` row beside it is deleted."""
+    """Hourly: index rows of a namespace with no state row are dropped. A `build` row
+    with no `method` row or reset beside it, which a build wrote after an erasure deleted
+    the state, asks for no graph: the pass takes it to `off` through a drop once no
+    search reads it, and the sweep then deletes the `off` row."""
     ch.add(1)
     ch.index[SCOPE] = _doc(1)  # what a build wrote after an erasure deleted the state
-    ch.rows[(ORG, "gone")] = {**ch._row((ORG, "gone")), "build": vi.BUILDING}
+    gone = (ORG, "gone")
+    ch.rows[gone] = {**ch._row(gone), "build": vi.BUILDING}
+    ch.index[gone] = _doc(3)
     ch.index[(ORG, "kept")] = _doc(2)
     ch.method(vi.BRUTE_FORCE, scope=(ORG, "kept"))
     ch.rows[(ORG, "kept")]["build"] = vi.OFF
 
-    assert await build.run_once() == {"swept": 2}
+    assert await build.run_once() == {"building": 1, "swept": 1}
 
-    assert ch.index == {SCOPE: [], (ORG, "kept"): _doc(2)}
-    assert (ORG, "gone") not in ch.rows
+    assert ch.index == {SCOPE: [], gone: _doc(3), (ORG, "kept"): _doc(2)}
+    left = ch.state(gone).detail
+    assert left["phase"] == vi.PHASE_DROP and "method" not in left
+    ch.elapse(vi.SEARCH_HOLD_SECONDS + vi.STATE_CACHE_SECONDS + 60)
+    assert await build.run_once() == {"off": 1, "swept": 0}
+    assert ch.index == {SCOPE: [], gone: [], (ORG, "kept"): _doc(2)}
+    assert await build.run_once() == {"swept": 1}
+    assert gone not in ch.rows
     assert [c[2] for c in ch.calls if c[0] == "delete"] == [{"org": ORG, "ns": "gone"}]
+
+
+def _asked(ch: _CH, *, method: str = "") -> None:
+    """What the build's discovery writes for a namespace with no `method` override
+    (`method` '' or `default`): a reset with the reason `auto`, then a `queued` row that
+    names `hnsw`."""
+    detail = json.dumps({"method": vi.HNSW, vi.SERVING: vi.BRUTE_FORCE})
+    ch._row(SCOPE).update(
+        method=method, reset=1, reset_reason=vi.RESET_AUTO, build=vi.QUEUED, build_detail=detail
+    )
+
+
+@pytest.mark.parametrize("method", ["", vi.DEFAULT])
+async def test_a_graph_of_the_class_default_is_built_once_it_is_asked_for(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """A namespace with no override whose graph a reset and a `queued` row naming `hnsw`
+    ask for is built as one set to `hnsw` is while the documents default is `hnsw`: every
+    row the build writes names `hnsw`, so its graph stays asked for, and its count and
+    its audit row name the reset's reason."""
+    reasons = _counted(monkeypatch)
+    ch.add(1, 2)
+    _asked(ch, method=method)
+
+    await _until(ch, vi.READY, step_s=120)
+
+    assert reasons == [vi.RESET_AUTO]
+    assert {d.get("method") for _, d, _ in ch.builds} == {vi.HNSW}
+    assert ch.audits[-1][2]["reason"] == vi.RESET_AUTO
+    assert sorted(ch.index[SCOPE]) == sorted(_doc(1) + _doc(2))
+    ch.elapse(60)
+    await build.run_once()
+    assert ch.written()[-1] == vi.READY and ch.state().asks_graph()
+
+
+async def test_the_audit_row_names_why_the_build_began(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build begun with no reset of its own, here over a graph of another model, is
+    counted and audited with the reason it began for, not that of the namespace's
+    newest reset, which the discovery wrote long before."""
+    reasons = _counted(monkeypatch)
+    ch.add(1, 2)
+    _asked(ch)
+    other = {"reset": 1, "model": "another-model", "width": WIDTH, "method": vi.HNSW}
+    ch._row(SCOPE).update(build=vi.READY, build_detail=json.dumps(other))
+
+    await _until(ch, vi.READY, step_s=120)
+
+    assert reasons == [vi.BEGAN_STALE]
+    assert ch.audits[-1][2]["reason"] == vi.BEGAN_STALE
+    assert "began" not in ch.state().detail
+
+
+async def test_a_graph_of_the_class_default_is_turned_off_once_the_default_moves(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Once the documents default is no longer `hnsw`, the build drops the graph of a
+    namespace with no override as it drops one whose method was turned off: a row that
+    names no method, so no search or write reads the graph, then the drop and `off`."""
+    ch.add(1, 2)
+    _asked(ch)
+    await _until(ch, vi.READY, step_s=120)
+    monkeypatch.setattr(settings, "vector_method_default_documents", "codes_first")
+
+    await build.run_once()
+
+    state = ch.state()
+    assert (state.build, state.detail["phase"]) == (vi.BUILDING, vi.PHASE_DROP)
+    assert not state.asks_graph() and ch.index[SCOPE]
+    ch.elapse(vi.SEARCH_HOLD_SECONDS + vi.STATE_CACHE_SECONDS + 60)
+    await build.run_once()
+    assert ch.state().build == vi.OFF and ch.index[SCOPE] == []
+
+
+async def test_a_graph_build_row_with_no_reset_asks_for_nothing(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `queued` row naming `hnsw` with no reset beside it, as a pass leaves behind an
+    erasure that deleted the namespace's state, begins no build: the pass drops what it
+    may hold."""
+    reasons = _counted(monkeypatch)
+    ch.add(1)
+    _asked(ch)
+    ch._row(SCOPE).update(reset=0, reset_reason="")
+
+    await build.run_once()
+
+    assert ch.written() == [vi.BUILDING] and reasons == []
+    assert ch.state().detail["phase"] == vi.PHASE_DROP and ch.statements(repo.FILL_STAGING) == []
 
 
 async def test_a_pass_with_no_indexed_namespace_is_the_state_read(ch: _CH) -> None:
@@ -4366,7 +4475,8 @@ async def test_a_namespace_that_holds_only_postings_rows_changes_no_pass(
     assert await _life(padded) == outcomes
     assert [c[:3] for c in padded.calls] == [c[:3] for c in without.calls]
     assert padded.builds == without.builds and padded.index == without.index
-    assert without.state().build == vi.READY and outcomes[0]["swept"] == 2
+    assert without.state().build == vi.READY and outcomes[0]["swept"] == 1
+    assert (ORG, "gone") not in without.rows
     assert padded.state((ORG, "off")).build == vi.OFF
 
 
@@ -4451,18 +4561,18 @@ async def test_a_build_drops_either_index_table_inside_its_journal_path(
 async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_journal_path(
     monkeypatch: pytest.MonkeyPatch, census_guard: Callable[[Any], None], plane: engine.Plane
 ) -> None:
-    """A `build` row with no `method` row beside it, which a build wrote behind an
-    erasure of the namespace's state, is deleted by the sweep with the erasure step's own
-    statement while the guard refuses a delete outside a journal path that holds the
-    state table. Fails when the delete runs outside the build's path: the sweep raises,
-    and a server counts a governance bypass."""
+    """An `off` build row with no `method` row beside it, which the build left of a row a
+    build wrote behind an erasure of the namespace's state, is deleted by the sweep with
+    the erasure step's own statement while the guard refuses a delete outside a journal
+    path that holds the state table. Fails when the delete runs outside the build's path:
+    the sweep raises, and a server counts a governance bypass."""
     sent = RecordingCH()
     sent.on(f"FROM {plane.spec.index_table} GROUP BY", [])  # no index rows
     sent.on(f"FROM {plane.spec.staging_table} GROUP BY", [])  # no staging rows
     sent.on("system.mutations", [{"is_done": 1}])
     sent.install(monkeypatch)
     census_guard(sent)
-    left = vi.IndexState(ORG, NS, "", 0, 0, False, vi.BUILDING, 0, {}, {})
+    left = vi.IndexState(ORG, NS, "", 0, 0, False, vi.OFF, 0, {}, {})
 
     assert await engine.sweep(plane, [left]) == 1
 
