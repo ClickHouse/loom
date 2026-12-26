@@ -1473,7 +1473,11 @@ not, so the error-rate panel leaves out load shedding. Count refusals by
 `loom.call.outcome`.
 
 Provider and retrieval stages are children of the call span and keep their
-own measured usage; missing usage or price stays unknown.
+own measured usage; missing usage or price stays unknown. A model call is an
+`llm.<stage>` span with one generation span for each request sent, and only a
+request the provider billed carries usage and cost, so sum `gen_ai.usage.cost`
+over generation spans (`gen_ai.operation.name` `chat`) and group by
+`loom.llm.stage`.
 
 ## Related
 
