@@ -338,13 +338,7 @@ async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
         return gap
 
     async def _searchable(
-        org: str,
-        ns: str,
-        through: int,
-        *,
-        owed: int,
-        seqs: list[int],
-        deadline: float | None,
+        org: str, ns: str, through: int, *, owed: int, seqs: list[int], deadline: float | None
     ) -> None:
         waited.append((through, owed, seqs, deadline))
 

@@ -307,13 +307,13 @@ async def _measure(
     and deleted once ClickHouse holds the document) is measured on the stage, with no wait.
     For the other rows the write waits until ClickHouse holds every search document their
     keys' gap revisions owe, then reads ClickHouse's copy: a key published since owes none
-    and is read at once, and one whose vectors follow its answer is not waited for and reads
-    as out of reach (`pg_memory.search_backlog`). Nothing else is waited for: not a copy's
-    memory row, not a retirement of older vectors (it tombstones only the versions below its
-    own), not other keys' revisions. A published row is measured on a vector of its own text
-    alone: empty when ClickHouse holds none, None when it cannot tell
-    (`embeddings.published_vectors`). ProjectionBehindError when the write's admission
-    `deadline` passes first."""
+    and is read at once, and one whose vectors follow its answer is not waited for: it is
+    measured on what ClickHouse holds, out of reach until its document is in
+    (`pg_memory.search_backlog`). Nothing else is waited for: not a copy's memory row, not a
+    retirement of older vectors (it tombstones only the versions below its own), not other
+    keys' revisions. A published row is measured on a vector of its own text alone: empty
+    when ClickHouse holds none, None when it cannot tell (`embeddings.published_vectors`).
+    ProjectionBehindError when the write's admission `deadline` passes first."""
     from server.embedding import get_embedder
 
     model = get_embedder().model_name

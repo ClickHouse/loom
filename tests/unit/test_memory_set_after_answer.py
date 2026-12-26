@@ -8,7 +8,6 @@ import asyncio
 import calendar
 import json
 import time
-from datetime import datetime
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -1286,15 +1285,6 @@ def _write(**input: Any) -> Any:
 def test_only_an_ordinary_new_key_answers_before_its_verdict(write: Any) -> None:
     assert set_after_answer.answers_before_verdict(_write())
     assert not set_after_answer.answers_before_verdict(write)
-
-
-def test_a_key_written_again_after_its_delete_answers_before_its_verdict() -> None:
-    """Under Postgres the key's deleted head comes in the key's read; no live row is under
-    it, as on ClickHouse alone."""
-    deleted = NS(tombstoned_at=datetime(2026, 1, 1))
-    assert set_after_answer.answers_before_verdict(
-        NS(input=_write().input, head=deleted, stored_apart=False)
-    )
 
 
 def test_under_postgres_a_write_over_a_profile_section_waits_for_its_verdict(

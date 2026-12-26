@@ -1632,25 +1632,24 @@ one ClickHouse's copy gives), with no wait: one statement for the measured keys,
 copy is served by the newest earlier stage row of its memory with its content hash
 (`pg_memory.staged_vectors`). A key with no stage row to read waits until ClickHouse holds
 every search document its gap revisions owe, then is measured on ClickHouse's copy, but for
-a revision that owes only its search document with no vectors staged
-(`pg_memory._VECTORS_FOLLOW`): an ordinary new memory's until its step's document is in, or
-one whose stage a crash emptied until the lanes' stub. ClickHouse holds no vector of it
-before then, so it is not waited for and is measured out of reach, and the namespace's
-watermark passes it (`pg_memory.capture`). The delivery that publishes a document deletes
-its stage row, so a key whose document is published finds nothing to wait for and is read at
-once; a key whose stage row is a stub waits for its documents. Nothing else is waited for:
-not a copy's memory row, as the measure reads none, and not a retirement of older vectors,
-which tombstones only the versions below its own, never a newer document's vectors.
-ClickHouse's copy measures a key only on a vector of its newest gap revision's text, told by
-content hash (`embeddings.published_vectors`). A key with no live row of the model, or whose
-live row is a stub or holds another text, has no vector of that text and is no peer, as a
-check reading ClickHouse finds. A revision committed with no search document, such as a
-`namespace.restore`'s rows, leaves its key as it was until its send writes the stub that
-queues it for the embedding worker: the replaced text's vector live, or no live row for a
-key deleted since or new to the namespace. A key deleted after the gap holds no live row
-either, and its delete moved the generation, so the commit writes nothing and judges the
-delete in the next gap. A placeholder hash, on the revision or on the key's live vector,
-proves neither a shared text nor another, so the key has no vector to measure and
+a revision whose commit marked its delivery `vectors_follow` (`pg_memory._VECTORS_FOLLOW`),
+an ordinary new memory's: until its step's document is in ClickHouse holds no vector of it,
+so it is not waited for and is measured out of reach, and the namespace's watermark passes
+it (`pg_memory.capture`). The delivery that publishes a document deletes its stage row, so a
+key whose document is published finds nothing to wait for and is read at once; a key whose
+stage a crash emptied, or whose stage row is a stub, waits for its documents. Nothing else
+is waited for: not a copy's memory row, as the measure reads none, and not a retirement of
+older vectors, which tombstones only the versions below its own, never a newer document's
+vectors. ClickHouse's copy measures a key only on a vector of its newest gap revision's
+text, told by content hash (`embeddings.published_vectors`). A key with no live row of the
+model, or whose live row is a stub or holds another text, has no vector of that text and is
+no peer, as a check reading ClickHouse finds. A revision committed with no search document,
+such as a `namespace.restore`'s rows, leaves its key as it was until its send writes the
+stub that queues it for the embedding worker: the replaced text's vector live, or no live
+row for a key deleted since or new to the namespace. A key deleted after the gap holds no
+live row either, and its delete moved the generation, so the commit writes nothing and
+judges the delete in the next gap. A placeholder hash, on the revision or on the key's live
+vector, proves neither a shared text nor another, so the key has no vector to measure and
 `memory.set` reads its peers anew; a key with no live vector is no peer whatever its hash.
 Other keys' revisions are not waited for, so another writer's unpublished write to another
 key does not hold the wait, which ends with 503 `PROJECTION_BEHIND` at the write's admission

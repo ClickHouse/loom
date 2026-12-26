@@ -108,12 +108,12 @@ _admitted = 0
 
 def answers_before_verdict(w: _SetWrite) -> bool:
     """Whether an embedded write answers once its row is in: a new key (no live row under
-    it, though under Postgres a deleted one may hold its head), stored in the namespace it
-    names (not a labelled write's shadow), no `relations`, under Postgres one that answers
-    at its commit (not over a profile section, `_answers_at_commit`), not pinned, not a
-    proposal, no precondition, a value its excerpt holds whole (no chunks), no ask for the
-    verdict (`wait_for_verdict`, a dry run), and fewer than `memory_set_verdict_steps_max`
-    writes admitted on this process (`_admitted`)."""
+    it; a deleted head counts as none), stored in the namespace it names (not a labelled
+    write's shadow), no `relations`, under Postgres one that answers at its commit (not over
+    a profile section, `_answers_at_commit`), not pinned, not a proposal, no precondition, a
+    value its excerpt holds whole (no chunks), no ask for the verdict (`wait_for_verdict`, a
+    dry run), and fewer than `memory_set_verdict_steps_max` writes admitted on this process
+    (`_admitted`)."""
     input = w.input
     return not (
         (w.head is not None and w.head.tombstoned_at is None)
