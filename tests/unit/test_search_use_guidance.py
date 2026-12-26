@@ -834,6 +834,60 @@ async def test_a_shared_head_hashes_the_body_the_embedding_digest_was_taken_from
 
 
 @pytest.mark.parametrize(
+    ("named", "replacing", "left", "limit", "wait"),
+    [
+        (True, False, 6, None, 1.0),
+        (True, False, 0.8, None, 0.4),
+        (False, True, 0.8, None, 0.4),
+        (True, False, 6, 0.1, 0.1),
+        (False, False, 6, None, guidance.MARK_TIMEOUT_S),
+    ],
+)
+async def test_a_required_head_can_use_half_the_remaining_time(
+    monkeypatch, named, replacing, left, limit, wait
+):
+    """A slow head can remove the requested key altogether. The other
+    guidance reads and an explicit caller limit keep their own bounds."""
+    from server.core import cut_deadline
+
+    waits = []
+
+    async def read(query, *, timeout_s, parked):
+        waits.append(timeout_s)
+        return await query
+
+    async def heads(keys):
+        return {_KEY: _head()}
+
+    monkeypatch.setattr(guidance, "_read_heads", read)
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hit = _hit()
+    if named:
+        hit.score_components["named_match"] = 1
+    options = {} if limit is None else {"timeout_s": limit}
+    with cut_deadline.cut_by(lambda: left):
+        kept = await guidance.attach_search_guidance(
+            _INPUT, [hit], replacing_name=replacing, **options
+        )
+    assert kept == [hit]
+    assert waits == [wait, wait]
+
+
+async def test_a_named_fact_needs_its_head_even_when_time_runs_out(monkeypatch):
+    from server.observability import degradations
+
+    async def heads(keys):
+        raise TimeoutError
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hit = _hit()
+    hit.score_components["named_match"] = 1
+    degradations.begin()
+    assert await guidance.attach_search_guidance(_INPUT, [hit]) == []
+    assert "memory.search: guidance_heads_unread (TimeoutError)" in degradations.current()
+
+
+@pytest.mark.parametrize(
     ("parked", "note"),
     [
         (False, "memory.search: guidance_heads_unread (OSError)"),

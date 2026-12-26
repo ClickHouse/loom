@@ -8,7 +8,7 @@ from collections.abc import Coroutine, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import cut_deadline, label_scope, pg
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import hash_text
 from server.core.naming import is_shadow, target_of
@@ -72,6 +72,8 @@ from server.memory.store.shared import guidance_heads as shared_guidance_heads
 from server.observability import degradations
 
 log = logging.getLogger(__name__)
+
+REQUIRED_HEAD_TIMEOUT_S = 1.0
 
 
 # A parked row the label test reads: a hit, or the stored row itself (`ParkedLabelRow`).
@@ -513,7 +515,7 @@ async def _head_evidence(
     shared_keys: dict[int, tuple[str, str]],
     *,
     label_keys: dict[int, IdentityKey],
-    timeout_s: float,
+    timeout_s: float | None,
     parked: bool,
     replacing_name: bool,
 ) -> tuple[set[int], dict[int, dict[str, Any]], dict[tuple[str, str], dict[str, Any]] | None]:
@@ -521,6 +523,21 @@ async def _head_evidence(
     head holds, and the `loom.shared` heads of `shared_keys` (None when unread). On a
     parked page the heads of `label_keys` are read in the same statement, and every hit is
     tested against the reading caller's label condition (`_label_denied`)."""
+    named = {
+        i
+        for i, hit in enumerate(hits)
+        if _fact_row(hit) and not hit.governed and hit.score_components.get("named_match")
+    }
+    # Replacements are checked after the original names have been read.
+    current_required = bool(named) or replacing_name
+    if timeout_s is None:
+        # A missing head removes the named fact. Leave half the caller's
+        # remaining time for the rest of the page and its evidence.
+        timeout_s = (
+            max(0.0, min(REQUIRED_HEAD_TIMEOUT_S, cut_deadline.left_s() / 2))
+            if current_required
+            else MARK_TIMEOUT_S
+        )
     rows: dict[IdentityKey, dict[str, Any]] | None = None
     shared: dict[tuple[str, str], dict[str, Any]] | None = None
     if keys or shared_keys or label_keys:
@@ -536,13 +553,6 @@ async def _head_evidence(
                 parked=parked,
             ),
         )
-    named = {
-        i
-        for i, hit in enumerate(hits)
-        if _fact_row(hit) and not hit.governed and hit.score_components.get("named_match")
-    }
-    # Replacements are checked after the original names have been read.
-    current_required = bool(named) or replacing_name
     denied_memory, evidence = _memory_evidence(input, hits, keys, rows, parked=parked)
     denied_shared, shared_evidence = _shared_evidence(
         hits, shared_keys, shared, parked=parked, require_current=current_required
@@ -704,7 +714,7 @@ async def attach_search_guidance(
     hits: list[_MemorySearchHit],
     *,
     parked: bool = False,
-    timeout_s: float = MARK_TIMEOUT_S,
+    timeout_s: float | None = None,
     snapshot_only: bool = False,
     same_parked_scope: bool = False,
     reviewed_only: bool = False,
@@ -761,6 +771,8 @@ async def attach_search_guidance(
     authorized = evidence.keys()
     if snapshot_only:
         return [hit for i, hit in enumerate(hits) if i not in denied]
+    if timeout_s is None:
+        timeout_s = MARK_TIMEOUT_S
     copies = {i: key for i, key in shared_keys.items() if i not in denied}
     undecided_copies = await _undecided_copies(input, copies, shared, timeout_s)
     usable = {
