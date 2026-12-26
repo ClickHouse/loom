@@ -591,8 +591,9 @@ flowchart LR
   bw --> ch
   bk --> ch
   gw -.-> ch
-  bk --- shared
-  gk -.- shared
+  gk -.-> ch
+  bw --- shared
+  gw -.- shared
 ```
 
 - **Server processes hold no durable state.** Cross-replica state (revocations, signing
