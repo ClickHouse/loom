@@ -532,19 +532,20 @@ class AsOfAcross:
             sequential_reads_var.set(self._window)
             self._window = None
 
-    async def after(self, *, settled: bool = False) -> dict[str, Any]:
+    async def after(self, *, settled: bool = False, one_build: bool = False) -> dict[str, Any]:
         """The block, made once: one state read of this namespace and the `also` ones,
         unless a fan-out reads them itself (`shipments.Round.reads_after`). `settled`: the
         answer has read no index row since the call's last state read (a build at one head
         reads the state after its rows, `at_stable_head`), so the block is made from that
-        read; a namespace not read after yet is still read. A settled block is judged from
-        the read its first served build started from: rows a retry dropped are not the
-        answer's (`shipments.Round.built`)."""
+        read; a namespace not read after yet is still read. `one_build`: the answer serves
+        one build at one head and no row read before it, so the block is judged from the
+        read that build started from, which a retry moves on; otherwise from the call's
+        first read."""
         if self._made is None:
-            self._made = await self._make(settled)
+            self._made = await self._make(settled, one_build)
         return dict(self._made)
 
-    async def _make(self, settled: bool) -> dict[str, Any]:
+    async def _make(self, settled: bool, one_build: bool) -> dict[str, Any]:
         self.end_window()
         rnd = shipments.current(self.org)
         pending = [
@@ -556,8 +557,8 @@ class AsOfAcross:
             await rnd.settle(pending)
         if self.watch is not None:
             since = self.watch
-            if settled and rnd is not None:
-                since = rnd.built.get(self.ns, since)
+            if one_build and rnd is not None and rnd.covers(self.ns):
+                since = rnd.watch(self.ns)  # a retried build drops its attempt's rows
             block = await index_as_of(self.repo, self.org, self.ns, since=since)
         elif self._early is not None:
             block = await self._early

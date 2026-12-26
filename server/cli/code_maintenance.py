@@ -457,7 +457,7 @@ async def _warm(args: argparse.Namespace) -> int:
     import json as _json
 
     from server.code.app.answers import ask
-    from server.code.app.ask import _head_before
+    from server.code.app.ask import head_before
     from server.code.app.common import resolve_code_thresholds
     from server.code.store.index import CodeRepo
     from server.core import request_work
@@ -506,7 +506,7 @@ async def _warm(args: argparse.Namespace) -> int:
         # Each question is a call of its own, keyed as code.ask keys it: by the index head
         # and, for an entry another Loom instance indexes, the shipment applied last.
         request_work.begin()
-        across, _as_of, head = await _head_before(repo, org, ns)
+        across, _as_of, head = await head_before(repo, org, ns)
         res = await ask(
             repo,
             org,

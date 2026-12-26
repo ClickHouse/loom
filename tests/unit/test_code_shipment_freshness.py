@@ -4,7 +4,9 @@ and nothing about such an entry kept per process (server/code/app/shipments.py).
 
 from __future__ import annotations
 
+import argparse
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -463,6 +465,42 @@ async def test_a_bundle_reads_the_state_twice_built_or_kept(
 
 
 @pytest.mark.asyncio
+async def test_a_bundle_built_again_at_a_new_shipment_is_not_stale(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A shipment applied while a bundle is built has it built again from the read after
+    that build. The bundle serves that second build alone, so its block is judged from
+    the read the second build started from."""
+    from server.code.app import common, read_bundle
+    from tests.unit.code_bundle_fakes import HEAD as BUNDLE_HEAD
+    from tests.unit.code_bundle_fakes import FakeRepo, World, install, py_file
+
+    index_as_of = common.index_as_of
+    world = World()
+    text, units = py_file(["f", "g"])
+    world.add("src/a.py", text, units=units)
+    env = install(monkeypatch, world)
+    monkeypatch.setattr(common, "index_as_of", index_as_of)
+    monkeypatch.setattr(read_bundle, "index_as_of", index_as_of)
+    applied: list[str] = []
+
+    async def state_with_clock(_self: Any, _org: str, namespaces: list[str]) -> Any:
+        applied.append("s2" if applied else "s1")  # s2 is applied during the first build
+        state = {
+            "git_head": {"value": BUNDLE_HEAD, "detail": "", "version": 1},
+            "index_shipment": {"value": applied[-1], "detail": "", "version": 1},
+        }
+        return dict.fromkeys(namespaces, state), 0
+
+    monkeypatch.setattr(FakeRepo, "state_with_clock", state_with_clock, raising=False)
+    monkeypatch.setattr(shipments, "external", lambda _org, _ns: True)
+    _call()
+    out = await env.acall(prefix="src/")
+    assert out.bundle is not None and applied == ["s1", "s2", "s2"]  # one read per build
+    assert out.as_of["commit"] == BUNDLE_HEAD and not out.as_of["stale"]
+
+
+@pytest.mark.asyncio
 async def test_symbol_reads_the_state_once(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.code.api.models_symbol import CodeSymbolInput
     from server.code.app.symbol import handle_code_symbol
@@ -877,12 +915,10 @@ async def test_tests_for_at_the_head_takes_two_state_reads(monkeypatch: pytest.M
 
 @pytest.mark.asyncio
 async def test_warm_keys_each_question_as_code_ask_does(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """`loom code warm` asks each question as a call of its own, with the head and the
     shipment applied last that code.ask keys an abstain by."""
-    import argparse
-
     from server.cli import code_maintenance
     from server.code.app import answers, common
     from server.settings import settings

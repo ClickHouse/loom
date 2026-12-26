@@ -1062,25 +1062,30 @@ async def test_a_snapshot_applied_while_a_draft_is_gathered_gathers_it_again(
     assert shipped.state_reads == 3  # before, then one after each gather
 
 
+@pytest.mark.parametrize("during", ["svc/m0", "svc/m1"])
 async def test_a_tree_drafted_across_a_shipment_is_stale(
-    world: World, shipped: Index, monkeypatch: pytest.MonkeyPatch
+    world: World, shipped: Index, monkeypatch: pytest.MonkeyPatch, during: str
 ) -> None:
-    """A shipment applied while a tree's second module is gathered has that module
-    gathered again, but the first module's draft was gathered before it: the answer's
-    block is stale."""
-    world.index.facts = {"svc": (PUBLIC,), "svc/m0": (PUBLIC,), "svc/m1": (PUBLIC,)}
-    world.index.groups = ["svc/m0", "svc/m1"]
+    """A shipment applied while one of a tree's modules is gathered adds a module and has
+    that one gathered again. The tree listed its modules before the shipment and drafts
+    only those, so the answer's block is stale, whichever module the shipment met."""
+    modules = ["svc/m0", "svc/m1", "svc/m2"]
+    world.index.facts = {"svc": (PUBLIC,), **dict.fromkeys(modules, (PUBLIC,))}
+    world.index.groups = modules[:2]
     gather = shipped.gather
 
     async def across(*args: Any, **kwargs: Any) -> Facts:
         facts = await gather(*args, **kwargs)
-        if args[3].scope.path == "svc/m1":
+        if args[3].scope.path == during and shipped.applied == "batch-1":
             shipped.applied = "batch-2"
+            world.index.groups = modules
         return facts
 
     monkeypatch.setattr(draft_doc_facts, "gather", across)
     out = await _call(path="svc", tree=True)
-    assert shipped.gathered == [HEAD, HEAD, HEAD]
+    uris = ["code-doc:svc/m0", "code-doc:svc/m1", "code-doc-index:svc"]
+    assert [r.source_uri for r in out.documents] == uris and out.remaining == 0
+    assert shipped.gathered == [HEAD] * 3  # the module the shipment met, twice
     assert out.as_of["stale"] and out.as_of["stale_reason"] == "shipment_unfinished"
 
 
