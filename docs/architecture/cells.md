@@ -1819,7 +1819,8 @@ and flips it to C2, and `abort` ends a move before the flip. A cell's processes 
 state of a move on the cell's own `loom.tenancy` row (`server/core/org_move.py`, Postgres
 migration `171_org_move.sql`). [Precopy](#precopy) writes `incoming` at C2, and `moved`
 there when the move is aborted; [apply](#apply) takes C1 through `draining`, `moving` and
-`sealed` to `moved`, and C2 from `incoming` to `held`.
+`sealed` to `moved`, and C2 from `incoming` to `held`. The steps to run are in [move an org
+between cells](../operations/cell-move.md).
 
 | `loom.tenancy.state` | The cell answers the org                                                                                                                             |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1894,15 +1895,18 @@ verification, or what an operator settles before `apply` goes on, named.
 
 - **The directory's record.** `loom_router.moves` (router migration `013_org_moves.sql`)
   holds one row per move: its org, cells, state (`open`, `flipping`, `flipped`, `done`,
-  `aborted`, `reversed`), current owner, every owner it had with its kind (`run` or `abort`)
-  and process tag, and the replaced owners not yet waited for. One unfinished move per org,
-  and `loom_router.move_cells` holds each cell to one move at a time. Opening locks the
-  org's name, its directory row and both cells' rows, refuses an org that is not active or
-  not placed on the source, a cell that is not serving, a closed or full target, and adds
-  the org to the target's `placed`; an abort takes it back. A takeover names the owner it
+  `aborted`, `reversed`), current owner, every owner it had with its kind (`run`, `abort`,
+  `remove`, `restore` or `recover`) and process tag, and the replaced owners not yet waited
+  for; router migration `014_org_move_removal.sql` adds the recorded backups, removal's
+  start and the restores that stopped the move. One unfinished move per org, and
+  `loom_router.move_cells` holds each cell to one move at a time. Opening locks the org's
+  name, its directory row and both cells' rows, refuses an org that is not active or not
+  placed on the source, a cell that is not serving, a closed or full target, and adds the
+  org to the target's `placed`; an abort takes it back. A takeover names the owner it
   replaces; an abort's owner is replaced by no run, and only it aborts or releases. The
-  operator routes live under `/cells/v1/operator/moves` (open, list, read, and a move's
-  `owner`, `waited`, `org`, `flipping`, `flipped`, `abort` and `release`), refused 404
+  operator routes live under `/cells/v1/operator/moves` (open, list, read, `recovery`,
+  `placed`, `arrivals`, and a move's `owner`, `waited`, `org`, `flipping`, `flipped`,
+  `abort`, `release`, `backed-up`, `removing`, `done` and `restored`), refused 404
   `NO_SUCH_MOVE` or 409 `MOVE_REFUSED`. Every change writes an audit row. A placement
   changes only by an `UPDATE` of its cell while a `flipping` move of the org names both
   cells and the transaction's `loom_router.move_owner` is that move's owner;
@@ -2040,9 +2044,68 @@ transaction of C1's database that holds an xid or a snapshot from before the ste
   databases on one Postgres server and one ClickHouse server, an org of 1M rows (100,000 in
   Postgres, 900,000 in ClickHouse) paused writes for 64 s and every call for 4 s; `apply`
   took 83 s.
-- **Not in this build.** C1's copy stays until a removal deletes it, and nothing yet writes
-  C1's `org.move_out` anchor; a restore of either cell while a move names it, the reverse
-  move and the operations runbook come with removal.
+- **Not in this build.** The reverse move (`precopy --to` the source while it still holds
+  its copy) is not built: an org goes back by a new move once removal has ended the first.
+
+### Removal
+
+C1 keeps its copy of the org, sealed under its `moved` row, until a backup of C2 holds the
+copy. `loom cell move backed-up` records C2's backups on the flipped move: the Postgres base
+backup's label and start, and the ClickHouse backup's start, each from the backup's own
+metadata. The router refuses a start before an hour past the flip (T), when the copy's last
+inserts and merges may still be landing, and a start in the future. `loom cell move remove`
+(`server/cli/cell_move_remove.py`, run with C2's configuration and C1's `--source-env`)
+then:
+
+1. takes the move over under a `remove` owner and writes it on C1's `moved` row and C2's
+   `held` row;
+2. writes C1's `org.move_out` audit row, once: the move, C2, T, and for each UTC day of the
+   org's audit rows at C1 before T their distinct count and digest, read on every replica;
+3. records its start at the router (`removing`): from here C1's copy is no longer whole;
+4. deletes the org's rows at C1 from every table the inventory copies or classes `drained`,
+   `coord` or `cache`, by org, Postgres in batches, `code_repos` and `namespaces` after the
+   ClickHouse statements, then the org's move records and its `loom.orgs` row. Before each
+   batch and statement it reads C2's row: anything but `held` under the move and the
+   removal's owner stops it (exit 5), since a restore of C2 seals that row;
+5. proves C1 empty: no removed table, refresh target or table whose rows refuse a move at
+   `plan` holds a row of the org on any replica, nor does any table with an `org` column the
+   inventory does not name. A refresh target empties at its next refresh, so a removal that
+   stops on one runs again after it;
+6. deletes the org's `erasure_ledger` rows at C1, last;
+7. drops C1's constraints of the move, clears C1's `move_id`, clears C2's `move_id`,
+   `source_residue` and the move's unit records, and ends the move `done`, which frees both
+   cells.
+
+C1 keeps its `moved` row (a call there answers 409 `WRONG_CELL` naming C2), its audit trail
+and governance outbox, ClickHouse's erasure ledgers and its `usage_meter` rows to their TTL.
+Every step is one a re-run finds done or does again.
+
+### Restoring a cell a move names
+
+`loom cell restore` brings back a cell's tenancy rows, move records and constraints as of
+its backup (`server/cli/cell_restore_moves.py`).
+
+- **A move names the cell.** The restore writes a `restore` owner on the router's move
+  (`recovery`), seals the org's row at the cell under the move and that owner, and records
+  the row as it came back and the restored points (`--postgres-point`, `--clickhouse-point`)
+  on the move. From then the router refuses every owner but a `recover`'s, so `apply`,
+  `abort`, `backed-up` and `remove` stop, and the restore names `loom cell move recover
+  --org X`. `recover` (`server/cli/cell_move_recover.py`) ends a move that was `open` as
+  `abort` does, C1 staying the authority. For a `flipping` or `flipped` move C2 becomes or
+  stays the authority: it holds the copy when its restored row came back `held` under the
+  move and its ClickHouse point lies an hour or more past T; otherwise `recover` copies the
+  org from C1 again, whole, since C1 has taken no write of it since its seal. Once removal
+  has started C1's copy is not whole, and `recover` stops naming the backup to restore C2
+  from instead.
+- **No move names the cell.** Every move it took part in has ended, so each org's row
+  follows its placement: `held` with no move columns where the org is placed on the cell,
+  and `moved` to the cell it is placed on elsewhere, with removal's deletes and ledger
+  deletes run at the cell. An org placed nowhere refuses as before. The restore refuses
+  while an org placed on the cell arrived by a move whose flip lies less than an hour before
+  the earliest restored point, or at any time when no point is given, unless `--accept-loss`
+  names the org: such a backup may lack the copy.
+- In both cases it drops every move constraint (`loom_out_*`) and deletes the move records
+  of every move but the stopped one.
 
 ## The org directory
 
@@ -3108,9 +3171,11 @@ configuration or follow the normal configuration update procedure before startin
 The first cell can still hold orgs that attach has not placed yet, even after it records
 `enforced`: attach records directory enforcement before completing the placement batches.
 While it is `attaching` and the sole directory cell, restore preserves and reports those
-tenancy rows and directs the operator to resume attach. A serving cell, a later cell, or a
-cell with another registered cell refuses an unexpected local tenancy row. It neither
-creates a placement from restored content nor deletes an extra row.
+tenancy rows and directs the operator to resume attach. On a serving cell, a later cell, or
+a cell with another registered cell, a local tenancy row of an org placed elsewhere becomes
+`moved` with that org's rows deleted, and one of an org placed nowhere refuses ([restoring a
+cell a move names](#restoring-a-cell-a-move-names)). It never creates a placement from
+restored content.
 
 Run with the cell's own `LOOM_CELL` and `LOOM_CELL_ROUTER_TOKEN`, the command then reads the
 router's org feed into the restored `loom.orgs`, so an org suspended or deleted since the

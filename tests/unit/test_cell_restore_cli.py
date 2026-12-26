@@ -370,6 +370,15 @@ def test_router_refusal_after_the_claim_names_the_rerun(monkeypatch, capsys):
     )
 
 
+def _no_moves(monkeypatch):
+    """No move names the cell and none settles a row (tests/unit/test_cell_restore_moves.py)."""
+
+    async def moves(self):
+        self.settle = SimpleNamespace(leftovers=AsyncMock(return_value=[]), held=0, moved=[])
+
+    monkeypatch.setattr(cell_restore.Restore, "moves", moves)
+
+
 @pytest.mark.parametrize(
     "restarted", [{**descriptor(), "bucket": "different"}, {**descriptor(), "placed": 2}]
 )
@@ -381,6 +390,7 @@ def test_a_configuration_change_on_restart_reports_partly_restored(monkeypatch, 
 
     rows = {"mode": "enforced", "own": None}
     monkeypatch.setattr(stores, "nonces", AsyncMock())
+    _no_moves(monkeypatch)
     monkeypatch.setattr(cell_restore.Restore, "copy", AsyncMock())
     monkeypatch.setattr(cell_restore.Restore, "compare", AsyncMock(return_value=0))
     monkeypatch.setattr(local, "state", AsyncMock(return_value=rows))

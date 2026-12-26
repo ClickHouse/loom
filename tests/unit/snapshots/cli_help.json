@@ -4605,8 +4605,8 @@
   "options: -h, --help show this help message and exit --cell CELL This cell's name (LOOM_CELL) --org ORG The org to place --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
  ],
  "loom cell move": [
-  "usage: loom cell move [-h] {plan,precopy,apply,abort,status} ...",
-  "positional arguments: {plan,precopy,apply,abort,status} plan Check what moving the org needs; change nothing. precopy Open or take over the move and copy the org's rows. apply Fence the org at its cell, copy what changed and flip it here. abort End the org's open or flipping move and delete its copy here. status Print the org's moves and this cell's copied units.",
+  "usage: loom cell move [-h] {plan,precopy,apply,abort,status,backed-up,remove,recover} ...",
+  "positional arguments: {plan,precopy,apply,abort,status,backed-up,remove,recover} plan Check what moving the org needs; change nothing. precopy Open or take over the move and copy the org's rows. apply Fence the org at its cell, copy what changed and flip it here. abort End the org's open or flipping move and delete its copy here. status Print the org's moves and this cell's copied units. backed-up Record this cell's backups once the org flipped here. remove Delete the org's copy at its earlier cell and end the move. recover End the org's move after a restore of either cell.",
   "options: -h, --help show this help message and exit"
  ],
  "loom cell move plan": [
@@ -4629,6 +4629,18 @@
   "usage: loom cell move status [-h] --org ORG [--router ROUTER]",
   "options: -h, --help show this help message and exit --org ORG The org to move --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
  ],
+ "loom cell move backed-up": [
+  "usage: loom cell move backed-up [-h] --org ORG --to TO [--router ROUTER] --postgres-start POSTGRES_START --postgres-backup POSTGRES_BACKUP --clickhouse-start CLICKHOUSE_START",
+  "options: -h, --help show this help message and exit --org ORG The org to move --to TO This cell's name (LOOM_CELL) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL) --postgres-start POSTGRES_START When this cell's Postgres base backup started, from its own metadata --postgres-backup POSTGRES_BACKUP The label of that Postgres base backup --clickhouse-start CLICKHOUSE_START When this cell's ClickHouse backup started: the earliest start among the backups that cover every database a move copies"
+ ],
+ "loom cell move remove": [
+  "usage: loom cell move remove [-h] --org ORG --to TO --source-env SOURCE_ENV [--router ROUTER]",
+  "options: -h, --help show this help message and exit --org ORG The org to move --to TO This cell's name (LOOM_CELL) --source-env SOURCE_ENV The env file of the cell that holds the org (the user's own, mode 0600) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
+ ],
+ "loom cell move recover": [
+  "usage: loom cell move recover [-h] --org ORG --to TO --source-env SOURCE_ENV [--router ROUTER]",
+  "options: -h, --help show this help message and exit --org ORG The org to move --to TO This cell's name (LOOM_CELL) --source-env SOURCE_ENV The env file of the cell that holds the org (the user's own, mode 0600) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
+ ],
  "loom cell prepare": [
   "usage: loom cell prepare [-h] --cell CELL --host HOST --credential-sha256 SHA256 [--probe-url PROBE_URL] [--upstream-url UPSTREAM_URL] [--wait WAIT] [--router ROUTER]",
   "options: -h, --help show this help message and exit --cell CELL This cell's name (LOOM_CELL) --host HOST The host the cell serves its orgs at --credential-sha256 SHA256 The sha256 of the cell's router credential (`loom cell credential new`) --probe-url PROBE_URL A later cell's probe listener address (not the first's) --upstream-url UPSTREAM_URL A later cell's internal main-port origin (with --probe-url) --wait WAIT Seconds to retry a busy or unreachable probe listener --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
@@ -4638,8 +4650,8 @@
   "options: -h, --help show this help message and exit --cell CELL This cell's name (LOOM_CELL) --wait WAIT Seconds of wall time the waits share; 0 runs one try of each, with no retry --scan-budget SCAN_BUDGET Seconds one full org scan may take --dry-run Run the refusals and the scan and print what would be placed; keep cell state, tenancy triggers and placements unchanged. Command participation is still recorded (the router's own begin refusals do not run) --ch-allow-user CH_ALLOW_USER A ClickHouse user that may write the configured databases --ch-allow-user-directory CH_ALLOW_USER_DIRECTORY A ClickHouse user directory the check cannot read --ch-allow-object CH_ALLOW_OBJECT A ClickHouse object (db.name) that writes the databases --ch-allow-replica CH_ALLOW_REPLICA A replica outside the cluster (db.table:replica) --pg-allow-role PG_ALLOW_ROLE A Postgres role that may make an org held (the servers' role) --revoke-unprovisioned Cut off pre-attach tokens of unprovisioned subjects; dry-run never revokes --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL)"
  ],
  "loom cell restore": [
-  "usage: loom cell restore [-h] --cell CELL [--router ROUTER] [--wait WAIT]",
-  "options: -h, --help show this help message and exit --cell CELL This cell's name (LOOM_CELL) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL) --wait WAIT Total repair deadline in seconds (default: 300)"
+  "usage: loom cell restore [-h] --cell CELL [--router ROUTER] [--wait WAIT] [--postgres-point POSTGRES_POINT] [--clickhouse-point CLICKHOUSE_POINT] [--accept-loss ORG]",
+  "options: -h, --help show this help message and exit --cell CELL This cell's name (LOOM_CELL) --router ROUTER The router's URL (default: LOOM_CELL_ROUTER_URL) --wait WAIT Total repair deadline in seconds (default: 300) --postgres-point POSTGRES_POINT The time the restored Postgres backup holds every commit up to (ISO 8601 with its offset): a move of an org here is judged by it --clickhouse-point CLICKHOUSE_POINT When the restored ClickHouse backup started (ISO 8601 with its offset) --accept-loss ORG An org moved here whose writes since its move this restore may lose; repeat for each"
  ],
  "loom cell update": [
   "usage: loom cell update [-h] --cell CELL [--config CONFIG | --finish | --revert | --probe-url PROBE_URL] [--revoke-unprovisioned] [--router ROUTER] [--wait WAIT]",

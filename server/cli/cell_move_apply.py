@@ -654,13 +654,13 @@ async def flip(run: Run, flipping: dict[str, Any]) -> dict[str, Any]:
     re-run finds done or does again."""
     await write_registry(run, flipping["org_row"])
     await _raise_task_seq(run)
-    switched = await switch(run)
+    switched = await switch(run.cells, run.move)
     run.pause.stop()
-    await _move_in(run)
+    await move_in(run.cells, run.move)
     flipped = await run.directory.call(
         "POST", f"/{run.move.move_id}/flipped", {"owner": run.move.owner}
     )
-    await _moved(run, flipping["peer_host"])
+    await moved(run.cells, run.move, flipping["peer_host"])
     return {"switched": switched, "state": flipped["state"]}
 
 
@@ -706,13 +706,13 @@ async def _raise_task_seq(run: Run) -> None:
     await run.cells.target_pg.fetchval(pg_tasks.RAISE_SEQ, floor)
 
 
-async def switch(run: Run) -> bool:
+async def switch(cells: move.Cells, the: copy.Move, frm: tuple[str, ...] = ("incoming",)) -> bool:
     """9c: one C2 transaction, once every C2 reader row acknowledges the org's registry
-    row: C2's row `held`, the org's cache generations bumped. False when a re-run finds it
-    done."""
-    conn, org = run.cells.target_pg, run.org
+    row: C2's row `held` from a state of `frm`, the org's cache generations bumped. False
+    when a re-run finds it done."""
+    conn, org = cells.target_pg, the.org
     found = await _row(conn, org)
-    if found["state"] == org_move.HELD and found["move_id"] == run.move.move_id:
+    if found["state"] == org_move.HELD and found["move_id"] == the.move_id:
         return False
     said = 0.0
     while True:
@@ -727,17 +727,18 @@ async def switch(run: Run) -> bool:
                 status = await conn.execute(
                     "UPDATE loom.tenancy SET state = 'held', peer_cell = $3, peer_host = NULL, "
                     "source_residue = true, change_seq = $1, state_at = now() "
-                    "WHERE org = $2 AND state = 'incoming' AND move_id = $4 AND owner = $5",
+                    "WHERE org = $2 AND state = ANY($6::text[]) AND move_id = $4 AND owner = $5",
                     seq,
                     org,
-                    str(run.cells.source.cell),
-                    run.move.move_id,
-                    run.move.owner,
+                    str(cells.source.cell),
+                    the.move_id,
+                    the.owner,
+                    list(frm),
                 )
                 if status != "UPDATE 1":
                     raise Blocked(
-                        f"C2's row of {org!r} is no longer `incoming` under this run: an abort "
-                        "or another run took it; read `loom cell move status`"
+                        f"C2's row of {org!r} is no longer {' or '.join(frm)} under this run: an "
+                        "abort or another run took it; read `loom cell move status`"
                     )
                 notices = await pg_generations.bump(conn, org, FLIP_GENERATIONS)
                 break
@@ -750,38 +751,40 @@ async def switch(run: Run) -> bool:
     return True
 
 
-async def _move_in(run: Run) -> None:
+async def move_in(cells: move.Cells, the: copy.Move) -> None:
     """An `org.move_in` row in C2's audit trail of the org, naming the move and C1, written
     once."""
     from server.observability import audit
 
-    loom_db = run.cells.databases()[1]["loom"]
-    found = await run.cells.target_ch.query_all(
+    loom_db = cells.databases()[1]["loom"]
+    found = await cells.target_ch.query_all(
         f"SELECT count() AS n FROM {loom_db}.audit_log WHERE org = {{org:String}} "
         "AND event_type = {e:String} AND request_id = {m:String}",
-        {"org": run.org, "e": MOVE_IN, "m": run.move.move_id},
+        {"org": the.org, "e": MOVE_IN, "m": the.move_id},
     )
     if found and int(found[0]["n"]):
         return
     await audit.emit_strict(
         MOVE_IN,
-        org=run.org,
+        org=the.org,
         namespace="-",
-        actor=f"cli:cell move {run.move.move_id}",
-        subject={"move_id": run.move.move_id, "from_cell": str(run.cells.source.cell)},
-        request_id=run.move.move_id,
-        ch=run.cells.target_ch,
+        actor=f"cli:cell move {the.move_id}",
+        subject={"move_id": the.move_id, "from_cell": str(cells.source.cell)},
+        request_id=the.move_id,
+        ch=cells.target_ch,
     )
 
 
-async def _moved(run: Run, peer_host: str) -> None:
-    """10: C1's row `sealed -> moved`, naming C2 and the org's host there."""
+async def moved(
+    cells: move.Cells, the: copy.Move, peer_host: str, frm: tuple[str, ...] = ("sealed",)
+) -> None:
+    """10: C1's row from a state of `frm` to `moved`, naming C2 and the org's host there."""
     await write_state(
-        run.cells.source_pg,
-        run.org,
-        run.move.move_id,
-        run.move.owner,
-        ("sealed",),
+        cells.source_pg,
+        the.org,
+        the.move_id,
+        the.owner,
+        frm,
         "moved",
         {"peer_cell": settings.cell, "peer_host": peer_host},
     )
@@ -895,7 +898,7 @@ async def apply(
     result: dict[str, Any] = {"org": org, "move_id": the.move_id, "owner": the.owner}
     if taken["state"] == "flipped":
         info = await directory.call("GET", f"/{the.move_id}/org")
-        await _moved(run, info["peer_host"])
+        await moved(cells, the, info["peer_host"])
         return {**result, "state": "flipped"}
     if taken["state"] == "open":
         try:

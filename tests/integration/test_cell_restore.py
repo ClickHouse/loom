@@ -135,19 +135,24 @@ async def test_first_attaching_sole_cell_keeps_not_yet_placed_orgs(cell_db, mode
     descriptor = desc(mode=mode, state="attaching")
     held = local.LocalTenancy(conn)
     await held.compare(["b"], descriptor, last=True)
-    assert held.extra == 2
+    assert held.extra == ["a", "z"]
+    assert local.resume_attach(descriptor)
     assert await conn.fetchval("SELECT count(*) FROM loom.tenancy") == 3
 
 
 @pytest.mark.parametrize(
     "change", [{"state": "serving"}, {"is_first": False}, {"sole_cell": False}]
 )
-async def test_serving_later_or_nonsole_cell_refuses_unknown_local_tenancy(cell_db, change):
+async def test_serving_later_or_nonsole_cell_settles_unknown_local_tenancy(cell_db, change):
+    # Such a cell keeps no row the directory lacks: restore settles each by its placement
+    # (server/cli/cell_restore_moves.py), refusing an org placed nowhere.
     conn = cell_db
     await conn.execute("INSERT INTO loom.tenancy(org) VALUES('unknown')")
     descriptor = {**desc(state="attaching"), **change}
-    with pytest.raises(ValueError, match="permanent placements"):
-        await local.LocalTenancy(conn).compare([], descriptor, last=True)
+    held = local.LocalTenancy(conn)
+    await held.compare([], descriptor, last=True)
+    assert held.extra == ["unknown"]
+    assert not local.resume_attach(descriptor)
 
 
 async def test_noop_tenancy_batch_is_marked_and_durable(cell_db):

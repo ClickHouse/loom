@@ -1995,6 +1995,13 @@ def build_app(router: Router | None = None) -> Starlette:
             Route(f"{moves_at}/{{move}}/flipped", move_routes.flipped, methods=["POST"]),
             Route(f"{moves_at}/{{move}}/abort", move_routes.abort, methods=["POST"]),
             Route(f"{moves_at}/{{move}}/release", move_routes.release, methods=["POST"]),
+            Route(f"{moves_at}/{{move}}/backed-up", move_routes.backed_up, methods=["POST"]),
+            Route(f"{moves_at}/{{move}}/removing", move_routes.removing, methods=["POST"]),
+            Route(f"{moves_at}/{{move}}/done", move_routes.done, methods=["POST"]),
+            Route(f"{moves_at}/{{move}}/restored", move_routes.restored, methods=["POST"]),
+            Route(f"{moves_at}/recovery", move_routes.recovery, methods=["POST"]),
+            Route(f"{moves_at}/placed", move_routes.placed, methods=["POST"]),
+            Route(f"{moves_at}/arrivals", move_routes.arrivals, methods=["POST"]),
             Route(
                 "/cells/v1/operator/cells/{cell}/administration",
                 router.administration_cells,

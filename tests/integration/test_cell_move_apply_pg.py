@@ -271,7 +271,7 @@ async def test_the_flip_writes_c2s_registry_row_and_switches_once_c2s_readers_re
             "VALUES ('c2-reader', now(), $1, 30)",
             row["change_seq"] - 1,
         )
-        switch = asyncio.create_task(apply.switch(run))
+        switch = asyncio.create_task(apply.switch(run.cells, run.move))
         await asyncio.sleep(1.5)
         assert not switch.done() and await _state(c2) == "incoming"
         await c2.execute("UPDATE loom.cell_readers SET orgs_seq = $1", row["change_seq"])
@@ -286,7 +286,7 @@ async def test_the_flip_writes_c2s_registry_row_and_switches_once_c2s_readers_re
         assert [r["kind"] for r in kinds] == sorted(apply.FLIP_GENERATIONS)
         assert len(sent) == 1 and len(sent[0]) == len(apply.FLIP_GENERATIONS)
         # A re-run finds the switch done, and writes the registry row no more.
-        assert await apply.switch(run) is False
+        assert await apply.switch(run.cells, run.move) is False
         await apply.write_registry(other, org_row)
 
 
@@ -296,6 +296,7 @@ class _Directory:
     def __init__(self) -> None:
         self.move = {
             "move_id": MOVE.move_id,
+            "org": "x",
             "state": "flipping",
             "owner": MOVE.owner,
             "from_cell": "eu-1",

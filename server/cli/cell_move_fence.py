@@ -211,6 +211,19 @@ async def shown(c1: Side, databases: Iterable[str], move_id: str) -> dict[str, s
     return found
 
 
+async def moves_shown(c1: Side, databases: Iterable[str]) -> set[str]:
+    """The id prefix of every move whose constraint some server of the cell shows: what
+    `drop` takes for a move whose full id the cell no longer records."""
+    rows = await c1.client.query_all(
+        f"SELECT DISTINCT create_table_query AS q FROM {c1.system('tables')} "
+        "WHERE database IN {dbs:Array(String)} AND position(create_table_query, 'loom_out_') > 0",
+        {"dbs": sorted(set(databases))},
+        settings=c1.read_settings,
+    )
+    pattern = re.compile(r"CONSTRAINT `?loom_out_([0-9a-f]{12})_")
+    return {m for r in rows for m in pattern.findall(str(r["q"]))}
+
+
 async def drop(c1: Side, databases: Iterable[str], move_id: str, seconds: float) -> None:
     """Drop every constraint of the move's runs from the source's tables, again until no
     server shows one; FenceFailed past `seconds`."""
