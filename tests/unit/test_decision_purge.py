@@ -20,6 +20,7 @@ from server.core.datetimes import UNIX_EPOCH
 from server.knowledge.app import resting_documents
 from server.memory.app import decision_purge as app
 from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.domain.vector_index import MEMORY_CHUNK_INDEX
 from server.memory.store import decision_purge as store
 from server.memory.store import pg_memory
 from tests.unit.ch_fake import RecordingCH
@@ -139,6 +140,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     async def delete_embeddings(org: str, ns: str, keys: list[str], **kw: Any) -> None:
         note(f"embeddings:{kw['vectors']}")
+
+    async def request_index_purge(spec: Any, org: str, ns: str, **kw: Any) -> None:
+        assert spec is MEMORY_CHUNK_INDEX
+        note(f"chunk_vectors:{kw['vectors']}")
 
     async def delete_rows(
         org: str, ns: str, keys: list[str], ids: dict, records: list, **kw: Any
@@ -306,6 +311,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         "shared_keys": shared_keys,
         "delete_embeddings": delete_embeddings,
         "delete_rows": delete_rows,
+        "request_index_purge": request_index_purge,
         "graph_owned_only": graph_owned_only,
         "delete_graph": delete_graph,
         "delete_links": delete_links,
@@ -468,6 +474,8 @@ async def test_the_deletes_run_inside_the_fence_and_the_rest_outside(world: _Wor
         "sends@fence",
         "embeddings:window@fence",
         "rows@fence",
+        # The chunk index's purge, once the chunks it copies are gone.
+        "chunk_vectors:window@fence",
         "graph_owned_only@fence",
         "graph_delete@fence",
         "graph_owned_only@fence",

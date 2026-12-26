@@ -3571,7 +3571,10 @@ the setting, and need the `knowledge_vector_index` and `memory_vector_index` wor
 running. Before rolling back below migration 444, also wait until
 `SELECT count() FROM loom.chunk_vectors_staging` and
 `SELECT count() FROM loom.memory_vectors_staging` answer 0: the build before does not
-know the staging tables, and its erasure does not reach them (rule 886). The chosen
+know the staging tables, and its erasure does not reach them (rule 886). Before rolling
+back below migration 458, also wait until `SELECT count() FROM loom.memory_chunk_vectors`
+and `SELECT count() FROM loom.memory_chunk_vectors_staging` answer 0: the build before
+does not know them, and its erasure does not reach them (rule 922). The chosen
 methods stay stored, and each index is built again once the newer build serves alone
 and the budget is unset ([rolling upgrades](../architecture/rolling-upgrades.md),
 rules 141 and 173). A rollback to a build that has the indexes but not the memory budget
