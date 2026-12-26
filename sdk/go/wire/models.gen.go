@@ -6502,6 +6502,7 @@ type ContextPackInput struct {
 	ProcedureExploreRate Optional[float64] `json:"procedure_explore_rate,omitempty"`
 	TokenBudget          *int64            `json:"token_budget,omitempty"`
 	TopK                 *int64            `json:"top_k,omitempty"`
+	SnippetChars         Optional[int64]   `json:"snippet_chars,omitempty"`
 	ExcludeKeys          *[]string         `json:"exclude_keys,omitempty"`
 	ReadScope            *string           `json:"read_scope,omitempty"`
 	NamespaceScope       Optional[string]  `json:"namespace_scope,omitempty"`
@@ -21164,6 +21165,7 @@ type MemorySearchInput struct {
 	Until                         Optional[string]   `json:"until,omitempty"`
 	EntityType                    Optional[string]   `json:"entity_type,omitempty"`
 	Coverage                      *string            `json:"coverage,omitempty"`
+	SnippetChars                  Optional[int64]    `json:"snippet_chars,omitempty"`
 	IncludePerItem                json.RawMessage    `json:"include_per_item,omitempty"`
 }
 

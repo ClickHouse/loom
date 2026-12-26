@@ -150,6 +150,189 @@ async def _run(env: SimpleNamespace, **overrides: Any):
     return await handle_memory_search(_input(**overrides))
 
 
+async def test_snippets_read_the_matched_revision_past_the_clip(search_env, monkeypatch):
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+    from server.memory.app.search import guidance
+    from server.memory.domain.excerpt import build_excerpt
+    from server.memory.store import MemoryRow
+
+    value = (
+        "General guidance. " * 90
+        + "Use retry_delay in src/net.py. Added yesterday. "
+        + "Other notes. " * 50
+    )
+    clip = build_excerpt(value, memory_key="network")
+    hit = replace(
+        _svc_hit("network", sim=0.95),
+        content_excerpt=clip,
+        identity=("a", "-", "-"),
+        version=42,
+        row_namespace="ns",
+        temporal_anchor="2024-05-13",
+    )
+    search_env.hits = [hit]
+
+    async def heads(keys):
+        return {key: {"version": 42, "status": "active"} for key in keys}
+
+    async def bodies(identity, keys, **kwargs):
+        return [
+            MemoryRow.model_construct(
+                **identity.model_dump(), memory_key="network", value=value, version=version
+            )
+        ]
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", bodies)
+    version = 42
+    args = {"query": "src/net.py retry_delay", "recipe": "fast"}
+    plain = await _run(search_env, **args)
+    assert plain.results[0].content_excerpt == clip
+    focused = await _run(search_env, snippet_chars=80, **args)
+    assert focused.retrieval_work["llm_calls_total"] == 0
+    assert focused.results[0].rank_score == plain.results[0].rank_score
+    excerpt = focused.results[0].content_excerpt
+    assert "Use retry_delay in src/net.py." in excerpt
+    assert len(excerpt) <= 80
+    assert excerpt.startswith("…") and excerpt.endswith("…")
+
+    monkeypatch.setattr("server.settings.settings.memory_search_excerpt_chars", 80)
+    shorter = await _run(search_env, snippet_chars=500, bodies="excerpt", **args)
+    assert "Use retry_delay in src/net.py." in shorter.results[0].content_excerpt
+    assert len(shorter.results[0].content_excerpt) <= 80
+
+    pack = await handle_context_pack(
+        ContextPackInput(
+            org="o",
+            namespace="ns",
+            agent="a",
+            query=args["query"],
+            snippet_chars=150,
+            only_sections=["memories"],
+        )
+    )
+    assert "retry_delay" in pack.rendered and "2024-05-13" in pack.rendered
+    assert "yesterday" not in pack.rendered
+
+    version = 43
+    changed = await _run(search_env, snippet_chars=80, **args)
+    assert changed.results[0].content_excerpt == clip[:79] + "…"
+
+
+@pytest.mark.parametrize("same", [True, False])
+async def test_snippets_keep_a_late_match_on_a_parked_page_and_resolve_dates(monkeypatch, same):
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.search.output import _shape_page_hits
+    from server.memory.app.search_pages import parked_row, unparked
+    from server.memory.domain.excerpt import build_excerpt
+    from server.memory.store import MemoryRow
+
+    value = "General guidance. " * 90 + "Yesterday we fixed retry_delay."
+    digest = "a" * 64
+    hit = _MemorySearchHit(
+        memory_key="network",
+        memory_type="semantic",
+        content_excerpt=build_excerpt(value, memory_key="network"),
+        temporal_anchor="2024-05-13",
+        version=42,
+        distance=0.1,
+        similarity=0.9,
+        rank_score=1.0,
+    )
+    hit._row_identity = ("a", "-", "-")
+    hit._row_content_sha256 = digest
+    saved = parked_row(hit)
+
+    async def bodies(identity, keys, **kwargs):
+        return [
+            MemoryRow.model_construct(
+                **identity.model_dump(),
+                memory_key="network",
+                value=value,
+                version=42,
+                content_sha256=digest if same else "b" * 64,
+            )
+        ]
+
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", bodies)
+    asked = _input(query="retry_delay", snippet_chars=80)
+    page = unparked(saved)
+    assert page is not None
+    await _shape_page_hits([page], asked)
+    if same:
+        assert "2024-05-13" in page.content_excerpt and "retry_delay" in page.content_excerpt
+    else:
+        assert "retry_delay" not in page.content_excerpt
+
+
+async def test_snippets_fit_resolved_dates_without_losing_the_match(search_env, monkeypatch):
+    monkeypatch.setattr("server.settings.settings.memory_search_excerpt_chars", 40)
+    search_env.hits = [
+        replace(
+            _svc_hit("network", sim=0.95),
+            content_excerpt="Yesterday we finally fixed retry_delay.",
+            temporal_anchor="2024-05-13",
+        )
+    ]
+    for bodies, size in (("excerpt", 500), ("full", 40)):
+        out = await _run(search_env, query="retry_delay", snippet_chars=size, bodies=bodies)
+        text = out.results[0].content_excerpt
+        assert len(text) <= 40
+        assert "retry_delay" in text
+
+
+async def test_snippets_wait_for_the_parent_query_on_an_iterative_retry(search_env, monkeypatch):
+    import server.memory.app.retrieval as msearch
+
+    async def vector_search(q, *, ch=None):
+        if "better question" in q.query_text:
+            return [
+                replace(
+                    _svc_hit("retry-row", sim=0.48, rank=0.5),
+                    content_excerpt="General guidance. " * 50 + "Use retry_delay.",
+                )
+            ]
+        return [_svc_hit("own-row", sim=0.52, rank=1.0)]
+
+    monkeypatch.setattr(msearch, "vector_search", vector_search)
+    search_env.judge_result = (False, "a better question")
+    out = await _run(
+        search_env, query="retry_delay", recipe="quality", bodies="excerpt", snippet_chars=80
+    )
+    assert "Use retry_delay." in out.results[1].content_excerpt
+
+
+async def test_pack_shares_a_small_budget_among_five_snippets(search_env):
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.app.context_pack import handle_context_pack
+
+    search_env.hits = [
+        replace(
+            _svc_hit(f"rule-{i}", sim=0.95 - i * 0.01),
+            content_excerpt="Preamble. " * 65 + f"Use retry_delay = {i}. " + "Details. " * 55,
+        )
+        for i in range(5)
+    ]
+    pack = await handle_context_pack(
+        ContextPackInput(
+            org="o",
+            namespace="ns",
+            agent="a",
+            query="retry_delay",
+            top_k=5,
+            snippet_chars=500,
+            token_budget=600,
+            only_sections=["memories"],
+        )
+    )
+    assert len(pack.rendered) <= 2400
+    for i in range(5):
+        assert f"memory:ns/rule-{i}" in pack.rendered
+        assert f"Use retry_delay = {i}." in pack.rendered
+    assert pack.rendered.endswith("</memories>")
+
+
 async def test_fast_budget_spends_no_llm_call(search_env) -> None:
     search_env.hits = [_svc_hit("weak", sim=0.30)]
     out = await _run(search_env, retrieval_budget="fast", top_k=1)

@@ -5437,6 +5437,8 @@ export interface ContextPackInput {
   procedure_explore_rate?: number | null;
   token_budget?: number;
   top_k?: number;
+  /** Limit each recalled memory to this many characters around query terms. Omit to keep the prefix. */
+  snippet_chars?: number | null;
   exclude_keys?: string[];
   read_scope?: "namespace" | "own_user" | "own_session";
   /** 'taken_up': the memories recalled for `query` come with a `taken_up_memories` section, the matching accepted memories of the first three namespaces the caller t */
@@ -23290,6 +23292,8 @@ export interface MemorySearchInput {
   until?: string | null;
   entity_type?: string | null;
   coverage?: "summary" | "full";
+  /** Limit each full or excerpt hit to this many characters around query terms. Omit to keep the prefix. */
+  snippet_chars?: number | null;
   include_per_item?: boolean | "own" | null;
 }
 

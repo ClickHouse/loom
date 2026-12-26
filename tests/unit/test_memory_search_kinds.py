@@ -497,14 +497,15 @@ def test_the_unit_body_budget_follows_the_served_order(search_state, monkeypatch
     ]
 
 
-def test_the_search_serves_a_summary_by_its_head(search_state):
+@pytest.mark.parametrize("snippet_chars", [None, 80])
+def test_the_search_serves_a_summary_by_its_head(search_state, snippet_chars):
     search_state.hits_by_ns["ns"] = [
         _svc("pr/136432", 0.60, "kind:summary", text=LONG_SUMMARY),
         _svc("fp", 0.55, "kind:false_positive"),
     ]
-    out = _search(top_k=2, bodies="full", short_summaries=True)
+    out = _search(top_k=2, bodies="full", short_summaries=True, snippet_chars=snippet_chars)
     summary, lesson = out.results
-    assert summary.body_truncated is True and len(summary.content_excerpt) <= 200
+    assert summary.body_truncated is True and len(summary.content_excerpt) <= (snippet_chars or 200)
     assert summary.next == 'memory.get(namespace="ns", memory_key="pr/136432")'
     assert lesson.body_truncated is False
     assert out.retrieval_work["summaries_short"] == 1

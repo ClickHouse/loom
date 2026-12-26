@@ -19,8 +19,13 @@ from server.core.naming import SENTINEL, target_of
 from server.core.read_envelope import current_budget
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import scope_and
-from server.memory.api.models_search import SEARCH_BODY_BUDGET_MAX
+from server.memory.api.models_search import (
+    SEARCH_BODY_BUDGET_MAX,
+    MemorySearchInput,
+    _MemorySearchHit,
+)
 from server.memory.app.read_receipts import note_memory, note_row
+from server.memory.app.search.knobs import _ground_relative_excerpts_enabled
 from server.memory.app.search.named_memories import (
     MemoryTerm,
     links_of,
@@ -35,16 +40,19 @@ from server.memory.app.search_tag_filter import RowTags, stamp_row_tags, tags_of
 from server.memory.app.search_tag_filter import read_row_tags as _read_row_tags
 from server.memory.domain.cut_mark import LARGER_BUDGET_NEXT
 from server.memory.domain.decision_schema import is_whole_row
-from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt
+from server.memory.domain.excerpt import EXCERPT_LIMIT, build_excerpt, query_snippet
 from server.memory.domain.memory_kinds import served_by_its_head
-from server.memory.domain.search_types import is_shared_row
+from server.memory.domain.recall import query_tokens
+from server.memory.domain.search_types import hit_row, is_shared_row
 from server.memory.domain.sensitivity import reads_high, value_reads_high
 from server.memory.domain.trust import live_sha256, row_content_sha256
 from server.memory.store import pg_memory
+from server.memory.store.rows import identity_key
 from server.memory.store.usage import LABEL_KEPT, USAGE_WINDOW, usage_window_params
 from server.observability import degradations
 
 log = logging.getLogger(__package__)
+SNIPPET_SCAN_CHARS = SEARCH_BODY_BUDGET_MAX * 4
 
 
 def _resolve_relative_words(hits: list[Any]) -> None:
@@ -422,10 +430,18 @@ async def _expand_unit_bodies(
         or getattr(input, "_merged_into_parent", False)
     ):
         return (0, 0, 0)
+    budget = int(getattr(input, "body_budget_tokens", 4000) or 4000)
+    bodied = await _read_bodies(hits, input, prefer_entities)
+    return await _spend_bodies(bodied, budget, input)
+
+
+async def _read_bodies(
+    hits: list[Any], input: Any, prefer_entities: list[str] | None = None
+) -> _Bodied:
+    """Read each fact's value under its writer's identity, or its own shared copy."""
     from server.memory.store import Identity, get_many_by_keys
     from server.memory.store import shared as shared_repo
 
-    budget = int(getattr(input, "body_budget_tokens", 4000) or 4000)
     read_sid = str(getattr(input, "session_id", None) or "-")
 
     def _ns(h: Any) -> str:
@@ -535,7 +551,77 @@ async def _expand_unit_bodies(
         if id(h) in row_ids:
             text, read = _whole(h)
             bodied.append((h, text, 0 if text is None else max(1, len(text) // 4), read))
-    return await _spend_bodies(bodied, budget, input)
+    return bodied
+
+
+def _set_excerpt(hit: Any, text: str, input: Any) -> None:
+    """A summary served short keeps its read call whichever limit cut it first."""
+    if text == getattr(hit, "content_excerpt", ""):
+        return
+    hit.content_excerpt = text
+    if text and getattr(input, "short_summaries", False) and served_by_its_head(hit):
+        hit.body_truncated = True
+        hit.next = _get_call(hit, input)
+
+
+def _resolve_dates(hits: list[_MemorySearchHit], input: MemorySearchInput) -> int:
+    """Resolve an event day first, then ground any remaining bare relative phrase."""
+    from server.memory.domain.reader_dates import ground_hits
+
+    _resolve_relative_words(hits)
+    return ground_hits(hits) if _ground_relative_excerpts_enabled(input) else 0
+
+
+async def _apply_snippets(hits: list[_MemorySearchHit], input: MemorySearchInput) -> int | None:
+    """Fit the served revision, returning the grounded count or None for ordinary bodies."""
+    chars = input.snippet_chars
+    if chars is None or input.bodies not in ("full", "excerpt"):
+        return None
+    if input._merged_into_parent:
+        return 0  # Keep the clip intact until the parent scores it under its own query.
+    terms = query_tokens(input.query)
+    clipped = [
+        h
+        for h in hits
+        if len(h.content_excerpt) >= EXCERPT_LIMIT
+        and h._row_identity is not None
+        and not h._row_chunk
+        and not h.governed
+        and (h.version or h._row_version)
+    ]
+    values: dict[int, str] = {}
+    if terms and clipped:
+        # Bound the work on stored text, including the sensitivity scan of shared copies.
+        left = SNIPPET_SCAN_CHARS
+        for h, text, _, row in await _read_bodies(clipped, input):
+            if text is None or len(text) > left or row.version != (h._row_version or h.version):
+                continue
+            if not isinstance(row, _Copy):
+                ns, key = hit_row(h, input.namespace)
+                if identity_key(row) != (input.org, ns, *h._row_identity, key):
+                    continue
+            # A parked hit keeps the digest but not the guidance head's version.
+            # Its own version was checked above.
+            served = h._guidance_content_sha256 or h._row_content_sha256
+            if served and served != (
+                row.sha256 if isinstance(row, _Copy) else row_content_sha256(row)
+            ):
+                continue
+            left -= len(text)
+            if not await _copy_reads_high(h, text):
+                values[id(h)] = text
+    for hit in hits:
+        snippet = query_snippet(
+            hit.content_excerpt, terms, chars, value=values.get(id(hit)), key=hit.memory_key
+        )
+        _set_excerpt(hit, snippet, input)
+    # A whole value can put a relative date back into an already resolved excerpt.
+    # If resolving it takes more room, score again to keep the matching words.
+    grounded = _resolve_dates(hits, input)
+    for hit in hits:
+        if len(hit.content_excerpt) > chars:
+            _set_excerpt(hit, query_snippet(hit.content_excerpt, terms, chars), input)
+    return grounded
 
 
 def _fills(bodied: _Bodied, cap: int) -> set[int]:
@@ -870,6 +956,12 @@ def _apply_bodies(hits: list[Any], input: Any) -> int:
     apply_explain_default(hits, input)
     bodies = getattr(input, "bodies", "full") or "full"
     short = bool(getattr(input, "short_summaries", False))
+    if (
+        bodies in ("full", "excerpt")
+        and getattr(input, "snippet_chars", None) is not None
+        and input._merged_into_parent
+    ):
+        return 0
     if bodies in ("unit", "source") or (bodies == "full" and not short) or not hits:
         return 0
     from server.settings import settings as _s
@@ -885,14 +977,14 @@ def _apply_bodies(hits: list[Any], input: Any) -> int:
         elif is_whole_row(str(getattr(h, "memory_type", "") or ""), tags):
             new = body
         elif bodies == "excerpt" or summary:
-            new = body if len(body) <= limit else body[: limit - 1] + "…"
+            # The excerpt limit can be smaller than the window the caller requested.
+            if getattr(input, "snippet_chars", None) is not None:
+                new = query_snippet(body, query_tokens(input.query), limit)
+            else:
+                new = body if len(body) <= limit else body[: limit - 1] + "…"
         else:
             new = body
-        if new != body:
-            h.content_excerpt = new
-            if summary and new:
-                h.body_truncated = True
-                h.next = _get_call(h, input)
+        _set_excerpt(h, new, input)
         # a summary the iterative retry's pass clipped is served short here too
         shortened += bool(summary and getattr(h, "body_truncated", False))
     return shortened

@@ -10,13 +10,44 @@ every content hash is taken over that form. The excerpt reads those escapes back
 
 from __future__ import annotations
 
+import json
 import re
+from collections.abc import Collection
 
+from server.knowledge.domain.snippet import sentence_window
 from server.memory.domain.import_keys import is_import_key
 from server.memory.domain.procedural_contract import PROCEDURAL_TYPE
 from server.settings import settings
 
 EXCERPT_LIMIT = 1200
+
+
+def query_snippet(
+    excerpt: str, terms: Collection[str], chars: int, *, value: str | None = None, key: str = ""
+) -> str:
+    """Keep the matching part of the value, or the stored prefix on a lexical miss."""
+    if len(excerpt) <= chars and (value is None or len(value) <= chars):
+        return excerpt
+    text = value if value is not None else excerpt
+    if value is None and key:
+        # The key can match on its own. Score only the value, with real line breaks.
+        text = excerpt.removesuffix(f" (#{key})")
+        if text.startswith('"') and text.endswith('"'):
+            try:
+                text = json.loads(text)
+            except ValueError:
+                pass  # A clipped value need not be complete JSON.
+    # Both cut marks count against the limit.
+    span = sentence_window(text, chars=chars - 2, terms=terms) if chars > 2 else None
+    if span is None:
+        if len(excerpt) <= chars:
+            return excerpt
+        return excerpt[: chars - 1].removesuffix("\r") + "…"
+    if len(text) <= chars:
+        return text
+    start, end = span
+    return ("…" if start else "") + text[start:end] + ("…" if end < len(text) else "")
+
 
 # The most characters one character takes in the stored JSON: a surrogate pair,
 # `\ud83d\ude00`.

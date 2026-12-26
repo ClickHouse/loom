@@ -27,6 +27,7 @@ from server.core.read_envelope import Applied, AudienceEcho, AudienceInput, Cove
 from server.identity.api.models_vocabulary import VocabularyManifest
 from server.identity.domain.vocabulary_match import MATCH_TEXT_CHARS
 from server.knowledge.api.models_discussion import DiscussionHit
+from server.knowledge.api.models_docset import SnippetChars
 from server.memory.api.models_common import HoldsPrivateNotes, IdentityName, _Identity
 from server.memory.api.models_kinds import KindStateOptional
 from server.memory.api.models_trust import DecisionTrustOptional, without_unset_trust
@@ -72,6 +73,14 @@ class ContextPackInput(_Identity, ReplyChars, PerItemInput, AudienceInput):
     # How many hits each search-backed section asks for (procedures and the stack's
     # knowledge layer cap it at 5).
     top_k: int = Field(default=5, ge=1, le=20)
+    snippet_chars: SnippetChars = Field(
+        default=None,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Limit each recalled memory to this many characters around query terms. "
+            "Omit to keep the prefix."
+        ),
+    )
     # Memory keys the caller already holds, for a pack with a `query`: the search behind the
     # memories and decisions sections drops them before it cuts its `top_k` hits, so the
     # next hits take their places.

@@ -21,6 +21,8 @@ from server.memory.domain.context_layout import (
     unshown_note,
 )
 from server.memory.domain.cut_mark import cut_mark
+from server.memory.domain.excerpt import query_snippet
+from server.memory.domain.recall import query_tokens
 from server.memory.domain.use_guidance import UseGuidance
 
 
@@ -227,7 +229,7 @@ def _shares(needs: list[int], room: int) -> list[int]:
 
 
 def cut_to_fit(
-    items: list[EvidenceItem], calls: list[str], *, char_budget: int
+    items: list[EvidenceItem], calls: list[str], *, char_budget: int, query: str = ""
 ) -> list[EvidenceItem]:
     """`items` as `pack_evidence` prints a line for each of them inside `char_budget`.
     A line is measured as its section stores it (`_stored`), as `pack_evidence` fits it.
@@ -237,7 +239,9 @@ def cut_to_fit(
     is "" or its mark leaves the share no text: the label names the record. A line inside
     its share gains no mark. An item whose share holds no text beside its label and the
     bare mark has an empty text, which `pack_evidence` leaves out. What a line says of a
-    replaced decision (`names_lead`) takes no room, so its text is cut where it is without."""
+    replaced decision (`names_lead`) takes no room, so its text is cut where it is without.
+    With a query, fit a matching snippet in the share."""
+    terms = query_tokens(query)
     leads = [item.names_lead for item in items]
     # A line break that ends a line prints nothing (`one_item`), so the texts are
     # measured without the space they end with.
@@ -250,6 +254,22 @@ def cut_to_fit(
     for item, call, need, share in zip(items, calls, needs, _shares(needs, room), strict=True):
         if need <= share:
             fitted.append(item)
+            continue
+        if query:
+            # A second cut must keep the match. Escaping and indenting continuation
+            # lines can take more space than the text itself.
+            chars = share - _stored(_line(replace(item, text="")))
+            line = replace(item, text="")
+            while chars > 2:
+                line = replace(item, text=query_snippet(item.text, terms, chars))
+                over = _stored(_line(line)) - share
+                if over <= 0:
+                    break
+                # Escaping can cost more than the entire raw window. In that
+                # case try a smaller window before giving up the line.
+                chars -= min(over, chars // 2)
+                line = replace(item, text="")
+            fitted.append(line)
             continue
         for rest_call in dict.fromkeys([item.rest_call or call, ""]):
             marked = replace(item, rest_call=rest_call)
