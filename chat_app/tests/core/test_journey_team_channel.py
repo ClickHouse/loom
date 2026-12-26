@@ -38,7 +38,7 @@ from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import Readiness
 from loom_chat_app.store.base import Store, Turn
 
-from core.turns import QUESTION, both_passes, put, turn
+from core.turns import QUESTION, audience_pass, both_passes, passed, placed, put, turn
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
@@ -85,10 +85,6 @@ class Sink:
 
     async def tell(self, text: str) -> None:
         self.told.append(text)
-
-
-def placed(platform: MemoryPlatform, start: int = 0) -> list[tuple[str, Target, str]]:
-    return [(p.payload.entry, p.target, p.private_to) for p in platform.posts[start:]]
 
 
 def stream_coverage(fake_loom: FakeLoom, withheld: dict[str, int]) -> dict[str, Any]:
@@ -141,8 +137,8 @@ async def test_a_team_channel_answer_never_shows_what_only_the_member_reads(
         # the workspace's principal.
         now = time.time()
         check = Readiness(cfg, client, store, platform, clock=lambda: now)
-        await check.audience_pass()
-        state = await check.check_once()
+        await audience_pass(check)
+        state = await passed(check)
         assert state.ready
         assert [(w.name, w.detail) for w in state.warnings] == [("audience_map_public", PUBLIC)]
         mono = Clock()
@@ -191,7 +187,7 @@ async def test_a_team_channel_answer_never_shows_what_only_the_member_reads(
 
         # 4. The answer goes to the thread with its shared hit; the note to the asker alone.
         thread = Target(PRIVATE, "m2")
-        assert placed(platform, start) == [
+        assert placed(platform)[start:] == [
             ("answer", thread, ""),
             ("withheld_for_audience", thread, "member-1"),
         ]
@@ -206,7 +202,7 @@ async def test_a_team_channel_answer_never_shows_what_only_the_member_reads(
         done = await mention(PRIVATE, "m3")
         assert fake_loom.questions[-1] == QUESTION
         assert (done.state, done.reason) == ("failed", "audience_echo")
-        assert placed(platform, start) == [("unavailable", Target(PRIVATE, "m3"), "")]
+        assert placed(platform)[start:] == [("unavailable", Target(PRIVATE, "m3"), "")]
         fake_loom.echo = {}
         del fake_loom.answers[QUESTION]
 
@@ -222,7 +218,7 @@ async def test_a_team_channel_answer_never_shows_what_only_the_member_reads(
         assert fake_loom.members_asked[-1]["persons"][-1] == "member-3@example.com"
         assert fake_loom.options[-1]["audience"] == "everyone"
         thread = Target(PRIVATE, "m4")
-        assert placed(platform, start) == [
+        assert placed(platform)[start:] == [
             ("answer", thread, ""),
             ("withheld_for_audience", thread, "member-1"),
         ]
