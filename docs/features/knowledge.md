@@ -1689,7 +1689,8 @@ assigned source. Every other caller gets none of the three keys:
   because the worker read none, the server refused the one uploaded, or the worker found
   the list older than the source's lag and sent nothing of the document (`acl_stale` in
   its turn's counts).
-- `withheld_n1`: documents the worker kept back because the server stored no lists.
+- `withheld_n1`: documents the worker kept back because the server stored no lists or
+  took no files.
 
 A document not stored keeps the copy it had, with its earlier list, so it can be in both
 `access_missing` and `access_stale`: once that list passes the bound, the copy is
@@ -6425,10 +6426,10 @@ gives it an `audience` with 422 `bound_operation_audience`. A binding's register
 approval hold one claim of the namespace across their check and their write, and a write the
 server has not answered keeps it until that write can no longer land, so the two never both
 pass. A read of a record carries its kind's binding as the call to make, with the record's key
-as `key_param`; Loom never runs it for the read. The same rollout gate holds a binding until
-every process keeps it. Settings → Structure shows a kind's binding in its entity kind form
-and leaves it out of a save, which keeps it; the binding itself is set through
-`namespace.register_ontology`.
+as `key_param`; only a fetch with `fresh` runs it ([reading an entity](#reading-an-entity)).
+The same rollout gate holds a binding until every process keeps it. Settings → Structure shows
+a kind's binding in its entity kind form and leaves it out of a save, which keeps it; the
+binding itself is set through `namespace.register_ontology`.
 
 ## Searching
 
@@ -6644,10 +6645,10 @@ is named in `applied` (`field` `candidates`, the candidates it wanted and the ce
 `setting` `vector_index_candidate_ceiling`); one that label removals alone widen is not,
 since the entry would say that a row of the namespace is hidden from the caller. Under the
 share the namespace is ranked by its scan, codes first or exact as its class reads, which
-filters before it ranks. A namespace whose method is `ivf` is scanned under any filter,
-and one read through its coded copy under any filter but `shared_only`, which the copy
-applies. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`,
-`sources`, `kinds`, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
+returns the nearest rows its filters keep. A namespace whose method is `ivf` is scanned
+under any filter, and one read through its coded copy under any filter but `shared_only`,
+which the copy applies. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`,
+`until`, `sources`, `kinds`, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
 `block_types`, `match: "all"`, `contains`, `facets`, `linked_to` and `not_linked`. The
 vector leg reads more rows than `top_k`: three times as many with `collapse_sections`,
 `dedupe`, `collapse_documents` or `exclude`, three times that again in hybrid mode, and at
@@ -6659,6 +6660,12 @@ the answer's `degraded` list: the answer is whole and exact, and slower than the
 would have made it. The other reasons are how the method works and add no note.
 [The search's read of the index](../architecture/clickhouse.md#a-search-through-the-index)
 has the statements and the rule for when an index is read.
+
+A scan of namespaces whose coded copies are complete ranks the copy rows and reads the
+chunk row of each hit. When the copy's nearest rows are of chunks the search no longer
+reads, such as those of an erasure stopped before it deleted their copy rows, the scan
+ranks the copy once more, 16 times as deep; a page still short then is served short,
+with `knowledge: copy_page_short` in `degraded`.
 
 ### Searching named live sources
 
@@ -8137,15 +8144,15 @@ out for an entity) and `state`: `live`; `revised` when a link that found it name
 older revision of it; `gone` when it is deleted; or `unresolved` for an entity that
 resolves to no record, or only to leads. An entity node that one record answers strongly,
 whose kind binds a live operation, also names `live`, the call that reads the record's
-current state, which no read runs ([reading an entity](#reading-an-entity)). The node
-names no namespace: `live.query` addresses the operation as
-`<namespace>/<registration>/<operation>`, with the `entity_record.namespace` that
-`knowledge.get` of the node's address answers. A node whose item moved names the address
-the link holds in `moved_from`. An address is one node: when the links to one address
-find items in different namespaces, all of them name the first live item a link finds in
-key order (below), else the first deleted one. When the finding records cannot be read,
-the answer leaves out every link that has a finding at an end or is owned by one, and
-`degraded` names `knowledge: finding_records_unread`.
+current state, which only a fetch of the entity with `fresh` runs
+([reading an entity](#reading-an-entity)). The node names no namespace: `live.query`
+addresses the operation as `<namespace>/<registration>/<operation>`, with the
+`entity_record.namespace` that `knowledge.get` of the node's address answers. A node whose
+item moved names the address the link holds in `moved_from`. An address is one node: when
+the links to one address find items in different namespaces, all of them name the first
+live item a link finds in key order (below), else the first deleted one. When the finding
+records cannot be read, the answer leaves out every link that has a finding at an end or is
+owned by one, and `degraded` names `knowledge: finding_records_unread`.
 
 A link is served only when you read the item that asserts it and the item at its other
 end, and the walk goes on only through items you read: nothing is reached through an
@@ -8283,6 +8290,7 @@ there and the items that mention it. `loom_fetch` takes the address as its `sour
 ```bash
 loom call knowledge.get source_uri=entity:service/billing
 loom call knowledge.get source_uri=entity:service/billing links.relations=member_of links.direction=out
+loom call knowledge.get source_uri=entity:service/billing fresh=true
 ```
 
 - `entity_record` holds the record's identity alone: `address`, `kind`, `key`, the
@@ -8301,9 +8309,10 @@ loom call knowledge.get source_uri=entity:service/billing links.relations=member
 - `live`, when the record's kind binds a live operation
   ([a live binding](#a-live-binding)), is the call that reads the record's current state:
   `registration`, `operation` and `params`, which hold the record's key under the
-  binding's parameter and nothing else. The read never runs it: run it with `live.query`
-  (`loom_query` over MCP), which reads under your own access, as the operation
-  `<namespace>/<registration>/<operation>` with the record's `namespace`.
+  binding's parameter and nothing else. Only a read with `fresh` runs it; run it, or
+  another operation of the registration, with `live.query` (`loom_query` over MCP), which
+  reads under your own access, as the operation `<namespace>/<registration>/<operation>`
+  with the record's `namespace`.
 - `graph` holds the items that mention the record, read as
   [an item's links](#reading-an-items-links) are, with the record as the node at `hop` 0.
   The default is `relations: ["mentions"]`, `direction: "in"` and `authority: "all"`:
@@ -8319,10 +8328,20 @@ loom call knowledge.get source_uri=entity:service/billing links.relations=member
   `turns_cursor`, `draft`, `draft_id`, `include_hidden` and `explain` are refused with 422
   `entity_option`, the fields sent named in `fields`, before anything is read: a record has
   no text or revisions.
-- With `fresh`, the answer is the stored record with `fresh_unavailable: "unavailable"`.
+- With `fresh`, the read runs `live` once, under your own access to the record's
+  namespace and the operation's audience, within the fetch's fresh deadline, and `fresh`
+  holds the rows it read (`rows`, one object per row keyed by column), `rows_cut` true
+  when the operation's bound or the reply budget left rows out. `state` is `present`, or
+  `unknown` when it read no row, and `changed` is false, since a record has no copy to
+  compare. The answer's `source_class` is then `external`. When it does not read,
+  `fresh_unavailable` says why: `no_binding` (the kind binds no live operation, or its
+  registration or operation is gone or refuses the key), `not_permitted` (you may read the
+  record but not run its operation), `rate_limited`, `deadline` or `unavailable` (also a
+  call over the operation's cost ceiling). The record is served either way.
 - The read stores nothing of the record: no row, and no read receipt, since a record is
   no document. A record held in a restricted namespace leaves that namespace's audit row,
-  as a read that names the namespace does.
+  as a read that names the namespace does. With `fresh`, the live call's audit row names
+  the source, its credential mode and the entity's address, and holds no value it read.
 
 With `items`, an entity address is one item: it answers its record in `entity_record`,
 its `namespace` the one that holds the record, and with `links` the call's one graph walks
@@ -8331,7 +8350,9 @@ namespaces checked, before any item is read, so a rule that refuses the call ref
 whether the reply budget serves the entity item or defers it. An entity item's own
 `lines` and `chars` are refused with 422 `entity_option` before any item is read; the
 call's `include_superseded`, `include_hidden` and `explain` apply to its documents alone.
-A server a release behind answers an entity address as a missing document.
+With `fresh`, an entity item counts against `knowledge_fetch_fresh_max_items` as a
+document does. A server a release behind answers an entity address as a missing document,
+and one that does not run an entity's live call answers `fresh_unavailable`.
 
 `knowledge.add`, `.upsert`, `.bulk_add` and `.ingest` store no new document at an
 `entity:<kind>/<key>` address: where no live document is, they answer 422
@@ -8959,8 +8980,10 @@ loom docs cat https://docs.example.com/d/plan --fresh
 
 The Python client's `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` send
 it with `fresh=True`, and `loom docs cat --fresh` prints, after the text, one line per
-document on standard error: `<address>: fresh: read <time>, changed`. A server a release behind serves the copy
-alone and names `fresh` in `ignored_args`, which the clients raise as not applied
+document on standard error: `<address>: fresh: read <time>, changed`, or for an entity
+address `<address>: fresh: read <time>, rows: 2`, which ends `, more left out` when rows
+were cut; `--json` prints the rows. A server a release behind serves the copy alone and
+names `fresh` in `ignored_args`, which the clients raise as not applied
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ### Grepping lines

@@ -157,7 +157,7 @@ def add_absorb_parser(isub: Any) -> None:
 # worker: two passes of one absorb beside each other can land a unit twice, and an abandon
 # beside a pass deletes what the pass copies and records.
 ABSORB_LEASE = "instance.absorb"
-_LEASE_S = 60
+_LEASE_S = 60  # not a setting: renewed while a pass or abandon runs
 
 
 @contextlib.asynccontextmanager

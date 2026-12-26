@@ -272,7 +272,7 @@ Who waits:
   write (one a namespace's review rule makes a proposal included), a precondition, a dry
   run, `memory.bulk_set` and every write under the Postgres authority always answer the
   verdict. A coalesced SDK set travels as `memory.bulk_set`. Loom's own writes that act on
-  the verdict, such as `memory.move`, `loom okf import` and the promotion of a reviewed
+  the verdict, such as `memory.move`, `loom import` and the promotion of a reviewed
   learning, ask for it.
 - A write that arrives while its process already holds `LOOM_MEMORY_SET_VERDICT_STEPS_MAX`
   (64) writes that answer this way waits too, which slows a writer faster than the checks.

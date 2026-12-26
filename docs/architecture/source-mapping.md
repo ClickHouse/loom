@@ -1050,17 +1050,28 @@ The checkpoint is version 2: the listing by change's position and the walk's, ea
 time and an id held in base64, with no walk position when none is open, and whether the
 listing by change after a walk is open. The listing by change's position is the walk's
 first row until that listing starts. A position with an empty id is a finished listing
-by change, which the next call starts 60 seconds before. One id of 2,048 bytes fits a
-commit whatever characters it holds; when both positions hold ids too long for the
-commit together, the listing by change keeps only its time, so the next call lists some
-of its rows again and skips none. A checkpoint the reader did not write, one of an
-earlier worker release included, starts a walk, in which the rows whose copies have
-their revision upload nothing. A listed row without a time or an id raises
-`upstream_unavailable`, because no cursor can pass it. A row out of its leg's order
-raises `protocol`: the cursor holds milliseconds, so no later page would name that row.
-The `columns` check refuses a time column finer than a millisecond, which would cause
-it, before the first read. A full page that does not move its leg's cursor raises
-`protocol` too.
+by change, which the next call starts 60 seconds before. Under `body_format: object`
+each listed row also carries the checkpoint after it (`Listed.checkpoint`), the walk
+going on below a row of the walk and the listing by change above a row of that listing.
+A turn that gives up a row's file commits the checkpoint of the row listed before it and
+ends once it fetched another row of the file's page or passed a file of the same leg,
+which each page names (`Page.leg`), so the next turn lists from right before the file.
+Otherwise it commits the row's own and goes on, so a turn passes one file of each leg at
+most. A resumed walk is why: before each walk page its listing by change fetches the
+rows written since the last turn and names the newest row again, so ending at a file
+heading a walk page would end every turn there, and so would a pass of the newest row's
+file, which every turn makes again, if it counted for the walk. A file the turn has no
+time left for is passed so too, counted `too_large` although a turn with nothing to read
+first could carry it. One id of 2,048 bytes fits a commit whatever characters it
+holds; when both positions hold ids too long for the commit together, the listing by
+change keeps only its time, so the next call lists some of its rows again and skips
+none. A checkpoint the reader did not write, one of an earlier worker release included,
+starts a walk, in which the rows whose copies have their revision upload nothing. A
+listed row without a time or an id raises `upstream_unavailable`, because no cursor can
+pass it. A row out of its leg's order raises `protocol`: the cursor holds milliseconds,
+so no later page would name that row. The `columns` check refuses a time column finer
+than a millisecond, which would cause it, before the first read. A full page that does
+not move its leg's cursor raises `protocol` too.
 
 A `snapshot` profile's call that starts a walk reads the item's row count, as the
 listing bounds its rows, from 1970 on, with the walk's first page, as a scalar subquery
@@ -1388,7 +1399,10 @@ turn commits the page and moves on, the document counted failed until a listing 
 again. A commit that moves the checkpoint gives the passes back, and a server that
 answers no `cursor_hold_left` holds no cursor. A full listing held on any page but its
 first goes on from that page's cursor, so, as for any listing that does not fit one
-turn, that pass reports no `absent`.
+turn, that pass reports no `absent`. A turn that gives up a file on such a page commits
+no checkpoint inside it (`Listed.checkpoint`), which would pass the failed document too:
+it ends at the file, and its last commit says `held`. Once `cursor_hold_left` is 0, it
+commits the checkpoint before the file.
 
 After `over_cap` and `over_budget` the turn still updates what it can, reports
 removals and ends without an error. When an answer that asks for a wait ends the turn,

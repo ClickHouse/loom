@@ -3073,6 +3073,10 @@ pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
 /// written `entries[].<name>`.
 pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
+        "assistant.ask",
+        &[("namespaces", "namespaces_read"), ("audience", "audience")],
+    ),
+    (
         "audit.list",
         &[
             ("document", ""),
@@ -3763,7 +3767,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     ("agents.connected", &[("reply_offset", "")]),
-    ("assistant.ask", &[("audience", "audience")]),
     (
         "blacklist.list",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -7106,6 +7109,10 @@ pub struct Fresh {
     pub title: Option<String>,
     #[serde(default = "default_fresh_permalink")]
     pub permalink: Option<String>,
+    #[serde(default = "default_fresh_rows")]
+    pub rows: Option<Vec<std::collections::HashMap<String, Value>>>,
+    #[serde(default = "default_fresh_rows_cut")]
+    pub rows_cut: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16084,6 +16091,10 @@ pub struct AssistantAskOutput {
     pub history_used: AssistantHistoryUsed,
     #[serde(default = "default_assistant_ask_output_completion")]
     pub completion: Option<AssistantCompletion>,
+    #[serde(default = "default_assistant_ask_output_namespaces_read")]
+    pub namespaces_read: Option<Vec<String>>,
+    #[serde(default = "default_assistant_ask_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16219,6 +16230,12 @@ pub struct AssistantAskInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub namespaces: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl AssistantAskInput {
@@ -16233,6 +16250,7 @@ impl AssistantAskInput {
             turn_key: None,
             history_budget_chars: None,
             effort: None,
+            namespaces: None,
             include_per_item: None,
         }
     }
@@ -16282,6 +16300,14 @@ impl AssistantAskInput {
     }
     pub fn effort(mut self, effort: AssistantAskInputEffort) -> Self {
         self.effort = Some(effort);
+        self
+    }
+    pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.namespaces = Some(Some(namespaces.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn namespaces_null(mut self) -> Self {
+        self.namespaces = Some(None);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -158338,6 +158364,12 @@ fn default_fresh_title() -> Option<String> {
 fn default_fresh_permalink() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_fresh_rows() -> Option<Vec<std::collections::HashMap<String, Value>>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_fresh_rows_cut() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_get_output_fresh() -> Option<Fresh> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -160595,6 +160627,12 @@ fn default_assistant_completion_effort_applied() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_assistant_ask_output_completion() -> Option<AssistantCompletion> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_ask_output_namespaces_read() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_ask_output_namespaces_unread_count() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_audit_list_output_next_cursor() -> Option<String> {

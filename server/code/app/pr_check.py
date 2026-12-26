@@ -6,10 +6,12 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from typing import Any
 
 from server.code.api.models_review import CodePrCheckOutput
+from server.code.app import closing
 from server.code.app.common import (
     new_trace_run_id,
     require_code_intel,
@@ -30,6 +32,8 @@ _GH_POOL = 400
 _TEXT_POOL = 40
 _PATHS_POOL = 60
 _ISSUE_POOL = 16
+# not a setting: the draft's issues whose closing changes are read, in the order it names them
+_ISSUES_READ = 16
 
 
 def thresholds() -> dict[str, float]:
@@ -99,6 +103,7 @@ async def _merged_candidates(
     status: dict[str, Any],
     *,
     since: datetime,
+    scopes: closing.LinkScopes,
 ) -> tuple[dict[int, set[str]], dict[str, float]]:
     """Merged-PR numbers per leg plus the idf table of the draft's title tokens. The
     reads take the whole ledger (`within_head=False`): a duplicate merged after the
@@ -128,14 +133,24 @@ async def _merged_candidates(
             degradations.partial("code_index", "merged_text_leg_dropped", e)
     if draft.issues:
         for r in await _leg(
-            status,
-            "merged_issues",
-            repo.prs_linking_issue(org, ns, draft.issues, limit=_ISSUE_POOL, within_head=False),
+            status, "merged_issues", _closing_prs(repo, org, ns, draft.issues, scopes)
         ):
             legs.setdefault(int(r["pr_number"]), set()).add("issue")
     # merged PRs older than the window are history, not a duplicate (the paths
     # leg is newest-first already; the text and issue legs are not)
     return legs, idf
+
+
+async def _closing_prs(
+    repo: CodeRepo, org: str, ns: str, issues: list[int], scopes: closing.LinkScopes
+) -> list[dict[str, Any]]:
+    """The merged PRs with a strong `fixes` link to one of the first `_ISSUES_READ` of
+    `issues`, newest first, from the whole ledger."""
+    closers = await closing.closing_changes(org, ns, issues[:_ISSUES_READ], scopes=scopes)
+    among = sorted({c for changes in closers.values() for c in changes})
+    if not among:
+        return []
+    return await repo.prs_among(org, ns, among, limit=_ISSUE_POOL, within_head=False)
 
 
 def _item(
@@ -162,6 +177,15 @@ def _item(
     }
 
 
+async def _hydrated(
+    repo: CodeRepo, org: str, ns: str, numbers: Iterable[int], scopes: closing.LinkScopes
+) -> list[dict[str, Any]]:
+    """The ledger rows of the merged candidates, each with the issues it closes."""
+    rows = await repo.merged_prs_full(org, ns, list(numbers))
+    await closing.attach(org, ns, rows, scopes=scopes)
+    return rows
+
+
 async def handle_code_pr_check(input: Any) -> Any:
     require_code_intel()
     started = time.monotonic()
@@ -184,6 +208,7 @@ async def handle_code_pr_check(input: Any) -> Any:
     since = naive_utc_now() - timedelta(days=int(settings.code_pr_check_merged_days))
     cands: dict[tuple[str, int], pc.Candidate] = {}
     closed_days = int(settings.code_pr_check_closed_days)
+    scopes = closing.LinkScopes()  # the merged-issue leg's and the hydration's closure reads
     with code_span("pr_check.candidates") as sp:
         # the three ledgers are independent reads: one round trip, not three
         open_rows, closed_rows, (merged_legs, idf) = await asyncio.gather(
@@ -212,7 +237,7 @@ async def handle_code_pr_check(input: Any) -> Any:
                     limit=_GH_POOL,
                 ),
             ),
-            _merged_candidates(repo, org, ns, draft, status, since=since),
+            _merged_candidates(repo, org, ns, draft, status, since=since, scopes=scopes),
         )
         for r in open_rows:
             c = _cand_from_item(r, "open", "open")
@@ -221,7 +246,7 @@ async def handle_code_pr_check(input: Any) -> Any:
             c = _cand_from_item(r, "closed", "closed")
             cands.setdefault(("closed", c.number), c)
         hydrated = await _leg(
-            status, "merged_hydrated", repo.merged_prs_full(org, ns, list(merged_legs))
+            status, "merged_hydrated", _hydrated(repo, org, ns, merged_legs, scopes)
         )
         for r in hydrated:
             c = _cand_from_merged(r, merged_legs.get(int(r["pr_number"]), set()))

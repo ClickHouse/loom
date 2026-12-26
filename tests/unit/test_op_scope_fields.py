@@ -96,6 +96,9 @@ AUTHORIZED: dict[tuple[str, str], str] = {
     ("run.reliance", "namespaces"): "server.knowledge.app.readable.readable_namespaces",
     # an unreadable name is left out of the read, never refused
     ("run.active", "namespaces"): "server.knowledge.app.readable.readable_subset",
+    # an answer's set: an unreadable name is left out and counted, and the answer's
+    # token holds only what its delegation carries (`runtime.answer_token`)
+    ("assistant.ask", "namespaces"): "server.knowledge.app.readable.readable_subset",
     ("run.revision_runs", "run_namespaces"): "server.knowledge.app.readable.readable_namespaces",
     (
         "run.compare_revisions",

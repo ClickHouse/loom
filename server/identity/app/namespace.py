@@ -1034,14 +1034,27 @@ def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[s
     return existing if existing.get("contact_email") else None
 
 
+async def reaches_new_name(org: str, namespace: str) -> bool:
+    """Whether the caller may make `namespace` as a new name: a scoped token only where it
+    writes (`scoped_token_reaches`)."""
+    return await scoped_token_reaches(org, namespace, Role.WRITER)
+
+
+async def refuse_unreached_name(org: str, namespace: str, caller: str) -> None:
+    """Refuse a new name the caller does not reach (`reaches_new_name`) with 403
+    `AUTH_INSUFFICIENT`. A path that asks this before its taken-name check gives a free
+    name and a taken one outside the token's reach the same answer."""
+    if not await reaches_new_name(org, namespace):
+        raise await registration.not_admin_error(org, namespace, caller)
+
+
 async def refuse_taken_name(org: str, namespace: str, caller: str, ch: Any) -> None:
     """Refuse a first registration of, or a restore into, a name a scoped token does not
     write, one single sign-on reserves, one in use, or one of another alphabet than the
     rule's that holds no rows (`refuse_new_name`). The scoped token's refusal comes first
     and gives the in-use answer, so it does not tell whether the name is in use, a
     reserved name included."""
-    if not await scoped_token_reaches(org, namespace, Role.WRITER):
-        raise await registration.not_admin_error(org, namespace, caller)
+    await refuse_unreached_name(org, namespace, caller)
     refuse_sso_name(namespace)
     if await registration.refused_as_in_use(org, namespace, ch=ch):
         raise await registration.not_admin_error(org, namespace, caller)

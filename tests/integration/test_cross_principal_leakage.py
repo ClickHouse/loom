@@ -117,8 +117,10 @@ def _server_requires_a_bearer(control_plane_url: str) -> None:
 _SKIP_OPS = {
     # Not a read: a model-backed answer on the caller's behalf, which spends from the
     # namespace's daily model cost cap (and, with the assistant disabled, answers its
-    # configuration refusal). Its isolation, the caller's `viewer` check before anything
-    # runs and the answer token's reads after, is tested in tests/unit.
+    # configuration refusal). Its isolation is the caller's `viewer` check before
+    # anything runs, the answer set its gate and its delegation admit, under an audience
+    # too, and the answer token's reads after: test_answer_set_hides_unreadable_names
+    # and test_answer_set_audience_reads_no_mirror_or_private_collection probe it here.
     "assistant.ask",
     # Writes: an ask posts a question in the caller's run namespace, an answer records a
     # decision. test_questions_of_another_tenant_answer_as_missing probes both as B.
@@ -8937,6 +8939,109 @@ def test_code_catch_up_into_namespace_a_reads_nothing(
     assert kept == 0
 
 
+def test_code_history_counts_a_sources_closing_link_only_for_its_readers(
+    control_plane_url: str, anchored_repo: _AnchoredRepo, mint_test_token, ch_client
+) -> None:
+    """A document of knowledge namespace K states a strong `fixes` link from a merged
+    change of the repository, whose ledger row closes nothing itself, to an issue. A
+    reader of the code namespace and K is told by `code.history` that the change closes
+    the issue (the positive control). A reader of the code namespace alone gets no change
+    for the issue and no issue on the change's own row. A member who cannot read the code
+    namespace is answered as for a code namespace Loom does not know."""
+    from server.code.domain import pr_links
+    from server.code.store.index import CodeRepo
+    from server.code.store.index.rows import pr_history_row
+    from server.core.datetimes import naive_utc_now_ms
+    from server.knowledge.domain.item_links import Authority, Basis, ItemRef, LinkAssertion
+    from server.knowledge.domain.item_links import Writer as LinkWriter
+    from server.knowledge.store.item_links import link_row
+
+    r, base = anchored_repo, control_plane_url
+    tag = uuid.uuid4().hex[:6]
+    k, owner = f"eng-{tag}", f"docs/closes-{tag}.md"
+    change, issue = 900_000 + int(tag, 16) % 50_000, 960_000 + int(tag, 16) % 30_000
+    admin = mint_test_token(
+        org=r.org,
+        namespaces=["*"],
+        roles=["org_admin", "admin", "writer"],
+        subject=f"admin-{tag}@example.com",
+        is_service_account=False,
+    )
+    added = _post(
+        base,
+        admin,
+        "knowledge.add",
+        {
+            "org": r.org,
+            "namespace": k,
+            "source_uri": owner,
+            "title": "Triage",
+            "content": "The triage notes name the change that closes the export issue.",
+        },
+    )
+    assert added.status_code == 200, added.text[:300]
+    row = pr_history_row(
+        org=r.org,
+        namespace=r.code_ns,
+        pr_number=change,
+        title=f"Retry the export {tag}",
+        body_excerpt="Retries the export.",
+        author="dana",
+        files=["src/export.py"],
+        merged_at=datetime(2026, 11, 3, 10, tzinfo=UTC),
+    )
+    link = link_row(
+        ItemRef(r.org, k, owner, 1),
+        LinkAssertion(
+            "fixes",
+            pr_links.change_address(r.name, change),
+            pr_links.issue_address(r.name, issue),
+            Basis.STATED,
+            Authority.STRONG,
+            "field:closes",
+        ),
+        LinkWriter(actor="worker:sync", source_class="derived"),
+        asserted_at=naive_utc_now_ms(),
+        version=1,
+    )
+
+    async def ledger(rows: list[dict[str, Any]]) -> None:
+        await CodeRepo().insert_rows("code_pr_history", rows)
+
+    _in_process.run(lambda: ledger([row]))
+    ch_client.insert("loom.item_links", [list(link.values())], column_names=list(link))
+
+    def reader(subject: str, namespaces: list[str]) -> str:
+        return mint_test_token(
+            org=r.org, namespaces=namespaces, roles=["viewer"], subject=f"{subject}-{tag}"
+        )
+
+    def history(token: str, numbers: list[int], ns: str = r.code_ns) -> httpx.Response:
+        body = {"org": r.org, "namespace": ns, "numbers": numbers, "limit": 5}
+        return _post(base, token, "code.history", body)
+
+    def prs(token: str, numbers: list[int]) -> dict[int, dict[str, Any]]:
+        got = history(token, numbers)
+        assert got.status_code == 200, got.text[:300]
+        return {int(p["pr_number"]): p for p in got.json()["prs"]}
+
+    try:
+        both = reader("both", [r.code_ns, k])
+        assert prs(both, [issue])[change]["role"] == f"fixes #{issue}"
+        assert prs(both, [change])[change]["linked_issues"] == [issue]
+        code_only = reader("code", [r.code_ns])
+        assert change not in prs(code_only, [issue])
+        assert "linked_issues" not in prs(code_only, [change])[change]
+        member = reader("member", [k])
+        unknown = history(member, [issue], f"code-none-{tag}")
+        hidden = history(member, [issue])
+        assert hidden.status_code == unknown.status_code, hidden.text[:300]
+        assert str(change) not in hidden.text and r.name not in hidden.text
+    finally:
+        # The anchored repository is the module's: a newer version tombstones the row.
+        _in_process.run(lambda: ledger([CodeRepo.tombstone_of("code_pr_history", row)]))
+
+
 # The lookups each assertion repeats, so that more than one web process answers. They
 # say nothing of a process that answered none: `file_row` waits the override bound out.
 _FILE_LOOKUPS = 6
@@ -12997,7 +13102,10 @@ def test_a_namespace_read_through_its_copy_answers_no_other_principal(
     copy ready), while another org's namespace of the same name holds a row in the copy
     too; a caller with no role on it gets the answer a namespace that does not exist
     gives, from the search and the status alike, with no word of the copy; and the caller
-    of the other org gets its own row alone, by a search that read its own copy."""
+    of the other org gets its own row alone, by a search that read its own copy. The
+    searches that rank the copy rows by a scan, at a past time, under a filter the copy
+    rows do not carry and the lexical leg's, answer the reader with the canary and the
+    other two callers as a namespace that does not exist."""
     from server.core.vectors.index.domain import STATE_CACHE_SECONDS
     from tests.integration import _op_timing, _vector_index
 
@@ -13054,13 +13162,25 @@ def test_a_namespace_read_through_its_copy_answers_no_other_principal(
     found = from_the_copy(owner, at)
     assert found is not None
     assert [hit["content"] for hit in found.json()["results"]] == [text]
+    # The scans of the copy: at a past time, under a filter the copy rows do not carry,
+    # and the lexical leg's distances and tie groups.
+    scans = [
+        {**search, "known_as_of": datetime.now(UTC).isoformat()},
+        {**search, "since_seconds": 3600},
+        {**search, "search_mode": "lexical"},
+    ]
+    for scanned in scans:
+        mine = _post(control_plane_url, owner, "knowledge.search", {**at, **scanned})
+        assert mine.status_code == 200, (scanned, mine.text[:300])
+        assert [hit["content"] for hit in mine.json()["results"]] == [text], scanned
 
     # No role on the namespace: the answer of a namespace that does not exist.
     outsider = mint_test_token(
         org=org, namespaces=[f"{ns}-b"], roles=["admin", "writer"], subject="bob"
     )
     missing = {"org": org, "namespace": f"{ns}-none"}
-    for op, body in (("knowledge.search", {**at, **search}), (status, at)):
+    asked = [("knowledge.search", {**at, **body}) for body in (search, *scans)]
+    for op, body in (*asked, (status, at)):
         refused = _post(control_plane_url, outsider, op, body)
         absent = _post(control_plane_url, outsider, op, {**body, **missing})
         assert refused.status_code == absent.status_code == 403, (op, refused.text[:300])
@@ -13072,9 +13192,10 @@ def test_a_namespace_read_through_its_copy_answers_no_other_principal(
     theirs = from_the_copy(stranger, there)
     assert theirs is not None
     assert [hit["content"] for hit in theirs.json()["results"]] == [own]
-    crossed = _post(control_plane_url, stranger, "knowledge.search", {**at, **search})
-    assert crossed.status_code == 403, crossed.text[:300]
-    assert nonce not in crossed.text.replace(text, "")
+    for _op, body in asked:
+        crossed = _post(control_plane_url, stranger, "knowledge.search", body)
+        assert crossed.status_code == 403, (body, crossed.text[:300])
+        assert nonce not in crossed.text.replace(text, ""), body
 
 
 def test_the_postings_leg_returns_no_row_of_another_scope(
@@ -20883,6 +21004,84 @@ def test_an_entity_held_only_in_an_unreadable_namespace_fetches_as_an_unknown_ad
     assert hops(shown["graph"]) == {address: 0, item: 1}
 
 
+async def test_a_fresh_fetch_of_an_entity_runs_only_for_a_reader_of_its_namespace(
+    ch_client: Any, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A record of a kind bound to a live operation, held in namespace A, fetched with
+    `fresh` over HTTP: a reader of B alone, and a reader of A in another org, get the
+    answer of a key no record holds, byte for byte, and no fresh read of it is started.
+    The control: a reader of A gets the record, and its fresh read is started. Fails when
+    an unreadable record, its binding or a fresh read of it reaches the answer."""
+    from server.auth import machines
+    from server.core import keyed_hash
+    from server.knowledge.app import entity_fresh, item_links_write
+    from server.memory.app import entity_read, entity_records
+    from server.memory.domain.entity_kinds import EntitySpec, LiveBinding, record_input
+    from server.memory.domain.provenance import cli_actor
+
+    async def opened(*_: Any) -> bool:
+        return True
+
+    # The gates are their own tests'; a test key keeps the deployment's out of this one.
+    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(entity_read, "fleet_at_cached", opened)
+    monkeypatch.setattr(item_links_write, "links_open", opened)
+    monkeypatch.setattr(keyed_hash, "_label_keys", {})
+    keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)
+    org, other = unique_org("leak-fresh"), unique_org("leak-fresh-other")
+    tag = uuid.uuid4().hex[:6]
+    held, shown = f"held-{tag}", f"shown-{tag}"
+    address, unknown = "entity:instance/abc", "entity:instance/zzz"
+    spec = EntitySpec(
+        key_pattern="[a-z][a-z0-9-]{1,62}",
+        live=LiveBinding(registration="inventory", operation="instance", key_param="id"),
+    )
+    ch_client.insert(
+        "loom.namespace_ontology",
+        [
+            [org, ns, "entity_type", "instance", "accepted", spec.model_dump_json()]
+            for ns in (held, shown)
+        ],
+        column_names=["org", "namespace", "kind", "name", "status", "entity_spec"],
+    )
+    started: list[str] = []
+    real = entity_fresh.run_entity_fresh
+
+    async def run_entity_fresh(org: str, served: Any, *args: Any, **kw: Any) -> Any:
+        started.append(served.record.address)
+        return await real(org, served, *args, **kw)
+
+    monkeypatch.setattr(entity_fresh, "run_entity_fresh", run_entity_fresh)
+    async with _in_process.served(monkeypatch) as client:
+        await entity_records.put_records(
+            org,
+            held,
+            "instance",
+            "catalog:inventory/instances",
+            [record_input(org, "instance", spec, key="abc")],
+            actor=cli_actor("entity-import"),
+            source_class="external",
+        )
+
+        async def get(at: str, ns: str, uri: str) -> httpx.Response:
+            bearer = mint_test_token(org=at, namespaces=[ns], roles=["viewer"])
+            body = {"org": at, "namespace": ns, "source_uri": uri, "fresh": True}
+            return await client.post(
+                "/v1/knowledge.get", json=body, headers={"Authorization": f"Bearer {bearer}"}
+            )
+
+        for at, ns in ((org, shown), (other, held)):
+            got, never = await get(at, ns, address), await get(at, ns, unknown)
+            assert got.status_code == never.status_code == 200, (at, ns, got.text[:300])
+            assert json.loads(got.text.replace(address, unknown)) == never.json(), (at, ns)
+        assert started == []
+        member = await get(org, held, address)
+
+    assert member.status_code == 200, member.text[:300]
+    assert member.json()["entity_record"]["namespace"] == held
+    assert started == [address]
+
+
 def test_a_catalogue_search_names_no_card_of_a_namespace_the_caller_cannot_read(
     control_plane_url: str, mint_test_token: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -24756,3 +24955,182 @@ def test_a_lapsed_removal_leaves_no_trace_of_its_row_for_a_reader_who_cannot_rea
         assert served(w.lacking) == (False, False, False, 0)
         assert w.by_id(w.lacking, w.memory_id) == w.by_id(w.lacking, str(uuid.uuid4()))
         assert served(w.holding) == (True, True, True, 1)
+
+
+# ── assistant answer sets (docs/architecture/answer-sets.md) ─────────────────
+#
+# An answer reads its home namespace and each named namespace its asker's gate and
+# delegation admit, under an audience only what that audience reads too. A name left out
+# is counted, never named: an unreadable name and one that does not exist leave the same
+# answer, on `assistant.ask` and on the chat route, whole and streamed. The server's
+# assistant answers with its offline provider; one with the assistant off is skipped.
+
+_ASKED = "What changed in the renewal plan this week?"
+_CHAT = "/v1/assistant/chat/completions"
+# What differs between two answers to one question: their ids, and how long each host
+# context read, tool call and model turn of a streamed answer took.
+_PER_ANSWER = ("id", "run_id", "request_id", "duration_ms")
+
+
+def _assistant_off(r: httpx.Response) -> bool:
+    with contextlib.suppress(ValueError, AttributeError):
+        return (r.json().get("detail") or {}).get("reason") == "not_configured"
+    return False
+
+
+def _answers(
+    base: str, token: str, org: str, home: str, named: list[str], **sent: Any
+) -> dict[str, httpx.Response]:
+    """One answer to `_ASKED` naming `named` beside `home` on each surface:
+    `assistant.ask`, and the chat route whole and streamed. `sent`: more fields, sent on
+    the op and in the chat route's `loom` object (`audience`)."""
+
+    def chat(stream: bool) -> httpx.Response:
+        body = {
+            "messages": [{"role": "user", "content": _ASKED}],
+            "stream": stream,
+            "loom": {"namespaces": named, **sent},
+        }
+        headers = {"Authorization": f"Bearer {token}", "X-Loom-Namespace": home}
+        return past_rate_limit_sync(
+            lambda: httpx.post(f"{base}{_CHAT}", json=body, headers=headers, timeout=120.0)
+        )
+
+    ask = {"org": org, "namespace": home, "question": _ASKED, "namespaces": named, **sent}
+    op = past_rate_limit_sync(lambda: _post(base, token, "assistant.ask", ask))
+    if _assistant_off(op):
+        pytest.skip("the assistant is off on this server")
+    return {"op": op, "whole": chat(False), "stream": chat(True)}
+
+
+def _frames(stream: httpx.Response) -> list[dict[str, Any]]:
+    """The events of a streamed answer, in order, up to its end marker."""
+    assert stream.status_code == 200, stream.text[:400]
+    lines = [line[5:].strip() for line in stream.text.splitlines() if line.startswith("data:")]
+    assert lines and lines[-1] == "[DONE]", f"the stream did not end: {lines[-3:]}"
+    return [json.loads(line) for line in lines[:-1]]
+
+
+def _echo(answers: dict[str, httpx.Response]) -> list[tuple[Any, ...]]:
+    """What each surface echoes of what it read: the set, the count left out and the
+    audience (None where none was sent)."""
+    keys = ("namespaces_read", "namespaces_unread_count", "audience")
+    bodies = [answers["op"].json(), answers["whole"].json()]
+    [checked] = [f for f in _frames(answers["stream"]) if f.get("object") == "loom.citations"]
+    return [tuple(b.get(k) for k in keys) for b in (*bodies, checked)]
+
+
+def _comparable(answers: dict[str, httpx.Response]) -> list[Any]:
+    """Each surface's answer, every streamed event included, without the ids and timings
+    two answers never share."""
+
+    def bare(body: dict[str, Any]) -> dict[str, Any]:
+        return {k: v for k, v in body.items() if k not in _PER_ANSWER}
+
+    for name in ("op", "whole"):
+        assert answers[name].status_code == 200, f"{name}: {answers[name].text[:400]}"
+    return [
+        bare(answers["op"].json()),
+        bare(answers["whole"].json()),
+        [bare(f) for f in _frames(answers["stream"])],
+    ]
+
+
+def test_answer_set_hides_unreadable_names(control_plane_url, mint_test_token) -> None:
+    """A collection the asker cannot read and a namespace that does not exist, each named
+    beside the asker's home namespace, leave the same answer on every surface: the home
+    namespace read, one name counted, neither named, and nothing of the collection. Asked
+    with a token listing the home namespace, and with a session that names `*`, which
+    reaches an ordinary name through its grants: whether the gate or the delegation leaves
+    a name out, the answer is the same."""
+    org, tag = unique_org("answer-set"), uuid.uuid4().hex[:6]
+    # `absent` names no namespace, and no collection by its prefix: an ordinary name.
+    docs, restricted, absent = f"docs-{tag}", f"col-held-{tag}", f"none-{tag}"
+    asker, nonce = f"bo-{tag}", _canary()
+
+    def session(subject: str, role: str) -> str:
+        return mint_test_token(
+            org=org,
+            namespaces=["*"],
+            roles=[role],
+            subject=subject,
+            is_service_account=False,
+            session_id=uuid.uuid4().hex,
+            ttl_seconds=1800,
+        )
+
+    def ok(token: str, op: str, payload: dict[str, Any]) -> dict[str, Any]:
+        r = past_rate_limit_sync(
+            lambda: _post(control_plane_url, token, op, {"org": org, **payload})
+        )
+        assert r.status_code == 200, f"{op}: {r.status_code} {r.text[:300]}"
+        return dict(r.json())
+
+    holder = session(f"ann-{tag}", "writer")
+    ok(holder, "collection.create", {"namespace": restricted})
+    held = {"namespace": restricted, "agent": "a", "memory_key": f"plan-{tag}"}
+    ok(holder, "memory.set", {**held, "value": f"The renewal plan code is {nonce}."})
+    admin = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"], subject="ops")
+    # An answer reads under a token delegated from its asker's, capped by its grants.
+    ok(admin, "grants.create", {"namespace": docs, "subject": asker, "role": "viewer"})
+    acl_change_adopted()
+    listed = mint_test_token(
+        org=org, namespaces=[docs], roles=["viewer"], subject=asker, ttl_seconds=1800
+    )
+    hidden = (nonce, restricted, absent)
+    for token in (listed, session(asker, "viewer")):
+        unreadable = _answers(control_plane_url, token, org, docs, [restricted])
+        unknown = _answers(control_plane_url, token, org, docs, [absent])
+        assert _echo(unreadable) == [([docs], 1, None)] * 3, _echo(unreadable)
+        assert _comparable(unreadable) == _comparable(unknown)
+        for answers in (unreadable, unknown):
+            for surface, r in answers.items():
+                leaked = [h for h in hidden if h in r.text]
+                assert not leaked, f"{surface} names {leaked}: {r.text[:400]}"
+
+
+def test_answer_set_audience_reads_no_mirror_or_private_collection(
+    control_plane_url, mint_test_token, ch_client, worker_source_org
+) -> None:
+    """An answer for an audience reads only what the audience reads too. A collection only
+    the asker reads, as a personal collection is, is left out and counted, and nothing of
+    it reaches the answer, its stream or its steps. A namespace with an active mirrored
+    source, asked for another person of it, is read on its plain plan: the answer is not
+    marked mirrored and holds no word of the copy only the asker's list names. Without the
+    audience the same asker reads both, the control."""
+    from tests.integration._audience_world import audience_world
+    from tests.integration.fixtures.access import READER, Principal, leak_probe
+
+    world = audience_world(control_plane_url, mint_test_token, ch_client)
+    group = f"group:{world.group}"
+    # K the group reads, S no one but the asker reads, P everyone reads.
+    alone = _answers(control_plane_url, world.token, world.org, world.k, [world.s, world.p])
+    assert _echo(alone) == [([world.k, world.s, world.p], 0, None)] * 3, _echo(alone)
+    narrowed = _answers(
+        control_plane_url, world.token, world.org, world.k, [world.s, world.p], audience=group
+    )
+    assert _echo(narrowed) == [([world.k, world.p], 1, group)] * 3, _echo(narrowed)
+    for surface, r in narrowed.items():
+        leaked = [h for h in (world.s, world.words[world.s]) if h in r.text]
+        assert not leaked, f"{surface} names {leaked}: {r.text[:400]}"
+
+    probe = leak_probe(control_plane_url, mint_test_token, ch_client, worker_source_org)
+    # A person of the namespace, whom the copy's list leaves out.
+    other = Principal("bo")
+    probe.bearer(other)
+    audience = f"user:{other.name}"
+    question = {"question": "Where does the beacon mark the reef?"}
+    marked = probe.read(READER, "assistant.ask", question)
+    if _assistant_off(marked):
+        pytest.skip("the assistant is off on this server")
+    assert marked.status_code == 200 and marked.json()["mirrored"] is True, marked.text[:400]
+    plain = probe.read(READER, "assistant.ask", {**question, "audience": audience})
+    assert plain.status_code == 200, plain.text[:400]
+    out = plain.json()
+    assert (out["mirrored"], out["audience"], out["namespaces_read"]) == (
+        False,
+        audience,
+        [probe.namespace],
+    ), out
+    leaked = [h for h in (probe.word, probe.title, probe.copy_uri) if h in plain.text]
+    assert not leaked, f"the answer for {audience} names {leaked}"

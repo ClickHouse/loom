@@ -25,7 +25,8 @@ from server.core.vectors.index.domain import (
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
 )
-from server.knowledge.domain.live_chunks import live_chunk_sql
+from server.knowledge.domain.live_chunks import live_chunk_sql, live_copy_sql
+from server.knowledge.domain.vector_copy import TABLE as COPY_TABLE
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX, INDEX_COLUMNS
 from server.knowledge.store.chunks import (
     MOVED_SQL,
@@ -276,6 +277,14 @@ EXACT_NEIGHBOURS = (
     f"SELECT {_KEY}, cosineDistance(embedding, {_STORED_VECTOR}) AS distance "
     "FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
     f"AND {_INDEXABLE} AND {_LIVE} AND ({_KEY}) != {_OF_KEY} "
+    f"ORDER BY distance ASC, {_KEY} LIMIT 1 BY {_KEY} LIMIT {{k:UInt32}}"
+)
+# The same neighbours from the namespace's coded copy, once it is complete for the model:
+# its rows hold the chunks' values, each of the model's width.
+EXACT_NEIGHBOURS_IN_COPY = (
+    f"SELECT {_KEY}, cosineDistance(embedding, {_STORED_VECTOR}) AS distance "
+    f"FROM {COPY_TABLE} WHERE {_OF_INDEX} AND hidden = 0 "
+    f"AND {live_copy_sql(namespace='ns', model='model')} AND ({_KEY}) != {_OF_KEY} "
     f"ORDER BY distance ASC, {_KEY} LIMIT 1 BY {_KEY} LIMIT {{k:UInt32}}"
 )
 # The candidate read of a stored vector, counted on the replica that runs it: it loads
@@ -712,13 +721,14 @@ async def exact_neighbours(
     dim: int,
     of: tuple[str, int, int],
     count: int,
+    from_copy: bool = False,
     ch: _CHClient | None = None,
 ) -> dict[tuple[str, int, int], float]:
     """The keys of the `count` live chunks nearest to the stored vector of the key `of`
     by the exact scan, each with its distance and nearest first, without the chunk
-    `of`."""
+    `of`: of their copy rows with `from_copy`."""
     rows = await (ch or _default_client()).query_all(
-        EXACT_NEIGHBOURS,
+        EXACT_NEIGHBOURS_IN_COPY if from_copy else EXACT_NEIGHBOURS,
         params={
             "org": org,
             "ns": namespace,

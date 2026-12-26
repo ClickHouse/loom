@@ -843,6 +843,29 @@ async def resolve_keys(org: str, ends: Sequence[TargetEnd]) -> dict[int, tuple[H
     return {k: tuple(sorted(hs, key=lambda h: h.namespace)) for k, hs in found.items()}
 
 
+Derivation = store.Derivation
+
+
+async def derivations(org: str, namespace: str, prefix: str) -> dict[str, Derivation]:
+    """The derivation record of each owner of `namespace` whose address starts with
+    `prefix`, by address: a writer that owns its own owners (`code:closing/`) reads its
+    records back to find the owners it has not derived. ValueError for an empty prefix,
+    which would read every writer's."""
+    with query_step_tag("knowledge.links.derivations"):
+        return await store.derivations_by_prefix(org, namespace, prefix)
+
+
+async def derivation_totals(
+    org: str, namespace: str, prefix: str, digests: Collection[str]
+) -> tuple[int, int]:
+    """`derivations`, counted: how many of the owners under `prefix` hold a record under
+    one of `digests`, and the sum of those records' revisions. A writer that knows how
+    many owners it should hold, at which revisions, tells from it whether any is behind
+    without reading each record."""
+    with query_step_tag("knowledge.links.derivations"):
+        return await store.derivation_totals(org, namespace, prefix, digests)
+
+
 # --- The paged end read ------------------------------------------------------------------
 
 
@@ -1244,7 +1267,7 @@ def answer_graph(walk: LinkWalk, room: Room | None, *, graph_only: bool = False)
     and not one link fits, which no continuation mends."""
     graph, n = walk.graph(), len(walk.served)
     if room is not None and not room.fits(graph):
-        least = min(int(graph_only), n)
+        least = least_links(walk, graph_only)
         lo, hi, best = least, n - 1, None
         while lo <= hi:  # the most links that fit: each one more makes the graph longer
             mid = (lo + hi) // 2
@@ -1273,6 +1296,13 @@ def answer_graph(walk: LinkWalk, room: Room | None, *, graph_only: bool = False)
             cuts.add(graph.cut.reason)
         metrics.record_link_read(walk.seconds, depth=walk.depth, cuts=sorted(cuts))
     return graph
+
+
+def least_links(walk: LinkWalk, graph_only: bool) -> int:
+    """The fewest links `answer_graph` serves of `walk` in a room that cuts it: one when the
+    answer already asks for the graph alone (`graph_only`), which a `next` with none could
+    not continue, else none, the items read alone; at most the links `walk` served."""
+    return min(int(graph_only), len(walk.served))
 
 
 def note_walk(output: KnowledgeGetOutput, walk: LinkWalk, input: KnowledgeGetInput) -> None:
@@ -2363,10 +2393,11 @@ async def owned_ends(
     """The caller's own live links in `namespace` whose `direction` end is one of `ends`,
     by end: rows of `asserters` only (`item_links.owns`), at their stored authority, which
     `authority` filters. Neither another writer's rows on the same end nor the serving
-    rule of an extractor's audit apply: a reader reads those through `neighbours`. No
-    reach check: the caller's own gate admitted `namespace` (a worker for its own source,
-    an op for the namespace it serves). `limit` rows at most in all. ValueError for an
-    empty class or an empty entry of one, which would read other writers' rows."""
+    rule of an extractor's audit apply: a reader reads those through `node_links`. No
+    reach check: the caller's own gate admitted `namespace` (a worker for its own
+    source). No label condition: a caller rewrites or retracts every row it holds and
+    serves none of them. `limit` rows at most in all. ValueError for an empty class or an
+    empty entry of one, which would read other writers' rows."""
     prefixes = (asserters,) if isinstance(asserters, str) else tuple(asserters)
     if not prefixes or not all(prefixes):
         raise ValueError("owned_ends: an empty asserter class reads other writers' rows")

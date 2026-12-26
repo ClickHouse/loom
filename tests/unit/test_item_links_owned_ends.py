@@ -2,19 +2,21 @@
 write of many owners at once (`item_links_write.assert_batch`). The read answers only the
 live rows of the asserter class asked, at their stored authority and with the label
 columns they were written with, in the namespace asked, on every replica's writes, and
-refuses an empty class; its statement, on clickhouse-local,
-leaves another class, another namespace, another relation and a tombstone out, and reads
-by the end table's primary key at most the granules of the end's rows of the relation and
-direction, those of every namespace, plus one. The batch writes every row as the writer
-given, one plan and one write per chunk of owners, nothing for an unchanged set, the set
-again for an owner whose label columns changed, and with no assertions tombstones only
-the class it was given; before the write gate it refuses as `assert_links` does.
+refuses an empty class; its statement, on clickhouse-local, leaves another class, another
+namespace, another relation and a tombstone out, keeps a row whose owner carries a label
+set and removals, and reads by the end table's primary key at most the granules of the
+end's rows of the relation and direction, those of every namespace, plus one. The batch
+writes every row as the writer given, one plan and one write per chunk of owners, nothing
+for an unchanged set, the set again for an owner whose label columns changed, and with no
+assertions tombstones only the class it was given; before the write gate it refuses as
+`assert_links` does.
 
 A defect these fail on: a read that returns another writer's, another board's or another
-source's rows, a tombstone, or a row of another namespace, that a replica behind the
-writer's last write answers, or that reads past its end's key range; a batch that writes
-as another writer, reads the live rows once per owner, keeps a row under label columns
-its owner no longer carries, or retracts another class's rows."""
+source's rows, a tombstone, or a row of another namespace, that leaves out a row a
+reader's labels would hide, which a deselected board would leave live, that a replica
+behind the writer's last write answers, or that reads past its end's key range; a batch
+that writes as another writer, reads the live rows once per owner, keeps a row under
+label columns its owner no longer carries, or retracts another class's rows."""
 
 from __future__ import annotations
 
@@ -155,8 +157,25 @@ async def test_the_statement_keeps_to_its_class_namespace_relation_and_live_rows
 ) -> None:
     ch = item_link_rows.kept(tmp_path)
 
-    def row(n: int, a: LinkAssertion, *, ns: str = NS, version: int = 1, **kw: Any) -> Any:
-        item = ItemRef(ORG, ns, _issue(n), 1, "widgets")
+    def row(
+        n: int,
+        a: LinkAssertion,
+        *,
+        ns: str = NS,
+        version: int = 1,
+        label_set_id: int = 0,
+        reach_removed: tuple[str, ...] = (),
+        **kw: Any,
+    ) -> Any:
+        item = ItemRef(
+            ORG,
+            ns,
+            _issue(n),
+            1,
+            "widgets",
+            label_set_id=label_set_id,
+            reach_removed=reach_removed,
+        )
         return link_row(item, a, WRITER, asserted_at=AT, version=version, **kw)
 
     lead = LinkAssertion(
@@ -179,6 +198,8 @@ async def test_the_statement_keeps_to_its_class_namespace_relation_and_live_rows
                 ),
             ),
             row(6, lead),
+            # an owner whose head carries a label set and a removal: the writer reads it too
+            row(8, _member(8), label_set_id=9, reach_removed=("eng#1:legal",)),
         ],
     )
 
@@ -196,13 +217,17 @@ async def test_the_statement_keeps_to_its_class_namespace_relation_and_live_rows
         )
 
     found = {r["owner_uri"]: r for r in await read()}
-    assert sorted(found) == [_issue(1), _issue(6)]
+    assert sorted(found) == [_issue(1), _issue(6), _issue(8)]
     assert (found[_issue(1)]["label_set_id"], list(found[_issue(1)]["reach_removed"])) == (0, [])
+    assert (found[_issue(8)]["label_set_id"], list(found[_issue(8)]["reach_removed"])) == (
+        9,
+        ["eng#1:legal"],
+    )
     assert (found[_issue(1)]["authority"], dict(found[_issue(1)]["attributes"])) == (
         "strong",
         {"status": "Done"},
     )
-    assert [r["owner_uri"] for r in await read(authority="strong")] == [_issue(1)]
+    assert sorted(r["owner_uri"] for r in await read(authority="strong")) == [_issue(1), _issue(8)]
     assert len(await read(limit=1)) == 1
 
 

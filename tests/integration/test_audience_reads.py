@@ -271,22 +271,24 @@ def test_the_answer_the_ledger_and_the_receipts_record_the_audience(
     wait_until(receipted, description=f"the receipts of {op} name its audience")
 
 
-def test_the_assistant_refuses_an_audience(world: World) -> None:
+def test_the_assistant_reads_only_what_its_audience_reads(world: World) -> None:
     answer = world.post(
         "assistant.ask",
-        {"namespace": world.k, "question": PHRASE},
+        {"namespace": world.k, "question": PHRASE, "namespaces": [world.s]},
         audience=f"group:{world.group}",
     )
     detail = answer.json().get("detail") or {}
     if detail.get("reason") == "not_configured":
         pytest.skip("the assistant is off on this server")
-    assert answer.status_code == 403, answer.text[:300]
-    assert detail["code"] == "AUTH_INSUFFICIENT"
-    assert detail["reason"] == "assistant_audience_unsupported"
-    assert detail.get("retryable") is not True
+    assert answer.status_code == 200, answer.text[:300]
+    body = answer.json()
+    # ana reads S and the group does not: S is left out and counted, never named.
+    assert body["namespaces_read"] == [world.k]
+    assert body["namespaces_unread_count"] == 1
+    assert body["audience"] == f"group:{world.group}"
 
 
 def test_the_capabilities_report_the_audience(world: World) -> None:
     caps = world.ok("ops.capabilities", {})
     assert caps["audience"] == "enforced"
-    assert caps["assistant_audience"] == "unsupported"
+    assert caps["assistant_audience"] == "enforced"

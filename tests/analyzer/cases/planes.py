@@ -2365,8 +2365,10 @@ async def _mentor_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
         gets=mentor_rules.GETS,
         ch=ch,
     )
-    await mentor_store.indexed_writes(*who, model="fake-ngram-1024", ch=ch)
-    await mentor_store.reported_keys(*who, ch=ch)
+    # The brief resolves its caller's scope first (`mentor.brief_scope`); a plain one here.
+    scope = LabelScope(targets=(NS,))
+    await mentor_store.indexed_writes(*who, model="fake-ngram-1024", scope=scope, ch=ch)
+    await mentor_store.reported_keys(*who, scope=scope, ch=ch)
     await mentor_store.graded_runs(*who, ch=ch)
 
 
@@ -3971,6 +3973,116 @@ async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     await lexical_leg.keys_page(replace(query, keys=["refund"]), ch=ch)
 
 
+def _copy_vector_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The copy's ranking at a past time: one key, so the search also reads its row; a
+    filter's count of its keys, within the keyed ranking's bound; two runs of keys, so the
+    second is ranked past the first one's last key."""
+    if sql.startswith("SELECT count() AS n FROM"):
+        return [{"n": 1}]
+    if sql.startswith("SELECT namespace, source_uri FROM loom.chunks"):
+        return [] if "run_after" in params else [{"namespace": NS, "source_uri": "policies/x.md"}]
+    if "FROM loom.chunk_ivf" in sql and "ORDER BY distance ASC LIMIT {n:UInt32}" in sql:
+        return [
+            {
+                "namespace": NS,
+                "source_uri": "policies/refunds.md",
+                "chunk_idx": 0,
+                "doc_version": 2,
+                "distance": 0.5,
+            }
+        ]
+    return []
+
+
+async def _copy_vector_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads that take a chunk's vector from a namespace's complete coded copy: a
+    search at a past time (the copy's ranking, after the count of a filter's keys, then
+    the hit's row at its key), the lexical leg's distances beside its row read, the three
+    statements that order a tie group, bare and narrowed by every tag, by the time Loom
+    wrote the chunk and by the document's date, and a broad filter's ranking a run of
+    keys at a time; a write's stored-vector probe, and the near-duplicate check's
+    page and sections, over the copy and over the chunks. `shadowed`: the request reads a
+    label set of the namespace's derived shadow, which has no copy, so each read takes its
+    chunks beside the copy."""
+    from server.core import naming
+    from server.knowledge.app import lexical_leg, search, vector_copy_fill
+    from server.knowledge.app.search import ChunkHit, HybridSearchQuery
+    from server.knowledge.domain.near_duplicates import VectorPage
+    from server.knowledge.store import chunk_terms, lexical
+    from server.knowledge.store import near_duplicates as nd_store
+    from server.knowledge.store import vector_copy as copy_repo
+
+    async def complete(org: str, namespaces: Any, *, model: str) -> dict[str, int]:
+        return {ns: 1 for ns in namespaces if not naming.is_shadow(ns)}
+
+    async def shadowed(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, shadows={naming.shadow_of(NS): (7,)})
+
+    at = _DT.replace(tzinfo=None)
+    f = c["filtered"]
+    query = HybridSearchQuery(
+        org=ORG,
+        namespaces=(NS,),
+        embedding_model=MODEL,
+        query_vec=SMALL_VEC,
+        top_k=4,
+        tags=["team"] if f else [],
+        tags_every=f,
+        since_seconds=3600 if f else None,
+        dated=DateRange(at, at) if f else None,
+        record_ns=1_700_000_000_000_000_000,
+        tokens=["refund"],
+        idfs=[1.0],
+        avgdl=10.0,
+    )
+    before, loader = vector_copy_fill.read_copies, label_scope._loader
+    vector_copy_fill.read_copies = complete  # type: ignore[assignment]
+    if c["shadowed"]:
+        label_scope._loader = shadowed
+    try:
+        await search._scan(query, ch)
+        hits = [
+            ChunkHit(NS, "policies/refunds.md", i, "", [], math.inf, doc_version=2, unread=True)
+            for i in range(2)
+        ]
+        await lexical_leg.distances(query, hits, ch=ch)
+        where, common = await search._where(query, ch)
+        await lexical.tie_group(
+            ch, where, lexical_leg._scored(query, common), bits=7, places=3, copy=True
+        )
+        named = {**common, "query_keys": ["refund"]}
+        await lexical.keys_tie_group(
+            ch, where, named, matched_n=1, places=3, page_rows=4, copy=True
+        )
+        params = common | chunk_terms.token_params(["refund"]) | {"idfs": [1.0], "avgdl": 10.0}
+        await chunk_terms.group_nearest(ch, where, params, tokens=1, bits=1, places=3, copy=True)
+        if f:
+            await copy_repo.ranked_in_runs(where, common | {"q": SMALL_VEC}, limit=4, ch=ch)
+        uris = ["policies/refunds.md"]
+        page = VectorPage(uris=tuple(uris), versions=(2,), doc_ords=(0,), rows=4)
+        dim = len(SMALL_VEC)
+        for copy in (False, True):
+            await nd_store.section_vectors_page(
+                ORG, NS, model=MODEL, dim=dim, page=page, copy=copy, ch=ch
+            )
+            await nd_store.section_vectors(
+                ORG,
+                NS,
+                model=MODEL,
+                dim=dim,
+                sections=[(uris[0], 0, "")],
+                versions={uris[0]: 2},
+                copy=copy,
+                ch=ch,
+            )
+    finally:
+        vector_copy_fill.read_copies = before  # type: ignore[assignment]
+        label_scope._loader = loader
+    # The lookup by address reads its addresses as external data, which the check does not
+    # send: the namespace-wide probe is its statement with the digests bound.
+    await copy_repo.vectors_by_input(ORG, NS, MODEL, len(SMALL_VEC), ["d1"], from_copy=True, ch=ch)
+
+
 async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The legs of a knowledge.search that keeps the chunks holding every word of its
     query and a literal string: the scan, the exact-key leg, the three statements of
@@ -4240,6 +4352,15 @@ def cases() -> list[Case]:
             _matched_search_legs,
             {},
             rows=_ranked_lexical_rows,
+        )
+    )
+    out.append(
+        Case(
+            "knowledge_search.copy_vector_reads",
+            "server.knowledge.store.vector_copy",
+            _copy_vector_reads,
+            {"filtered": (False, True), "shadowed": (False, True)},
+            rows=_copy_vector_rows,
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))

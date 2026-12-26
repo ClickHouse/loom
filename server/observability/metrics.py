@@ -884,8 +884,10 @@ def _init_catalog_instruments(meter: Any) -> None:
         description="Records of document source passes, by result (written, waiting while "
         "a replica runs an older build, or failed; up to two per pass of a mirrored "
         "source), and unfolded: one per failed fold of a lapsed worker turn into the "
-        "listing, whatever the source's record count; a later claim can fold that turn "
-        "again, and its counts are lost once the new turn commits",
+        "listing, whatever the source's record count; a fold whose write was not answered "
+        "may have landed, keeping the turn's counts in the listing with no pass recorded, "
+        "else a later claim can fold that turn again, and its counts are lost once the new "
+        "turn commits",
         unit="1",
     )
     _source_hint_events = meter.create_counter(
@@ -1987,14 +1989,16 @@ def _init_live_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # Each document a knowledge.get with `fresh` served, by what its source said now.
-    # Beside `loom.live.verifies`, which counts the reads, it says how often an agent's
-    # stored copy had changed, and counts the documents no read was made for.
+    # Each document a knowledge.get with `fresh` served, by what its source said now, and
+    # each entity, by whether its live call answered. Beside `loom.live.verifies`, which
+    # counts the reads, it says how often an agent's stored copy had changed, and counts
+    # the documents and entities no read was made for.
     _fetch_fresh = meter.create_counter(
         name="loom.fetch.fresh_total",
         description=(
-            "Documents a knowledge.get with fresh served, by outcome: changed or unchanged,"
-            " the state of one no longer present upstream, or why the source was not read"
+            "Documents and entities a knowledge.get with fresh served, by outcome: changed or"
+            " unchanged, the state of one no longer present upstream, ok for an entity whose"
+            " live call answered, or why the source was not read"
         ),
         unit="1",
     )
@@ -3191,8 +3195,9 @@ def record_live_verify(*, kind: str, outcome: str) -> None:
 def record_fetch_fresh(*, outcome: str) -> None:
     """One tick of `loom.fetch.fresh_total` for a document a `knowledge.get` with `fresh`
     served: `changed` or `unchanged` against its copy while present upstream, else its
-    state (`gone`, `moved`, `no_access`, `unknown`), or a `FreshUnavailableReason`. A
-    mirrored copy is private work, and is not counted. Never raises."""
+    state (`gone`, `moved`, `no_access`, `unknown`), or a `FreshUnavailableReason`; for an
+    entity, `ok` when its live call answered, or a `FreshUnavailableReason`. A mirrored
+    copy is private work, and is not counted. Never raises."""
     if _fetch_fresh is None:
         return
     try:
@@ -3650,9 +3655,11 @@ def record_catalog_request(result: str) -> None:
 @public_only
 def record_source_pass_records(result: str, count: int) -> None:
     """Add `count` records of document source passes. `result`: written, waiting or
-    failed, one per record; or unfolded, one per failed fold of a lapsed worker turn,
-    which a later claim can fold again, and whose counts are lost and record never
-    written once the new turn commits. No org, namespace or source. Never raises."""
+    failed, one per record; or unfolded, one per failed fold of a lapsed worker turn. A
+    fold whose write was not answered may have landed, keeping the turn's counts in the
+    listing with no record; otherwise a later claim can fold the turn again, and its counts
+    are lost and record never written once the new turn commits. No org, namespace or
+    source. Never raises."""
     try:
         if _source_pass_records is not None and count > 0:
             _source_pass_records.add(count, attributes={"result": result})

@@ -1324,7 +1324,8 @@ def test_pg_written_after_counts_the_conversation_heads_written_since(
 ) -> None:
     """A message head counts by its version, the commit's clock in microseconds, and in a
     user's scope by its saver or its releaser, whom a release names alone; a thread head
-    counts by its last write. A session counts its own heads the same way."""
+    counts by its last write. A session counts its own heads the same way, its run reads by
+    their first read and their item entries by their newest read."""
     import contextlib
 
     from server.core import pg
@@ -1373,11 +1374,12 @@ def test_pg_written_after_counts_the_conversation_heads_written_since(
     )
     assert asyncio.run(count("o", "n", "s", after, set(PG_ONLY_STEPS))) == 2
     sql, _ = asked.pop()
-    assert sql.count("SELECT count(*)") == 4 and "loom.conversation_threads" in sql
-    assert (
-        "loom.run_reads WHERE org = $1 AND session_namespace = $2 AND session_id = $3 "
-        "AND first_read_at > $4"
-    ) in sql
+    assert sql.count("SELECT count(*)") == 5 and "loom.conversation_threads" in sql
+    for table in ("loom.run_reads", "loom.run_read_items"):
+        assert (
+            f"{table} WHERE org = $1 AND session_namespace = $2 AND session_id = $3 "
+            "AND first_read_at > $4"
+        ) in sql
     assert asyncio.run(count("o", "n", "s", after, {"pg_memory.delete"})) == 0 and not asked
 
 
@@ -3691,13 +3693,14 @@ def test_a_replayed_namespace_erasure_erases_what_its_reach_plan_admits(
 ) -> None:
     """The label reach runs again after a restore of either store, with the plan its
     request row registered: run with no plan, or not at all after a Postgres restore, it
-    would leave the rows labelled with the erased name that the restore brought back."""
+    would leave the rows labelled with the erased name that the restore brought back. Its
+    wait rows take the reference of the entry the replay runs."""
     from server.erasure.app import label_reach, saga_steps
     from server.erasure.store import pg_ledger, steps_labels
     from server.memory.app import labels
 
     order: list[str] = []
-    erased: list[tuple[str, Any]] = []
+    erased: list[tuple[str, Any, str]] = []
     _steps(monkeypatch, order)
     steps = tuple(
         (n, label_reach.erase_label_reached if n == label_reach.STEP else step)
@@ -3709,8 +3712,10 @@ def test_a_replayed_namespace_erasure_erases_what_its_reach_plan_admits(
         assert names == ["r"]
         return {"other": labels.Reached((), ("r#5:everyone",))}
 
-    async def erase(org: str, erasure_id: str, n: str, r: Any, admitted: Any) -> Any:
-        erased.append((n, admitted))
+    async def erase(
+        org: str, erasure_id: str, n: str, r: Any, admitted: Any, *, reference: str
+    ) -> Any:
+        erased.append((n, admitted, reference))
         return 1, {}
 
     async def counted(*a: Any, **k: Any) -> int:
@@ -3732,10 +3737,13 @@ def test_a_replayed_namespace_erasure_erases_what_its_reach_plan_admits(
     monkeypatch.setattr(replay.audit, "emit", none)
     # After a ClickHouse restore the entry is Postgres's ledger row, which keeps the plan.
     entry = _completed(
-        scope_type="namespace", scope_value="r", detail=json.dumps({"label_reach": "org"})
+        scope_type="namespace",
+        scope_value="r",
+        detail=json.dumps({"label_reach": "org"}),
+        reference="req-made-up-1",
     )
     assert asyncio.run(replay.replay(entry, restored, _now())) == "completed"
-    assert erased == [("other", None)]
+    assert erased == [("other", None, "req-made-up-1")]
 
 
 def test_the_postgres_ledger_row_keeps_the_detail_its_saga_registered(
@@ -4554,18 +4562,29 @@ def test_a_clickhouse_replay_sends_each_document_statement_under_the_hold_filter
 @pytest.mark.legal_holds
 @pytest.mark.parametrize("scope_type, scope_value", _HELD_SCOPES)
 @pytest.mark.parametrize("done", [None, [_RECORD]])
+@pytest.mark.parametrize("reference", ["", "req-made-up-1"])
 def test_a_clickhouse_replay_records_the_held_documents_again(
-    monkeypatch: pytest.MonkeyPatch, scope_type: str, scope_value: str, done: list[str] | None
+    monkeypatch: pytest.MonkeyPatch,
+    scope_type: str,
+    scope_value: str,
+    done: list[str] | None,
+    reference: str,
 ) -> None:
     """A replay after a ClickHouse restore, which restored `loom.erasure_hold_waits`
     too, writes one `waiting` row of the erasure for the held document, whatever the
-    restored checkpoint names. The pending row it writes first does not list the record
-    among the steps done, and its completed row names it."""
+    restored checkpoint names. The row carries the reference of the entry the replay
+    runs. The pending row it writes first does not list the record among the steps
+    done, and its completed row names it."""
     written = _holds(monkeypatch)
     order: list[str] = []
     _steps(monkeypatch, order)
     status, checkpoints = _recorded_replay(
-        monkeypatch, "clickhouse", done=done, scope_type=scope_type, scope_value=scope_value
+        monkeypatch,
+        "clickhouse",
+        done=done,
+        scope_type=scope_type,
+        scope_value=scope_value,
+        reference=reference,
     )
     assert status == "completed"
     (row,) = written
@@ -4573,6 +4592,7 @@ def test_a_clickhouse_replay_records_the_held_documents_again(
     assert str(row["erasure_id"]) == _open([])["id"] and row["hold_ids"] == [1]
     assert row["scope_type"] == scope_type and row["source_name"] == "plans"
     assert row["user_id"] == ("u" if scope_type == "user_id" else "-")
+    assert row["reference"] == reference
     assert checkpoints[0]["status"] == "failed"
     assert _RECORD not in checkpoints[0]["steps_completed"]
     assert checkpoints[-1]["status"] == "completed"
@@ -5027,7 +5047,9 @@ def test_a_clickhouse_replay_passes_its_bound_to_the_read_of_the_owed_held_heads
     assert [row["source_uri"] for row in written] == ["doc://same-second"]
 
     written.clear()
-    record = saga_steps.record_held_waits("o", scope_type, scope_value, erasure_id=_REPLAYED)
+    record = saga_steps.record_held_waits(
+        "o", scope_type, scope_value, erasure_id=_REPLAYED, reference=""
+    )
     assert asyncio.run(record) == 2
     assert sorted(row["source_uri"] for row in written) == [
         "doc://next-second",
@@ -5188,7 +5210,9 @@ def test_a_clickhouse_replay_gives_its_bound_to_each_read_of_the_heads_its_erasu
     assert [c for c in calls if "read" in c] == [asked] * (len(steps) + 1)
 
     calls.clear()
-    record = saga_steps.record_held_waits("o", scope_type, scope_value, erasure_id=_REPLAYED)
+    record = saga_steps.record_held_waits(
+        "o", scope_type, scope_value, erasure_id=_REPLAYED, reference=""
+    )
     assert asyncio.run(record) == 0
     assert calls == [{"read": kind, "before": None, "in_force_from": None}]
 

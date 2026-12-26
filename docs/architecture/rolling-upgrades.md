@@ -16917,7 +16917,7 @@ in ClickHouse as before.
      copies' `copy/documents` rows `vi.SEARCH_HOLD_SECONDS` before it swaps the emptied
      copy in, so no search whose cached state still says `ready` reads it; N-1 swaps
      at once. So N reads a namespace through its whole copy only behind the same gate
-     (`vector_index_read._copy_ready`); N's clustered reads, as N-1's, read the row
+     (`vector_copy_fill.read_copies`); N's clustered reads, as N-1's, read the row
      again when they come back short. A rollback to N-1 stops the back-fill and the
      whole-copy reads, and N-1's writers and erasure keep the copy whole, so its
      `ready` rows still hold when N serves again. A rollback below migration 361
@@ -21069,8 +21069,9 @@ in ClickHouse as before.
 
 868. **A person erasure shows a per-item row only to a requester every item's list
      admits, once every process tells such rows apart**
-     (`430_person_erasure_per_item_rows.sql`, `433_person_erasure_mirrored_rows.sql`;
-     `per_item_rows.PERSON_PER_ITEM_MIGRATION`, which names 433).
+     (`430_person_erasure_per_item_rows.sql`, `433_person_erasure_mirrored_rows.sql`,
+     `439_person_erasure_copies_gate.sql`; `per_item_rows.PERSON_PER_ITEM_MIGRATION`, which
+     names 439).
      Migration 430 adds `per_item`, default 0, and `mirror_line`, default '', to
      `loom.speaker_outside_rows`. N's preview records each derived row stored in a mirror
      or whose label carries items with `per_item` and its mirror line, keeps the ones the
@@ -21086,20 +21087,41 @@ in ClickHouse as before.
      whose preview record holds a per-item row, in any state, with 503 `OVERLOADED`,
      reason `rollout_incomplete`, the text `machines.ROLLOUT_INCOMPLETE` and a retry in 30
      seconds, erasing nothing, until `machines.fleet_at` says every live process runs
-     migration 433 (`handlers.require_per_item_rollout`); the preview is served
-     meanwhile. N's preview also finds the rows built from the person's copies behind a
-     mirror line, per-item by those copies, and its export serves such a row only when
-     the request's per-item check admits every copy; N-1's export checks no copy among a
-     recorded row's sources and would serve it to any admin of its namespace. So N's
-     preview searches the copies only once `machines.fleet_at` says every live process
-     runs migration 433, and finds no row through them before, as N-1's preview does;
-     N-1's saga keeps a row built only from copies, as N's does. Migration 433 also adds
-     the `label_set_bloom` skip index to `loom.memory` and `loom.memory_versions`, which
-     no statement of N-1 names. No write stores a label that carries items yet. A row
-     stored in a mirror can exist while N-1 runs, and N-1 has no gate: a confirmation
-     sent to an N-1 replica counts such a row as any derived row. The new answer and
-     status fields (`mirrors[].derived` on the preview, `mirror_lines[].derived` on
-     `erasure.status`, `mirror_lines` on `erasure.list`) are additions an N-1 client
+     the migration the constant names (`handlers.require_per_item_rollout`); the preview
+     is served meanwhile. N's preview also finds the rows built from the person's copies
+     behind a mirror line, per-item by those copies, and its export serves such a row only
+     when the request's per-item check admits every copy; an export before migration 433
+     checks no copy among a recorded row's sources and would serve it to any admin of its
+     namespace. So N's preview searches the copies only once `machines.fleet_at` says
+     every live process runs that migration, and finds no row through them before.
+     Migration 433 also adds the `label_set_bloom` skip index to `loom.memory` and
+     `loom.memory_versions`, which no statement of an earlier build names. Migration 439,
+     with no statement, moves the gate: N's preview records each copy of the person's it
+     matched under its mirror (a `preview_doc` row in the state `mirror` and a
+     `preview_runs` row with the keyed runs of their words there), judges a row's basis
+     on its copies as on listed items, and records a row built only from copies `listed`,
+     `per_item` or `kept` rather than `mirrored`, with the mark `from_copies` it sets on
+     every row whose basis rests on copies; N's
+     `speaker.suppress` copies the run rows of each mirror the request includes into the
+     saga, and N's `speaker.derived` erases a row built from a copy behind an included
+     line that quotes the person there. N-1 (at 433) takes no copy for a source it erases
+     and would keep that row, so N's gate also holds a record with a `mirror` row under a
+     mirror the request includes, while a row built from a copy is per-item and holds it
+     already. A copy behind a line the request leaves is no source on either build. N-1
+     reads no `mirror` row (its record reads go by the scope's namespaces, and it copies
+     no mirror's rows) and judges a row N recorded `listed` or `kept` against its listed
+     items alone. N reads a row N-1 recorded `mirrored` as any row built from copies,
+     judged with its copies at the confirmation, and lets it cover no added row, as N-1
+     does, nor a row it marks `from_copies`: a confirmation that leaves the copies' lines
+     keeps such a row, so the requester's added row of its key is erased by
+     `speaker.added`. N's export applies the request's `include_per_item` to its
+     `derived_rows`, `decisions` and `added_rows` (false or `"own"` serves no per-item
+     row); N-1's ignores the field and serves the per-item rows its checks admit. No
+     write stores a label that carries items yet. A row stored in a mirror can exist
+     while N-1 runs, and N-1 has no gate: a confirmation sent to an N-1 replica counts
+     such a row as any derived row. The new answer and status fields (`mirrors[].derived`
+     on the preview, `mirror_lines[].derived` on `erasure.status`, `mirror_lines` on
+     `erasure.list`) are additions an N-1 client
      ignores. A rollback keeps the columns, which N-1 writes with their defaults and never
      reads, and N-1 reads none of the per-item marks: its `outside_rows.listed` and `counts`
      filter on no `per_item`, so its preview lists and counts the rows N recorded with
@@ -21113,11 +21135,16 @@ in ClickHouse as before.
      rows N recorded through a copy to any admin of their namespace; and its identifier
      search covers an added row with any recorded derived row of its key, so a key N
      recorded `per_item` reads `covered_by_selection`, which tells the requester the
-     preview recorded a row hidden from them, and a key recorded `mirrored` is left to a
-     confirmation that keeps it. `tests/unit/test_speaker_derived_step.py` checks the
-     confirmation's gate, `tests/unit/test_speaker_preview.py` the preview's, and
-     `tests/unit/test_erasure_census_speaker.py` ties the constant to the file; the
-     mixed-version gate does not check this rule.
+     preview recorded a row hidden from them. A rollback from 439 to 433 keeps a row
+     built only from copies that N's saga had not judged yet, leaves the `mirror` rows
+     and the saga's copied run rows unread until the record's TTL, and reads no
+     `from_copies` mark: a key N recorded with it reads `covered_by_selection` to a
+     later call of N-1's identifier search, and its confirmation keeps both rows.
+     `tests/unit/test_speaker_derived_step.py` checks the confirmation's gate,
+     `tests/unit/test_speaker_preview.py` the preview's,
+     `tests/integration/test_speaker_erasure_per_item.py` a confirmation refused while a
+     replica runs a build before 439, and `tests/unit/test_erasure_census_speaker.py` ties
+     the constant to the file; the mixed-version gate does not check this rule.
 869. **A `memory.set` that waits for its verdict lists earlier memories near it** (no
      migration; wire change: `memory.set` gains the output `older`). N reads the rows of the
      candidates its verdict already found and answers them with a `next`; N-1 answers without
@@ -21324,7 +21351,59 @@ in ClickHouse as before.
      state row. `tests/unit/test_knowledge_source_boards_wire.py` checks the gate; the
      mixed-version gate does not check this rule.
 
-878. **A Go module the tier moved past without building** (no migration): N's
+878. **The reads of a chunk's vector take it from a complete coded copy** (no migration;
+     `vector_copy_fill.read_copies`): N's vector scans (at a past time, filtered,
+     brute-force, literal, the rewrite leg's and the audience count's), the rewrite leg's
+     distance from the query on the index, cluster and copy pages, the lexical leg's
+     distances and tie groups, a write's stored-vector lookup, the near-duplicate check and
+     the `hnsw` build's recall check read the vectors of a namespace whose `copy/documents`
+     row is `ready` for the model from `loom.chunk_ivf`, behind the gate of rule 722; N-1
+     reads them from `loom.chunks`. Both builds write each vector to both tables, the copy
+     row first, so each build's read finds every row the other wrote, and both hold the
+     same BFloat16 values, so the two builds rank, measure and reuse alike. A namespace
+     with no complete copy, a derived shadow among them, is read from `loom.chunks` by
+     both. A build may stop storing the vector in `loom.chunks` only behind a migration of
+     its own that `machines.fleet_at` says every live replica runs: a build that reads
+     `chunks.embedding`, N-1 here, would otherwise rank an empty vector or reuse it in a
+     write. `tests/unit/test_chunk_vector_reads.py` lists the statements that still read
+     `chunks.embedding`; the mixed-version gate does not check this rule.
+
+879. **An assistant answer reads a declared namespace set, and answers under an audience
+     once every process reads an audience-bound token** (no migration, nothing stored;
+     `reach.AUDIENCE_MIGRATION`). N's `assistant.ask` takes `namespaces`, and its chat
+     route reads the body's `loom` object (`namespaces`, `audience`) and the
+     `X-Loom-Audience` header; each answer echoes `namespaces_read`,
+     `namespaces_unread_count` and, when one was sent, `audience`. N answers under a
+     narrowed audience only once the request's reach records it (`Reach.recorded`: every
+     live process runs migration 347), and before that answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, a retry after 30 s), since the answer token carries
+     the audience in its `aud_principal` claim. N-1 names `namespaces` in `ignored_args`
+     on `assistant.ask`, and `loom.namespaces` and `loom.audience` in the chat route's
+     `ignored_args`, and answers over the home namespace alone with no echo. It refuses an
+     audience that narrows, sent in the `audience` field or a token claim, and on the chat
+     route any `X-Loom-Audience` header, 403 `AUTH_INSUFFICIENT`
+     (`reason: "assistant_audience_unsupported"`), and its `ops.capabilities` answers
+     `assistant_audience: "unsupported"`, where N's answers `enforced`; a build older than
+     rule 660 ignores the audience and echoes none. So the Python and TypeScript SDKs send
+     an audience in both the `loom` object and the header: N reads the two as one, and
+     N-1 refuses the answer before it writes any text, so no text written for the caller
+     alone reaches a host that posts it to the audience. While both builds serve, one
+     request is answered over its set on N and over its home namespace on N-1, and an
+     audience is answered on N and refused on N-1. A client checks the echo: the SDKs
+     raise `NotAppliedError` when `namespaces` or `audience` was sent and its echo
+     (`namespaces_read`, `audience`) is absent, and a client that met N-1's refusal asks
+     again once `ops.capabilities` reads `assistant_audience: "enforced"`. N's answer
+     token never leaves the process that minted it (its tool calls are in-process), so no
+     N-1 process verifies one. A rollback needs no step.
+     `tests/unit/test_assistant_answer_set_app.py`,
+     `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
+     check N's side and its readers against both shapes; the mixed-version gate checks
+     that N-1's chat route answers a request naming `loom.namespaces` without
+     `namespaces_read`, that the Python SDK raises `NotAppliedError` there, and that N-1
+     refuses an audience the Python SDK sends before the answer starts
+     (`answer_sets_across`).
+
+880. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`, a
      `go.work` or `go.work.sum` in its directory or above it, or, below a `go.work` the
@@ -21332,7 +21411,7 @@ in ClickHouse as before.
      value `unbuilt:` and the run's base), before it moves `scip_commit_go`, and a later
      run from that base that builds the module ends the mark, also for a file whose change
      was reverted, which no apply names, unless the file's fast-tier row holds bytes the
-     run's target lacks: the mark then becomes the target's revision mark (rule 879), one
+     run's target lacks: the mark then becomes the target's revision mark (rule 881), one
      an unbuilt mark may have replaced. N-1 reads
      the mark as in force, as it reads any non-empty one, and empties it when it applies
      the file. A base build older than rule 150 neither reads nor empties any mark, and
@@ -21363,7 +21442,7 @@ in ClickHouse as before.
      lacks or the batch's read of the builds' manifests passed 100,000 names before that
      build's. It takes and
      gives up the namespace's
-     file-rows fence (rule 879) before its first read, then inside the fence reads the rows
+     file-rows fence (rule 881) before its first read, then inside the fence reads the rows
      stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -21402,7 +21481,7 @@ in ClickHouse as before.
      module it would run from a commit, or does not run: unless a run of the pass builds
      the module in full, the pass marks each file of the module with compiler rows
      (`scip_stale:go:<path>`, value `unbuilt:` and an empty base) before its move, keeps
-     a mark that stands there other than a revision mark (rule 879), which the move can
+     a mark that stands there other than a revision mark (rule 881), which the move can
      end, ends none of the module's marks after the move, and leaves the module owed in
      full past it. N also keeps each other entry another pass wrote there after its read:
      a module it does not name stays owed from that entry's base past its move unless a
@@ -21508,7 +21587,7 @@ in ClickHouse as before.
      N-1 alone, until a window N runs that changes the file or that config, or N's next
      full run. The mixed-version gate does not check this rule.
 
-879. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+881. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta of any tier but the JVM's marks each file it applied whose fast-tier
      row, no newer than the tier's watermark, was indexed at a commit the delta's commit
      does not contain, with a blob other than the file's there, by the entry's mirror
@@ -21523,7 +21602,7 @@ in ClickHouse as before.
      commit, where N-1 reads the rows by their age. An apply that finds the row covered ends
      the mark, and so does a later N move that finds the row holding the bytes of the mark's
      commit; a Go module that does not build replaces the mark with its unbuilt one (rule
-     878), and so does an uploaded Go batch for a file of a module whose `go.mod` or
+     880), and so does an uploaded Go batch for a file of a module whose `go.mod` or
      `go.sum` changed, or in the directory of a `go.work` or `go.work.sum` that did or below
      it, or in that of any `go.work` of the batch's commit where any `go.mod` or `go.sum`
      changed, and a batch past an unbuilt window for a file it marks. N's fast tier stamps every live file row, and inserts it, inside the namespace's
@@ -21976,6 +22055,13 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   record with no field the caller's reach, read scope or removal entries decide and not
   the hash this build answered (`public_grant_across`, rule 867; a base build that
   answers the dry run itself is printed and not judged);
+- an assistant chat answer whose `loom` object names a namespace its asker cannot read
+  is answered by this build over the home namespace, with `namespaces_read` and the
+  name counted in `namespaces_unread_count`, and by a base build that does not read the
+  object without either field, which the Python SDK raises as `NotAppliedError`; such a
+  base build refuses an audience the Python SDK sends, in the header as well as the
+  object, before the answer starts (`answer_sets_across`, rule 879; skipped where the
+  base build reads the object);
 - a report filed through this build that cites a schema check's result is served by
   this build with the reference, and this build takes more evidence on it; a base build
   that does not know the reference kind serves the report without the reference and

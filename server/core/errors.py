@@ -115,12 +115,14 @@ class ValidationError(LoomServerError):
     first cause only).
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
-    for a question over 20,000 characters. `delegation.grant` answers it with `reason`
-    `nothing_to_approve` when the bot holds no namespace the person can read, or none of
-    those shown any more, and nothing was written; `delegation.consent_link` with `reason`
-    `link_too_long` for a `platform_user_hint`, return URL, client state and audiences
-    that make a link longer than a sign-in carries, with `field` `audiences` when the link
-    fits without them and `return_url` otherwise, and with `field` `audiences` and
+    for a question over 20,000 characters, and `namespaces_over_limit` for a request naming
+    more namespaces, the home namespace included, than `assistant_max_namespaces` (with
+    `count` and `limit`), or a list of more than 100. `delegation.grant` answers it with
+    `reason` `nothing_to_approve` when the bot holds no namespace the person can read, or
+    none of those shown any more, and nothing was written; `delegation.consent_link` with
+    `reason` `link_too_long` for a `platform_user_hint`, return URL, client state and
+    audiences that make a link longer than a sign-in carries, with `field` `audiences` when
+    the link fits without them and `return_url` otherwise, and with `field` `audiences` and
     `reason` `consent_audience_kind` for a person audience, which a consent never binds, or
     `audience_unresolved` for an audience that is no group of the org, `everyone` or
     `public`, or for a group with no member.
@@ -943,13 +945,7 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     audience, and a route outside the op endpoint called with an audience-bound token or
     `X-Loom-Audience` (an MCP request with the header among them), answer
     `reason: audience_unsupported`: send it without an audience, or read through an op
-    that takes one. `assistant.ask` and the chat route answer
-    `reason: assistant_audience_unsupported` while `ops.capabilities.assistant_audience`
-    reads `unsupported`, for an audience that narrows, an audience-bound token, and on
-    the chat route any `X-Loom-Audience` header; an audience naming the caller is
-    served, but to a bot registered with `require_audience`, refused whatever it names
-    (`assistant.ask` refuses such a bot that names none 400 `audience_required` first).
-    Ask without one; such a bot cannot ask yet.
+    that takes one.
     `knowledge.download` answers `reason: field_class_not_granted` for an original file
     whose item holds a value of a field class the request does not read: its
     bytes cannot be masked, and `knowledge.get` serves the masked text. `knowledge.query`,
@@ -2129,7 +2125,9 @@ class OverloadedError(LoomServerError):
     replica lacks the composite reads table (`reason: "rollout_incomplete"`,
     `retry_after_s` 30; nothing was written); the
     assistant while this web process already runs its limit of answers in the namespace
-    (`reason: "answer_slots"`, `retry_after_s` 5); the fleet
+    (`reason: "answer_slots"`, `retry_after_s` 5), or under an audience while a live replica
+    runs a build that does not read an answer token's audience (`reason:
+    "rollout_incomplete"`, `retry_after_s` 30); the fleet
     gate of a workstream brief's close (`session.brief_close`) while a live replica lacks
     the workstream marks table (`retry_after_s` 30); a `memory.move` of a requirement,
     hypothesis, experiment or decision row that holds kind status or set-aside tags while a
@@ -2937,6 +2935,8 @@ UpstreamReason = Literal[
     "model_failed",
     # The model asked for a call outside the answer's plan, and nothing was sent for it.
     "tool_outside_plan",
+    # A tool call named a namespace outside what the answer may read with that tool.
+    "namespace_not_in_set",
     # The model provider refused the request itself: only a configuration change ends it.
     "provider_refused",
 ]
@@ -2960,10 +2960,11 @@ class AssistantUpstreamError(LoomServerError):
     past its deadline (`deadline`), its sources or names could not be checked
     (`unverified_citation`, `unknown_name`), a tool call or the model failed
     (`tool_failed`, `model_failed`), the model asked for a call outside the answer's plan,
-    which nothing was sent for (`tool_outside_plan`), or the model provider refused the
-    request itself (`provider_refused`). `retryable` follows the reason: false for a bound
-    and for a provider's refusal (category `configuration`), true otherwise, with
-    `retry_after_s` 5.
+    which nothing was sent for (`tool_outside_plan`), a tool call named a namespace outside
+    what the answer reads with that tool (`namespace_not_in_set`), or the model provider
+    refused the request itself (`provider_refused`). `retryable` follows the reason: false
+    for a bound and for a provider's refusal (category `configuration`), true otherwise,
+    with `retry_after_s` 5.
     Each answer spends model budget, so clients ask again explicitly rather than retrying
     it."""
 

@@ -17,7 +17,7 @@ served only with its owner head and copies neither.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from itertools import batched
@@ -426,8 +426,8 @@ async def owned_end_rows(
     """The live `item_link_ends` rows of `relation` whose `direction` end is one of `ends`
     and whose asserter the class `prefixes` owns, in `namespace`, at their stored
     authority (`authority` '' for either), `limit` at most: one read per form field's
-    worth of ends, `limit` in all, on every replica's writes, since the writer diffs its
-    next write against them."""
+    worth of ends, `limit` in all, whatever their labels and on every replica's writes,
+    since the writer diffs its next write against them."""
     client = ch or _default_client()
     rows: list[dict[str, Any]] = []
     with sequential_reads():
@@ -688,6 +688,60 @@ async def derivation_records(
             )
             out |= {str(r["source_uri"]): _record(r) for r in rows}
     return out
+
+
+class Derivation(NamedTuple):
+    """A derivation record as a writer outside the derive reads its own back."""
+
+    revision: int
+    digest: str  # `profile_digest`
+    state: str
+
+
+async def derivations_by_prefix(
+    org: str, namespace: str, prefix: str, *, ch: _CHClient | None = None
+) -> dict[str, Derivation]:
+    """The derivation record of every owner of `namespace` whose address starts with
+    `prefix`, by address: one range of the table's key."""
+    if not prefix:
+        raise ValueError("a derivation prefix reads one writer's owners; '' reads every one")
+    rows = await (ch or _default_client()).query_all(
+        "SELECT source_uri, revision, profile_digest, toString(state) AS state "
+        f"FROM {DERIVATION_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String})",
+        params={"org": org, "ns": namespace, "prefix": prefix},
+    )
+    return {
+        str(r["source_uri"]): Derivation(
+            int(r["revision"]), str(r["profile_digest"]), str(r["state"])
+        )
+        for r in rows
+    }
+
+
+async def derivation_totals(
+    org: str,
+    namespace: str,
+    prefix: str,
+    digests: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> tuple[int, int]:
+    """(records, sum of their revisions) of the owners of `namespace` under `prefix` whose
+    record is under one of `digests`: one aggregate over `derivations_by_prefix`'s key
+    range. The digest is matched after FINAL picks each owner's newest record."""
+    if not prefix:
+        raise ValueError("a derivation prefix reads one writer's owners; '' reads every one")
+    row = await (ch or _default_client()).query_one(
+        "SELECT countIf(profile_digest IN {digests:Array(String)}) AS n, "
+        "sumIf(toUInt128(revision), profile_digest IN {digests:Array(String)}) AS total "
+        f"FROM {DERIVATION_TABLE} FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND startsWith(source_uri, {prefix:String})",
+        params={"org": org, "ns": namespace, "prefix": prefix, "digests": list(digests)},
+    )
+    return (int(row["n"]), int(row["total"])) if row else (0, 0)
 
 
 # The items a removal of a source retracts: those whose record the source wrote and that

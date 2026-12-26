@@ -6,6 +6,7 @@
  "assistant_catalog_chars",
  "assistant_guide_chars",
  "assistant_history_share",
+ "assistant_max_namespaces",
  "assistant_model",
  "assistant_parallel_tool_calls",
  "assistant_prompt_cache",

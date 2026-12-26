@@ -103,6 +103,7 @@ from server.erasure.app import (
     speaker_saga,
 )
 from server.erasure.domain.held_scope import HeldScope, include
+from server.erasure.domain.scopes import SpeakerScope, parse_speaker_scope
 from server.erasure.domain.speaker_match import HashedPerson, runs_record
 from server.erasure.store import (
     census,
@@ -927,10 +928,32 @@ async def _speaker_outside_judgement(client: _SettingsRecorder) -> None:
     assert run.detail["outside_recorded"] == {"speaker.decisions": 1}
 
 
+def _gated_scope() -> SpeakerScope:
+    """A confirmation's scope of the preview `sw.PREVIEW_ID` that includes a mirror line."""
+    mirrors = {"acl-0123456789abcdef01234567": "include"}
+    req = sw.request(preview_id=sw.PREVIEW_ID, namespaces=["docs"], mirrors=mirrors)
+    return parse_speaker_scope(json.dumps(req))
+
+
 async def _speaker_derived_gate(client: _SettingsRecorder) -> None:
     """The confirmation gate's read of whether a preview record holds a derived row: a
     short answer lets a replica without `speaker.derived` run the saga."""
-    assert not await speaker_derived.holds_derived("acme", sw.PREVIEW_ID, ["docs"])
+    assert not await speaker_derived.holds_derived("acme", _gated_scope())
+
+
+async def _speaker_per_item_gate(client: _SettingsRecorder) -> None:
+    """The confirmation gate's reads of whether a preview record holds a per-item derived
+    row or a copy of the person's behind a mirror line: a short answer lets a replica that
+    keeps a row built from a copy run the saga."""
+    assert not await speaker_derived.holds_per_item("acme", _gated_scope())
+
+
+async def _person_export_per_item_added(client: _SettingsRecorder) -> None:
+    """The person export's read of which added rows the preview recorded as a per-item
+    derived row, which it leaves out when the request admits no per-item row: a short
+    answer serves one."""
+    rows = [("ops", "upload://ops/notes", {"kind": "document"})]
+    assert await speaker_added.recorded_per_item("acme", sw.PREVIEW_ID, rows) == set()
 
 
 async def _speaker_added_step(client: _SettingsRecorder) -> None:
@@ -2005,8 +2028,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker derived step": _speaker_derived_step,
     "speaker outside judgement": _speaker_outside_judgement,
     "speaker derived gate": _speaker_derived_gate,
+    "speaker per-item gate": _speaker_per_item_gate,
     "speaker derived release runners": _speaker_derived_release,
     "speaker added step": _speaker_added_step,
+    "person export per-item added rows": _person_export_per_item_added,
     "hold release residue": _hold_release_residue,
     # The live grants a person's spellings fold onto, which decide the grants a reconciler
     # writes (`grants.resolve`).

@@ -140,13 +140,10 @@ not accepted, for a preview.
 ### Structure scans
 
 `prepare` reads each structure on first use and keeps it for every rule of the item.
-Code and HTML comments are read in one pass, whichever opens first, as
-`server/code/domain/markdown_code.py` reads them: a fence or a backtick inside a comment
-hides nothing, and a `<!--` inside code opens no comment. Fences are read as CommonMark
-reads them, which `markdown_code` does more loosely: it takes a fence at any indent and
-a closing fence with text after it, so in ` ```\nFixes #1\n``` x\nFixes #2 ` it
-hides only `#1`, where reference rules hide both. The CommonMark reading is the one reference
-rules keep.
+Code and HTML comments are read in one pass, whichever opens first: a fence or a
+backtick inside a comment hides nothing, and a `<!--` inside code opens no comment. Fences
+are read as CommonMark reads them, so in ` ```\nFixes #1\n``` x\nFixes #2 ` both
+references are hidden.
 
 - Fenced blocks: a fence of three or more backticks or tildes opens a block, and a line
   of the same character, at least as long, with nothing after it, closes it
@@ -1925,6 +1922,51 @@ taken for it.
 A machine block's `caused_by` link is strong only when its author is listed and a trust
 entry matches ([machine blocks](#machine-blocks-and-boilerplate)), so a block by any
 other account is a lead, and it never skips the scan.
+
+### Closure in the code plane
+
+The code plane reads which merged changes close an issue from `fixes` links
+(`server/code/app/closing.py`,
+[which changes close an issue](../features/code-index/history-and-prs.md#which-changes-close-an-issue)).
+The `code_pr_history` worker runs the shipped `closing_references` rule over each merged
+change's description (`server/code/domain/pr_links.py`) and states one link from the
+change's address (`github://<owner>/<name>/pull/<n>`) to each issue it names, asserted
+as `extractor:code.closing/closing_references@<version>` with the writer
+`worker:code-pr-closing`. The one trust entry makes a reference into the entry's own
+repository strong and any other a lead. Each change's links and its derivation record
+are owned by `code:closing/<change address>`, an address no document holds: where a
+`github` source stores the change's own document in the same namespace, its derive,
+its record, a retraction and a purge of that document act on the document's address and
+never meet these rows, and the record's source name `code.closing` is no source's key,
+so removing a source retracts none of them. The record holds the ledger row's version as
+its revision and `closing=<rule digest>` as its digest, written after the rows, so a
+failure between them leaves the change behind for the next pass, whose write states
+nothing new. The worker's catch-up derives every change whose record does not hold the
+row's version and the current digest. The one exception is a live change whose stored
+excerpt was cut while its description cannot be read again: derived at its version, it
+keeps its links, since deriving it from the excerpt would retract a link found past the
+cut. A change derived from its cut excerpt alone, on a pass that cannot read its
+description again (no token, a sync the forge refused, a mirror on another host), is
+recorded with `text=excerpt` beside the rule digest, and a pass that can read the
+description derives it again. A forge's 404 for one pull request reads as one it no
+longer holds only after a sync in which the same token read the repository. The
+catch-up first compares the ledger's row count and sum of versions with the count and
+sum of revisions of the records under the entry's owner prefix and the current digests
+(`item_links_read.derivation_totals`), a `text=excerpt` record counting only on a pass
+that cannot read descriptions again: when they agree, every row is recorded at its
+version, and no row or record is read one by one.
+
+The readers take the code plane's own rows through `owned_ends`, at their stored
+authority and of the closing asserter class only, since the extractors' audit governs
+only the extractors of knowledge sources. For a caller they add the strong `fixes` links
+at the same ends through `node_links` with `authority_terms(scope, "strong")` in the
+scope of a links read addressed to the code namespace, the ends kept as stored, so a
+`github` source's links count only where the caller reads the item that asserts them.
+An end counts when it is the entry repository's change or issue, and a change only when
+the namespace's ledger holds it. A source's link that adds an end calls
+`degradations.unkeepable()`: the code plane's own links are the same for every reader of
+the namespace, a source's only for the callers who read it, so no cache keeps a response
+built on one.
 
 ### Re-deriving after a profile change
 
