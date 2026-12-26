@@ -289,7 +289,9 @@ branches on. Each reason below holds one code and status: the same word under an
 is another refusal. Its body carries `next_step` unless the refusal set its own (a reply
 budget's step depends on what bounded the budget), and a retry step reads the body's
 `retry_after_s`. Over MCP the refusal's text starts `CODE (reason)` and ends `Next:` and
-the step. The SDK class column names the class the Python, TypeScript, Ruby, Go and Rust
+the step; an op that names its own step (`assistant.ask`) puts it on a line of its own in
+place of the row's, so the text names the one step the HTTP body carries. The SDK class
+column names the class the Python, TypeScript, Ruby, Go and Rust
 SDKs raise for the reason, a subclass of its code's class; `-` raises the code's class.
 The Java and .NET SDKs raise their one exception class, whose detail holds the reason. A
 `delegation_required` answer carries `consent_link`, the page to show the person the call
@@ -312,6 +314,7 @@ namespaces the refused write read. The token exchange's other refusals, such as
 | `authorized_party` | 401 | `AUTH_INVALID` | no | Use a token minted for this client. | - |
 | `group_not_registered` | 403 | `AUTH_INSUFFICIENT` | no | None: the deployment's configuration refuses it, and no call repairs it. | - |
 | `grants_only` | 403 | `AUTH_INSUFFICIENT` | no | None: the deployment's configuration refuses it, and no call repairs it. | - |
+| `audience_unsupported` | 403 | `AUTH_INSUFFICIENT` | no | Name an audience only on an op that keeps its answer to one, over MCP in the tool call's `audience` argument, or name none. | - |
 | `audience_required` | 400 | `VALIDATION_FAILED` | no | Send one `audience` as a field, header or token claim. | - |
 | `audience_conflict` | 400 | `VALIDATION_FAILED` | no | Send one `audience` as a field, header or token claim. | - |
 | `audience_unresolved` | 422 | `VALIDATION_FAILED` | no | Post nothing under this audience. | - |
@@ -328,6 +331,15 @@ namespaces the refused write read. The token exchange's other refusals, such as
 | `description_lint` | 422 | `VALIDATION_FAILED` | no | Remove the named text or link, then save again. | - |
 | `audience_grants_entry_owned` | 409 | `PRECONDITION_FAILED` | no | Change the value in the operator entry. | - |
 | `public_grant_restricted` | 422 | `VALIDATION_FAILED` | no | Grant `public` only on content cleared for readers outside the org. | - |
+| `public_grant_admin` | 403 | `AUTH_INSUFFICIENT` | no | An admin of the collection who is also an org admin grants `public`. | - |
+| `alias_taken` | 409 | `PRECONDITION_FAILED` | no | Remove the alias from the other person first. | - |
+| `limit_reached` | 422 | `VALIDATION_FAILED` | no | Stay under the limit, or a platform admin raises the setting. | - |
+| `reads_as_person` | 422 | `VALIDATION_FAILED` | no | Read as a person only through their consented delegation; map a service identity, shared identity or group. | - |
+| `personal_mailbox` | 422 | `VALIDATION_FAILED` | no | Read a shared, group, list or resource mailbox that no person holds or held. | - |
+| `credential_too_wide` | 422 | `VALIDATION_FAILED` | no | Scope the credential to the named mailboxes, or a person admin acknowledges one whose reach cannot be checked. | - |
+| `mailbox_evidence_missing` | 422 | `VALIDATION_FAILED` | no | Map the mailbox's type, or a person admin attests its purpose. | - |
+| `cadence_unmeetable` | 422 | `VALIDATION_FAILED` | no | Set the cadence or bound to at least `smallest_s` seconds. | - |
+| `bound_above_cap` | 422 | `BAD_CONFIG` | no | Send a bound of at most `limit` seconds, or a platform admin raises the setting. | - |
 | `run_label_unavailable` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
 | `derivation_pending` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |
 | `rate_limiter_unavailable` | 503 | `BACKEND_UNAVAILABLE` | yes | Retry after `retry_after_s` seconds, or shortly when the body names none. | - |

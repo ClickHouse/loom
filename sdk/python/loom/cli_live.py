@@ -1220,7 +1220,7 @@ def _confirm_refused(args: argparse.Namespace, namespace: str, e: LoomError) -> 
     reason = e.detail.get("reason")
     if reason == NOT_HELD:
         if args.json:
-            print(json.dumps({"code": e.code, **e.detail}, indent=2, default=str))
+            print(cli_output.refusal_json(e))
         else:
             print(NOT_HELD_LINE.format(partition=partition_label(args.partition)))
         return EXIT_OK

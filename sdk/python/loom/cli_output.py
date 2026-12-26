@@ -359,6 +359,13 @@ def op_not_served(e: LoomError) -> bool:
     return isinstance(e, NotFound) and e.detail.get("code") in (None, "", UNKNOWN_OP)
 
 
+def refusal_json(e: LoomError) -> str:
+    """The error's code and the server's detail as `--json` prints them, less
+    `consent_link`: the link is the person's the call acts for alone (`DELEGATION_LINE`)."""
+    shown = {k: v for k, v in e.detail.items() if k != "consent_link"}
+    return json.dumps({"code": e.code, **shown}, indent=2, default=str)
+
+
 def refused_call(
     command: str, op: str, e: LoomError, *, what: str, json_out: bool, lines: Sequence[str] = ()
 ) -> int:
@@ -372,8 +379,7 @@ def refused_call(
         print(f"{command}: {not_served}", file=sys.stderr)
         return 1
     if json_out:
-        shown = {k: v for k, v in e.detail.items() if k != "consent_link"}
-        print(json.dumps({"code": e.code, **shown}, indent=2, default=str))
+        print(refusal_json(e))
     elif lines:
         print("\n".join(lines))
     # A script reads standard output alone, and reads it whole before this line.

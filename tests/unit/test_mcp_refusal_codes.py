@@ -18,14 +18,16 @@ import pytest
 
 import server.transport.mcp_call as mcp_call
 from server.core.errors import (
+    AudienceRequiredError,
     BackendUnavailableError,
     LoomServerError,
     NotFoundError,
     RunLabelUnavailableError,
+    ValidationError,
 )
 from server.core.refusals import REFUSALS, REFUSALS_BY_REASON, Refusal
 from server.settings import settings
-from server.transport.mcp_refusals import classify_tool_errors
+from server.transport.mcp_refusals import classify_tool_errors, refusal_result, with_error_detail
 from tests.unit.mcp_probe import FLAT_PATH, FLAT_TOOL, PATH, TOOL, serve_probe
 
 CONSENT_LINK = "https://loom.example/consent/abc"
@@ -240,3 +242,27 @@ def test_a_gate_failure_adds_the_wait_only_where_no_step_says_it(
     message = mcp_call.gate_unavailable(1, "memory.set", error)["error"]["message"]
     assert message.endswith(" (retry after 5 s)") is suffix
     assert ("Next:" in message) is not suffix
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        AudienceRequiredError("name an audience", reason="audience_required", field="audience"),
+        ValidationError("no such audience", reason="audience_unresolved", field="audience"),
+    ],
+    ids=lambda e: e.extra["reason"],
+)
+def test_an_ops_own_step_stands_in_for_its_reasons_row(error: LoomServerError) -> None:
+    """Fails when the text of an `assistant.ask` refusal whose reason has a row names the
+    row's step beside the assistant's own: the text names one step, the one HTTP's body
+    carries."""
+    from server.assistant.api.ops import assistant_ask
+
+    row = REFUSALS_BY_REASON[error.extra["reason"]]
+    resp = {"jsonrpc": "2.0", "id": 1, "result": refusal_result(error)}
+    assert f"Next: {row.next_step}" in resp["result"]["content"][0]["text"]
+    out = classify_tool_errors(with_error_detail(resp, assistant_ask.error_detail))["result"]
+    text, step = out["content"][0]["text"], out["structuredContent"]["next_step"]
+    assert step != row.next_step
+    assert row.next_step not in text and "Next:" not in text
+    assert text.count(step) == 1 and f"\n{step}\n" in text

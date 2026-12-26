@@ -116,6 +116,29 @@
       }
     },
     {
+      "name": "audience_unsupported",
+      "kind": "http",
+      "status": 403,
+      "body": {
+        "detail": {
+          "code": "AUTH_INSUFFICIENT",
+          "message": "refused: audience_unsupported",
+          "reason": "audience_unsupported",
+          "category": "auth",
+          "retryable": false,
+          "next_step": "Name an audience only on an op that keeps its answer to one, over MCP in the tool call's `audience` argument, or name none."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "audience_unsupported",
+        "code": "AUTH_INSUFFICIENT",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
       "name": "audience_required",
       "kind": "http",
       "status": 400,
@@ -507,6 +530,221 @@
         "class": "",
         "reason": "public_grant_restricted",
         "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "public_grant_admin",
+      "kind": "http",
+      "status": 403,
+      "body": {
+        "detail": {
+          "code": "AUTH_INSUFFICIENT",
+          "message": "refused: public_grant_admin",
+          "reason": "public_grant_admin",
+          "category": "auth",
+          "retryable": false,
+          "next_step": "An admin of the collection who is also an org admin grants `public`."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "public_grant_admin",
+        "code": "AUTH_INSUFFICIENT",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "alias_taken",
+      "kind": "http",
+      "status": 409,
+      "body": {
+        "detail": {
+          "code": "PRECONDITION_FAILED",
+          "message": "refused: alias_taken",
+          "reason": "alias_taken",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Remove the alias from the other person first."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "alias_taken",
+        "code": "PRECONDITION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "limit_reached",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "VALIDATION_FAILED",
+          "message": "refused: limit_reached",
+          "reason": "limit_reached",
+          "setting": "x",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Stay under the limit, or a platform admin raises the setting."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "limit_reached",
+        "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "reads_as_person",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "VALIDATION_FAILED",
+          "message": "refused: reads_as_person",
+          "reason": "reads_as_person",
+          "targets": "x",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Read as a person only through their consented delegation; map a service identity, shared identity or group."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "reads_as_person",
+        "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "personal_mailbox",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "VALIDATION_FAILED",
+          "message": "refused: personal_mailbox",
+          "reason": "personal_mailbox",
+          "mailboxes": "x",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Read a shared, group, list or resource mailbox that no person holds or held."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "personal_mailbox",
+        "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "credential_too_wide",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "VALIDATION_FAILED",
+          "message": "refused: credential_too_wide",
+          "reason": "credential_too_wide",
+          "mailboxes": "x",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Scope the credential to the named mailboxes, or a person admin acknowledges one whose reach cannot be checked."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "credential_too_wide",
+        "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "mailbox_evidence_missing",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "VALIDATION_FAILED",
+          "message": "refused: mailbox_evidence_missing",
+          "reason": "mailbox_evidence_missing",
+          "mailboxes": "x",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Map the mailbox's type, or a person admin attests its purpose."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "mailbox_evidence_missing",
+        "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "cadence_unmeetable",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "VALIDATION_FAILED",
+          "message": "refused: cadence_unmeetable",
+          "reason": "cadence_unmeetable",
+          "smallest_s": "x",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Set the cadence or bound to at least `smallest_s` seconds."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "cadence_unmeetable",
+        "code": "VALIDATION_FAILED",
+        "consent_link": "",
+        "namespaces": [],
+        "terminal": false
+      }
+    },
+    {
+      "name": "bound_above_cap",
+      "kind": "http",
+      "status": 422,
+      "body": {
+        "detail": {
+          "code": "BAD_CONFIG",
+          "message": "refused: bound_above_cap",
+          "reason": "bound_above_cap",
+          "setting": "x",
+          "limit": "x",
+          "category": "input",
+          "retryable": false,
+          "next_step": "Send a bound of at most `limit` seconds, or a platform admin raises the setting."
+        }
+      },
+      "expect": {
+        "class": "",
+        "reason": "bound_above_cap",
+        "code": "BAD_CONFIG",
         "consent_link": "",
         "namespaces": [],
         "terminal": false

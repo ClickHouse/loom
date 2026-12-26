@@ -72,11 +72,8 @@ type Error struct {
 	Reason string
 	// Class is the class of a Reason with one of its own under its Code
 	// (ClassDelegationRequired, ClassLabelRefused); empty for any other error.
-	Class string
-	// ConsentLink is, for ClassDelegationRequired, the page that asks the person the call
-	// acts for to approve the bot, to show that person alone; empty when the server signed
-	// none. Error never prints it.
-	ConsentLink    string
+	Class          string
+	consentLink    string
 	cause          error
 	notApplied     *notAppliedDetail
 	detail         *json.RawMessage // behind a pointer, so an Error stays comparable
@@ -206,6 +203,21 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s: HTTP %d %s: %s", e.Op, e.Status, e.Code, e.Message)
 }
 
+// ConsentLink returns, for ClassDelegationRequired, the page that asks the person the call
+// acts for to approve the bot, to show that person alone; "" for any other error and when
+// the server signed none. Neither Error, GoString nor a JSON encoding of the error holds it.
+func (e *Error) ConsentLink() string { return e.consentLink }
+
+// GoString is the %#v form of the error: its fields, with the consent link redacted.
+func (e *Error) GoString() string {
+	shown := *e
+	if shown.consentLink != "" {
+		shown.consentLink = "<redacted>"
+	}
+	type fields Error // without the methods, so %#v prints the fields
+	return "&loom.Error" + strings.TrimPrefix(fmt.Sprintf("%#v", (*fields)(&shown)), "&loom.fields")
+}
+
 // Detail returns a copy of the refusal's detail object as the server sent it, for the
 // fields a code adds, such as the next of a refused change to a protected memory. It is
 // nil for a redirect and for an answer whose detail is missing or is not an object. The
@@ -230,7 +242,7 @@ type errorDetail struct {
 // The classes a refusal reason names (Error.Class), each under the one code it extends.
 const (
 	// ClassDelegationRequired: the person has not approved the bot, or their consent
-	// ended (AUTH_INVALID, reason delegation_required). Show ConsentLink to that person
+	// ended (AUTH_INVALID, reason delegation_required). Show ConsentLink() to that person
 	// alone. The client neither renews its token nor resends the call for it.
 	ClassDelegationRequired = "DelegationRequired"
 	// ClassLabelRefused: a write refused for the label the server would store it under
@@ -300,7 +312,7 @@ func errorFromResponse(op string, status int, body []byte, requestID, retryAfter
 	e.Class = reasonClass(e.Reason, e.Code)
 	if e.Class == ClassDelegationRequired {
 		// A consent only the person gives: no fresh token or resend passes it.
-		e.ConsentLink, e.authTerminal = detail.ConsentLink, true
+		e.consentLink, e.authTerminal = detail.ConsentLink, true
 	}
 	if e.Message == "" {
 		e.Message = fmt.Sprintf("HTTP %d", status)

@@ -795,29 +795,57 @@ async def test_an_unlisted_tool_and_a_json_rpc_error_raise() -> None:
     await agent.close()
 
 
-async def test_a_consent_refusal_raises_delegation_required_without_its_link() -> None:
+CONSENT_LINK = "https://loom.example/consent/abc"
+# A consent refusal as the server's MCP answers carry it: its step names the link, and the
+# body holds none (`server.transport.mcp_refusals.server_failure`).
+CONSENT_REFUSAL = {
+    "code": "AUTH_INVALID",
+    "message": "Consent needed.",
+    "reason": "delegation_required",
+    "category": "auth",
+    "retryable": False,
+    "next_step": "Show `consent_link` to the person the call acts for, and only to that "
+    "person, then retry after they consent.",
+    "status": 401,
+}
+
+
+@pytest.mark.parametrize("raise_errors", [False, True])
+async def test_a_consent_refusal_raises_delegation_required(raise_errors: bool) -> None:
     """A 401 whose reason is `delegation_required` comes as a JSON-RPC error that names the
-    code: the tool call raises `DelegationRequired` carrying the link, and no message holds
-    it."""
-    link = "https://loom.example/consent/abc"
+    code and holds no link: the tool call raises `DelegationRequired` in either mode."""
 
     def refuse(params: dict[str, Any], n: int) -> httpx.Response:
-        data = {
-            "code": "AUTH_INVALID",
-            "reason": "delegation_required",
-            "consent_link": link,
-            "status": 401,
-        }
-        error = {"code": -32000, "message": "loom_search failed. AUTH_INVALID", "data": data}
+        message = "loom_search failed. AUTH_INVALID (delegation_required): Consent needed."
+        error = {"code": -32000, "message": message, "data": CONSENT_REFUSAL}
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": 9, "error": error})
 
     agent = _agent(FakeMcp(on_call=refuse))
-    tools = agent.tools(toolset="context")
+    tools = agent.tools(toolset="context", raise_errors=raise_errors)
     with pytest.raises(DelegationRequired) as raised:
         await tools.execute("loom_search", {"query": "q"})
-    assert raised.value.consent_link == link
     assert raised.value.reason == "delegation_required"
-    assert link not in str(raised.value)
+    assert raised.value.consent_link == ""
+    await agent.close()
+
+
+async def test_a_consent_refusal_result_is_text_unless_errors_are_raised() -> None:
+    """A tool result refused `delegation_required` whose body carries the link: with
+    `raise_errors` it raises `DelegationRequired` carrying the link, which no message
+    holds; otherwise the model reads the text, headed by the code and the reason, and
+    never the link."""
+    text = (
+        f"AUTH_INVALID (delegation_required): Consent needed. Next: {CONSENT_REFUSAL['next_step']}"
+    )
+    body = {**CONSENT_REFUSAL, "consent_link": CONSENT_LINK}
+    agent = _agent(FakeMcp(on_call=lambda p, n: _result(body, text, error=True)))
+    said = await agent.tools(toolset="context").execute("loom_search", {"query": "q"})
+    assert said == text and CONSENT_LINK not in said
+    with pytest.raises(DelegationRequired) as raised:
+        await agent.tools(toolset="context", raise_errors=True).execute("loom_search", {})
+    assert raised.value.consent_link == CONSENT_LINK
+    assert raised.value.reason == "delegation_required"
+    assert CONSENT_LINK not in str(raised.value)
     await agent.close()
 
 
