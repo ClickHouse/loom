@@ -57,7 +57,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import source_access as access
 from server.knowledge.app.source_access import AccessSet
-from server.knowledge.domain import card_tags, kinds, modes
+from server.knowledge.domain import card_tags, kinds, modes, source_containers
 from server.knowledge.domain.catalog_card import (
     CHANNEL_ITEM,
     ShownVisibility,
@@ -396,8 +396,10 @@ def _clocks(
     namespace-wide source's to every reader, a mirrored source's (its row in the mirror) to
     a platform admin. Of a mirrored source, a namespace admin (`_item_viewer`) sees the
     state and bound of the clocks a listing sets, as codes, with no time; and everyone but
-    a platform admin sees its content clock computed from the last sync its namespace row
-    holds, which the source's entry shows them already."""
+    a platform admin sees its content clock computed from its namespace row: the last sync,
+    which the source's entry shows them already, or its containers' earliest time when
+    earlier (`source_containers.source_synced_through`), a time with no name or id, so
+    the clock reads a lagging container as the card's state and a read's coverage do."""
     if src.access == NAMESPACE_ACCESS or viewer.platform_admin:
         if found is None:
             return None
@@ -407,7 +409,9 @@ def _clocks(
             discoverability=_clock(found.discoverability),
             deletion=_clock(found.deletion),
         )
-    at = parsed_time(sync_of_state(dict(detail)).get("last_synced_at"))
+    at = source_containers.source_synced_through(
+        parsed_time(sync_of_state(dict(detail)).get("last_synced_at")), detail
+    )
     content = catalog_stats.content_clock(at, catalog_stats.bounds_for(src).content_s, now)
     shown = ClocksView(content=_clock(content))
     if viewer.namespace_admin and found is not None:

@@ -186,20 +186,16 @@ def test_lagging_names_the_container_behind_longest() -> None:
 
 
 def test_count_failing_counts_given_up_items_of_each_container_read_whole() -> None:
-    waits = {
-        **{f"d{n}": ["r1", 3, "http_503"] for n in range(7)},
-        "w1": ["r1", 2, "http_503"],  # still waiting
-        "e1": ["r1", 3, "http_503"],  # under a project this turn could not read
-        "x1": "malformed",
-    }
-    listed = {**{f"d{n}": "P1" for n in range(7)}, "w1": "P1", "x1": "P1"}
+    # e1 is under a project this turn could not read, so its listing names it nowhere.
+    given_up = [*(f"d{n}" for n in reversed(range(7))), "e1"]
+    listed = {**{f"d{n}": "P1" for n in range(7)}, "w1": "P1"}  # w1 still waits
     stored = {
         "P1": _entry(synced=EARLIER),
         "P2": _entry("failing", synced=EARLIER, failing_items=4, failing_item_ids=["e0"]),
     }
     seen = {"P1": _seen(synced=STAMP), "P2": _seen("failing")}
     merged, _ = containers.merge(stored, seen, None, now=STAMP)
-    containers.count_failing(merged, seen, waits, listed, passes=3)
+    containers.count_failing(merged, seen, given_up, listed)
     assert merged["P1"]["failing_items"] == 7
     assert merged["P1"]["failing_item_ids"] == ["d0", "d1", "d2", "d3", "d4"]
     assert (merged["P2"]["failing_items"], merged["P2"]["failing_item_ids"]) == (4, ["e0"])

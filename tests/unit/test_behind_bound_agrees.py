@@ -1,7 +1,7 @@
 """One factor behind every `behind` bound: a read's coverage and the catalogue card's
 content clock move together when `knowledge_source_age_objective_factor` changes, and both
 read a source behind at the time of its one lagging channel or project, a mirrored
-source's included."""
+source's included, whoever reads its card."""
 
 from __future__ import annotations
 
@@ -11,7 +11,8 @@ from datetime import datetime, timedelta
 import pytest
 
 from server.core.datetimes import parse_iso_aware
-from server.knowledge.app import catalog_stats, source_sync, sync_health
+from server.knowledge.app import catalog, catalog_stats, source_sync, sync_health
+from server.knowledge.domain.catalog_card import Viewer
 from server.knowledge.domain.sources import MIRRORED_ACCESS
 from server.settings import settings
 from tests.unit.catalog_stats_world import NOW, NS, Stores, source
@@ -78,9 +79,10 @@ async def test_a_lagging_channel_holds_card_and_coverage_behind_at_its_time(
 async def test_a_failing_project_holds_a_mirrored_source_s_card_and_coverage_behind(
     stores: Stores, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a mirrored source's coverage, read from its namespace row, reads current
-    while one of its projects fails, though the card, read from the mirror's row, reads
-    it behind at that project's time."""
+    """Fails when a mirrored source's coverage, or the content clock of its card as a
+    reader other than a platform admin sees it, both read from its namespace row, reads
+    current while one of its projects fails, though the card's clocks row, read from the
+    mirror's row, reads it behind at that project's time."""
     monkeypatch.setattr(settings, "knowledge_source_sync_interval_seconds", INTERVAL)
     mirror = "acl-" + "d" * 24
     src = source(
@@ -113,3 +115,8 @@ async def test_a_failing_project_holds_a_mirrored_source_s_card_and_coverage_beh
     content = stores.clocks()["clocks"]["content"]
     assert (coverage.state, content["state"]) == ("behind", "behind")
     assert coverage.last_synced_at == parse_iso_aware(content["at"]) == lagging
+    for admin in (False, True):
+        viewer = Viewer(namespace_admin=admin, platform_admin=False)
+        shown = catalog._clocks(src, None, written[NS], viewer, NOW)
+        assert shown is not None and shown.content is not None
+        assert (shown.content.state, shown.content.at) == ("behind", lagging)

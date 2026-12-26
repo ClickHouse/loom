@@ -167,16 +167,16 @@ Each denied type has a delivery in `tests/unit/fixtures/source_push_deliveries.j
 
 A subscription needs only the events that announce something a turn reads:
 
-| Source kind | Subscribe to                                                                                    | What the requested turn does                                                   |
-| ----------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| `linear`    | Documents (`Document`)                                                                          | Writes a document's body, title and address, and retires a removed document    |
-| `linear`    | Projects (`Project`)                                                                            | Reads each listed project's documents; a project it cannot read fails the turn |
-| `notion`    | `page.content_updated`                                                                          | Writes a page's body                                                           |
-| `notion`    | `page.properties_updated`                                                                       | Writes a page's title                                                          |
-| `notion`    | `page.created`, `data_source.content_updated`                                                   | Writes a page added to a listed database or under a listed page                |
-| `notion`    | `page.moved`, `page.deleted`, `page.undeleted`                                                  | Lists a page that is now in the source; leaves out one in the trash            |
-| `notion`    | The other `database` and `data_source` events                                                   | Reads each listed database; one in the trash fails the turn                    |
-| `gdrive`    | Nothing to choose: a channel reports every change in the account's corpus as the state `change` | Writes the changed files of the source's folders                               |
+| Source kind | Subscribe to                                                                                    | What the requested turn does                                                                                                                                                    |
+| ----------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `linear`    | Documents (`Document`)                                                                          | Writes a document's body, title and address, and retires a removed document                                                                                                     |
+| `linear`    | Projects (`Project`)                                                                            | Reads each listed project's documents; a project it cannot read is recorded `failing` and holds only itself ([a source's containers](document-sources.md#a-sources-containers)) |
+| `notion`    | `page.content_updated`                                                                          | Writes a page's body                                                                                                                                                            |
+| `notion`    | `page.properties_updated`                                                                       | Writes a page's title                                                                                                                                                           |
+| `notion`    | `page.created`, `data_source.content_updated`                                                   | Writes a page added to a listed database or under a listed page                                                                                                                 |
+| `notion`    | `page.moved`, `page.deleted`, `page.undeleted`                                                  | Lists a page that is now in the source; leaves out one in the trash                                                                                                             |
+| `notion`    | The other `database` and `data_source` events                                                   | Reads each listed database; one in the trash fails the turn                                                                                                                     |
+| `gdrive`    | Nothing to choose: a channel reports every change in the account's corpus as the state `change` | Writes the changed files of the source's folders                                                                                                                                |
 
 A payload is never evidence of a deletion: a turn decides what to retire from the
 provider's API ([syncing a source](../features/knowledge.md#syncing-a-source)). A

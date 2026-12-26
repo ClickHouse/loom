@@ -318,9 +318,10 @@ containers keeps its own entry under the `containers` key of the source's sync-s
   changed since. The source's health (a read's coverage, the lagging container) and its
   catalogue card use that time, so a source whose one channel lags reads `behind` once
   that channel passes the bound, while its status stays `ok`. A mirrored source's
-  entries are under its mirror, which the card reads; its namespace row, which a read's
-  coverage reads, keeps their earliest time (`containers_synced_through`), a time with
-  no name or id, so both read it `behind` at the same time.
+  entries are under its mirror, which its card reads for a platform administrator; its
+  namespace row, which a read's coverage and every other reader's card read, keeps their
+  earliest time (`containers_synced_through`), a time with no name or id, so every
+  surface reads it `behind` at the same time.
 - **Surfaces.** `knowledge.source.list` and `inspect` answer `sync.containers` (at most
   50: failing ones first, then the one synced longest ago, stopped ones last) and
   `sync.containers_total`, and name the container past the freshness bound longest in
