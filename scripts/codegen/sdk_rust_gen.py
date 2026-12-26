@@ -211,6 +211,8 @@ def factory_defaults() -> dict[tuple[str, str], object]:
 
 def schema_for(model: type[BaseModel], *, request: bool = False) -> dict[str, Any]:
     """Describe factory defaults without executing arbitrary Python code."""
+    from server.knowledge.api.models_legal_holds import omit_none
+    from server.knowledge.api.models_sources import KnowledgeSourceSync
     from server.operations.read_projection import ProjectedRow
 
     schema = model.model_json_schema()
@@ -251,11 +253,15 @@ def schema_for(model: type[BaseModel], *, request: bool = False) -> dict[str, An
                     definition = schema["$defs"][factory.__name__]
                     if definition.get("required"):
                         raise ValueError(f"{current.__name__}.{name}: required factory fields")
-                    prop["default"] = {
+                    defaults = {
                         key: value["default"]
                         for key, value in definition.get("properties", {}).items()
                         if "default" in value
                     }
+                    if factory is KnowledgeSourceSync:
+                        # Its serializer omits unfurl when the sync has no link counts.
+                        omit_none(defaults, ("unfurl",))
+                    prop["default"] = defaults
                 else:
                     raise ValueError(f"{current.__name__}.{name}: unsupported default factory")
 
