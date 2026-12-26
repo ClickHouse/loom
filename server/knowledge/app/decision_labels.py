@@ -68,7 +68,7 @@ from server.knowledge.api.models_decision_strata import (
     PointerIn,
     SpanIn,
 )
-from server.knowledge.app import record_writes
+from server.knowledge.app import copy_freshness, record_writes
 from server.knowledge.app.decision_strata import (
     admitted,
     item_out,
@@ -78,6 +78,7 @@ from server.knowledge.app.decision_strata import (
 )
 from server.knowledge.app.people import PersonUnresolved, folded_person
 from server.knowledge.domain import decision_strata as ds
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.store import decision_strata as store
 from server.knowledge.store import documents
@@ -470,14 +471,31 @@ class _Standing:
 
 
 async def _texts(org: str, addresses: Collection[_Address]) -> dict[_Address, str]:
-    """The live text of each address's document, '' for one gone, one read per namespace."""
+    """The text a read serves of each address's live document, as its labellers were shown
+    it and their spans index it: without the passages a read leaves out, and '' for one
+    gone or whose copy the reads withhold, which is not read (`copy_freshness.served`).
+    One read per namespace."""
+    # served: hidden_text.served
     by_namespace: dict[str, list[str]] = defaultdict(list)
     for ns, uri in sorted(addresses):
         by_namespace[ns].append(uri)
-    found = await asyncio.gather(
-        *(documents.get_many_by_uris(org, ns, uris) for ns, uris in by_namespace.items())
+    served = await asyncio.gather(
+        *(copy_freshness.served(org, ns, uris) for ns, uris in by_namespace.items())
     )
-    read = {(d.namespace, d.source_uri): d.content for docs in found for d in docs}
+    found = await asyncio.gather(
+        *(
+            documents.get_many_by_uris(org, ns, uris)
+            for ns, uris in zip(by_namespace, served, strict=True)
+            if uris
+        )
+    )
+    read = {
+        (d.namespace, d.source_uri): hidden_text.served(
+            d.content, d.hidden_json, d.hidden_visible
+        ).text
+        for docs in found
+        for d in docs
+    }
     return dict.fromkeys(addresses, "") | read
 
 

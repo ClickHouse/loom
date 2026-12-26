@@ -40,6 +40,7 @@ from server.knowledge.app import decision_strata as strata_app
 from server.knowledge.app import record_writes
 from server.knowledge.app.people import PersonUnresolved
 from server.knowledge.domain import decision_strata as ds
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.discussion import Turn, TurnMap
 from server.knowledge.store import decision_strata as strata_store
 from server.knowledge.store import documents
@@ -404,6 +405,8 @@ class World:
     unread: dict[str, set[str]] = field(default_factory=dict)  # labeller -> items they lost
     maps: dict[tuple[str, str, int], TurnMap] = field(default_factory=dict)
     texts: dict[tuple[str, str], str] = field(default_factory=dict)
+    hidden: dict[tuple[str, str], str] = field(default_factory=dict)  # address -> hidden_json
+    withheld: set[tuple[str, str]] = field(default_factory=set)  # copies the reads withhold
     reviews: dict[tuple[str, str], str] = field(default_factory=dict)
     statements: list[str] = field(default_factory=list)
     texts_read: list[tuple[str, str]] = field(default_factory=list)
@@ -561,10 +564,19 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.maps_read += keys
         return {k: w.maps[k] for k in keys if k in w.maps}
 
+    async def served(org: str, ns: str, uris: Iterable[str]) -> list[str]:
+        return [u for u in uris if (ns, u) not in w.withheld]
+
     async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[Any]:
         w.texts_read += [(ns, u) for u in uris]
         return [
-            SimpleNamespace(namespace=ns, source_uri=u, content=w.texts[(ns, u)])
+            SimpleNamespace(
+                namespace=ns,
+                source_uri=u,
+                content=w.texts[(ns, u)],
+                hidden_json=w.hidden.get((ns, u), ""),
+                hidden_visible=[],
+            )
             for u in uris
             if (ns, u) in w.texts
         ]
@@ -603,6 +615,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(app, "review_outcomes", review_outcomes)
     monkeypatch.setattr(app, "require_fleet", require_fleet)
     monkeypatch.setattr(app, "labeller_of", labeller_of)
+    monkeypatch.setattr(app.copy_freshness, "served", served)
     monkeypatch.setattr(documents, "get_many_by_uris", get_many_by_uris)
     monkeypatch.setattr(record_writes, "claim", claim)
     monkeypatch.setattr(record_writes, "refuse_erased", refuse_erased)
@@ -1392,6 +1405,48 @@ async def test_two_labels_naming_both_people_at_other_spans_agree(linked: World)
     await _call(ANA, "label", item_id="s1", decisions=[by_turn])
     await _call(BO, "label", item_id="s1", decisions=[by_name])
     assert _states(await _call(ANA, "list"))["s1"] == "agreed"
+
+
+async def test_a_withheld_copys_text_is_never_read_for_a_label(linked: World) -> None:
+    """The plain document d3's copy is withheld: its text is not read, so a label holds
+    no span of it."""
+    linked.withheld.add((NS, "doc://d3"))
+    linked.texts_read.clear()
+    plain = {"ref": "d1", "support": [{"start": 0, "end": 5}]}
+    with pytest.raises(ValidationError) as e:
+        await _call(ANA, "label", item_id="d3", decisions=[plain])
+    assert e.value.extra["lines"] == ["gold d1: characters 0-5 are outside the item"]
+    assert linked.texts_read == []
+
+
+async def test_a_label_reads_names_from_the_text_a_read_serves(world: World) -> None:
+    """A hidden passage stands between the two places the plain document names Ana. Ana
+    marks the owner at the first, Bo at the second, each by where the served text,
+    without the passage, holds it."""
+    stored = "Ana ships.\n\nCy, quietly.\n\nAna owns it."
+    passage = "Cy, quietly."
+    start = stored.index(passage)
+    span = hidden_text.HiddenSpan(
+        hidden_text.passage_sha256(passage), "vanish", "", start, start + len(passage)
+    )
+    world.add(_item_row("i1"))
+    world.texts[(NS, "doc://i1")] = stored
+    world.hidden[(NS, "doc://i1")] = hidden_text.spans_json([span], checked=True)
+    served = "Ana ships.\n\nAna owns it."
+    assert await app._texts(ORG, [(NS, "doc://i1")]) == {(NS, "doc://i1"): served}
+    for who in (ANA, BO):
+        await _call(who, "claim")
+    past = {"ref": "d1", "support": [{"start": 0, "end": len(served) + 1}]}
+    with pytest.raises(ValidationError) as e:
+        await _call(ANA, "label", item_id="i1", decisions=[past])
+    assert e.value.extra["lines"] == [
+        f"gold d1: characters 0-{len(served) + 1} are outside the item"
+    ]
+    for who, at in ((ANA, 0), (BO, served.rindex("Ana"))):
+        owner = {"start": at, "end": at + 3}
+        decision = {"ref": "d1", "support": [{"start": 0, "end": 10}], "owner": owner}
+        out = await _call(who, "label", item_id="i1", decisions=[decision])
+    assert _states(out) == {"i1": "agreed"}
 
 
 async def test_an_adjudication_needs_two_labels_that_disagree(linked: World) -> None:

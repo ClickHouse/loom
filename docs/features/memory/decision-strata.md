@@ -163,7 +163,10 @@ open). `list` with no open task answers `none`; every other action then answers 
 
 Two labels of an item agree when their decisions pair one to one by overlapping support,
 and each pair names the same decision maker and owner, the same due date, and points to
-the same other items. An item's settled gold is its adjudication, else the first of two
+the same other items. Spans count the characters of the item's text as a read serves it,
+without the passages reads leave out ([hidden text](../knowledge.md#hidden-text)), and a
+name a span marks is read from that text; a copy the reads withhold holds no text here.
+An item's settled gold is its adjudication, else the first of two
 labels that agree. Each item reads `claimed`, `labelled` (the caller's label is in),
 `agreed`, `needs_adjudication`, `adjudicated`, `reviewed` (a decision a person's review
 stands on) or `drifted`.

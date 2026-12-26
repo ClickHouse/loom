@@ -305,6 +305,7 @@ APPLIES = frozenset(
         "knowledge.app.covering.hook_documents",
         "knowledge.app.datasets._approve",
         "knowledge.app.datasets.handle_knowledge_dataset_get",
+        "knowledge.app.decision_labels._texts",
         "knowledge.app.decision_strata._drawn_rows",
         "knowledge.app.decision_strata._live_heads",
         "knowledge.app.decision_strata.admitted",
