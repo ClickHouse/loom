@@ -51,6 +51,7 @@ Ask the Loom assistant one question about this namespace and get one cited answe
 | `namespaces_read` | `list[str] \| None` | The namespaces this answer read, the home namespace first: exactly what its token holds. |
 | `namespaces_unread_count` | `int \| None` | The namespaces of the answer's set (those named, or the home namespace's default set) left out: unknown, unreadable, outside the audience or not delegable, counted together and never named. |
 | `live` | `bool \| None` | The `live` option this answer applied; null when the request left it unset. |
+| `screen_withheld` | `Literal['', 'block', 'unavailable']` | Why the outbound screen withheld the answer, for an audience wider than the asker: block (it holds what the org keeps out of shared conversations) or unavailable (the screen could not run); '' when it did not. |
 
 ## `assistant.feedback.close`
 

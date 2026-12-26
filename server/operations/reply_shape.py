@@ -145,7 +145,10 @@ class ReplyShape:
 DEFAULT_SHAPE: Final = ReplyShape(kind="items", resume=OFFSET)
 
 # How a refusal names an input field whose name does not say how to narrow by it.
-NARROW_HINTS: Final[Mapping[str, str]] = {"sql": "sql (select fewer columns, or aggregate)"}
+NARROW_HINTS: Final[Mapping[str, str]] = {
+    "sql": "sql (select fewer columns, or aggregate)",
+    "text": "text (screen it in parts, split between paragraphs)",
+}
 
 
 class ReplyChars(BaseModel):
