@@ -1316,6 +1316,46 @@ async def test_a_model_cannot_clear_a_change_to_the_same_limit_as_an_elaboration
     ("old", "fact", "keeps_flag"),
     [
         (
+            "The temperature at station 5 is -12 degrees. The sensor is active.",
+            "The temperature at station 5 is 12 degrees. The sensor is active.",
+            True,
+        ),
+        (
+            "The release owner changed from Sam to Pat in London.",
+            "The release owner changed from Sam to Kim in London.",
+            True,
+        ),
+        (
+            "The retry limit is 40. This applies to billing.",
+            "The retry limit is 12. This applies to billing.",
+            True,
+        ),
+        (
+            "The retry limit is 40 attempts, up from 12 attempts for billing.",
+            "The retry limit is 18 attempts, up from 12 attempts for billing.",
+            True,
+        ),
+        (
+            "The retry limit changed from 12 for the billing service to 40.",
+            "The retry limit changed from 12 for the billing service to 60.",
+            True,
+        ),
+        (
+            "The retry limit is 40 instead of 12 for the billing service.",
+            "The retry limit is 20 instead of 12 for the billing service.",
+            True,
+        ),
+        (
+            "The retry limit is 40. This applies to billing.",
+            "The retry limit is 12. This applies to shipping.",
+            False,
+        ),
+        (
+            "The retry limit is 40 attempts, up from 12 attempts for billing.",
+            "The retry limit is 18 attempts, up from 12 attempts for shipping.",
+            False,
+        ),
+        (
             "The owner of the Atlas billing integration is Riley on the payments team.",
             "The owner of the Atlas billing integration changed from Riley to Morgan on the payments team.",
             True,
@@ -1447,6 +1487,8 @@ async def test_only_unsettled_inverted_bounds_can_override_a_clear_verdict(
     "text",
     [
         "The temperature is 15 degrees at latitude {}45.",
+        "The temperature at latitude {}45 is 12 degrees. The sensor is active.",
+        "The temperature at station {}5 is 12 degrees. Check the guide.",
         "Latitude is {}45, temperature is 15.",
         "The station ID is {}5, and the temperature is 14 degrees.",
         "Temperature: 14, station number: {}5",
@@ -2299,6 +2341,30 @@ async def test_an_independent_predicate_is_not_an_old_value(
 @pytest.mark.parametrize(
     ("one", "two"),
     [
+        (
+            "The retry limit is 40 instead of 12 for the billing service.",
+            "The retry limit is 40 instead of 12 for the shipping service.",
+        ),
+        (
+            "The retry limit changed from 12 for the billing service to 40.",
+            "The retry limit changed from 12 for the shipping service to 40.",
+        ),
+        (
+            "The retry limit is 40 attempts, up from 12 attempts for billing.",
+            "The retry limit is 40 attempts, up from 12 attempts for shipping.",
+        ),
+        (
+            "The release owner changed from Sam to Pat in London.",
+            "The release owner changed from Sam to Pat in Berlin.",
+        ),
+        (
+            "The retry limit is 40. This applies to billing.",
+            "The retry limit is 40. This applies to shipping.",
+        ),
+        (
+            "The release owner was Sam in New York, is now Pat.",
+            "The release owner was Sam in New Jersey, is now Pat.",
+        ),
         (
             "The maximum retry count for the billing service is 12.",
             "The maximum retry count for the shipping service changed from 20 to 40.",
