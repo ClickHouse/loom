@@ -436,9 +436,10 @@ async def test_an_issuer_a_caller_naming_itself_and_a_callers_own_call_are_no_ot
     assert "issuer" not in world.asked
     world.admin = True  # a second party would cut every class to those its grant lists
     for auth in alone:
-        world.bound = reach.for_token(auth, ORG)
-        with acting_as(auth):
-            assert await field_access.held(ORG, NS) == EVERY
+        for bound in (reach.for_token(auth, ORG), None):  # with a reach bound and with none
+            world.bound = bound
+            with acting_as(auth):
+                assert await field_access.held(ORG, NS) == EVERY
 
 
 async def test_a_bots_own_token_the_gate_admits_as_admin_reads_every_class(
