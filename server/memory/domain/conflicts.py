@@ -374,8 +374,13 @@ def _unit(value: str) -> str:
     return re.sub(r"[\d.,\s−-]", "", value.lower())
 
 
+_APPLIES = re.compile(r"(?<=[.!?])\s+(?:this|it|that)\s+applies\s+to\s+(?P<scope>.+)", re.I)
+
+
 def _ambiguous_change(text: str) -> bool:
     """A reversed or denied change does not establish a new value."""
+    if applies := _APPLIES.search(text):
+        text = text[: applies.start()]
     change = _CHANGE_FROM.search(text) or _WAS_NOW.search(text) or _HISTORY_END.search(text)
     return bool(change and (_REVERSAL.search(text) or "not" in negations(text)))
 
@@ -491,6 +496,12 @@ def _previous_value(claim: str, tail: re.Match[str]) -> str:
 
 def _stated_values(text: str) -> tuple[str, list[str]]:
     """The current claim and the values explicitly named as earlier ones."""
+    # Read the history up to the end of its sentence. Keep the following
+    # service on the claim when comparing it with another current value.
+    suffix = ""
+    if applies := _APPLIES.search(text):
+        suffix = text[applies.start() :]
+        text = text[: applies.start()]
     previous: list[str] = []
     date = ""
 
@@ -520,6 +531,8 @@ def _stated_values(text: str) -> tuple[str, list[str]]:
         if old := _previous_value(claim, tail):
             previous.append(old)
             value = claim + tail["previous"][len(old) :] + (tail["day"] or "")
+    if suffix:
+        value = value.rstrip(".!?") + text[-1] + suffix
     return value, previous
 
 
@@ -721,6 +734,12 @@ def _locations(text: str) -> dict[str, set[Decimal]]:
 _CONTEXT = re.compile(rf"\b(?:{_LOCATION}|count|number|quantity)\b", re.I)
 
 
+def different_targets(a: str, b: str) -> bool:
+    """A service can qualify the amount inline or in a sentence of its own."""
+    left, right = _value_context(a), _value_context(b)
+    return left.startswith("for ") and right.startswith("for ") and left != right
+
+
 def separate_facts_reason(a: str, b: str) -> str:
     """Readings of different properties or at distinct sites can coexist.
     Use the current statements even when one quotes a previous reading."""
@@ -770,7 +789,7 @@ def different_readings(a: str, b: str) -> bool:
     """A minus alone can change a reading only on the same scale and subject."""
     if compatible_bounds(a, b) is not None or not values_differ(a, b) or restates_current(a, b):
         return False
-    if separate_facts_reason(a, b):
+    if separate_facts_reason(a, b) or different_targets(*current_claims(a, b)):
         return False
     if _MINUS.search(a) or _MINUS.search(b):
         left, right = current_claims(a, b)
@@ -815,6 +834,8 @@ def explicit_replacement(
     """A shared attribute can be short when the change itself names the prior value."""
     from server.memory.domain.triples_follow_rows import object_substitution
 
+    if different_targets(a, b):
+        return False
     # Match a quoted change against its own sentence. A value repeated for
     # another subject says nothing about which value this change replaced.
     # Preserve a second sentence when it supplies the history ("It was 12").
@@ -1100,7 +1121,6 @@ _QUALIFIED_MEASURE = re.compile(
     rf"\s+{_MEASURED_VALUE.pattern})?(?P<context>{_QUALIFIER.pattern}.*)",
     re.I,
 )
-_APPLIES = re.compile(r"\s+(?:this|it|that)\s+applies\s+to\s+(?P<scope>.+)", re.I)
 _FROM = re.compile(_CHANGE_PREFIX, re.I)
 _TO = re.compile(r"\s+to\s+", re.I)
 _WAS = re.compile(r"\b(?:was|were|used to be)\s+", re.I)

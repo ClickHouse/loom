@@ -525,6 +525,7 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
         current_claims,
         different_qualified_readings,
         different_restored_values,
+        different_targets,
         explicit_replacement,
         first_statement,
         opposing_decisions,
@@ -536,7 +537,13 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
     left = plain_claim(memory_repo.stored_value_text(row))
     right = plain_claim(memory_repo.stored_value_text(head))
     linked = str(head.memory_id) in row.conflict_with or str(row.memory_id) in head.conflict_with
-    if reason := separate_facts_reason(left, right):
+    a, b = current_claims(left, right)
+    reason = separate_facts_reason(left, right)
+    # Two different targets block an automatic overwrite. Only a
+    # confident unrelated verdict releases a flag already under review.
+    if not reason and different_targets(a, b):
+        reason = "different_targets"
+    if reason:
         if action == cr.CLEAR and linked:
             return cr.CLEAR, ""
         return cr.NOTHING, reason
@@ -548,7 +555,6 @@ def _check_values(row: Any, head: Any, action: str, confidence: float) -> tuple[
         if action != cr.CLEAR or (not linked and _can_flag_clear(row, head, confidence)):
             return cr.FLAG, "inverted_bounds"
         return cr.NOTHING, "inverted_bounds"
-    a, b = current_claims(left, right)
     if action != cr.CLEAR:
         if a == b and left != right:
             return cr.NOTHING, "same_current_value"

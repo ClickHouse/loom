@@ -1630,6 +1630,8 @@ const REVIEW_REASON = {
   unchanged: "The last comparison found no update to apply. Check whether both claims can be true.",
   values: "Check the subject and dates. If the claims apply in different situations, you can keep both.",
   measures: "These memories describe a count and a duration. Choose Allow both if both apply.",
+  targets:
+    "The memories name different services or uses. Check what each rule applies to. Choose Allow both if each rule is correct for its own service.",
   locations: "These readings refer to different locations. Check the signs and choose Allow both if both apply.",
   compatible: "The minimum and maximum can both apply. Choose Allow both if they define the same range.",
   inverted: "The minimum exceeds the maximum. Check the limits and units in both sources before deciding.",
@@ -1658,6 +1660,7 @@ function valueReviewReason(pair: Record<string, unknown>): ManualReason | null {
   if (pair.action !== "nothing") return null;
   if (pair.reason === "same_current_value") return "same";
   if (pair.reason === "different_measures") return "measures";
+  if (pair.reason === "different_targets") return "targets";
   if (pair.reason === "different_locations") return "locations";
   if (pair.reason === "compatible_bounds") return "compatible";
   return null;

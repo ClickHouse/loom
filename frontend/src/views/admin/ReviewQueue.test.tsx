@@ -664,6 +664,8 @@ describe("ReviewQueue", () => {
       /Check the subject and dates/,
     ],
     [{ action: "nothing", reason: "different_measures" }, /a count and a duration/],
+    [{ action: "nothing", reason: "different_targets" }, /Check what each rule applies to.*Allow both/],
+    [{ action: "nothing", reason: "different_targets", peer_sha256: "changed" }, /changed since the comparison/],
     [{ action: "flag", reason: "inverted_bounds" }, /minimum exceeds the maximum/],
     [{ action: "nothing", reason: "inverted_bounds" }, /minimum exceeds the maximum/],
     [{ action: "nothing", reason: "compatible_bounds" }, /minimum and maximum can both apply/],

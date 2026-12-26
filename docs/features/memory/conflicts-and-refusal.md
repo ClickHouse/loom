@@ -890,6 +890,13 @@ either note. The audit records `different_measures`. The same protection applies
 an earlier value from a change leaves identical statements. The audit then records
 `same_current_value`. An existing flag stays for a person to review.
 
+A retry limit for billing and a retry limit for shipping can both be correct.
+The service can follow the value or appear in a sentence such as “This applies to billing.”
+When the rules name different services this way, the resolver records
+`different_targets` if the judge suggests replacing one or flagging the pair.
+Neither suggestion changes the notes. A confident verdict that the notes are
+unrelated can clear the flag. Check each scope before choosing **Allow both**.
+
 A minimum and a maximum can define one range. When both notes use the same property
 and unit, a minimum of −5 degrees and a maximum of 5 degrees can coexist. If the
 judge suggests replacing one with the other, the audit records `compatible_bounds`.
