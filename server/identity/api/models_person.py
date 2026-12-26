@@ -24,8 +24,10 @@ class PersonRemoveInput(BaseModel):
     )
     erase_rows: bool = Field(
         default=False,
-        description="Also erase the rows filed under the person's user id across the org, as "
-        "erasure.request with scope_type user_id does, with a receipt of its own.",
+        description="Also erase the rows filed under the person's user id across the org, with "
+        "a receipt of its own; only when every email tied to them is verified, else 409. The "
+        "erasure is erasure.request's with scope_type user_id, and a self-signup account's "
+        "own email is unverified until a link verifies it (reason unverified_email).",
     )
     dry_run: bool = Field(
         default=False,

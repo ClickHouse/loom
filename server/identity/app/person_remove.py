@@ -21,7 +21,8 @@ this order, and a retry repeats each one harmlessly:
 
 The `user_id` saga reaches every spelling the directory ties to the user, an unverified
 email too (`saga_steps.folded_spellings`), so `erase_rows` is refused before any step while
-an unverified email ties the person to an address: those rows may be another person's.
+an unverified email ties the person to an address: those rows may be another person's. That
+covers a self-signup account's own email, unverified until a link verifies it.
 
 The erasures run before the release: the release blanks the owner that finds the person's
 own namespaces and the email that ties their spellings, which a retry and a resumed saga
@@ -222,14 +223,16 @@ async def _person(org: str, subject: str) -> str:
 async def _refuse_unverified_ties(org: str, person: str, names: list[str]) -> None:
     """Refuse `erase_rows` (409) while the directory ties `person` to a spelling outside
     `names` by an unverified email: the `user_id` saga reaches each spelling the directory
-    ties (`saga_steps.folded_spellings`), and anyone may type an address at sign-up."""
+    ties (`saga_steps.folded_spellings`), and anyone may type an address at sign-up. A
+    self-signup account's own email stays unverified until a link verifies it."""
     verified = {n.lower() for n in names}
     unverified = [s for s in await folded_spellings(org, person) if s not in verified]
     if unverified:
+        # The dashboard shows this message as it is, so it names no wire field.
         raise PreconditionFailedError(
             f"{quoted_name(unverified[0])} is tied to {quoted_name(person)} only by an email "
             "nobody verified, and erasing the rows filed under their user id would erase "
-            "those filed under it too: remove them without erase_rows",
+            "those filed under it too: remove them without erasing those rows",
             reason="unverified_email",
         )
 

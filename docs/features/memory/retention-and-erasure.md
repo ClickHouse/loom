@@ -604,12 +604,16 @@ order:
    included: the account namespace named after them, the `personal-…` namespace Loom made
    for them and a single sign-on account's `u-…`. With `erase_rows: true` a `user_id`
    erasure of the person follows, which deletes what an app or agent filed under them as an
-   end user across the org. That erasure reaches every address the directory ties to the
-   person, a self-signup's unverified one too, so while one ties them `erase_rows` answers
-   409 `PRECONDITION_FAILED` (`reason: "unverified_email"`) naming it, before anything
-   changes: remove the person without it. An erasure that does not complete, one that failed
-   or handed what was left to recovery, answers 503 `BACKEND_UNAVAILABLE` naming it, with
-   `reason: "erasure_unfinished"`, and nothing is released.
+   end user across the org. That erasure reaches every spelling the directory ties to the
+   person, through an unverified email too, so `erase_rows` works only when every email tied
+   to the person is verified. A self-signup account's own email is not until it is linked,
+   so for such an account, or for a person named by an address a self-signup typed,
+   `erase_rows` answers 409 `PRECONDITION_FAILED` (`reason: "unverified_email"`) naming the
+   spelling, before anything changes: remove the person without it. The dashboard's preview
+   asks with the checkbox's value, so it shows the refusal before the confirmation. An
+   erasure that does not complete, one that failed or handed what was left to recovery,
+   answers 503 `BACKEND_UNAVAILABLE` naming it, with `reason: "erasure_unfinished"`, and
+   nothing is released.
 5. Their own namespaces are released, as `loom claim-release` releases one: no sign-in
    reaches the account again.
 

@@ -995,10 +995,13 @@ a removal of that member would erase and release the namespace Loom provisioned 
 address's owner, and revoke their tokens and grants. The `user_id` erasure of `erase_rows`
 reaches every spelling the directory ties to the user, as `erasure.request` does, so
 `erase_rows` is refused (409, `reason: "unverified_email"`) before any step while an
-unverified email ties the person to an address, and `memories_written_left` is read under
-the verified spellings. An erasure that did not complete (`failed`, or `in_progress` when it
-handed what was left to recovery near its deadline) answers 503 before the release: the
-release clears the owner and the address its resumed steps read.
+unverified email ties the person to a spelling, and `memories_written_left` is read under
+the verified spellings. A self-signup account's own email is unverified until it is linked,
+so `erase_rows` takes only people whose every email is verified; the dashboard's preview
+asks with the checkbox's value, so the refusal shows before the confirmation. An erasure
+that did not complete (`failed`, or `in_progress` when it handed what was left to recovery
+near its deadline) answers 503 before the release: the release clears the owner and the
+address its resumed steps read.
 
 **Why.** Ending a member's place took five to eight calls split across the org admin, the
 platform admin and the identity provider, and only the erasure had a receipt. One call with
@@ -1006,13 +1009,17 @@ steps that each repeat harmlessly needs no new authority: each step is one an or
 the org already takes alone (`org.admin.remove`, a revocation in its org as above,
 `grants.revoke`, `erasure.request`, the release of an account). The erasures run before the
 release because the release clears the owner that finds the person's own namespaces and the
-address that ties their spellings: a retry after a failure in between finds both. What the
-person wrote into shared namespaces stays, as the namespace's content, and so does a shared
-namespace they own, with their name as its owner until an org admin gives it another; the
-answer names both (`memories_written_left`, `shared_owned`). A SCIM `DELETE` ends the
-person's access the same way, grants included (`account_lifecycle.revoke_grants`, bound to
-`person_remove.revoke_grants`), but erases and releases nothing and leaves the org admin
-row: the provider re-creating the user brings the account back, which an erasure would not.
+address that ties their spellings: a retry after a failure in between finds both. The
+`user_id` erasure of `erase_rows` keeps `erasure.request`'s reach rather than the verified
+spellings: its steps read the spellings again at each step and on resume, so the narrower
+reach would need a mode stored with each request, and losing `erase_rows` for an account
+with an unverified email is the cost. What the person wrote into shared namespaces stays, as
+the namespace's content, and so does a shared namespace they own, with their name as its
+owner until an org admin gives it another; the answer names both (`memories_written_left`,
+`shared_owned`). A SCIM `DELETE` ends the person's access the same way, grants included
+(`account_lifecycle.revoke_grants`, bound to `person_remove.revoke_grants`), but erases and
+releases nothing and leaves the org admin row: the provider re-creating the user brings the
+account back, which an erasure would not.
 
 ### The gate
 

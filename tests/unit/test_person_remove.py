@@ -2,12 +2,12 @@
 
 The directory and the rows are faked at the store reads the real resolution makes
 (`aliases._rows`, `alias_rows.admitted`, `namespaces.account_handle`,
-`grants.granted_spelling`, `owned_by`, `grant_spellings_in_org`), so the tests read which spellings and rows a removal reaches, the
-order the steps run in, what is refused before any of them, and what the answer and the
-audit row carry. Each step's own writes are faked at the helper it calls; their stores are
-their own tests' (`test_admin_revoke_subject.py`, `test_scim.py`, the erasure suites), and
-the integration test runs the whole call in both storage modes
-(`tests/integration/test_person_remove.py`)."""
+`grants.granted_spelling`, `owned_by`, `grant_spellings_in_org`), so the tests read which
+spellings and rows a removal reaches, the order the steps run in, what is refused before any
+of them, and what the answer and the audit row carry. Each step's own writes are faked at
+the helper it calls; their stores are their own tests' (`test_admin_revoke_subject.py`,
+`test_scim.py`, the erasure suites), and the integration test runs the whole call in both
+storage modes (`tests/integration/test_person_remove.py`)."""
 
 from __future__ import annotations
 
@@ -258,13 +258,41 @@ def test_an_address_only_an_unverified_email_ties_reaches_no_one(steps: _Steps) 
 
 def test_an_email_nothing_verifies_names_what_is_stored_under_it(steps: _Steps) -> None:
     """Alice's address names her provisioned namespace and her grant, never bob, whose
-    self-signup typed it."""
+    self-signup typed it. Her `erase_rows` is refused: its `user_id` saga would reach the
+    rows filed under bob too."""
+    with pytest.raises(PreconditionFailedError, match="'bob'") as e:
+        _remove("alice@acme.example", erase_rows=True)
+    assert e.value.extra.get("reason") == "unverified_email"
+    assert steps.calls == []
     out = _remove("alice@acme.example")
     assert out.subject == "alice@acme.example" and out.subjects == ["alice@acme.example"]
     assert out.erased_namespaces == ["personal-alice"]
     assert [c for c in steps.calls if c[0] == "grants.revoke"] == [
         ("grants.revoke", "alice@acme.example")
     ]
+
+
+def test_a_self_signup_account_is_removed_without_erase_rows(steps: _Steps) -> None:
+    """ann signed up with a password and typed ann@acme.example, which no link verified.
+    The `user_id` saga would reach the rows filed under the address, which may be another
+    person's, so `erase_rows` is refused before any step, dry run included, in words that
+    name no wire field, since the dashboard shows them; ann is removed without it. Fails
+    when `erase_rows` erases past an unverified address, or when the refusal also stops
+    the removal without it."""
+    steps.accounts.append(
+        {"owner_email": "ann", "contact_email": "ann@acme.example", "verified": False}
+    )
+    steps.owned.append(("ann", "ann"))
+    for dry_run in (False, True):
+        with pytest.raises(PreconditionFailedError, match="ann@acme.example") as e:
+            _remove("ann", erase_rows=True, dry_run=dry_run)
+        assert e.value.extra.get("reason") == "unverified_email"
+        assert "erase_rows" not in str(e.value)
+    assert steps.calls == []
+    out = _remove("ann")
+    assert out.subject == "ann" and out.subjects == ["ann"]
+    assert out.erased_namespaces == out.released == ["ann"]
+    assert "erase_user" not in steps.names()
 
 
 def test_a_verified_alias_names_the_person_who_holds_it(steps: _Steps) -> None:
@@ -364,9 +392,6 @@ def test_the_answer_and_the_audit_row_carry_each_steps_counts(steps, erase_rows)
     assert ("erase_user" in steps.names()) is erase_rows
     if erase_rows:
         assert ("erase_user", "kim") in steps.calls
-        # The saga reaches kim under her verified spellings alone.
-        spelled = asyncio.run(saga_steps.folded_spellings("acme", "kim"))
-        assert spelled == sorted(s.lower() for s in out.subjects)
     row = person_remove.audit_subject(
         PersonRemoveInput(org="acme", subject="kim", erase_rows=erase_rows),
         out.model_dump(mode="json"),

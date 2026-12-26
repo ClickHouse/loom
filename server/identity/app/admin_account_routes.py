@@ -763,12 +763,15 @@ async def revoke_subject(input: RevokeSubjectInput, info: OrgAdmin) -> dict[str,
     An org admin revokes a member's tokens and sessions in its own org, on a token its
     principal uses itself (`authz.org_reach`), for example after a leaked token, without
     removing the person (`person.remove`). It takes this path though the token also wields
-    platform_admin. It reaches the person the subject names and the spellings a verified
-    email or alias ties to them (`person_remove.spellings`), never one only an unverified
-    email ties, and the revocation's author is the actor the org admin writes as in its org
-    (`human:<subject>` on a sign-in). Another org, a scoped or delegated token, an `sa:`
-    subject and a trusted caller, whose revocations hold in every org, answer 403, and a
-    name that holds no account or grant in the org 404.
+    platform_admin. It reaches the person the subject names (`person_remove.person_of`: an
+    email names the person holding it as a verified alias, or the account it is verified
+    for) and the spellings a verified email or alias ties to them
+    (`person_remove.spellings`), never one only an unverified email ties, and the
+    revocation's author is the actor the org admin writes as in its org (`human:<subject>`
+    on a sign-in). Another org, a scoped or delegated token, an `sa:` subject and a trusted
+    caller, whose revocations hold in every org, answer 403, a name that holds no account
+    or grant in the org 404, and an email verified for two accounts 409
+    `PRECONDITION_FAILED` (`reason: "ambiguous_email"`), since either may be the person.
     """
     set_query_tag("admin.revoke_subject")  # this route is not under the transports
     org, subject = input.org, input.subject.strip()

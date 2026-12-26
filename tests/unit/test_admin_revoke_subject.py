@@ -85,6 +85,7 @@ class _Store:
         self.sessions: list[dict[str, Any]] = []
         self.accounts: list[dict[str, Any]] = []  # org, owner_email, contact_email
         self.unverified: set[str] = set()  # the contact addresses nobody verified
+        self.aliases: list[tuple[str, str]] = []  # verified (person, address) pairs in acme
         self.audits: list[dict[str, Any]] = []
         self.busy_names: set[str] = set()  # a token name whose revoked row cannot be written
         self.directory_down = False
@@ -184,12 +185,21 @@ class _Store:
                 return [{"org": org} for org in sorted({a["org"] for a in self.accounts})]
             sub = p["sub"].lower()  # the spellings tied to a subject
             verified_only = "password_hash = ''" in sql
-            return [
+            found = [
                 a
                 for a in self.accounts
                 if a["org"] == p["org"]
                 and sub in (a["owner_email"], a["contact_email"])
                 and not (verified_only and a["contact_email"] in self.unverified)
+            ]
+            if "loom.person_aliases" not in sql:
+                return found
+            # The aliases at the subject's address, of it, or of the accounts it ties.
+            persons = {sub, *(a["owner_email"] for a in found)}
+            return found + [
+                {"owner_email": person, "contact_email": address, "alias": 1}
+                for person, address in self.aliases
+                if p["org"] == "acme" and (address == sub or person in persons)
             ]
         raise AssertionError(f"unexpected read: {sql}")
 
@@ -596,6 +606,59 @@ def test_an_org_admin_never_revokes_a_trusted_caller(
         assert r.status_code == 403, r.text
         assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
     assert store.revocations == [] and store.audits == []
+
+
+def test_an_org_admin_naming_an_email_verified_for_two_accounts_is_refused(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """kim's password account and a single sign-on account both verified kim@acme.example,
+    so either may be the person. Fails when the address picks one account and revokes it,
+    or anything is written."""
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    _directory(monkeypatch, "acme", "globex")
+    for handle in ("kim", "u-kim-3f2a9c1d"):
+        store.accounts.append(
+            {"org": "acme", "owner_email": handle, "contact_email": "kim@acme.example"}
+        )
+    boss = mint_token("boss", "acme", ["*"], ["org_admin"])
+    r = _client_answering_errors().post(
+        "/v1/admin/revoke_subject",
+        json={"org": "acme", "subject": "kim@acme.example"},
+        headers=_bearer(boss),
+    )
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["reason"] == "ambiguous_email"
+    assert store.revocations == [] and store.audits == []
+
+
+def test_an_org_admin_naming_a_verified_alias_revokes_the_person_who_holds_it(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """kim proved kim@old.example as an alias. The address names kim, so her handle and her
+    verified email are revoked with it. Fails when the address is revoked as a person of its
+    own, which leaves kim's tokens under her handle working."""
+    from server.auth import alias_rows
+
+    async def admitted(org: str, pairs: Any, ch: Any) -> dict[tuple[str, str], str]:
+        return {pair: pair[0] for pair in pairs}
+
+    monkeypatch.setattr(type(admin_routes.settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(alias_rows, "admitted", admitted)
+    _directory(monkeypatch, "acme", "globex")
+    store.accounts.append(
+        {"org": "acme", "owner_email": "kim", "contact_email": "kim@acme.example"}
+    )
+    store.aliases.append(("kim", "kim@old.example"))
+    boss = mint_token("boss", "acme", ["*"], ["org_admin"])
+    r = _client_answering_errors().post(
+        "/v1/admin/revoke_subject",
+        json={"org": "acme", "subject": "kim@old.example"},
+        headers=_bearer(boss),
+    )
+    assert r.status_code == 200, r.text
+    spelled = ["kim", "kim@acme.example", "kim@old.example"]
+    assert r.json()["subjects"] == spelled
+    assert sorted(store.revoked()) == sorted(_in_acme(s) for s in spelled)
 
 
 def _bearer(token: str) -> dict[str, str]:

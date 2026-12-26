@@ -56,7 +56,7 @@ describe("RemovePersonAction", () => {
     expect(await axeViolations(container)).toEqual([]);
     const dialog = await ask();
     const remove = within(dialog).getByRole("button", { name: "Remove person" });
-    expect(api.previewRemoval).toHaveBeenCalledWith("acme", "kim");
+    expect(api.previewRemoval).toHaveBeenCalledWith("acme", "kim", false);
     expect(await within(dialog).findByText("personal-kim")).toBeInTheDocument();
     expect(within(dialog).getByText("docs")).toBeInTheDocument();
     expect(remove).toBeDisabled();
@@ -92,11 +92,40 @@ describe("RemovePersonAction", () => {
     render(<RemovePersonAction org="acme" subject="kim" onRemoved={() => {}} />);
     const dialog = await ask();
     fireEvent.click(within(dialog).getByRole("checkbox"));
+    await waitFor(() => expect(api.previewRemoval).toHaveBeenLastCalledWith("acme", "kim", true));
     await confirm(dialog);
     fireEvent.click(within(dialog).getByRole("button", { name: "Remove person" }));
     await waitFor(() => expect(api.removePerson).toHaveBeenCalledWith("acme", "kim", true));
     const shown = await screen.findByRole("dialog", { name: "kim removed" });
     expect(within(shown).getByText("e-rows")).toBeInTheDocument();
+  });
+
+  it("shows the user id erasure's refusal once it is ticked, before the confirmation, and removes without it", async () => {
+    // A self-signup account's own email is unverified, so the user id erasure is refused.
+    api.previewRemoval.mockImplementation(async (_org: string, _subject: string, eraseRows: boolean) => {
+      if (eraseRows) {
+        throw new ApiError({
+          status: 409,
+          code: "PRECONDITION_FAILED",
+          message: "'kim@acme.example' is tied to 'kim' only by an email nobody verified",
+        });
+      }
+      return plan();
+    });
+    api.removePerson.mockResolvedValue(answer());
+    render(<RemovePersonAction org="acme" subject="kim" onRemoved={() => {}} />);
+    const dialog = await ask();
+    await within(dialog).findByText("kim", { selector: "li" });
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent("nobody verified");
+    fireEvent.change(within(dialog).getByLabelText("Type kim to confirm"), { target: { value: "kim" } });
+    const remove = within(dialog).getByRole("button", { name: "Remove person" });
+    expect(remove).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    await waitFor(() => expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument());
+    await waitFor(() => expect(remove).toBeEnabled());
+    fireEvent.click(remove);
+    await waitFor(() => expect(api.removePerson).toHaveBeenCalledWith("acme", "kim", false));
   });
 
   it("says when nothing was erased and when what stays could not be read", async () => {

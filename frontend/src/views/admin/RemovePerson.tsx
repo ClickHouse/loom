@@ -1,9 +1,10 @@
 /**
  * Users › Remove person: an org admin removes a person from the org in one call
  * (`person.remove`). The dialog lists the namespaces the removal erases, read from a dry
- * run, before anything is erased. Their sessions, tokens, connected accounts and grants
- * end, their own namespaces are erased, and the answer names each erasure, completed, with
- * its receipt, and the shared namespaces that still hold what they wrote or that they own.
+ * run with the checkbox's value, before anything is erased. Their sessions, tokens,
+ * connected accounts and grants end, their own namespaces are erased, and the answer names
+ * each erasure, completed, with its receipt, and the shared namespaces that still hold what
+ * they wrote or that they own.
  */
 import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
@@ -55,16 +56,19 @@ export function RemovePersonDialog({
   const [eraseRows, setEraseRows] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Asked again with the checkbox's value: the user id erasure has a refusal of its own.
   useEffect(() => {
     let live = true;
-    previewRemoval(org, subject).then(
+    setPlan(null);
+    setError(null);
+    previewRemoval(org, subject, eraseRows).then(
       (p) => live && setPlan(p),
       (e) => live && setError(humanizeError(e)),
     );
     return () => {
       live = false;
     };
-  }, [org, subject]);
+  }, [org, subject, eraseRows]);
   const ready = plan !== null && typed === subject && !busy;
   const submit = async () => {
     if (!ready) return;
