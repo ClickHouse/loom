@@ -349,7 +349,7 @@ class MemoryPlatform:
         self.statuses.append((ref, state, title))
 
     async def publish_home(self, user_id: str, view: ir.Rendered) -> None:
-        check_payload(view)
+        inventory.check_payload(view)
         if view.place != "home":
             raise ValueError("a Home view is an entry rendered for home")
         await self._call("publish_home")

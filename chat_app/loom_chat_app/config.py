@@ -740,7 +740,7 @@ def _welcome_fits(text: str, limits: Limits) -> None:
     if len(blocks) > most or len(tables) > 1:
         detail = f"at most {most} blocks and one table, which one message holds"
         raise ConfigError("home_markdown_too_long", "ui.home_markdown_file", detail)
-    if limits.tables_as_blocks and tables and not table_fits(tables[0], limits):
+    if limits.tables_per_message and tables and not table_fits(tables[0], limits):
         detail = (
             f"a table of at most {limits.table_rows} rows and {limits.table_cols} columns, "
             "which one message shows"

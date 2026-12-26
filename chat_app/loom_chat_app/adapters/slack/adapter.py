@@ -377,8 +377,7 @@ class SlackAdapter:
         await self._web.call("chat.postEphemeral", **body)
 
     async def publish_home(self, user_id: str, view: ir.Rendered) -> None:
-        if not isinstance(view, ir.Rendered) or view.entry not in inventory.ids():
-            raise TypeError("only an inventory payload is published")
+        inventory.check_payload(view)
         if view.place != "home":
             raise ValueError("a Home view is an entry rendered for home")
         await self._web.call("views.publish", user_id=user_id, view=dict(view.body))
