@@ -22561,7 +22561,7 @@ in ClickHouse as before.
      `tests/unit/test_sdk_assistant_client.py` and `sdk/typescript/src/assistant.test.ts`
      check N's side; the mixed-version gate does not check this rule.
 
-920. **`knowledge.citations.check` checks a draft and answers each citation with a state**
+927. **`knowledge.citations.check` checks a draft and answers each citation with a state**
      (no migration, nothing stored; wire change). N takes `text`, `user_id` and
      `session_id`, and `citations` is optional: a request sends `citations` or `text`,
      and both or neither is a 422 with the reason `citations_or_text`. N-1 still requires
