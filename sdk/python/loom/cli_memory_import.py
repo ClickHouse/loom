@@ -88,7 +88,6 @@ from loom.cli_output import (
     option,
     print_notes,
     printed_command,
-    refuse_unapplied,
     report,
     session_words,
     stored_without,
@@ -782,11 +781,15 @@ async def send(
     except FAILURES as e:
         report(COMMAND, e, args)
         return None
-    # A run's batch stands without the field, so its line never asks to send it again. A
-    # run sends `entries` alone, so the body's fields are the ones its line can name.
-    then = THEN_RETRY if dry_run else stored_without(list(body), "the batch")
-    refuse_unapplied(out, body, then=then)
-    return out, tuple(unapplied(out, body))
+    missed = unapplied(out, body)
+    if missed:
+        # A run's batch stands without the field, so its line never asks to send it
+        # again. A run sends `entries` alone, so the body's fields are the ones its line
+        # can name. A script reads standard output whole before this line.
+        then = THEN_RETRY if dry_run else stored_without(list(body), "the batch")
+        sys.stdout.flush()
+        print(not_applied_line(missed, then), file=sys.stderr)
+    return out, tuple(missed)
 
 
 def _progress(

@@ -116,9 +116,9 @@ def scope_name(scope: dict[str, Any]) -> str:
 
 
 def scope_line(scope: dict[str, Any]) -> str:
-    """`<scope>: configured <m>; serving <m>[, <n> clusters]; <phase>[ <p>%]`. A scope
-    that follows a default no build reads waits for no build, so its line names no
-    phase: the server's sentence below it says why."""
+    """`<scope>: configured <m>; serving <m>[, <n> clusters][; <phase>[ <p>%]]`. A scope
+    that follows the class default gets no build until its method is set for it, so its
+    line names no phase: the server's sentence below it says why."""
     serving = scope["serving"]
     if scope.get("clusters"):
         serving += f", {scope['clusters']:,} clusters"

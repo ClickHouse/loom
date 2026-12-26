@@ -2572,12 +2572,12 @@ rows by the generation's counts, whose sort key leads to those clusters' granule
 Each re-centre is counted in `loom.vector_ivf.recentres`. A namespace erasure with no
 legal hold deletes the namespace's rows, every generation of its centroids and its
 `generation` and `maintenance` rows under the lease, then the clusters it read from its
-`recentre` row, and `vector_centroids.delete` deletes the centroids again. The clusters an earlier
-release's copy back-fill trained and no read serves, for a namespace whose method is
-not `ivf`, are not re-centred: for each namespace the user step touches, the step
-deletes their centroids, with no hold's filter, as a centroid belongs to no document,
-and then forgets them: the copy's row loses its generation, then a `generation` row is
-emptied but for the ids, so the copy is read as one cluster
+`recentre` row, and `vector_centroids.delete` deletes the centroids again. The clusters
+an earlier release's copy back-fill trained and no read serves, for a namespace whose
+method is not `ivf`, are not re-centred: for each namespace the user step touches, the
+step deletes their centroids, with no hold's filter, as a centroid belongs to no
+document, and then forgets them: the copy's row loses its generation, then a
+`generation` row is emptied but for the ids, so the copy is read as one cluster
 (`vector_copy_state.trained_namespaces`, `forget_clusters`). A saga that stops between
 the two finds the same namespaces again, since their rows still name the generation.
 Under a legal hold, a namespace erasure re-centres every cluster from the rows the hold

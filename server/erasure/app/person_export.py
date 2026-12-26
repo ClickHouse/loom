@@ -39,13 +39,14 @@ and it can be empty. A page of `derived_rows` or `decisions` names a next one on
 later recorded row serves, so those sections read the same with or without the rows the
 requester may not see. A read of the record takes no more rows than the page has room
 for (`_BATCH` when it looks past a full page or follows a read none of whose rows
-served), from the exported namespaces alone; their text is loaded `speaker_added.PAGE`
+served); the reads of `items`, `derived_rows`, `decisions` and the matched ids take rows
+of the exported namespaces alone. The rows' text is loaded at most `speaker_added.PAGE`
 rows at a time, and no more than the page has room for, and of a document only the
-passages are kept. A namespace of the request the record no longer
-holds is `unchecked`. The person's Loom user ids are resolved on the first page
-(`loom_users`) and carried by its cursors. The person's upstream ids are answered as
-hashes with their steps, never in clear, and the fixed words of the requester's view
-close the export, the same bytes whatever the person holds.
+passages are kept. A namespace of the request the record no longer holds is
+`unchecked`. The person's Loom user ids are resolved on the first page (`loom_users`)
+and carried by its cursors. The person's upstream ids are answered as hashes with their
+steps, never in clear, and the fixed words of the requester's view close the export, the
+same bytes whatever the person holds.
 """
 
 from __future__ import annotations
@@ -247,11 +248,10 @@ Page = tuple[list[dict[str, Any]], dict[str, Any] | None]
 # A recorded row as a section walks it: its namespace, key and value.
 Recorded = tuple[str, str, Mapping[str, Any]]
 Position = tuple[str, str] | None
-# The rows a section serves of a batch of recorded rows, each with its index in the batch,
-# in batch order.
-Served = AsyncGenerator[tuple[int, dict[str, Any]], None]
 # A served row with its index in the batch.
 _Row = tuple[int, dict[str, Any]]
+# The rows a section serves of a batch of recorded rows, in batch order.
+Served = AsyncGenerator[_Row, None]
 
 
 async def page(p: Person, section: str, after: Mapping[str, Any] | None, limit: int) -> Page:
@@ -287,10 +287,10 @@ async def _walk(
     served when a later recorded row follows (None otherwise). With `look_ahead`, only
     when a later recorded row serves one: a full page followed only by rows that serve
     nothing is the last, as if they were not recorded. A read takes at most the rows the
-    page has room for, so a page that needs one more row reads and loads one; a full page
-    that looks ahead, and a read after one none of whose rows served, take `_BATCH`, as
-    most rows that serve nothing load no text. `serve` is told the rows the page still
-    takes, so it loads no more text at once than the page has room for."""
+    page has room for, so a page that needs one more row reads one; a full page that
+    looks ahead, and a read after one none of whose rows served, take `_BATCH`, as a
+    record row costs no text until it is loaded. `serve` is told the rows the page still
+    takes, and loads no more text at once than that (`_in_chunks`)."""
     budget = settings.erasure_export_conversation_max_bytes
     out: list[dict[str, Any]] = []
     size = 0
@@ -330,16 +330,21 @@ def _text_bytes(row: Mapping[str, Any]) -> int:
 async def _in_chunks[T](
     rows: Sequence[T], room: int, load: Callable[[Sequence[T]], Awaitable[Sequence[_Row]]]
 ) -> Served:
-    """The rows `load` serves of `rows`, loaded a chunk at a time: `speaker_added.PAGE`
-    rows, and no more than the page still takes (`room`, less the rows served so far), so
-    a page with room for one more row loads one row's text."""
-    start = 0
+    """The rows `load` serves of `rows`, loaded a chunk at a time: at most
+    `speaker_added.PAGE` rows, and no more than the page still takes (`room`, less the
+    rows served so far), so a page with room for one more row loads one row's text. A
+    chunk none of whose rows served doubles the next one: rows that drop once loaded (a
+    head gone or withheld, a copy its list refuses) cost a page a few loads, not one
+    each."""
+    start, size = 0, max(1, min(speaker_added.PAGE, room))
     while start < len(rows):
-        chunk = rows[start : start + max(1, min(speaker_added.PAGE, room))]
+        chunk = rows[start : start + size]
         start += len(chunk)
-        for row in await load(chunk):
+        served = await load(chunk)
+        for row in served:
             room -= 1
             yield row
+        size = max(1, min(speaker_added.PAGE, room if served else 2 * size))
 
 
 async def _record_rows(p: Person, kind: str, after: Position, want: int) -> list[Recorded]:

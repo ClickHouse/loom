@@ -1281,9 +1281,7 @@ class _Run:
             "redaction_reason": f"|{actor}",
         }
         state = await restore_reconcile.replay_redaction(entry, self.memory_store)
-        if state == "covered":
-            # Answered only for memory in ClickHouse, where no other store holds the key:
-            # the replay found the version to be the restored live head and refused it.
+        if state == "refused":
             return "re-issue", REDACTED_HEAD
         self.tallied["redactions"] += 1
         return "applied", f"memory {memory_id} v{version}: {state}"
