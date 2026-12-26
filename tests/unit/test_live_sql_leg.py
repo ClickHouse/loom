@@ -264,7 +264,7 @@ async def test_an_answer_keeps_the_statement_it_cites_from_the_live_reply_and_no
         answer = runtime.Answer(
             run_id=state.run_id, text=[text], state=state, answer_set=answer_set
         )
-        await runtime._checked(ticket, answer)
+        await runtime._verify(ticket, answer)
         for task in tasks:
             await task
         tasks.clear()
