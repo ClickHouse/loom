@@ -849,6 +849,38 @@ async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute
             "The retry limit is 40 attempts per batch for billing.",
             "The retry limit changed from 12 attempts per batch for billing to 40 attempts per batch.",
         ),
+        (
+            "The retry policy is off for billing.",
+            "The retry policy was on for Billing, now off for billing.",
+        ),
+        (
+            "The retry policy is off for billing.",
+            "The retry policy was on for billing. It is now off for BILLING.",
+        ),
+        (
+            "The retry policy is off for billing.",
+            "The retry policy was on for Billing. It is now off.",
+        ),
+        (
+            "The retries are off for billing.",
+            "The retries were on for billing. They are now off for Billing.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit changed from 12 attempts per batch for Billing to 40 attempts per batch for billing.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit changed from 12 attempts per batch to 40 attempts per batch for Billing.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit is 40 attempts per batch for BILLING. It was 12 attempts per batch for billing.",
+        ),
+        (
+            "The retry limit is 40 attempts per batch for billing.",
+            "The retry limit changed from 12 attempts per batch to 40 attempts per batch. This applies to Billing.",
+        ),
         ("The project lead is now Dana, formerly Lee.", "The project lead is Dana."),
         (
             "The altitude rose from 1200 ft to 1700 ft.",
@@ -922,6 +954,22 @@ async def test_only_the_restatement_leaves_the_disputed_pairs(
         (
             "The retry limit is 12 attempts per batch for billing.",
             "The retry limit changed from 12 attempts per batch for billing to 40 attempts per batch.",
+        ),
+        (
+            "The retry limit is 12 events per 1000 calls.",
+            "The retry limit changed from 12 events per 1000 calls to 40 events per 100 calls.",
+        ),
+        (
+            "The retry limit is 12 events per 1000.",
+            "The retry limit changed from 12 events per 1000 to 40 events per 100.",
+        ),
+        (
+            "The retry limit is 12 events per 1000 calls.",
+            "The retry limit changed from 12 events per 1000 calls to 40 events per 1000 clients.",
+        ),
+        (
+            "The retry limit is 12 attempts per day.",
+            "The retry limit changed from 12 attempts per day to 40 attempts per batch.",
         ),
     ],
 )

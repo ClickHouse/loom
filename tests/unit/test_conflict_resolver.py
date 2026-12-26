@@ -1758,6 +1758,34 @@ async def test_a_restatement_of_the_current_claim_is_not_another_update(
     ("subject", "old", "current", "change"),
     [
         ("retry policy", "on", "off", "was on for billing, but is now off for billing"),
+        ("retry policy", "on", "off", "was on for Billing, now off for billing"),
+        ("retry policy", "on", "off", "was on for billing. It is now off for BILLING"),
+        ("retry policy", "on", "off", "was on for Billing. It is now off"),
+        ("retries", "on", "off", "were on for billing. They are now off for Billing"),
+        (
+            "retry limit",
+            "12 attempts per batch",
+            "40 attempts per batch",
+            "changed from 12 attempts per batch for Billing to 40 attempts per batch for billing",
+        ),
+        (
+            "retry limit",
+            "12 attempts per batch",
+            "40 attempts per batch",
+            "changed from 12 attempts per batch to 40 attempts per batch for Billing",
+        ),
+        (
+            "retry limit",
+            "12 attempts per batch",
+            "40 attempts per batch",
+            "is 40 attempts per batch for BILLING. It was 12 attempts per batch for billing",
+        ),
+        (
+            "retry limit",
+            "12 attempts per batch",
+            "40 attempts per batch",
+            "changed from 12 attempts per batch to 40 attempts per batch. This applies to Billing",
+        ),
         ("retry policy", "on", "off", "was on for billing. Now it is off for billing"),
         ("retries", "on", "off", "were on for billing. They are now off for billing"),
         (

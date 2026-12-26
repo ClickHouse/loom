@@ -542,16 +542,18 @@ def _one_service(text: str) -> str:
         return text
     # A service on the earlier amount is the only one, or it repeats
     # on the later amount. A different service makes two separate claims.
+    service = first["service"]
     body = text[: first.start("service")] + text[first.end() :]
     if last := _FOR_TARGET.search(body.rstrip(".!?")):
         if _service_name(first["scope"]) != _service_name(last["scope"]):
             return text
+        service = last[0]
         body = body[: last.start()] + body[last.end() :]
     change = _WAS_NOW.search(body) or _CHANGE_FROM.search(body)
     if not change or change.start("old") != first.start("value") or not _same_attribute(change):
         return text
     claim = body.rstrip(".!? ")
-    return claim + first["service"] + body[len(claim) :]
+    return claim + service + body[len(claim) :]
 
 
 def _history_target(text: str) -> tuple[str, str]:
@@ -659,6 +661,15 @@ def current_claims(a: str, b: str) -> tuple[str, str]:
         value = re.sub(
             r"\b(is|are)\s+at\s+(?=(?:[01]?\d|2[0-3]):[0-5]\d\b)", r"\1 ", value, flags=re.I
         )
+        # Compare the service like the target checks do, without folding
+        # a person's name, the amount or any following sentence.
+        if service := _VALUE_SERVICE.search(value):
+            value = (
+                value[: service.start("service")]
+                + " for "
+                + _service_name(service["scope"])
+                + value[service.end() :]
+            )
         return _THOUSANDS.sub("", re.sub(r"(?<!\s)\s+again$", "", value, flags=re.I))
 
     return present(left), present(right)
@@ -1024,6 +1035,19 @@ def values_differ(a: str, b: str) -> bool:
     return (bool(va and vb) and not (va <= vb or vb <= va)) or opposite_signs(a, b)
 
 
+def _rate_unit_changed(text: str) -> bool:
+    """A change of denominator can include every word of the earlier rate."""
+    change = _CHANGE_FROM.search(text)
+    if not change or not _MEASURED_VALUE.fullmatch(change["old"]):
+        return False
+    current = _MEASURED_VALUE.match(text, change.end())
+    return bool(
+        current
+        and re.search(DENOMINATOR, change["old"], re.I)
+        and _unit(change["old"]) != _unit(current[0])
+    )
+
+
 def same_content_words(a: str, b: str) -> bool:
     """True when two values carry the same content words, one side possibly
     adding to the other (`_content_word_sets`: canonical form, function words
@@ -1050,7 +1074,13 @@ def same_content_words(a: str, b: str) -> bool:
     if (
         a != b
         and not changed
-        and any(_ambiguous_change(t) or _USED_TO.search(t) or _WAS_NOW.search(t) for t in (a, b))
+        and any(
+            _ambiguous_change(t)
+            or _USED_TO.search(t)
+            or _WAS_NOW.search(t)
+            or _rate_unit_changed(t)
+            for t in (a, b)
+        )
     ):
         return False
     a, b = left, right

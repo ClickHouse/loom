@@ -102,13 +102,16 @@ async def test_semantic_conflict_flags_both_rows(
             owner_email="test-suite",
             conflict_threshold=0.60,
         )
-        await a.memory.set("style", "Always use 2-space indentation", memory_type="semantic")
+        await a.memory.set(
+            "style", "Always use 2-space indentation", memory_type="semantic", labels=[]
+        )
         await _wait_for_embedding(a, "2-space indentation", "style")
         written = await a.memory.set(
             "style_v2",
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
             wait_for_verdict=True,
+            labels=[],
         )
         result = await a.conflicts.list()
         counted = await a.transport.post(
@@ -156,6 +159,7 @@ async def test_each_conflict_page_dates_the_claim_not_the_later_flag(
             "The maximum retry count for the sync service is 40 attempts per batch.",
             valid_at=datetime(2025, 2, 7, tzinfo=UTC),
             memory_type="semantic",
+            labels=[],
         )
         await _wait_for_embedding(a, "maximum retry count", "sync/limit")
         await a.memory.set(
@@ -164,6 +168,7 @@ async def test_each_conflict_page_dates_the_claim_not_the_later_flag(
             valid_at=datetime(2025, 1, 4, tzinfo=UTC),
             memory_type="semantic",
             wait_for_verdict=True,
+            labels=[],
         )
         ask = {
             "org": ORG,
@@ -213,12 +218,13 @@ async def test_a_refused_same_key_retirement_answers_the_conflicted_status(
         await a.namespaces.register(owner_email="test-suite", default_conflict_policy="newest_wins")
         held = await a.transport.post(
             "/v1/memory.set",
-            {**scope, "session_id": "s1", "value": "Deploys go out on Tuesday"},
+            {**scope, "labels": [], "session_id": "s1", "value": "Deploys go out on Tuesday"},
         )
         written = await a.transport.post(
             "/v1/memory.set",
             {
                 **scope,
+                "labels": [],
                 "session_id": "s2",
                 "value": "Deploys go out on Thursday",
                 "source_class": "external",
@@ -255,9 +261,7 @@ async def test_canonical_match_returns_existing_id(
         org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
     ) as a:
         first = await a.memory.set(
-            "style",
-            "Always use 2-space indentation",
-            memory_type="semantic",
+            "style", "Always use 2-space indentation", memory_type="semantic", labels=[]
         )
         await _wait_for_embedding(a, "2-space indentation", "style")
         # Punctuation + case difference only — canonical form matches
@@ -266,6 +270,7 @@ async def test_canonical_match_returns_existing_id(
             "always use 2-SPACE indentation.",
             memory_type="semantic",
             wait_for_verdict=True,
+            labels=[],
         )
         assert second["memory_id"] == first["memory_id"], (
             f"canonical-match should return first's id "
@@ -295,7 +300,7 @@ async def test_a_restatement_by_another_user_keeps_its_own_row(
         org=ORG, namespace=ns, agent="t", base_url=control_plane_url, api_key=tok
     ) as a:
         alice = await a.memory.set(
-            "seat_a", "Prefers aisle seats", memory_type="semantic", user_id="alice"
+            "seat_a", "Prefers aisle seats", memory_type="semantic", user_id="alice", labels=[]
         )
         await _wait_for_embedding(a, "aisle seats", "seat_a")
         bob = await a.memory.set(
@@ -304,6 +309,7 @@ async def test_a_restatement_by_another_user_keeps_its_own_row(
             memory_type="semantic",
             user_id="bob",
             wait_for_verdict=True,
+            labels=[],
         )
         assert bob["conflict_verdict"] == "clear" and not bob.get("noop"), bob
         assert bob["memory_id"] != alice["memory_id"]
@@ -328,6 +334,7 @@ async def test_a_restatement_by_another_user_keeps_its_own_row(
             memory_type="semantic",
             user_id="alice",
             wait_for_verdict=True,
+            labels=[],
         )
         assert again["memory_id"] == alice["memory_id"], again
 
@@ -376,6 +383,7 @@ async def test_pinned_short_circuits_conflicting_write(
                 "Always use 2-space indentation throughout the project",
                 memory_type="semantic",
                 wait_for_verdict=True,
+                labels=[],
             )
         msg = str(excinfo.value)
         assert "PINNED_CONFLICT" in msg, msg
@@ -410,13 +418,16 @@ async def test_resolve_revise_supersedes_peers(
             owner_email="test-suite",
             conflict_threshold=0.60,
         )
-        await a.memory.set("style", "Always use 2-space indentation", memory_type="semantic")
+        await a.memory.set(
+            "style", "Always use 2-space indentation", memory_type="semantic", labels=[]
+        )
         await _wait_for_embedding(a, "2-space indentation", "style")
         winner = await a.memory.set(
             "style_v2",
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
             wait_for_verdict=True,
+            labels=[],
         )
         # Both flagged before resolve
         pre = await a.conflicts.list()
@@ -464,14 +475,17 @@ async def test_resolve_allow_allowlists_the_pair_of_an_accepted_settlement_only(
             owner_email="test-suite",
             conflict_threshold=0.60,
         )
-        plain = await a.memory.set("on_call", "The on-call shift starts on Monday")
-        await a.memory.set("style", "Always use 2-space indentation", memory_type="semantic")
+        plain = await a.memory.set("on_call", "The on-call shift starts on Monday", labels=[])
+        await a.memory.set(
+            "style", "Always use 2-space indentation", memory_type="semantic", labels=[]
+        )
         await _wait_for_embedding(a, "2-space indentation", "style")
         flagged = await a.memory.set(
             "style_v2",
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
             wait_for_verdict=True,
+            labels=[],
         )
         before = (await a.conflicts.list())["rows"]
         assert len(before) == 2
@@ -533,16 +547,19 @@ async def test_list_conflicted_only_lists_each_conflicted_row_as_its_own(
     ):
         # The threshold test_semantic_conflict_flags_both_rows uses, for the same strings.
         await a1.namespaces.register(owner_email="test-suite", conflict_threshold=0.60)
-        await a1.memory.set("style", "Always use 2-space indentation", memory_type="semantic")
+        await a1.memory.set(
+            "style", "Always use 2-space indentation", memory_type="semantic", labels=[]
+        )
         await _wait_for_embedding(a1, "2-space indentation", "style")
         await a1.memory.set(
             "shared",
             "Always use 2-space indentation throughout the project",
             memory_type="semantic",
             wait_for_verdict=True,
+            labels=[],
         )
         await a2.memory.set(
-            "shared", "The office plants are watered on Fridays.", memory_type="semantic"
+            "shared", "The office plants are watered on Fridays.", memory_type="semantic", labels=[]
         )
 
         body = {"org": ORG, "namespace": ns, "agent": "*", "limit": 50}
@@ -563,7 +580,7 @@ FINANCE_KEY, PLAIN_KEY = "definition/active-user-finance", "definition/zz-active
 
 async def _define(agent: Any, key: str, value: Any) -> None:
     """A definition saved for the whole namespace: agent, user and session `-`."""
-    body = {"memory_key": key, "value": value, "memory_type": "definition"}
+    body = {"memory_key": key, "value": value, "memory_type": "definition", "labels": []}
     await agent.call("memory.set", body, agent_id="-")
 
 
