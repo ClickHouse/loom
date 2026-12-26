@@ -458,7 +458,8 @@ QUOTE = decision_reads.quote(
     link_kind="recording",
     time_precision="turn",
 )
-# A decision row as memory.get serves it: its origin, quote and valid_at.
+# A decision row as memory.get serves it: its origin, quote, valid_at and people, which
+# the citation does not carry.
 GOT = decision_reads.got(
     version=7,
     value="Ship the rollout on Monday.",
@@ -466,6 +467,10 @@ GOT = decision_reads.got(
     quote=QUOTE,
     valid_at="2026-03-09T08:00:00Z",
     created_at=CREATED,
+    decision_maker="Ana Diaz",
+    decision_maker_basis="stated",
+    owner="Bo Chen",
+    owner_basis="asserted",
 )
 
 

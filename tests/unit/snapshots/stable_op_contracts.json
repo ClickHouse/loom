@@ -379,6 +379,64 @@
       "string"
      ]
     },
+    "citations[].decision": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "citations[].decision.line": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.offset_ms": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "citations[].decision.origin": {
+     "enum": [
+      "meeting",
+      "chat",
+      "document",
+      "recorded"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.recording_file": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "citations[].decision.said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.speaker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.version": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "citations[].discussion": {
      "enum": [
       "",
@@ -37621,6 +37679,64 @@
       "string"
      ]
     },
+    "citations[].decision": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "citations[].decision.line": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.offset_ms": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "citations[].decision.origin": {
+     "enum": [
+      "meeting",
+      "chat",
+      "document",
+      "recorded"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.recording_file": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "citations[].decision.said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.speaker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.version": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "citations[].discussion": {
      "enum": [
       "",
@@ -39555,6 +39671,64 @@
       "modified",
       ""
      ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "citations[].decision.line": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.offset_ms": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "citations[].decision.origin": {
+     "enum": [
+      "meeting",
+      "chat",
+      "document",
+      "recorded"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.recording_file": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "citations[].decision.said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.speaker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.version": {
      "required": false,
      "type": [
       "string"

@@ -47,13 +47,15 @@ def test_the_instruction_says_to_cite_live_rows_with_their_marker() -> None:
     assert "Cite a live operation's rows with the cite marker its result gives, as written." in text
 
 
-def test_the_instruction_says_to_cite_a_decisions_quote_and_infer_no_people() -> None:
+def test_the_instruction_cites_a_decisions_quote_and_names_its_people_as_read() -> None:
     for instructions in (INSTRUCTIONS, INSTRUCTIONS_WITHOUT_SQL):
         text = " ".join(instructions.split())
         assert (
-            "A decision row read with loom_memory_get carries its origin and its quote with "
-            "speaker and said time; a loom_memory_search hit of a decision carries its origin "
-            "and valid_at. When you state a decision, cite the version whose quote you state. "
-            "A decision row names no owner or decision maker: never infer either, from the "
+            "A decision row read with loom_memory_get carries its origin, its quote with "
+            "speaker and said time, and may name a decision_maker and an owner, each with its "
+            "basis; a loom_memory_search hit of a decision carries its origin and valid_at. "
+            "When you state a decision, cite the version whose quote you state. Name a "
+            "decision maker or owner only as a loom_memory_get row gives them, and add "
+            '"unconfirmed" when the basis is field or asserted; never infer either, from the '
             "quote's speaker or otherwise." in text
         )

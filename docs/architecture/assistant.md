@@ -418,11 +418,12 @@ combining mark. So a name cannot close the quotes around it or add a person to t
 A single quote or prime alone stays, as in O'Brien. The line cuts the name to 80
 characters.
 
-No read the assistant calls serves a decision's owner or decision maker, so a citation
-names neither and an answer names no owner or decision maker of a decision. The server
-builds the line once, so a client shows it and never composes one. The instructions tell
-the model which read carries a decision's quote, to cite the version whose quote it
-states, and never to infer an owner or a decision maker.
+A citation carries no owner or decision maker. `memory.get` serves both with their bases
+and a `memory.search` hit neither, so the model reads them from the row: the instructions
+tell it which read carries a decision's quote, to cite the version whose quote it states,
+to name a decision maker or owner only as a `memory.get` row gives them, marked
+unconfirmed when the basis is `field` or `asserted`, and never to infer either. The server
+builds the line once, so a client shows it and never composes one.
 
 ### Citing a document-set statement
 

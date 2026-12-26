@@ -2914,7 +2914,7 @@ def _cited_decision(
             Turn(f"It ships on Monday [memory:{DECISION_KEY}@v{version}]."),
         ],
         tools_answer=tools_answer,
-        live=True,
+        progress=True,
     )
     (cited,) = next(
         e for e in events if isinstance(e, dict) and e.get("object") == "loom.citations"

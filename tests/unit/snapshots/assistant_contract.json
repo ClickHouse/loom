@@ -397,13 +397,13 @@
             },
             "date": {
               "default": "",
-              "description": "The date to show, ISO UTC: the modified date, else the created one.",
+              "description": "The date to show, ISO UTC: the modified date (for a decision, its said time), else the created one.",
               "title": "Date",
               "type": "string"
             },
             "date_kind": {
               "default": "",
-              "description": "Which date `date` is: created, modified, or '' for none.",
+              "description": "Which date `date` is: created, modified (for a decision, its said time), or '' for none.",
               "enum": [
                 "created",
                 "modified",
@@ -411,6 +411,18 @@
               ],
               "title": "Date Kind",
               "type": "string"
+            },
+            "decision": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CitationDecision"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "For a citation of a decision, where it came from, its quote and the line to show; null for any other."
             },
             "discussion": {
               "default": "",
@@ -459,13 +471,13 @@
             },
             "link": {
               "default": "",
-              "description": "The item's https link at its source.",
+              "description": "The item's https link at its source; for a decision, its quote's link, at the quote's offset when the read places the quote on the recording it opens.",
               "title": "Link",
               "type": "string"
             },
             "modified_at": {
               "default": "",
-              "description": "When the item last changed at its source, ISO UTC.",
+              "description": "When the item last changed at its source, ISO UTC; for a decision, its `decision.said_at`.",
               "title": "Modified At",
               "type": "string"
             },
@@ -866,6 +878,72 @@
             "reason"
           ],
           "title": "ChartDropped",
+          "type": "object"
+        },
+        "CitationDecision": {
+          "description": "The decision a verified memory citation names, as the read it matched served it.",
+          "properties": {
+            "line": {
+              "default": "",
+              "description": "The line every client shows; the speaker's name in it is folded to NFKC, without double quotes or their look-alikes, and cut to 80 characters.",
+              "title": "Line",
+              "type": "string"
+            },
+            "offset_ms": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Milliseconds into the recording where the quote starts; null for none.",
+              "title": "Offset Ms"
+            },
+            "origin": {
+              "description": "Where the decision came from: meeting, chat, document or recorded.",
+              "enum": [
+                "meeting",
+                "chat",
+                "document",
+                "recorded"
+              ],
+              "title": "Origin",
+              "type": "string"
+            },
+            "recording_file": {
+              "default": 0,
+              "description": "The recording `offset_ms` counts from, 1-based, for a meeting recorded in several files; 0 for one file or none.",
+              "minimum": 0,
+              "title": "Recording File",
+              "type": "integer"
+            },
+            "said_at": {
+              "default": "",
+              "description": "When the quote was said, else when the decision was made, ISO UTC.",
+              "title": "Said At",
+              "type": "string"
+            },
+            "speaker": {
+              "default": "",
+              "description": "Who said the decision's quote, as the source labels them.",
+              "title": "Speaker",
+              "type": "string"
+            },
+            "version": {
+              "default": "",
+              "description": "The memory version the citation names, as a decimal string.",
+              "title": "Version",
+              "type": "string"
+            }
+          },
+          "required": [
+            "origin"
+          ],
+          "title": "CitationDecision",
           "type": "object"
         },
         "CitationDocSet": {
@@ -2729,6 +2807,7 @@
             "created_at": "",
             "date": "",
             "date_kind": "",
+            "decision": null,
             "discussion": "",
             "doc_sets": [],
             "fetched_at": null,
@@ -3311,6 +3390,7 @@
             "created_at": "",
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
+            "decision": null,
             "discussion": "",
             "doc_sets": [],
             "fetched_at": null,
@@ -3697,6 +3777,7 @@
             "created_at": "",
             "date": "2026-03-02T09:30:00+00:00",
             "date_kind": "modified",
+            "decision": null,
             "discussion": "",
             "doc_sets": [],
             "fetched_at": null,
