@@ -1879,7 +1879,12 @@ cannot be probed this way: any other caller gets the 404 of a missing run. The l
 filed under the home namespace, holds only the labeler's verdict and own words, and the
 reply returns nothing of the row. So a person can still label an answer they asked
 after their role changes, and an answer read for an audience they belong to, which was
-served to them.
+served to them. The call's ledger row is filed under the home namespace, and that
+namespace's history rules judge the call before the label is stored, only once a viewer
+check of the caller on the home namespace passed. That check runs last, after the caller
+was admitted: an asker or audience member it refuses still labels, and the call is filed
+under no namespace and judged by no namespace's rules. A team's ledger and rules so see
+only the calls of callers its namespace admits.
 
 Each labeler keeps one label per run:
 a newer label replaces the earlier one, and `retracted` takes no note. The label copies
