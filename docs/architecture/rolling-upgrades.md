@@ -22307,14 +22307,14 @@ in ClickHouse as before.
      this rule.
 
 914. **A cited ad hoc statement is kept as a proven query only once every live process
-     erases one** (`455_memory_actor_subject_index.sql`, Postgres migrations
+     erases one** (`456_memory_actor_subject_index.sql`, Postgres migrations
      `177_learning_candidates_private_kinds.sql` and
      `178_learning_candidates_private_retired.sql`; `proven.PROVEN_QUERY_MIGRATION`). A
      record is a shared memory row (agent, user and session `-`) of the type
      `proven_query`, which its writer's user erasure finds by its `actor`
      (`memory.proven_query_by_actor`). N-1's user erasure has no such step, its conflict
      judge does not leave the type alone, and it does not reserve the `live.proven:`
-     trace, so N writes no record until every live process runs migration 455, and logs
+     trace, so N writes no record until every live process runs migration 456, and logs
      the statements it skipped before that. N-1 answers a refused statement with no
      `proven_queries` key in its rewrite, which a client reads as none offered, and reads
      a record as any memory row. N also takes the `live_operation` review candidate kind
@@ -22324,7 +22324,7 @@ in ClickHouse as before.
      kind approves it. Postgres migration 177 builds the partial index of private
      candidates over the four kinds online, and 178 drops the index of three: N-1's
      statements, which spell three, imply the new index's predicate and read through it.
-     A rollback below migration 455 keeps the records and the indexes: an N-1 erasure
+     A rollback below migration 456 keeps the records and the indexes: an N-1 erasure
      leaves a record its user wrote, which a later N's erasure of that user removes.
      `tests/unit/test_live_proven_keep.py`, `tests/unit/test_erasure_proven_queries.py`
      and `tests/unit/test_live_operation_draft.py` check N's side; the mixed-version gate
