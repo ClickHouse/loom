@@ -1640,6 +1640,14 @@ export interface CheckSummaryView {
 }
 
 export interface DecisionRow {
+  decision_maker?: string;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  decision_maker_address?: string | null;
+  owner?: string;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner_address?: string | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   origin?: "meeting" | "chat" | "document" | "recorded";
   confirmation?: Confirmation;
   check_flags?: CheckFlagOut[];
@@ -1656,7 +1664,6 @@ export interface DecisionRow {
   outcome?: string;
   alternatives?: string[];
   confidence?: number | null;
-  decision_maker?: string;
   run_id?: string;
   realized_outcome?: string;
   success?: boolean | null;
@@ -6685,6 +6692,13 @@ export interface DecisionPrecedentsOutput {
   embedding_model?: string;
 }
 
+export interface EvidenceRef {
+  namespace?: string;
+  source_uri: string;
+  turn?: number | null;
+  offset_ms?: number | null;
+}
+
 export interface DecisionRecordInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
@@ -6702,6 +6716,9 @@ export interface DecisionRecordInput {
   confidence?: number;
   stage?: "decided" | "proposed";
   decision_maker?: string;
+  owner?: string;
+  due?: string | null;
+  evidence?: EvidenceRef[];
   caused_by?: string[];
   influenced_by?: string[];
   depends_on?: string[];
@@ -6741,6 +6758,18 @@ export interface SupersedeSkipped {
   message: string;
 }
 
+export interface DecisionPeopleOut {
+  decision_maker?: string;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  decision_maker_address?: string | null;
+  owner?: string;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner_address?: string | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  unlinked?: string[];
+}
+
 export interface DecisionRecordOutput {
   audience?: string | null;
   memory_key: string;
@@ -6758,7 +6787,9 @@ export interface DecisionRecordOutput {
   supersedes_skipped?: SupersedeSkipped[];
   resting_documents?: RestingDocumentOut[];
   resting_documents_total?: number;
+  people?: DecisionPeopleOut;
   ignored_args?: string[];
+  degraded?: string[];
   next?: string;
 }
 
@@ -6823,6 +6854,14 @@ export interface DecisionReviewQueueInput {
 }
 
 export interface QueueRow {
+  decision_maker?: string;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  decision_maker_address?: string | null;
+  owner?: string;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner_address?: string | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   origin?: "meeting" | "chat" | "document" | "recorded";
   confirmation?: Confirmation;
   check_flags?: CheckFlagOut[];
@@ -8455,6 +8494,10 @@ export interface GovernanceDeclassifyOutput {
 export interface GovernanceLabelledListInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
+  reply_chars?: number | null;
+  reply_offset?: number | null;
+  reply_item_offset?: number | null;
+  reply_set?: string | null;
   /** The org. */
   org: string;
   /** rows, removal_lapsed: the label namespace; namespaces: the page's namespace; the others: the target. */
@@ -19541,6 +19584,14 @@ export interface MemoryGetOutput {
   private?: boolean;
   private_to?: string;
   kind_state?: KindState | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  decision_maker_address?: string | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner_address?: string | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -21087,6 +21138,14 @@ export interface MemoryGetByIdOutput {
   version_text?: string | null;
   audience?: string | null;
   kind_state?: KindState | null;
+  decision_maker?: string | null;
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  decision_maker_address?: string | null;
+  owner?: string | null;
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  owner_address?: string | null;
+  due?: string | null;
+  due_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
   origin?: "meeting" | "chat" | "document" | "recorded" | null;
   confirmation?: Confirmation | null;
   check_flags?: CheckFlagOut[] | null;
@@ -31974,7 +32033,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "decision.outcome", group: "decision", method: "outcome", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "decision.pr_block", group: "decision", method: "prBlock", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "decision.precedents", group: "decision", method: "precedents", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, everyAgent: true, appliedFields: {"namespaces": "", "page": "", "audience": "audience"} },
-  { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "supersedes": "", "audience": "audience"} },
+  { name: "decision.record", group: "decision", method: "record", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 1500, audit: true, readOnly: false, appliedFields: {"depends_on": "", "due": "people", "evidence": "", "owner": "people", "supersedes": "", "audience": "audience"} },
   { name: "decision.review", group: "decision", method: "review", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "decision.review_queue", group: "decision", method: "reviewQueue", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "delegation.admin_consent.list", group: "delegation", method: "adminConsentList", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
@@ -32005,7 +32064,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "facts.related", group: "facts", method: "related", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"neighbor_type": "", "reply_offset": "", "audience": "audience"} },
   { name: "facts.traverse", group: "facts", method: "traverse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 200, audit: false, readOnly: true, timeFields: ["as_of"], coverageField: "coverage", appliedFields: {"closure": "", "node_types": "", "reply_offset": "", "audience": "audience"} },
   { name: "governance.declassify", group: "governance", method: "declassify", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false, clientTimeoutMs: 120000, appliedFields: {"audience": "audience"} },
-  { name: "governance.labelled_list", group: "governance", method: "labelledList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
+  { name: "governance.labelled_list", group: "governance", method: "labelledList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "grants.accept_invite", group: "grants", method: "acceptInvite", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false, replays: false },
   { name: "grants.approve", group: "grants", method: "approve", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "grants.cancel_invite", group: "grants", method: "cancelInvite", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },

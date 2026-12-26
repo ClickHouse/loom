@@ -48,7 +48,7 @@ from server.memory.api.models_search import (
 )
 from server.memory.app import labels, private_notes, scope_ended, serve_line
 from server.memory.app.code_state import read_states, set_states, wants_states
-from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
+from server.memory.app.decision_trust import PEOPLE_WIRE, apply_page_trust, wanted_trust_fields
 from server.memory.app.expiry import awaits_delete
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.protected_marks import mark_protected
@@ -1201,15 +1201,16 @@ async def handle_memory_bulk_get(
     from server.operations import read_projection
 
     # One whitelist for every entry; an unknown name is a 422
-    # before the read. None = every field.
+    # before the read. None = every field. A decision's people fields are served on a read
+    # of one row alone, so a whitelist cannot name them here.
     instants = past_time.instants_of(
         "memory.bulk_get",
         known_as_of=input.known_as_of,
         as_of=input.as_of,
         stated_dates_only=input.stated_dates_only,
     )
-    keep = read_projection.resolve(
-        MemoryGetOutput,
+    keep = read_projection.resolve_names(
+        read_projection.wire_names(MemoryGetOutput) - PEOPLE_WIRE,
         list(input.fields or []),
         always=read_projection.GET_ALWAYS if instants is None else read_projection.GET_AT_ALWAYS,
     )

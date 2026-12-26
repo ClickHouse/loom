@@ -1398,6 +1398,130 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
     assert clock.t <= mixed_version.BEAT_READ_S + mixed_version.REOPEN_WAIT_S + 2
 
 
+_PEOPLE_GATE = "445_person_decision_versions_gate.sql"
+_OWNED = {"owner": "Ana Ruiz", "owner_basis": "asserted"}
+_IGNORED = {"memory_key": "k0", "ignored_args": ["owner"]}
+_KEPT = {"seed_decision": {"realized_outcome": "shipped", **_OWNED}}
+
+
+@pytest.mark.parametrize(
+    ("carried", "known", "old", "refused", "stored", "seed", "failures"),
+    [
+        pytest.param(False, False, _IGNORED, _ROLLOUT, {}, {}, 0, id="refused-beside-n-1"),
+        pytest.param(False, False, _IGNORED, (200, {}), {}, {}, 1, id="served-beside-n-1"),
+        pytest.param(
+            False, False, _IGNORED, (503, {**_ROLLOUT[1], "reason": "busy"}), {}, {}, 1, id="busy"
+        ),
+        pytest.param(
+            False,
+            False,
+            {"memory_key": "k0", "people": {"owner": "Ana Ruiz"}},
+            _ROLLOUT,
+            {},
+            {},
+            1,
+            id="n-1-stores-the-owner",
+        ),
+        pytest.param(
+            False,
+            False,
+            AssertionError("decision.record: 422"),
+            _ROLLOUT,
+            {},
+            {},
+            1,
+            id="n-1-refuses-the-owner",
+        ),
+        pytest.param(True, False, _IGNORED, _ROLLOUT, _OWNED, _KEPT, 0, id="base-carries-the-gate"),
+        pytest.param(True, True, {}, _ROLLOUT, _OWNED, _KEPT, 0, id="base-knows-the-fields"),
+        pytest.param(
+            True,
+            False,
+            _IGNORED,
+            _ROLLOUT,
+            {**_OWNED, "owner_basis": "reviewed"},
+            _KEPT,
+            1,
+            id="another-basis",
+        ),
+        pytest.param(
+            True,
+            False,
+            _IGNORED,
+            _ROLLOUT,
+            _OWNED,
+            {"seed_decision": {"realized_outcome": "shipped"}},
+            1,
+            id="outcome-drops-the-owner",
+        ),
+    ],
+)
+def test_n_stores_an_owner_only_beside_a_base_build_that_judges_it_in_an_erasure(
+    tmp_path,
+    carried: bool,
+    known: bool,
+    old: dict[str, object] | AssertionError,
+    refused: tuple[int, dict[str, object]],
+    stored: dict[str, object],
+    seed: dict[str, object],
+    failures: int,
+) -> None:
+    """Fails when a base build without the people fields stores an owner or does not name
+    it in `ignored_args`, when N answers an owner beside a base build without the person
+    erasure's decision migration other than 503 `OVERLOADED` `rollout_incomplete` with a
+    30-second retry, or, beside one that carries it, when N does not store the owner
+    `asserted` or the base build's outcome of N's record drops it. A base build that has
+    the people fields is not asked to ignore an owner."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "298_decision_lineage.sql").write_text("SELECT 1;\n")
+    if carried:
+        (migrations / _PEOPLE_GATE).write_text("SELECT 1;\n")
+    if known:
+        models = tmp_path / "server" / "memory" / "api" / "models_decision.py"
+        models.parent.mkdir(parents=True)
+        models.write_text("class EvidenceRef:\n    pass\n")
+    sent: list[tuple[str, str, dict[str, object]]] = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        sent.append((build, op, body))
+        assert (body["org"], body["namespace"]) == ("org", "mixed")
+        if (build, op) == ("N-1", "decision.record"):
+            if isinstance(old, AssertionError):
+                raise old
+            return old
+        if op == "decision.record":
+            return {"memory_key": "k1", "people": stored if "owner" in body else {}}
+        if op == "memory.chain":
+            assert (body["memory_key"], body["direction"]) == ("k1", "why")
+            return seed
+        assert (build, op, body["memory_key"]) == ("N-1", "decision.outcome", "k1")
+        return {"updated": True}
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (build, op, body["owner"]) == ("N", "decision.record", "Ana Ruiz")
+        return refused
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.decision_people_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    asked = [(build, op) for build, op, _ in sent]
+    assert (("N-1", "decision.record") in asked) is not known
+    if carried:
+        assert asked[-3:] == [
+            ("N", "decision.record"),
+            ("N-1", "decision.outcome"),
+            ("N", "memory.chain"),
+        ]
+    else:
+        assert asked[-1] == ("N", "decision.record") and "owner" not in sent[-1][2]
+
+
 @pytest.mark.parametrize(
     ("known", "old_serves", "old_status", "failures"),
     [

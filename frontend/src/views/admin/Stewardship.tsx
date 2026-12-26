@@ -1,8 +1,8 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
-import { Table } from "@clickhouse/click-ui/Table";
+import { Table, type TableRowType } from "@clickhouse/click-ui/Table";
 import {
   assignStewardship,
   listStewardship,
@@ -44,6 +44,7 @@ import {
   stewardName,
   UNAVAILABLE_WHY,
 } from "../../lib/stewardship";
+import { PHONE_QUERY, useMedia } from "../../lib/useMedia";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
 import { useUrlParam } from "../../lib/useUrlParam";
@@ -71,6 +72,41 @@ const HEADERS = [
   { label: <span className="sr-only">Actions</span>, width: "56px" },
 ];
 
+const PHONE_HEADERS = [{ label: "Item and review" }, HEADERS[6]];
+
+// Keep the item, review and history in the same cell so a phone needs no horizontal scroll.
+function reviewCells(phone: boolean, item: StewardshipItem, cells: TableRowType["items"]): TableRowType["items"] {
+  if (!phone) return cells;
+  const [target, owner, state, last, next, problem, menu] = cells;
+  return [
+    {
+      overflowMode: "wrap",
+      label: (
+        <div className="flex min-w-0 flex-col gap-2 py-1 text-sm wrap-anywhere">
+          {target.label}
+          {item.state && item.state !== "missing" && state.label}
+          {item.problem && problem.label}
+          {item.state !== "missing" && (
+            <div>
+              <div className="text-xs text-text-muted">Next review</div>
+              {next.label}
+            </div>
+          )}
+          <div>
+            <div className="text-xs text-text-muted">Review owner</div>
+            {owner.label}
+          </div>
+          <div>
+            <div className="text-xs text-text-muted">Last review</div>
+            {last.label}
+          </div>
+        </div>
+      ),
+    },
+    menu,
+  ];
+}
+
 // One empty list for every render before the first answer.
 const NONE: StewardshipItem[] = [];
 
@@ -79,6 +115,14 @@ const rowKey = (i: StewardshipItem) => targetKey(targetOf(i));
 const isDocument = (i: StewardshipItem) => i.target_kind === "document";
 /** What an item is, in a sentence about it. */
 const noun = (i: StewardshipItem) => (isDocument(i) ? "document" : "memory");
+const ROW_ACTIONS = [
+  "[data-row-open]",
+  "[data-review]",
+  "[data-history]",
+  '[aria-haspopup="menu"]',
+  "[data-review-state] button",
+  '[role="note"]',
+];
 const ROWS = {
   key: rowKey,
   rows: (box: HTMLDivElement | null): Array<[string, HTMLElement]> =>
@@ -100,15 +144,30 @@ const NONE_YET = <span className="text-text-muted">—</span>;
 
 const GONE = "That item is not under stewardship any more.";
 
+const COUNT_LABELS: Record<string, string> = {
+  missing: "unavailable",
+  never_reviewed: "unreviewed",
+  correction_requested: "awaiting correction",
+  needs_evidence: "awaiting evidence",
+  unassigned: "without an owner",
+  steward_no_grant: "where the owner lacks write access",
+  steward_revoked: "with a revoked owner account",
+  group_inactive: "with an inactive group",
+};
+
 /** The counts over every item of the namespace, whatever the filters: the total, then each
  *  state and each problem that holds an item, then the items nobody can act on. */
 function countsLine(list: StewardshipList): string {
   const counts = list.counts ?? {};
   const nobody = counts.nobody_to_act ?? 0;
   const parts = [
-    ...Object.entries(counts.by_state ?? {}).map(([state, n]) => `${stateLabel(state)} ${fmtInt(n)}`),
-    ...Object.entries(counts.by_problem ?? {}).map(([problem, n]) => `${problemLabel(problem)} ${fmtInt(n)}`),
-    ...(nobody > 0 ? [`Nobody to act ${fmtInt(nobody)}`] : []),
+    ...Object.entries(counts.by_state ?? {}).map(
+      ([state, n]) => `${fmtInt(n)} ${COUNT_LABELS[state] ?? stateLabel(state).toLowerCase()}`,
+    ),
+    ...Object.entries(counts.by_problem ?? {}).map(
+      ([problem, n]) => `${fmtInt(n)} ${COUNT_LABELS[problem] ?? problemLabel(problem).toLowerCase()}`,
+    ),
+    ...(nobody > 0 ? [`${fmtInt(nobody)} without an owner who can act`] : []),
   ];
   const total = counts.total ?? 0;
   const lead = `${fmtInt(total)} ${total === 1 ? "item" : "items"} tracked for review`;
@@ -208,6 +267,25 @@ export function StewardshipPanel() {
     moreLabel,
     showMore,
   } = useShowMore<StewardshipItem, HTMLDivElement>(items, MORE_SHOWN, ROWS);
+  // Keep the existing cells until we know which control has focus. Zooming
+  // can replace all of them, and the same key can occur under several writers.
+  const small = useMedia(PHONE_QUERY);
+  const [phone, setPhone] = useState(small);
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    setPhone(small);
+    if (!active || !box.current?.contains(active)) return;
+    const key = active.closest("tr")?.querySelector<HTMLElement>("[data-row-open]")?.dataset.key;
+    const selector = ROW_ACTIONS.find((s) => active.matches(s));
+    if (!key || !selector) return;
+    // A tooltip may open on focus. Let the table finish rendering first.
+    const frame = requestAnimationFrame(() => {
+      if (active.isConnected || document.activeElement !== document.body) return;
+      const open = ROWS.rows(box.current).find(([id]) => id === key)?.[1];
+      open?.closest("tr")?.querySelector<HTMLElement>(selector)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [small, box]);
   // The focus goes to the named item's link once, when its row is first drawn: a later
   // read of the same list leaves the focus where the person put it.
   const focused = useRef<string | null>(null);
@@ -320,7 +398,7 @@ export function StewardshipPanel() {
             </Button>
           </Unavailable>
         </div>
-        <NamespaceReminderInbox org={identity.org} namespace={identity.namespace} />
+        <NamespaceReminderInbox org={identity.org} namespace={identity.namespace} phone={phone} />
       </div>
       {!empty && (
         <div className="flex flex-wrap items-center gap-2">
@@ -338,6 +416,12 @@ export function StewardshipPanel() {
             ))}
           </span>
         </div>
+      )}
+      {mine && (
+        <p className="m-0 text-sm text-text-muted">
+          Mine shows items assigned to you directly or as the backup owner. Group membership alone doesn’t add items
+          here.
+        </p>
       )}
       {gone && (
         <p className="m-0 text-sm text-text-muted" role="status">
@@ -362,11 +446,11 @@ export function StewardshipPanel() {
                 aria-label="Owners & review dates"
                 aria-busy={answered !== asked || undefined}
                 size="sm"
-                headers={HEADERS}
+                headers={phone ? PHONE_HEADERS : HEADERS}
                 rows={shown.map((item) => ({
                   id: rowKey(item),
                   "aria-current": item === selected ? ("true" as const) : undefined,
-                  items: [
+                  items: reviewCells(phone, item, [
                     {
                       label: (
                         <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -421,8 +505,17 @@ export function StewardshipPanel() {
                           <div className="break-all">
                             {item.steward ? stewardName(item.steward) : <span className="text-text-muted">—</span>}
                           </div>
-                          {!!item.responsible && item.responsible !== item.steward && (
-                            <div className="text-xs text-text-muted">falls to {stewardName(item.responsible)}</div>
+                          {item.steward?.startsWith("group:") ? (
+                            <div className="break-words text-xs text-text-muted">
+                              {item.responsible
+                                ? `Only ${stewardName(item.responsible)} sees this under Mine.`
+                                : "No one sees this under Mine."}
+                            </div>
+                          ) : (
+                            !!item.responsible &&
+                            item.responsible !== item.steward && (
+                              <div className="text-xs text-text-muted">falls to {stewardName(item.responsible)}</div>
+                            )
                           )}
                         </div>
                       ),
@@ -431,7 +524,7 @@ export function StewardshipPanel() {
                     {
                       label:
                         item.state && item.state !== "missing" ? (
-                          <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          <div data-review-state="" className="flex min-w-0 flex-wrap items-center gap-2">
                             <Badge text={stateLabel(item.state)} state={stateTone(item.state)} size="sm" />
                             {item.rewritten_since_review && <RewrittenSinceMark uri={item.target_key} />}
                           </div>
@@ -457,7 +550,12 @@ export function StewardshipPanel() {
                           ) : (
                             <div>None yet</div>
                           )}
-                          <Link component="button" type="button" onClick={() => setHistory(targetOf(item))}>
+                          <Link
+                            component="button"
+                            type="button"
+                            data-history=""
+                            onClick={() => setHistory(targetOf(item))}
+                          >
                             Review history
                           </Link>
                         </div>
@@ -479,6 +577,7 @@ export function StewardshipPanel() {
                               <Button
                                 type="secondary"
                                 htmlType="button"
+                                data-review=""
                                 aria-label={`Review ${noun(item)} ${item.target_key}${!isDocument(item) ? ` by ${reviewWriter(item.agent ?? "-")}` : ""}`}
                                 onClick={() => setReviewing(targetOf(item))}
                               >
@@ -537,7 +636,7 @@ export function StewardshipPanel() {
                         />
                       ),
                     },
-                  ],
+                  ]),
                 }))}
               />
             </div>

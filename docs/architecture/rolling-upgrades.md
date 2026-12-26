@@ -11483,10 +11483,22 @@ in ClickHouse as before.
      column list and its record writes keep only the keys its schema names. The erasure
      stamp of N empties `speaker` and `speaker_keys` with the quotes, and the census of N
      counts an edge holding either, and the proposals of a namespace and of a user's
-     documents; N-1 writes neither, so it leaves none behind. **Rollback**: the columns
-     and the table stay and are ignored; an older build serves the people tags as plain
-     tags, and its write with tags replaces the whole list. The mixed-version gate does
-     not check this rule.
+     documents; N-1 writes neither, so it leaves none behind. A decision's next write on N
+     (`decision.record`, `decision.outcome`, a `decision.review` correction) replaces a
+     client's tag stored under the two prefixes with the people tags of the record it
+     writes. `decision.record` writes the people keys only after `decision_gates` says
+     every live server runs migration 298 and migration 445 (rule 887), since an older
+     build's person erasure would leave them, and `revision` only after rule 900's mark;
+     before that it stores no people key and refuses a call that sends `owner`, `due` or
+     `evidence` with 503 `OVERLOADED`, reason `rollout_incomplete`, retry in 30 seconds,
+     writing nothing. A build without the three request fields stores none of them and
+     names them in `ignored_args`; once the people keys are written, its
+     `decision.outcome` of a record keeps every key its decision schema names.
+     **Rollback**: the columns and the table stay and are ignored; an older build serves
+     the people tags as plain tags, and its write with tags replaces the whole list. The
+     mixed-version gate checks the people fields (`decision_people_across`): N-1 names an
+     owner in `ignored_args`, N refuses one while N-1 lacks migration 445 and otherwise
+     stores it, and N-1's outcome keeps it.
 
 538. **A Slack source's follow item** (`299_slack_follow_gate.sql`, no statement;
      `SLACK_FOLLOW_MIGRATION`). N-1 reads every item of a Slack source as a channel item:
@@ -21432,12 +21444,25 @@ in ClickHouse as before.
 
 881. **A document chunk's vector is stored in `loom.chunk_ivf` alone once every replica
      reads it there** (`441_chunk_vectors_in_copy.sql`, no statement;
-     `vector_copy.VECTORS_IN_COPY_MIGRATION`): the runner applies the migration only
-     once every namespace that holds chunk vectors has a `ready` copy of their model
-     (`prechecks.copy_backfill_complete`, which reads the `copy/documents` rows N-1's
-     back-fill writes, in Postgres under the Postgres authority), and otherwise refuses,
-     naming the first ones, while N-1 serves on. N reads the vectors of every namespace
-     but a derived shadow from the copy, whatever its row says, as N-1 reads every
+     `vector_copy.VECTORS_IN_COPY_MIGRATION`): before it applies the migration, the
+     runner copies, inside ClickHouse, the copy rows lacking for the chunks no erasure
+     stamped, a retired version's too, of every namespace that holds chunk vectors and
+     has no `ready` copy of their model (`prechecks.copy_backfill_complete`, which reads
+     the `copy/documents` rows N-1's back-fill writes, in Postgres under the Postgres
+     authority). A coded copy takes vectors of its codec's width alone, so a chunk vector
+     of another width, an earlier model's that no search of the serving model reads, is
+     left out and counted in the run's output. An N-1 that writes copy rows serves on
+     meanwhile, and a key its back-fill copies too is read once. An erasure N-1 runs
+     waits for no statement of the fill, which records no start
+     (`saga_steps.wait_out_copy_fill` waits for the back-fill's): a statement that read a
+     chunk row before the erasure stamped it can write its copy row after the erasure's
+     copy step, the saga's final census, which counts `loom.chunk_ivf`, fails the saga on
+     that row so its next run deletes it, and the census of `loom erasure-re-verify`
+     counts one written after that. Only an unreleased build has the back-fill. From 1.4,
+     whose builds keep no copy, the runner copies every chunk vector, and nothing serves
+     meanwhile, so no chunk is written without its copy row and no erasure runs: the
+     first release after 1.4 is a full stop. N reads the vectors of every namespace but a
+     derived shadow from the copy, whatever its row says, as N-1 reads every
      `ready` one (rule 878), and writes every copy row with no gate: N-1 writes and
      erases the copy too. N stores a chunk of a namespace whose vector is in the copy
      (`vector_copy.drops_vector`: every namespace but an access mirror and a derived
@@ -21471,11 +21496,11 @@ in ClickHouse as before.
      chunk that holds none, and its `hnsw` index fill skips them: a rollback past that
      point needs an embedding rebuild of the affected namespaces, and a rollback to a
      build before N-1, which ranks `chunks.embedding`, is not supported.
-     `tests/unit/test_copy_backfill_precheck.py` checks the precheck,
+     `tests/unit/test_copy_fill_before_migration.py` checks the fill,
      `tests/unit/test_chunk_copy_writes.py` the write gate,
      `tests/unit/test_chunk_vector_clear.py` the clear pass,
      `tests/unit/test_provider_coordinator.py` that N takes no part in a model change
-     while N-1 serves, `tests/integration/test_chunk_vector_writes.py` the precheck
+     while N-1 serves, `tests/integration/test_chunk_vector_writes.py` the fill
      under the Postgres authority and the clear on a plain column, and
      `tests/integration/test_provider_copy_twin_live_ch.py` the rebuild's copy twin and
      its chunks without the copied vectors; the mixed-version gate checks that N stores
@@ -21866,6 +21891,37 @@ in ClickHouse as before.
      `tests/unit/test_vector_index_worker.py` checks both rebuilds and a walk N-1 left,
      `tests/unit/test_vector_index_retention.py` that the build names the migration that
      adds the columns, and the mixed-version gate does not check this rule.
+
+899. **A commit that waits on a full dependents scan record fails with its own kind** (no
+     migration, no wire change). N records the wait in the ingest tier's health record as
+     kind `dependents_backlog` with its fix, and `code.index_status` warns of it; N-1
+     records the same wait as kind `unknown` with the error `RuntimeError`. N-1 counts N's
+     record as `unknown` (shared) in its fleet gauges. Its `code.index_status` and
+     `code.repos` show the fix N stored, and its `code.index_status` does not warn, while
+     its `code_tier_failing` problem (`/v1/health`, the dashboard, `loom doctor`) builds the
+     fix again from the kind, so it shows the unknown kind's fix with `dependents_backlog`
+     as the reason. N's next failing pass writes the kind again over N-1's. A rollback needs
+     no step. `tests/unit/test_code_tier_health.py` and `tests/unit/test_code_status_ops.py`
+     check N's side; the mixed-version gate does not check this rule.
+
+900. **A decision record carries the key's revision only once every process stamps it**
+     (`449_decision_revision_gate.sql`, no statement; `DECISION_REVISION_MIGRATION` in
+     `server/memory/domain/decision_schema.py`). N's decision write (`decision.record`,
+     `decision.outcome`, a `decision.review` correction) stores `revision` in the record:
+     the key's revision plus one, read from its record history before the row and record
+     writes; two writes at one key at once can read the same revision and store the same
+     one ([decision lineage](decision-lineage.md)). N-1, which may already hold the key in
+     its decision schema (rule 537), writes a record with no revision from
+     `decision.record` and one with the revision of the record it replaces from
+     `decision.outcome`, so neither raises the key's revision, and a stamp of N beside
+     them would repeat or skip one. So N stamps nothing until `machines.fleet_at` says
+     every live process runs migration 449 (`decision_gates.revision_ready`), and until
+     then the key's revision is the count of its records, as N-1 reads it. **Rollback**:
+     records N stamped keep their revision; N-1's later records leave the key's revision
+     where N's last stamp put it, and N's next write after the roll-forward raises it by
+     one. `tests/unit/test_decision_gates.py` checks the gate and ties the constant to the
+     file, and `tests/unit/test_decision_ops.py` checks that a write before it stamps
+     nothing; the mixed-version gate does not check this rule.
 
 ## What checks them
 

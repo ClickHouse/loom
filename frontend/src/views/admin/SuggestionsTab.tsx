@@ -191,7 +191,7 @@ const HEADING_ID = "suggestions-loom";
  * The Review queue's Suggestions tab: the changes agents ask a person to make, while any
  * waits, then the kinds and links Loom suggested. Each half reads and fails on its own.
  */
-export function SuggestionsPanel() {
+export function SuggestionsPanel({ linkReason = null }: { linkReason?: string | null }) {
   const [noChanges, setNoChanges] = useState(false);
   const loom = useRef<HTMLElement>(null);
   const toLoom = useCallback(() => {
@@ -203,7 +203,7 @@ export function SuggestionsPanel() {
       <ChangeRequests onEmpty={setNoChanges} onLast={toLoom} />
       <section ref={loom} aria-labelledby={HEADING_ID}>
         <SectionHeading label={HEADING} level={2} id={HEADING_ID} focusable />
-        <LoomSuggestions empty={noChanges ? EMPTY : NONE} />
+        <LoomSuggestions empty={noChanges ? EMPTY : NONE} linkReason={linkReason} />
       </section>
     </div>
   );
@@ -214,7 +214,7 @@ export function SuggestionsPanel() {
  * memory each was suggested for. A viewer lists them; a writer accepts or rejects each, or
  * every one of a memory, bound to the text read. `empty` is the line for none.
  */
-function LoomSuggestions({ empty }: { empty: string }) {
+function LoomSuggestions({ empty, linkReason }: { empty: string; linkReason: string | null }) {
   const { org, namespace } = useIdentity();
   const decideReason = useOpReason("memory.suggestion_decide", namespace);
   const [mine, setMine] = useState(false);
@@ -323,6 +323,8 @@ function LoomSuggestions({ empty }: { empty: string }) {
    *  and moves focus to `at`. A rejection holds with no time limit, so it asks first. */
   const decide = async (decision: "accept" | "reject", sent: Suggestion[], row: Row, at: FocusAt) => {
     if (running || reading || decideReason) return;
+    // A link can carry a kind that would still be saved when the link is refused.
+    if (decision === "accept" && linkReason && sent.some((s) => s.type === "link")) return;
     if (
       decision === "reject" &&
       !(await confirmAction({
@@ -374,8 +376,14 @@ function LoomSuggestions({ empty }: { empty: string }) {
 
   /** One decision's button, gated on the writer role and quiet while a decision or a read
    *  runs: a decision's read of the list would race a Load more. */
-  const decisionButton = (text: string, name: string, onClick: () => void, focusTarget?: string) => (
-    <Unavailable reason={decideReason}>
+  const decisionButton = (
+    text: string,
+    name: string,
+    onClick: () => void,
+    reason: string | null = null,
+    focusTarget?: string,
+  ) => (
+    <Unavailable reason={decideReason ?? reason}>
       <Button
         type="secondary"
         htmlType="button"
@@ -426,6 +434,7 @@ function LoomSuggestions({ empty }: { empty: string }) {
                     "Accept",
                     acceptName,
                     () => void decide("accept", [s, ...(needs ?? [])], row, at),
+                    s.type === "link" ? linkReason : null,
                     `accept:${s.id}`,
                   )}
                   {decisionButton(
@@ -446,6 +455,7 @@ function LoomSuggestions({ empty }: { empty: string }) {
               "Accept all",
               `Accept all ${row.items.length} for ${row.key}`,
               () => void decide("accept", withNeeds(row.items), row, { row: row.id, index, item: 0 }),
+              row.items.some((s) => s.type === "link") ? linkReason : null,
             )}
             {decisionButton(
               "Reject all",

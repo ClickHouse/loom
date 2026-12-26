@@ -2186,9 +2186,9 @@ that went on would leave a live chunk out of the copy. A chunk statement that fa
 after its copy statement leaves copy rows with no live chunk, as it leaves index rows.
 
 **The vector is stored in the copy.** Every chunk write takes its copy rows, with no
-gate: migration 441 applies only once every namespace's copy is complete
-(`prechecks.copy_backfill_complete`), and the build before it, which serves beside it
-during a rolling upgrade, writes and erases the copy too. Once every live replica of
+gate: before it applies migration 441, the runner copies the rows each namespace's copy
+lacks (`prechecks.copy_backfill_complete`), and the build before it, which serves beside
+it during a rolling upgrade, writes and erases the copy too. Once every live replica of
 every deployment runs migration 441 (`chunk_writes.vectors_dropped`, read through
 `machines.fleet_at_cached` at every write), a chunk row of a
 namespace whose vector is in the copy (`vector_copy.drops_vector`: every namespace but

@@ -922,8 +922,8 @@ Causes and remedies:
 ## LoomCodeTiersFailing
 
 Many entries of one code-index tier fail for a cause the operator owns or may own, across
-several orgs: a host, the egress path, a git proxy credential or an indexer image. The
-ratio and floors are the chart's `codeTier*` values
+several orgs: a host, the egress path, a git proxy credential, an indexer image or the
+dependents drain's pace. The ratio and floors are the chart's `codeTier*` values
 ([when a tier fails](code-index-operations.md#when-a-tier-fails)).
 
 First step: the code plane dashboard's failing-tiers tile splits the entries by kind and

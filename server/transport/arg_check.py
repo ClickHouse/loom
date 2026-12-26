@@ -216,12 +216,13 @@ def names_an_org(model: type[BaseModel], args: dict[str, Any]) -> bool:
 
 
 def ignored_block(op: Any, args: Any) -> dict[str, Any]:
-    """``{ignored_args, did_you_mean?}`` for a response, or ``{}``."""
+    """``{ignored_args, did_you_mean?}`` for a response, or ``{}``. A key the op discards
+    (`Operation.discarded_args`) is named in `ignored_args` and guessed at no field."""
     keys = unknown_args(op.input_model, args)
     if not keys:
         return {}
     block: dict[str, Any] = {"ignored_args": keys}
-    guesses = did_you_mean(op.input_model, keys)
+    guesses = did_you_mean(op.input_model, [k for k in keys if k not in op.discarded_args])
     if guesses:
         block["did_you_mean"] = guesses
     return block
