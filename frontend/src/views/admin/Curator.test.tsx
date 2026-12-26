@@ -388,22 +388,47 @@ describe("CuratorPanel", () => {
     expect(within(card("Proposals")).getByText(OVER_CAP)).toBeInTheDocument();
   });
 
+  const assisted = (count: number) => ({
+    mode: "assist",
+    opinions: {
+      items: Array.from({ length: count }, (_, i) => ({
+        memory_id: String(i),
+        reason: { code: "in_scope", title: "The guide covers it" },
+        verdict: { code: "fits", title: "Fits the guide" },
+      })),
+    },
+  });
+
+  it("leaves out coverage when a verdict disagrees with its reason", async () => {
+    const reply = assisted(1);
+    reply.opinions.items[0].verdict = { code: "does_not_fit", title: "Does not fit the guide" };
+    await show({ ...queue({ pending: 1, with_opinion: 1 }), ...reply });
+    expect(within(card("Proposals")).queryByText(/Model opinions cover/)).toBeNull();
+  });
+
+  it("counts only the opinions it can check across server versions", async () => {
+    await show({ ...queue({ pending: 84, with_opinion: 60 }), ...assisted(50) });
+    const cardBody = within(card("Proposals"));
+    expect(cardBody.getByText(/Model opinions cover at least 50 of 84 pending proposals/)).toBeInTheDocument();
+    await showNext({ ...queue({ pending: 4, with_opinion: 2 }), ...assisted(0) });
+    expect(within(card("Proposals")).queryByText(/Model opinions cover/)).toBeNull();
+  });
+
   it("shows how many proposals have a current model opinion and lets the reviewer proceed", async () => {
-    const assisted = { mode: "assist", opinions: { items: [] } };
     const note = () => within(card("Proposals")).queryByText(/Model opinions/);
-    await show({ ...queue({ with_opinion: 1 }), ...assisted });
+    await show({ ...queue({ with_opinion: 1 }), ...assisted(1) });
     expect(note()).toHaveTextContent(
       "Model opinions cover 1 of 3 pending proposals. You can review a proposal without an opinion.",
     );
-    await showNext({ ...queue({ pending: 1, with_opinion: 0 }), ...assisted });
+    await showNext({ ...queue({ pending: 1, with_opinion: 0 }), ...assisted(0) });
     expect(note()).toHaveTextContent("Model opinions cover 0 of 1 pending proposal.");
-    await showNext({ ...queue({ with_opinion: 3 }), ...assisted });
+    await showNext({ ...queue({ with_opinion: 3 }), ...assisted(3) });
     expect(note()).toHaveTextContent(
       "Model opinions cover 3 of 3 pending proposals. Check each source before deciding.",
     );
-    await showNext({ ...queue({ with_opinion: 0 }), ...assisted, mode: "findings" });
+    await showNext({ ...queue({ with_opinion: 0 }), ...assisted(0), mode: "findings" });
     expect(note()).toBeNull();
-    await showNext({ ...queue({ pending: 0, with_opinion: 0 }), ...assisted });
+    await showNext({ ...queue({ pending: 0, with_opinion: 0 }), ...assisted(0) });
     expect(note()).toBeNull();
   });
 
@@ -425,7 +450,7 @@ describe("CuratorPanel", () => {
   });
 
   it("keeps proposal history in the full report while showing current coverage in the overview", async () => {
-    await show({ ...queue({ with_opinion: 2 }), mode: "assist", opinions: { items: [] } }, "overview");
+    await show({ ...queue({ with_opinion: 2 }), ...assisted(2) }, "overview");
     await userEvent.click(screen.getByRole("button", { name: "Proposals (3)" }));
     const focused = within(card("Proposals"));
     expect(focused.getByText(/Model opinions cover 2 of 3/)).toBeVisible();

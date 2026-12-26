@@ -659,6 +659,26 @@ describe("ProposalsPanel", () => {
     expect(await axeViolations(dialog)).toEqual([]);
   });
 
+  it.each([
+    ["does_not_fit", "in_scope"],
+    ["fits", "sensitive"],
+    ["fits", "outside_scope"],
+    ["unclear", "not_durable"],
+    ["does_not_fit", "unclear"],
+  ])("asks for a new opinion if the verdict %s disagrees with %s", async (verdict, reason) => {
+    const invalid = opinion("m1", {
+      verdict: { code: verdict, title: "Old verdict" },
+      reason: { code: reason, title: "Old reason" },
+    });
+    vi.mocked(curatorStatus).mockResolvedValue({ opinions: { items: [invalid] } });
+    await show([P]);
+    await waitFor(() => expect(opinionLine("deploy_window")).toHaveTextContent("Needs a new opinion"));
+    expect(opinionLine("deploy_window")).not.toHaveTextContent("Old verdict");
+    const dialog = await open();
+    expect(fact(dialog, "Model opinion")).toHaveTextContent("The verdict and reason disagree");
+    expect(fact(dialog, "Model opinion")).not.toHaveTextContent(/Old verdict|Old reason/);
+  });
+
   it("an older replica's earlier-guide item reads as withheld", async () => {
     // A server one release behind serves the opinion in `items`, marked `earlier_guide`,
     // and sends no `withheld` list. Fails when its verdict is shown: it answers a guide the

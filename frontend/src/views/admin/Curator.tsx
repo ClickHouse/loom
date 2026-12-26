@@ -7,6 +7,7 @@ import { Table } from "@clickhouse/click-ui/Table";
 import { getMemoryById, isPassRun, listRunsPage, PASS_AGENT } from "../../api";
 import {
   CURATOR_FINDINGS_MAX,
+  consistentOpinion,
   curatorStatus,
   type CuratorBudget,
   type CuratorCorrectionLink,
@@ -362,9 +363,15 @@ function opinionSummary(proposals: CuratorProposals, opinions: CuratorStatus["op
   if (opinions.unavailable === "too_large")
     return "Too many proposals to count model opinions. You can still review each proposal.";
   if (opinions.unavailable) return "Model opinions are unavailable. You can still review each proposal.";
-  // A count that includes opinions on an earlier guide may reach past the visible page.
-  if (typeof proposals.opinion_withheld !== "number" || opinions.items.some((o) => o.earlier_guide)) return "";
-  if (typeof current !== "number" || current + proposals.opinion_withheld > pending) return "";
+  if (typeof proposals.opinion_withheld !== "number" || typeof current !== "number") return "";
+  if (opinions.items.some((o) => o.earlier_guide || !consistentOpinion(o))) return "";
+  const checked = opinions.items.length;
+  if (current < checked || current + proposals.opinion_withheld > pending) return "";
+  // An earlier server can count a conflicting verdict beyond the visible page.
+  if (current > checked) {
+    if (checked !== CURATOR_FINDINGS_MAX) return "";
+    return `Model opinions cover at least ${fmtInt(checked)} of ${fmtInt(pending)} pending proposals. Check the rest in Proposals.`;
+  }
   const count = `Model opinions cover ${fmtInt(current)} of ${fmtInt(pending)} pending ${pending === 1 ? "proposal" : "proposals"}.`;
   return current < pending
     ? `${count} You can review a proposal without an opinion.`
