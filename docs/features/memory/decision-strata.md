@@ -243,7 +243,10 @@ to and from that gold still join decisions, so two counted documents that each p
 it are still read as stating one decision. Its names are read only while it is live at its
 pinned revision: a gone or drifted document settles only where its two labels agree
 without reading a name, or by its adjudication, and until it settles its set counts in no
-lineage figure.
+lineage figure. A gold decision whose `same_as` points to an item with no settled gold,
+left out or still being labelled, counts in no figure until that item settles: whether it
+states the decision another such gold decision states is not known, so a mined decision
+quoting both would pair with one and read the other as missed.
 
 A mined decision pairs with a gold decision when one of its quotes overlaps one of the
 gold decision's support spans: a quote's offsets, which count in the whole text of the

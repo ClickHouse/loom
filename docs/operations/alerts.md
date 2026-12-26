@@ -2832,8 +2832,8 @@ loom call knowledge.suites.decision_sample action=get --namespace <namespace>
   that no review can correct reads `not_measured` and never fails either.
 - The precision figures come from the people's reviews of the sampled decisions; recall
   from the documents two labellers labelled and agreed on, or a third adjudicated;
-  lineage from the linked sets whose every document is labelled. `origins` says how far
-  each got.
+  lineage from the linked sets whose every document has settled gold, from two agreeing
+  labels or an adjudication. `origins` says how far each got.
 - `by_source` gives decision precision and recall per source. A source that fails where
   the origin's other sources pass points at that source's items or its connector, not at
   the origin.

@@ -134,8 +134,9 @@ class OriginFigures(BaseModel):
     # it named.
     decision_recall: FigureOut = Field(default_factory=FigureOut)
     owner_recall: FigureOut = Field(default_factory=FigureOut)
-    # From the linked sets whose every document is labelled: item pairs a mined decision
-    # joined that state one decision, and such pairs it joined.
+    # From the linked sets whose every document has settled gold (two agreeing labels or
+    # an adjudication): item pairs a mined decision joined that state one decision, and
+    # such pairs it joined.
     lineage_precision: FigureOut = Field(default_factory=FigureOut)
     lineage_recall: FigureOut = Field(default_factory=FigureOut)
 

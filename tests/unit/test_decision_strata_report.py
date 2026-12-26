@@ -388,6 +388,9 @@ def _labelled(
     return rows
 
 
+GONE = RevisionHead(0, 0, 0)
+
+
 @dataclass
 class World:
     rows: list[dict[str, Any]] = field(default_factory=list)
@@ -402,6 +405,8 @@ class World:
     texts_read: list[list[str]] = field(default_factory=list)
     texts: dict[tuple[str, str], str] = field(default_factory=dict)  # address -> stored text
     hidden: dict[tuple[str, str], str] = field(default_factory=dict)  # address -> hidden_json
+    # address -> the revision the text read finds, when a revision landed after the heads
+    text_revision: dict[tuple[str, str], int] = field(default_factory=dict)
     hidden_read: list[list[str]] = field(default_factory=list)
     sets_read: int = 0
     progress_read: int = 0
@@ -463,6 +468,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return [
             SimpleNamespace(
                 source_uri=u,
+                revision=w.text_revision.get((ns, u), w.live.get((ns, u), GONE).revision),
                 content=w.texts[(ns, u)],
                 hidden_json=w.hidden.get((ns, u), ""),
                 hidden_visible=[],
@@ -702,12 +708,14 @@ async def test_owner_recall_reads_a_gold_owner_from_the_text_its_span_counts(
     assert sorted(u for read in world.texts_read for u in read) == ["doc://f1", "doc://m1"]
 
 
-def _joined_through_a(world: World, a_labels: int = 2, **a: Any) -> None:
+def _joined_through_a(
+    world: World, a_labels: Mapping[str, Sequence[ds.GoldDecision]] | None = None, **a: Any
+) -> None:
     """A set of a1, a document; b1, a meeting; and c1, a chat. b1's and c1's gold point
     `same_as` to a1's, and one mined decision quotes all three; `a` sets a1's row, and
-    `a_labels` how many labels it holds."""
+    `a_labels` its labels by labeller, by default two of one decision alike."""
+    ad = [ds.GoldDecision("ad", "a1", (ds.Span(0, 0, 9),))]
     golds = {
-        "a1": [ds.GoldDecision("ad", "a1", (ds.Span(0, 0, 9),))],
         "b1": [
             ds.GoldDecision(
                 "bd", "b1", (ds.Span(0, 0, 9),), same_as=(ds.Pointer("a1", ds.Span(0, 0, 9)),)
@@ -727,8 +735,10 @@ def _joined_through_a(world: World, a_labels: int = 2, **a: Any) -> None:
     }
     for item_id, row in rows.items():
         world.add(row, revision=revision if item_id == "a1" else 3)
-        labellers = (ANA, BO)[: a_labels if item_id == "a1" else 2]
-        world.rows += _labelled(row, {who: golds[item_id] for who in labellers})
+        labels = {ANA: ad, BO: ad} if a_labels is None else a_labels
+        world.rows += _labelled(
+            row, labels if item_id == "a1" else dict.fromkeys((ANA, BO), golds[item_id])
+        )
     quotes = tuple((NS, f"doc://{i}", 2, 6) for i in rows)
     world.mined = [MinedOn(NS, "decision:k1", quotes)]
 
@@ -763,16 +773,68 @@ async def test_an_item_left_out_still_joins_the_items_its_gold_relates(
 async def test_a_set_with_an_unsettled_item_left_out_counts_in_no_lineage_figure(
     world: World,
 ) -> None:
-    # a1, hidden, holds one label: it does not settle, so the set is not complete and
-    # how b1 and c1 relate is not known.
-    _joined_through_a(world, a_labels=1)
+    # a1, hidden, holds one label: it does not settle, so the set is not complete, and
+    # whether b1's and c1's gold state one decision is not known: neither counts, rather
+    # than the one mined decision pairing with b1's and reading c1's as missed.
+    _joined_through_a(world, a_labels={ANA: [ds.GoldDecision("ad", "a1", (ds.Span(0, 0, 9),))]})
     world.hidden[(NS, "doc://a1")] = _hidden("Ship it <!-- x --> now.", "<!-- x -->")
 
     out = await app.handle_decision_sample(_input("report"))
     for origin in ("meeting", "chat"):
         figs = out.figures[origin]
         assert figs.lineage_precision.n == figs.lineage_recall.n == 0, origin
-        assert figs.decision_recall.n == 1, origin
+        assert (figs.decision_recall.hits, figs.decision_recall.n) == (0, 0), origin
+
+
+@pytest.mark.parametrize(
+    ("a", "settles"),
+    [
+        pytest.param({}, True, id="hidden, read at its pinned revision"),
+        pytest.param({"state": "drifted"}, False, id="drifted"),
+        pytest.param({"revision": None}, False, id="gone"),
+    ],
+)
+async def test_a_hub_whose_labels_mark_its_owner_apart_settles_only_by_reading_its_names(
+    world: World, a: dict[str, Any], settles: bool
+) -> None:
+    # a1's two labels mark its owner at the two places its served text names Ana. A hidden
+    # a1 is live at its pinned revision: its names are read and it settles, so b1 and c1
+    # join through it. A drifted or gone one's are not read: it never settles, and b1's
+    # and c1's gold, pointing to it, count in no figure.
+    stored, passage = "Ana ships it. <!-- x --> Ana owns it.", "<!-- x -->"
+    hidden = _hidden(stored, passage)
+    served = hidden_text.served(stored, hidden).text
+    at = served.rindex("Ana")
+    labels = {
+        who: [ds.GoldDecision("ad", "a1", (ds.Span(0, 0, 9),), owner=ds.Span(0, start, start + 3))]
+        for who, start in ((ANA, 0), (BO, at))
+    }
+    _joined_through_a(world, a_labels=labels, **a)
+    world.texts[(NS, "doc://a1")] = stored
+    world.hidden[(NS, "doc://a1")] = hidden
+
+    out = await app.handle_decision_sample(_input("report"))
+    counted = (1, 1) if settles else (0, 0)
+    for origin in ("meeting", "chat"):
+        figs = out.figures[origin]
+        assert (figs.decision_recall.hits, figs.decision_recall.n) == counted, origin
+        assert (figs.lineage_recall.hits, figs.lineage_recall.n) == counted, origin
+    read = [u for uris in world.texts_read for u in uris]
+    assert read == (["doc://a1"] if settles else [])
+
+
+async def test_a_text_read_at_another_revision_than_the_pinned_one_reads_as_none(
+    world: World,
+) -> None:
+    # f2's document moved to revision 4 after the heads were read at its pinned 3.
+    rows = [_row("item", i, origin="document") for i in ("f1", "f2")]
+    world.add(*rows)
+    world.texts |= {(NS, "doc://f1"): "Ana owns it.", (NS, "doc://f2"): "Bo owns it."}
+    world.text_revision[(NS, "doc://f2")] = 4
+    assert await app.item_texts(ORG, rows) == {
+        (NS, "doc://f1"): ds.ItemText("Ana owns it.", "Ana owns it."),
+        (NS, "doc://f2"): ds.NO_TEXT,
+    }
 
 
 async def test_a_mined_decision_quoting_two_sets_is_judged_within_each_apart(
@@ -848,7 +910,9 @@ async def test_the_head_and_text_reads_bind_a_form_field_of_addresses_at_a_time(
     async def get_many_by_uris(org: str, ns: str, uris: list[str]) -> list[Any]:
         asked.append((ns, uris))
         return [
-            SimpleNamespace(source_uri=u, content="text", hidden_json="", hidden_visible=[])
+            SimpleNamespace(
+                source_uri=u, revision=3, content="text", hidden_json="", hidden_visible=[]
+            )
             for u in uris
         ]
 
@@ -955,7 +1019,11 @@ async def test_a_reports_names_are_read_from_the_text_a_read_serves(
         read.extend(uris)
         return [
             SimpleNamespace(
-                source_uri=u, content=docs[u][0], hidden_json=docs[u][1], hidden_visible=[]
+                source_uri=u,
+                revision=3,
+                content=docs[u][0],
+                hidden_json=docs[u][1],
+                hidden_visible=[],
             )
             for u in uris
         ]

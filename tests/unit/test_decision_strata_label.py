@@ -570,6 +570,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             SimpleNamespace(
                 namespace=ns,
                 source_uri=u,
+                revision=w.live.get((ns, u), 0),
                 content=w.texts[(ns, u)],
                 hidden_json=w.hidden.get((ns, u), ""),
                 hidden_visible=[],

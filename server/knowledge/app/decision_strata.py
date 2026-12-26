@@ -443,19 +443,22 @@ async def item_heads(
 
 
 async def item_texts(org: str, items: Iterable[Mapping[str, Any]]) -> dict[ds.Address, ds.ItemText]:
-    """The text of each sampled item's live document as its spans count it
-    (`ds.ItemText`): no passage a read leaves out is read into a name, and a copy the
-    reads withhold is not read at all (`copy_freshness.kept_at`). One read of the
-    withhold state, then the documents per namespace (`_per_namespace`)."""
+    """The text of each sampled item's document at its pinned revision as its spans count
+    it (`ds.ItemText`): no passage a read leaves out is read into a name, and a copy the
+    reads withhold is not read at all (`copy_freshness.kept_at`). `ds.NO_TEXT` for a
+    document gone, a copy withheld, or a live document at another revision. One read of
+    the withhold state, then the documents per namespace (`_per_namespace`)."""
+    pinned = {ds.item_address(r): int(r["revision"]) for r in items}
 
     async def read(ns: str, uris: list[str]) -> dict[str, ds.ItemText]:
         # served: hidden_text.served, by `ds.item_text`
         return {
             d.source_uri: ds.item_text(d.content, d.hidden_json, d.hidden_visible)
             for d in await documents.get_many_by_uris(org, ns, uris)
+            if d.revision == pinned[(ns, d.source_uri)]
         }
 
-    at = sorted(set(map(ds.item_address, items)))
+    at = sorted(pinned)
     if not at:
         return {}
     kept = await copy_freshness.kept_at(org, at)
@@ -938,15 +941,19 @@ async def _scored(
     in no figure but joins its group (`ds.figures`), so two scored items its gold joins
     stay joined: its names are read only while it is live at its pinned revision, so one
     gone or drifted settles only where its labels agree without a name, or by its
-    adjudication. A set counts in the lineage figures once every item of it is settled."""
-    read = _scored_sets(rows, heads, hidden)
-    sets = read.sets
+    adjudication. A set counts in the lineage figures once every item of it is settled.
+    Until then, a gold decision whose `same_as` names an item with no settled gold counts
+    in no figure (`unknown`): whether it states the decision another item's gold states
+    is not known, so a mined decision that quotes both would pair with one of them and
+    read the other as missed."""
+    scoring = _scored_sets(rows, heads, hidden)
+    sets = scoring.sets
     by_item = {i: r for s in sets.values() for i, r in s.items.items()}
-    settling = read.read & set().union(
+    settling = scoring.read & set().union(
         *(ds.settling_items(s.claims, s.labels, s.adjudications) for s in sets.values())
     )
     keys = {i: (*ds.item_address(by_item[i]), int(by_item[i]["revision"])) for i in settling}
-    names = _Names(org, {i: by_item[i] for i in read.read})
+    names = _Names(org, {i: by_item[i] for i in scoring.read})
     maps, _ = await asyncio.gather(
         turn_maps_many(org, list(keys.values())),
         names.read(set().union(*(ds.settling_people(s.claims, s.labels) for s in sets.values()))),
@@ -965,31 +972,33 @@ async def _scored(
             text_chars=0,  # `match` and `figures` never read `turn_chars`
         )
         for i in every
-        if i in read.scored
+        if i in scoring.scored
     }
     # A label's refs are its own; the item's id keeps them apart across the task.
     renamed = {i: [replace(g, ref=f"{i}/{g.ref}") for g in golds] for i, golds in every.items()}
     gold = [g for i in items for g in renamed[i]]
     joining = [g for golds in renamed.values() for g in golds]
+    unknown = {g.ref for g in joining if any(p.item not in every for p in g.same_as)}
+    counted = [g for g in gold if g.ref not in unknown]
     mined = _per_set(await _mined(org, namespace, by_item, items, names), items)
-    m = ds.match(items, joining, mined, unchecked=())
-    await names.read(ds.recall_people(gold, mined, m))
+    m = ds.match(items, joining, mined, unchecked=unknown)
+    await names.read(ds.recall_people(counted, mined, m))
     missed = set(m.missed)
     complete = {set_id for set_id, s in sets.items() if s.items and s.items.keys() <= every.keys()}
     whole = {i: item for i, item in items.items() if item.set_id in complete}
     whole_gold = [g for g in joining if str(by_item[g.item]["set_id"]) in complete]
     whole_mined = [d for d in mined if d.quotes[0][0] in whole]  # each quotes one set
     return _Scored(
-        labelled=ds.figures(items, joining, mined, m, person=names, unchecked=()),
+        labelled=ds.figures(items, joining, mined, m, person=names, unchecked=unknown),
         lineage=ds.figures(
             whole,
             whole_gold,
             whole_mined,
-            ds.match(whole, whole_gold, whole_mined, unchecked=()),
+            ds.match(whole, whole_gold, whole_mined, unchecked=unknown),
             person=ds.nobody,
-            unchecked=(),
+            unchecked=unknown,
         ),
-        recalled=[(str(by_item[g.item]["source_name"]), g.ref not in missed) for g in gold],
+        recalled=[(str(by_item[g.item]["source_name"]), g.ref not in missed) for g in counted],
     )
 
 

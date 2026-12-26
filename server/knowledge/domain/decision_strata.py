@@ -1168,10 +1168,13 @@ def item_text(content: str, hidden_json: str, visible: Collection[str]) -> ItemT
 
 def hides_passages(hidden_json: str) -> bool:
     """Whether a revision's hidden spans list a detected passage (`hidden_text.DETECTED`),
-    which reads leave out while no person shows it, as `documents.holds_hidden_sql` reads
-    the column. The miner stores the quotes of a revision a read cut without offsets, and
-    a span of its whole text counts the text a read serves where a located quote counts
-    the stored one: no gold of it is scored against the mined."""
+    which reads leave out while no person shows it. The miner stores the quotes of a
+    revision a read cut without offsets, and a span of its whole text counts the text a
+    read serves where a located quote counts the stored one: no gold of it is scored
+    against the mined. A list that does not parse lists no span here, as reads find none
+    in it (`hidden_text.served` serves the stored text), so a report scores it. The draw's
+    term (`documents.holds_hidden_sql`) reads each element's reason instead and can leave
+    such a document out, which only takes another in its place."""
     return any(s.reason in hidden_text.DETECTED for s in hidden_text.spans_of(hidden_json))
 
 
