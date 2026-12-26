@@ -41,7 +41,8 @@ requester may not see. A read of the record takes no more rows than the page has
 for (`_BATCH` when it looks past a full page or follows a read none of whose rows
 served); the reads of `items`, `derived_rows`, `decisions` and the matched ids take rows
 of the exported namespaces alone. The rows' text is loaded at most `speaker_added.PAGE`
-rows at a time, and no more than the page has room for, and of a document only the
+rows at a time, and no more than the page has room for until a chunk serves nothing: the
+next then doubles, up to `speaker_added.PAGE`, past that room. Of a document only the
 passages are kept. A namespace of the request the record no longer holds is
 `unchecked`. The person's Loom user ids are resolved on the first page (`loom_users`)
 and carried by its cursors. The person's upstream ids are answered as hashes with their
@@ -290,7 +291,8 @@ async def _walk(
     page has room for, so a page that needs one more row reads one; a full page that
     looks ahead, and a read after one none of whose rows served, take `_BATCH`, as a
     record row costs no text until it is loaded. `serve` is told the rows the page still
-    takes, and loads no more text at once than that (`_in_chunks`)."""
+    takes, and loads no more text at once than that until a chunk serves nothing, after
+    which it loads more (`_in_chunks`)."""
     budget = settings.erasure_export_conversation_max_bytes
     out: list[dict[str, Any]] = []
     size = 0
@@ -333,9 +335,9 @@ async def _in_chunks[T](
     """The rows `load` serves of `rows`, loaded a chunk at a time: at most
     `speaker_added.PAGE` rows, and no more than the page still takes (`room`, less the
     rows served so far), so a page with room for one more row loads one row's text. A
-    chunk none of whose rows served doubles the next one: rows that drop once loaded (a
-    head gone or withheld, a copy its list refuses) cost a page a few loads, not one
-    each."""
+    chunk none of whose rows served doubles the next one, up to `speaker_added.PAGE`,
+    past that room: rows that drop once loaded (a head gone or withheld, a copy its list
+    refuses) cost a page a few loads, not one each."""
     start, size = 0, max(1, min(speaker_added.PAGE, room))
     while start < len(rows):
         chunk = rows[start : start + size]

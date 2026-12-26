@@ -42,7 +42,8 @@ index is built again from nothing when they pass 20% of it.
 `knowledge.vector_search_status` answers each vector class with its default and, for a
 class the namespace holds, each scope's method, state and figures.
 `loom knowledge vector-search status` prints the same, a block per class that holds a
-scope (`--class` prints one class whatever it holds):
+scope (`--class` prints one class whatever it holds), except that a scope that follows
+the class default, for which no build begins (`default_not_built`), names no phase:
 
 ```bash
 loom knowledge vector-search status --namespace docs

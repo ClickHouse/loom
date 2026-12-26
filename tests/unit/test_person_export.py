@@ -415,16 +415,18 @@ async def test_rows_that_drop_once_loaded_grow_the_next_load(
 ) -> None:
     """Past a full page the look-ahead has room for one row; rows that drop once loaded
     (heads gone or withheld) double each next load up to `speaker_added.PAGE`, so the
-    page loads in a few calls, not one a row. Fails when the loads stay one row each."""
+    page loads in a few calls, not one a row. Fails when the loads stay one row each, or
+    when they grow past `speaker_added.PAGE`: 60 rows that drop reach a load of 20 where
+    doubling alone would load 32."""
     kind = "decision" if section == "decisions" else "memory"
     quoted = {"kind": kind, "basis": "quotes", "namespace": "sales"}
-    for n in range(1, 41):
+    for n in range(1, 63):
         record.put(speaker_items.PREVIEW_DERIVED, "sales", f"k{n:02d}", quoted)
     loaded: list[int] = []
 
     async def _rows(p, reached, *_shadows):
         loaded.append(len(reached))
-        return [(i, {"key": key, "text": ""}) for i, key, _v in reached if key in ("k01", "k40")]
+        return [(i, {"key": key, "text": ""}) for i, key, _v in reached if key in ("k01", "k62")]
 
     monkeypatch.setattr(pe, "_derived_rows", _rows)
     monkeypatch.setattr(pe, "_decision_rows", _rows)
@@ -432,7 +434,8 @@ async def test_rows_that_drop_once_loaded_grow_the_next_load(
     p = await pe.person(ORG, _scope(), _auth(Role.ORG_ADMIN))
     rows, after = await pe.page(p, section, None, 1)
     assert [r["key"] for r in rows] == ["k01"] and after == {"ns": "sales", "key": "k01"}
-    assert loaded == [1, 1, 2, 4, 8, 16, 8]
+    assert speaker_added.PAGE == 20
+    assert loaded == [1, 1, 2, 4, 8, 16, 20, 10]
 
 
 async def test_the_matched_ids_are_read_from_the_exported_namespaces_alone(
