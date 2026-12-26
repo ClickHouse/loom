@@ -7,17 +7,19 @@ A confirmation whose reach does not hold a decision or derived row that quotes t
 words the row holds: its runs of words from its own sources that the confirmation erases,
 as the preview recorded them and as they read at the confirmation (`speaker_saga.Runs`),
 and for a decision its whole quotes of the person's turns, which may be shorter than a
-run. Each row is recorded in the saga's items first, so a resume, and a replay after a
-restore (`restore`), write it again at the version first written. The record keeps the row
-findable after those sources are rewritten: a later preview of the person lists it where
-its caller administers, a row stored in a derived shadow only where the caller reads
-every namespace of its label (`preview`), and a later confirmation whose reach holds it
-judges it against those hashes, needing no grant and whatever order the admins confirmed
-in (`held`), then marks it once its step's writes are done (`mark`).
+run. A decision there that quotes or names the person in any version is recorded whatever
+the request asks: one the erasure would keep with the person removed still holds their
+words or keys. Each row is recorded in the saga's items first, so a resume, and a replay
+after a restore (`restore`), write it again at the version first written. The record
+keeps the row findable after those sources are rewritten: a later preview of the person
+lists it where its caller administers, a row stored in a derived shadow only where the
+caller reads every namespace of its label (`preview`), and a later confirmation whose
+reach holds it judges it against those hashes, needing no grant and whatever order the
+admins confirmed in (`held`), then marks it once its step's writes are done (`mark`).
 
 The confirmation also judges each decision of the preview record against the recorded
-runs of its erased sources (`judge_decisions`): a source removed between the preview and
-the confirmation still decides the decisions quoting it.
+runs of its erased sources, version by version (`judge_decisions`): a source removed
+between the preview and the confirmation still decides the decisions quoting it.
 """
 
 from __future__ import annotations
@@ -52,6 +54,8 @@ from server.erasure.store.outside_rows import Left, OutsideRow
 from server.erasure.store.speaker_items import decision_item, dumps, key_of, key_text, loads
 from server.memory.app import speaker_decisions
 from server.memory.app.speaker_decisions import FoundDecision
+from server.memory.domain.decision_verdicts import version_texts
+from server.memory.domain.decision_versions import VersionRead
 from server.memory.domain.lineage import MemoryKey
 
 if TYPE_CHECKING:  # the saga imports this module
@@ -110,17 +114,15 @@ def basis_test(run: saga.SpeakerRun) -> Test:
     return test
 
 
-def decision_test(run: saga.SpeakerRun) -> Test:
-    """`basis_test` for a decision: a text of it that is, whole, a recorded quote of the
-    person's turn (`sm.quote_hashes`) quotes them too, however few its words."""
-    test = basis_test(run)
-
-    def decision(texts: Sequence[str], hashes: Collection[str]) -> Basis | None:
-        if hashes and not sm.quote_hashes(run.org, texts).isdisjoint(hashes):
-            return "quotes"
-        return test(texts, hashes)
-
-    return decision
+def _decision_basis(
+    org: str, texts: Sequence[str], hashes: Collection[str], needles: Needles
+) -> Basis | None:
+    """Why a decision's texts are the person's: `sm.basis_of`, and a text of it that is,
+    whole, a recorded quote of the person's turn (`sm.quote_hashes`) quotes them too,
+    however few its words."""
+    if hashes and not sm.quote_hashes(org, texts).isdisjoint(hashes):
+        return "quotes"
+    return sm.basis_of(org, texts, hashes, needles)
 
 
 # ============================================================
@@ -283,15 +285,15 @@ async def judge_decisions(
     runs: Callable[[], saga.Runs],
 ) -> set[MemoryKey]:
     """The decisions this confirmation leaves outside its reach recorded, and the
-    decisions it erases besides those `speaker.decisions` found through the person's
-    current words recorded for its purge: each decision of the preview record judged
+    decisions in its reach besides those `speaker.decisions` found through the person's
+    current words recorded for its judgement: each decision of the preview record judged
     against the recorded runs of its erased sources, and each decision earlier erasures
-    left that its reach holds judged against the runs they recorded. `found`: the
-    (document namespace, decision) pairs the step found outside the reach, each with the
-    person's words it was found by; `runs`: a page's reader of the runs of the person's
-    words in its erased items. Answers the keys of the decisions left. Never under replay:
-    a recompute cannot see purged rows. Decision statements: the step purges, keeps and
-    records what they answer."""
+    left that its reach holds judged against the runs they recorded, version by version.
+    `found`: the (document namespace, decision) pairs the step found outside the reach
+    that quote or name the person, each with the person's words it was found by; `runs`:
+    a page's reader of the runs of the person's words in its erased items. Answers the
+    keys of the decisions left. Never under replay: a recompute cannot see purged rows.
+    Decision statements: the step purges, keeps and records what they answer."""
     left: dict[MemoryKey, _LeftDecision] = defaultdict(_LeftDecision)
     for ns, f in found:
         one = left[f.key]
@@ -299,13 +301,12 @@ async def judge_decisions(
         one.sources.update((ns, u) for u in f.sources)
         one.hashes |= sm.quote_hashes(run.org, [text for _uri, text in f.turn_quotes])
         one.hashes |= sm.quote_run_hashes(run.org, f.runs)
-    test = decision_test(run)
     with decision_reads():
         for ns in run.scope.namespaces:
             async for rows in run.recorded(speaker_items.PREVIEW_DERIVED, ns):
-                await _judge_recorded(run, ns, rows, runs(), test, left)
+                await _judge_recorded(run, ns, rows, runs(), left)
         async for outside in held(run, (DECISION,)):
-            await _judge_held(run, outside, test)
+            await _judge_held(run, outside)
         await record(run, await _left_decisions(run, left, runs))
     return set(left)
 
@@ -313,16 +314,17 @@ async def judge_decisions(
 async def _left_decisions(
     run: saga.SpeakerRun, left: Mapping[MemoryKey, _LeftDecision], runs: Callable[[], saga.Runs]
 ) -> list[Left]:
-    """The decisions left, each with the hashes of the person's words its texts hold, of
-    those it was found by and its erased sources give: a page of texts and of their
-    sources' runs read at a time. One that quotes the person by none of them now (its
-    texts changed since) is not recorded: as one found by its key alone, it is counted
-    only, never listed as quoting them with nothing a later judgement could meet."""
+    """The decisions left, each with the hashes of the person's words the texts of its
+    versions hold (`every_text_of`), of those it was found by and its erased sources give:
+    a page of texts and of their sources' runs read at a time. One that quotes the person
+    by none of them now (its texts changed since) is not recorded: as one found by its key
+    alone, it is counted only, never listed as quoting them with nothing a later judgement
+    could meet."""
     out: list[Left] = []
     keys = sorted(left)
     for i in range(0, len(keys), PAGE):
         page = keys[i : i + PAGE]
-        texts = await speaker_decisions.texts_of(run.org, page)
+        texts = await speaker_decisions.every_text_of(run.org, page)
         sources = runs()
         await sources.load(s for k in page for s in left[k].sources)
         for k in page:
@@ -337,20 +339,77 @@ async def _left_decisions(
     return out
 
 
+async def _judged(
+    run: saga.SpeakerRun, hashes: Mapping[MemoryKey, Collection[str]]
+) -> tuple[list[speaker_items.Item], dict[MemoryKey, bool]]:
+    """Each decision of `hashes` (key -> the keyed hashes recorded of the person's words
+    in its erased sources: runs, and whole quotes of their turns) judged version by
+    version, a version or pending proposal quoting the person when one of its texts holds
+    one of those hashes (`sm.matched_hashes`); one with no record version judged whole
+    over its row's texts (`_decision_basis`). One in reach is answered as the items
+    recording it found with the versions that quote, for the step to purge or keep it, or,
+    with no record version, recorded for the purge when it quotes the person (or names
+    them, with `include_naming_decisions`). Also answers, for each outside the reach that
+    quotes or names the person, whatever the request asks, whether it is judged on a quote
+    rather than a name: one the erasure would keep still holds their words or keys, which
+    a later confirmation that reaches it removes."""
+
+    async def quoted_of(
+        read: Mapping[MemoryKey, Sequence[VersionRead]],
+    ) -> set[tuple[MemoryKey, str]]:
+        return {
+            (k, v.version_id)
+            for k, versions in read.items()
+            for v in versions
+            if sm.matched_hashes(run.org, version_texts(v), hashes[k])
+        }
+
+    judged = await speaker_decisions.judge_keys(
+        run.org,
+        hashes,
+        quoted_of,
+        person_keys=await run.person_keys(),
+        needles=run.person.needles,
+    )
+    whole = [k for k, j in judged.items() if not j.versioned]
+    texts = await speaker_decisions.texts_of(run.org, whole) if whole else {}
+    include_naming = run.scope.include_naming_decisions
+    items: list[speaker_items.Item] = []
+    outside: dict[MemoryKey, bool] = {}
+    for k, j in sorted(judged.items()):
+        if j.versioned:
+            holds, quoting = bool(j.judgement), j.judgement in ("quoting", "scrub_only")
+        else:
+            # Its own judgement is `naming` when a stored record holds the person's keys.
+            basis = (
+                _decision_basis(run.org, texts[k], hashes[k], run.person.needles)
+                if k in texts
+                else None
+            )
+            holds, quoting = basis is not None or bool(j.judgement), basis == "quotes"
+        if not in_reach(run.scope, k[0]):
+            if holds:
+                outside[k] = quoting
+        elif j.versioned:
+            items += speaker_items.found_items(k, j.quoted)
+        elif quoting or (holds and include_naming):
+            items.append(decision_item(k))
+    return items, outside
+
+
 async def _judge_recorded(
     run: saga.SpeakerRun,
     ns: str,
     rows: Sequence[speaker_items.Item],
     runs: saga.Runs,
-    test: Test,
     left: dict[MemoryKey, _LeftDecision],
 ) -> None:
     """One page of the preview record's decisions of `ns`, each with an erased source,
     judged on that source's runs and the recorded hashes of its quotes of the person's
-    turns there: those that quote the person (or name them, with the option) recorded for
-    the purge in reach, the others noted left. One the person's current words found in
-    reach is recorded for the purge already: neither its sources nor its texts are read,
-    nor is it recorded again."""
+    turns there (`_judged`): those in reach recorded, those outside it noted left. One
+    recorded for the purge already (the person's current words found it quoting them with
+    no record version) is not judged again: neither its sources nor its texts are read.
+    One they found with versions is, as this source may show another version quoting."""
     cited: dict[MemoryKey, tuple[list[saga.Source], dict[str, list[str]]]] = {}
     for _k, _ns, key, value in rows:
         v = loads(value)
@@ -370,21 +429,14 @@ async def _judge_recorded(
             sources[k] = (erased, quoted)
     if not sources:
         return
-    texts = await speaker_decisions.texts_of(run.org, list(sources))
-    wanted: list[MemoryKey] = []
-    for k, (of, quoted) in sorted(sources.items()):
-        hashes = runs.of(of) | quoted
-        basis = test(texts[k], hashes) if k in texts else None
-        if basis is None:
-            continue
-        if in_reach(run.scope, k[0]):
-            wanted.append(k)
-        else:
-            one = left[k]
-            one.quoting |= basis == "quotes"
-            one.sources.update(of)
-            one.hashes |= quoted
-    await run.record([decision_item(k) for k in wanted])
+    hashes = {k: runs.of(of) | quoted for k, (of, quoted) in sources.items()}
+    items, outside = await _judged(run, hashes)
+    for k, quoting in outside.items():
+        one = left[k]
+        one.quoting |= quoting
+        one.sources.update(sources[k][0])
+        one.hashes |= sources[k][1]
+    await run.record(items)
 
 
 async def _recorded_for_purge(run: saga.SpeakerRun, keys: Iterable[MemoryKey]) -> set[MemoryKey]:
@@ -400,25 +452,15 @@ async def _recorded_for_purge(run: saga.SpeakerRun, keys: Iterable[MemoryKey]) -
     return out
 
 
-async def _judge_held(
-    run: saga.SpeakerRun,
-    rows: Sequence[OutsideRow],
-    test: Test,
-) -> None:
-    """One page of the decisions earlier erasures left that this reach holds: each that
-    still quotes the person by the hashes recorded with it, runs or whole quotes of the
-    person's turns (or names them, with the option), recorded for the purge."""
+async def _judge_held(run: saga.SpeakerRun, rows: Sequence[OutsideRow]) -> None:
+    """One page of the decisions earlier erasures left that this reach holds, each judged
+    on the hashes recorded with it, runs or whole quotes of the person's turns
+    (`_judged`), and recorded."""
     hashes: dict[MemoryKey, set[str]] = defaultdict(set)
     for r in rows:
         hashes[key_of(r.row_key)].update(r.runs_sha256)
-    texts = await speaker_decisions.texts_of(run.org, list(hashes))
-    await run.record(
-        [
-            decision_item(k)
-            for k, h in sorted(hashes.items())
-            if k in texts and test(texts[k], h) is not None
-        ]
-    )
+    items, _outside = await _judged(run, hashes)
+    await run.record(items)
 
 
 # ============================================================
@@ -530,7 +572,6 @@ __all__ = [
     "PreviewRows",
     "Test",
     "basis_test",
-    "decision_test",
     "held",
     "judge_decisions",
     "mark",

@@ -11,17 +11,21 @@ import httpx
 import pytest
 
 from server.assistant.app import agent, evidence, runtime, service, tools
+from server.assistant.app.charts import CHART_TOOL
 from server.assistant.app.tools import Receipt
 from server.assistant.domain import context, history
 from server.assistant.domain.answer_set import AnswerSet
+from server.assistant.domain.trail import TRAIL_KEYS
 from server.code.api.models_symbol import CodeSymbolInput
+from server.core import request_work
 from server.core.errors import AssistantUpstreamError, classified
 from server.core.read_envelope import RESUME_ARGS, ReplyBudget
 from server.llm import agent as model
 from server.llm.agent_bedrock import BedrockStream, converse_body
 from server.llm.agent_http import AnthropicStream, ChatCompletionsStream
 from server.llm.billing import Usage
-from server.observability import cost_accumulator
+from server.observability import cost_accumulator, ledger
+from server.observability.event_args import request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import mcp_call
@@ -412,11 +416,11 @@ def test_the_roster_is_the_same_whatever_the_question(
     monkeypatch.setattr(model, "model_for", lambda *_: Replay())
     run(question)
     # The tools lead the prefix the provider caches: only the host's first reads follow
-    # the question.
+    # the question. With a query op among them, the chart tool is offered last.
     (descriptors,) = sent
-    assert {t["function"]["name"] for t in descriptors} == {
-        OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER
-    }
+    names = [t["function"]["name"] for t in descriptors]
+    assert set(names[:-1]) == {OPERATIONS_BY_NAME[op].mcp_tool_name for op in context.ROSTER}
+    assert names[-1] == CHART_TOOL
     assert {"loom_insights_catalog", "loom_insights_query", "loom_namespace_worklist"} <= {
         t["function"]["name"] for t in descriptors
     }
@@ -1807,10 +1811,11 @@ def test_mirror_marker_precedes_native_producer_work(monkeypatch):
 
 
 def _whole_answer(
-    monkeypatch: pytest.MonkeyPatch, text: str, question: str = "policy"
+    monkeypatch: pytest.MonkeyPatch, text: str, question: str = "policy", *, mirrored: bool = False
 ) -> tuple[runtime.Answer, list[bytes]]:
     """An answer of `text` to `question`, read as the whole-answer route and
-    `assistant.ask` read it (no live events): the answer and the frames it sent."""
+    `assistant.ask` read it (no live events), mirrored when asked: the answer and the
+    frames it sent."""
 
     class Writes:
         async def stream(self, messages, descriptors, maximum, turn):
@@ -1826,7 +1831,9 @@ def _whole_answer(
         received = [
             frame
             async for frame in runtime.stream(
-                runtime.Ticket("org", "ns", "t", 1, "viewer", ALONE, reader_digest="reader"),
+                runtime.Ticket(
+                    "org", "ns", "t", 1, "viewer", ALONE, mirrored, reader_digest="reader"
+                ),
                 [{"role": "user", "content": question}],
                 answer,
             )
@@ -1866,6 +1873,152 @@ def test_an_unknown_name_is_listed_and_makes_the_answer_unsupported(offline, mon
     assert answer.unknown_names == ["memory.frobnicate"]
     assert answer.support == "unsupported"
     assert received[-1] == b"data: [DONE]\n\n"
+
+
+def _support_ticks(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, str]]:
+    """The attributes of each `loom.answer.support` tick from here on, read off the counter
+    so a tick from private work is dropped as it is in a process."""
+    ticks: list[dict[str, str]] = []
+
+    class Counter:
+        def add(self, value: int, attributes: dict[str, str]) -> None:
+            ticks.append(attributes)
+
+    monkeypatch.setattr(runtime.metrics, "_answer_support", Counter())
+    return ticks
+
+
+def _trailed(
+    monkeypatch: pytest.MonkeyPatch,
+    text: str,
+    *,
+    found: dict[str, Any] | None = None,
+    mirrored: bool = False,
+) -> tuple[runtime.Answer, request_work.RequestWork, list[dict[str, str]]]:
+    """An answer of `text` run inside a request's work bag, as `assistant.ask` runs it, each
+    read returning `found` when given: the answer, the bag and its `loom.answer.support`
+    ticks."""
+    ticks = _support_ticks(monkeypatch)
+    if found is not None:
+
+        async def request(self: tools.Tools, name: str, args: dict[str, Any]) -> dict[str, Any]:
+            return found
+
+        monkeypatch.setattr(tools.Tools, "_request", request)
+    bag = request_work.RequestWork()
+    with request_work.bind(bag):
+        answer, received = _whole_answer(monkeypatch, text, mirrored=mirrored)
+    assert received[-1] == b"data: [DONE]\n\n"
+    return answer, bag, ticks
+
+
+def _trail(bag: request_work.RequestWork) -> dict[str, str]:
+    """The trail figures the bag puts on the answer's ledger row."""
+    return {k: v for k, v in request_work_columns(bag).items() if k in TRAIL_KEYS}
+
+
+def test_a_verified_answer_writes_its_trail(offline, monkeypatch):
+    read = {"memory_key": "policy", "version": 7, "version_text": "7", "value": "weekly"}
+    answer, bag, ticks = _trailed(
+        monkeypatch, "The policy is weekly [memory:policy@v7].", found={"results": [read]}
+    )
+    assert answer.support == "supported"
+    assert _trail(bag) == {
+        "out_support": "supported",
+        "out_abstain": "false",
+        "out_check_failed": "false",
+        "out_words": "4",
+        "out_long_sentences": "0",
+    }
+    assert ticks == [{"grade": "supported", "check_failed": "false", "abstain": "false"}]
+
+
+def test_an_unverified_citation_or_an_unknown_name_is_on_the_trail(offline, monkeypatch):
+    _, bag, ticks = _trailed(monkeypatch, "The policy is weekly [memory:unread@v1].")
+    assert _trail(bag)["out_support"] == "unsupported"
+    assert _trail(bag)["out_check_failed"] == "true"
+    assert ticks == [{"grade": "unsupported", "check_failed": "true", "abstain": "false"}]
+
+    async def unknown(text: str, _receipts: object) -> list[str]:
+        return ["memory.frobnicate"]
+
+    monkeypatch.setattr(runtime.citations, "unknown_names", unknown)
+    _, bag, ticks = _trailed(monkeypatch, "Call `memory.frobnicate`.")
+    assert (_trail(bag)["out_support"], _trail(bag)["out_check_failed"]) == (
+        "unsupported",
+        "true",
+    )
+    assert ticks == [{"grade": "unsupported", "check_failed": "true", "abstain": "false"}]
+
+
+def test_a_mirrored_answer_has_no_trail_and_is_not_counted(offline, monkeypatch):
+    """A mirrored answer's checks run as private work: the row's bag takes nothing from them
+    and the counter, which drops what private work records, does not tick."""
+    answer, bag, ticks = _trailed(
+        monkeypatch, "The policy is weekly [memory:unread@v1].", mirrored=True
+    )
+    assert answer.mirrored and answer.support == "unsupported"
+    assert bag.answer_trail == {} and _trail(bag) == {} and ticks == []
+
+
+def test_an_abstention_is_on_the_trail(offline, monkeypatch):
+    _, bag, ticks = _trailed(monkeypatch, "Nothing stored in Loom answers this.")
+    assert _trail(bag) == {
+        "out_support": "none",
+        "out_abstain": "true",
+        "out_check_failed": "false",
+        "out_words": "6",
+        "out_long_sentences": "0",
+    }
+    assert ticks == [{"grade": "none", "check_failed": "false", "abstain": "true"}]
+
+
+def test_the_row_of_a_request_that_fails_after_the_checks_keeps_the_trail(offline, monkeypatch):
+    """A client that leaves once the checks ran: its error row carries the trail, which
+    rides the request's bag and not the result."""
+    _, bag, _ = _trailed(monkeypatch, "The policy is weekly [memory:unread@v1].")
+    rows: list[Any] = []
+    monkeypatch.setattr(ledger, "_dispatch_event", rows.append)
+    with request_work.bind(bag):
+        ledger.emit_agent_event(
+            op_name=runtime.ASSISTANT_OP,
+            identity={
+                "org": "org",
+                "namespace": "ns",
+                "agent": "-",
+                "user_id": "-",
+                "session_id": "-",
+            },
+            request_id="r-1",
+            latency_ms=1,
+            success=False,
+            error_code="HTTP_499",
+        )
+    (row,) = rows
+    assert (row.success, row.error_code) == (False, "HTTP_499")
+    assert {k: row.args[k] for k in TRAIL_KEYS} == _trail(bag)
+    assert row.args["out_check_failed"] == "true"
+
+
+def test_an_answer_that_fails_before_its_checks_has_no_trail(offline, monkeypatch):
+    ticks = _support_ticks(monkeypatch)
+    bag = request_work.RequestWork()
+    request = httpx.Request("POST", "https://provider.invalid/v1/responses")
+    with request_work.bind(bag):
+        _provider_failure(monkeypatch, httpx.ConnectError("refused", request=request))
+    assert bag.answer_trail == {} and _trail(bag) == {} and ticks == []
+
+
+def test_a_trail_that_cannot_be_noted_never_fails_the_answer(offline, monkeypatch, caplog):
+    def broken(*_: Any, **__: Any) -> dict[str, str]:
+        raise ValueError("no trail")
+
+    monkeypatch.setattr(runtime.trail, "trail_args", broken)
+    with caplog.at_level("WARNING", logger=runtime.__name__):
+        answer, bag, ticks = _trailed(monkeypatch, "The policy is weekly [memory:unread@v1].")
+    assert "".join(answer.text) == "The policy is weekly [memory:unread@v1]."
+    assert _trail(bag) == {} and ticks == []
+    assert "assistant answer: trail not recorded: ValueError" in caplog.text
 
 
 def _provider_failure(monkeypatch: pytest.MonkeyPatch, error: Exception) -> dict[str, Any]:

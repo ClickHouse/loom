@@ -314,23 +314,29 @@ function EditSourceItems({
     const n = repositoryStates.get(id)?.pull_documents ?? 0;
     return pullsMoved && item.pulls !== true && n > 0 ? [pullsOffLine(id, n)] : [];
   });
-  // A github source's boards as inspect answers them; null until read, and when the read
-  // failed, which leaves each item's board numbers without titles.
-  const [known, setKnown] = useState<BoardsKnown | null>(null);
-  const [boardsRead, setBoardsRead] = useState(0);
-  useAbortableEffect(
-    async (signal, live) => {
-      if (!github || !permitted) return;
-      const d = await inspectKnowledgeSource({ org, namespace }, source.name, { signal });
-      if (live())
-        setKnown({ boards: d?.boards ?? [], proposed: d?.proposed_boards ?? [], capped: d?.proposals_capped ?? 0 });
-    },
-    [github, permitted, org, namespace, source.name, boardsRead],
-  );
   // Its board rules as the server holds them, and as the form has them; null: the source
   // takes no kind options.
   const [storedRules, setStoredRules] = useState(() =>
     github && source.kind_options ? (source.kind_options.board_rules ?? []) : null,
+  );
+  // A github source's boards as inspect answers them; null until read, when the read
+  // failed, which leaves each item's board numbers without titles, and while the source
+  // selects no board and has no board rules, for which inspect answers none.
+  const [known, setKnown] = useState<BoardsKnown | null>(null);
+  const [boardsRead, setBoardsRead] = useState(0);
+  const holdsBoards = items.some((item) => itemBoards(item).length > 0) || Boolean(storedRules?.length);
+  useAbortableEffect(
+    async (signal, live) => {
+      if (!github || !permitted) return;
+      if (!holdsBoards) {
+        setKnown(null);
+        return;
+      }
+      const d = await inspectKnowledgeSource({ org, namespace }, source.name, { signal });
+      if (live())
+        setKnown({ boards: d?.boards ?? [], proposed: d?.proposed_boards ?? [], capped: d?.proposals_capped ?? 0 });
+    },
+    [github, permitted, holdsBoards, org, namespace, source.name, boardsRead],
   );
   const [rulesText, setRulesText] = useState((storedRules ?? []).join("\n"));
   const rules = storedRules === null ? [] : boardRulesOf(rulesText);

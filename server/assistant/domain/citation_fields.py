@@ -1,9 +1,9 @@
 """The display and evidence fields of a verified citation, copied from the item of the read
 it matched: title, link and dates, the source that wrote it and how far it is graded,
-its lifecycle, where the passage sits, its tags and the start of its text, and for a
-statement its digest and the document sets it read. A field the item lacks is '' or
-empty, never a guess. Pure: the read that completes them is in the app layer
-(`server.assistant.app.citation_rows`)."""
+its lifecycle, where the passage sits, whether it is a discussion and its topic, its
+tags and the start of its text, and for a statement its digest and the document sets it
+read. A field the item lacks is '' or empty, never a guess. Pure: the read that completes
+them is in the app layer (`server.assistant.app.citation_rows`)."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typing import Any, Final, Literal
 
 from server.core.evidence import clean_iso
 from server.knowledge.domain import source_fields
+from server.knowledge.domain.discussion import KINDS, discussion_kind
 from server.knowledge.domain.sources import json_object
 
 # Which date a citation shows: '' when its item has neither.
@@ -44,6 +45,11 @@ def _texts(value: object) -> list[str]:
     return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
+def _discussion(value: object) -> str:
+    """A discussion kind the wire knows; '' for anything else."""
+    return value if isinstance(value, str) and value in KINDS else ""
+
+
 def _count(value: object) -> int:
     """A count of zero or more; 0 for anything else."""
     return value if type(value) is int and value >= 0 else 0
@@ -57,6 +63,7 @@ def display_fields(
     node names none of, and for a statement its document sets as the op applied them.
     Never raises on an odd shape."""
     synced = _mapping(node.get("synced_from"))
+    discussion = _mapping(node.get("discussion"))
     lifecycle = _mapping(_mapping(node.get("use_guidance")).get("lifecycle"))
     locator = node.get("locator")
     snippet = next((v for k in _TEXT_KEYS if isinstance(v := node.get(k), str) and v), "")
@@ -73,6 +80,8 @@ def display_fields(
         "namespace": _text(node.get("namespace")) or _text(arguments.get("namespace")),
         "source": _text(synced.get("name")),
         "source_kind": _text(synced.get("kind")),
+        "discussion": _discussion(discussion.get("kind")),
+        "topic": _text(discussion.get("topic")),
         "tags": _tags(node.get("tags")),
         "snippet": snippet[:SNIPPET_CHARS],
     }
@@ -126,13 +135,14 @@ def _doc_sets(applied: object, reported: object) -> list[dict[str, Any]]:
 def row_fields(row: Mapping[str, Any]) -> dict[str, Any]:
     """The citation fields of a live document row: its title, its link and source date as
     a read serves them (`source_fields.served`), when its source created it, the date to
-    show, and its tags."""
+    show, whether it is a discussion, and its tags. A row carries no topic."""
     link, modified = source_fields.served(row.get("source_link"), row.get("source_modified_at"))
     metadata = json_object(_text(row.get("metadata")))
     return {
         "title": _text(row.get("title")),
         "link": link or "",
         **_dates(modified or "", _time(metadata.get(source_fields.CREATED_KEY))),
+        "discussion": discussion_kind(metadata),
         "tags": _tags(row.get("tags")),
     }
 

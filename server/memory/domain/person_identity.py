@@ -10,8 +10,8 @@ form a stored speaker scope holds, so a scope's email hashes and a clear email g
 key. A reader is served one person address per identity (`anchor`): the oldest of the
 person records it can read that hold the identity's keys.
 
-Pure: no I/O. `email_keys` hashes, so its caller loads the entity hash key first
-(`server.memory.app.entity_key.ensure`).
+Pure: no I/O. `email_key` and `email_keys` hash, so their caller loads the entity hash
+key first (`server.memory.app.entity_key.ensure`).
 """
 
 from __future__ import annotations
@@ -103,17 +103,20 @@ def identity_keys(own: Sequence[str], linked: Sequence[str]) -> tuple[tuple[str,
     return tuple(sorted(ordered[:PERSON_KEYS_MAX])), len(ordered) > PERSON_KEYS_MAX
 
 
+def email_key(org: str, email: str) -> str | None:
+    """The person key of `email` as a participant holds it; None for a blank email.
+    EntityKeyUnavailable for any other email before the entity hash key is loaded."""
+    try:
+        email_hash = person_hash(org, "email", email)
+    except ValueError:
+        return None
+    return keyed_hash.person_key(email_hash)
+
+
 def email_keys(org: str, emails: Iterable[str]) -> tuple[str, ...]:
-    """The person keys of `emails`, sorted and distinct, as a participant holds them; a
-    blank email is skipped. EntityKeyUnavailable for any other email before the entity
-    hash key is loaded."""
-    hashes: list[str] = []
-    for email in emails:
-        try:
-            hashes.append(person_hash(org, "email", email))
-        except ValueError:
-            continue
-    return tuple(keyed_hash.contact_keys(hashes))
+    """The person keys of `emails` (`email_key`), sorted and distinct; a blank email is
+    skipped."""
+    return tuple(sorted({k for e in emails if (k := email_key(org, e)) is not None}))
 
 
 __all__ = [
@@ -126,6 +129,7 @@ __all__ = [
     "ParticipantRef",
     "PersonIdentity",
     "anchor",
+    "email_key",
     "email_keys",
     "identity_keys",
 ]

@@ -9,6 +9,7 @@ from collections.abc import Collection, Sequence
 from typing import Final, NamedTuple
 
 from server.core.ch import decision_reads
+from server.memory.domain.decision_people import key_tags
 from server.memory.domain.decision_schema import MAKER_TAG, OWNER_TAG
 from server.memory.store import decision_people as store
 
@@ -43,7 +44,7 @@ async def naming(
     if unknown:
         raise ValueError(f"no people field {sorted(unknown)}")
     prefixes = {FIELD_TAGS[f]: f for f in fields}
-    tags = [f"{p}{k}" for p in sorted(prefixes) for k in sorted(set(person_keys)) if k]
+    tags = key_tags(sorted(set(person_keys) - {""}), sorted(prefixes))
     cursor = after or ("", "")
     pages = sorted({n for n in namespaces if n >= cursor[0]})
     out: list[Named] = []

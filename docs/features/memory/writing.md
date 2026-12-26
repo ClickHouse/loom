@@ -921,8 +921,8 @@ it. `--agent` is required; `--user-id` defaults to `-`.
 Before anything is sent, the command checks every line:
 
 - A line that is not such an object, a key outside that list, a value past a bound, or a
-  `source_trace` the op refuses (one that starts with a marker Loom's own writes stamp)
-  stops the command with exit 2. So does a row with the same `value` as an earlier row but
+  `source_trace` the op refuses (one that starts with a marker Loom's own writes stamp,
+  or holds the marker of a moved row anywhere) stops the command with exit 2. So does a row with the same `value` as an earlier row but
   other fields, since the item's key comes from its text and the later row's fields would
   be lost. The command prints each line's number and what is wrong, never the row's text.
 - A row that repeats an earlier row counts as a duplicate and is not sent. A field given as
@@ -956,7 +956,11 @@ row without them. So when a row carries `valid_to` or a label field, a new impor
 sends the first batch that does as a dry run: a server that answers without applying it stops the command with exit 1 before
 anything is written. A batch that a replica a release behind writes later in the import,
 during a rolling upgrade, stops it the same way, and the checkpoint does not record that
-batch.
+batch. A `--resume` would send that batch again under its key and get the same answer
+back within the key window, so the command lists the lines of the batch's rows that sent
+such a field, which `memory.set` gives the field again once every server applies it, and
+says to delete the checkpoint and run the import again then: the rows already stored
+answer `skipped`.
 
 The checkpoint decides what a run may do. The same import is the same file, server, org,
 namespace, agent and user id, cut into the same batches:

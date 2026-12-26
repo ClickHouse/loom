@@ -33,6 +33,7 @@ from loom_chat_app.audience import Resolution
 from loom_chat_app.lifecycle import Runner, TurnContext
 from loom_chat_app.loom_client import Asker, Step
 from loom_chat_app.progress import Label, label_of, label_text
+from loom_chat_app.renderer import ir
 from loom_chat_app.scheduler import Scheduler
 from loom_chat_app.store.base import Store
 
@@ -768,10 +769,12 @@ async def test_a_resumed_turn_looks_for_its_answer_where_its_progress_message_we
     assert answering is not None
     # The answer reached the asker's direct conversation, and the replica was lost
     # before it recorded where.
-    vars = {"answer": "Fridays.", "omitted": "", "sources": ""}
+    part = (ir.Paragraph((ir.Text("Fridays."),)),)
     target = gone.answer_target(answering)
-    sent = await gone.post(answering, target, "answer", vars, part="answer", place="dm")
-    assert sent is not None and sent.conversation == dm_conversation("member-1")
+    [sent] = await gone.post_parts(
+        answering, target, "answer", [part], {"answer": "Fridays."}, run_id="", place="dm"
+    )
+    assert sent.conversation == dm_conversation("member-1")
     await backend.lapse_leases()
     assert await store.reap(max_attempts=5) == [(tid, "stored")]
     again = await store.pick_stored("replica-a", TTL)
@@ -826,9 +829,11 @@ async def test_a_pass_that_takes_the_progress_message_records_the_direct_convers
         return None
 
     monkeypatch.setattr(store, "add_posted", lost)
-    vars = {"answer": "Fridays.", "omitted": "", "sources": ""}
+    part = (ir.Paragraph((ir.Text("Fridays."),)),)
     target = gone.answer_target(answering)
-    await gone.post(answering, target, "answer", vars, part="answer", place="dm")
+    await gone.post_parts(
+        answering, target, "answer", [part], {"answer": "Fridays."}, run_id="", place="dm"
+    )
     monkeypatch.setattr(store, "add_posted", add_posted)
     await backend.lapse_leases()
     assert await store.reap(max_attempts=5) == [(tid, "stored")]
@@ -976,8 +981,9 @@ async def test_a_replay_that_finds_its_answer_posted_ends_with_one_done_mark(
     # The answer posted, and its replica stopped before the turn settled.
     answering = await store.pick(gone.holder, TTL)
     assert answering is not None
-    vars = {"answer": "Fridays.", "omitted": "", "sources": ""}
-    await gone.post(answering, gone.answer_target(answering), "answer", vars, part="answer")
+    part = (ir.Paragraph((ir.Text("Fridays."),)),)
+    target = gone.answer_target(answering)
+    await gone.post_parts(answering, target, "answer", [part], {"answer": "Fridays."}, run_id="")
     await backend.lapse_leases()
     calls = len(platform.calls)
     await runner.maintain()

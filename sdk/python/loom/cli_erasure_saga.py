@@ -48,9 +48,9 @@ _SEP: Final = "  "
 _ADDED_UNLISTED: Final = "not listed: a receipt lists 500 at most, only rows you read"
 _DOT: Final = " · "
 _STALE: Final = (
-    "This person's words in a selected document or an added row changed since the preview, "
-    "the preview holds an added row you may not read, or Loom no longer holds the preview "
-    "(it is more than 89 days old)."
+    "This preview can no longer be confirmed: a selected document or an added row changed, "
+    "the preview holds an added row you may not read, or the preview expired or was made "
+    "before an upgrade."
 )
 
 
@@ -256,6 +256,11 @@ def _speaker_lines(s: Mapping[str, Any]) -> list[str]:
                 f"titles rewritten {n('titles_rewritten'):,}",
                 f"titles kept {n('titles_kept'):,}",
                 f"decisions deleted {n('decisions_purged'):,}",
+                *(
+                    [f"decisions kept with this person removed {removed:,}"]
+                    if (removed := n("decisions_person_removed"))
+                    else []
+                ),
             ]
         ),
         f"Found after the preview: {n('found_after_preview'):,}{_DOT}not erased (name only, "
@@ -525,6 +530,17 @@ def list_lines(rows: Sequence[Mapping[str, Any]]) -> list[str]:
                         _plural(int(r.get("documents_rewritten") or 0), "document", "documents"),
                         _plural(int(r.get("turns_removed") or 0), "turn", "turns"),
                         _plural(int(r.get("decisions_purged") or 0), "decision", "decisions"),
+                        *(
+                            [
+                                _plural(
+                                    removed,
+                                    "decision kept with this person removed",
+                                    "decisions kept with this person removed",
+                                )
+                            ]
+                            if (removed := int(r.get("decisions_person_removed") or 0))
+                            else []
+                        ),
                     ]
                 )
             )

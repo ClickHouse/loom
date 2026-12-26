@@ -1,12 +1,14 @@
 """The ids a person preview answers in clear and nowhere else: each matched chat member id
 with its display names and current name, the search forms, the upstream ids the request
-may give, and that no stored record of the preview, nor its audit row, holds an id in
+may give, the person keys of the records those ids name, which the record keeps for the
+confirmation, and that no stored record of the preview, nor its audit row, holds an id in
 clear. CH-free."""
 
 from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -672,3 +674,70 @@ async def test_an_unloadable_entity_key_refuses_before_any_stored_id_is_read(
         await _preview(world)
     assert ("S8", "") not in world.reads and ("S10", "") not in world.reads
     assert world.record == {}
+
+
+TRACKER = KnowledgeSource(
+    org=ORG,
+    namespace="eng",
+    name="Tracker",
+    kind="linear",
+    source_id="11111111-2222-4333-8444-000000000003",
+)
+
+
+def _keys_row(world: World, preview_id: str) -> list[str]:
+    """The keys of the record's one person-keys row."""
+    value = world.record[(preview_id, speaker_items.PREVIEW_PERSON_KEYS, "", "")]
+    return list(json.loads(value)["keys"])
+
+
+async def test_the_record_holds_the_keys_the_upstream_ids_name_in_their_sources_streams(
+    world: World,
+) -> None:
+    """Fails when the keys of the records a member id and a tracker id name in the identity
+    stream of a searched source of their kind are not recorded for the confirmation, or
+    when the decisions are matched by other keys than the emails' and those: a decision
+    whose owner a record of the person names would be kept with the person's keys."""
+    world.sources = replace(
+        world.sources,
+        kinds={("eng", "general"): "slack", ("eng", "Tracker"): "linear"},
+        active=(CHAT, TRACKER),
+    )
+    world.linked = {
+        ("eng", "stream:general"): {"U07": ("pk-chat",)},
+        ("eng", "stream:Tracker"): {ANA_UID: ("pk-chat", "pk-tracker"), BEN_UID: ("pk-ben",)},
+    }
+    world.docs = [_thread(), _tracker_issue()]
+    out = await _preview(
+        world,
+        identifiers=_ids(
+            emails=["ana@acme.com"], slack_user_ids=["U07"], upstream_ids=[f"linear:{ANA_UID}"]
+        ),
+    )
+    assert sorted(world.linked_asked) == [
+        ("eng", "stream:Tracker", [ANA_UID]),
+        ("eng", "stream:general", ["U07"]),
+    ]
+    assert _keys_row(world, out.preview_id) == ["pk-chat", "pk-tracker"]
+    # The emails' keys are those S10 read by, drawn once.
+    [keyed] = world.identified_keys
+    assert set(world.keys_read) == {frozenset({*keyed, "pk-chat", "pk-tracker"})}
+
+
+async def test_a_preview_whose_ids_name_no_record_still_writes_the_row(world: World) -> None:
+    """The row marks a record this build wrote: `[]` when no upstream id names a record, and
+    no identity stream is read for an id of no searched source's kind."""
+    world.docs = [_tracker_issue()]
+    out = await _preview(world, identifiers=_ids(upstream_ids=[f"linear:{ANA_UID}"]))
+    assert world.linked_asked == []
+    assert _keys_row(world, out.preview_id) == []
+
+
+async def test_a_failed_identity_stream_read_fails_the_preview(world: World) -> None:
+    """Fails when a failed read counts as no link: the confirmation would store no key of
+    the person's records, and a decision they own would keep them."""
+    world.sources = replace(world.sources, active=(CHAT,))
+    world.linked_fail = True
+    world.docs = [_thread()]
+    with pytest.raises(RuntimeError):
+        await _preview(world, identifiers=_ids(slack_user_ids=["U07"]))

@@ -17,13 +17,13 @@ skipped.
 
 The whole file is checked before anything is sent. A line that is not such an object, a
 key outside that list, a value past a bound, a source trace memory.import refuses (one
-that starts with a marker Loom's own writes stamp), and a row with the same `value` as an
-earlier row but other fields each stop the command, which prints the line's number and
-what is wrong. A row that repeats an earlier row is a duplicate and is not sent; a field
-given as the op's default, such as empty tags, counts as left out. A row whose value,
-tags, source trace or category hold a credential (a token, a private key, a password in
-a link) is held: it is counted, its line is listed, and it is never sent. No row's text
-is printed.
+that starts with a marker Loom's own writes stamp or holds the marker of a moved row),
+and a row with the same `value` as an earlier row but other fields each stop the
+command, which prints the line's number and what is wrong. A row that repeats an
+earlier row is a duplicate and is not sent; a field given as the op's default, such as
+empty tags, counts as left out. A row whose value, tags, source trace or category hold
+a credential (a token, a private key, a password in a link) is held: it is counted, its
+line is listed, and it is never sent. No row's text is printed.
 
 `--dry-run` sends each batch to memory.import as a dry run, which makes every check and
 writes nothing, then prints the rows, the duplicates (repeats in the file, and items the
@@ -41,7 +41,9 @@ checkpoint says was imported to the same server and identity prints that import'
 counts and sends nothing; with the checkpoint deleted, the file is imported again and
 stores nothing new. When a row carries `valid_to` or a label field, the first batch that
 does is sent as a dry run before anything is written: a server that would store the rows
-without it stops the command there.
+without it stops the command there. A later batch a server stores without it stops the
+import unrecorded, and the command lists the lines of that batch's rows that sent such a
+field, and how to import the rest.
 
 Progress and refusals go to standard error. The summary goes to standard output: the
 counts, then the next step, a preview of merges of near-duplicates. `--json` prints one
@@ -649,10 +651,11 @@ def _import_named(content: str | None, *, finished: bool) -> str:
 
 def checkpoint_for(
     args: argparse.Namespace, p: ImportPlan, path: Path, *, org: str, server: str
-) -> Checkpoint:
+) -> tuple[Checkpoint, str]:
     """The import to run: the checkpoint's at `path` when `--resume` continues it, a
     finished one of the same import, or a new one with a new `run_id`; InputError for a
-    checkpoint the run may not start beside or continue."""
+    checkpoint the run may not start beside or continue. Beside it, the import a new one
+    replaces at `path` as the line that says so names it, '' when it replaces none."""
     now = _now()
     fresh = Checkpoint(
         run_id=secrets.token_hex(16),
@@ -685,11 +688,11 @@ def checkpoint_for(
             raise InputError(
                 f"there is no checkpoint {shown} to continue: start the import without --resume"
             )
-        return fresh
+        return fresh, ""
     content = _differs(held, fresh, _SAME_IMPORT)
     if content is None and _differs(held, fresh, _SAME_BATCHES) is None:
         if held.complete or args.resume:
-            return held
+            return held, ""
         raise InputError(
             f"an unfinished import of this file has sent {held.next_batch} of "
             f"{held.batches} batches: continue it with --resume, or delete the checkpoint "
@@ -704,12 +707,7 @@ def checkpoint_for(
             was += " that recorded no batch"
         if args.resume:
             raise InputError(f"the checkpoint {shown} holds {was}: start this one without --resume")
-        print(
-            f"starting a new import: the checkpoint {shown} was of {was}, which this import "
-            "replaces",
-            file=sys.stderr,
-        )
-        return fresh
+        return fresh, was
     if content:
         raise InputError(
             f"the checkpoint {shown} holds {_import_named(content, finished=False)}: finish "
@@ -918,11 +916,30 @@ def _stopped(args: argparse.Namespace, p: ImportPlan, tally: Tally, path: Path) 
     return 1
 
 
+def _stored_without(p: ImportPlan, i: int, path: Path) -> None:
+    """After batch `i` was stored without a field it sent: the lines of its rows that sent
+    one of `PROVED`, which memory.set gives the field again, then the way on. A resume
+    sends the batch again under its key, which the server answers as before within its
+    key window, so the import goes on as a new one that answers the stored rows skipped."""
+    lines = [str(r.line) for r in p.batches[i] if any(f in r.entry for f in PROVED)]
+    if lines:
+        print(
+            f"stored without the field: lines {', '.join(lines)}; once every server applies "
+            "it, set each again with memory.set",
+            file=sys.stderr,
+        )
+    print(
+        f"to import the rest once every server applies it, delete the checkpoint "
+        f"{_escaped(path)} and run the import again: the rows already stored answer skipped",
+        file=sys.stderr,
+    )
+
+
 async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: Path) -> int:
     """The import from where the checkpoint at `path` stopped, recording each batch the
     server answered there before the next is sent."""
     server = server_shown(agent.transport.base_url)
-    cp = checkpoint_for(args, p, path, org=agent.org, server=server)
+    cp, replaced = checkpoint_for(args, p, path, org=agent.org, server=server)
     tally = Tally(Counter(cp.totals), Counter(cp.reasons))
     if cp.complete:
         lines = [f"this file was imported on {utc_minute(cp.updated_at)}:"]
@@ -947,6 +964,12 @@ async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: 
                 f"the checkpoint {_escaped(path)} cannot be written ({why}): "
                 "name another with --checkpoint"
             ) from None
+        if replaced:  # said once the new checkpoint stands in its place
+            print(
+                f"starting a new import: the checkpoint {_escaped(path)} was of {replaced}, "
+                "which this import replaces",
+                file=sys.stderr,
+            )
     for i in range(cp.next_batch, len(p.batches)):
         key = batch_key(cp.run_id, p.file_sha256, i, p.batch_sha256(i))
         answered = await send(agent, args, p, i, dry_run=False, key=key)
@@ -955,6 +978,7 @@ async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: 
         out, applied = answered
         if not applied:
             # Stop unrecorded, with no resume: the next batch would lose the field too.
+            _stored_without(p, i, path)
             finish(args, p, tally, (), complete=False, checkpoint=path)
             return 1
         # A batch is recorded only once answered, so a resume sends an unrecorded batch

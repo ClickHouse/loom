@@ -697,6 +697,15 @@ describe("a GitHub source's edit", () => {
       expect(updateKnowledgeSource).not.toHaveBeenCalled();
     });
 
+    it("reads the boards only of a source that selects one or has board rules", async () => {
+      open(GITHUB);
+      expect(screen.getByRole("group", { name: "Boards of acme/api" })).toBeVisible();
+      expect(inspectKnowledgeSource).not.toHaveBeenCalled();
+      cleanup();
+      open({ ...GITHUB, kind_options: { board_rules: ["Roadmap *"] } });
+      await waitFor(() => expect(inspectKnowledgeSource).toHaveBeenCalledTimes(1));
+    });
+
     it("keeps an item's boards when its pull requests switch moves", async () => {
       const item = { type: "repository", id: "acme/api", owner: "acme", name: "api", boards: [7] };
       const { onClose } = open({ ...GITHUB, items: [item] });

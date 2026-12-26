@@ -168,7 +168,7 @@ async def test_unadopted_decision_waits_for_the_fleet(monkeypatch: pytest.Monkey
     async def no_forget(state: Any, facts: list[dict[str, Any]]) -> Any:
         return facts, set(), set()
 
-    async def write(state: Any, entries: list[Any], entity_types: Any) -> None:
+    async def write(state: Any, entries: list[Any]) -> None:
         written.extend(entries)
 
     async def newest_wins(state: Any) -> bool:

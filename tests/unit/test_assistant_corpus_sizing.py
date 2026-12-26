@@ -1,10 +1,11 @@
 """A corpus deployment sized as docs/operations/assistant.md#sizing-a-corpus-deployment
 says answers a long thread through five rounds of two document reads without wrapping up,
 where the default bounds end the same answer after one round; and an aggregate question
-counts with the SQL tool and cites the statement, in one answer."""
+counts with the SQL tool, charts the rows and cites the statement, in one answer."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import replace
@@ -12,13 +13,18 @@ from typing import Any
 
 import pytest
 
+from server.assistant.app import runtime
+from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain import support as rule
+from server.assistant.domain.answer_set import AnswerSet
 from server.assistant.domain.budgets import WRAP_UP_MESSAGE
+from server.core import request_work
 from server.insights.domain.doc_sets import statement_of
 from server.llm import agent as model
 from server.llm.billing import Usage
+from server.observability.event_args import request_work_columns
 from server.settings import settings
-from tests.unit._assistant_script import NAMESPACE, ScriptedModel, Turn, run_answer
+from tests.unit._assistant_script import NAMESPACE, ORG, ScriptedModel, Turn, run_answer
 
 SOURCE = {"type": "source", "namespace": NAMESPACE, "name": "runbooks", "kind": "web"}
 # A price reference with a rate, so the answer's cost is reserved and projected.
@@ -164,33 +170,50 @@ def test_the_default_bounds_end_the_same_answer_after_one_round(
     assert _fetched(answer) == 1 and len(played.sizes) == 1
 
 
-def test_an_aggregate_question_counts_with_sql_and_cites_the_statement(
+def test_an_aggregate_question_counts_with_sql_charts_the_rows_and_cites_the_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sql = "SELECT count() FROM docs_late"
+    sql = "SELECT toStartOfMonth(created) AS month, count() AS n FROM docs_late GROUP BY month"
     sets = {"late": {"contains": "deploy", "kinds": ["ticket"]}}
     ran = statement_of(sql, sets)
+    hexdigest = hashlib.sha256(ran.encode()).hexdigest()
+    digest = f"sha256:{hexdigest}/{len(ran)}"
     sent: list[str] = []
 
     def tools_answer(name: str, args: dict[str, Any]) -> dict[str, Any]:
         sent.append(name)
         if name == "loom_insights_query":
-            return {"statement": ran, "rows": [[12]], "sql_digest": "sha256:aa", "doc_sets": []}
+            return {
+                "statement": ran,
+                "columns": [{"name": "month", "type": "Date"}, {"name": "n", "type": "UInt64"}],
+                "rows": [["2026-01-01", 5], ["2026-02-01", 7]],
+                "sql_digest": digest,
+                "doc_sets": [],
+            }
         if name == "loom_insights_catalog":
             return {"tables": [{"name": "docs", "columns": [{"name": "source_uri"}]}]}
         return {"memory": {"results": []}, "knowledge": {"results": []}}
 
     monkeypatch.setattr(type(settings), "ch_users_per_statement", lambda _: True)
+    chart = {"receipt": digest, "mark": "bar", "x": "month", "y": "n", "title": "Per month"}
     turns = [
         Turn(calls=[("loom_insights_query", {"sql": sql, "doc_sets": sets})]),
+        Turn(calls=[(CHART_TOOL, chart)]),
         f"Twelve tickets mention a deploy.\n\n```sql\n{ran}\n```",
     ]
+    work = request_work.begin()
+    read = AnswerSet(NAMESPACE, (NAMESPACE,))
+    ticket = runtime.Ticket(
+        ORG, NAMESPACE, "answer-token", 1, "viewer", read, work=work, reader_digest="reader"
+    )
     answer, events = run_answer(
         monkeypatch,
         "how many tickets per month mention a deploy?",
         turns=turns,
         tools_answer=tools_answer,
         reads=_catalogue,
+        ticket=ticket,
+        progress=True,
     )
     assert answer.state is not None and answer.state.corpus
     assert answer.state.planned == ["search.query", "insights.catalog"]
@@ -200,3 +223,17 @@ def test_an_aggregate_question_counts_with_sql_and_cites_the_statement(
     assert [c["verified"] for c in event["citations"]] == [True]
     (counted,) = [s for s in event["steps"] if s["op"] == "insights.query"]
     assert counted["statement"] == ran
+    # The chart plots the query's rows, after the text and before the citations.
+    (charted,) = answer.charts
+    assert (charted.receipt, charted.points) == (digest, 2)
+    assert [(v["x"], v["y"]) for v in charted.spec["data"]["values"]] == [
+        ("2026-01-01", 5),
+        ("2026-02-01", 7),
+    ]
+    objects = [e.get("object") for e in events if isinstance(e, dict)]
+    assert objects.index("loom.text_done") < objects.index("loom.chart")
+    assert objects.index("loom.chart") < objects.index("loom.citations")
+    assert event["charts_dropped"] == []
+    columns = request_work_columns(work)
+    assert columns["out_charts"] == f"{hexdigest[:12]}:bar:2"
+    assert "out_charts_dropped" not in columns

@@ -69,7 +69,7 @@ Let a consented bot read as any member of one group, with no approval of theirs,
 
 Ask for a link a person opens to approve this bot reading as them.
 
-`POST /v1/delegation.consent_link` · MCP `loom_delegation_consent_link` · role `viewer` · idempotent, no replay · audited · not listed under the MCP `all` toolset · experimental
+`POST /v1/delegation.consent_link` · MCP `loom_delegation_consent_link` · role `viewer` · idempotent, no replay · audited · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -107,7 +107,7 @@ Approve the consent a bot's link asks for, from the person's own sign-in session
 
 List the live consents that let bots read as people, each cut to the caller's view of the org: the caller's own, or as an org admin every person's.
 
-`POST /v1/delegation.list` · MCP `loom_delegation_list` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+`POST /v1/delegation.list` · MCP `loom_delegation_list` · role `viewer` · read · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -124,6 +124,13 @@ List the live consents that let bots read as people, each cut to the caller's vi
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `coverage` | `Coverage \| None` | What the read covered and what it may leave out. |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked. |
+| `truncated` | `bool` | True when the answer was shortened. |
+| `cut` | `Cut \| None` | Where the answer was cut, and the call that reads the rest. |
+| `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
+| `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
 | `org` | `str` | The tenant (first element of the identity tuple). |
 | `scope` | `Literal['own', 'org']` |  |
 | `delegations` | `list[DelegationRow]` |  |

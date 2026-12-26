@@ -437,6 +437,50 @@ current manifest). `loom.chat_app.progress_updates_dropped` counts the progress 
 the platform refused or asked the app to wait for; the answer itself never waits on
 them.
 
+## What an answer shows
+
+```yaml
+ui:
+  docs_base_url: https://docs.example.com/loom
+  dashboard_url: https://loom.example.com
+  show_statements: false
+  owner_line: true
+  cost_footer: false
+  help_pointer: "#help"
+```
+
+An answer's Markdown shows in the platform's own blocks, its tables as tables where the
+platform has them, in at most four messages. A longer answer leaves out the end of its
+text, says how many characters it left out and, with `ui.dashboard_url`, links to the
+answer's run in the dashboard; `loom.chat_app.renderer_omissions{kind="answer_cut"}`
+counts these. `kind="block_cut"` counts the messages whose text a platform block cut
+after the answer was split to fit, which drops text with no note: a value above zero is
+a bug in the splitter, worth reporting. A link in the answer stays a link only to the
+host of a source Loom verified, `ui.docs_base_url` or `ui.dashboard_url`; any other
+shows its address as code.
+
+Each source the answer cites and Loom verified gets a number in the text and a line
+under `Sources`:
+
+- `ui.docs_base_url`, such as `https://docs.example.com/loom`: a page of Loom's
+  documentation links to its page there. Empty, the default, shows it with no link.
+- `ui.dashboard_url`, such as `https://loom.example.com`: a document with no link of its
+  own links to its page in the dashboard's library. Empty, the default, shows "(no
+  link)".
+- `ui.show_statements`: a statement the answer ran shows as written, with a comment line
+  per document set it read. Off, the default, it shows as the sentence of what it
+  counted, such as `Counted documents mentioning "freeze" [2]`.
+- `ui.owner_line`: an answer that found nothing names who maintains what it drew on, the
+  steward of its first cited document or else of the home namespace, read with
+  `stewardship.get` acting for the asker. On by default; a read that fails or takes over
+  2 seconds shows "No one was notified." and logs `owner_line`.
+- `ui.cost_footer`: each answer ends with how long it took and what it cost. Off by
+  default.
+- `ui.help_pointer`: an answer that found nothing ends with "For help: `<pointer>`.".
+
+Both URLs must be http or https with no user name, query, fragment or white space, or
+the config is refused with `invalid_value`; a trailing `/` is dropped.
+
 ## Checking what it posts
 
 `chat-app preview` prints the payload the adapter posts for an entry of the message
@@ -444,11 +488,13 @@ inventory, with the entry's example or the values given, and needs no credential
 network call:
 
 ```bash
-chat-app preview answer --adapter slack --var 'answer=Deploys freeze on Fridays [1].'
+chat-app preview answer --adapter slack --var 'answer=Deploys freeze on Fridays [doc:calendar.md].'
 chat-app --config /etc/loom-chat-app/config.yaml preview unmapped
 ```
 
 Without `--adapter` it uses the config's adapter. An unknown adapter, entry or var exits 1.
+The answer prints as `{"parts": [...]}`, one payload per message, its marker numbered
+against the example's one cited document.
 
 ## Readiness
 
