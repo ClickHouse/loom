@@ -1759,6 +1759,7 @@ _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
     "loom-blacklist",
+    "loom-sweep",
     "loom-archive",
     "loom-overlay-parse",
     "loom-overlay-bind",

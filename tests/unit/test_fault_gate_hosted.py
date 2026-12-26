@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import inspect
+import os
 import re
 import subprocess
 import sys
@@ -121,9 +122,12 @@ def test_the_gate_imports_without_pytest() -> None:
         "from scripts.gates.testsupport.fault_gate import image\n"
         "image.imports()\n"
     )
+    # The image's path (deploy/fault-proxy/Dockerfile): the tree, then the Python SDK.
+    path = os.pathsep.join([str(paths.REPO_ROOT), str(paths.REPO_ROOT / "sdk" / "python")])
     done = subprocess.run(
         [sys.executable, "-c", code],
         cwd=paths.REPO_ROOT,
+        env={**os.environ, "PYTHONPATH": path},
         capture_output=True,
         text=True,
         timeout=300,

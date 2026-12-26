@@ -3974,10 +3974,12 @@ settings:
   # `method` row by it, and `hnsw` or `ivf` by the scan: no build begins from it. [live]
   # vector_method_default_documents: "hnsw"
 
-  # The default vector search method of memories: `exact` or `codes_first` (exact on a
-  # table without a codec). The main fact leg reads codes first unless it is `exact`,
-  # and the write-time conflict check's candidate read takes it for a namespace with no
-  # `method` row. [live]
+  # The default vector search method of memories: `exact`, `codes_first` (exact on a
+  # table without a codec) or `hnsw` (`hnsw` once every live process serves it). A
+  # memory search and the write-time conflict check's candidate read rank a scope with
+  # no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace
+  # whose `method` row says `hnsw`. The main fact leg reads codes first unless it is
+  # `exact`. [live]
   # vector_method_default_memory: "codes_first"
 
   # The default vector search method of a code branch's chunks, summaries and answers:
@@ -7433,7 +7435,8 @@ settings:
   # Comma-separated path regexes the FastAPI instrumentation opens no span for (health
   # polls). "" = instrument every path but the sign-in routes (/oauth/, /v1/connect/ and
   # /worker-connect/), which are always left out: their URLs carry codes. Call spans (an
-  # HTTP op or an MCP `tools/call`) are still recorded on an excluded path. [restart]
+  # HTTP op or an MCP `tools/call`) are still recorded on an excluded path; any other
+  # span that would start a trace there, such as an outbound call, is dropped. [restart]
   # otel_excluded_urls: "/v1/health"
 
   # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned

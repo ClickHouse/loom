@@ -21,6 +21,7 @@ import pytest
 
 from server.auth import authz, machines
 from server.auth import context as auth_ctx
+from server.core import instances
 from server.core.ch import current_query_tag, query_tag, sequential_reads_active
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.core.log_every import LogEvery
@@ -219,7 +220,7 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         return await fleet_at(None, migration)
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     return asked
 
 
@@ -1087,7 +1088,7 @@ async def test_a_code_refs_write_waits_for_the_code_refs_gate(
         cached.append(migration)
         return False
 
-    monkeypatch.setattr(machines, "fleet_at_cached", behind)
+    monkeypatch.setattr(instances, "fleet_at_cached", behind)
     with pytest.raises(OverloadedError) as waiting:
         await _entity(name="customer", code_refs=[])
     assert waiting.value.extra["reason"] == "rollout_incomplete"

@@ -24,7 +24,7 @@ import server.auth.authz as authz
 from server.auth import reach
 from server.auth.authz import Role, check_authorized
 from server.auth.jwt import AuthInfo
-from server.core import leases, rmt_carry
+from server.core import instances, leases, rmt_carry
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     BadConfigError,
@@ -6137,7 +6137,6 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
     projection lists the people after the first until the probe's bound of 2 s ends, then
     answers the hours of the people it read, scaled to the account, as an estimate, not a
     floor. It never lists the store's users again nor the first person's month."""
-    from server.auth import machines
     from server.clients import _vendor
     from server.knowledge.app import extractors
 
@@ -6158,7 +6157,7 @@ def test_a_dry_run_of_an_account_projects_its_transcription_within_the_probe_s_b
         account_store.add_meeting(user, meeting | {"duration": 60})
     account_store.latency_s = 0.1
     monkeypatch.setattr(_vendor, "draw", _no_draw)
-    monkeypatch.setattr(machines, "fleet_state_cached", _fleet_state)
+    monkeypatch.setattr(instances, "fleet_state_cached", _fleet_state)
     monkeypatch.setattr(extractors, "media_route", _route)
     monkeypatch.setattr(settings, "knowledge_source_probe_timeout_s", 2.0)
     body = _add_account(ACCOUNT | {"transcribe": True}, dry_run=True)
@@ -6279,7 +6278,7 @@ def test_a_platform_admin_s_read_narrowed_to_an_audience_shows_no_mirrored_progr
     monkeypatch.setattr(mirrors, "live_mirror", live_mirror)
     monkeypatch.setattr(source_passes.request_work, "mark_mirrored", lambda: True)
     monkeypatch.setattr(source_passes.source_store, "read_states", mirror_states)
-    monkeypatch.setattr(source_passes.machines, "fleet_at_cached", nothing_recorded)
+    monkeypatch.setattr(source_passes.instances, "fleet_at_cached", nothing_recorded)
     monkeypatch.setattr(authz, "is_platform_admin", lambda _auth: True)
     _retirement_reads(monkeypatch)  # inspect reads a mirrored source's retirements too
     listed = KnowledgeSourceListInput(org=ORG, namespace=NS)

@@ -504,6 +504,36 @@ that fails also raises [LoomWorkerFailing](#loomworkerfailing); one whose passes
 or never end, raises only this alert: look for a pass held at its deadline or a process
 that stopped running it.
 
+## LoomTraceOrphans
+
+A process exported trace roots in the last hour that no request, worker pass or registered
+origin opened, for 15 minutes. Each entry point opens one root span and names its origin in
+`loom.root` (an HTTP op, an MCP tool call, a chat answer, a worker pass, a live leg, a CLI
+command or one unit of background work); any other root is an orphan, whose spans show
+apart from the work that caused them. The count is per process: each process counts the
+roots it exported and the rule fires per `instance`. A server process shows the same count
+as `trace_orphans` on its `/v1/health`. Workers in a child process
+(`LOOM_WORKERS_PROCESS=child`, the default) answer no `/v1/health`: their count shows only
+as that process's `loom.health.problems` and `loom.trace.orphan_roots` series. Work that
+can touch private sources runs untraced and is never counted.
+
+First step: in the backend the configured trace exporter sends to, filter the last hour's
+spans on `loom.trace.orphan = true` and group them by span name and instrumentation scope.
+With the ClickHouse traces table, for example:
+
+```sql
+SELECT SpanName, ScopeName, count()
+FROM default.otel_traces
+WHERE SpanAttributes['loom.trace.orphan'] = 'true' AND Timestamp > now() - INTERVAL 1 HOUR
+GROUP BY 1, 2
+ORDER BY 3 DESC
+```
+
+The fix is in code: the span name and scope name what opened the orphan, which needs a root
+of its own or to run untraced. File an issue naming the span. Raise
+`alerts.prometheusRule.traceOrphansThreshold` to silence a known orphan while its fix
+waits; the alert clears an hour after the last one.
+
 ## LoomAuditVerifyBehind
 
 Audit rows older than four hours are not verified yet, for 30 minutes. The runbook is in

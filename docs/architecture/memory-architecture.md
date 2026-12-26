@@ -924,13 +924,18 @@ it leaves a locked or pinned one, and one only a person may change
 and the batch path before it stamps the earlier row. A write that names its row (`memory.update`,
 `memory.delete`, `conflicts.resolve`, `memory.dedup_resolve`, `memory.consolidate`,
 `memory.restore`) never asks, and neither does a keep in review of a session memory in
-the writer's own namespace (`apply_refines(by_decision=True)`, recorded as
-`kept_in_review`): the listing showed the caller every row the keep retires that its
-read scope covers, so its decision names them. A token narrowed below the namespace
-also retires the rows of the capture's writer outside that scope, which it was not
-shown. A pin, a lock or a definition still refuses it. An accepted `supersedes`
-suggestion does not ask either (`decision_supersede.supersede_keys(chosen=...)`,
-[link suggestions](#link-suggestions)): the card showed the acceptor both decisions.
+the writer's own namespace for each row it replaces that the caller's label scope admits
+(`apply_refines(decided=...)`, recorded as `kept_in_review`): the keep is the caller's
+decision on those rows, whether or not the listing named them. A token narrowed below
+the namespace also retires the rows of the capture's writer outside its read scope, and
+the listing names only the first few rows a keep replaces. For a replaced row the label
+scope hides, the keep reads its standing, retires it only when that standing does not
+outrank the kept row, and otherwise leaves it live and flags the pair for review. When
+the label scope cannot be read, the keep reads the standing of every row it replaces,
+and the answer's `degraded` names `memory: label_scope_unread`. A pin, a lock or a
+definition still refuses it. An accepted `supersedes` suggestion does not ask either
+(`decision_supersede.supersede_keys(chosen=...)`, [link suggestions](#link-suggestions)):
+the card showed the acceptor both decisions.
 
 - **The order** is the trust rank term's (`memory/domain/standing.py`, from
   `probation.TRUST_CLASS_SQL`): `asserted` and `observed`, then `extracted` and `derived`,
@@ -1824,12 +1829,12 @@ and shared duplicate selection by phrase completion.
    concurrently. Across several unordered namespaces, private ones are searched first
    and public ones only when no private hit clears the relevance floor.
 
-   | Leg              | Module                       | Reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-   | ---------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | fact             | `fact_sql.py`                | One statement per namespace over each row's newest version in `memory_embeddings`, kept by a set of each identity's highest version rather than `FINAL` ([head test](clickhouse.md#the-fact-legs-head-test)): identity columns in `PREWHERE`, the head test and row state in `WHERE`, a `cosineDistance` order with no vector index (exact, or [codes first, then a full-precision rescore](clickhouse.md#vector-storage) where codes-first reads apply), rank computed beside it. |
-   | lexical and BM25 | `lexical.py`, `side_legs.py` | `hasAnyTokens` over the lowercase, stem and lemma columns, through their text indexes in the lexical pool, which reads its page's rows above the cut by key and ranks every row at the cut's score by distance, codes first where the codes apply; Okapi BM25 from `memory_term_freq` / `memory_doc_stats` plus rows newer than the refresh mark.                                                                                                                                  |
-   | verbatim chunks  | `chunks.py`                  | `memory_chunks`: a stage-1 candidate read, then one keyed stage 2 with neighbour windows.                                                                                                                                                                                                                                                                                                                                                                                          |
-   | records          | `side_legs.py`               | `memory_records`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+   | Leg              | Module                       | Reads                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+   | ---------------- | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+   | fact             | `fact_sql.py`                | One statement per namespace over each row's newest version in `memory_embeddings`, kept by a set of each identity's highest version rather than `FINAL` ([head test](clickhouse.md#the-fact-legs-head-test)): identity columns in `PREWHERE`, the head test and row state in `WHERE`, a `cosineDistance` order (exact, or [codes first, then a full-precision rescore](clickhouse.md#vector-storage) where codes-first reads apply, or over the keys a graph proposed: [vector methods](#vector-methods-of-memory-scopes)), rank computed beside it. |
+   | lexical and BM25 | `lexical.py`, `side_legs.py` | `hasAnyTokens` over the lowercase, stem and lemma columns, through their text indexes in the lexical pool, which reads its page's rows above the cut by key and ranks every row at the cut's score by distance, codes first where the codes apply; Okapi BM25 from `memory_term_freq` / `memory_doc_stats` plus rows newer than the refresh mark.                                                                                                                                                                                                    |
+   | verbatim chunks  | `chunks.py`                  | `memory_chunks`: a stage-1 candidate read, then one keyed stage 2 with neighbour windows.                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+   | records          | `side_legs.py`               | `memory_records`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
    Every chunk statement excludes a known parent that the read would not serve, using
    the canonical memory row's status and time predicates. The parent match includes
@@ -1945,6 +1950,77 @@ ranking](../concepts/retrieval-and-ranking.md).
 **Why the priors are capped.** Real embedders produce a narrow cosine band. A confidence
 term plus a tag boost can exceed the gap between a good and a mediocre match.
 `LOOM_MEMORY_PRIOR_CAP` bounds the group, so a prior only reorders near-ties.
+
+### Vector methods of memory scopes
+
+The fact statement ranks a scope by the namespace's memory vector method
+(`methods.method_for`; `server/memory/app/retrieval/memory_vector_leg.py`): its memory
+`method` row, else `LOOM_VECTOR_METHOD_DEFAULT_MEMORY`. `exact` and `codes_first` scopes
+are ranked by the scan of `memory_embeddings`, which reads the codes first by the class
+default and the table's patch parts (`patch_parts.fact_codes_first`); coverage names the
+scan as the statement reads it. A scope whose method row says `hnsw` and whose graph is
+ready and vouched for is ranked from its graph in
+[`memory_vectors`](clickhouse.md#the-memory-vector-index):
+
+1. The graph read takes the nearest rows of the scope's partition, of either leg (a
+   memory's value vector and its key vector), twice `vector_hnsw_rescore_multiplier`
+   per row of the fact statement and four at least, as a key's two rows can both be
+   among them, at most `vector_index_candidate_ceiling`, and folds them into one
+   candidate per memory key at the nearer of its rows' distances. The statement holds
+   four rows per row of the search's pool, at least 60, so at the defaults (8 and
+   1,000) a search whose statement holds 60 rows asks for 960 candidates, and a
+   standard search of ten (a pool of 30) is clamped to 1,000. The statement orders by the
+   value distance, so a key row adds a row to a page only where the read missed that
+   memory's value row ([two legs](clickhouse.md#the-memory-vector-index)).
+2. The fact statement ranks those keys' rows of `memory_embeddings`, the keys in its
+   identity `PREWHERE` and in the set its [head test](clickhouse.md#the-fact-legs-head-test)
+   reads, with the scan's rank expression, order and limit and every term of the
+   request. So only a key's live head is served: a key an old version proposed is
+   ranked by its head, or left out when it has none, and filters and label removals
+   the graph cannot see still decide. A scope's page moves with its method only where
+   the candidates leave a row out. The keys are bound to that statement alone.
+3. A page shorter than the statement's limit, from a graph that gave every candidate it
+   was asked for, is read again by the scan, named `filtered` (`permission` under label
+   removals alone). The index keeps a version whose `valid_to` or `expires_at` passed,
+   and a dead version until the audit, so such a page is no fault of the graph: it is
+   not noted in `degraded`, and the next search reads the graph again. A read clamped
+   to the ceiling whose keys leave the page short falls back the same way.
+
+The scan serves instead, and coverage names the leg's reason (`coverage.legs[].vector`),
+when the request's mode ranks by more than the vector distance, it widens the statuses
+or types, or it reads a readable shadow (`filtered`); when the graph is not built
+(`building`), nothing vouches for it (`unverified`) or a read of it failed in the last
+30 seconds (`failed`); when the statement's rows pass half
+`vector_index_candidate_ceiling`, which a read whose candidates are half key rows cannot
+fill (`page_size`: a pool above 125 at the defaults), or the rows the candidates rescore
+pass the bound (`merging`); when the label removals the request does
+not hold keep less than `vector_filter_postfilter_min_share` of the scope's rows
+(`permission`); and when the request's filters, with those removals, keep less than
+that (`filtered`). The base of both shares is the scope's value rows in the index, the
+rows its graph proposes from: one count of the partition's `leg` column, shared by
+every search of the scope. One count of the heads the removals keep is shared by every
+set of filters searched under the same removals, and one of the heads the filters and
+removals keep by the searches that send the same filters. The last takes the filters in
+its `WHERE`, so the primary key narrows it to the granules of the request's agent, user
+or session, and is not read under removals that already keep too little. Each count is
+kept a minute whatever the query, and a process sends one at a time: searches that miss
+it while it runs wait for its answer. A count fails after a quarter second rather than
+stop where it is: the table's sort key leads with the agent, the user and the session,
+so a stopped count would hold the rows of those that sort first. Such a share is
+unknown, kept a minute too: the graph serves with the larger candidate count below,
+and a page left short falls to the scan. A count that fails otherwise, or a scope with
+no index row, gives no share, and the scan serves, named `filtered` (`permission` under
+removals alone). Under filters or removals that keep more, the read asks for
+`vector_filter_fetch_multiplier` times the candidates. `unverified` and `failed` are
+also noted in `degraded`. Coverage and `degraded` name the plan of each namespace's own
+fact statement: the supplemental legs of a search (its sub-queries and set-expansion
+phrases) and a pass merged into its answer (the quality recipe's retry) search the same
+namespaces and record nothing. A scope whose `hnsw` is the
+class default, with no method row, has no graph and is ranked by the scan with no
+reason. A namespace admin sets the memory `method` row with `knowledge.vector_search_set`
+and `vector_class` `memory`, which queues the graph's build for `hnsw`
+([vector index methods](vector-index-methods.md#setting-a-method)). A search at a past
+record time runs its own statement over the versions held then and reads no graph.
 
 ### Raw turns beside memories
 

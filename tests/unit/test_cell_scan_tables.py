@@ -104,6 +104,7 @@ _DATA_TABLES = frozenset(
         "loom.decision_proposals",
         "loom.decision_reviews",
         "loom.decision_sources",
+        "loom.decision_strata",
         "loom.delete_version_checks",
         "loom.derived_facts",
         "loom.discussion_turns",

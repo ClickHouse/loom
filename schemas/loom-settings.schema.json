@@ -8400,7 +8400,7 @@
         "otel_excluded_urls": {
           "default": "/v1/health",
           "type": "string",
-          "description": "Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). \"\" = instrument every path but the sign-in routes (/oauth/, /v1/connect/ and /worker-connect/), which are always left out: their URLs carry codes. Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an excluded path."
+          "description": "Comma-separated path regexes the FastAPI instrumentation opens no span for (health polls). \"\" = instrument every path but the sign-in routes (/oauth/, /v1/connect/ and /worker-connect/), which are always left out: their URLs carry codes. Call spans (an HTTP op or an MCP `tools/call`) are still recorded on an excluded path; any other span that would start a trace there, such as an outbound call, is dropped."
         },
         "otel_exporter": {
           "default": "",
@@ -10637,10 +10637,11 @@
           "default": "codes_first",
           "enum": [
             "exact",
-            "codes_first"
+            "codes_first",
+            "hnsw"
           ],
           "type": "string",
-          "description": "The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). The main fact leg reads codes first unless it is `exact`, and the write-time conflict check's candidate read takes it for a namespace with no `method` row."
+          "description": "The default vector search method of memories: `exact`, `codes_first` (exact on a table without a codec) or `hnsw` (`hnsw` once every live process serves it). A memory search and the write-time conflict check's candidate read rank a scope with no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace whose `method` row says `hnsw`. The main fact leg reads codes first unless it is `exact`."
         },
         "vector_method_default_other": {
           "default": "codes_first",

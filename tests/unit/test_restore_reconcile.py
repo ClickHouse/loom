@@ -5072,6 +5072,8 @@ def _owed_held_heads(
             return []
         if "sha FROM loom.knowledge_deliveries" in sql:  # the heads name no original
             return []
+        if "octet_length(v)" in sql:  # no name longer in bytes than in characters
+            return []
         assert "FROM loom.knowledge_heads h " in sql
         before = args[-1] if "h.committed_at < " in sql else None
         head = {"namespace": "legal", "tags": ["source:plans"], "blob_path": ""}

@@ -43,13 +43,13 @@ def scenario() -> str:
 def marks(monkeypatch: pytest.MonkeyPatch, *, on: bool = True) -> None:
     """Every live replica past every migration (`on`), or none read: this process sends no
     heartbeat, so the fleet read answers what the test sets."""
-    from server.auth import machines
+    from server.core import instances
 
     async def state(ch: Any, migration: int) -> bool | None:
         return True if on else None
 
-    monkeypatch.setattr(machines, "fleet_state", state)
-    machines._fleet.clear()
+    monkeypatch.setattr(instances, "fleet_state", state)
+    instances._fleet.clear()
 
 
 class EvidenceModel:

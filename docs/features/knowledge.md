@@ -6499,7 +6499,7 @@ no longer, answers 409 `not_held`; a preview whose counts changed since answers 
 one whose audit row cannot be written answers 503 `BACKEND_UNAVAILABLE` and confirms nothing.
 A call, the preview included, answers 503 `OVERLOADED` while a refresh writes the
 catalogue's state (`retry_after_s` 5), and with `reason: "state_unreadable"` for a state row a
-later build wrote.
+later build wrote. Both are `retryable`: send the same call again after `retry_after_s`.
 
 In the dashboard, the live source page lists each held partition with its counts and a
 **Confirm** that shows the preview before it confirms. A partition held for an hour fires the

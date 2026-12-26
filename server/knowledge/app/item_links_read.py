@@ -41,13 +41,13 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from server.auth.context import current_auth
 from server.auth.fanout import namespaces_to_search
 from server.auth.gateway import is_end_user
-from server.auth.machines import fleet_at_cached
 from server.code.domain import units
 from server.core import ch_params, cursor_envelope, cursors, label_scope, naming, request_work
 from server.core.background import bounded_gather
 from server.core.ch import plain_reads, query_step_tag, query_tag
 from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
+from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
 from server.core.read_envelope import (
     Applied,

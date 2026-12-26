@@ -23,12 +23,12 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from server.auth import reach
-from server.auth.machines import fleet_at_cached
 from server.core import request_work
 from server.core.background import bounded_gather
 from server.core.ch import plain_reads, query_tag
 from server.core.diagnostics import private_work
 from server.core.errors import LoomServerError, ValidationError, error_code
+from server.core.instances import fleet_at_cached
 from server.core.read_envelope import Applied, LegCoverage, NextCall, audience_marked
 from server.core.request_work import ms_since
 from server.identity.app.namespace_ontology import load_relations, load_relations_of

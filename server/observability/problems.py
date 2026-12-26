@@ -217,6 +217,9 @@ class HealthState:
     # Audit rows this process could not write, by event type
     # (`audit.stats()["by_event_type"]`); None = not a server process.
     audit_dropped: Mapping[str, int] | None = None
+    # Trace roots this process exported in the last hour that no entry point or registered
+    # origin opened (`roots.orphan_roots_last_hour()`); None = no trace census here.
+    trace_orphans: int | None = None
     # Each model endpoint host this process called over plain HTTP or with no key in the
     # last hour, with the worse of the two: `plain_http` or `keyless`
     # (`endpoint_posture.observed()`). Empty before boot.
@@ -1936,6 +1939,32 @@ def _audit_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _trace_problems(st: HealthState) -> list[Problem]:
+    """One `trace_orphans` warning while this process exported trace roots, in the last
+    hour, that no entry point or registered origin opened. A `warn`: every request was
+    served. `/v1/health` answers anyone, so it names a count, never a span or a tenant."""
+    n = st.trace_orphans or 0
+    if n <= 0:
+        return []
+    noun = "trace root" if n == 1 else "trace roots"
+    return [
+        Problem(
+            "trace_orphans",
+            "warn",
+            f"This process exported {n} {noun} in the last hour that no request, worker "
+            "pass or registered origin opened: their spans show apart from the work that "
+            "caused them.",
+            "Find them in the trace store your exporter writes to (otel_exporter: the "
+            "ClickHouse otel_traces table or the OTLP endpoint), by the span attribute "
+            "`loom.trace.orphan` = true; the span name and instrumentation scope name the "
+            "code that opened them, which needs a root or to run untraced. The count is "
+            "this process's; LoomTraceOrphans fires on it above the chart's "
+            "traceOrphansThreshold and clears an hour after the last one.",
+            source="runtime",
+        )
+    ]
+
+
 # Hosts the `egress_refused` message names at most; the rest are counted.
 _EGRESS_NAMED = 5
 # What a ledger row's mode says happened to the call.
@@ -2214,6 +2243,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _hidden_text_problems(st)
         + _out_of_date_problems(st)
         + _audit_problems(st)
+        + _trace_problems(st)
         + _model_endpoint_problems(settings, st)
         + _rerank_problems(settings)
         + _egress_problems(settings, st)

@@ -149,14 +149,13 @@ from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, Literal, overload
 from uuid import UUID
 
-from server.auth import machines
 from server.auth.directory import ClassificationUnavailable
 from server.clients import _vendor, gdrive, upstream_draw
 from server.clients._checked_access import Credential
 from server.code.app.index import repo_registry, shards
 from server.code.app.index.pass_budget import PassBudget, rotate_to
 from server.code.domain.index.repos import require_registry_read
-from server.core import leases, org_quota, org_registry, source_context, upstream_budget
+from server.core import instances, leases, org_quota, org_registry, source_context, upstream_budget
 from server.core.ch import query_tag, sequential_reads
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.document_formats import MEDIA_FORMATS
@@ -2261,7 +2260,7 @@ async def rolling_turn(src: KnowledgeSource, detail: Mapping[str, Any], turn: Tu
         if detail.get(rolling.SINCE_KEY):
             turn.kind_state.update(rolling.cleared())
         return
-    if not await machines.fleet_at_cached(GDRIVE_ROLLING_MIGRATION):
+    if not await instances.fleet_at_cached(GDRIVE_ROLLING_MIGRATION):
         return
     turn.rolling, keys = rolling.clock(
         detail,

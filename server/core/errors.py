@@ -255,6 +255,9 @@ class ValidationError(LoomServerError):
     audience grants, and `public_grant_restricted` for `public` on a restricted
     repository; nothing was written. A list of more than 16 audience grants, or an entry
     empty or past 140 characters, fails the input model and carries no reason.
+    `knowledge.suites.decision_sample` answers it for a `draw` with `reason` `window` for an
+    item-time window that is empty or wider than 366 days, and `unknown_source` with
+    `source` for a source name the namespace does not hold; nothing was written.
     `live.query` answers it with `reason` `limit_exceeded`, `setting`
     `live_query_max_calls` and `limit` for a request with more calls than that setting
     allows; nothing was run. A page read of a `live.query` handle answers it with `reason`
@@ -1415,6 +1418,8 @@ class PreconditionFailedError(LoomServerError):
     was rewritten or removed; and a `cancel_job` of an undo with `reason:
     "undo_not_cancellable"`: wait for it to end, then import the archive again to bring
     its documents back. Nothing was written.
+    `knowledge.suites.decision_sample` answers a `draw` with `reason: "task_open"` and the
+    open task's `task_id` while the namespace has an open task: close it first.
     Any other op that answers it names the precondition in its own description, and the
     message says which one failed."""
 
@@ -2218,7 +2223,11 @@ class OverloadedError(LoomServerError):
     `knowledge.suites.publish` while a live replica runs a build that serves no suite, or
     that drops or does not check what the publish carries (a document selection, the
     requirement, a case's pin), its text naming what that replica lacks (`retry_after_s`
-    30; nothing was written); a write
+    30; nothing was written); a `knowledge.suites.decision_sample` `draw` or `close` while
+    a live replica lacks the decision strata table (`reason: "rollout_incomplete"`,
+    `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written), and a
+    `draw` while another draw of the namespace holds its claim (`reason: "draw_busy"`,
+    `retry_after_s` 5; nothing was written); a write
     that waits until every live replica runs its build (`reason: "rollout_incomplete"`,
     `retry_after_s` 30, the text `machines.ROLLOUT_INCOMPLETE`; nothing was written): a
     source rule or control, a source card, a `github` source's repository item `boards`
@@ -2682,12 +2691,15 @@ RUN_LABEL_UNAVAILABLE_TEXT = (
 
 
 class DerivationPendingError(BackendUnavailableError):
-    """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: the record of the run's reads,
-    or the label state of a namespace the write read, could not be read, so the write's
-    label is unknown and nothing was stored. Retryable after `retry_after_s`, but for a
-    person's write from a run that lost reads, into a namespace that labels people's
-    writes (`run_incomplete`): that one passes only from a new run (the message says so),
-    so it carries no retry hint and is classed `configuration`, which no SDK resends."""
+    """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: what the write's label is
+    built from could not be read (the record of the run's reads, the label state of a
+    namespace the write read, an item it names, a grant to everyone, a personal
+    collection's owner or the writer's reach on a namespace), so the write's label is
+    unknown and nothing was stored. Retryable after `retry_after_s`, but for a person's
+    write, into a namespace that labels people's writes, from a run that lost reads, that
+    continues one or that cites one (`run_incomplete`): that one passes only from a new run
+    that neither continues nor cites such a run (the message says so), so it carries no
+    retry hint and is classed `configuration`, which no SDK resends."""
 
     def __init__(self, message: str, *, run_incomplete: bool = False) -> None:
         if not run_incomplete:
@@ -2696,7 +2708,9 @@ class DerivationPendingError(BackendUnavailableError):
         super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
         self.extra["category"] = "configuration"
         # No resend passes, so the row's retry step does not apply.
-        self.extra["next_step"] = "Begin a new run for this write."
+        self.extra["next_step"] = (
+            "Write from a new run that neither continues nor cites a run that lost reads."
+        )
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):

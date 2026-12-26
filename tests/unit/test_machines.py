@@ -25,7 +25,7 @@ from server.auth import (
     pg_machines,
     revocation,
 )
-from server.core import grant_cache
+from server.core import grant_cache, instances
 from server.core.errors import BackendUnavailableError
 from tests.unit.clock_fake import ManualClock
 from tests.unit.oauth_store_fake import MemoryOAuthStore, oauth_app
@@ -1655,16 +1655,16 @@ def test_the_cached_fleet_keeps_each_migrations_answer_and_no_failed_read(
         return answers[migration]
 
     def ask(migration: int) -> bool:
-        return asyncio.run(machines.fleet_at_cached(migration))
+        return asyncio.run(instances.fleet_at_cached(migration))
 
     monkeypatch.setattr(ttl_cache.time, "monotonic", clock.monotonic)
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
     assert (ask(305), ask(305), ask(306), ask(306)) == (True, True, False, False)
     assert reads == [305, 306, 306]
     answers[306] = False
     assert (ask(306), ask(306)) == (False, False)
     assert reads == [305, 306, 306, 306]
-    clock.advance(machines.FLEET_CACHE_S)
+    clock.advance(instances.FLEET_CACHE_S)
     assert ask(305) is True and reads[-1] == 305
 
 
@@ -1682,8 +1682,8 @@ def test_the_cached_fleet_state_tells_a_fleet_behind_from_one_not_read(
         return answers[migration]
 
     def ask(migration: int) -> bool | None:
-        return asyncio.run(machines.fleet_state_cached(migration))
+        return asyncio.run(instances.fleet_state_cached(migration))
 
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
     assert (ask(305), ask(305), ask(306), ask(306)) == (False, False, None, None)
     assert reads == [305, 306, 306]

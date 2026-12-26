@@ -25,6 +25,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from server.core import instances
 from tests.integration import _in_process
 from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     LiveTargets,
@@ -451,7 +452,6 @@ async def test_a_full_catalogue_commits_inside_its_state_lease_block(
     """Fails when a commit of PUT_ROWS_MAX records outlasts COMMIT_WORK_S, the part of the
     state lease's block left once put_records has waited for the kind's lease: such a
     commit is cut on every refresh with part of its records written."""
-    from server.auth import machines
     from server.core import keyed_hash
     from server.knowledge.app import entity_catalog, item_links_write
     from server.knowledge.domain.catalogue_declaration import CatalogueDeclaration
@@ -463,7 +463,7 @@ async def test_a_full_catalogue_commits_inside_its_state_lease_block(
         return True
 
     # The record writers' gates are their own tests'; a test key keeps the deployment's out.
-    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(instances, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)

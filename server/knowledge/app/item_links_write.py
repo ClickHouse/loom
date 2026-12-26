@@ -32,7 +32,7 @@ from datetime import datetime
 from itertools import batched, chain
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
-from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at_cached, fleet_state, rollout_refusal
+from server.auth.machines import ROLLOUT_INCOMPLETE, rollout_refusal
 from server.code.domain import pr_links
 from server.core import label_scope, rmt_carry
 from server.core.ch import decision_reads, get_client, query_step_tag, sequential_reads
@@ -40,6 +40,7 @@ from server.core.ch_errors import retry_may_pass
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import OverloadedError
 from server.core.hashing import as_valid_unicode
+from server.core.instances import fleet_at_cached, fleet_state
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.domain import relations
 from server.identity.domain.relations import RelationIndex
@@ -277,7 +278,7 @@ def applied_digests(own: SourceProfile, applied: SourceProfile) -> dict[str, str
 
 async def links_open() -> bool:
     """True once every live replica runs the link writers (LINK_WRITE_MIGRATION), read at
-    most once per `machines.FLEET_CACHE_S` per process; False on any read error
+    most once per `instances.FLEET_CACHE_S` per process; False on any read error
     (`fleet_at` fails closed)."""
     return await fleet_at_cached(LINK_WRITE_MIGRATION)
 
@@ -297,7 +298,7 @@ async def may_hold_rows() -> bool:
 
 async def served_open() -> bool:
     """True once every live replica derives from the text a read serves
-    (SERVED_TEXT_MIGRATION), read at most once per `machines.FLEET_CACHE_S` per process;
+    (SERVED_TEXT_MIGRATION), read at most once per `instances.FLEET_CACHE_S` per process;
     False on any read error (`fleet_at` fails closed). From then on a record without the
     `text` part, which every derive of this build stamps, reads behind (`with_text`), so
     the sync's catch-up and a catch-up lap derive again every item an earlier build

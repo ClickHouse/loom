@@ -40,9 +40,9 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from server.auth.machines import fleet_at_cached
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, parse_iso_aware
+from server.core.instances import fleet_at_cached
 from server.knowledge.app import document_state, hold_release, source_controls
 from server.knowledge.app.hold_release import Verdict
 from server.knowledge.domain import slack as slack_domain

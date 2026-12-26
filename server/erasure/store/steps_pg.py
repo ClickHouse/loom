@@ -134,7 +134,7 @@ from server.erasure.domain.scopes import (
     WRITER,
     parse_session_scope,
 )
-from server.erasure.store import memory_names
+from server.erasure.store import memory_names, pg_spellings
 from server.erasure.store.mutations import current_doc_filter, doc_filter_sql
 from server.erasure.store.predicates import (
     ERASED_RELEASED,
@@ -1121,7 +1121,7 @@ async def held_unpublished_heads(
     if not names:
         return []
     args: list[Any] = [org, names, list(tags), list(uris), list(prefixes)]
-    mine, theirs, wrote = "true", "false", "lower(h.user_id) = ANY($6::text[])"
+    mine, theirs, wrote = "true", "false", f"{pg_registry.folded('h.user_id')} = ANY($6::text[])"
     users_delivery = "false"
     if spellings:
         # A head that names nobody compares NULL, which is not the user's.
@@ -1131,9 +1131,15 @@ async def held_unpublished_heads(
         users_delivery = (
             "EXISTS (SELECT 1 FROM loom.knowledge_deliveries u WHERE u.org = h.org "
             "AND u.namespace = h.namespace AND u.source_uri = h.source_uri AND NOT u.settled "
-            f"AND (lower(u.user_id) = ANY($6::text[]) OR {named}))"
+            f"AND ({pg_registry.folded('u.user_id')} = ANY($6::text[]) OR {named}))"
         )
-        args.append([s for s in spellings if not pg.unstorable(s)])
+        people = [s for s in spellings if not pg.unstorable(s)]
+        if people:
+            wide = await pg_spellings.wide_values(
+                pg, org, pg_spellings.DOCUMENT_PEOPLE, namespaces=names
+            )
+            people = pg_spellings.widened(people, wide)
+        args.append(people)
     if before is not None:
         # In the column, not a condition on the rows: a head the erasure did not cover is
         # answered as none of the scope's, and the originals it names stay kept.
@@ -2458,7 +2464,7 @@ async def forget_pg_knowledge_mirrors_by_namespace(org: str, namespace: str | Se
 
 def _pg_names_user(key: str, param: str, row: str = "row") -> str:
     """A stored row (`row`, a document's or a memory's) whose `key` (`kind:subject`) names
-    the user under one of their spellings (`param`, lower-cased)."""
+    the user under one of their spellings (`param`, as `pg_spellings` widens them)."""
     return pg_names_user(f"{row}->>'{key}'", param)
 
 
@@ -2580,10 +2586,12 @@ async def scrub_pg_document_people(
     names = [s for s in spellings if not pg.unstorable(s)]
     if not pg.enabled() or pg.unstorable(org) or not names:
         return ScrubbedHeads(0, [])
-    rewrite = _PeopleRewrite(org, names, before, current_doc_filter())
     limit = settings.pg_erasure_page_rows
     # A user's documents span the org: its own connection, with no statement timeout.
     async with pg.dedicated(session_class="long") as conn:
+        wide = await pg_spellings.wide_values(conn, org, pg_spellings.DOCUMENT_PEOPLE)
+        names = pg_spellings.widened(names, wide)
+        rewrite = _PeopleRewrite(org, names, before, current_doc_filter())
         earlier = await _earlier_fences(conn, org, "loom.knowledge_deliveries")
         rewritten = await _pages_waited_out(earlier, lambda: rewrite.page(conn, limit))
     return ScrubbedHeads(rewritten, rewrite.addresses)
@@ -2702,11 +2710,12 @@ async def count_pg_document_people(org: str, spellings: Sequence[str], *, before
     where = f"WHERE org = $1 AND ({named}){kept}"
     # A user's documents span the org: its own connection, with no statement timeout.
     async with pg.dedicated(session_class="long") as conn:
+        wide = await pg_spellings.wide_values(conn, org, pg_spellings.DOCUMENT_PEOPLE)
         found = await conn.fetchval(
             f"SELECT (SELECT count(*) FROM loom.knowledge_heads {where})"
             f" + (SELECT count(*) FROM loom.knowledge_deliveries {where})",
             org,
-            names,
+            pg_spellings.widened(names, wide),
             to_naive_utc(before),
             *held_args,
         )
@@ -2737,13 +2746,16 @@ def _memory_row(table: str) -> str:
 
 
 def _named_args(
-    names: list[str], named: memory_names.Named, at: datetime | None = None
+    names: list[str],
+    wide: Sequence[str],
+    named: memory_names.Named,
+    at: datetime | None = None,
 ) -> list[Any]:
     """The arguments `_names_principal` binds after the org, from `$2`: the user's
-    spellings (`names`, lower-cased and storable, at least one), the pattern of a marker
-    naming them, the memories `named` names by (namespace, id) as writer and as resolver,
-    and the time bound `at`."""
-    args: list[Any] = [names, resolver_pattern(names)]
+    spellings (`names`, lower-cased and storable, at least one) as `pg_spellings` widens
+    them by `wide`, the pattern of a marker naming them as given, the memories `named` names
+    by (namespace, id) as writer and as resolver, and the time bound `at`."""
+    args: list[Any] = [pg_spellings.widened(names, wide), resolver_pattern(names)]
     for pairs in (named.writes, named.resolves):
         args += [[ns for ns, _ in pairs], [mid for _, mid in pairs]]
     return args if at is None else [*args, to_naive_utc(at)]
@@ -2774,6 +2786,21 @@ def pg_people_args(names: list[str], named: memory_names.Named) -> dict[str, lis
     pattern = resolver_pattern(names) if names else None
     own = named.own
     return {"memory_current": [pattern, [ns for ns, _ in own], [mid for _, mid in own]]}
+
+
+# The values the `pg_people` predicates match a person in.
+_PG_PEOPLE_VALUES = {
+    t: pg_spellings.PEOPLE[t] for t in ("loom.knowledge_heads", "loom.memory_current")
+}
+
+
+async def pg_people_spellings(conn: Any, org: str, names: list[str]) -> list[str]:
+    """`names`, the user's storable spellings, as the `pg_people` predicates bind them over
+    the rows on `conn`, a pre-copy's (`pg_spellings`); with none, nothing is read."""
+    if not names:
+        return names
+    wide = await pg_spellings.wide_values(conn, org, _PG_PEOPLE_VALUES)
+    return pg_spellings.widened(names, wide)
 
 
 def pg_encoded_people() -> dict[str, str]:
@@ -2930,8 +2957,12 @@ async def scrub_pg_principals(
     limit = settings.pg_erasure_page_rows
     # The rows of any writer across the org: its own connection, with no statement timeout.
     async with pg.dedicated(session_class="long") as conn:
-        named = await memory_names.named_memories(org, spellings, before=before, conn=conn)
-        args = [org, *_named_args(names, named, before)]
+        # One read of the wide values serves the memories' reads and the rewrite.
+        wide = await pg_spellings.wide_values(conn, org, pg_spellings.MEMORY_PEOPLE)
+        named = await memory_names.named_memories(
+            org, spellings, before=before, conn=conn, wide=wide
+        )
+        args = [org, *_named_args(names, wide, named, before)]
         earlier = await _earlier_fences(conn, org, "loom.memory_deliveries")
         rewrite = await _PrincipalRewrite.scan(conn, args, "" if before is None else "<")
         return await _pages_waited_out(earlier, lambda: rewrite.page(conn, limit))
@@ -3041,19 +3072,21 @@ async def _count_principals(
     conn: Any,
     org: str,
     names: list[str],
+    wide: Sequence[str],
     named: memory_names.Named,
     *,
     after: datetime | None = None,
 ) -> dict[str, int]:
-    """The rows of `PG_PRINCIPAL_CENSUS` naming the user (`names`, lower-cased and storable)
-    as `_head_page` and `_rewrite_commits` find them, the writer and the resolver on the
-    memories `named` (`memory_names.named_memories`, with no time bound), per census key,
-    one statement a table; with `after`, only in an act made after it, a writer's and a
-    resolver's in a row written after it."""
+    """The rows of `PG_PRINCIPAL_CENSUS` naming the user (`names`, lower-cased and storable,
+    widened by `wide` as `_named_args` binds them) as `_head_page` and `_rewrite_commits`
+    find them, the writer and the resolver on the memories `named`
+    (`memory_names.named_memories`, with no time bound), per census key, one statement a
+    table; with `after`, only in an act made after it, a writer's and a resolver's in a row
+    written after it."""
     out = dict.fromkeys(PG_PRINCIPAL_CENSUS, 0)
     if not names:
         return out
-    args = [org, *_named_args(names, named, after)]
+    args = [org, *_named_args(names, wide, named, after)]
     made = "" if after is None else ">"
     for table in _PG_MEMORY_ROWS:
         counts = ", ".join(
@@ -5581,6 +5614,7 @@ async def _residue_no_user_id_finds(
     conn: Any,
     org: str,
     names: list[str],
+    wide: Sequence[str],
     *,
     spellings: Sequence[str],
     named: memory_names.Named | None,
@@ -5590,17 +5624,18 @@ async def _residue_no_user_id_finds(
     column), the rows written by the user (`_BY_ACTOR`) or that name the user
     (`_BY_PERSON`) under any spelling (`_names_held`, over the storable `names`), and the
     memory rows of any writer that name the user as the principal of an act on the memory
-    (`PG_PRINCIPAL_CENSUS`), the writer and the resolver on the memories `named`, read
-    here under all the `spellings` when the caller passes None."""
+    (`PG_PRINCIPAL_CENSUS`, by `names` widened by `wide`), the writer and the resolver on
+    the memories `named`, read here under all the `spellings` when the caller passes
+    None."""
     if named is None:
-        named = await memory_names.named_memories(org, spellings, conn=conn)
+        named = await memory_names.named_memories(org, spellings, conn=conn, wide=wide)
     out = {
         "pg:loom.learning_candidates": sum([len(page) async for page in _orphan_drafts(conn, org)])
     }
     for table, (held, bound) in _names_held(org, names).items():
         sql = f"SELECT count(*) FROM {table} WHERE org = $1 AND {held}"
         out["pg:" + table] = await _count_named(conn, sql, org, bound)
-    return out | await _count_principals(conn, org, names, named)
+    return out | await _count_principals(conn, org, names, wide, named)
 
 
 async def pg_residue(
@@ -5664,9 +5699,15 @@ async def pg_residue(
     # residue.
     names = [s for s in spellings if not pg.unstorable(s)]
     async with pg.dedicated(session_class="long") as conn:
+        # One read of the wide values serves each count below that folds a person under "C"
+        # (`pg_spellings`).
+        wide: list[str] = []
+        if scope_type != "namespace" and names:
+            wide = await pg_spellings.wide_values(conn, org, pg_spellings.PEOPLE)
+        people = pg_spellings.widened(names, wide)
         if scope_type != "namespace":
             out |= await _residue_no_user_id_finds(
-                conn, org, names, spellings=spellings, named=named
+                conn, org, names, wide, spellings=spellings, named=named
             )
         if not held:
             return out
@@ -5702,7 +5743,7 @@ async def pg_residue(
                     f" AND ({pred} OR {pg_document_person('$3')})" + (_not_held(4) if kept else ""),
                     org,
                     arg,
-                    names,
+                    people,
                     *pairs,
                 )
             else:
@@ -5741,24 +5782,7 @@ async def pg_residue(
             )
             or 0
         )
-        if scope_type == "namespace":
-            tasks = await conn.fetchval(
-                "SELECT count(*) FROM loom.tasks WHERE org = $1 AND namespace = ANY($2::text[])",
-                org,
-                arg,
-            )
-            out["pg:loom.task_outbox"] = int(
-                await conn.fetchval(
-                    "SELECT count(*) FROM loom.task_outbox "
-                    "WHERE org = $1 AND namespace = ANY($2::text[])",
-                    org,
-                    arg,
-                )
-                or 0
-            )
-        else:
-            tasks = len(await _person_tasks(conn, org, names or [str(scope_value).lower()]))
-        out["pg:loom.tasks"] = int(tasks or 0)
+        out |= await _scope_tasks(conn, org, scope_type, arg, names or [str(scope_value).lower()])
         out |= await _scope_label_state(conn, org, scope_type, arg, names)
         for table in (_RUN_READS, _RUN_READ_ITEMS):
             out[f"pg:{table}"] = await _scope_run_reads(conn, org, scope_type, arg, names, table)
@@ -5774,6 +5798,26 @@ async def pg_residue(
             or 0
         )
     return out
+
+
+async def _scope_tasks(
+    conn: Any, org: str, scope_type: str, arg: Any, spellings: Sequence[str]
+) -> dict[str, int]:
+    """A namespace's tasks and task outbox rows, or the tasks that name one of a user's
+    `spellings`."""
+    if scope_type != "namespace":
+        return {"pg:loom.tasks": len(await _person_tasks(conn, org, spellings))}
+    tasks = await conn.fetchval(
+        "SELECT count(*) FROM loom.tasks WHERE org = $1 AND namespace = ANY($2::text[])",
+        org,
+        arg,
+    )
+    outbox = await conn.fetchval(
+        "SELECT count(*) FROM loom.task_outbox WHERE org = $1 AND namespace = ANY($2::text[])",
+        org,
+        arg,
+    )
+    return {"pg:loom.tasks": int(tasks or 0), "pg:loom.task_outbox": int(outbox or 0)}
 
 
 async def _scope_run_reads(
@@ -6135,8 +6179,9 @@ async def _principals_after(
     """The memory rows naming the user (`names`, storable) as the principal of an act made
     after `after`, as `_count_principals` counts them, on the memories naming the user
     under any of their `spellings` (`memory_names`)."""
-    named = await memory_names.named_memories(org, spellings, conn=conn)
-    return sum((await _count_principals(conn, org, names, named, after=after)).values())
+    wide = await pg_spellings.wide_values(conn, org, pg_spellings.MEMORY_PEOPLE)
+    named = await memory_names.named_memories(org, spellings, conn=conn, wide=wide)
+    return sum((await _count_principals(conn, org, names, wide, named, after=after)).values())
 
 
 async def pg_session_written_after(
