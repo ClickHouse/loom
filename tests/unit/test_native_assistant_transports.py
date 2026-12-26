@@ -1621,7 +1621,7 @@ def _objects(events: list[object], kind: str) -> list[dict[str, object]]:
 
 def test_a_live_answer_steps_to_its_writing_before_its_first_text(monkeypatch):
     answer, events = run_answer(
-        monkeypatch, "When do deploys freeze?", turns=["On Fridays."], live=True
+        monkeypatch, "When do deploys freeze?", turns=["On Fridays."], progress=True
     )
     first = next(
         i

@@ -2618,6 +2618,48 @@ def test_coverage_names_only_namespaces_the_caller_reads(
         assert not seed.leaked(r.text), f"{op}: {seed.leaked(r.text)}"
 
 
+def test_a_default_answer_set_names_no_namespace_its_reader_cannot_read(
+    control_plane_url, seed, mint_test_token
+) -> None:
+    """Fails when `namespace.get` or a `collection.list` entry serves a reader a member of
+    a default answer set it cannot read. An admin names A's namespace in the set of a
+    namespace and of a collection the reader reads; the admin is served the set, the
+    reader an empty one and no response of the reader's names A's namespace."""
+    tag = uuid.uuid4().hex[:6]
+    ns, col, reader = f"{seed.ns_b}-answers-{tag}", f"col-answers-{tag}", f"r-{tag}@example.com"
+    admin = mint_test_token(
+        org=seed.org,
+        namespaces=[ns, col],
+        roles=["admin"],
+        subject=f"a-{tag}@example.com",
+        is_service_account=False,
+    )
+    viewer = mint_test_token(org=seed.org, namespaces=[ns, col], roles=["viewer"], subject=reader)
+    defaults = {"assistant_default_namespaces": [seed.ns_a]}
+    at = {"org": seed.org}
+    for op, body in (
+        ("namespace.register", {"namespace": ns, "owner_email": "owner@example.com", **defaults}),
+        ("collection.create", {"namespace": col}),
+        ("collection.settings_set", {"namespace": col, **defaults}),
+        ("grants.create", {"namespace": col, "subject": reader, "role": "viewer"}),
+    ):
+        r = _post(control_plane_url, admin, op, {**at, **body})
+        assert r.status_code == 200, f"{op} {r.status_code}: {r.text[:200]}"
+    acl_change_adopted()
+    for name in (ns, col):
+        r = _post(control_plane_url, admin, "namespace.get", {**at, "namespace": name})
+        assert r.json()["assistant_default_namespaces"] == [seed.ns_a], r.text[:300]
+        r = _post(control_plane_url, viewer, "namespace.get", {**at, "namespace": name})
+        assert r.status_code == 200, r.text[:200]
+        assert r.json()["assistant_default_namespaces"] == []
+        assert seed.ns_a not in r.text, name
+    r = _post(control_plane_url, viewer, "collection.list", at)
+    assert r.status_code == 200, r.text[:200]
+    [row] = [c for c in r.json()["collections"] if c["namespace"] == col]
+    assert row["assistant_default_namespaces"] == []
+    assert seed.ns_a not in r.text
+
+
 def test_org_level_lookups_do_not_bypass_the_namespace(control_plane_url, seed, tokens) -> None:
     """Ops addressed by an org-wide id (memory_id) must still refuse or hide a
     row whose namespace the token cannot read. The gate admits a token scoped to

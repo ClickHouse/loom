@@ -579,6 +579,21 @@ def test_a_worklist_counts_the_rows_it_listed_and_a_taxonomy_its_tags_and_entiti
     assert "out_served_n" not in read("namespace.summary", summary)
 
 
+def test_a_live_request_finds_only_the_calls_that_answered_rows() -> None:
+    from server.observability.event_args import project_result
+
+    calls = [
+        {"status": "ok", "row_count": 3},
+        {"status": "partial", "row_count": 1},
+        {"status": "ok", "row_count": 0},
+        {"status": "rate_limited", "row_count": 2},
+    ]
+    projected = project_result({"calls": calls}, op_name="live.query")
+    assert projected["out_hits"] == projected["out_served_n"] == "2"
+    refused = {"calls": [{"status": "refused", "row_count": None}]}
+    assert project_result(refused, op_name="live.query")["out_hits"] == "0"
+
+
 def test_a_worklist_answer_is_a_find_only_when_a_kind_holds_a_waiting_thing() -> None:
     from server.observability.event_args import project_result
 

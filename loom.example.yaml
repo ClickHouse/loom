@@ -1460,7 +1460,9 @@ settings:
   # [restart]
   # assistant_max_steps: 8
 
-  # Total host-context and model-selected tool calls allowed in one answer. [restart]
+  # Total host-context and model-selected tool calls allowed in one answer: each call of
+  # a live.query request counts as one, and so does a request refused before it is sent.
+  # [restart]
   # assistant_max_tool_calls: 16
 
   # UTF-8 bytes of the complete context, tools and messages included. [restart]
