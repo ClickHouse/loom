@@ -807,6 +807,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.event_refs:first_written",
             "server.memory.store.event_refs:first_written_in",
             "server.memory.store.names_replaced:replaced_rows",
+            "server.memory.store.pg_memory:live_ids_by_keys",
             "server.memory.store.profile_sources:profile_head_hold",
             "server.memory.store.profile_sources:user_facts",
             "server.memory.store.profile_sources:users_behind",

@@ -1093,9 +1093,10 @@ it sends none or the extractor's name: the extractor stands in for no one. It st
 decision maker or owner the call sent with the person keys of the person the value names
 verifiably (`decision_people_resolve.identify_sent`): an email an account holds verified
 (`person_identity.identify_principal`), or a person address whose record the caller reads
-(`person_identity.keys_of_address`), at most 16 keys each. Any other value, an email no account holds verified included, is stored as a
-name with no keys, so a caller cannot link a decision to a person by typing a name, and a
-failed lookup stores the name too and notes `decision_people: person_unread`. The row's
+(`person_identity.keys_of_address`), at most 16 keys each. Any other value, an email no
+account holds verified included, is stored as a name with no keys, so a caller cannot link
+a decision to a person by typing a name, and a failed lookup stores the name too and notes
+`decision_people: person_unread`. The row's
 people tags are those keys. `memory.get` and `memory.get_by_id` serve a decision's people
 fields from its active record, one read per namespace of the page
 (`decision_trust.trust_fields`), as the decision rows serve them. Each read serves a
