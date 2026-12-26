@@ -823,8 +823,9 @@ caller may read out, and serve them again with `automatic_per_item=True`
 (`automaticPerItem: true` in TypeScript) within each collection's `recall_per_item`
 limit ([per-item content in automatic
 reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
-`loom history list --include-per-item` sends `include_per_item: true`, and a list prints
-the count of keys an answer says it left out for want of it.
+`loom history list --include-per-item` sends `include_per_item: true`, served within each
+collection's `bulk_per_item` limit. A list prints the count of keys an answer says it
+left out for want of the flag, and names a collection limit that withheld keys.
 
 No migration runs. During the rollout a replica of the previous build serves the pack's
 mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback

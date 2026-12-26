@@ -26,6 +26,8 @@ from loom.knowledge import search_body, search_hits
 from loom.memory import recall_body
 from loom.ops import OPS
 
+from scripts.codegen.op_reach_census import _sdk_index
+from scripts.codegen.sdk_py_client_gen import split_op
 from server.core.per_item_scope import CensusClass
 from server.operations.content import CENSUS
 
@@ -103,6 +105,24 @@ NOT_AUTOMATIC: dict[tuple[str, str], str] = {
 CONTENT_READS = frozenset(
     op for op, kind in CENSUS.items() if kind is not CensusClass.RENDERED and OPS[op].read_only
 )
+
+
+def _typed_reads() -> dict[tuple[str, str], frozenset[str]]:
+    """(attribute, method) → the content reads a typed client method posts: the generated
+    method of each op (`agent.client.memory.user_corrections_list`) and each method of a
+    hand-written client that posts one (`agent.knowledge.search_page`)."""
+    typed: dict[tuple[str, str], set[str]] = {}
+    for op in CONTENT_READS:
+        typed.setdefault(split_op(op), set()).add(op)
+    classes, attrs = _sdk_index(ROOT)
+    for attr, cls in attrs.items():
+        for method, ops in classes.get(cls, {}).items():
+            if ops & CONTENT_READS:
+                typed.setdefault((attr, method), set()).update(ops & CONTENT_READS)
+    return {name: frozenset(ops) for name, ops in typed.items()}
+
+
+TYPED_READS = _typed_reads()
 # The senders that post the op they are given as it is, and the one that marks it.
 PLAIN_CALLS = frozenset({"call", "_call", "call_with_meta", "post", "post_with_meta"})
 AUTOMATIC_READ = frozenset({"automatic_read"})
@@ -239,9 +259,9 @@ def _reads(
         for node in ast.walk(fn):
             # A typed client read, called or handed on (`self._run(agent.memory.search, ...)`).
             if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Attribute):
-                typed = f"{node.value.attr}.{node.attr}"
-                if typed in CONTENT_READS:
-                    yield "typed", {typed}, node.lineno
+                typed = TYPED_READS.get((node.value.attr, node.attr))
+                if typed:
+                    yield "typed", set(typed), node.lineno
             if not isinstance(node, ast.Call):
                 continue
             attr = node.func.attr if isinstance(node.func, ast.Attribute) else None
@@ -309,7 +329,8 @@ def test_every_knowledge_reader_warns_of_what_it_left_out(module: str, cls: str)
 
 
 def test_the_scan_sees_a_typed_read_and_a_plain_call() -> None:
-    """The scan itself: a callback that reads through the typed client, `call`, a helper
+    """The scan itself: a callback that reads through the typed client (a method named for
+    its op, a hand-written one or a generated one of a three-part op), `call`, a helper
     that posts its op through `call`, or a handed `call` fails, and a write is no read."""
     tree = ast.parse(
         "class R:\n"
@@ -317,6 +338,8 @@ def test_the_scan_sees_a_typed_read_and_a_plain_call() -> None:
         "        return self._b()\n"
         "    def _b(self):\n"
         "        self.agent.memory.search('q')\n"
+        "        self.agent.knowledge.search_page('q')\n"
+        "        self.agent.client.memory.user_corrections_list()\n"
         "        self.agent.call('knowledge.search', {})\n"
         "        self.agent.automatic_read('memory.search', {})\n"
         "        self._post('memory.list')\n"
@@ -332,7 +355,9 @@ def test_the_scan_sees_a_typed_read_and_a_plain_call() -> None:
         ("plain", ["knowledge.search"]),
         ("plain", ["memory.get"]),
         ("plain", ["memory.list"]),
+        ("typed", ["knowledge.search"]),
         ("typed", ["memory.search"]),
+        ("typed", ["memory.user_corrections.list"]),
     ]
 
 

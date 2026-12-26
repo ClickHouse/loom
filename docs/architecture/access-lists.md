@@ -322,7 +322,11 @@ Two request headers change how a call resolves:
   Microsoft Agent Framework, Google ADK and Pipecat adapters read through it ([the
   list](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)),
   which `tests/unit/test_sdk_automatic_reads.py` checks in their sources. The framework
-  stores and sessions (LangGraph, Strands, OpenAI Agents, Agno, Mastra) send no mark.
+  stores and sessions (LangGraph, Strands, OpenAI Agents, Agno, Mastra), the Haystack
+  `LoomDocumentStore`'s own reads (`count_documents`, `filter_documents` and the lookup
+  before a write or delete) and the Java chat memories (Spring AI's
+  `LoomChatMemoryRepository` and LangChain4j's `LoomChatMemoryStore`, through
+  `ConversationWindow`) send no mark.
 - `X-Loom-SDK: <client>/<version>` names a first-party client's build. A build at or
   above its client's entry in `client_build.PER_ITEM_RELEASE` is of the release that
   serves these defaults. Over HTTP, a call that names no such build (an absent or

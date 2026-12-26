@@ -43,17 +43,33 @@ def as_setting(value: object) -> AutomaticPerItem | None:
     return DEFAULT_AUTOMATIC_PER_ITEM if value == DEFAULT_AUTOMATIC_PER_ITEM else None
 
 
+def _entry(answer: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The answer's `include_per_item` entry, empty when it has none."""
+    for entry in answer.get("applied") or ():
+        if isinstance(entry, Mapping) and entry.get("field") == FIELD:
+            return entry
+    return {}
+
+
 def left_out(answer: Mapping[str, Any]) -> int:
     """What the answer's `include_per_item` entry counts as left out by the request's own
     `include_per_item` that the caller may read: 0 when it has no such entry, when the
     count failed, or when a collection limit left the content out (`clamped`)."""
-    for entry in answer.get("applied") or ():
-        if isinstance(entry, Mapping) and entry.get("field") == FIELD:
-            count = entry.get("left_out")
-            if entry.get("reason") != "left_out" or isinstance(count, bool):
-                return 0
-            return max(count, 0) if isinstance(count, int) else 0
-    return 0
+    entry = _entry(answer)
+    count = entry.get("left_out")
+    if entry.get("reason") != "left_out" or isinstance(count, bool):
+        return 0
+    return max(count, 0) if isinstance(count, int) else 0
+
+
+def clamped(answer: Mapping[str, Any]) -> str | None:
+    """The collection limit, `recall_per_item` or `bulk_per_item`, that the answer's
+    `include_per_item` entry names as having left per-item content out, or None."""
+    entry = _entry(answer)
+    setting = entry.get("setting")
+    if entry.get("reason") != "clamped" or not isinstance(setting, str):
+        return None
+    return setting or None
 
 
 # The reader classes that warned in this process.
