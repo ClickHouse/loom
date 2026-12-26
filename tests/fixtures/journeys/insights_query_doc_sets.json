@@ -1,0 +1,97 @@
+{
+  "op": "insights.query",
+  "answer": {
+    "columns": [
+      {
+        "name": "symptom",
+        "type": "String"
+      },
+      {
+        "name": "quarter",
+        "type": "Date"
+      },
+      {
+        "name": "n",
+        "type": "UInt64"
+      }
+    ],
+    "rows": [
+      [
+        "crash",
+        "2026-01-01",
+        21
+      ],
+      [
+        "slow",
+        "2026-01-01",
+        34
+      ],
+      [
+        "timeout",
+        "2026-01-01",
+        50
+      ],
+      [
+        "crash",
+        "2026-04-01",
+        18
+      ],
+      [
+        "slow",
+        "2026-04-01",
+        29
+      ],
+      [
+        "timeout",
+        "2026-04-01",
+        50
+      ]
+    ],
+    "row_count": 6,
+    "truncated": false,
+    "sql_digest": "sha256:d957dd3e7df3bdd4e712d6eaa90df7b95b0cb230907d8dd96a224714d4a33b6b/439",
+    "doc_sets": [
+      {
+        "name": "crash",
+        "documents": 39,
+        "from_mirrors": 0,
+        "form": "external",
+        "truncated": false,
+        "cut": null,
+        "resolve_ms": 12
+      },
+      {
+        "name": "slow",
+        "documents": 63,
+        "from_mirrors": 4,
+        "form": "external",
+        "truncated": false,
+        "cut": null,
+        "resolve_ms": 15
+      },
+      {
+        "name": "timeout",
+        "documents": 100,
+        "from_mirrors": 0,
+        "form": "external",
+        "truncated": true,
+        "cut": {
+          "reason": "cap"
+        },
+        "resolve_ms": 40
+      }
+    ],
+    "statement": "-- docs_crash: documents matching crash\n-- docs_slow: documents matching slow\n-- docs_timeout: documents matching timeout\nSELECT 'timeout' AS symptom, toStartOfQuarter(dated_at) AS quarter, count() AS n FROM docs_timeout GROUP BY quarter UNION ALL SELECT 'crash', toStartOfQuarter(dated_at), count() FROM docs_crash GROUP BY 2 UNION ALL SELECT 'slow', toStartOfQuarter(dated_at), count() FROM docs_slow GROUP BY 2 ORDER BY quarter, symptom",
+    "coverage": {
+      "complete": false,
+      "legs": [
+        {
+          "leg": "knowledge",
+          "state": "partial",
+          "reason": "cap"
+        }
+      ],
+      "summary": "The documents read were cut: a count is at least the one shown."
+    }
+  }
+}

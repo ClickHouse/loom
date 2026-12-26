@@ -502,6 +502,17 @@ class UiConfig(_Strict):
         return url.rstrip("/")
 
 
+class ChartsConfig(_Strict):
+    # An answer's charts post as images after it; off, each posts as its rows.
+    enabled: bool = True
+
+
+class FeedbackConfig(_Strict):
+    # An answer offers thumbs up and down, which record the voter's label in Loom; its
+    # Delete button stays either way.
+    enabled: bool = True
+
+
 class ReadinessConfig(_Strict):
     # Seconds between two readiness passes; a pass older than two of them is stale.
     check_interval_s: int = Field(default=60, ge=10, le=600)
@@ -590,6 +601,8 @@ class ChatAppConfig(_Strict):
     limits: LimitsConfig = LimitsConfig()
     threads: ThreadsConfig = ThreadsConfig()
     ui: UiConfig = UiConfig()
+    charts: ChartsConfig = ChartsConfig()
+    feedback: FeedbackConfig = FeedbackConfig()
     readiness: ReadinessConfig = ReadinessConfig()
     telemetry: TelemetryConfig = TelemetryConfig()
     delegation: DelegationConfig = DelegationConfig()

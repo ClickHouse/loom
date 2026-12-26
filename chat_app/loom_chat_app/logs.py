@@ -48,6 +48,10 @@ FIELDS = frozenset(
         "truncated",
         "read",
         "left_out",
+        # Feedback and delete: the label recorded and where the answer was, never who
+        # voted or clicked, or a note.
+        "value",
+        "conversation_type",
     }
 )
 
