@@ -52,7 +52,7 @@ from tests.fixtures.proposal_triage_rules import RULES, unbacked
 from tests.fixtures.proposal_triage_table import BATCH, ONE_KEY, table
 from tests.integration._curator import _asks, _Model, _opinion_counts, _Org, _propose
 from tests.integration._eventually import eventually, wait_until
-from tests.integration._resources import ch_client_from_env, unique_org
+from tests.integration._resources import ch_client_from_env, from_outside, unique_org
 from tests.integration.test_graded_runs_proposals import _a_later_second
 
 SET: dict[str, Any] = json.loads(
@@ -214,7 +214,8 @@ class _Queue:
     def post(self, op: str, body: dict[str, Any], who: str) -> httpx.Response:
         token = self.tokens[who]
         headers = {"Authorization": f"Bearer {token}"} if token else {}
-        return self.http.post(f"/v1/{op}", json=body, headers=headers)
+        # Each token reads one namespace, and what a case writes is from outside Loom.
+        return self.http.post(f"/v1/{op}", json=from_outside(op, body), headers=headers)
 
     def call(self, op: str, body: dict[str, Any], who: str) -> dict[str, Any]:
         r = self.post(op, body, who)

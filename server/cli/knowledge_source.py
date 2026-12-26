@@ -296,9 +296,15 @@ def _register_assign(ssub: Any) -> None:
 
 def _register_reads(ssub: Any) -> None:
     """`list`, then `inspect`, `check` and `locate`."""
-    p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
+    text = "List the namespace's sources, items and sync state (knowledge.source.list)."
+    p_list = ssub.add_parser("list", help=text, description=text)
     _common(p_list)
     shown = p_list.add_mutually_exclusive_group()
+    shown.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the answer as JSON, as the command does without --progress or --unread",
+    )
     shown.add_argument(
         "--progress",
         action="store_true",

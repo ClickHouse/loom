@@ -159,13 +159,26 @@ class LoomMemoryProvider(MemoryProvider):
                 if tool_name == "loom_remember" and (self._writes_blocked or not self._primary):
                     raise LoomError("PROVIDER_WRITE_REFUSED")
                 operation, payload = self._request(tool_name, values)
-                result = self._client.post(operation, payload)
+                result = self._post(operation, payload)
                 if mirrored(result):
                     # No transport promise: refuse later writes for this instance, across /resume.
                     self._writes_blocked = True
                 return json.dumps(result, ensure_ascii=False)
             except LoomError as exc:
                 return json.dumps(exc.result())
+
+    def _post(self, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """`Client.post`. A write refused because the token read nothing in Loom and it
+        declares nothing goes once more declaring `labels: []`: the fact comes from the
+        conversation, from outside Loom. A server that never refuses it is never sent the
+        field."""
+        assert self._client is not None
+        try:
+            return self._client.post(operation, payload)
+        except LoomError as exc:
+            if not exc.undeclared:
+                raise
+        return self._client.post(operation, {**payload, "labels": []})
 
     def _request(self, name: str, args: dict[str, str]) -> tuple[str, dict[str, Any]]:
         assert self._client is not None

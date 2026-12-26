@@ -479,9 +479,9 @@ async def test_a_memory_verb_of_an_inverse_spelling_keeps_the_relation_off_memor
     assert snap.relation_map.by_stored["fix_by"] == ("fixes", True)
 
 
-# `caused_by`'s and `member_of`'s inverse is their seed's only relation field: a save that
-# sends `inverse: ""` alone has no relation field and follows the seed again, so the
-# refusal asks for another inverse or another field.
+# `caused_by`'s inverse is its seed's only relation field: a save that sends `inverse: ""`
+# alone has no relation field and follows the seed again, so the refusal asks for another
+# inverse or another field.
 _BARE = "another inverse; with no inverse, it follows the seed unless another relation field is set"
 
 
@@ -508,7 +508,15 @@ _BARE = "another inverse; with no inverse, it follows the seed unless another re
             _BARE,
             {"inverse": "", "from_types": ["item"]},
         ),
-        ("has_member", "has_member", "member_of", "inverse", _BARE, {"inverse": "holds"}),
+        # `member_of`'s seed holds attributes too, so a save may clear its inverse alone.
+        (
+            "has_member",
+            "has_member",
+            "member_of",
+            "inverse",
+            "an inverse of its own ('' for none)",
+            {"inverse": "holds"},
+        ),
     ],
     ids=["fixes", "backport_of", "caused_by-new-inverse", "caused_by-other-field", "member_of"],
 )

@@ -129,6 +129,19 @@ workers' own process, leader or not, reads it at its start and again every
 `LOOM_JWT_REVOCATION_CACHE_TTL_SECONDS`, so a revocation takes effect on a web
 replica without workers within that interval.
 
+### Queues drained in the server process
+
+Two sampled judges are not rows of the table: each drains a bounded in-memory queue (200
+items) on the event loop of the process that served the request, whether it runs the
+supervisor or not, so `LOOM_BACKGROUND_WORKERS=off` does not stop them. The retrieval
+judge grades a sample of searches (`retrieval_judge_sample_rate`), and the online answer
+judge a sample of finished, recorded assistant answers (`answer_judge_sample_rate`,
+[online answer judge](../architecture/assistant.md#online-answer-judge)). Both are off by
+default, book their spend as `worker.retrieval_judge` and `worker.answer_judge` in
+`loom.agent_events`, and report their queue and counts in `/v1/health`
+(`langfuse.retrieval_judge`, `answer_judge`). A full queue drops the new item, and
+shutdown drops the backlog without grading it; both drops are counted.
+
 ## Turning a worker on or off
 
 1. Find the worker's switch in the **Switched on by** column below and set it

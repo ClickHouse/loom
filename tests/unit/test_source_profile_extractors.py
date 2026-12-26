@@ -1710,7 +1710,7 @@ async def test_the_list_names_each_sources_extractors_with_their_counts(
     )
     shipped = reference_rules.default_rule("url_references")
     # The audit's fields, which a list fills for an admin alone (`link_audits.fill_serving`).
-    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_pass": None}
+    unaudited = {"serving": None, "labels": None, "lower_bound": None, "labels_to_promote": None}
     assert [e.model_dump() for e in entries[0].extractors] == [
         {
             "id": "ticket_refs",

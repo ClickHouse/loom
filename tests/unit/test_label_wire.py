@@ -134,7 +134,8 @@ def test_the_label_fields_are_proven_by_label_checked(op: str) -> None:
     for name in ("derived_from_complete", "derived_from_run", "labels"):
         assert row[name] == "label_checked"
     model = OPERATIONS_BY_NAME[op].output_model
-    assert {"label_checked", "label_unchecked_reason"} <= set(model.model_fields)
+    assert "label_checked" in model.model_fields
+    assert "label_unchecked_reason" not in model.model_fields
 
 
 @pytest.mark.parametrize(
