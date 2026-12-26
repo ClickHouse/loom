@@ -84,15 +84,8 @@ class LabelReply(BaseModel):
     label_checked: bool | None = Field(
         default=None,
         description=(
-            "True when the server computed this write's label; false when stored without "
-            "one (see label_unchecked_reason); null from a server that does not check labels."
-        ),
-    )
-    label_unchecked_reason: str = Field(
-        default="",
-        description=(
-            "Why label_checked is false: derivation_required, the write declared no "
-            "derivation and its run read nothing."
+            "True when the server computed this write's label; null from a server that does "
+            "not check labels."
         ),
     )
     input_namespaces: list[str] = Field(

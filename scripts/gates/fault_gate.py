@@ -38,6 +38,8 @@ import subprocess
 import sys
 import time
 import traceback
+from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 
 from scripts.gates.testsupport.fault_gate import census, hosted, oracle, rungs, schedule
@@ -167,27 +169,44 @@ def _self_check_phases() -> tuple[schedule.Phase, ...]:
     )
 
 
+def plant_writes(
+    writes: Sequence[oracle.Write], erased: oracle.Erasure
+) -> tuple[oracle.Write, oracle.Write] | None:
+    """The self-check's lost and unsent writes: memory.bulk_set entries acknowledged at a
+    version outside the erased scope, each of a key no other write wrote, since the oracle
+    names the newest write of a key. The lost head moves into the erased scope, so it is of
+    the erased org."""
+    written = Counter(w.ident() for w in writes if w.op in oracle.MEMORY_WRITES)
+    keyed = [
+        w
+        for w in writes
+        if w.op == "memory.bulk_set"
+        and w.acknowledged()
+        and w.version
+        and not erased.holds(w)
+        and written[w.ident()] == 1
+    ]
+    lost = next((w for w in keyed if w.org == erased.org), None)
+    if lost is None or keyed[-1] is lost:
+        return None
+    return lost, keyed[-1]
+
+
 async def _self_check(runner: Runner) -> list[str]:
     """Plant a violation of each check and return what the oracle should have named but
     did not, and every violation it named that no plant explains."""
     await _run(runner, _self_check_phases())
     wl = runner.wl
     erased = next(e for e in wl.ledger.erasures if e.scope_type == "user_id")
-    keyed = [
-        w
-        for w in wl.ledger.writes
-        if w.op == "memory.bulk_set" and w.acknowledged() and w.version and not erased.holds(w)
-    ]
-    # The lost head moves into the erased scope, so it is of the erased org.
-    lost = next((w for w in keyed if w.org == erased.org), None)
+    plants = plant_writes(wl.ledger.writes, erased)
     covered = next((w for w in wl.ledger.writes if w.sentinel and erased.covers(w)), None)
     foreign = next(
         (w for w in wl.ledger.writes if w.org != erased.org and w.sentinel and w.acknowledged()),
         None,
     )
-    if lost is None or keyed[-1] is lost or covered is None or foreign is None:
+    if plants is None or covered is None or foreign is None:
         return ["the short workload wrote too little to plant in"]
-    unsent = keyed[-1]
+    lost, unsent = plants
     planted = {
         "lost": list(lost.ident()),
         "unsent": list(unsent.ident()),

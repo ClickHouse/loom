@@ -3,7 +3,8 @@ a schema change since the merge base names each op it changes in the changelog e
 a contract rise takes the Backward Incompatible Change category, says `contract N` and has
 its deprecation rows in the newest final release, which the gate reads at the tag and fails
 closed without. With `--check-base-requests`, this build takes each base request of an op
-still at its contract."""
+still at its contract. The rise of the stable ops that label what they store passes on the
+rows the release before carries, and fails without them."""
 
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ from scripts.release.prepare import UNRELEASED
 from server.core.paths import REPO_ROOT
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.operations import registry
+from server.operations.deprecations import Deprecation
 from server.operations.stable_contracts import DEPRECATIONS_FILE, flatten
 
 ROWS_FILE = """
@@ -507,3 +509,50 @@ def test_a_base_request_goes_beside_its_op_identity(monkeypatch: pytest.MonkeyPa
     assert base_request_errors("base", "head", git) == []
     with pytest.raises(ValueError, match="agent"):
         Closed.model_validate({**json.loads(vectors)["identity"], "source_uri": "a"})
+
+
+def _literal(row: Deprecation) -> str:
+    """`row` as a call with literal arguments, as `deprecations.py` writes one."""
+    args = ", ".join(f"{f.name}={getattr(row, f.name)!r}" for f in dataclasses.fields(row))
+    return f"Deprecation({args}),"
+
+
+@pytest.mark.parametrize("released", [True, False], ids=["released", "not released"])
+def test_the_rise_of_the_labelling_writes_passes_only_on_rows_released_before_it(
+    capsys: pytest.CaptureFixture[str], released: bool
+) -> None:
+    """The base serves `label_unchecked_reason` at contract 1 on each op whose row names it,
+    by itself or among the paths a bulk entry's change removes; the release before carries
+    those rows as `deprecated`. Without them the gate refuses the rise."""
+    reason = "label_unchecked_reason"
+    head = (REPO_ROOT / SNAPSHOT).read_text(encoding="utf-8")
+    text = (REPO_ROOT / DEPRECATIONS_FILE).read_text(encoding="utf-8")
+    rows = read_rows(text)
+    gone = {r.op: (r.field,) for r in rows if r.field == reason}
+    gone |= {r.op: r.removes for r in rows if any(p.endswith(f".{reason}") for p in r.removes)}
+    base = json.loads(head)
+    for op, paths in gone.items():
+        base["ops"][op]["contract"] = 1
+        base["ops"][op]["output"] |= dict.fromkeys(paths, {"required": False, "type": ["string"]})
+    tag = [
+        dataclasses.replace(r, status="deprecated") if r.field == reason else r
+        for r in rows
+        if released or r.field != reason
+    ]
+    git = _Git(_files(json.dumps(base), head, head_rows=text, tag_rows=_rows(*map(_literal, tag))))
+    ops = sorted(gone)
+    entry = (
+        ", ".join(f"`{op}`" for op in ops) + " contract 2: a bot's write that declares nothing "
+        "after reading nothing is refused 422 `derivation_required`."
+    )
+    code, lines = _gate(capsys, git, _body("Backward Incompatible Change", entry))
+    if released:
+        assert (code, lines) == (0, [f"stable contract changes: {', '.join(ops)}"])
+    else:
+        assert code == 1
+        assert lines == [
+            f"`{r.op}` contract 2: {reason} has no contract 2 deprecation row in v1.2.0; announce "
+            "it a minor release ahead"
+            for r in sorted(rows, key=lambda r: r.op)
+            if r.field == reason
+        ]

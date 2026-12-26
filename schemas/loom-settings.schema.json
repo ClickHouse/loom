@@ -84,6 +84,19 @@
           "type": "integer",
           "description": "Days an answer's record and its labels are kept: stamped on each row when written, and reads also drop rows older than the current value."
         },
+        "answer_judge_calibration": {
+          "default": "",
+          "maxLength": 16384,
+          "type": "string",
+          "description": "The online answer judge's calibration, as bench/judge_calibration.py --mode snapshot writes it; empty, unparsable, another fingerprint's or failing judges nothing."
+        },
+        "answer_judge_cap_share": {
+          "default": 0.05,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number",
+          "description": "Share of a namespace's daily model cost cap the online answer judge may spend there, 0 to 1; an unreadable spend judges nothing; with no cap, the sample rate alone bounds the judge."
+        },
         "answer_judge_max_input_tokens": {
           "default": 32000,
           "maximum": 200000,
@@ -95,6 +108,13 @@
           "default": "",
           "type": "string",
           "description": "The online answer judge's model, which its fingerprint names; \"\" = no judge. Pick a family other than the answering model's: a same-family judge measures agreement."
+        },
+        "answer_judge_sample_rate": {
+          "default": 0.0,
+          "maximum": 1,
+          "minimum": 0,
+          "type": "number",
+          "description": "Share of finished, recorded answers the online answer judge grades, 0 to 1; 0 (off) starts no new judgment once the settings refresh adopts it."
         },
         "anthropic_base_url": {
           "default": "https://api.anthropic.com",
@@ -10305,7 +10325,7 @@
         "trusted_callers": {
           "default": "",
           "type": "string",
-          "description": "Comma-separated subjects allowed to send `X-Loom-On-Behalf-Of` (a trusted aggregator passing each end-user's identity under one service token). Empty disables the header."
+          "description": "Comma-separated subjects allowed to send `X-Loom-On-Behalf-Of`: any subject a Loom token carries, a bot's or not. An op call or a download a caller carries for another subject shows a field class only where the caller's own grants list it too. Empty disables the header."
         },
         "trusted_proxies": {
           "default": "127.0.0.1",

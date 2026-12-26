@@ -508,7 +508,9 @@ namespace, among `contact`, `customer_id`, `security_posture` and those
 except one the grant already lists, so a class removed from the setting can still be
 kept or cleared). Leaving the field out keeps the classes of the subject's live grant,
 so a role change keeps them; `[]` clears them, and a revocation ends them. An admin of
-the namespace reads every class, and a token's claims never add one. `grants.list`
+the namespace reads every class, and a token's claims never add one. An op call or a
+download a bot or a trusted caller carries for someone shows a class only where the
+grant of that bot, or of the trusted caller's own subject, lists it too. `grants.list`
 answers each person's `field_classes` and every class the deployment defines in
 `defined_field_classes`; the dashboard's members dialog lists a member's classes and
 changes them from the eye button on the member's row.

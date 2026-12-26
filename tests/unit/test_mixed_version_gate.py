@@ -4345,7 +4345,7 @@ def test_each_build_applies_a_recheck_or_names_it_in_ignored_args(
     assert sdk == [(op, 3) for op in asked]
 
 
-_CHECKED = {"label_checked": True, "label_unchecked_reason": ""}
+_CHECKED = {"label_checked": True}
 
 
 @pytest.mark.parametrize(

@@ -3744,7 +3744,7 @@ OPS: dict[str, OpSpec] = {
         2000,
         False,
         False,
-        contract=1,
+        contract=2,
     ),
     "knowledge.bulk_delete": OpSpec(
         "knowledge.bulk_delete",
@@ -5398,7 +5398,7 @@ OPS: dict[str, OpSpec] = {
         300,
         False,
         False,
-        contract=1,
+        contract=2,
     ),
     "memory.chain": OpSpec(
         "memory.chain",
@@ -6269,7 +6269,7 @@ OPS: dict[str, OpSpec] = {
         250,
         False,
         False,
-        contract=1,
+        contract=2,
     ),
     "memory.set_aside": OpSpec(
         "memory.set_aside",
@@ -8815,7 +8815,7 @@ OPS: dict[str, OpSpec] = {
         160,
         False,
         False,
-        contract=1,
+        contract=2,
     ),
 }
 
@@ -23400,7 +23400,6 @@ class DocumentChecksHeld(TypedDict, total=False):
 
 class KnowledgeBulkEntryOutcome(TypedDict, total=False):
     label_checked: NotRequired[Optional[bool]]
-    label_unchecked_reason: NotRequired[str]
     input_namespaces: NotRequired[list[str]]
     source_uri: Required[str]
     outcome: Required[Literal["published", "unchanged", "conflict", "refused", "draft"]]
@@ -26957,7 +26956,7 @@ class KnowledgeLinksAuditOutput(TypedDict, total=False):
     upper_bound: NotRequired[Optional[float]]
     floor: Required[float]
     min_labels: Required[int]
-    labels_to_pass: NotRequired[Optional[int]]
+    labels_to_promote: NotRequired[Optional[int]]
     samples: NotRequired[list["LinkAuditSample"]]
 
 
@@ -30335,7 +30334,7 @@ class SourceExtractor(TypedDict, total=False):
     serving: NotRequired[Optional[Literal["strong", "lead"]]]
     labels: NotRequired[Optional[int]]
     lower_bound: NotRequired[Optional[float]]
-    labels_to_pass: NotRequired[Optional[int]]
+    labels_to_promote: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceUnresolved(TypedDict, total=False):
@@ -33127,7 +33126,6 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     content_sha256: NotRequired[str]
     last_decision: NotRequired[Optional["LastDecisionOut"]]
     label_checked: NotRequired[Optional[bool]]
-    label_unchecked_reason: NotRequired[str]
     input_namespaces: NotRequired[list[str]]
     doc_id: Required[str]
     chunks_created: Required[int]
@@ -34424,7 +34422,6 @@ class MemoryBulkSetOutput(TypedDict, total=False):
 
 class BulkSetResult(TypedDict, total=False):
     label_checked: NotRequired[Optional[bool]]
-    label_unchecked_reason: NotRequired[str]
     input_namespaces: NotRequired[list[str]]
     memory_key: Required[str]
     version: Required[int]
@@ -37816,7 +37813,6 @@ class MemoryImportTotals(TypedDict, total=False):
 
 class MemoryImportResult(TypedDict, total=False):
     label_checked: NotRequired[Optional[bool]]
-    label_unchecked_reason: NotRequired[str]
     input_namespaces: NotRequired[list[str]]
     index: Required[int]
     key: Required[str]
@@ -39097,7 +39093,6 @@ class MemorySetBody(TypedDict, total=False):
 class MemorySetOutput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
     label_checked: NotRequired[Optional[bool]]
-    label_unchecked_reason: NotRequired[str]
     input_namespaces: NotRequired[list[str]]
     version: Required[int]
     pinned: NotRequired[bool]
@@ -50850,7 +50845,6 @@ class WorkingMemoryAppendBody(TypedDict, total=False):
 
 class WorkingMemoryMutationOutput(TypedDict, total=False):
     label_checked: NotRequired[Optional[bool]]
-    label_unchecked_reason: NotRequired[str]
     input_namespaces: NotRequired[list[str]]
     block_key: Required[str]
     version: Required[int]

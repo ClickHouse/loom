@@ -699,6 +699,31 @@ async def test_the_namespaces_view_counts_what_waits_in_one_read_each(
     assert calls == ["sets", "waiting", "declared"]
 
 
+async def test_the_target_counts_count_the_shadow_sets_the_caller_does_not_read(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The counts read the sets the scope serves in the target's shadow as readable, and the
+    lapsed entries it does not hold, in one read."""
+    world["reach"][("team", Role.ADMIN)] = True
+    world["scope"] = LabelScope(
+        targets=("team",),
+        shadows={"team~derived": (7, 9), "ops~derived": (8,)},
+        unheld={"team": ("legal#0",)},
+    )
+    asked: list[tuple[str, list[int], tuple[str, ...]]] = []
+
+    async def target_counts(
+        org: str, target: str, *, readable: list[int], unheld: tuple[str, ...]
+    ) -> tuple[int, int]:
+        asked.append((target, readable, unheld))
+        return 4, 2
+
+    monkeypatch.setattr(store, "target_counts", target_counts)
+    out = await HANDLE(_list("target_counts", namespace="team"))
+    assert [(c.target, c.unreadable_rows, c.lapsed_rows) for c in out.counts] == [("team", 4, 2)]
+    assert asked == [("team", [7, 9], ("legal#0",))]
+
+
 async def test_a_declared_row_names_what_declassify_drops(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
