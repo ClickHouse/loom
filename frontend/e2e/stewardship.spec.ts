@@ -722,6 +722,47 @@ test("saving an existing schedule reveals the item without writing and Cancel ke
 });
 
 for (const width of [375, 1280]) {
+  test(`finding a group waits for the full owner list at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await installApi(page);
+    let release!: () => void;
+    const delay = new Promise<void>((done) => {
+      release = done;
+    });
+    let filtered = false;
+    await page.route("**/v1/stewardship.list", async (route) => {
+      if (route.request().postDataJSON().mine) {
+        filtered = true;
+        return route.fulfill({ json: { ...LIST, items: [LIST.items[3]] } });
+      }
+      if (filtered) await delay;
+      return route.fulfill({ json: LIST });
+    });
+    await page.route("**/v1/stewardship.get", (route) => route.fulfill({ json: READ }));
+    await page.route("**/v1/grants.list", (route) =>
+      route.fulfill({ json: { rows: [{ subject: "ana@example.com", role: "writer", status: "active" }] } }),
+    );
+    await page.goto("/admin/review_queue?tab=stewardship");
+    await expect(page.getByRole("button", { name: "on-call-rota", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Mine", exact: true }).click();
+    await expect(page.getByRole("button", { name: "on-call-rota", exact: true })).toHaveCount(0);
+    await page.getByRole("button", { name: "refund-window", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Owner & review date · refund-window" });
+    const picker = dialog.getByRole("combobox", { name: "Review owner" });
+    await expect(picker).toHaveValue("ana@example.com");
+    await picker.click();
+    await expect(dialog.getByRole("option", { name: /ana@example/ })).toBeVisible();
+    await picker.fill("ops");
+    await expect(dialog.getByText(/No matching|No eligible/)).toHaveCount(0);
+    await expect(dialog.getByText("Loading groups…")).toBeVisible();
+    release();
+    await expect(dialog.getByRole("option", { name: /group:ops/ })).toBeVisible();
+    await expect(dialog.getByText("Loading groups…")).toHaveCount(0);
+    await picker.press("ArrowDown");
+    await picker.press("Enter");
+    await expect(picker).toHaveValue("group:ops");
+  });
+
   test(`changing the backup keeps the empty review list usable at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 850 });
     await installApi(page);

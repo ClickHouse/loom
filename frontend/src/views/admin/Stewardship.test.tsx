@@ -257,6 +257,36 @@ describe("the Stewardship tab", () => {
     );
   });
 
+  it.each([true, false])("waits for review groups before announcing no match (group found %s)", async (found) => {
+    seed("admin");
+    vi.mocked(listGrants).mockResolvedValueOnce({
+      rows: [{ subject: "alice@example.com", role: "writer", status: "active", granted_at: "", granted_by: "" }],
+    });
+    let land!: (value: StewardshipList) => void;
+    vi.mocked(listStewardship).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          land = resolve;
+        }),
+    );
+    vi.mocked(getStewardship).mockResolvedValue({ found: false });
+    dialog();
+    const picker = await screen.findByRole("combobox", { name: "Review owner" });
+    await userEvent.click(picker);
+    expect(await screen.findByRole("option", { name: /alice@example/ })).toBeVisible();
+    await userEvent.type(picker, "ops");
+    expect(screen.queryByText(/No matching|No eligible/)).toBeNull();
+    expect(screen.getByText("Loading groups…")).toBeVisible();
+    await act(async () => land({ ...LIST, items: found ? ITEMS : [] }));
+    expect(screen.queryByText("Loading groups…")).toBeNull();
+    if (found) {
+      expect(screen.getByRole("option", { name: /group:ops/ })).toBeVisible();
+      expect(screen.queryByText(/No matching|No eligible/)).toBeNull();
+    } else {
+      expect(screen.getByText(/No matching/)).toBeVisible();
+    }
+  });
+
   it("keeps the selected group when the member names arrive after the first arrow press", async () => {
     seed("admin");
     let land!: (value: Awaited<ReturnType<typeof listGrants>>) => void;

@@ -77,9 +77,10 @@ export function OwnerPicker({
   );
   // A filtered register can already name some groups. Look for the rest on focus.
   const complete = groups?.complete === true;
+  const loadingGroups = allowGroup && requested && !complete && !assigned;
   useAbortableEffect(
     async (signal, live) => {
-      if (!allowGroup || !requested || complete || assigned) return;
+      if (!loadingGroups) return;
       try {
         const list = await listStewardship(
           { org, namespace },
@@ -97,7 +98,7 @@ export function OwnerPicker({
         if (live()) setAssigned(new Map());
       }
     },
-    [allowGroup, requested, complete, assigned, org, namespace],
+    [loadingGroups, org, namespace],
   );
   const choices = [...people];
   if (allowGroup) {
@@ -115,6 +116,7 @@ export function OwnerPicker({
   }
   const term = (query ?? "").trim().toLowerCase();
   const matches = choices.filter((p) => p.subject.toLowerCase().includes(term));
+  const message = status || (loadingGroups ? "Loading groups…" : "");
   const active = matches.findIndex((item) => item.subject === highlight);
   const group = value.trim().toLowerCase().startsWith("group:");
   const expanded = query !== null && !disabled;
@@ -225,12 +227,14 @@ export function OwnerPicker({
             </li>
           ))}
       </ul>
-      {expanded && !group && (status || !matches.length) && (
+      {expanded && !group && (message || !matches.length) && (
         <p role="status" className="mt-1 text-xs text-text-muted">
-          {status ||
-            (choices.length
-              ? "No matching members. Check the account or add a writer under Members."
-              : "No eligible members found. Add a writer or admin under Members.")}
+          {message ||
+            (allowGroup
+              ? "No matching members or groups in this list. Check Members or type a synced group ID."
+              : choices.length
+                ? "No matching members. Check the account or add a writer under Members."
+                : "No eligible members found. Add a writer or admin under Members.")}
         </p>
       )}
       <p id="steward-hint" aria-live="polite" className="mt-1.5 text-xs text-text-muted">
