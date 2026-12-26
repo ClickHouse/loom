@@ -142,7 +142,7 @@ async def test_a_json_key_written_twice_is_refused() -> None:
 
 # What each document past the bound is told to do: a file is split into parts, and a base
 # holds only the earlier terms its file holds.
-_SPLIT = "split it into parts of at most {limit} and apply each without prune."
+_SPLIT = "split it into parts of at most {limit} and apply each without prune, or each with its own base."
 _CUT = "send as base only the earlier version's terms this file holds."
 
 

@@ -122,7 +122,7 @@ _MS: Final = timedelta(milliseconds=1)
 _TEXT: Final = {
     "too_large": (
         "Not applied: the file is {size}, past the {limit} a plan reads; split it into parts "
-        "of at most {limit} and apply each without prune."
+        "of at most {limit} and apply each without prune, or each with its own base."
     ),
     "base_too_large": (
         "Not applied: the base is {size}, past the {limit} a plan reads; send as base only the "
