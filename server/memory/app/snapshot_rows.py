@@ -533,8 +533,8 @@ def _json_object(column: Any, *, value: str, memory_id: str, memory_key: str) ->
     text for an object value, so it nests no deeper than a value, and one that does is
     refused naming its memory; NaN and Infinity are not JSON to it. A row whose object gives
     one path two values, or a value and members, is served from `value` (`json_column`), and
-    refused when `value` holds no object: in the column of a row an earlier build stored,
-    such an object has one name twice."""
+    refused when `value` holds no object."""
+    # In the column of a row an earlier build stored, such an object has one name twice.
     named_twice = False
 
     def members(pairs: list[tuple[str, Any]]) -> dict[str, Any]:

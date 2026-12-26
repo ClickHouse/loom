@@ -353,8 +353,8 @@ P_KEPT: tuple[Kept, ...] = (
         _CH_ROWS,
         sent_by="raced",
     ),
-    # A decision's revision is one above the highest its record history holds, a table only
-    # ClickHouse has.
+    # A decision's revision is one above the highest its record history holds, or above the
+    # number of its records when none holds one: a table only ClickHouse has.
     *_kept(
         (_DECISION,),
         _seq("memory.app.decision._write_decision", "memory_record_versions"),
