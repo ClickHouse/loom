@@ -127,12 +127,15 @@ precedent). A PR counts only when the namespace's ledger holds it.
 A PR whose author an entry keeps out is stored without its text, and its links are read
 from that: it closes nothing.
 
-The code namespace keeps a PR's links under `code:closing/<the PR's address>`, where no
-document is written: `knowledge.add`, `.upsert`, `.bulk_add`, `.ingest`,
-`.update_metadata`, `.move`, `.restore`, `.dataset_approve` and a draft's publish
-(`knowledge.draft_decide`) at a `source_uri` that starts with `code:closing/` answer 422
-`VALIDATION_FAILED` with `detail.reason` `closing_address`, whether or not a document is
-live there. `knowledge.delete` removes one an earlier release stored.
+The code namespace keeps a PR's links and their derivation record under
+`code:closing/<the PR's address>`, where no document is written: `knowledge.add`,
+`.upsert`, `.bulk_add`, `.ingest`, `.update_metadata`, `.move`, `.restore`,
+`.dataset_approve` and a draft's publish (`knowledge.draft_decide`) at a `source_uri`
+that starts with `code:closing/` answer 422 `VALIDATION_FAILED` with `detail.reason`
+`closing_address`, whether or not a document is live there. `knowledge.delete` and
+`.bulk_delete` delete, and `.dedup_resolve` retires, a document an earlier release or an
+import stored there, and a reject clears a draft held there. Such a document's writes and
+its removal leave the PR's links and record as the worker wrote them.
 
 Each pass of the worker also derives the PRs whose links are missing or were derived under
 another version of the rule, newest first, at most 500 per entry: rows an earlier release

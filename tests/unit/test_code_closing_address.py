@@ -12,20 +12,30 @@ label columns, and retract the change's closing links, as would the document's d
 from __future__ import annotations
 
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from server.code.domain import pr_links
 from server.core.errors import ValidationError
+from server.core.hashing import sha256_document_text
+from server.knowledge.api.models_drafts import KnowledgeDraftDecideInput
 from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
     KnowledgeBulkAddInput,
+    KnowledgeBulkDeleteInput,
+    KnowledgeDedupResolveInput,
     KnowledgeDeleteInput,
     KnowledgeUpdateMetadataInput,
     KnowledgeUpsertInput,
 )
+from server.knowledge.app import client_channel, dedup, document_rules, drafts, field_masking
 from server.knowledge.app import writes as kh
 from server.knowledge.domain import document_review
+from server.knowledge.store import document_drafts
+from server.memory.app import provenance
+from server.observability import audit
+from tests.unit.test_document_drafts import _row as _draft
 from tests.unit.test_knowledge_ingest import World, _ingest, _upload
 from tests.unit.test_knowledge_ingest import world as world  # the fixture
 from tests.unit.test_knowledge_move import _doc as _moved_doc
@@ -37,6 +47,7 @@ from tests.unit.test_knowledge_restore import _World as _Restores
 from tests.unit.test_knowledge_write_claims import _Claimed
 
 CLOSING = pr_links.owner_of(pr_links.change_address("o/n", 5))
+OTHER = "doc-b"
 assert CLOSING == "code:closing/github://o/n/pull/5"
 
 
@@ -44,11 +55,15 @@ def _refused(e: pytest.ExceptionInfo[ValidationError]) -> tuple[int, str]:
     return e.value.status_code, e.value.extra["reason"]
 
 
+REMOVALS = {"knowledge.delete", "knowledge.bulk_delete", "knowledge.dedup_resolve"}
+
+
 @pytest.mark.parametrize("exists", [False, True])
 def test_every_route_but_an_exempt_one_and_a_removal_is_refused(exists: bool) -> None:
+    assert document_review.REMOVAL_ROUTES == REMOVALS
     for r in document_review.ROUTES:
         for op in r.ops:
-            if r.outcome == "exempt" or op in document_review.REMOVAL_ROUTES:
+            if r.outcome == "exempt" or op in REMOVALS:
                 document_review.refuse_reserved_address(op, CLOSING, exists=exists)
                 continue
             with pytest.raises(ValidationError) as e:
@@ -56,7 +71,7 @@ def test_every_route_but_an_exempt_one_and_a_removal_is_refused(exists: bool) ->
             assert _refused(e) == (422, "closing_address"), op
             # The prefix past an address's start is plain text.
             document_review.refuse_reserved_address(op, f"doc://{CLOSING}", exists=exists)
-    assert document_review.REMOVAL_ROUTES <= {op for r in document_review.ROUTES for op in r.ops}
+    assert REMOVALS <= {op for r in document_review.ROUTES for op in r.ops}
 
 
 def _body(uri: str, content: str = "x") -> dict[str, Any]:
@@ -86,12 +101,19 @@ async def test_a_text_write_there_is_refused_before_it_embeds(
     assert f"doc://{CLOSING}" in claimed.documents
 
 
-async def test_a_document_an_earlier_build_stored_there_is_rewritten_by_no_caller_and_deleted(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def _stored_there(monkeypatch: pytest.MonkeyPatch) -> _Claimed:
+    """A world holding a document at CLOSING, as an import stores one, and one at OTHER."""
     claimed = _Claimed(monkeypatch)
     imported = KnowledgeUpsertInput(**_body(CLOSING, "first text"))
     await kh.handle_knowledge_upsert(imported, review_route="instance.import", rewrite=True)
+    await kh.handle_knowledge_upsert(KnowledgeUpsertInput(**_body(OTHER, "first text")))
+    return claimed
+
+
+async def test_a_document_an_earlier_build_stored_there_is_rewritten_by_no_caller_and_deleted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claimed = await _stored_there(monkeypatch)
     stored = claimed.documents[CLOSING]
     with pytest.raises(ValidationError) as e:
         await kh.handle_knowledge_upsert(KnowledgeUpsertInput(**_body(CLOSING, "second text")))
@@ -105,6 +127,83 @@ async def test_a_document_an_earlier_build_stored_there_is_rewritten_by_no_calle
         KnowledgeDeleteInput(org="o", namespace="n", source_uri=CLOSING)
     )
     assert out.deleted and claimed.documents[CLOSING].superseded_at is not None
+
+
+async def test_a_bulk_delete_and_a_duplicate_resolution_remove_a_document_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A bulk delete tombstones the document, and a duplicate resolution that keeps the
+    other document retires its chunks under its claim."""
+    claimed = await _stored_there(monkeypatch)
+    out = await kh.handle_knowledge_bulk_delete(
+        KnowledgeBulkDeleteInput(org="o", namespace="n", source_uris=[CLOSING])
+    )
+    assert [d.source_uri for d in out.deleted] == [CLOSING]
+    assert claimed.documents[CLOSING].superseded_at is not None
+    claimed = await _stored_there(monkeypatch)
+    claimed.at_insert.clear()
+    resolved = await dedup.handle_knowledge_dedup_resolve(
+        KnowledgeDedupResolveInput(
+            org="o",
+            namespace="n",
+            canonical_uri=OTHER,
+            duplicate_uri=CLOSING,
+            confirm_duplicate_uri=CLOSING,
+            decision="keep_canonical",
+        )
+    )
+    assert resolved.superseded_uri == CLOSING
+    assert claimed.at_insert == [{f"knowledge-source:o:n:{CLOSING}"}]
+
+
+async def test_a_draft_held_there_is_refused_its_publish_and_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A draft an earlier build held at the address: its publish answers 422 before it
+    embeds or writes, and a reject still clears it."""
+    claimed = await _stored_there(monkeypatch)
+    stored = claimed.documents[CLOSING]
+    text = "second text"
+    draft = _draft(
+        org="o",
+        namespace="n",
+        source_uri=CLOSING,
+        base_revision=stored.revision,
+        content=text,
+        content_sha256=sha256_document_text(text),
+    )
+    inserted: list[Any] = []
+
+    async def insert(rows: list[Any]) -> None:
+        inserted.extend(rows)
+
+    async def none(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(provenance, "deciding_actor", lambda: "human:dana")
+    monkeypatch.setattr(document_rules, "require_person", lambda *_, **__: None)
+    monkeypatch.setattr(client_channel, "resolve", lambda *_, **__: "http")
+    monkeypatch.setattr(document_drafts, "get", AsyncMock(return_value=draft))
+    monkeypatch.setattr(document_drafts, "of_document", AsyncMock(return_value=[draft]))
+    monkeypatch.setattr(document_drafts, "insert", insert)
+    monkeypatch.setattr(audit, "emit_strict", none)
+    monkeypatch.setattr(field_masking, "mask_decision", none)
+    embeds = len(claimed.at_embed)
+
+    def decide(decision: str, **kw: Any) -> KnowledgeDraftDecideInput:
+        ids = {"org": "o", "namespace": "n", "source_uri": CLOSING, "draft_id": draft.draft_id}
+        return KnowledgeDraftDecideInput(**ids, decision=decision, **kw)
+
+    with pytest.raises(ValidationError) as e:
+        await drafts.handle_knowledge_draft_decide(
+            decide("publish", approved_sha256=draft.content_sha256)
+        )
+    assert _refused(e) == (422, "closing_address")
+    assert claimed.documents[CLOSING] == stored
+    assert len(claimed.at_embed) == embeds and inserted == []
+    out = await drafts.handle_knowledge_draft_decide(decide("reject", note="not here"))
+    assert out.outcome == "rejected" and [r.state for r in inserted] == ["rejected"]
+    assert claimed.documents[CLOSING] == stored
 
 
 def test_an_ingest_there_is_refused_at_submit(world: World) -> None:

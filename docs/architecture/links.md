@@ -1937,8 +1937,12 @@ repository strong and any other a lead. Each change's links and its derivation r
 are owned by `code:closing/<change address>`, an address where no document is written:
 every document route but an exempt one (a source's, an import's, an internal rewrite's)
 and a removal answers 422 `closing_address` there, whether or not a document is live
-(`document_review.refuse_reserved_address`), since a document's derive at the address
-would replace the change's record and retract its links. Where a
+(`document_review.refuse_reserved_address`), and so does a draft's publish. A document
+an exempt route or an earlier build stored there keeps apart from the change's rows
+(`item_links_write._beside`): its write gives it its lookup alias and its deletion
+retracts the rows it owns, while the closing extractor's links stay as stored
+(`Entry.held`) and the derivation record stays the change's, and a failed wave marks no
+record of it `pending`. Where a
 `github` source stores the change's own document in the same namespace, its derive,
 its record, a retraction and a purge of that document act on the document's address and
 never meet these rows, and the record's source name `code.closing` is no source's key,

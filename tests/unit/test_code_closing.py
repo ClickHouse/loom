@@ -37,7 +37,7 @@ from server.operations.base import Role
 from server.workers import pass_context
 from tests.unit.code_closing_fakes import CFG, NS, ORG, REPO, World, issue, ledger_row, totals
 from tests.unit.code_closing_fakes import world as world  # the fixture
-from tests.unit.test_item_links_write import Store
+from tests.unit.test_item_links_write import REMOVAL, Store, deleted, doc, labelled, stored
 from tests.unit.test_item_links_write import links as links  # the fixture
 
 CUT = "x" * BODY_EXCERPT_CHARS  # an excerpt cut where the ledger cuts it
@@ -462,6 +462,30 @@ async def test_a_failed_record_leaves_the_owner_for_the_next_catch_up(
     assert await closing.catch_up(CFG, ledger) == 1
     assert len(links.links) == written and closing.STATE_KEY in ledger.state
     assert links.newest_records()[(ORG, NS, _owner(7))]["revision"] == 107
+
+
+@pytest.mark.parametrize("tags", [(), ("source:docs",)])
+async def test_a_document_at_a_changes_owner_leaves_its_links_and_record(
+    links: Store, tags: tuple[str, ...]
+) -> None:
+    """A document an exempt route or an earlier build stored at a change's owner, with or
+    without a source's tag: its failed wave, its write and its deletion leave the change's
+    closing links and derivation record as the code plane wrote them, so its closure needs
+    no catch-up pass to come back; the document's own lookup alias comes and goes."""
+    await _batch(_asserted(7, "Closes #12", 107))
+    owner = _owner(7)
+    record, closes = links.newest_records()[(ORG, NS, owner)], links.live(owner, NS)
+    row = labelled(doc(owner, namespace=NS, actor="ops@example.com", tags=tags), 9, REMOVAL)
+    links.fail = {"aliases": 1}
+    await item_links_write.on_wave([stored(row)])
+    await item_links_write.on_wave([stored(row)])
+    aliases = [a for a in links.newest_aliases().values() if a["owner_uri"] == owner]
+    assert [a["removed"] for a in aliases] == [0]
+    await item_links_write.on_wave([deleted(row)])
+    assert links.newest_records()[(ORG, NS, owner)] == record
+    assert links.live(owner, NS) == closes and len(closes) == 1
+    aliases = [a for a in links.newest_aliases().values() if a["owner_uri"] == owner]
+    assert [a["removed"] for a in aliases] == [1]
 
 
 # ---- readers ----------------------------------------------------------------------------

@@ -33,6 +33,7 @@ from itertools import batched, chain
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple, Protocol
 
 from server.auth.machines import ROLLOUT_INCOMPLETE, fleet_at_cached, fleet_state, rollout_refusal
+from server.code.domain import pr_links
 from server.core import label_scope, rmt_carry
 from server.core.ch import decision_reads, get_client, query_step_tag, sequential_reads
 from server.core.ch_errors import retry_may_pass
@@ -1910,13 +1911,67 @@ def _by_source(items: Iterable[_Derived]) -> dict[tuple[str, str], list[_Derived
     return out
 
 
+def _beside_closing(uri: str) -> bool:
+    """Whether a document at `uri` sits where the code plane owns a change's closing links
+    and derivation record (`pr_links.OWNER_PREFIX`): one an exempt route or an earlier
+    build stored, since every other route refuses the address
+    (`document_review.refuse_reserved_address`)."""
+    return uri.startswith(pr_links.OWNER_PREFIX)
+
+
+async def _beside(org: str, namespace: str, ctxs: Sequence[WriteContext]) -> None:
+    """The documents of `ctxs` stored or deleted at a closing owner (`_beside_closing`):
+    a stored one is given its lookup alias and loses its own source-written links and
+    facet values as `unsourced` does, a deleted one loses every row it owns as `_retract`
+    does, and neither touches the code plane's links (`Entry.held`) nor the derivation
+    record at the address, which stays the change's."""
+    held = frozenset({pr_links.ASSERTER_CLASS})
+    stored = [
+        Entry(
+            ItemRef(org, namespace, r.source_uri, r.revision, **_head_label(r)),
+            _writer(r, r.actor),
+            aliases=(_lookup(r),),
+            held=held,
+        )
+        for c in ctxs
+        if (r := c.row) is not None
+    ]
+    gone = [
+        replace(_entry_of(org, namespace, c.source_uri, c.prior, c.actor), held=held)
+        for c in ctxs
+        if c.row is None
+    ]
+    for entries, asserters, aliases, retract in (
+        (stored, SOURCE_ASSERTERS, DERIVE_ALIAS_REASONS, False),
+        (gone, EVERY_ASSERTER, ALL_ALIAS_REASONS, True),
+    ):
+        if not entries:
+            continue
+        # its reads choose what is tombstoned
+        with decision_reads():
+            p = await plan(
+                org,
+                namespace,
+                entries,
+                asserters=asserters,
+                aliases=aliases,
+                records=False,
+                retract=retract,
+                facets=True,
+            )
+        await _write(p, records=None)
+
+
 async def _wave(org: str, ctxs: Sequence[WriteContext]) -> None:
     sourced: list[tuple[DocumentRow, str]] = []
     others: list[DocumentRow] = []
     gone: list[WriteContext] = []
+    beside: list[WriteContext] = []
     keyed: dict[tuple[str, str], str] = {}
     for c in ctxs:
-        if c.row is None:
+        if _beside_closing(c.source_uri):
+            beside.append(c)
+        elif c.row is None:
             gone.append(c)
         elif written_by_source(c.row):
             sourced.append((c.row, c.actor))
@@ -1930,15 +1985,20 @@ async def _wave(org: str, ctxs: Sequence[WriteContext]) -> None:
     for ns, group in _by_namespace(gone).items():
         entries = [_entry_of(org, ns, c.source_uri, c.prior, c.actor) for c in group]
         await _retract(org, ns, entries, EVERY_ASSERTER)
+    for ns, group in _by_namespace(beside).items():
+        await _beside(org, ns, group)
     await _after_removal(org, derived)
 
 
 async def on_wave(ctxs: Sequence[WriteContext]) -> None:
     """Derive the wave's stored source documents, give its other stored documents their
     lookup alias, retract its deleted documents, and last retract what a source removed
-    while it derived wrote (`_after_removal`). While the gate reads closed only the
+    while it derived wrote (`_after_removal`); a document at a closing owner keeps apart
+    from the code plane's rows there (`_beside`). While the gate reads closed only the
     deletions run, and only when a row may exist (`may_hold_rows`). Never raises: the
-    documents are stored, and links come from stored rows a later derive reads again."""
+    documents are stored, and links come from stored rows a later derive reads again. A
+    failed wave marks its documents' records `pending`, but at a closing owner, whose
+    record is the change's."""
     if ctxs and not await links_open():
         gone = [c for c in ctxs if c.row is None]
         ctxs = gone if gone and await may_hold_rows() else []
@@ -1954,8 +2014,13 @@ async def on_wave(ctxs: Sequence[WriteContext]) -> None:
                 "links of %d documents in %s deferred: %s", len(ctxs), org, type(e).__name__
             )
             for ns, group in _by_namespace(ctxs).items():
-                failed = [(c.source_uri, c.row, c.prior, c.actor, c.keys_digest) for c in group]
-                await _mark_pending(org, ns, failed)
+                failed = [
+                    (c.source_uri, c.row, c.prior, c.actor, c.keys_digest)
+                    for c in group
+                    if not _beside_closing(c.source_uri)
+                ]
+                if failed:
+                    await _mark_pending(org, ns, failed)
 
 
 # A document of a failed wave: its address, its stored row (None once deleted), the row
