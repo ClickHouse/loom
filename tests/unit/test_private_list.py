@@ -102,6 +102,8 @@ async def test_the_notes_of_every_agent_stand_apart_from_the_page(
     assert (out.private_entries, out.private_total) == ([NOTE], 61)
     assert out.private_namespace == HOME
     team = private_notes.team_part(out)
+    # Each part's coverage counts the entries it holds.
+    assert (out.coverage, team.coverage) == (present_read_coverage(2), present_read_coverage(1))
     assert not {"private_entries", "private_total", "private_namespace"} & team.model_dump().keys()
     (asked,) = [i for i in lists.asked if i.namespace == HOME]
     assert (asked.private_to, asked.agent, asked.limit) == (TEAM, "*", query.PRIVATE_ENTRIES)

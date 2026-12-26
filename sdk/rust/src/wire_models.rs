@@ -4547,6 +4547,16 @@ pub(crate) const STORES_CONTENT: &[&str] = &[
     "working_memory.set",
 ];
 
+/// Each refusal reason with an error kind of its own, with the kind's name: the
+/// kind extends the kind of the reason's code.
+pub(crate) const REASON_CLASSES: &[(&str, &str)] = &[
+    ("delegation_required", "DelegationRequired"),
+    ("derivation_required", "LabelRefused"),
+    ("derivation_unknown", "LabelRefused"),
+    ("derived_from_mirror", "LabelRefused"),
+    ("label_too_wide", "LabelRefused"),
+];
+
 /// The operations that declare `replays` false: the server keeps no answer of a
 /// keyed call, so a resend under the same key runs the operation again.
 pub(crate) const NO_REPLAY_OPS: &[&str] = &[
@@ -34079,6 +34089,8 @@ pub enum CodeSearchInputBodies {
     None,
     #[serde(rename = "preview")]
     Preview,
+    #[serde(rename = "paths")]
+    Paths,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47847,6 +47859,20 @@ pub struct DelegationRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DelegationListOutput {
+    #[serde(default = "default_delegation_list_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_delegation_list_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_delegation_list_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_delegation_list_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_delegation_list_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_delegation_list_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_delegation_list_output_set_changed")]
+    pub set_changed: Option<bool>,
     pub org: String,
     pub scope: DelegationListOutputScope,
     pub delegations: Vec<DelegationRow>,
@@ -55110,6 +55136,20 @@ impl HypothesisRecordInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct IdentityMembersInOutput {
+    #[serde(default = "default_identity_members_in_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_identity_members_in_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_identity_members_in_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_identity_members_in_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_identity_members_in_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_identity_members_in_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_identity_members_in_output_set_changed")]
+    pub set_changed: Option<bool>,
     pub all_members: bool,
     pub unresolved: Integer,
 }
@@ -166290,6 +166330,27 @@ fn default_admin_consent_list_output_next_cursor() -> String {
 fn default_delegation_consent_link_output_audiences() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_delegation_list_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_delegation_list_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_delegation_list_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_delegation_list_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_delegation_list_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_delegation_list_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_delegation_list_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_delegation_row_kind() -> DelegationRowKind {
     serde_json::from_str("\"person\"").expect("schema default")
 }
@@ -167624,6 +167685,27 @@ fn default_hypothesis_record_output_ignored_args() -> Vec<String> {
 }
 fn default_hypothesis_record_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_identity_members_in_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_identity_members_in_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_identity_members_in_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_identity_members_in_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_identity_members_in_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_identity_members_in_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_identity_members_in_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_inbox_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

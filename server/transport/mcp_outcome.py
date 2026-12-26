@@ -403,7 +403,7 @@ def _kept_hits(
     out = reply_budget.without(with_values(full, kept), left)
     if "degraded" in fitted:
         out["degraded"] = fitted["degraded"]
-    return out, mcp_tools.SearchCut(cut, left_out, shape.narrow)
+    return out, mcp_tools.SearchCut(cut, left_out, shape.narrow_for(full))
 
 
 def _clipped_text(hit: Any) -> dict[str, Any]:
@@ -604,7 +604,7 @@ def _handler_failed(
     logged with its traceback and returns guidance tied to the request id."""
     from server.core.errors import classified, handler_failure_detail
     from server.core.request_work import flag_response
-    from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure
+    from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure, step_of
 
     refused = refusal_body(e)
     failure = server_failure(e) if refused is None else None
@@ -681,7 +681,7 @@ def _handler_failed(
         message = f"Loom hit an internal error while running {op.name}. {guidance}"
     else:
         message = f"{op.name} failed. {refusal_text(failure)}"
-        if failure["retryable"] and not (failure.get("next") or failure.get("instead")):
+        if failure["retryable"] and step_of(failure) is None:
             wait = failure.get("retry_after_s")
             message += " (retry later)" if wait is None else f" (retry after {wait} s)"
     return flag_response(

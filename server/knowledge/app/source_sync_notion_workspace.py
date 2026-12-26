@@ -40,7 +40,7 @@ from __future__ import annotations
 import functools
 import logging
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum
@@ -240,8 +240,17 @@ def _newest_copies(copies: Iterable[dict[str, str]]) -> dict[str, dict[str, str]
     """Each page's copy of the newest revision, the latest read among those, by page id. A
     page that moved keeps its old copy while a hold defers that copy's retirement, at an
     address in any order to the new, so the order the store reads copies in tells none."""
-    ordered = sorted(copies, key=lambda d: (d["source_revision"], d.get("read_at", "")))
-    return {d["file_id"]: d for d in ordered}
+    newest: dict[str, dict[str, str]] = {}
+    for d in copies:
+        kept = newest.get(d["file_id"])
+        if kept is None or _recency(d) >= _recency(kept):
+            newest[d["file_id"]] = d
+    return newest
+
+
+def _recency(copy: Mapping[str, str]) -> tuple[str, str]:
+    """What orders a page's copies, the newest last: its revision, then its read time."""
+    return copy["source_revision"], copy.get("read_at", "")
 
 
 def _stored_map(raw: Any) -> dict[str, str]:

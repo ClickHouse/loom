@@ -318,7 +318,7 @@ def grep_paths(input: CodeGrepInput, out: CodeGrepOutput) -> list[str]:
 
 
 def search_paths(input: Any, out: Any) -> list[str]:
-    if input.bodies == "preview" and "include_lessons" not in input.model_fields_set:
+    if input.bodies in ("preview", "paths") and "include_lessons" not in input.model_fields_set:
         return []
     # An abstained search's results are not stood behind, and a search over several
     # repositories, or over a repository group of any size, has no one team namespace:

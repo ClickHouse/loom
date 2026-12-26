@@ -20,6 +20,14 @@ QUERY = "where does the queue process jobs"
 BODY = b"# before\n    def run(self):\r\n\n\treturn 1\n# after\n"
 
 
+def _fake_git(monkeypatch, show):
+    async def local(batch, commit, path, *, max_bytes):
+        return await show(batch.git_dir, commit, path, max_bytes=max_bytes)
+
+    monkeypatch.setattr(read.gitrepo, "show_file", show)
+    monkeypatch.setattr(read.gitrepo.LocalBlobBatch, "read", local)
+
+
 @pytest.fixture
 def ranked(monkeypatch):
     for key, value in (
@@ -101,7 +109,7 @@ def ranked(monkeypatch):
             module, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=("src/",))
         )
     monkeypatch.setattr(read, "present_dir", AsyncMock(return_value="mirror"))
-    monkeypatch.setattr(read.gitrepo, "show_file", show)
+    _fake_git(monkeypatch, show)
     return data
 
 
@@ -155,6 +163,7 @@ def test_preview_is_listed_for_agent_code_search():
     for profile in ("standard", "compact", "plugin"):
         operation = listed_tools("coding", profile, code=True)["loom_code_search"]
         field = operation["inputSchema"]["properties"]["bodies"]
+        assert "paths" in field["description"] and "paths" in str(field)
         assert "preview" in field["description"] and "preview" in str(field)
 
 
@@ -251,7 +260,7 @@ async def test_preview_exact_search_uses_one_file_and_no_source_chunk_lookups(mo
 
     monkeypatch.setattr(repo, "file_rows_for_paths", files, raising=False)
     monkeypatch.setattr(read, "present_dir", AsyncMock(return_value="mirror"))
-    monkeypatch.setattr(read.gitrepo, "show_file", AsyncMock(return_value=raw))
+    _fake_git(monkeypatch, AsyncMock(return_value=raw))
     result = await lookup(repo, bodies="preview")
     assert not repo.reads
     (unit,) = result.units
@@ -355,7 +364,7 @@ async def test_exact_preview_respects_request_scope_and_the_ranked_extent(monkey
         )
     monkeypatch.setattr(read, "present_dir", AsyncMock(return_value="mirror"))
     show = AsyncMock(return_value=raw)
-    monkeypatch.setattr(read.gitrepo, "show_file", show)
+    _fake_git(monkeypatch, show)
     prefix = "src/public/" if case == "prefix" else "src/internal/"
     result = await lookup(repo, bodies="preview", path_prefix=prefix, top_k=1)
     if case == "prefix":
@@ -432,3 +441,40 @@ async def test_preview_stops_at_the_first_line_that_exceeds_budget(ranked, skip)
     (unit,) = (await preview(top_k=1, token_budget=budget)).results
     assert unit.body == expected
     assert unit.elided == (not expected)
+
+
+async def test_paths_keeps_first_scoped_hit_per_file_without_reading_content(ranked):
+    from server.code.app.result_lessons import search_paths
+
+    for path in ("other.py", "src/e.py", "src/f.py"):
+        ranked.units.append(ranked.units[-1].model_copy(update={"path": path, "unit_id": path}))
+    args = dict(query=QUERY, bodies="paths", top_k=8, token_budget=500)
+    ranked.as_of.update(status="lagging", stale=True, lag_commits=4)
+    inp = CodeSearchInput(**args)
+    out = await handler.handle_code_search(inp)
+    assert [u.unit_id for u in out.results] == ["0", "2", "3", "4", "src/e.py"]
+    assert all(u.elided and not u.body and not u.description for u in out.results)
+    assert not ranked.fetched and not search_paths(inp, out)
+    assert out.tokens_returned == sum(estimate_unit_tokens(u) for u in out.results) <= 500
+    assert not lean_results.search_reply_is_places(args)
+    reply = lean_results.mcp_op_result("code.search", out.model_dump(mode="json"), args, None)
+    assert reply["results"] == [{"path": u.path} for u in out.results]
+    assert reply["as_of"]["stale"] and "bodies=auto" in reply["note"]
+    assert "next_cursor" not in reply and "history" not in reply
+
+
+async def test_paths_respects_page_and_token_limits(ranked):
+    for top_k, budget, expected in [(2, 500, 1), (4, 1, 0)]:
+        out = await handler.handle_code_search(
+            CodeSearchInput(query=QUERY, bodies="paths", top_k=top_k, token_budget=budget)
+        )
+        assert len(out.results) == expected and out.tokens_returned <= budget
+        assert not ranked.fetched
+
+
+@pytest.mark.parametrize(
+    "extra", [{"repo_group": "group"}, {"namespaces": ["a", "b"]}, {"cursor": "x"}]
+)
+def test_paths_rejects_fanout_and_continuation(extra):
+    with pytest.raises(ValueError, match="paths needs one namespace"):
+        CodeSearchInput(query=QUERY, bodies="paths", **extra)

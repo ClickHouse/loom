@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections import defaultdict
 
@@ -87,10 +88,15 @@ async def _verified_blob(
     expected: str,
     *,
     max_bytes: int = gitrepo.SOURCE_BYTES_PER_REQUEST,
+    batch: gitrepo.LocalBlobBatch | None = None,
 ) -> tuple[bytes | None, int]:
     limit = min(settings.code_ingest_max_file_bytes or max_bytes, max_bytes)
     try:
-        raw = await gitrepo.show_file(git_dir, commit, path, max_bytes=limit)
+        raw = (
+            await batch.read(commit, path, max_bytes=limit)
+            if batch is not None
+            else await gitrepo.show_file(git_dir, commit, path, max_bytes=limit)
+        )
     except gitrepo.BlobTooLarge as exc:
         return None, len(exc.head)
     except gitrepo.GitError:
@@ -173,46 +179,52 @@ async def fill_verified_ranges(
     )
     bytes_read = 0
     remaining = gitrepo.SOURCE_BYTES_PER_REQUEST
-    for path, ranges in by_path.items():
-        # Git may read a short preview of an oversized blob before refusing it.
-        if max_source_bytes is not None and max_source_bytes < gitrepo.OVERSIZE_HEAD_BYTES:
-            break
-        if (file := files.get(path)) is None:
-            continue
-        commit = file["indexed_commit"]
-        if indexed_extents is not None:
-            end, revision = indexed_extents.get(path, (0, None))
-            if file.get("index_error") != "" or not 1 <= end <= file.get("loc", 0):
+    # A preview's local reads share a process and the original byte budget.
+    async with (
+        contextlib.aclosing(gitrepo.LocalBlobBatch(git_dir))
+        if indexed_extents is not None
+        else contextlib.nullcontext()
+    ) as batch:
+        for path, ranges in by_path.items():
+            # Git may read a short preview of an oversized blob before refusing it.
+            if max_source_bytes is not None and max_source_bytes < gitrepo.OVERSIZE_HEAD_BYTES:
+                break
+            if (file := files.get(path)) is None:
                 continue
-            # A ranked definition needs the same extent revision. A chunk may
-            # carry only a location, in which case the blob anchors those lines.
-            if revision is not None and (not revision or revision != commit):
+            commit = file["indexed_commit"]
+            if indexed_extents is not None:
+                end, revision = indexed_extents.get(path, (0, None))
+                if file.get("index_error") != "" or not 1 <= end <= file.get("loc", 0):
+                    continue
+                # A ranked definition needs the same extent revision. A chunk may
+                # carry only a location, in which case the blob anchors those lines.
+                if revision is not None and (not revision or revision != commit):
+                    continue
+            if expected_revisions is not None and commit != expected_revisions.get(path):
                 continue
-        if expected_revisions is not None and commit != expected_revisions.get(path):
-            continue
-        for result in ranges:
-            result.indexed_commit = commit
-            result.status = "unavailable"
-        blob_limit = (
-            gitrepo.SOURCE_BYTES_PER_REQUEST if max_source_bytes is None else max_source_bytes
-        )
-        if (
-            git_dir
-            and remaining
-            and file["chunk_count"] > 0
-            and commit
-            and file["blob_sha"]
-            and file["lang"] != "reference"
-            and not is_notebook_path(path)
-        ):
-            raw, spent = await _verified_blob(
-                git_dir, path, commit, file["blob_sha"], max_bytes=blob_limit
+            for result in ranges:
+                result.indexed_commit = commit
+                result.status = "unavailable"
+            blob_limit = (
+                gitrepo.SOURCE_BYTES_PER_REQUEST if max_source_bytes is None else max_source_bytes
             )
-            bytes_read += spent
-            if max_source_bytes is not None:
-                max_source_bytes -= spent
-            if raw is not None:
-                remaining = _fill_ranges(raw, ranges, remaining)
+            if (
+                git_dir
+                and remaining
+                and file["chunk_count"] > 0
+                and commit
+                and file["blob_sha"]
+                and file["lang"] != "reference"
+                and not is_notebook_path(path)
+            ):
+                raw, spent = await _verified_blob(
+                    git_dir, path, commit, file["blob_sha"], max_bytes=blob_limit, batch=batch
+                )
+                bytes_read += spent
+                if max_source_bytes is not None:
+                    max_source_bytes -= spent
+                if raw is not None:
+                    remaining = _fill_ranges(raw, ranges, remaining)
     return bytes_read
 
 
