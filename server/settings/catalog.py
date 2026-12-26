@@ -1457,8 +1457,8 @@ class ClickHouseSettings(BaseModel):
     vector_scan_concurrent_read_min_rows: Annotated[int, LIVE] = Field(
         default=1024, ge=0, le=10_000_000
     )
-    # Milliseconds of server time at which one statement of a document search's vector leg
-    # names the leg's read cold (`tier: cold` in coverage).
+    # Milliseconds of server time at which one statement of a document search's vector or
+    # literal leg names the leg's read cold (`tier: cold` in coverage).
     vector_cold_read_ms: Annotated[int, LIVE] = Field(default=150, ge=1, le=60_000)
     # Seconds between re-reads of which vector columns are coded and which
     # coded tables carry patch parts. A write that embeds reads again on its own
@@ -3071,6 +3071,9 @@ class ContextSettings(BaseModel):
     # Deliverable vocabulary terms a namespace compiles, in kind and name order; a term past
     # it is not delivered, and the pack's meta and namespace.list_ontology count it.
     vocabulary_entries_max: Annotated[int, LIVE] = Field(default=5_000, ge=100, le=20_000)
+    # Live terms a namespace's vocabulary holds, every kind together (a seed relation's row
+    # counts unless hidden); a write that would add one past it is refused.
+    namespace_ontology_entries_max: Annotated[int, LIVE] = Field(default=5_000, ge=100, le=100_000)
     # Bytes of compiled vocabularies each server process keeps, least recently used dropped
     # first; read when the cache is first used, so a change takes effect at the next restart.
     vocabulary_cache_bytes: int = Field(default=64 << 20, ge=8 << 20, le=1 << 30)
@@ -10806,6 +10809,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # Four reads (plain tags, categories, guide, key prefixes), then at most 20 writes,
     # a category write with its embedding call.
     "namespace.tune_apply": 5000,
+    # A plan's work under the vocabulary claim, then one insert of every row written, its
+    # audit rows and the applied version's row.
+    "namespace.apply_ontology": 3000,
     "namespace.browse": 120,
     "namespace.cancel_request": 80,
     # One entry read and two two-step refs reads around a lease take, then one insert. A
@@ -10840,6 +10846,9 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The snapshot (cached) and one grouped read of the namespace's triple rows, capped as
     # the tune report's verb read is.
     "namespace.ontology_verbs": 400,
+    # A 1,000-term file parsed, the namespace's rows read once, the file planned against
+    # them and each row it writes checked as a register checks it.
+    "namespace.plan_ontology": 2000,
     "namespace.register": 30,
     "namespace.register_category": 400,
     # Up to 8 code ref resolutions in parallel, each one key-range read of the index's

@@ -2891,6 +2891,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Export this namespace's vocabulary as a loom-ontology/1 YAML or JSON file; code refs "
         "you cannot read are counted, never named."
     ),
+    "namespace.plan_ontology": (
+        "Preview what applying a loom-ontology/1 file would change in this namespace, term by "
+        "term; writes nothing."
+    ),
+    "namespace.apply_ontology": (
+        "Apply a loom-ontology/1 file to this namespace; send the plan's expect to write "
+        "exactly what it previewed (admin)."
+    ),
     "ops.capabilities": (
         "The server's surface: build, schema version, the operations this "
         "token may call, compatibility notes."

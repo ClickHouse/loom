@@ -419,12 +419,11 @@ class Runner:
         """The conversation's audience and where its answer goes (`audience.resolve`),
         with the conversation's kind as the membership check last read it; the refusal
         when its members cannot be read, by the membership check or after it, or are read
-        with no reader among them. Its members
-        are read only when the rules need them (`audience.reads_members`); a mapped
-        private conversation's membership check reads them first, afresh, and the read
-        for its guests finds them kept. `fresh`: `facts` were read from the platform just
-        now, and the membership check, which takes their kind, or the members where no check
-        read them, are read now, whatever is kept."""
+        with no reader among them. Its members are read only when the rules need them
+        (`audience.reads_members`); a mapped private conversation's membership check reads
+        them first, afresh, and the read for its guests finds them kept. `fresh`: `facts`
+        were read from the platform just now, and the membership check, which takes their
+        kind, or the members where no check read them, are read now, whatever is kept."""
         member = None
         if audience.reads_members(facts.kind, turn.conversation, self.cfg.audience):
             ref = ConversationRef(turn.workspace, turn.conversation)

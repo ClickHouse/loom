@@ -1927,8 +1927,8 @@ NOT_PICKS: dict[str, str] = {
     "server.memory.store.pg_memory.sweep_erasure_evidence": "deletes old evidence",
     "server.memory.store.pg_memory.sweep_settled": "deletes settled deliveries",
     "server.memory.store.pg_memory.sweep_staged": "deletes staged vectors no delivery owes",
-    "server.memory.store.run_reads_pg.sweep_expired": (
-        "deletes runs' read records past their expiry"
+    "server.memory.store.run_reads_pg._sweep_expired_rows": (
+        "deletes runs' read records and item entries past their expiry"
     ),
     "server.memory.store.summary_sources._OPEN_DELIVERY": (
         "deletes a namespace's digest deliveries past their lease as a send opens its own"
@@ -2061,7 +2061,7 @@ UNFENCED_LEADER_WRITES: dict[str, str] = {
     "server.identity.store.pg_invites.EXPIRE_SQL": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
-    "server.memory.store.run_reads_pg.sweep_expired": (
+    "server.memory.store.run_reads_pg._sweep_expired_rows": (
         "(b) each row's lock: an overlapping pass skips the rows this one deletes"
     ),
     "server.knowledge.store.pg_conversation_states.delete_older": (

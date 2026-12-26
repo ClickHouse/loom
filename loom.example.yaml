@@ -359,8 +359,8 @@ settings:
   # read; 0 sends nothing, so the engine's default (163,840) applies. [live]
   # vector_scan_concurrent_read_min_rows: 1024
 
-  # Milliseconds of server time at which one statement of a document search's vector leg
-  # names the leg's read cold (`tier: cold` in coverage). [live]
+  # Milliseconds of server time at which one statement of a document search's vector or
+  # literal leg names the leg's read cold (`tier: cold` in coverage). [live]
   # vector_cold_read_ms: 150
 
   # Seconds between re-reads of which vector columns are coded and which coded tables
@@ -3494,6 +3494,10 @@ settings:
   # past it is not delivered, and the pack's meta and namespace.list_ontology count it.
   # [live]
   # vocabulary_entries_max: 5000
+
+  # Live terms a namespace's vocabulary holds, every kind together (a seed relation's
+  # row counts unless hidden); a write that would add one past it is refused. [live]
+  # namespace_ontology_entries_max: 5000
 
   # Bytes of compiled vocabularies each server process keeps, least recently used
   # dropped first; read when the cache is first used, so a change takes effect at the

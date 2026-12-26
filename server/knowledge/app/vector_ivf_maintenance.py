@@ -181,9 +181,9 @@ SPLIT_TRAIN_SECONDS: Final = 60.0
 MOVED_PAGE_ROWS: Final = 10_000
 # not a setting: the rows an assignment batch moves, which bound the pass's memory
 ASSIGN_BATCH_ROWS: Final = 4_096
-# The keys of the `maintenance` row's detail, which the status reads too: when its
-# clusters were last counted, the rows of no cluster and the oversized clusters then, and
-# when a split's generation was switched to.
+# The keys of the `maintenance` row's detail: when its clusters were last counted, the
+# rows of no cluster and the oversized clusters then, the three the status reads too,
+# and when a split's generation was switched to.
 COUNTED_AT: Final = "counted_at"
 FRESH_ROWS: Final = "fresh_rows"
 OVERSIZED: Final = "oversized"
