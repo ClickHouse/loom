@@ -564,7 +564,8 @@ def test_a_public_grant_on_the_place_hides_the_rows_written_from_a_collection_ev
     org reads, carries a removal of `n`. Once the public reaches `t`, everyone in the org
     no longer stands for every reader of `t`, so the removal lapses. Fails when the grant
     to the public leaves the row served to a read of `t` for the public, which does not
-    read `n`, or hides it from a reader who does."""
+    read `n`, or hides it from a reader who does or from a member who reads for no audience,
+    or when the public is not served a row of `t` that carries no removal."""
     w = _world(control_plane_url, mint_test_token, ch_client, collection=True)
     assert w.listed(w.lacking) and w.listed(w.holding)
     _hidden_in_place(w, ch_client, within=lapse("public_target", w, ch_client))
@@ -578,7 +579,9 @@ def test_a_public_audience_on_the_repository_hides_the_rows_written_from_a_colle
     the public, everyone in the org no longer stands for every reader of `t`, so the
     removal lapses. Fails when the change's dry run does not list `t` or changes anything,
     or when the confirmed change leaves the row served to a read of `t` for the public,
-    which does not read `n`, hides it from a reader who does, or moves it."""
+    which does not read `n`, hides it from a reader who does or from a member who reads for
+    no audience, or moves it, or when the public is not served a row of `t` that carries no
+    removal."""
     w = _world(control_plane_url, mint_test_token, ch_client, repository=True)
     assert w.listed(w.lacking) and w.listed(w.holding)
     change = {"org": w.org, "namespace": w.t, "audience_grants": ["public"]}
