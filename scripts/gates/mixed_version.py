@@ -8892,7 +8892,7 @@ class Scenario:
         key = f"retention/{a}"
         for days in (30, 90):
             fact = {"memory_key": f"{key}/{days}", "value": f"{subject} are kept {days} days."}
-            # The verdict is read back at once, so the save answers with it.
+            # The second is judged against the first's vector, then read at once: both wait.
             out = self.call(a, "memory.set", {**self.ident, **fact, "wait_for_verdict": True})
         verdict = self.get(a, f"{key}/90")
         self.check(verdict.get("status") == "conflicted", f"{a} judges the second fact conflicted")
