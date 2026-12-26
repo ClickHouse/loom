@@ -629,13 +629,16 @@ P_KEPT: tuple[Kept, ...] = (
             ],
             *_seq(
                 "erasure.store.census.table_residue",
+                "answer_feedback",
                 "corrections",
+                "decision_strata",
                 "delegation_consents",
                 "document_drafts",
                 "entity_decisions",
                 "entity_pairs",
                 "entity_records",
                 "instance_transfer_orgs",
+                "knowledge_group_members",
                 "knowledge_reports",
                 "knowledge_schema_checks",
                 "learnings_queue",
@@ -664,7 +667,9 @@ P_KEPT: tuple[Kept, ...] = (
                 "memory",
                 "memory_versions",
             ),
+            *_seq("erasure.store.steps_ledgers.delete_answer_feedback_by_user", "answer_feedback"),
             *_seq("erasure.store.steps_ledgers.delete_corrections_by_user", "corrections"),
+            *_seq("erasure.store.steps_ledgers.delete_decision_strata_by_user", "decision_strata"),
             *_seq("erasure.store.steps_living_documents.delete_drafts_by_user", "document_drafts"),
             *_seq(
                 "erasure.store.steps_ledgers.delete_knowledge_reports_by_user", "knowledge_reports"
@@ -757,6 +762,11 @@ P_KEPT: tuple[Kept, ...] = (
                 "shared",
             ),
             *_seq("erasure.store.steps_memory.erase_blobs_by_user", "blob_uploads"),
+            # the memberships that name the user, which the erasure rewrites without them
+            *_seq("knowledge.store.org_identity.naming_keys", "knowledge_group_members"),
+            # the shared proven queries the user wrote, whose versions ClickHouse keeps past
+            # the journal's horizon: Postgres's heads and journal are read beside them
+            *_seq("erasure.store.steps_proven._read", "memory", "memory_versions"),
             # the namespaces whose coded copy of the document vectors holds the user's rows
             *_seq("knowledge.store.vector_copy.erased_namespaces", "chunk_ivf"),
         ],
