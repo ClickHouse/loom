@@ -518,10 +518,7 @@ async def _pair_rows(ch_client: Any, org: str, ns: str, *, final: bool) -> list[
     )
     if pg.enabled():
         sql = f"SELECT {columns} FROM loom.conflict_allowlist WHERE org = $1 AND namespace = $2"
-        try:
-            return [tuple(row) for row in await pg.fetch(sql, org, ns)]
-        finally:
-            await pg.close_pool()
+        return [tuple(row) for row in await pg.fetch(sql, org, ns)]
     live = "FINAL WHERE tombstoned_at IS NULL AND" if final else "WHERE"
     found = ch_client.query(
         f"SELECT {columns} FROM loom.conflict_allowlist {live}"

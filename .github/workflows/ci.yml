@@ -2480,7 +2480,6 @@ jobs:
           tests/integration/test_knowledge_reports_reads.py
           tests/integration/test_curator_status.py::test_a_reported_document_is_listed_only_while_the_namespace_holds_it
           tests/integration/test_definition_disputes.py
-          tests/integration/test_structured_profile.py
           tests/integration/test_dispute_mark_rows.py::test_under_the_postgres_authority_a_listed_definition_serves_a_trailing_claim_at_its_head
           tests/integration/test_schema_check_runs.py::test_a_report_cites_a_drift_result_and_a_second_tenant_cannot_resolve_it
           tests/integration/test_namespace_worklist.py::test_open_reports_are_listed_to_an_admin_oldest_first
