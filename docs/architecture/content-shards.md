@@ -296,6 +296,118 @@ postings. `discussion_turns.speaker_keys` holds HMAC-SHA-256 values under the or
 key, so a speaker erasure finds its turns with `hasAny`, and the same person in another org
 matches nothing.
 
+## Postings and term counts
+
+A version's `postings` rows and its `term_df` delta are built in
+`server/knowledge/domain/content_postings.py`, by a writer's batch before it inserts the
+head, and by a restore or a move's rebuild alike.
+
+A posting is one distinct term of one chunk version. A chunk is split into words as the
+cell's postings split text (`loom.chunk_terms`): lower-cased, between ASCII whitespace and
+punctuation other than `~`, and a term is a word of 3 to 128 bytes. The chunk's length
+counts every word of its context and text. A term's id is the first 8 bytes of BLAKE2b over
+its UTF-8, read big-endian, and never 0, which names the corpus row. A posting carries the
+term's count in the chunk, the chunk's length, the version's access-group index, and the
+chunk's `hidden` flag and passage as the chunk's marks give them with no passage shown; a
+passage a person shows later is a head change and rewrites no posting. A chunk that holds a
+held value's placeholder has no postings, as the cell indexes none, and neither does a chunk
+with no text.
+
+A posting's `bucket` is its BM25 term-frequency weight at a reference length of 200 words:
+which of 16 even steps of the weight's range holds it, 0 the heaviest. It depends on its own
+chunk alone, so a posting never changes bucket as the namespace grows. The reference length
+and the bucket count are part of the stored format, not settings.
+
+`term_df` sums signed counts per (term, bucket):
+
+- `chunks`: the counted chunks that hold the term. A chunk counts when its document is
+  namespace-wide (its access group's index is in the bitmap of the namespace's principal of
+  all zero bytes), carries no label restriction, and the chunk has `hidden = 0`. A term's
+  document frequency is the sum over its buckets.
+- `postings`: every posting, counted or not. It sizes the lexical leg's read and never
+  enters a score.
+- Term 0, bucket 0 is the corpus row: `chunks` counts the counted chunks that hold a term
+  and `postings` holds their summed length, so N and the average length come from the same
+  rows as the document frequencies.
+
+A new version adds its postings and, when it counts, its chunks; an ended version subtracts
+them; a head change that moves a version into or out of the counted set adds or subtracts
+its chunks alone. A head row that shows a hidden passage changes no count. A mirror
+namespace's documents all carry access lists, so it keeps posting counts alone, with no
+chunk count and no corpus row: the lexical leg's read of it stays bounded and no score
+depends on it, and a mirror leg scores with fixed corpus constants, as the cell's does. Each
+delta is inserted with a deduplication token that names the namespace, the document, the
+version and the change with its head version, so a retry within the table's deduplication
+window adds nothing.
+
+The statistics count fewer chunks than the cell's BM25 (`server/knowledge/app/bm25.py`),
+which counts every chunk of a namespace that is not mirrored, hidden and labelled ones
+included: where hidden or labelled documents are many, rankings differ slightly.
+
+## The lexical leg
+
+Each process caches each namespace's corpus row and each query term's counts on each shard
+for `knowledge_bm25_corpus_ttl_s`, keyed by the shard and the org and namespace ids
+(`server/knowledge/app/content_bm25.py`). A miss reads `term_df` with one statement per
+shard for every namespace of the search the shard holds. A search sums N, the summed length
+and each term's document frequency over the namespaces it reads and the shards that hold
+them, as the cell's BM25 sums each namespace's, and scores the postings of every shard with
+those sums.
+
+For each (namespace, term) the leg reads one range of the `postings` key: from bucket 0 down
+to the first bucket where the term's posting counts reach
+`knowledge_content_lexical_postings_per_term`, and in that bucket the document keys up to a
+cut-off. Document keys are uniform hashes, so a cut-off at the share of the key space the
+remaining postings need, a quarter more as margin, reads about that many. A term with fewer
+postings reads them all. A stale count changes only how many postings a range reads, never a
+score. A caller who can read a share of the namespace below
+`knowledge_content_lexical_widen_below_share` reads that setting over its share times as
+many, at most `knowledge_content_lexical_widen_max` times; a share not estimated reads the
+most.
+
+The statement keeps each posting whose access-group index is among the caller's readable
+groups of its namespace, sums its BM25 terms per chunk version and group index, and keeps
+the best `knowledge_content_lexical_candidates`. After a permission change a chunk can sit
+under two group indexes until the old group's postings are deleted: a caller who reads both
+gets it twice with one score, and the coordinator keeps one
+(`content_postings.one_per_chunk`). Postings are not masked: the page's head check refuses a
+row whose version ended or whose group is not its head's.
+
+## The daily recount
+
+A delta retried past the deduplication window, or never sent, leaves `term_df` off. A path
+that can leave one so (a writer that recovers from a crash or an `outcome_unknown` batch, an
+erasure step that retries, an erasure that writes heads with no count correction) marks the
+namespace with a `pass_marks` row of pass `recount`
+(`server/knowledge/store/content_postings.py`, `mark_recount`).
+
+The `content_recount` worker runs under the Postgres authority, at start and then every
+`knowledge_content_recount_interval_seconds` (`server/knowledge/app/content_recount.py`).
+For each marked namespace a shard serves (not `draining` or `dropped`) whose org takes work,
+a pass:
+
+1. reads the shard's clock and a fingerprint of the namespace's `term_df` (each row's counts
+   weighed by a hash of its key, summed modulo 2^64, which merges leave as it is), then the
+   corrections: what `term_df` should hold, counted from the postings of the namespace's
+   live versions by the writers' rule, less what it holds;
+2. waits `knowledge_content_recount_settle_s`, longer than a batch takes from its first row
+   insert to its head insert;
+3. keeps the mark when a head row of the namespace was inserted at or after the settle time
+   before the read, since a batch in flight at the read had its deltas counted and not its
+   versions, or when the fingerprint changed, since a count inserted after the read (a late
+   retry, another process's corrections) is not in the corrections;
+4. otherwise inserts the corrections, then clears the mark with a row of the same key and
+   `ins_time`, which hides the mark it read and leaves a later mark standing. A pass killed
+   between the two leaves the mark, and the next pass finds nothing to correct.
+
+The corrections' deduplication token names the namespace, the fingerprint and the
+corrections, so the passes of several processes that read the same counts insert their
+corrections once, whichever mark they read. A path marks after the last attempt of the write
+it covers, so no pass that read before that attempt landed clears its mark. The pass holds
+no lease and runs no mutation. A namespace whose heads or counts change within the settle
+time of every pass keeps its mark until a quiet one. A recount reads all of a marked
+namespace's postings and heads.
+
 ## Registries
 
 The shard tables are named `content.<table>` in the registries:
@@ -326,4 +438,5 @@ The shard tables are named `content.<table>` in the registries:
   among them through `content_tables()`; a path that deletes on a shard names the tables it
   deletes from in its rule.
 - The fault gate's census (`scripts/gates/testsupport/fault_gate/census.py`) names each
-  table with the change whose fault cases will cover it.
+  table no fault case covers yet with the change whose cases will; the recount's case covers
+  `postings` and `term_df`.

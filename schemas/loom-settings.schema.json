@@ -4424,6 +4424,47 @@
           "type": "number",
           "description": "Seconds for each bounded step of local connected-account cleanup; provider revocation has its own bound (knowledge_connected_revoke_timeout_s)."
         },
+        "knowledge_content_lexical_candidates": {
+          "default": 200,
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Chunk versions the lexical leg on a content shard keeps, its best by BM25 (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_lexical_postings_per_term": {
+          "default": 1024,
+          "maximum": 1000000,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Postings the lexical leg on a content shard reads of a query term in a namespace: down to the impact bucket where the namespace's posting counts reach this many, and in that bucket up to a document-key cut-off (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_lexical_widen_below_share": {
+          "default": 0.3,
+          "exclusiveMinimum": 0,
+          "maximum": 1,
+          "type": "number",
+          "description": "The share of a content namespace a caller can read below which its lexical leg reads more postings a term: this share over the caller's times as many, at most LOOM_KNOWLEDGE_CONTENT_LEXICAL_WIDEN_MAX times (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_lexical_widen_max": {
+          "default": 8.0,
+          "maximum": 64,
+          "minimum": 1,
+          "type": "number",
+          "description": "The most times a narrow caller's lexical leg on a content shard widens its read (docs/architecture/content-shards.md#the-lexical-leg)."
+        },
+        "knowledge_content_recount_interval_seconds": {
+          "default": 86400,
+          "minimum": 600,
+          "type": "integer",
+          "description": "Seconds between passes of the recount that corrects the term counts of each content namespace marked after a retried or lost count write (docs/architecture/content-shards.md#the-daily-recount)."
+        },
+        "knowledge_content_recount_settle_s": {
+          "default": 300.0,
+          "exclusiveMinimum": 0,
+          "maximum": 600,
+          "type": "number",
+          "description": "Seconds the recount waits after it reads a namespace before it writes the corrections: longer than a content writer's batch takes from its first row insert to its head insert. A namespace whose heads changed within this of the read, or whose counts changed since it, keeps its mark for the next pass. At most 600, so the wait fits in the recount worker's 900 s deadline."
+        },
         "knowledge_corrections_scan_cap": {
           "default": 20000,
           "minimum": 1,

@@ -1,0 +1,356 @@
+"""Postings and term counts on content shards of the test's own (LOOM_PG_DSN, LOOM_CH_*),
+under the Postgres authority (docs/architecture/content-shards.md#postings-and-term-counts):
+a retried delta adds nothing; the marked namespace's recount corrects a delta counted twice
+and finds nothing in exact counts, a pass killed before it clears the mark is repeated, and
+a namespace whose heads change around the read keeps its mark; the statistics leave out what
+a reader of the namespace may not see; and the lexical leg reads a bounded range of a term
+at any number of parts, a stale posting count changes only what it reads, and a narrow
+reader's leg finds its best rows."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from typing import Any
+
+import pytest
+
+from scripts.gates.testsupport.fault_gate import directory_cases, recount_cases
+from server.core import ch, content_directory
+from server.knowledge.app import content_bm25, content_recount
+from server.knowledge.domain import content_postings as postings
+from server.knowledge.domain.content_postings import Chunk
+from server.knowledge.domain.hidden_text import ChunkMark
+from server.knowledge.store import content_postings as store
+from server.settings import settings
+from tests.integration import _content_documents as documents
+from tests.integration._content_shards import Shards, own_shards
+from tests.integration._resources import ch_client_from_env, unique_org
+
+pytestmark = pytest.mark.asyncio
+
+_SETTLE_S = 0.5
+_HIDDEN = ChunkMark("screen", "ab" * 32, 1)
+
+
+@pytest.fixture
+async def shards(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Shards]:
+    async with own_shards(monkeypatch) as found:
+        monkeypatch.setattr(settings, "knowledge_content_recount_settle_s", _SETTLE_S)
+        content_bm25.reset_cache()
+        try:
+            yield found
+        finally:
+            content_bm25.reset_cache()
+
+
+async def _namespace(
+    shard: int, label: str, namespace: str = "docs"
+) -> tuple[ch.ContentShardClient, documents.Ns]:
+    """A namespace of an org of its own placed on `shard`, with group 0 namespace-wide."""
+    org = unique_org(label)
+    entry = await directory_cases.place(org, namespace, shard)
+    c = await content_directory.client(shard)
+    ns = documents.Ns(org, namespace, entry.org_id, entry.ns_id)
+    await documents.group(c, ns, "", 0, wide=True)
+    return c, ns
+
+
+async def _mark(c: ch.ContentShardClient, ns: documents.Ns) -> store.Mark:
+    await store.mark_recount(
+        c, org_id=ns.org_id, ns_id=ns.ns_id, org=ns.org, namespace=ns.namespace
+    )
+    (mark,) = [m for m in await store.marks(c) if (m.org_id, m.ns_id) == (ns.org_id, ns.ns_id)]
+    return mark
+
+
+async def _marked(c: ch.ContentShardClient, ns: documents.Ns) -> bool:
+    return any((m.org_id, m.ns_id) == (ns.org_id, ns.ns_id) for m in await store.marks(c))
+
+
+async def test_a_retried_delta_adds_nothing(shards: Shards) -> None:
+    c, ns = await _namespace(shards.pooled[0], "tp-retry")
+    rows = await documents.write(c, ns, "doc", ["alpha beta beta", "gamma alpha"])
+    want = documents.expected((rows, True))
+    assert await documents.term_df(c, ns) == want
+    key = documents.doc_key("doc")
+    added = postings.term_counts(rows, chunk_sign=1, posting_sign=1)
+    await store.insert_term_counts(
+        c, added, postings.dedup_token(ns.org_id, ns.ns_id, key, 1, "add@1")
+    )
+    assert await documents.term_df(c, ns) == want
+    await documents.end(c, ns, "doc", rows)
+    ended = postings.term_counts(rows, chunk_sign=-1, posting_sign=-1)
+    await store.insert_term_counts(
+        c, ended, postings.dedup_token(ns.org_id, ns.ns_id, key, 1, "end@2")
+    )
+    assert await documents.term_df(c, ns) == {}
+    # The same delta of another namespace on the shard is a delta of its own.
+    c, other = await _namespace(shards.pooled[0], "tp-retry-other")
+    again = await documents.write(c, other, "doc", ["alpha beta beta", "gamma alpha"])
+    assert await documents.term_df(c, other) == documents.expected((again, True))
+
+
+async def test_the_recount_corrects_a_delta_counted_twice_and_finds_nothing_in_exact_counts(
+    shards: Shards,
+) -> None:
+    shard = shards.pooled[0]
+    c, ns = await _namespace(shard, "tp-recount")
+    await documents.group(c, ns, "private", 1, wide=False)
+    plain = await documents.write(
+        c, ns, "plain", ["alpha beta", Chunk(1, "beta gamma", "", _HIDDEN)]
+    )
+    private = await documents.write(
+        c, ns, "private", ["alpha delta"], group_name="private", group_index=1, counted=False
+    )
+    labelled = await documents.write(
+        c, ns, "labelled", ["alpha zeta"], label_set_id=7, counted=False
+    )
+    old = await documents.write(c, ns, "edited", ["epsilon"])
+    new = await documents.write(c, ns, "edited", ["epsilon eta"], version=2)
+    await documents.end(c, ns, "edited", old, state="superseded")
+    want = documents.expected((plain, True), (private, False), (labelled, False), (new, True))
+    assert await documents.term_df(c, ns) == want
+    assert await store.recount(c, ns.org_id, ns.ns_id) == []
+
+    twice = postings.term_counts(plain, chunk_sign=1, posting_sign=1)
+    await store.insert_term_counts(c, twice, f"{ns.org}:retried")
+    corrections = await store.recount(c, ns.org_id, ns.ns_id)
+    assert sorted(corrections) == sorted(
+        r._replace(chunks=-r.chunks, postings=-r.postings) for r in twice
+    )
+    await _mark(c, ns)
+    await asyncio.sleep(_SETTLE_S * 2)
+    result = await content_recount.recount([shard])
+    assert result.unsettled == 0 and result.corrections >= len(twice)
+    assert await documents.term_df(c, ns) == want
+    assert not await _marked(c, ns)
+
+
+async def test_a_recount_killed_before_it_clears_its_mark_is_repeated(shards: Shards) -> None:
+    assert await recount_cases.recount_killed_midway(shards.pooled[0]) == []
+
+
+async def test_a_namespace_whose_heads_change_around_the_read_keeps_its_mark(
+    shards: Shards,
+) -> None:
+    c, ns = await _namespace(shards.pooled[0], "tp-unsettled")
+    key = documents.doc_key("doc")
+    rows = postings.postings(
+        org_id=ns.org_id,
+        ns_id=ns.ns_id,
+        doc_key=key,
+        content_version=1,
+        group_index=0,
+        chunks=[Chunk(0, "alpha beta")],
+    )
+    # A batch in flight: its postings and delta are in, its head is not.
+    await store.insert_postings(c, rows)
+    delta = postings.term_counts(rows, chunk_sign=1, posting_sign=1)
+    await store.insert_term_counts(
+        c, delta, postings.dedup_token(ns.org_id, ns.ns_id, key, 1, "add@1")
+    )
+    found = await content_recount.read(c, await _mark(c, ns))
+    assert found.corrections, "the in-flight delta reads as counts with no live version"
+    await documents.head(c, ns, key, 1)
+    result = content_recount.Result()
+    await content_recount.apply(found, result)
+    assert (result.unsettled, result.recounted, result.corrections) == (1, 0, 0)
+    assert await _marked(c, ns)
+    assert await documents.term_df(c, ns) == documents.expected((rows, True))
+
+
+_TEXT = ["alpha beta gamma", "beta gamma delta alpha", "gamma epsilon"]
+
+
+async def test_statistics_leave_out_what_a_reader_of_the_namespace_may_not_see(
+    shards: Shards,
+) -> None:
+    shard = shards.pooled[0]
+    terms = content_bm25.query_terms("alpha beta gamma delta epsilon")
+    c, alone = await _namespace(shard, "tp-alone")
+    await documents.write(c, alone, "a", _TEXT)
+    c, mixed = await _namespace(shard, "tp-mixed")
+    await documents.write(c, mixed, "a", _TEXT)
+    await documents.group(c, mixed, "private", 1, wide=False)
+    await documents.write(
+        c, mixed, "private", _TEXT, group_name="private", group_index=1, counted=False
+    )
+    await documents.write(c, mixed, "labelled", _TEXT, label_set_id=3, counted=False)
+    hidden = [Chunk(i, t, "", _HIDDEN) for i, t in enumerate(_TEXT)]
+    await documents.write(c, mixed, "hidden", hidden)
+    # Another org's identical documents on the same shard.
+    c, other = await _namespace(shard, "tp-other")
+    await documents.write(c, other, "a", _TEXT)
+    await documents.write(c, other, "b", _TEXT)
+    # A mirror: every document under an access list.
+    c, mirror = await _namespace(shard, "tp-mirror", "acl-0123456789abcdef01234567")
+    await documents.group(c, mirror, "list", 1, wide=False)
+    await documents.write(c, mirror, "a", _TEXT, group_name="list", group_index=1, counted=False)
+
+    def seen(stats: postings.NamespaceStats) -> tuple[int, int, dict[int, int]]:
+        return stats.chunks, stats.length, {t: s.chunks for t, s in stats.terms.items()}
+
+    async def of(ns: documents.Ns) -> postings.NamespaceStats:
+        found = await content_bm25.namespace_stats(
+            c, shard=shard, org_id=ns.org_id, ns_ids=[ns.ns_id], terms=terms
+        )
+        return found[ns.ns_id]
+
+    base = await of(alone)
+    assert base.chunks == 3 and base.length == 3 + 4 + 2
+    assert seen(await of(mixed)) == seen(base)
+    mirrored = await of(mirror)
+    assert (mirrored.chunks, mirrored.length) == (0, 0)
+    assert {s.chunks for s in mirrored.terms.values()} == {0}
+    assert sum(sum(s.postings) for s in mirrored.terms.values()) > 0
+    for ns in (mixed, mirror):
+        assert await store.recount(c, ns.org_id, ns.ns_id) == []
+
+
+# The lexical leg's namespace: one term's postings, uniform document keys, most counts 1 and
+# a few high ones, in chunks of 120 to 280 words, each in one of 100 groups, and its
+# `term_df` rows. Its buckets fill as a common term's do: a few hundred postings in the best.
+_ROWS = 1_000_000
+_TERM = 7
+# The bucket weight: bm25.K1 and bm25.B at the reference length.
+_WEIGHT = "tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * words / 200))"
+_FILL = f"""
+INSERT INTO postings (org_id, ns_id, term, bucket, doc_key, content_version, chunk,
+    term_count, chunk_length, group_index)
+SELECT {{org_id:UInt64}}, {{ns_id:UInt64}}, {_TERM},
+    15 - least(15, toUInt8(floor(({_WEIGHT}) * 16 / 2.2))),
+    sipHash128(number), 1, 0, tf, words, number % 100
+FROM (
+    SELECT number, toUInt16(1 + (number % 7 = 0) + 3 * (number % 997 = 0)) AS tf,
+        toUInt32(120 + sipHash64(number) % 161) AS words
+    FROM numbers({{start:UInt64}}, {{count:UInt64}})
+)
+"""
+_COUNT = """
+INSERT INTO term_df (org_id, ns_id, term, bucket, chunks, postings)
+SELECT org_id, ns_id, term, bucket, toInt64(count()), toInt64(count()) FROM postings
+WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} GROUP BY org_id, ns_id, term, bucket
+UNION ALL
+SELECT org_id, ns_id, 0, 0, toInt64(count()), toInt64(sum(chunk_length)) FROM postings
+WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} GROUP BY org_id, ns_id
+"""
+_EXACT = """
+SELECT {idf:Float64} * term_count * 2.2
+    / greatest(term_count + 1.2 * (0.25 + 0.75 * chunk_length / {avgdl:Float64}), 1.0) AS score
+FROM postings
+WHERE org_id = {org_id:UInt64} AND ns_id = {ns_id:UInt64} AND term = {term:UInt64}
+  AND group_index IN {groups:Array(UInt32)}
+ORDER BY score DESC
+LIMIT 10
+"""
+_GRANULE = 1024  # the `postings` index granularity
+
+
+def _fill(client: Any, ns: documents.Ns, parts: int) -> None:
+    client.command("SYSTEM STOP MERGES postings")
+    per = _ROWS // parts
+    for p in range(parts):
+        client.command(
+            _FILL,
+            parameters={"org_id": ns.org_id, "ns_id": ns.ns_id, "start": p * per, "count": per},
+            settings={"insert_deduplicate": 0, "max_insert_block_size": _ROWS},
+        )
+    client.command(_COUNT, parameters={"org_id": ns.org_id, "ns_id": ns.ns_id})
+    active = client.query(
+        "SELECT count() FROM system.parts WHERE database = currentDatabase() "
+        "AND table = 'postings' AND active AND partition = toString({p:UInt64})",
+        parameters={"p": ns.ns_id % 64},
+    ).result_rows[0][0]
+    assert active == parts
+
+
+class _Leg:
+    """The leg of one namespace's one term, run on a client that reports the rows read."""
+
+    def __init__(self, client: Any, c: ch.ContentShardClient, shard: int, ns: documents.Ns) -> None:
+        self.client, self.c, self.shard, self.ns = client, c, shard, ns
+
+    async def stats(self) -> postings.NamespaceStats:
+        ns = self.ns
+        found = await content_bm25.namespace_stats(
+            self.c, shard=self.shard, org_id=ns.org_id, ns_ids=[ns.ns_id], terms=[_TERM]
+        )
+        return found[ns.ns_id]
+
+    async def statement(
+        self, groups: list[int], share: float, stale: float
+    ) -> tuple[str, dict[str, Any]]:
+        """The leg's statement, with the term's posting counts `stale` times what they
+        are."""
+        stats = await self.stats()
+        held = stats.terms[_TERM]
+        counts = tuple(int(n * stale) for n in held.postings)
+        terms = {_TERM: postings.TermStats(held.chunks, counts)}
+        found = {self.ns.ns_id: postings.NamespaceStats(stats.chunks, stats.length, terms)}
+        ranges = content_bm25.leg_ranges(found, [_TERM], {self.ns.ns_id: share})
+        summed = postings.summed(found.values(), [_TERM])
+        readable = store.readable_groups({self.ns.ns_id: groups})
+        return content_bm25.leg_statement(self.ns.org_id, ranges, summed, readable)
+
+    async def run(
+        self, groups: list[int], share: float, *, stale: float = 1.0
+    ) -> tuple[list[float], int]:
+        """The leg's scores, best first, and the rows it read. Every row it keeps is of one
+        of `groups`."""
+        sql, params = await self.statement(groups, share, stale)
+        result = self.client.query(sql, parameters=params)
+        assert {int(r[4]) for r in result.result_rows} <= set(groups)
+        return [float(r[-1]) for r in result.result_rows], int(result.summary["read_rows"])
+
+    async def key_ranges(self, groups: list[int], share: float) -> int:
+        """The primary-key ranges the leg's plan reads, over every part."""
+        sql, params = await self.statement(groups, share, 1.0)
+        plan = self.client.query(f"EXPLAIN indexes = 1 {sql}", parameters=params)
+        (line,) = [str(r[0]) for r in plan.result_rows if str(r[0]).strip().startswith("Ranges:")]
+        return int(line.split(":")[1])
+
+    async def exact(self, groups: list[int]) -> list[float]:
+        """The best 10 scores of the readable postings, read whole."""
+        summed = postings.summed([await self.stats()], [_TERM])
+        params = {
+            "idf": summed.idfs[_TERM],
+            "avgdl": summed.avgdl,
+            "org_id": self.ns.org_id,
+            "ns_id": self.ns.ns_id,
+            "term": _TERM,
+            "groups": groups,
+        }
+        return [float(r[0]) for r in self.client.query(_EXACT, parameters=params).result_rows]
+
+
+@pytest.mark.parametrize("parts", [1, 10, 30])
+async def test_the_leg_reads_a_bounded_range_and_a_narrow_reader_finds_its_best_rows(
+    shards: Shards, parts: int
+) -> None:
+    c, ns = await _namespace(shards.pooled[0], f"tp-leg-{parts}")
+    client = ch_client_from_env(database=shards.databases[0])
+    try:
+        _fill(client, ns, parts)
+        leg = _Leg(client, c, shards.pooled[0], ns)
+        per_term = settings.knowledge_content_lexical_postings_per_term
+        everyone = list(range(100))
+        scores, read = await leg.run(everyone, 1.0)
+        assert read <= 2 * per_term + _GRANULE * parts, (read, parts)
+        # One key range a part for the term.
+        assert await leg.key_ranges(everyone, 1.0) == parts
+        best = await leg.exact(everyone)
+        assert scores[:10] == pytest.approx(best)
+        # Posting counts a quarter of what they are: the leg reads as much or more (a granule
+        # a part already covers both reads at 10 and 30 parts), and finds the same.
+        stale_scores, stale_read = await leg.run(everyone, 1.0, stale=0.25)
+        assert stale_read >= read
+        assert stale_scores[:10] == pytest.approx(best)
+        # A reader of 3% of the namespace reads up to eight times as many and finds its best.
+        narrow = [0, 1, 2]
+        narrow_scores, narrow_read = await leg.run(narrow, 0.03)
+        assert narrow_read <= 8 * 2 * per_term + _GRANULE * parts, (narrow_read, parts)
+        assert narrow_scores[:10] == pytest.approx(await leg.exact(narrow))
+    finally:
+        client.command("SYSTEM START MERGES postings")
+        client.close()
