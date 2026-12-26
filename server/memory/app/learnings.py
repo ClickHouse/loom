@@ -379,8 +379,8 @@ async def _settle_operation(input: LearningsReviewInput) -> None:
     review's private claim and writer fence, under a claim of its own sized from the
     golden check's bound: a promote approves the operation into the spec, its golden check
     included, which outlasts both; a reject withdraws the spec an approval of the draft
-    left pending (`proven.withdraw_draft`). A draft another review decided or removed
-    meanwhile is left to the review, which answers for it."""
+    left pending (`proven.withdraw_draft`). A draft removed or blanked meanwhile is left to
+    the review, which answers for it; a promote skips one already promoted."""
     from server.core import leases
     from server.core.errors import OverloadedError
     from server.live.app.proven import approve_draft, draft_claim_ttl_s, withdraw_draft
@@ -691,7 +691,7 @@ async def _promote(
 ) -> tuple[bool, str | None]:
     """Write a promoted candidate to memory, knowledge, or both. Returns whether memory
     was written and the knowledge document's `source_uri` (None when none was written).
-    A proposed live operation writes neither: `_approve_operation` added it to its live
+    A proposed live operation writes neither: `_settle_operation` added it to its live
     source's spec, which this confirms."""
     if row.get("source_kind") == LIVE_OPERATION_DRAFT_KIND:
         from server.live.app.proven import require_promoted

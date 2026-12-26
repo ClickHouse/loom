@@ -525,9 +525,10 @@ async def approve_draft(
                 f"the live source's spec {reg.pending_spec[:12]} is pending on the Live tab: "
                 "approve or replace it there, then approve this draft again"
             )
-        if own and digest:
-            # Withdrawn, not replaced by the set below: a replaced spec is retired with the
-            # older record's literals as its golden parameters.
+        if own:
+            # Withdrawn, not replaced by the set below, which also refuses a spec whose new
+            # golden parameters do not bind: a replaced spec is retired with the older
+            # record's literals as its golden parameters.
             await _withdraw(reg, reg.pending_spec, op_id, reason="REPLACED")
         set_spec = LiveSourceSetSpecInput(org=org, namespace=namespace, name=name, spec=raw)
         stored = await handle_set_spec(set_spec)

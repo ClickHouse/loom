@@ -42,6 +42,7 @@ from server.live.domain import checks
 from server.live.domain.checks import CheckResult
 from server.live.domain.model import SourceRow, Spec
 from server.live.domain.proven import operation_id
+from server.live.domain.spec import STRING_MAX
 from server.live.store import specs as spec_store
 from server.live.store.proven import ShapeCount
 from server.memory.api.models_learnings import LearningsListInput, LearningsReviewInput
@@ -801,6 +802,11 @@ def _assert_withdrawn(w: World, digest: str) -> None:
     assert w.checked == [] and w.draft()["status"] == "pending"
 
 
+async def _busy(*_: Any, **__: Any) -> None:
+    """A withdrawal that cannot be written: the registration's lease is held."""
+    raise OverloadedError("live sources are being changed", retry_after_s=1)
+
+
 async def test_a_spec_a_withdrawal_left_pending_is_withdrawn_by_the_next_refusal(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -809,11 +815,7 @@ async def test_a_spec_a_withdrawal_left_pending_is_withdrawn_by_the_next_refusal
     await _ready(world)
     monkeypatch.setattr(gaps, "erasure_since", _writer_erased_after(2))
     withdraw = proven._withdraw
-
-    async def busy(*_: Any, **__: Any) -> None:
-        raise OverloadedError("live sources are being changed", retry_after_s=1)
-
-    monkeypatch.setattr(proven, "_withdraw", busy)
+    monkeypatch.setattr(proven, "_withdraw", _busy)
     with pytest.raises(OverloadedError):
         await learnings.handle_learnings_review(_review(world))
     digest = _digest(_with_operation(world))
@@ -892,6 +894,21 @@ async def test_rejecting_the_draft_withdraws_the_spec_it_left_pending(world: Wor
     assert world.audited == [_withdrawal(digest, "REJECTED")]
 
 
+async def test_a_reject_whose_withdrawal_cannot_be_written_leaves_the_draft_pending(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reject marks the draft rejected while the spec it left pending, holding
+    a person's literals as golden parameters, stays for the Live tab to approve."""
+    await _ready(world)
+    digest = await _left_pending(world)
+    monkeypatch.setattr(proven, "_withdraw", _busy)
+    with pytest.raises(OverloadedError):
+        await learnings.handle_learnings_review(_reject())
+    assert world.draft()["status"] == "pending"
+    assert world.store.rows[-1]["pending_spec"] == digest
+    assert {r["state"] for r in world.store.specs if r["spec_digest"] == digest} == {"pending"}
+
+
 async def test_rejecting_the_draft_leaves_a_spec_another_write_set_pending(
     world: World,
 ) -> None:
@@ -936,6 +953,27 @@ async def test_no_surviving_record_withdraws_the_spec_it_left_pending(world: Wor
     assert (head["active_spec"], head["pending_spec"]) == (DIGEST, "")
     _assert_emptied(world, digest)
     assert world.audited == [_withdrawal(digest, "NO_RECORD")]
+    assert world.draft()["status"] == "pending"
+
+
+async def test_a_newer_record_whose_values_do_not_bind_withdraws_the_spec_it_left_pending(
+    world: World,
+) -> None:
+    """Fails when the draft's own pending spec keeps the older record's literals once the
+    spec with the newest record's values is refused: a value too long to bind."""
+    await _ready(world)
+    digest = await _left_pending(world)
+    long = "x" * (STRING_MAX + 1)
+    world.records.insert(1, _record(f"proven_query:events:{SHAPE}:d", "src-1", long))
+    with pytest.raises(ValidationError) as e:
+        await learnings.handle_learnings_review(_review(world, golden=long))
+    # The set refused the spec, after the withdrawal.
+    assert e.value.extra["reason"] == "spec_invalid"
+    assert e.value.extra["findings"][0]["rule"] == "golden_params"
+    head = world.store.rows[-1]
+    assert (head["active_spec"], head["pending_spec"]) == (DIGEST, "")
+    _assert_emptied(world, digest)
+    assert world.audited == [_withdrawal(digest, "REPLACED")]
     assert world.draft()["status"] == "pending"
 
 

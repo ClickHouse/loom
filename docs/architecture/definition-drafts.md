@@ -269,8 +269,10 @@ content, which no user erasure reaches. A spec pending under another digest refu
 rather than being replaced. The candidate's own pending spec is approved without a
 second `set_spec` while the newest record still gives its values; when a newer record
 changed them it is withdrawn the same way before the spec is set again, and when no
-record remains, before the refusal. Rejecting the candidate withdraws it too. An
-operation already active needs no write. The review then marks the candidate promoted
+record remains, before the refusal. Rejecting the candidate withdraws it too. The audit
+row's reason says which: `ERASURE_RUNNING` for an erasure's refusal, `REPLACED` when a
+newer record changed the values, `NO_RECORD` when no record remains and `REJECTED` for a
+reject. An operation already active needs no write. The review then marks the candidate promoted
 only while the active spec still holds the operation. Any refusal leaves the candidate
 pending. `destination` is refused.
 
