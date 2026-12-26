@@ -44,9 +44,9 @@ const OLDER_REPLICA: WhoAmI = { ...base, roles: ["PLATFORM_ADMIN"] };
 const PLATFORM_ONLY = /\/v1\/(admin\/|instance\.|deployment\.|org\.(list|get|create|update|delete)\b)/;
 const ORG_WIDE = "One user id, across the org";
 
-// The `deployment.status` answer of a ClickHouse deployment with no move or absorb. Typed
-// as the page reads it, so a field the type gains fails this file's type check until the
-// stub answers it.
+// A complete `deployment.status` answer that lists no move, absorb, next move or way in.
+// Typed as the page reads it, so a field the type gains fails this file's type check
+// until the stub answers it.
 const DEPLOYMENT_STATUS: DeploymentStatus = {
   shape: "clickhouse",
   deployment_id: "d-1",

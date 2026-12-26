@@ -176,6 +176,18 @@ describe("Deployment", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
   });
 
+  // Fails if a failure other than an absent op draws the line in place of the error state.
+  it("shows the error state with Retry for any other failure, and reads again", async () => {
+    vi.mocked(deployment.getDeploymentStatus).mockRejectedValueOnce(new ApiError({ status: 500, message: "boom" }));
+    vi.mocked(deployment.getDeploymentStatus).mockResolvedValueOnce(STATUS);
+    render(<Deployment />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load the deployment's status");
+    expect(screen.queryByText("Stores and moves are not available on this deployment yet.")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(deployment.getDeploymentStatus).toHaveBeenCalledTimes(2);
+  });
+
   it("reads nothing for a token that does not wield platform_admin", async () => {
     useStore.setState({ whoami: { ...PLATFORM, wielded_roles: ["WRITER"] } as never });
     render(<Deployment />);
