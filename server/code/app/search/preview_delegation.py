@@ -32,6 +32,7 @@ def preview_terms(st: _SearchState, query: str, report: str) -> frozenset[str]:
         or st.reranked
         or st.intent
         or st.history_units
+        or st.history_rows
         or st.definition_rows
         or result.pick_confidence
         or result.partial

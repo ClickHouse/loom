@@ -217,7 +217,7 @@ async def test_direct_return_can_free_the_last_slot_for_a_different_owner(page):
     assert not result.preview_terms
 
 
-@pytest.mark.parametrize("protected", ["reranked", "history", "definitions", "partial"])
+@pytest.mark.parametrize("protected", ["reranked", "history", "votes", "definitions", "partial"])
 async def test_preview_respects_protected_rankings(page, monkeypatch, protected):
     units, run = page
 
@@ -226,6 +226,10 @@ async def test_preview_respects_protected_rankings(page, monkeypatch, protected)
             state.reranked = frozenset({"public"})
         elif protected == "history":
             state.history_units = [units[1]]
+        elif protected == "votes":
+            state.history_rows = [{"chunk_id": "public"}]
+            state.history_stats = {"skipped": "", "prs": 1, "files": 1}
+            state.use_history = True
         elif protected == "definitions":
             state.definition_rows = [{"chunk_id": "public"}]
         else:
@@ -234,4 +238,6 @@ async def test_preview_respects_protected_rankings(page, monkeypatch, protected)
 
     monkeypatch.setattr(pipeline, "_rank_units", rank)
     result = await run()
+    if protected == "votes":
+        assert result.route == "hybrid+history"
     assert [u.unit_id for u in result.units] == ["sender", "public", "queue"]
