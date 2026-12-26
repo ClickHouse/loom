@@ -1097,8 +1097,9 @@ class KnowledgeSourceWorker(BaseModel):
     """A source worker's registration: how it reads, and for its operators what it runs on.
 
     Its owner with the writer role and a namespace administrator see the worker and
-    profile; that owner alone sees the account, the registration's id and its team
-    access."""
+    profile; that owner alone sees the account and its team access, and the
+    registration's id here as a replacement's input (the entry's `source_id` shows the id
+    to every reader)."""
 
     # How it reads: `live` at query time, `snapshot` once, `selected_refresh` on an
     # interval.
@@ -1133,9 +1134,10 @@ class KnowledgeSourceWorker(BaseModel):
     # The selected resource ids in stored order, on inspect alone; None on the list and
     # unless the caller is its owner with the writer role.
     resources: list[str] | None = None
-    # The registration's id, which a replacement of its selection sends as `replaces`,
-    # and whether other members read it through their own accounts; None unless the
-    # caller is its owner with the writer role.
+    # The registration's id, filled here as the `replaces` a replacement of its selection
+    # sends (the entry's `source_id` shows the id to every reader), and whether other
+    # members read it through their own accounts; None unless the caller is its owner
+    # with the writer role.
     source_id: UUID | None = None
     team_access: bool | None = None
 

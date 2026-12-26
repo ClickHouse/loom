@@ -457,8 +457,9 @@ in ClickHouse as before.
     does not know: `webhook.register` refuses a registration that names it, 503
     `OVERLOADED` with reason `rollout_incomplete`, until every live replica runs
     migration 410 (`SOURCE_NOTICE_MIGRATION`, `machines.fleet_at`), which adds the
-    outbox's `source_id`, `source_state` and `previous_state` columns; the memory events
-    alone register as before. N-1 inserts memory rows that leave the three columns
+    outbox's `source_id`, `source_state` and `previous_state` columns, and N-1 refuses
+    the type as invalid input (422 `VALIDATION_FAILED`); the memory events alone
+    register on either build. N-1 inserts memory rows that leave the three columns
     empty, and its delivery worker selects its own columns. Before a rollback to N-1,
     register every webhook that names `source.state_changed` again with the memory
     events alone and let its pending source events go out: N-1's `webhook.list` cannot

@@ -2,7 +2,7 @@
 write returned and the sources lease is released, whatever ends the call after it, a
 cancellation included: a turn's end, a worker's commit and an edit of the sync detail
 (`edit_sync_detail`). A write that raises sends nothing. A source not shared with its
-namespace sends none."""
+namespace, and a connected or crawl source, sends none."""
 
 from __future__ import annotations
 
@@ -166,26 +166,40 @@ def test_a_turn_whose_write_raises_sends_nothing(
     assert announced == []
 
 
-def test_a_mirrored_sources_turn_sends_none(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced
+@pytest.mark.parametrize("mode", ["shared", "connected"])
+def test_a_mirrored_or_connected_sources_turn_sends_none(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced, mode: str
 ) -> None:
+    """A connected source is created mirrored, as a person's account reads it."""
     src = _added(fake, monkeypatch, announced)
-    mirrored = dataclasses.replace(src, access=MIRRORED_ACCESS)
+    mirrored = dataclasses.replace(
+        src, access=MIRRORED_ACCESS, credential_mode=mode, owner_subject="ana@example.com"
+    )
     fake.rows[(ORG, NS, NAME)] = mirrored
     asyncio.run(source_sync._write_state(mirrored, {}, _turn("failed")))
     assert announced == []
 
 
-def test_a_source_not_shared_with_its_namespace_records_no_notice(
-    fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced
+@pytest.mark.parametrize(
+    ("access", "mode"),
+    [
+        (MIRRORED_ACCESS, "shared"),
+        (MIRRORED_ACCESS, "connected"),
+        # Rows no path writes: a namespace administrator still reads neither status.
+        (NAMESPACE_ACCESS, "connected"),
+        (NAMESPACE_ACCESS, "crawl"),
+    ],
+)
+def test_a_source_whose_status_not_every_admin_reads_records_no_notice(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch, announced: _Announced, access: str, mode: str
 ) -> None:
-    """Access alone decides: the same failing detail records a notice once the source is
-    shared with its namespace."""
+    """The same failing detail records a notice once the source is a shared one of its
+    namespace."""
     src = _added(fake, monkeypatch, announced)
     detail = {"status": "failed"}
-    mirrored = dataclasses.replace(src, access=MIRRORED_ACCESS)
-    assert source_notices.record(mirrored, detail) is None and NOTIFIED not in detail
-    shared = dataclasses.replace(src, access=NAMESPACE_ACCESS)
+    hidden = dataclasses.replace(src, access=access, credential_mode=mode)
+    assert source_notices.record(hidden, detail) is None and NOTIFIED not in detail
+    shared = dataclasses.replace(src, access=NAMESPACE_ACCESS, credential_mode="shared")
     assert source_notices.record(shared, detail) is not None
 
 

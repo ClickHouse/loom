@@ -3915,6 +3915,9 @@ A namespace webhook that names `source.state_changed` is told when a source show
 every reader of its namespace enters a failing sync state or leaves one
 ([change webhooks](../features/memory/writing.md#change-webhooks)). A mirrored source
 sends none: a namespace's webhook must not learn of a source its readers do not all see.
+Nor does a connected or crawl source, whatever its access: `knowledge.source.list` shows
+its status to its owner or a current operator alone, never to every administrator of
+the namespace (`source_notices.record`).
 
 - **States.** A source's notice state is its shown status (`sync_of_state`, so a
   governance block reads `blocked`) when that status is in `sync_health.FAILING`, and `ok`
@@ -3945,7 +3948,7 @@ sends none: a namespace's webhook must not learn of a source its readers do not 
   record as it was, so a flapping source sends at most one notice of each direction per
   interval, and the first write after it catches up. A worker source's commit into a
   status that starts no turn until a person acts (`source_worker_schedule.needs_person`:
-  `needs_reconnect`, `blocked` or `revoked`, with no request waiting) is sent within the
+  `needs_reconnect` or `blocked` with no request waiting, or `revoked`) is sent within the
   interval too: no write follows it to catch up, and only the person's act ends it, so
   it cannot flap. Entries older than the interval are dropped at every write.
 - **The event.** Its id is the first 32 hex characters of the SHA-256 of the webhook id,

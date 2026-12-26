@@ -11,8 +11,8 @@ move and sends it. Once the write returned, the notice is sent whatever ends the
 it, a cancellation included, since the stored record holds it back from every later write.
 Delivery is at most once: that lost move, or an announcement whose outbox insert fails,
 loses its notice, and the source's next move sends the next one. A status another write
-sets is sent by the next of these writes, which compares with the record. A source not
-shared with its namespace sends none, since a namespace's webhook must not learn it exists.
+sets is sent by the next of these writes, which compares with the record. Only a source
+whose status every administrator of its namespace reads sends (`record`).
 """
 
 from __future__ import annotations
@@ -30,15 +30,21 @@ from server.memory.app import webhooks
 from server.memory.domain.webhook_events import source_change
 from server.settings import settings
 
+# A connected source's status is its owner's and a crawl source's a current operator's:
+# `knowledge.source.list` shows a namespace administrator neither, whatever the access.
+_PRIVATE_STATUS_MODES = frozenset({"connected", "crawl"})
+
 
 def record(
     src: KnowledgeSource, after: dict[str, Any], *, waits_for_person: bool = False
 ) -> Notice | None:
-    """The notice the write of `after` sends, recorded in `after` itself; None for a
-    source not shared with its namespace, and when no notice is due. At most one notice
-    of a transition per `source_probe_interval_seconds`, unless `after` starts no turn
-    until a person acts (`waits_for_person`)."""
-    if src.access != NAMESPACE_ACCESS:
+    """The notice the write of `after` sends, recorded in `after` itself; None when no
+    notice is due, and for a source whose status not every administrator of its namespace
+    reads: one not shared with its namespace, whose existence its webhooks must not
+    learn, or a connected or crawl source. At most one notice of a transition per
+    `source_probe_interval_seconds`, unless `after` starts no turn until a person acts
+    (`waits_for_person`)."""
+    if src.access != NAMESPACE_ACCESS or src.credential_mode in _PRIVATE_STATUS_MODES:
         return None
     return noted(
         after,

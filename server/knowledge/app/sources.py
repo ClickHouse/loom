@@ -1049,9 +1049,10 @@ async def _worker_registration(
     """What list and inspect show of a source worker's registration: how it reads and
     whether it is paused to every reader of the namespace; the worker and profile it runs
     on and its turn's state (from `state`, the source's namespace sync state) to its
-    owner and a namespace administrator; and the registration's id, its team access and
-    the owner's account on them, with the selected resource ids when `resources` asks
-    (inspect), to its owner alone."""
+    owner and a namespace administrator; and its team access, the owner's account on
+    them and the registration's id as a replacement's input, with the selected resource
+    ids when `resources` asks (inspect), to its owner alone. The entry's `source_id`
+    shows the id to every reader."""
     try:
         config, items = decode_worker_source(src)
     except WorkerSourceRefused:

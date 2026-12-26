@@ -53,6 +53,8 @@ BODY_KEYS = [
     "occurred_at",
 ]
 FOLDER = CONFIG["folder_ids"][0]
+# The text of the store's 503s, which no event body may carry.
+OUTAGE = "folder store is down"
 KEY = '{"type": "service_account", "client_email": "a@b", "private_key": "k"}'
 
 
@@ -61,8 +63,8 @@ def _ref(org: str) -> str:
 
 
 class Drive:
-    """A shared-folder store that answers every call 503 while it is down, and an empty
-    folder once it is up."""
+    """A shared-folder store that answers every call 503 with `OUTAGE` while it is down,
+    and an empty folder once it is up."""
 
     def __init__(self) -> None:
         self.down = True
@@ -71,7 +73,7 @@ class Drive:
     async def answer(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
         if self.down:
-            return httpx.Response(503)
+            return httpx.Response(503, text=OUTAGE)
         if path == f"/drive/v3/files/{FOLDER}":
             return httpx.Response(200, json={"mimeType": "application/vnd.google-apps.folder"})
         if path == "/drive/v3/files":
@@ -210,7 +212,7 @@ async def test_fail_and_recover_two_notices(
         )
     for headers, body in receiver.requests:
         _verify(headers, body)
-        assert b"503" not in body and NAME.encode() not in body
+        assert OUTAGE.encode() not in body and NAME.encode() not in body
     delivered = await place.source_events()
     assert sorted((d["previous_state"], d["source_state"]) for d in delivered) == [
         ("failed", "ok"),

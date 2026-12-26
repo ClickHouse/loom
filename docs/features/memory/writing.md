@@ -1838,7 +1838,8 @@ A worker source's move into a status that waits for a person (`needs_reconnect`,
 person acts.
 Each move is announced at most once: when its outbox row cannot be written, that event is
 lost, and the source's next move sends the next one. A mirrored source, which not every
-reader of the namespace sees, sends none.
+reader of the namespace sees, sends none, and neither does a connected or crawl source,
+whose status only its owner or a current operator is shown.
 
 ```json
 {
@@ -1857,7 +1858,9 @@ reader of the namespace sees, sends none.
 
 While a rolling upgrade runs, a `webhook.register` that names `source.state_changed`
 answers 503 `OVERLOADED` with reason `rollout_incomplete` and stores nothing, until every
-server runs the release: register the memory events alone, and add the source event after.
+server runs the release, and a server of the older release refuses the event type as
+invalid input (422 `VALIDATION_FAILED`). The memory events alone register on either
+release: register them alone, and add the source event after.
 
 | Operation            | Role  | What it does                                                                                                                                                                                                                                                                                           |
 | -------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
