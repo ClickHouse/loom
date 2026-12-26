@@ -255,6 +255,7 @@ def test_claim_commit_and_list_agree(
         "enabled": True,
         "starts_after": "",
         "copies": "kept",
+        "requeued": None,
     }
     assert _shown(control_plane_url, viewer, org)["requested_at"]
     second = _post(
