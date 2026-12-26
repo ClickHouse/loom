@@ -35,6 +35,10 @@ from tests.unit.clickhouse_local import CLICKHOUSE, EMBEDDINGS, KeptCH, KeptClie
 
 MIRROR = "acl-0123456789abcdef01234567"
 WIDTH = 3072  # the width the copy's codec declares
+CODED = f"CODEC(Quantized('rabitq', {WIDTH}, 0))"
+# The settings every statement of the fill sends: the condition cache off, as for a
+# decision, and the runner's sequential consistency for a data migration's reads.
+READS = {"use_query_condition_cache": 0, "select_sequential_consistency": 1}
 
 local = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -42,9 +46,10 @@ local = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not ins
 class _CH:
     """The statements the fill sends: the tables present, the `ready` copy rows, the
     models of the chunk vectors, for each model the namespaces whose live chunks hold one
-    (`COPY_NAMESPACES`, which leaves out a derived shadow), and the fill's walk, whose
-    namespaces hold one address each, whose statement copies `written` rows. The walk's
-    statements send the decision settings."""
+    (`COPY_NAMESPACES`, which leaves out a derived shadow), the copy's codec, the chunk
+    vectors of another width than the codec's (`other`), and the fill's walk, whose
+    namespaces hold one address each, whose statement copies `written` rows. Every read
+    of the chunks and every statement of the walk sends `READS`."""
 
     def __init__(
         self,
@@ -53,14 +58,20 @@ class _CH:
         *,
         tables: tuple[str, ...] = ("chunks", "chunk_ivf"),
         written: int = 2,
+        codec: str = CODED,
+        other: tuple[tuple[str, int, int], ...] = (),
     ) -> None:
         self.held = held
         self.ready = ready
         self.tables = tables
         self.written = written
+        self.codec = codec
+        self.other = other
         self.models_asked: list[str] = []
         self.sent: list[str] = []
         self.filled: list[tuple[str, str, str]] = []
+        self.widths: set[int] = set()
+        self.other_asked: list[dict[str, Any]] = []
 
     def query(
         self, sql: str, parameters: dict[str, Any] | None = None, settings: Any = None
@@ -71,27 +82,42 @@ class _CH:
             rows: list[tuple[Any, ...]] = [(t,) for t in self.tables if t in params["names"]]
         elif "JSONExtractString(detail, 'model')" in sql:
             rows = list(self.ready)
+        elif sql == prechecks._COPY_CODEC:
+            rows = [(self.codec,)]
         elif sql == prechecks._CHUNK_MODELS:
+            assert settings == READS
             rows = [(model,) for model in sorted(self.held)]
+        elif sql == prechecks._OTHER_WIDTHS:
+            assert settings == READS
+            self.other_asked.append(params)
+            rows = list(self.other)
         elif sql == prechecks.FILL_UPTO:
-            assert settings == decision_settings()
+            assert settings == READS
+            self.widths.add(params["width"])
             rows = [("" if params["after"] else f"{params['ns']}/doc",)]
         else:
             assert sql == COPY_NAMESPACES, sql
+            assert settings == READS
             self.models_asked.append(params["model"])
             rows = [(o, ns, 2) for o, ns in self.held.get(params["model"], [])]
         return SimpleNamespace(result_rows=rows)
 
     def command(self, sql: str, parameters: dict[str, Any], settings: Any = None) -> Any:
         assert sql == prechecks.FILL_COPY, sql
-        assert settings == decision_settings()
+        assert settings == READS
         assert parameters["upto"] == f"{parameters['ns']}/doc" and parameters["after"] == ""
         self.filled.append((parameters["org"], parameters["ns"], parameters["model"]))
         return SimpleNamespace(written_rows=self.written)
 
 
-def _fill(ch: Any, *, dry: bool = False) -> None:
-    prechecks.copy_backfill_complete(ch, dry)
+def _fill(ch: Any, *, dry: bool = False, new_width: int | None = None) -> None:
+    prechecks.copy_backfill_complete(ch, dry, new_width)
+
+
+def test_the_settings_turn_the_condition_cache_off() -> None:
+    """A fill statement is a decision's: a namespace or a row its read missed would lose
+    its vectors to the clear pass."""
+    assert decision_settings().items() <= READS.items()
 
 
 def test_the_fill_is_the_migration_that_drops_the_vectors() -> None:
@@ -160,13 +186,38 @@ def test_a_dry_run_before_the_copy_counts_every_model_of_the_chunks(
     """A dry run against a store from before the copy, as from 1.4, whose copy table the
     run creates: no copy is `ready`, so it counts the namespaces of every model the chunks
     hold, and reads no `ready` row."""
-    ch = _CH({"m-1": [("acme", "docs")], "m-2": [("beta", "notes")]}, [], tables=("chunks",))
-    _fill(ch, dry=True)
+    held = {"m-1": [("acme", "docs")], "m-2": [("beta", "notes")]}
+    ch = _CH(held, [], tables=("chunks",), other=(("m-1", 1536, 3),))
+    _fill(ch, dry=True, new_width=WIDTH)
     assert ch.models_asked == ["m-1", "m-2"] and ch.filled == []
     assert not any("JSONExtractString(detail, 'model')" in s for s in ch.sent)
-    assert "copies the copy rows 2 namespaces lack, of their 4 chunk vectors" in (
-        capsys.readouterr().out
-    )
+    assert prechecks._COPY_CODEC not in ch.sent  # the run creates the copy at `new_width`
+    out = capsys.readouterr().out
+    assert "copies the copy rows 2 namespaces lack, of their 4 chunk vectors" in out
+    assert "leaves out 3 chunk vectors of m-1, 1,536 wide: the copy's are 3,072 wide" in out
+    ch = _CH(held, [], tables=("chunks",))
+    _fill(ch, dry=True, new_width=None)  # a copy the run creates plain takes every width
+    assert ch.other_asked == []
+
+
+def test_a_coded_copy_takes_vectors_of_its_width_and_counts_the_others(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The codec refuses a vector of another width, which would fail the statement and
+    the boot: the walk takes the codec's width alone, and the run says how many of the
+    models it fills are left out, of each model and width."""
+    ch = _CH({"m-1": [("acme", "docs")], "m-2": [("acme", "notes")]}, [], other=(("m-1", 1536, 7),))
+    _fill(ch)
+    assert ch.widths == {WIDTH} and len(ch.filled) == 2
+    assert ch.other_asked == [{"models": ["m-1", "m-2"], "width": WIDTH}]
+    out = capsys.readouterr().out
+    assert "leaves out 7 chunk vectors of m-1, 1,536 wide: the copy's are 3,072 wide" in out
+
+
+def test_a_plain_copy_takes_every_width() -> None:
+    ch = _CH({"m-1": [("acme", "docs")]}, [], codec="")
+    _fill(ch)
+    assert ch.widths == {0} and ch.other_asked == [] and len(ch.filled) == 1
 
 
 def test_a_dry_run_against_a_new_server_says_nothing(capsys: pytest.CaptureFixture[str]) -> None:
@@ -212,13 +263,14 @@ class _Runner:
 def test_the_runner_fills_before_it_dry_runs_or_applies_the_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, dry: bool, refuses: bool
 ) -> None:
-    """The fill gets the run's dry flag and runs before the file's statements; a fill that
-    raises stops the run with the file unapplied."""
-    called: list[tuple[bool, int]] = []
+    """The fill gets the run's dry flag and the width the run creates a vector table at,
+    and runs before the file's statements; a fill that raises stops the run with the file
+    unapplied."""
+    called: list[tuple[bool, int | None, int]] = []
     ch = _Runner()
 
-    def _filled(client: Any, is_dry: bool) -> None:
-        called.append((is_dry, len(ch.commands)))
+    def _filled(client: Any, is_dry: bool, new_width: int | None) -> None:
+        called.append((is_dry, new_width, len(ch.commands)))
         if refuses:
             raise RuntimeError("the copy could not be completed")
 
@@ -230,7 +282,8 @@ def test_the_runner_fills_before_it_dry_runs_or_applies_the_file(
     f = tmp_path / "1999_filled.sql"
     f.write_text("CREATE TABLE IF NOT EXISTS loom.t (x UInt8) ENGINE = Memory;\n")
     rc = migrate._apply_pending(cast(Any, ch), [f], dry=dry, lease=None)
-    assert called == [(dry, 0)] and rc == (1 if refuses else 0)
+    # The width the run creates a vector table at: plain, with no codec here.
+    assert called == [(dry, None, 0)] and rc == (1 if refuses else 0)
     assert bool(ch.commands) is (not refuses and not dry)
 
 
@@ -335,6 +388,8 @@ _STORED = [
     _chunk("docs", "doc://c", 0, embedding_dim=0, embedding=[]),  # a stub: no vector
     _chunk("docs", "doc://d", 0, doc_superseded_at=datetime(2026, 1, 3)),  # erased
     _chunk("docs", "doc://e", 0, embedding_model="m-0"),  # another model, no ready copy
+    # An earlier model's vector of another width, which the coded copy refuses.
+    _chunk("docs", "doc://w", 0, embedding_model="m-0", embedding_dim=8, embedding=[0.5] * 8),
     _chunk(MIRROR, "doc://m", 0),
     _chunk("docs~derived", "doc://s", 0),  # a derived shadow: the copy holds none
     _chunk("held", "doc://h", 0),  # a namespace whose copy is `ready`
@@ -425,19 +480,39 @@ def _row(
     }
 
 
+class _Counted(KeptClient):
+    """`KeptClient` whose `command` returns the summary a server's does for an insert into
+    the copy: the rows it added to loom.chunk_ivf."""
+
+    def command(  # type: ignore[override]  # a server answers an insert with its summary
+        self, stmt: str, parameters: Any = None, settings: Any = None
+    ) -> SimpleNamespace:
+        before = self._copy_rows()
+        super().command(stmt, parameters, settings)
+        return SimpleNamespace(written_rows=self._copy_rows() - before)
+
+    def _copy_rows(self) -> int:
+        [(n,)] = self.query("SELECT count() FROM loom.chunk_ivf").result_rows
+        return int(n)
+
+
 @local
 @pytest.mark.parametrize("addresses", [prechecks.FILL_ADDRESSES, 1])
 async def test_the_fill_copies_each_live_chunk_vector_the_copy_lacks_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, addresses: int
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    addresses: int,
 ) -> None:
     """Every chunk row no erasure stamped that carries a vector and has no copy row gets
     one, in the fresh tier with the chunk's key, identity, labels, hidden flag, stamps and
     vector, a retired version's too: a stub, an erased chunk, a shadow's and a namespace
-    whose copy is `ready` get none, and a key held twice gets one. A second run copies
-    nothing more, and a walk of one address a statement copies the same rows."""
+    whose copy is `ready` get none, and a key held twice gets one. The run says how many
+    it copied. A second run copies nothing more, and a walk of one address a statement
+    copies the same rows."""
     monkeypatch.setattr(prechecks, "FILL_ADDRESSES", addresses)
     ch = await _store(tmp_path, ready=True)
-    runner = cast(Any, KeptClient(tmp_path))
+    runner = cast(Any, _Counted(tmp_path))
     _fill(runner)
     expected = [
         _row("docs", "doc://a", 0, version=2),
@@ -449,16 +524,25 @@ async def test_the_fill_copies_each_live_chunk_vector_the_copy_lacks_once(
     order = ("namespace", "embedding_model", "source_uri", "chunk_idx", "doc_version")
     assert await ch.query_all(_COPIED) == sorted(expected, key=lambda r: tuple(r[c] for c in order))
     assert await ch.query_all(_UNEQUAL) == [{"n": 0}]
+    # One of the expected rows was there before: a chunk write took it.
+    assert f"copied {len(expected) - 1} copy rows into loom.chunk_ivf" in capsys.readouterr().out
     _fill(runner)
     assert len(await ch.query_all(_COPIED)) == len(expected)
+    assert "copied 0 copy rows into loom.chunk_ivf" in capsys.readouterr().out
 
 
 @local
-async def test_with_no_ready_copy_the_fill_copies_every_model(tmp_path: Path) -> None:
+async def test_with_no_ready_copy_the_fill_copies_every_model(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """An upgrade from 1.4: no copy is `ready`, so every namespace of every model the
-    chunks hold is copied, the one held aside above included."""
+    chunks hold is copied, the one held aside above included, but for the vector of
+    another width than the coded copy's, which is counted and left out."""
     ch = await _store(tmp_path, ready=False)
-    _fill(cast(Any, KeptClient(tmp_path)))
+    _fill(cast(Any, _Counted(tmp_path)))
+    assert "leaves out 1 chunk vectors of m-0, 8 wide: the copy's are 3,072 wide" in (
+        capsys.readouterr().out
+    )
     copied = {
         (r["namespace"], r["embedding_model"], r["source_uri"]) for r in await ch.query_all(_COPIED)
     }
@@ -474,5 +558,5 @@ async def test_with_no_ready_copy_the_fill_copies_every_model(tmp_path: Path) ->
 @local
 async def test_a_dry_run_on_the_real_tables_copies_nothing(tmp_path: Path) -> None:
     ch = await _store(tmp_path, ready=False)
-    _fill(cast(Any, KeptClient(tmp_path)), dry=True)
+    _fill(cast(Any, _Counted(tmp_path)), dry=True)
     assert len(await ch.query_all(_COPIED)) == 1

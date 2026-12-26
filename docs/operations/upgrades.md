@@ -1265,7 +1265,9 @@ and the index and cluster builds read it.
   the runner copies into `loom.chunk_ivf`, inside ClickHouse, ten thousand documents a
   statement, the vectors of every namespace whose copy is not complete. From 1.4, whose
   releases keep no copy, that is every chunk vector no erasure stamped, a retired
-  version's too, and the first boot lasts about as long as ClickHouse takes to read
+  version's too. A coded copy takes vectors of its codec's width alone: the run leaves
+  out a chunk vector of another width, an earlier model's that no search reads, and
+  says how many. The first boot lasts about as long as ClickHouse takes to read
   `chunks.embedding` once and write it again: on a 32-core server shared with other
   work, about 40 seconds per GiB this query reports, with the database
   `LOOM_CH_DATABASE` sets in place of `<LOOM_CH_DATABASE>`:

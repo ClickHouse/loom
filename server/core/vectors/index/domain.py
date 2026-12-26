@@ -371,9 +371,9 @@ NOTED_SKIPS: Final = frozenset({SKIP_UNVERIFIED, SKIP_FAILED})
 # The namespaces whose document vectors the coded copy (`loom.chunk_ivf`) is to hold,
 # each with its rows: every namespace but a derived shadow (which the copy never holds,
 # `vector_copy.holds`) holding live chunk rows of the model bound as `{model:String}`
-# that carry a vector. The daily count of the copies reads these namespaces, and a check
-# of the upgrade lists the same ones, so the statement is one constant. It reads narrow
-# columns only: no vector.
+# that carry a vector. The daily count of the copies reads these namespaces, and the
+# upgrade's fill copies the same ones (`prechecks.copy_backfill_complete`), so the
+# statement is one constant. It reads narrow columns only: no vector.
 COPY_NAMESPACES: Final = (
     "SELECT org, namespace, count() AS n FROM loom.chunks "
     "WHERE embedding_model = {model:String} AND embedding_dim > 0 "

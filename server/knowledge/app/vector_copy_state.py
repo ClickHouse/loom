@@ -221,7 +221,7 @@ async def copies_whole(*, ch: Any = None) -> bool:
 async def census(model: str, *, ch: Any = None) -> tuple[int, int]:
     """Of the namespaces that hold live chunk vectors of `model` (`vi.COPY_NAMESPACES`),
     how many have a `ready` copy row of `model`, and how many there are, read now: the
-    `loom doctor` line before the migration that requires every one."""
+    `loom doctor` line before the migration whose runner copies what the others lack."""
     client = ch or get_client()
     names = await copy_repo.copy_namespaces(model=model, ch=client)
     rows = await index_state.read_slots(DOCUMENT_INDEX, [COPY_SLOT], ch=client)

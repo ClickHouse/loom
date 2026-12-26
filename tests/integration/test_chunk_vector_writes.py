@@ -272,12 +272,12 @@ async def test_under_the_postgres_authority_the_fill_reads_the_ready_copies_ther
             ).result_rows
         ]
 
-    prechecks.copy_backfill_complete(runner, True)
+    prechecks.copy_backfill_complete(runner, True, None)
     assert copied() == [] and "of their 2 chunk vectors" in capsys.readouterr().out
-    prechecks.copy_backfill_complete(runner, False)
+    prechecks.copy_backfill_complete(runner, False, None)
     assert copied() == [("docs", "docs/doc", 0, width), ("docs", "docs/doc", 1, width)]
     assert "copied 2 copy rows into loom.chunk_ivf" in capsys.readouterr().out
-    prechecks.copy_backfill_complete(runner, False)
+    prechecks.copy_backfill_complete(runner, False, None)
     assert len(copied()) == 2
     assert "copied 0 copy rows into loom.chunk_ivf" in capsys.readouterr().out
     # The read's own loop leaves no pool behind, and this loop's closes as it always does.

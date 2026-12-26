@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Coroutine, Sequence
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from server.core.ch import decision_settings
 from server.core.ch_names import SCHEMA, physical
@@ -23,10 +23,12 @@ from server.core.naming import (
     shadow_name_sql,
     store_name_sql,
 )
+from server.core.schema.vector_codec_ddl import codec_width
 from server.core.vectors.index.domain import COPY_NAMESPACES, READY
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
+    from clickhouse_connect.driver.summary import QuerySummary
 
 # Each table where a namespace is registered or holds content: the condition under which
 # its row is live, and whether it is read FINAL (a ReplacingMergeTree). A ledger row only
@@ -202,6 +204,20 @@ _COPY_SLOT = "copy/documents"
 # The models the chunk vectors are of, a retired ingestion's too: `COPY_NAMESPACES` lists
 # the namespaces whose live chunks hold one.
 _CHUNK_MODELS = "SELECT DISTINCT embedding_model FROM loom.chunks WHERE embedding_dim > 0"
+# The codec of the copy's vector column, which a coded install declares with its width.
+_COPY_CODEC = (
+    "SELECT compression_codec FROM system.columns WHERE database = {db:String} "
+    "AND table = 'chunk_ivf' AND name = 'embedding'"
+)
+# The chunk vectors of these models, by model and width, whose width is not the coded
+# copy's, which refuses them: an earlier model's, kept with a retired ingestion, that no
+# search of the serving model reads.
+_OTHER_WIDTHS = (
+    "SELECT embedding_model, embedding_dim, count() FROM loom.chunks "
+    "WHERE embedding_model IN {models:Array(String)} AND embedding_dim NOT IN (0, {width:UInt16}) "
+    f"AND doc_superseded_at IS NULL AND NOT {shadow_name_sql()} "
+    "GROUP BY embedding_model, embedding_dim ORDER BY embedding_model, embedding_dim"
+)
 # The addresses one statement of the copy fill takes at most: enough that the granules a
 # statement reads past its range at each end of each partition are a small share of it.
 # not a setting: the keys of one range's rows are what a statement holds in memory
@@ -210,24 +226,27 @@ FILL_ADDRESSES = 10_000
 # not a setting: how often a long first boot says it is still copying
 FILL_REPORT_EVERY = 1_000_000
 _FILL_NS = "org = {org:String} AND namespace = {ns:String} AND embedding_model = {model:String}"
+# The chunk rows whose vector the copy can hold: of the width its codec declares, or of
+# any with `{width:UInt16}` 0, for a plain copy.
+_FILL_WIDTH = "embedding_dim > 0 AND ({width:UInt16} = 0 OR embedding_dim = {width:UInt16})"
 _FILL_RANGE = "source_uri > {after:String} AND source_uri <= {upto:String}"
 # The last of the next `{n:UInt32}` addresses after `{after:String}` whose chunk rows no
-# erasure stamped (`doc_superseded_at`) carry a width: '' past the last one. It reads along
-# the chunks' key.
+# erasure stamped (`doc_superseded_at`) carry a vector the copy can hold: '' past the last
+# one. It reads along the chunks' key.
 FILL_UPTO = (
     "SELECT max(source_uri) FROM (SELECT DISTINCT source_uri FROM loom.chunks "
-    f"WHERE {_FILL_NS} AND source_uri > {{after:String}} AND embedding_dim > 0 "
+    f"WHERE {_FILL_NS} AND source_uri > {{after:String}} AND {_FILL_WIDTH} "
     "AND doc_superseded_at IS NULL ORDER BY source_uri LIMIT {n:UInt32})"
 )
 # The copy rows the chunk rows of one range of addresses lack, copied inside ClickHouse as
 # a chunk write takes them (`vector_copy.copy_rows`): one a key, of each chunk row no
-# erasure stamped that carries a vector and has no copy row at its key, a retired
-# version's too, which a restore serves again with no copy row of its own (`chunk_writes`),
-# with the chunk's own retention
-# stamps, in the fresh tier (`set_id`, `cid` and `band` 0), which every read probes and
-# the `ivf` turns place. A statement run twice copies nothing more. The target's columns
-# are spelled out: tests/unit/test_copy_fill_before_migration.py ties them to
-# `vector_copy.COPY_COLUMNS` and the stamps.
+# erasure stamped that carries a vector the copy can hold and has no copy row at its key,
+# a retired version's too, which a restore serves again with no copy row of its own
+# (`chunk_writes`), with the chunk's own retention stamps, in the fresh tier (`set_id`,
+# `cid` and `band` 0), which every read probes and the `ivf` turns place. A statement run
+# twice copies nothing more. The target's columns are spelled out:
+# tests/unit/test_copy_fill_before_migration.py ties them to `vector_copy.COPY_COLUMNS`
+# and the stamps.
 FILL_COPY = (
     "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, set_id, cid, band, "
     "source_uri, chunk_idx, doc_version, hidden, agent, user_id, session_id, label_set_id, "
@@ -236,7 +255,7 @@ FILL_COPY = (
     "SELECT org, namespace, embedding_model, 0, 0, 0, source_uri, chunk_idx, doc_version, "
     "hidden, agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, "
     "embedding, created_at, retention_days, org_retention_days, warm_days "
-    f"FROM loom.chunks WHERE {_FILL_NS} AND {_FILL_RANGE} AND embedding_dim > 0 "
+    f"FROM loom.chunks WHERE {_FILL_NS} AND {_FILL_RANGE} AND {_FILL_WIDTH} "
     "AND length(embedding) = embedding_dim AND doc_superseded_at IS NULL "
     "AND (source_uri, chunk_idx, doc_version) NOT IN (SELECT source_uri, chunk_idx, "
     f"doc_version FROM loom.chunk_ivf WHERE {_FILL_NS} AND {_FILL_RANGE}) "
@@ -280,7 +299,7 @@ def _ready_copies(ch: Client) -> set[tuple[str, str, str]]:
     return {(str(o), str(n), str(m or "")) for o, n, m in rows}
 
 
-def copy_backfill_complete(ch: Client, dry: bool) -> None:
+def copy_backfill_complete(ch: Client, dry: bool, new_width: int | None) -> None:
     """Complete the coded copies before the migration from which a document chunk stores no
     vector of its own in loom.chunks, its copy row being the one place a search reads it.
     A namespace that holds chunk vectors no erasure stamped of a model the copies are for
@@ -288,7 +307,8 @@ def copy_backfill_complete(ch: Client, dry: bool) -> None:
     lack copied here, inside ClickHouse, `FILL_ADDRESSES` addresses a statement
     (`FILL_COPY`), with a line of progress at each `FILL_REPORT_EVERY` rows. A dry run
     reports how many namespaces it copies and how many chunk vectors they hold, against a
-    store from before the copy too.
+    store from before the copy too, where the copy is to be coded at `new_width` (None:
+    plain), the width the run creates a vector table at.
 
     The copies are for the models their `ready` rows name: the back-fill of a build that
     had one writes them for the model that serves, and an embedding rebuild's publication
@@ -296,7 +316,9 @@ def copy_backfill_complete(ch: Client, dry: bool) -> None:
     `ready` copy at all, as on an upgrade from 1.4, whose builds keep no copy, every model
     the chunks hold is copied. An access mirror keeps its chunks' vectors but is copied
     all the same: from this migration on, every read and copy of a namespace's vectors but
-    a derived shadow's reads its copy. A shadow has no copy and is not listed.
+    a derived shadow's reads its copy. A shadow has no copy and is not listed. A coded
+    copy holds vectors of its codec's width alone: a chunk vector of another width, an
+    earlier model's, is left out and counted (`_OTHER_WIDTHS`).
 
     No chunk is written without its copy row while the fill runs: the first release after
     1.4 is a full stop (docs/operations/upgrades.md), and every later build writes a
@@ -307,17 +329,29 @@ def copy_backfill_complete(ch: Client, dry: bool) -> None:
         return  # a dry run against a new server
     # A dry run against a store from before the copy, as from 1.4, finds no copy `ready`;
     # a run has made the copy and its state table by this file.
-    ready = _ready_copies(ch) if "chunk_ivf" in present else set()
+    copied = "chunk_ivf" in present
+    reads = _fill_settings()
+    ready = _ready_copies(ch) if copied else set()
     if ready:
         models = {m for _, _, m in ready}
     else:
-        models = {str(m) for (m,) in ch.query(_CHUNK_MODELS).result_rows}
+        models = {str(m) for (m,) in ch.query(_CHUNK_MODELS, settings=reads).result_rows}
     todo: list[tuple[str, str, str, int]] = []
     for model in sorted(models):
-        rows = ch.query(COPY_NAMESPACES, parameters={"model": model}).result_rows
-        todo += [(o, ns, model, int(n)) for o, ns, n in rows if (o, ns, model) not in ready]
+        rows = ch.query(COPY_NAMESPACES, parameters={"model": model}, settings=reads)
+        todo += [
+            (o, ns, model, int(n)) for o, ns, n in rows.result_rows if (o, ns, model) not in ready
+        ]
     if not todo:
         return
+    width = (_copy_width(ch) if copied else new_width) or 0
+    if width:
+        params = {"models": sorted({m for _, _, m, _ in todo}), "width": width}
+        for model, dim, n in ch.query(_OTHER_WIDTHS, parameters=params, settings=reads).result_rows:
+            print(
+                f"    · leaves out {int(n):,} chunk vectors of {model}, {int(dim):,} wide: "
+                f"the copy's are {width:,} wide"
+            )
     vectors = sum(n for *_, n in todo)
     if dry:
         print(
@@ -331,22 +365,41 @@ def copy_backfill_complete(ch: Client, dry: bool) -> None:
     )
     done = 0
     for org, namespace, model, _ in todo:
-        done = _fill_copy(ch, {"org": org, "ns": namespace, "model": model}, done)
+        scope: dict[str, Any] = {"org": org, "ns": namespace, "model": model, "width": width}
+        done = _fill_copy(ch, scope, done)
     print(f"    · copied {done:,} copy rows into loom.chunk_ivf")
 
 
-def _fill_copy(ch: Client, scope: dict[str, str], done: int) -> int:
+def _fill_settings() -> dict[str, int]:
+    """The settings of the fill's statements: the decision settings, since a namespace or a
+    row a read missed would lose its vectors to the clear pass, and sequential consistency,
+    as the runner reads loom tables in a data migration (`migrate._consistency_settings`),
+    so a replicated service's replica reads what the others wrote."""
+    return {**decision_settings(), "select_sequential_consistency": 1}
+
+
+def _copy_width(ch: Client) -> int | None:
+    """The width the copy's vector column is coded at, None for a plain one."""
+    rows = ch.query(_COPY_CODEC, parameters={"db": physical(SCHEMA)}).result_rows
+    return codec_width(str(rows[0][0])) if rows else None
+
+
+def _fill_copy(ch: Client, scope: dict[str, Any], done: int) -> int:
     """Copy the copy rows one namespace's chunks of one model lack, along its addresses;
     `done` plus the rows copied, with a line at each `FILL_REPORT_EVERY` passed."""
-    settings = decision_settings()
+    settings = _fill_settings()
     after = ""
     while True:
         params = {**scope, "after": after, "n": FILL_ADDRESSES}
         [(upto,)] = ch.query(FILL_UPTO, parameters=params, settings=settings).result_rows
         if not upto:
             return done
-        summary = ch.command(FILL_COPY, parameters={**params, "upto": upto}, settings=settings)
-        copied = done + int(getattr(summary, "written_rows", 0) or 0)
+        # A statement that returns no rows answers its summary.
+        summary = cast(
+            "QuerySummary",
+            ch.command(FILL_COPY, parameters={**params, "upto": upto}, settings=settings),
+        )
+        copied = done + int(summary.written_rows)
         if copied // FILL_REPORT_EVERY > done // FILL_REPORT_EVERY:
             print(f"    · copied {copied:,} copy rows so far")
         done, after = copied, str(upto)
@@ -360,7 +413,8 @@ PRECHECKS: dict[str, Callable[[Client], None]] = {
     "label_state.sql": no_shadow_names,
 }
 
-# The fills, each called with whether the run is a dry run.
-FILLS: dict[str, Callable[[Client, bool], None]] = {
+# The fills, each called with whether the run is a dry run and the width the run codes a
+# new vector table at (None: plain).
+FILLS: dict[str, Callable[[Client, bool, int | None], None]] = {
     "chunk_vectors_in_copy.sql": copy_backfill_complete,
 }

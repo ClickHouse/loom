@@ -1167,12 +1167,11 @@ def _doctor_vector_copy_check(settings: Any) -> tuple[str, str, str]:
     document chunk's vector is stored in its coded copy alone, every copy is complete
     (PASS). Before it, how many document namespaces' copies the previous build has
     completed, a PASS either way: the migration's runner copies what the others lack
-    before it applies the migration. The copies
-    counted are those of the embedder that serves (`_doctor_models_served`): the
-    environment's, or the saved configuration's where that serves. A WARN marked not
-    checked where the doctor cannot read which serves, or where the saved configuration
-    serves and does not open: the copies of no model it can name are the ones searches
-    read."""
+    before it applies the migration. The copies counted are those of the embedder that
+    serves (`_doctor_models_served`): the environment's, or the saved configuration's
+    where that serves. A WARN marked not checked where the doctor cannot read which
+    serves, or where the saved configuration serves and does not open: the copies of no
+    model it can name are the ones searches read."""
     import asyncio
 
     from server.core.ch import stops_when_cut

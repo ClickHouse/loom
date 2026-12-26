@@ -978,7 +978,7 @@ def _apply_pending(
         if precheck := PRECHECKS.get(_unnumbered(f.name)):
             precheck(ch)
         if fill := FILLS.get(_unnumbered(f.name)):
-            fill(ch, dry)
+            fill(ch, dry, width)
         if dry:
             _apply_file(
                 ch, f, dry=True, nlp_ok=nlp_ok, coded=coded, codec_dim=codec_dim, codec=codec
