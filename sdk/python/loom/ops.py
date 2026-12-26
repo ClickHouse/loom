@@ -9174,7 +9174,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.export_evidence": {"own": "own", "reply_offset": "", "audience": "audience"},
     "memory.demonstrate": {"page": "", "audience": "audience"},
     "memory.for_file": {"include_documents": "", "reply_offset": "", "audience": "audience"},
-    "memory.get": {"include_embedding_models": "", "reply_offset": "", "audience": "audience"},
+    "memory.get": {
+        "include_embedding_models": "",
+        "with_entity_types": "",
+        "reply_offset": "",
+        "audience": "audience",
+    },
+    "memory.get_by_id": {"with_entity_types": "", "reply_offset": "", "audience": "audience"},
     "memory.import": {
         "entries[].derived_from": "labels_applied",
         "entries[].derived_from_complete": "labels_applied",
@@ -9201,6 +9207,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_complete": "label_checked",
         "derived_from_run": "label_checked",
         "labels": "label_checked",
+        "entity_types": "",
         "only_for": "",
         "private": "",
         "stage": "",
@@ -9212,16 +9219,20 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "derived_from_complete": "label_checked",
         "derived_from_run": "label_checked",
         "labels": "label_checked",
+        "entity_types": "",
         "only_for": "",
         "private": "",
         "stage": "",
         "audience": "audience",
     },
+    "memory.update": {"entity_types": ""},
+    "memory.update_by_id": {"entity_types": ""},
     "memory.bulk_set": {
         "entries[].derived_from": "labels_applied",
         "entries[].derived_from_complete": "labels_applied",
         "entries[].derived_from_run": "labels_applied",
         "entries[].labels": "labels_applied",
+        "entries[].entity_types": "types_resolved",
         "audience": "audience",
     },
     "memory.set_from_messages": {"source_class": "", "audience": "audience"},
@@ -9463,7 +9474,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory.evidence": {"reply_offset": "", "audience": "audience"},
     "memory.extraction_status": {"reply_offset": ""},
     "memory.extraction_status_mine": {"reply_offset": ""},
-    "memory.get_by_id": {"reply_offset": "", "audience": "audience"},
     "memory.health": {"reply_offset": "", "audience": "audience"},
     "memory.history": {"reply_offset": "", "audience": "audience"},
     "memory.import_curated": {"audience": "audience"},
@@ -33843,6 +33853,7 @@ class MemoryBulkSetOutput(TypedDict, total=False):
     retyped: NotRequired[list[str]]
     identity_duplicates: NotRequired[dict[str, str]]
     labels_applied: NotRequired[int]
+    types_resolved: NotRequired[Optional[int]]
     stage_ms: NotRequired[dict[str, float]]
 
 
@@ -34818,6 +34829,7 @@ class MemoryGetOutput(TypedDict, total=False):
     sensitivity: NotRequired[str]
     shared: NotRequired[Optional[bool]]
     embedding_models: NotRequired[Optional[list[str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
 
 
 class EventRef(TypedDict, total=False):
@@ -34962,6 +34974,7 @@ class BulkSetEntry(TypedDict, total=False):
     only_for: NotRequired[Literal["", "session", "branch"]]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
     derived: NotRequired[list[dict[str, Any]]]
     temporal_anchor: NotRequired[Optional[str]]
     temporal_confidence: NotRequired[float]
@@ -36755,6 +36768,7 @@ class MemoryGetInput(TypedDict, total=False):
     include_reviews: NotRequired[bool]
     include_shared: NotRequired[bool]
     include_embedding_models: NotRequired[bool]
+    with_entity_types: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -36782,6 +36796,7 @@ class MemoryGetBody(TypedDict, total=False):
     include_reviews: NotRequired[bool]
     include_shared: NotRequired[bool]
     include_embedding_models: NotRequired[bool]
+    with_entity_types: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -36798,6 +36813,7 @@ class MemoryGetByIdInput(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     omit_high_value: NotRequired[bool]
     include_reviews: NotRequired[bool]
+    with_entity_types: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -36814,6 +36830,7 @@ class MemoryGetByIdBody(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     omit_high_value: NotRequired[bool]
     include_reviews: NotRequired[bool]
+    with_entity_types: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -36895,6 +36912,7 @@ class MemoryGetByIdOutput(TypedDict, total=False):
     caller_participant: NotRequired[Optional[bool]]
     caller_review: NotRequired[Optional[Literal["", "confirm", "correct", "reject"]]]
     use_guidance: NotRequired[Optional["UseGuidance"]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
 
 
 class MemoryHealthInput(TypedDict, total=False):
@@ -38415,6 +38433,7 @@ class MemorySetInput(TypedDict, total=False):
     private: NotRequired[bool]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
     files: NotRequired[Optional[list[str]]]
     confidence: NotRequired[float]
     source_trace: NotRequired[str]
@@ -38460,6 +38479,7 @@ class MemorySetBody(TypedDict, total=False):
     private: NotRequired[bool]
     entities: NotRequired[list[str]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
     files: NotRequired[Optional[list[str]]]
     confidence: NotRequired[float]
     source_trace: NotRequired[str]
@@ -40635,6 +40655,7 @@ class MemoryUpdateInput(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
 
 
 class MemoryUpdateBody(TypedDict, total=False):
@@ -40657,6 +40678,7 @@ class MemoryUpdateBody(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
 
 
 class MemoryUpdateOutput(TypedDict, total=False):
@@ -40696,6 +40718,7 @@ class MemoryUpdateByIdInput(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
 
 
@@ -40712,6 +40735,7 @@ class MemoryUpdateByIdBody(TypedDict, total=False):
     revive: NotRequired[bool]
     entities: NotRequired[Optional[list[str]]]
     relations: NotRequired[list[tuple[str, str, str]]]
+    entity_types: NotRequired[Optional[dict[str, str]]]
     evidence_class: NotRequired[Optional[Literal["", "firsthand", "reported", "inferred"]]]
 
 

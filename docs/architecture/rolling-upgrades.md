@@ -21669,6 +21669,38 @@ in ClickHouse as before.
      `tests/unit/test_mcp_post_rows.py` and `tests/integration/test_labelled_audit_rows.py`
      check N's side; the mixed-version gate does not check this rule.
 
+890. **A writer types the entities its memory names** (`447_entity_type_writes.sql`:
+     `typed_at` on `loom.entity_type_rows`, `DEFAULT toDateTime64(0, 3)`, no gate). N
+     writes type rows for the `entity_types` of `memory.set`, `memory.pin`,
+     `memory.update`, `memory.update_by_id` and each `memory.bulk_set` entry, stamped
+     with the write's time, or 1 ms past the row's latest typing of those entities when
+     that is later, and for a map sent to a key that held a row a clear row (an empty
+     type) for each entity the write or the row it replaces names that is typed in the
+     value the row now holds and that the map leaves out, both found by a read of those
+     entities' type rows; its vote and its `namespace.list_ontology` counts take each
+     row's latest typing. N-1 reads and inserts the table by named columns, so its rows
+     carry `typed_at` 0, and its vote counts accepted types only: it leaves the clear
+     rows out and counts a row's first type by name. Types only label entities, so
+     nothing is gated. While both serve:
+     - N-1 ignores `entity_types` on the point writes and `with_entity_types` on
+       `memory.get` and `memory.get_by_id`, and names them in `ignored_args`; the SDKs
+       raise `NotAppliedError`, and the Memory inspector shows the entities without
+       types. A bulk entry's `entity_types` N-1 drops unnamed: its answer has no
+       `types_resolved`, from which the SDKs raise.
+     - A `memory.update` or `memory.update_by_id` N-1 serves that changes the value with
+       no `entity_types` writes no kept typing under the new value: the row reads
+       untyped on both builds until a writer types it again, where N keeps the types of
+       the entities the new value still names.
+     - A type a writer re-typed or cleared can read as before on N-1's replicas, and in
+       the counts they serve, and a rename N-1 repairs copies a clear row at `typed_at`
+       0, which then leaves the typed row of the same instant its vote.
+
+     A rollback to N-1 keeps the column and the rows, which it reads as above.
+     `tests/unit/test_entity_type_rows_sql.py` and `tests/unit/test_entity_types.py` check
+     N's side, and the mixed-version gate checks the fields N-1 ignores, N's clear of an
+     unchanged value, N's re-type over a type row N-1 wrote at `typed_at` 0, and N-1's
+     read of the rows N wrote.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

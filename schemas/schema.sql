@@ -3589,6 +3589,7 @@ CREATE TABLE IF NOT EXISTS loom.entity_type_rows
     `agent` LowCardinality(String),
     `session_id` String,
     `memory_key` String,
+    `typed_at` DateTime64(3) DEFAULT toDateTime64(0, 3),
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree

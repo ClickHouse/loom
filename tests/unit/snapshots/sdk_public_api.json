@@ -4509,13 +4509,15 @@
           "stated_dates_only",
           "if_version",
           "fields",
-          "follow"
+          "follow",
+          "with_entity_types"
         ],
         "get_by_id": [
           "memory_id",
           "known_as_of",
           "as_of",
-          "stated_dates_only"
+          "stated_dates_only",
+          "with_entity_types"
         ],
         "history": [
           "memory_key",
@@ -4619,6 +4621,7 @@
           "valid_to",
           "char_limit",
           "relations",
+          "entity_types",
           "dry_run",
           "proposed",
           "citations",
@@ -4774,6 +4777,7 @@
           "valid_to",
           "char_limit",
           "relations",
+          "entity_types",
           "dry_run",
           "wait_for_verdict",
           "proposed",
@@ -4852,6 +4856,7 @@
           "reason",
           "entities",
           "relations",
+          "entity_types",
           "revive",
           "run_id"
         ],
@@ -4864,6 +4869,7 @@
           "concepts",
           "entities",
           "relations",
+          "entity_types",
           "revive"
         ],
         "verify": [

@@ -617,6 +617,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "facts.related": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "facts.traverse": (
