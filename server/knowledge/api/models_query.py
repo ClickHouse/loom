@@ -195,9 +195,33 @@ class KnowledgeQueryInput(ReplyResume, PerItemInput, AudienceInput):
     org: str
     namespace: str
     # The datasets the plan reads, each under its alias.
-    datasets: list[QueryDataset] = Field(min_length=1, max_length=MAX_DATASETS)
+    datasets: list[QueryDataset] = Field(
+        min_length=1,
+        max_length=MAX_DATASETS,
+        examples=[
+            [{"source_uri": "reports/orders.csv", "dataset_id": "orders"}],
+            [
+                {
+                    "alias": "f",
+                    "kind": "facets",
+                    "sources": ["tickets"],
+                    "kinds": ["issue"],
+                    "fields": ["severity"],
+                }
+            ],
+        ],
+    )
     # The conditions every row read must meet, applied in each dataset before any join.
-    where: list[QueryFilter] = Field(default_factory=list, max_length=MAX_FILTERS)
+    where: list[QueryFilter] = Field(
+        default_factory=list,
+        max_length=MAX_FILTERS,
+        examples=[
+            [
+                {"column": {"column": "status"}, "op": "eq", "value": "open"},
+                {"column": {"column": "severity"}, "op": "in", "values": ["high", "critical"]},
+            ]
+        ],
+    )
     # How the datasets past the first join one already in the plan: one join each.
     joins: list[QueryJoin] = Field(default_factory=list, max_length=MAX_DATASETS - 1)
     # The columns the aggregates are calculated per; empty for one result row.

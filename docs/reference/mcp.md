@@ -824,6 +824,22 @@ the frozensets in `server/operations/toolsets.py`; `ops.capabilities` reports
 each op's `toolsets`. A second MCP registration on another toolset
 (`?toolset=tracker`, `?toolset=tasks`) adds a roster without changing the first.
 
+**Options a listing leaves out.** A tool's schema on a toolset lists its op's input fields
+minus a declared set: the identity and caller fields the server or the client fills
+(`org`, `agent`, `user_id`, `session_id`, `consumer`, `audience`), the options marked
+hidden, the fields only the dashboard sends, the options the hand-written `loom_search`
+schema leaves out, on `coding` and `tasks` the cut of the roster at its ceiling (more
+`loom_search` options, and on `coding` the `labels` of `memory.set` and
+`working_memory.set`), the fixed sets of the `context` toolset, the `include_superseded`
+of the other roster's `loom_search` on a union with `context` (`core+context`,
+`coding+context`), and the arguments `assistant` sets or drops itself. A call that sends a
+left-out option is served under that option's own rules: an `org` the token cannot act in
+is refused, `loom_search` drops a `namespace` and names it in `ignored_args`, and
+`include_hidden` is refused over MCP. For each op with a contract, its page in the
+[operations reference](operations.md) prints the set per toolset.
+`tests/unit/test_mcp_stable_parity.py` fails when a listing of such an op differs from its
+fields minus that set.
+
 **Why the listing is small.** Every listed tool's name, description and schema
 is paid for in tokens on every turn of every session, and tool-selection
 accuracy falls as the list grows. The measured size of each listing is
@@ -1111,9 +1127,9 @@ The default listing is 9 tools, 22,497 bytes (22.5 KB) and 5,624 tokens. The bud
 | `atomic`, `standard` | 11 | 24,792 | 24.8 | 6,198 |
 | `tasks`, `standard` | 16 | 19,254 | 19.3 | 4,813 |
 | `tracker`, `standard` | 16 | 24,804 | 24.8 | 6,201 |
-| `readonly`, `standard` | 53 | 69,499 | 69.5 | 17,374 |
-| `assistant`, `standard` | 38 | 71,991 | 72.0 | 17,997 |
-| `all`, `standard` | 87 | 138,976 | 139.0 | 34,744 |
+| `readonly`, `standard` | 53 | 69,838 | 69.8 | 17,459 |
+| `assistant`, `standard` | 38 | 72,301 | 72.3 | 18,075 |
+| `all`, `standard` | 87 | 139,315 | 139.3 | 34,828 |
 | `context`, `standard` | 4 | 12,868 | 12.9 | 3,217 |
 | `core+context`, `standard` | 11 | 30,261 | 30.3 | 7,565 |
 | `coding+context`, `standard` | 26 | 51,680 | 51.7 | 12,920 |
@@ -1131,12 +1147,12 @@ Other combinations of the selectors:
 | `context`, `compact` | 4 | 10,967 | 11.0 | 2,741 |
 | `core+context`, `compact` | 11 | 21,772 | 21.8 | 5,443 |
 | `coding+context`, `compact` | 26 | 39,571 | 39.6 | 9,892 |
-| `all`, `full` | 87 | 631,604 | 631.6 | 157,901 |
+| `all`, `full` | 87 | 631,943 | 631.9 | 157,985 |
 | `coding+tracker`, `standard` | 34 | 53,540 | 53.5 | 13,385 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 104 | 161,831 | 161.8 | 40,457 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 70 | 92,354 | 92.4 | 23,088 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 104 | 162,170 | 162.2 | 40,542 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 70 | 92,693 | 92.7 | 23,173 |
 | `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,108 | 44.1 | 11,027 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 106 | 162,866 | 162.9 | 40,716 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 106 | 163,205 | 163.2 | 40,801 |
 | `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,695 | 26.7 | 6,673 |
 | `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 

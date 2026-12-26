@@ -172,7 +172,10 @@ class ReplyResume(ReplyChars):
     # Sent by a `cut.next`, never set by a caller: the digest of what the first page read,
     # 32 hex characters, so a later page that reads something else says so in `set_changed`.
     reply_set: str | None = Field(
-        default=None, pattern=r"^[0-9a-f]{32}$", json_schema_extra=MCP_HIDDEN
+        default=None,
+        pattern=r"^[0-9a-f]{32}$",
+        examples=["0123456789abcdef0123456789abcdef"],
+        json_schema_extra=MCP_HIDDEN,
     )
 
     @model_validator(mode="after")

@@ -514,6 +514,9 @@ Then it writes from each build and reads from the other, and checks:
   does not know the fields answers without counts, names the three in `ignored_args`,
   and so makes the Python SDK raise `NotAppliedError` (a base build that knows them
   answers as N);
+- `search.query` sent through N's Python SDK to N-1 with a field of N's stable-op vectors
+  that N-1 names in `ignored_args` makes the SDK raise `NotAppliedError` naming it
+  (skipped where N-1 names none);
 - a client turn posted to N-1 with a prompt id is recorded and reads on N under the
   undeclared prompt `''`; N groups the turns by `prompt_id` and N-1 refuses the value
   with a 422 (where N-1 groups by it, the turn keeps its id);
@@ -1392,6 +1395,7 @@ class Scenario:
         self.live_tier_across()
         self.unfurl_option_across()
         self.unfurl_sections_across()
+        self.pinned_fields_across()
         self.agent_turn_prompts_across()
         self.newer_ledger_warns()
         self.analysis_across()
@@ -10015,6 +10019,43 @@ class Scenario:
         except AssertionError as e:
             print(f"  {e}")
             self.check(False, "N and N-1 answer the writes of a document with a quoted page")
+
+    def pinned_fields_across(self) -> None:
+        """`search.query` through N's Python SDK to N-1 with a field of N's stable-op
+        vectors: the first field N-1's vectors lack (every field where N-1 has none) that
+        N-1 names in `ignored_args` makes the SDK raise `NotAppliedError` naming it, as for
+        any op with a contract. Skipped where N-1 names none."""
+        vectors = "sdk/testdata/stable_op_vectors.json"
+
+        def requests(path: Path) -> dict[str, dict[str, Any]]:
+            if not path.is_file():
+                return {}
+            ops = json.loads(path.read_text(encoding="utf-8"))["ops"]
+            return {
+                r["field"]: r["body"]
+                for v in ops
+                if v["op"] == "search.query"
+                for r in v["requests"]
+            }
+
+        known = requests(self.builds["N-1"].tree / vectors)
+        for field, body in requests(ROOT / vectors).items():
+            if field in known:
+                continue
+            r = httpx.post(
+                f"{self.builds['N-1'].url}/v1/search.query",
+                json={**self.ident, **body},
+                headers={"Authorization": f"Bearer {self.token}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            if r.status_code != 200 or field not in (r.json().get("ignored_args") or []):
+                continue
+            self.check(
+                asyncio.run(self.not_applied(field, lambda a, b=body: a.client.search.query(b))),
+                f"the Python SDK raises NotAppliedError for the search.query {field} N-1 did "
+                "not apply",
+            )
+            return
 
     def agent_turn_prompts_across(self) -> None:
         """A client turn's prompt id is N's: N-1 records a turn that names one without the

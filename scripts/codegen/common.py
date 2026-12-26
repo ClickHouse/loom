@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
@@ -280,6 +280,41 @@ def reply_chars_max() -> int:
     return REPLY_CHARS_WIRE_MAX
 
 
+def contract_fields(op: Operation) -> tuple[str, ...]:
+    """The request fields of an op with a contract that a server a release behind names
+    in `ignored_args`, sorted: every top-level input field but those `ignored_args` never
+    names (the identity and transport keys, `arguments.CARRIED_KEYS`) and those marked
+    deprecated, which a server accepts and may name while they go. A required field stays:
+    a server a contract behind does not know one that a contract rise added, and names it."""
+    from server.operations.arguments import CARRIED_KEYS, wire_fields
+
+    return tuple(
+        sorted(
+            name
+            for name, info in wire_fields(op.input_model).items()
+            if not info.deprecated and name not in CARRIED_KEYS
+        )
+    )
+
+
+def _check_unchecked(
+    unchecked: Mapping[str, frozenset[str]], explicit: Mapping[str, Mapping[str, str]]
+) -> None:
+    """ValueError naming the first entry of `UNCHECKED_CONTRACT_FIELDS` that is not a field
+    of `contract_fields` of an op with a contract, or that its `APPLIED_FIELDS` row checks."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    for name, fields in unchecked.items():
+        op = OPERATIONS_BY_NAME.get(name)
+        if op is None or not op.contract:
+            raise ValueError(f"UNCHECKED_CONTRACT_FIELDS: {name} is no op with a contract")
+        for field in sorted(fields):
+            if field not in contract_fields(op):
+                raise ValueError(f"UNCHECKED_CONTRACT_FIELDS: {name} has no field {field}")
+            if field in explicit.get(name, {}):
+                raise ValueError(f"UNCHECKED_CONTRACT_FIELDS: APPLIED_FIELDS checks {name} {field}")
+
+
 def applied_fields() -> dict[str, dict[str, str]]:
     """`server.operations.applied_fields.APPLIED_FIELDS`, checked against the registry:
     each op is served, each field is one of its input's (`entries[].f` one of each
@@ -287,10 +322,14 @@ def applied_fields() -> dict[str, dict[str, str]]:
     since a server that does not know it drops it without naming it. ValueError names the
     first entry that is not so. After the table's rows, every op whose input takes
     `ReplyResume` gets `reply_offset` with no proof (a continuation a server a release
-    behind serves from the start names it in `ignored_args`), and every content read
+    behind serves from the start names it in `ignored_args`), every content read
     (`Operation.returns_content`) gets `"audience": "audience"` (its answer echoes the
-    audience it was read for)."""
-    from server.operations.applied_fields import APPLIED_FIELDS
+    audience it was read for), and every op with a contract gets each of its
+    `contract_fields` the row does not hold and `UNCHECKED_CONTRACT_FIELDS` does not name,
+    with no proof: a server a release behind names a field of a pinned op it does not know
+    in `ignored_args`, so a client raises for every such field that went unapplied,
+    whatever the server table says."""
+    from server.operations.applied_fields import APPLIED_FIELDS, UNCHECKED_CONTRACT_FIELDS
     from server.operations.content import returns_content
     from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
     from server.operations.reply_shape import ReplyResume
@@ -309,12 +348,19 @@ def applied_fields() -> dict[str, dict[str, str]]:
                 raise ValueError(f"APPLIED_FIELDS: {name} takes no request field {field}")
             if proof and proof not in op.output_model.model_fields:
                 raise ValueError(f"APPLIED_FIELDS: {name} answers no field {proof}")
+    _check_unchecked(UNCHECKED_CONTRACT_FIELDS, APPLIED_FIELDS)
     table = {name: dict(fields) for name, fields in APPLIED_FIELDS.items()}
     for op in sorted(ALL_OPERATIONS, key=lambda op: op.name):
         if issubclass(op.input_model, ReplyResume):
             table.setdefault(op.name, {})["reply_offset"] = ""
         if returns_content(op):
             table.setdefault(op.name, {})["audience"] = "audience"
+        if op.contract:
+            row = table.setdefault(op.name, {})
+            unchecked = UNCHECKED_CONTRACT_FIELDS.get(op.name, frozenset())
+            for field in contract_fields(op):
+                if field not in unchecked:
+                    row.setdefault(field, "")
     return table
 
 

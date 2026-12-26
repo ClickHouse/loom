@@ -13,7 +13,10 @@ must name a proof. A row of an op that echoes the audience it read for names
 `"audience": "audience"`: an SDK then counts an `X-Loom-Audience` request header as an
 audience sent, and an answer without the echo as not applied. The generators' table
 (`scripts/codegen/common.py` `applied_fields()`) adds `reply_offset` to every op whose input
-takes `ReplyResume`: a server a release behind serves a continuation from the start."""
+takes `ReplyResume`, since a server a release behind serves a continuation from the start,
+and to every op with a contract each field `contract_fields` returns that its row here
+lacks and `UNCHECKED_CONTRACT_FIELDS` does not name, with no proof: an SDK checks every
+other field of a pinned op, whether or not its row here names it."""
 
 # The fields a labelled write declares its derivation with, and the answer field a server
 # that applies them sends.
@@ -520,13 +523,14 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # knowledge.search. A server a release behind gives the live sources its own deadline
     # and names `live_deadline_ms` in `ignored_args`. One a release behind serves hits
     # without the literal filters, and names `contains`, `contains_whole`, `match` and
-    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude`,
-    # `collapse_documents` and the unchecked `prefer` and `rewrite` as for knowledge.search.
-    # One a release behind searches its default scope for `namespaces`, and serves the
-    # documents without `session_ids`, `source_classes`, `formats` or `block_types`; it
-    # names each in `ignored_args`. The ranking options change the order, not what is
-    # read, so they are not checked. `recheck_permissions`, `expand` and the link filters
-    # as for knowledge.search, and so are the facet fields.
+    # `uri_prefix` in `ignored_args`, and answers past `reply_chars`. `exclude` and
+    # `collapse_documents` as for knowledge.search. One a release behind searches its
+    # default scope for `namespaces`, and serves the documents without `session_ids`,
+    # `source_classes`, `formats` or `block_types`; it names each in `ignored_args`.
+    # `recheck_permissions`, `expand` and the link filters as for knowledge.search, and so
+    # are the facet fields. The ranking options, `prefer` and `rewrite` among them, change
+    # the order, not what is read, and this row leaves them out; the op has a contract, so
+    # an SDK checks them all the same.
     "search.query": {
         "block_types": "",
         "collapse_documents": "",
@@ -594,4 +598,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "working_memory.append": _RUN_LABEL_FIELDS,
     "working_memory.replace": _RUN_LABEL_FIELDS,
     "working_memory.set": _RUN_LABEL_FIELDS,
+}
+
+# The fields of an op with a contract that no SDK checks, though a server a release behind
+# names each in `ignored_args`: what changes without one is when the answer returns, not
+# what is stored or read. The SDK tools and framework adapters send `wait_for_verdict` on
+# every remember; a server that does not know it stores the memory and answers before the
+# verdict, and an error there would only make a caller that retries write it twice.
+UNCHECKED_CONTRACT_FIELDS: dict[str, frozenset[str]] = {
+    "memory.set": frozenset({"wait_for_verdict"}),
 }
