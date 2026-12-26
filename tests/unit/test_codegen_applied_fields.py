@@ -5,8 +5,9 @@ so every SDK, which copies `scripts.codegen.common.applied_fields()`, raises its
 not-applied error for it. The identity and transport keys, which `ignored_args` never
 names, a deprecated field, which a server accepts and may name while it goes, a field of
 `UNCHECKED_CONTRACT_FIELDS`, whose loss changes only when the answer returns, and one of
-`KNOWN_IGNORED_FIELDS`, which a current server names for a reason other than its version,
-are left out; an explicit proof of `server/operations/applied_fields.py` wins.
+`KNOWN_IGNORED_FIELDS`, which a current server names for a reason the caller cannot see in
+its own request, are left out; an explicit proof of `server/operations/applied_fields.py`
+wins.
 """
 
 from __future__ import annotations

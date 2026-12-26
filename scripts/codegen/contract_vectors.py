@@ -139,12 +139,6 @@ EXAMPLES: Mapping[str, Mapping[str, tuple[Any, ...]]] = {
     },
 }
 _TIMES = {"date-time": "2001-02-03T04:05:06Z", "date": "2001-02-03", "time": "04:05:06"}
-# The remedies a stop names: for a request a model validator refuses, which names no field,
-# and for a value the generator cannot make up (`_value_fix`).
-_VALIDATOR_FIX = (
-    "a model validator refused it: name the field it needs beside the request's field in "
-    "COMPANIONS, or in BASES where it takes exactly one of several; or give a value with "
-)
 
 
 def _value_fix(*, request: bool) -> str:
@@ -152,6 +146,14 @@ def _value_fix(*, request: bool) -> str:
     for a request, one in `EXAMPLES` for the request field that holds it."""
     on_field = "Field(examples=[...]) on the field"
     return f"{on_field}, or an EXAMPLES entry for its request field" if request else on_field
+
+
+# The remedies for a request a model validator refuses, which names no field.
+_VALIDATOR_FIX: Final = (
+    "a model validator refused it: name the field it needs beside the request's field in "
+    "COMPANIONS, or in BASES where it takes exactly one of several; or give a value with "
+    + _value_fix(request=True)
+)
 
 
 class _Cycle(Exception):
@@ -252,12 +254,12 @@ def _refused(op: Operation, what: str, error: ValidationError, *, request: bool)
     """The stop for a generated value the op's model refuses, naming the op, where the
     model refused it and each remedy: a value for the field it names, or, for a model
     validator's refusal, which names none, the declarations of the field it needs."""
-    first, value = error.errors()[0], _value_fix(request=request)
+    first, remedy = error.errors()[0], _value_fix(request=request)
     stop = f"{op.name}: {what} is refused"
     if first["loc"]:
         where = ".".join(map(str, first["loc"]))
-        return SystemExit(f"{stop} at {where} ({first['msg']}); give {where} a value: {value}")
-    fix = _VALIDATOR_FIX + value if request else f"give the fields it reads a value: {value}"
+        return SystemExit(f"{stop} at {where} ({first['msg']}); give {where} a value: {remedy}")
+    fix = _VALIDATOR_FIX if request else f"give the fields it reads a value: {remedy}"
     return SystemExit(f"{stop} ({first['msg']}); {fix}")
 
 

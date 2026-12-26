@@ -618,13 +618,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
 
 # The fields of an op with a contract that no SDK checks, though a server a release behind
 # names each in `ignored_args`, each with why: what changes without one is when the answer
-# returns, not what is stored or read, and an error there would only make a caller that
-# retries write it twice.
+# returns, not what is stored or read, and SDK tools send it on every call.
 UNCHECKED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
     "memory.set": {
         "wait_for_verdict": (
             "the SDK tools and framework adapters send it on every remember; a server that "
-            "does not know it stores the memory and answers before the verdict"
+            "does not know it stores the memory and answers before the verdict, and an error "
+            "there would only make a caller that retries write it twice"
         ),
     },
 }
