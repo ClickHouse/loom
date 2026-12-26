@@ -3940,7 +3940,8 @@ A step whose reads are told apart from the rest of its request runs them under
 tag and so keeps the operation and the request id first: `namespace.tune <id>
 code.domain_types` for the reads that draft entity types from code, and `facts.traverse
 <id> memory.facts_closure` for a closure's walk: its hops and the identity reads for the
-names they reach.
+names they reach. A step that `after_write.schedule` runs beside its caller (not detached)
+carries its name after the caller's tag the same way, a request's or a background pass's.
 
 ```sql
 -- ClickHouse work per operation over the last hour
