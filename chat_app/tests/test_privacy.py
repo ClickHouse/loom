@@ -42,6 +42,7 @@ COLUMNS = {
         "outcome",
         "reason",
         "marks",
+        "stop_requested_at",
         "dm_conversation",
         "dm_message_key",
         "created_at",

@@ -1,0 +1,9 @@
+-- No statement: this file raises the build's schema version past the first build whose
+-- person (speaker) erasure judges a decision version by version and treats its owner and
+-- decision maker as naming fields, matched by the person's keys
+-- (PERSON_DECISION_MIGRATION in server/erasure/domain/scopes.py). Such a confirmation
+-- stores the person keys of the upstream ids its preview matched in its scope
+-- (`person_keys`), which an older build's parser refuses as an unknown key, and an older
+-- build's saga judges a decision by its active record alone, so every confirmation is
+-- accepted only once every live process runs this version (machines.fleet_at); until then
+-- it answers a retryable 503.

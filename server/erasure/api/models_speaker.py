@@ -426,6 +426,14 @@ class SpeakerQuotingDecision(BaseModel):
     # `imported` or `external` for a decision copied from outside Loom, whose outcome MCP
     # fences as data; '' otherwise.
     source_class: str = ""
+    # Kept: only earlier versions or pending proposals quote the person, and an erasure
+    # removes their words from them.
+    scrub_only: bool = False
+    # Kept whatever it quotes: another writer than the decision extractor holds it, and an
+    # erasure deletes the extractor's alone. Without `scrub_only` its current version
+    # quotes the person and stays as written; their words leave its earlier versions and
+    # pending proposals.
+    kept: bool = False
 
 
 class SpeakerNamingDecision(BaseModel):
@@ -434,6 +442,12 @@ class SpeakerNamingDecision(BaseModel):
     outcome: Annotated[str, CONTENT]
     # As `SpeakerQuotingDecision.source_class`.
     source_class: str = ""
+    # A stored record or a pending proposal links the person as owner or decision maker.
+    by_field: bool = False
+    # Kept whatever `include_naming_decisions` asks: another writer than the decision
+    # extractor holds it, and an erasure deletes the extractor's alone; the person is
+    # removed from it instead.
+    kept: bool = False
 
 
 class SpeakerDerivedRow(BaseModel):

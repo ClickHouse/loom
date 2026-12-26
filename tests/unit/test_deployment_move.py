@@ -32,7 +32,9 @@ from server.cli import authority_switch, move_ch, move_pg
 from server.cli import deployment_move as dm
 from server.cli.move_ch import Column, MoveRefused, Partition, ServerAddress, Table
 from server.core import lite_command, moved_away, org_registry
-from server.core.paths import PG_MIGRATIONS_DIR
+from server.core.errors import SchemaPendingError
+from server.core.paths import MIGRATIONS_DIR, PG_MIGRATIONS_DIR
+from server.core.schema.status import created_tables
 from server.settings import settings
 from tests.unit.schema_ddl import columns, ddl, engine, schema_text, tables
 
@@ -2667,10 +2669,40 @@ def test_a_boot_refuses_stores_moved_away_from_and_names_where_they_went(
         monkeypatch.setattr(settings, "storage", storage)
         assert f"run {release} to serve" in str(asyncio.run(moved_away.moved_refusal(moved)))
     assert "`clickhouse-loom-lite --move --release-source" in lite
-    for serving in (_Moves(None), _Moves(Exception("Code: 60. Unknown table"))):
+
+    # A store from before the table's migration: ClickHouse has no such table, or the
+    # client's schema guard refuses the read.
+    def pending(migration: str) -> SchemaPendingError:
+        return SchemaPendingError(
+            "loom.deployment_moves is created by pending migration",
+            table="deployment_moves",
+            migration=migration,
+        )
+
+    before = pending(moved_away.CREATED_BY)
+    for serving in (_Moves(None), _Moves(Exception("Code: 60. Unknown table")), _Moves(before)):
         asyncio.run(boot.refuse_moved_away(serving))
+    # A later file that creates the table again can be pending over a moved store: refused.
+    with pytest.raises(SchemaPendingError):
+        asyncio.run(moved_away.moved_refusal(_Moves(pending("999_deployment_moves_key.sql"))))
     with pytest.raises(Exception, match="Code: 241"):
         asyncio.run(moved_away.moved_refusal(_Moves(Exception("Code: 241. Memory limit"))))
+
+
+def test_one_migration_creates_the_moves_table_the_boot_reads() -> None:
+    """The boot takes a pending `loom.deployment_moves` for a store never moved only when
+    the pending file is the one that creates it (`moved_away.CREATED_BY`). A file that
+    created it again would be pending over stores that hold the table, whose boot read the
+    client refuses and the check raises on: every boot over them would exit."""
+    creators = [
+        path.name
+        for path in sorted(MIGRATIONS_DIR.glob("*.sql"))
+        if "deployment_moves" in created_tables(path.name)
+    ]
+    assert creators == [moved_away.CREATED_BY], (
+        f"{creators}: make `moved_away.moved_refusal` read a store that holds the table "
+        "while a later file that creates it is pending, then list that file here"
+    )
 
 
 # ---- the scenario the gate seeds and verifies --------------------------------------------

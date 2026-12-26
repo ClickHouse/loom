@@ -8858,7 +8858,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # field only a server that applied it sends ('': only `ignored_args` tells). A field
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
-    "assistant.ask": {"namespaces": "namespaces_read", "audience": "audience"},
+    "assistant.ask": {"live": "live", "namespaces": "namespaces_read", "audience": "audience"},
     "audit.list": {
         "document": "",
         "document_day": "",
@@ -10282,6 +10282,7 @@ class AssistantAskInput(TypedDict, total=False):
     history_budget_chars: NotRequired[Optional[int]]
     effort: NotRequired[Literal["", "low", "medium", "high"]]
     namespaces: NotRequired[Optional[list[str]]]
+    live: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -10303,6 +10304,7 @@ class AssistantAskBody(TypedDict, total=False):
     history_budget_chars: NotRequired[Optional[int]]
     effort: NotRequired[Literal["", "low", "medium", "high"]]
     namespaces: NotRequired[Optional[list[str]]]
+    live: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -10323,12 +10325,13 @@ class AssistantAskOutput(TypedDict, total=False):
     completion: NotRequired[Optional["AssistantCompletion"]]
     namespaces_read: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
+    live: NotRequired[Optional[bool]]
 
 
 class AssistantCitation(TypedDict, total=False):
     "One citation an answer wrote, as Loom checked it when the answer ended."
 
-    kind: Required[Literal["memory", "doc", "help", "code", "sql"]]
+    kind: Required[Literal["memory", "doc", "help", "code", "sql", "live"]]
     text: Required[str]
     verified: NotRequired[bool]
     reason: NotRequired[str]
@@ -10352,6 +10355,11 @@ class AssistantCitation(TypedDict, total=False):
     snippet: NotRequired[str]
     sql_digest: NotRequired[str]
     doc_sets: NotRequired[list["CitationDocSet"]]
+    operation: NotRequired[str]
+    operation_title: NotRequired[str]
+    parameter_digest: NotRequired[str]
+    fetched_at: NotRequired[Optional[str]]
+    row_count: NotRequired[Optional[int]]
 
 
 class CitationDocSet(TypedDict, total=False):
@@ -15413,7 +15421,7 @@ class CodeSearchInput(TypedDict, total=False):
     rerank: NotRequired[str]
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
-    bodies: NotRequired[Optional[Literal["auto", "none"]]]
+    bodies: NotRequired[Optional[Literal["auto", "none", "preview"]]]
     kind_prior: NotRequired[
         Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
     ]
@@ -15472,7 +15480,7 @@ class CodeSearchBody(TypedDict, total=False):
     rerank: NotRequired[str]
     expand: NotRequired[bool]
     annotate: NotRequired[bool]
-    bodies: NotRequired[Optional[Literal["auto", "none"]]]
+    bodies: NotRequired[Optional[Literal["auto", "none", "preview"]]]
     kind_prior: NotRequired[
         Optional[Literal["off", "default", "flat", "structural", "functions_first"]]
     ]
@@ -20253,6 +20261,7 @@ class ErasureListRow(TypedDict, total=False):
     documents_rewritten: NotRequired[Optional[int]]
     turns_removed: NotRequired[Optional[int]]
     decisions_purged: NotRequired[Optional[int]]
+    decisions_person_removed: NotRequired[Optional[int]]
     derived_erased: NotRequired[Optional[dict[str, int]]]
     derived_scrubbed: NotRequired[Optional[dict[str, int]]]
     derived_outside_scope: NotRequired[Optional[int]]
@@ -20532,6 +20541,8 @@ class SpeakerQuotingDecision(TypedDict, total=False):
     frozen_by: NotRequired[str]
     source_uri: NotRequired[str]
     source_class: NotRequired[str]
+    scrub_only: NotRequired[bool]
+    kept: NotRequired[bool]
 
 
 class SpeakerNamingDecision(TypedDict, total=False):
@@ -20539,6 +20550,8 @@ class SpeakerNamingDecision(TypedDict, total=False):
     namespace: Required[str]
     outcome: Required[str]
     source_class: NotRequired[str]
+    by_field: NotRequired[bool]
+    kept: NotRequired[bool]
 
 
 class SpeakerMatchedId(TypedDict, total=False):
@@ -20687,6 +20700,7 @@ class ErasureStatusOutput(TypedDict, total=False):
     titles_kept: NotRequired[Optional[int]]
     decisions_purged: NotRequired[Optional[int]]
     decisions_outside_scope: NotRequired[Optional[int]]
+    decisions_person_removed: NotRequired[Optional[int]]
     found_after_preview: NotRequired[Optional[int]]
     name_only_not_erased: NotRequired[Optional[int]]
     deleted_documents_purged: NotRequired[Optional[int]]

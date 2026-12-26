@@ -1,11 +1,11 @@
 // A chat source's archive import jobs as knowledge.source.inspect lists them: their words,
 // the figures each state shows, which jobs Cancel and Undo apply to, and the command that
-// confirms a preview. The words copy the server's table (archive_jobs.ARCHIVE_WORDS), the
-// state sets its archive_jobs.OPEN, STOPPABLE, ENDED and UNDOING, and the kinds
-// slack_archive.ARCHIVE_KINDS; tests/unit/test_archive_import_words.py holds both copies
-// equal to the server's.
+// confirms a preview. The words copy the server's table (archive_jobs.ARCHIVE_WORDS); the
+// sets copy its state sets (archive_jobs.OPEN, STOPPABLE, ENDED and UNDOING) and the source
+// kinds that import an export (slack_archive.ARCHIVE_KINDS);
+// tests/unit/test_archive_import_words.py holds both copies equal to the server's.
 import type { Identity } from "../api";
-import STATES from "./archiveImportStates.json";
+import SETS from "./archiveImportSets.json";
 import WORDS from "./archiveImportWords.json";
 import { parseChTime } from "./chTime";
 import { ApiError } from "./errors";
@@ -50,14 +50,14 @@ export interface ArchiveUndoOut {
   /** What the newest undo dry run counted. */
   documents: number;
   /** The count the last undo was confirmed with, which the three below split once it
-   *  ends. Absent from an older server, as is `outcome`. */
-  confirmed?: number;
+   *  ends. */
+  confirmed: number;
   removed: number;
   held: number;
   rewritten: number;
   /** How the last undo ended: `undone`, or `failed` or `stalled` when it gave the job back
    *  the state it ended in before; "" while it runs. */
-  outcome?: string;
+  outcome: string;
   /** What an undo confirm sends; "" when nothing is left to confirm. */
   preview_sha256: string;
   expires_at: string;
@@ -111,15 +111,15 @@ export function words(kind: WordKind, code: string): string {
 }
 
 // The states a source holds at most one job in, Stopping included.
-const OPEN = new Set(STATES.open);
+const OPEN = new Set(SETS.open);
 // The states a cancel stops.
-const STOPPABLE = new Set(STATES.stoppable);
+const STOPPABLE = new Set(SETS.stoppable);
 // The states an import ends in, which an undo can follow.
-const ENDED = new Set(STATES.ended);
+const ENDED = new Set(SETS.ended);
 /** An undo the worker has yet to end. */
-export const UNDOING = new Set(STATES.undoing);
+export const UNDOING = new Set(SETS.undoing);
 // The source kinds whose platform's workspace export a source imports.
-const KINDS = new Set(STATES.kinds);
+const KINDS = new Set(SETS.kinds);
 
 /** Whether a source of `kind` imports its platform's workspace export. */
 export function importsHistory(kind: string): boolean {
@@ -186,7 +186,7 @@ function previewing(counts: ArchiveCountsOut): string {
 /** "30 of 116 documents removed", of the count the undo was confirmed with: a dry run after
  *  an undo that did not finish counts again. */
 const removedOf = (undo: ArchiveUndoOut | null | undefined) =>
-  `${fmtInt(undo?.removed)} of ${fmtInt(undo?.confirmed ?? undo?.documents)} documents removed`;
+  `${fmtInt(undo?.removed)} of ${fmtInt(undo?.confirmed)} documents removed`;
 
 function wouldHave(preview: ArchiveCountsOut): string {
   return `Would have written ${count(preview.documents, "document")} (${count(preview.messages, "message")}, ${count(preview.threads, "thread")})`;

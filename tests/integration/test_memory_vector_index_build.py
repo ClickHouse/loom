@@ -81,9 +81,11 @@ _HOURS_AGO = "SELECT toString(now64(3, 'UTC') - toIntervalHour({h:UInt32})) AS t
 async def _ch_connected(monkeypatch: pytest.MonkeyPatch):
     """The test the namespace's only writer, so no write is still in flight under a
     state it read before the method row or the drop, and no search holds a state older
-    than a `building` row."""
+    than a `building` row. The build takes the staging table's parts as they are once
+    their count stops falling."""
     monkeypatch.setattr(engine, "whole_after_ms", lambda: 0)
     monkeypatch.setattr(engine, "unread_after_ms", lambda: 0)
+    monkeypatch.setattr(vi, "MERGE_SETTLE_SECONDS", 0)
     index_state.reset_cache()
     ch = get_client()
     await ch.connect()
@@ -124,22 +126,25 @@ class _Namespace:
         return await index_state.build_state(MEMORY_INDEX, self.org, self.ns)
 
     async def turn(self) -> str:
-        below_age_ms, below_live = await instances.read_below(get_client(), MEMORY_INDEX.migration)
+        below_age_ms, below_live, staging_live = await instances.read_below_both(
+            get_client(), MEMORY_INDEX.migration, MEMORY_INDEX.staging_migration
+        )
         env = engine.Pass(
             plane=MEMORY,
             model=MODEL,
             width=await self.width(),
             below_age_ms=below_age_ms,
             below_live=below_live,
+            staging_live=staging_live,
             limit=await budget.limit_bytes(),
         )
         return await engine.advance(await self.state(), env)
 
     async def until_ready(self) -> vi.IndexState:
         """Turns until the build is ready, half a second apart while it waits for the
-        merges that build the graphs."""
+        staging table's merges and the mutation that builds its graphs."""
         outcomes = [await self.turn()]
-        while outcomes[-1] != vi.READY and len(outcomes) < 40:
+        while outcomes[-1] != vi.READY and len(outcomes) < 120:
             await asyncio.sleep(0.5)
             outcomes.append(await self.turn())
         assert outcomes[-1] == vi.READY, outcomes

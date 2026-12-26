@@ -581,6 +581,7 @@ type AssistantAskInput struct {
 	HistoryBudgetChars Optional[int64]     `json:"history_budget_chars,omitempty"`
 	Effort             *string             `json:"effort,omitempty"`
 	Namespaces         Optional[[]string]  `json:"namespaces,omitempty"`
+	Live               Optional[bool]      `json:"live,omitempty"`
 	IncludePerItem     json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
@@ -605,34 +606,40 @@ type AssistantAskOutput struct {
 	Completion            Optional[AssistantCompletion] `json:"completion,omitempty"`
 	NamespacesRead        Optional[[]string]            `json:"namespaces_read,omitempty"`
 	NamespacesUnreadCount Optional[int64]               `json:"namespaces_unread_count,omitempty"`
+	Live                  Optional[bool]                `json:"live,omitempty"`
 }
 
 // AssistantCitation is a model used by Loom operations.
 type AssistantCitation struct {
-	Kind       string                               `json:"kind"`
-	Text       string                               `json:"text"`
-	Verified   *bool                                `json:"verified,omitempty"`
-	Reason     *string                              `json:"reason,omitempty"`
-	Ref        *string                              `json:"ref,omitempty"`
-	Anchor     *string                              `json:"anchor,omitempty"`
-	Title      *string                              `json:"title,omitempty"`
-	Link       *string                              `json:"link,omitempty"`
-	Date       *string                              `json:"date,omitempty"`
-	DateKind   *string                              `json:"date_kind,omitempty"`
-	ModifiedAt *string                              `json:"modified_at,omitempty"`
-	CreatedAt  *string                              `json:"created_at,omitempty"`
-	SyncedAt   *string                              `json:"synced_at,omitempty"`
-	Status     *string                              `json:"status,omitempty"`
-	Authority  *string                              `json:"authority,omitempty"`
-	Complete   *bool                                `json:"complete,omitempty"`
-	Origin     Optional[map[string]json.RawMessage] `json:"origin,omitempty"`
-	Namespace  *string                              `json:"namespace,omitempty"`
-	Source     *string                              `json:"source,omitempty"`
-	SourceKind *string                              `json:"source_kind,omitempty"`
-	Tags       *[]string                            `json:"tags,omitempty"`
-	Snippet    *string                              `json:"snippet,omitempty"`
-	SQLDigest  *string                              `json:"sql_digest,omitempty"`
-	DocSets    *[]CitationDocSet                    `json:"doc_sets,omitempty"`
+	Kind            string                               `json:"kind"`
+	Text            string                               `json:"text"`
+	Verified        *bool                                `json:"verified,omitempty"`
+	Reason          *string                              `json:"reason,omitempty"`
+	Ref             *string                              `json:"ref,omitempty"`
+	Anchor          *string                              `json:"anchor,omitempty"`
+	Title           *string                              `json:"title,omitempty"`
+	Link            *string                              `json:"link,omitempty"`
+	Date            *string                              `json:"date,omitempty"`
+	DateKind        *string                              `json:"date_kind,omitempty"`
+	ModifiedAt      *string                              `json:"modified_at,omitempty"`
+	CreatedAt       *string                              `json:"created_at,omitempty"`
+	SyncedAt        *string                              `json:"synced_at,omitempty"`
+	Status          *string                              `json:"status,omitempty"`
+	Authority       *string                              `json:"authority,omitempty"`
+	Complete        *bool                                `json:"complete,omitempty"`
+	Origin          Optional[map[string]json.RawMessage] `json:"origin,omitempty"`
+	Namespace       *string                              `json:"namespace,omitempty"`
+	Source          *string                              `json:"source,omitempty"`
+	SourceKind      *string                              `json:"source_kind,omitempty"`
+	Tags            *[]string                            `json:"tags,omitempty"`
+	Snippet         *string                              `json:"snippet,omitempty"`
+	SQLDigest       *string                              `json:"sql_digest,omitempty"`
+	DocSets         *[]CitationDocSet                    `json:"doc_sets,omitempty"`
+	Operation       *string                              `json:"operation,omitempty"`
+	OperationTitle  *string                              `json:"operation_title,omitempty"`
+	ParameterDigest *string                              `json:"parameter_digest,omitempty"`
+	FetchedAt       Optional[string]                     `json:"fetched_at,omitempty"`
+	RowCount        Optional[int64]                      `json:"row_count,omitempty"`
 }
 
 // AssistantCompletion is a model used by Loom operations.
@@ -9301,29 +9308,30 @@ type ErasureListOutput struct {
 
 // ErasureListRow is a model used by Loom operations.
 type ErasureListRow struct {
-	ErasureID           string                           `json:"erasure_id"`
-	ScopeType           string                           `json:"scope_type"`
-	ScopeValue          string                           `json:"scope_value"`
-	Requester           string                           `json:"requester"`
-	Status              string                           `json:"status"`
-	RequestedAt         string                           `json:"requested_at"`
-	CompletedAt         Optional[string]                 `json:"completed_at,omitempty"`
-	FailureReason       *string                          `json:"failure_reason,omitempty"`
-	StepsCompletedCount *int64                           `json:"steps_completed_count,omitempty"`
-	ReversalsCount      *int64                           `json:"reversals_count,omitempty"`
-	ResidueCount        *int64                           `json:"residue_count,omitempty"`
-	VerifiedAt          Optional[string]                 `json:"verified_at,omitempty"`
-	HeldSkipped         Optional[int64]                  `json:"held_skipped,omitempty"`
-	WaitingOnHolds      Optional[[]WaitingOnHold]        `json:"waiting_on_holds,omitempty"`
-	HoldsPartial        Optional[bool]                   `json:"holds_partial,omitempty"`
-	Reference           *string                          `json:"reference,omitempty"`
-	DocumentsRewritten  Optional[int64]                  `json:"documents_rewritten,omitempty"`
-	TurnsRemoved        Optional[int64]                  `json:"turns_removed,omitempty"`
-	DecisionsPurged     Optional[int64]                  `json:"decisions_purged,omitempty"`
-	DerivedErased       Optional[map[string]int64]       `json:"derived_erased,omitempty"`
-	DerivedScrubbed     Optional[map[string]int64]       `json:"derived_scrubbed,omitempty"`
-	DerivedOutsideScope Optional[int64]                  `json:"derived_outside_scope,omitempty"`
-	MirrorLines         Optional[[]SpeakerReceiptMirror] `json:"mirror_lines,omitempty"`
+	ErasureID              string                           `json:"erasure_id"`
+	ScopeType              string                           `json:"scope_type"`
+	ScopeValue             string                           `json:"scope_value"`
+	Requester              string                           `json:"requester"`
+	Status                 string                           `json:"status"`
+	RequestedAt            string                           `json:"requested_at"`
+	CompletedAt            Optional[string]                 `json:"completed_at,omitempty"`
+	FailureReason          *string                          `json:"failure_reason,omitempty"`
+	StepsCompletedCount    *int64                           `json:"steps_completed_count,omitempty"`
+	ReversalsCount         *int64                           `json:"reversals_count,omitempty"`
+	ResidueCount           *int64                           `json:"residue_count,omitempty"`
+	VerifiedAt             Optional[string]                 `json:"verified_at,omitempty"`
+	HeldSkipped            Optional[int64]                  `json:"held_skipped,omitempty"`
+	WaitingOnHolds         Optional[[]WaitingOnHold]        `json:"waiting_on_holds,omitempty"`
+	HoldsPartial           Optional[bool]                   `json:"holds_partial,omitempty"`
+	Reference              *string                          `json:"reference,omitempty"`
+	DocumentsRewritten     Optional[int64]                  `json:"documents_rewritten,omitempty"`
+	TurnsRemoved           Optional[int64]                  `json:"turns_removed,omitempty"`
+	DecisionsPurged        Optional[int64]                  `json:"decisions_purged,omitempty"`
+	DecisionsPersonRemoved Optional[int64]                  `json:"decisions_person_removed,omitempty"`
+	DerivedErased          Optional[map[string]int64]       `json:"derived_erased,omitempty"`
+	DerivedScrubbed        Optional[map[string]int64]       `json:"derived_scrubbed,omitempty"`
+	DerivedOutsideScope    Optional[int64]                  `json:"derived_outside_scope,omitempty"`
+	MirrorLines            Optional[[]SpeakerReceiptMirror] `json:"mirror_lines,omitempty"`
 }
 
 // ErasureRequestInput is the request to erasure.request.
@@ -9463,6 +9471,7 @@ type ErasureStatusOutput struct {
 	TitlesKept                    Optional[int64]                  `json:"titles_kept,omitempty"`
 	DecisionsPurged               Optional[int64]                  `json:"decisions_purged,omitempty"`
 	DecisionsOutsideScope         Optional[int64]                  `json:"decisions_outside_scope,omitempty"`
+	DecisionsPersonRemoved        Optional[int64]                  `json:"decisions_person_removed,omitempty"`
 	FoundAfterPreview             Optional[int64]                  `json:"found_after_preview,omitempty"`
 	NameOnlyNotErased             Optional[int64]                  `json:"name_only_not_erased,omitempty"`
 	DeletedDocumentsPurged        Optional[int64]                  `json:"deleted_documents_purged,omitempty"`
@@ -28994,6 +29003,8 @@ type SpeakerNamingDecision struct {
 	Namespace   string  `json:"namespace"`
 	Outcome     string  `json:"outcome"`
 	SourceClass *string `json:"source_class,omitempty"`
+	ByField     *bool   `json:"by_field,omitempty"`
+	Kept        *bool   `json:"kept,omitempty"`
 }
 
 // SpeakerOutsideRow is a model used by Loom operations.
@@ -29062,6 +29073,8 @@ type SpeakerQuotingDecision struct {
 	FrozenBy    *string `json:"frozen_by,omitempty"`
 	SourceURI   *string `json:"source_uri,omitempty"`
 	SourceClass *string `json:"source_class,omitempty"`
+	ScrubOnly   *bool   `json:"scrub_only,omitempty"`
+	Kept        *bool   `json:"kept,omitempty"`
 }
 
 // SpeakerReceiptID is a model used by Loom operations.

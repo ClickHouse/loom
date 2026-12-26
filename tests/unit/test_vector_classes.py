@@ -6,8 +6,9 @@ method ever applies to it; a mapped column the schema no longer holds; a coded c
 excluded from every class; a code label's own table read as having no class; an unmapped
 or excluded column given a class instead of refused; a class that leaves out a table of
 its columns, or lists another class's; a class whose state table differs from the
-spec its plane reads the class's slots through, or whose graph is another index's table;
-and a class holding a request trace, whose rows record only that a call ran.
+spec its plane reads the class's slots through, or whose graph is another index's table
+or is read as another class's; and a class holding a request trace, whose rows record
+only that a call ran.
 """
 
 from __future__ import annotations
@@ -132,6 +133,11 @@ def test_each_class_reads_its_slots_through_the_spec_of_its_state_table() -> Non
         "loom.chunks": (DOCUMENT_INDEX.index_table,),
         "loom.memory_embeddings": (MEMORY_INDEX.index_table,),
     }
+    # A build names the class of its graph table, whose scan serves while it fails.
+    assert classes.graph_class(DOCUMENT_INDEX.index_table) == "documents"
+    assert classes.graph_class(MEMORY_INDEX.index_table) == "memory"
+    with pytest.raises(ValueError, match="no graph index table"):
+        classes.graph_class(DOCUMENT_INDEX.staging_table)
 
 
 def test_no_class_holds_a_table_whose_rows_record_only_that_a_call_ran() -> None:

@@ -20,7 +20,6 @@ them:
 - `stage_one` and `stage_two` are two stages of one workflow, each its own process: the
   second begins its run under the first's (`parent_run`), so what it writes carries what
   the first read. Each refuses a reply whose label was not checked.
-- `publish_unlabelled` stores content from outside Loom with an empty label under a run.
 - `answer_with_citations` links the answer's key to each item it cites, then stores the
   answer with them as `derived_from`, and links the key a merge stored it under too, so a
   person's erasure finds it through them.
@@ -186,16 +185,6 @@ def _title(hit: Mapping[str, Any]) -> str:
     return str(hit.get("title") or hit["source_uri"])
 
 
-async def publish_unlabelled(
-    agent: Agent, source_uri: str, body: str, *, run_id: str
-) -> Mapping[str, Any]:
-    # A webhook or alert payload never read through Loom: its label is empty, which a run
-    # that read anything through Loom may not send.
-    return await agent.client.knowledge.upsert(
-        {"source_uri": source_uri, "content": body, "labels": []}, run_id=run_id
-    )
-
-
 async def answer_with_citations(
     agent: Agent, *, memory_key: str, answer: str, cited: Sequence[tuple[str, str]], run_id: str
 ) -> Mapping[str, Any]:
@@ -221,10 +210,15 @@ async def answer_with_citations(
 async def _link_cited(
     agent: Agent, key: str, cited: Sequence[tuple[str, str]], run_id: str
 ) -> None:
-    for _, uri in cited:
-        await agent.client.memory.link(
-            {"from_key": key, "to_key": uri, "relation": "derived_from"}, run_id=run_id
+    # One link a cited item, sent side by side: a run cites up to 50.
+    await asyncio.gather(
+        *(
+            agent.client.memory.link(
+                {"from_key": key, "to_key": uri, "relation": "derived_from"}, run_id=run_id
+            )
+            for _, uri in cited
         )
+    )
 
 
 async def run(agent: Agent, source_uri: str) -> list[str]:

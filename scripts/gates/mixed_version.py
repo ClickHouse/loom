@@ -62,10 +62,12 @@ Then it writes from each build and reads from the other, and checks:
   "users"`) with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1
   has stopped, N takes the add past the gate to its probe, which refuses the placeholder
   credential with a 422 `CREDENTIAL_REFUSED` (skipped where N-1 carries the migration);
-- while N-1 serves without a document source's tier columns, N answers a
-  `knowledge.source.update` that sets a tier with a 503 `OVERLOADED` `rollout_incomplete`
-  and a 30-second retry and stores nothing; once N-1 has stopped, N stores the tier and
-  its inspect answers it (skipped where N-1 carries the migration);
+- N-1 without a document source's tier columns names `tier` and `tier_override_reason`
+  in `ignored_args` on a card write it stores, which leaves the source with no tier; while
+  it serves, N answers a `knowledge.source.update` that sets a tier with a 503
+  `OVERLOADED` `rollout_incomplete` and a 30-second retry and stores nothing; once N-1 has
+  stopped, N stores the tier and its inspect answers it (skipped where N-1 carries the
+  migration);
 - while N-1 serves without a live source's tier columns, N answers a `live.source.add`
   that sends a tier with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry
   before its checklist runs, and N-1 takes the add as it takes one without the tier;
@@ -8889,8 +8891,9 @@ class Scenario:
         subject = "Logs" if a == "N" else "Backups"
         key = f"retention/{a}"
         for days in (30, 90):
-            body = {**self.ident, "memory_key": f"{key}/{days}"}
-            out = self.call(a, "memory.set", {**body, "value": f"{subject} are kept {days} days."})
+            fact = {"memory_key": f"{key}/{days}", "value": f"{subject} are kept {days} days."}
+            # The second is judged against the first's vector, then read at once: both wait.
+            out = self.call(a, "memory.set", {**self.ident, **fact, "wait_for_verdict": True})
         verdict = self.get(a, f"{key}/90")
         self.check(verdict.get("status") == "conflicted", f"{a} judges the second fact conflicted")
         tags = {"org": self.org, "memory_id": out["memory_id"], "tags": ["touched"]}
@@ -9553,11 +9556,13 @@ class Scenario:
     def source_tier_across(self) -> None:
         """A document source's environment tier on a mixed fleet (rule 855 of
         `docs/architecture/rolling-upgrades.md`): N-1 holds no source, and its rewrite of
-        a source row drops the tier, so N stores none while N-1 serves. N answers an
-        update that sets one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second
-        retry, the source still with no tier, and once N-1 has stopped stores it and
-        answers it from inspect. The source is retired after the check. A base build that
-        carries the migration is no such replica."""
+        a source row drops the tier, so N stores none while N-1 serves. N-1 does not know
+        `tier` or `tier_override_reason`, and names both in `ignored_args` on a card write
+        it stores, which leaves the source with no tier. N answers an update that sets one
+        with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry, the source
+        still with no tier, and once N-1 has stopped stores it and answers it from
+        inspect. The source is retired after the check. A base build that carries the
+        migration is no such replica."""
         from server.knowledge.domain.sources import KnowledgeSource, retired
         from server.knowledge.store import sources as sources_store
 
@@ -9581,6 +9586,16 @@ class Scenario:
         named = {**scope, "name": source.name}
         tiered = {**named, "tier": "production"}
         try:
+            card = {
+                **tiered,
+                "tier_override_reason": "a mixed-version gate check",
+                "description": "The team's ferry notes.",
+            }
+            wrote = self.call("N-1", "knowledge.source.update", card)
+            self.check(
+                {"tier", "tier_override_reason"} <= set(wrote.get("ignored_args") or []),
+                "N-1 names a source's tier and override reason it does not know in ignored_args",
+            )
             status, detail = self.answer("N", "knowledge.source.update", tiered)
             refused = (status, detail.get("code"), detail.get("retry_after_s"))
             self.check(

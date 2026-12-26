@@ -172,7 +172,8 @@ async def test_a_lost_fence_posts_nothing(
     await backend.lapse_leases()
     assert await store.fence(tid, "replica-b", TTL)  # another replica now holds it
     await runner.run_turn(answering)
-    assert platform.posts == []
+    # Only the admission pass's progress message, which the turn's next holder owns.
+    assert [p.payload.entry for p in platform.posts] == ["progress"]
     assert turn_events[-1] == "lease_lost"
     assert (await turn(store, tid)).lease_holder == "replica-b"
 
@@ -367,7 +368,7 @@ async def test_a_running_turn_key_comes_back_after_the_other_answers_lease(
     waiting = await turn(store, tid)
     assert (waiting.state, waiting.reason, waiting.attempts) == ("stored", "running", 1)
     assert (waiting.next_attempt_at - waiting.updated_at).total_seconds() == TTL
-    assert platform.posts == []
+    assert [p.payload.entry for p in platform.posts] == ["progress"]  # it waits with the turn
 
 
 async def test_a_retryable_failure_backs_off_until_the_turn_is_dead(
@@ -488,7 +489,13 @@ async def test_the_admission_pass_records_where_the_answer_goes_before_any_answe
     await make_runner().run_turn(admitting)
     admitted = await turn(store, tid)
     assert (admitted.state, admitted.delivery) == ("admitted", "asker")
-    assert platform.posts == [] and fake_loom.requests == []
+    # Only the progress message, in the asker's direct conversation, which it recorded.
+    [progress] = platform.posts
+    assert (progress.metadata["part"], progress.posted.conversation) == (
+        "progress",
+        admitted.dm_conversation,
+    )
+    assert fake_loom.requests == []
 
 
 async def test_maintain_dead_letters_a_lapsed_turn_at_the_attempt_limit(
