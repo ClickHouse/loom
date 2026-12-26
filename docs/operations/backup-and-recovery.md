@@ -1245,15 +1245,15 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   to the recovery worker, its checkpoint written again with the steps the restore undid
   reopened; after a ClickHouse restore, one whose restored row shows it completed or
   abandoned has its Postgres ledger row marked so instead. After a ClickHouse restore
-  the open ones include each erasure the Postgres ledger records as abandoned since
-  the point and requested in the last 88 days, the last five for a session erasure: a
-  day inside the 89 and six days the recovery worker resumes, so its first pass after
-  the reconcile still reads the request. Each is counted on the "erasures still open"
-  line: its checkpoint is written again as theirs is, with its attempts counted from
-  one, and its Postgres ledger row reads open again. One requested before those days
-  is printed under "erasures abandoned since, requested before the days the recovery
-  worker resumes", to request again once the deployment runs (`erasure.request` with
-  the same scope): a day after the reconcile neither the recovery worker nor
+  the open ones include each erasure the Postgres ledger records as abandoned since the
+  point and requested in the last 88 days, the last five for a session erasure: a day
+  inside the 89 and six days the recovery worker resumes, so its first pass after the
+  reconcile still reads the request. Each is counted on the "erasures still open" line:
+  its checkpoint is written again as theirs is, with its attempts counted from one, and
+  its Postgres ledger row reads open again. One requested before those days is printed
+  under "erasures abandoned since, requested before the days the recovery worker
+  resumes", to request again once the deployment runs (`erasure.request` with the same
+  scope): a day after the reconcile neither the recovery worker nor
   `loom erasure-re-verify --resume` reads a request that old. The resumed saga runs as
   any does, its census included, which counts what the user wrote in its scope since;
   so does one that completed after the point while its Postgres ledger row missed the

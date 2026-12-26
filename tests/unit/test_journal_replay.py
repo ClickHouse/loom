@@ -1644,6 +1644,35 @@ def test_a_hold_not_made_again_holds_back_the_erasures_of_its_org(
     assert any(line.startswith("  erasure l-1: legal hold") for line in run.report.checklist)
 
 
+@pytest.mark.parametrize("apply", [False, True])
+def test_a_named_erasure_of_an_org_whose_hold_was_not_made_again_is_listed_for_re_issue(
+    ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch, apply: bool
+) -> None:
+    """The record of an erasure the reconcile names for a new request, of an org whose
+    legal hold the replay did not make again, is listed for re-issue with the hold to
+    place first, in a dry run and an apply alike: it is not skipped, nothing is queued
+    or run, and the recovery target is not met."""
+    census = _Census(monkeypatch)
+    _Heads(monkeypatch)
+    at = T0 + timedelta(minutes=2)
+    rows = [_hold(at), _erase(at + timedelta(minutes=1), "e-1")]
+    run = _run(_journal(ring, rows), apply=apply)
+    assert asyncio.run(run.prepare("clickhouse")) == 0
+    replay = run.replay("clickhouse", apply=apply, ch=None, to_request_again=["e-1"])
+    assert asyncio.run(replay) == 0
+    hold, erasure = run.report.restrictive
+    assert (hold.kind, hold.status) == ("legal_holds", "re-issue")
+    assert (erasure.kind, erasure.status, erasure.detail) == (
+        "erasure.request",
+        "re-issue",
+        journal_replay.held_back(run.unplaced, "acme", None),
+    )
+    assert hold.record_id in erasure.detail
+    assert census.requeued == [] and census.replayed == [] and run.erased == []
+    assert run.counts() == {"erasures": 0, "open_erasures": 0, "redactions": 0}
+    assert run.exit_code(0) == 3
+
+
 def test_a_ledger_erasure_held_back_lists_its_journal_record_held_back_too(
     ring: AuditKeyRing, monkeypatch: pytest.MonkeyPatch
 ) -> None:
