@@ -1441,7 +1441,7 @@ def index_row(run: ds.Run, workers: set[str]) -> dict[str, Any]:
             return {"not_built": f"the status answered {status.status_code}: {status.text[:200]}"}
         held = documents_scope(status.json())
         if not held:
-            return {"not_built": "the status lists no documents scope of a"}
+            return {"not_built": f"the status lists no documents scope of namespace {ds.NS_A!r}"}
         refusal = (held.get("refused") or {}).get("hnsw")
         if refusal and held.get("configured") != "hnsw":
             return {"not_built": refusal}

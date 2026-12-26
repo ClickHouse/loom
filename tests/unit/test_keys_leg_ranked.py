@@ -285,34 +285,30 @@ async def test_the_group_statement_sizes_its_short_list_from_the_leg_s_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the short list of the compact-code read shrinks with the places the
-    group fills: three places of a page of twenty are cut from the 200 rows that twenty
-    places are, and one place of a page of 300 from ClickHouse's largest multiplier."""
+    group fills, or grows with the spare rows a ranking of the copy reads past them:
+    three places of a page of twenty are cut from the 200 rows that twenty places are,
+    and one place of a page of 300 from 1,000, ClickHouse's largest multiplier."""
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     monkeypatch.setattr(codes_state, "codes_apply", lambda table, column: True)
-    sent: list[str] = []
+    sent: list[tuple[str, int]] = []
 
     class Recorder:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            sent.append(" ".join(sql.split()))
+            sent.append((" ".join(sql.split()), params["places"]))
             return []
 
     for places, page_rows in ((3, 20), (20, 20), (1, 300), (4, 4)):
         await lexical.keys_tie_group(
             Recorder(), ["org = {org:String}"], {}, matched_n=1, places=places, page_rows=page_rows
         )
-    multipliers = [
-        float(re.findall(r"vector_search_index_fetch_multiplier = ([0-9.]+),", sql)[0])
-        for sql in sent
+    # The rows ClickHouse rescores: the statement's LIMIT times its multiplier. A page of
+    # four rows asks 40, below the read's own floor of 90 rows.
+    rescored = [
+        int(limit * float(re.findall(r"vector_search_index_fetch_multiplier = ([0-9.]+),", sql)[0]))
+        for sql, limit in sent
     ]
-    # A page of four rows asks 40 rows of its four places, and the spare rows of a
-    # ranking of the copy take its short list past the read's own floor of 90 rows.
-    assert [int(m * p) for m, p in zip(multipliers, (3, 20, 1, 4), strict=True)] == [
-        200,
-        200,
-        1000,
-        40,
-    ]
-    assert all(sql.endswith("vector_search_use_quantized_codes = 1") for sql in sent)
+    assert rescored == [200, 200, 1000, 90]
+    assert all(sql.endswith("vector_search_use_quantized_codes = 1") for sql, _ in sent)
 
 
 class _NoRows:

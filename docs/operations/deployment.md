@@ -803,8 +803,9 @@ of ClickHouse (`config.xml`), not of Loom:
 
 `knowledge.vector_search_status` answers the bytes one namespace's graphs take loaded
 (the documents scope's `memory_bytes`, `observed` or from the block model), and a dry
-run of `knowledge.vector_search_set` the bytes before it is built. The memory is the ClickHouse server's: size its memory limit for the cache
-beside what queries use. Read both with:
+run of `knowledge.vector_search_set` the bytes before it is built. The memory is the
+ClickHouse server's: size its memory limit for the cache beside what queries use. Read
+both with:
 
 ```sql
 SELECT name, value FROM system.server_settings

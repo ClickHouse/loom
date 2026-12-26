@@ -34,13 +34,13 @@ indented, the first lines of the passage. `--explain` adds a line of the hit's s
 address of another namespace is `knowledge:<namespace>/<source_uri>`, which `loom docs
 cat` reads.
 
-After the hits, `ranked by:` names what ranked them: a namespace's vector index or the
-exact scan (brute force) with why an indexed namespace was scanned, what ranked the
-words, and the reranker, or the server's sentence for a reranker it skipped (`Rerank
-skipped: timed out.`), when the fused order was served instead. `--rerank` names the
-reranker (a builtin or an endpoint an admin configured; `none` turns the default off).
-`brute_force=true` ranks by the exact scan where a namespace has an index. A page
-ordered by date ends with `more: --cursor <cursor>` when another follows.
+After the hits, `ranked by:` names what ranked them: a namespace's vector index or a
+scan (brute force) with why a namespace was scanned rather than read by its method, what
+ranked the words, and the reranker, or the server's sentence for a reranker it skipped
+(`Rerank skipped: timed out.`), when the fused order was served instead. `--rerank`
+names the reranker (a builtin or an endpoint an admin configured; `none` turns the
+default off). `brute_force=true` ranks every namespace by the exact scan, whatever its
+method. A page ordered by date ends with `more: --cursor <cursor>` when another follows.
 An answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with
 that `--page` prints the passages it left out, in their order, each read again under your
 access now. When the answer is not complete (a source behind, a part of the search that

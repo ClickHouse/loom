@@ -299,6 +299,32 @@ def test_the_distances_are_read_64_keys_a_statement_with_their_addresses() -> No
     assert len(ch.calls) == 3
 
 
+@pytest.mark.parametrize(("at_once", "most"), [(8, 3), (2, 2), (None, 3)])
+def test_the_distance_statements_run_at_once_as_the_caller_bounds_them(
+    at_once: int | None, most: int
+) -> None:
+    """Fails when the statements of a page past one batch are sent one after another,
+    beside a row read that sends its own at once, or past the caller's bound."""
+    keys = [("kb", f"doc://{i:03d}", 0, 1) for i in range(135)]
+    running = peak = 0
+
+    class _Slow:
+        async def query_all(self, sql: str, params: dict[str, Any], **_: Any) -> list[Any]:
+            nonlocal running, peak
+            running += 1
+            peak = max(peak, running)
+            await asyncio.sleep(0)
+            running -= 1
+            return [
+                {**dict(zip(_KEY.split(", "), k, strict=True)), "distance": 0.1}
+                for k in params["keys"]
+            ]
+
+    got = asyncio.run(copy_repo.distances("acme", "m-1", [0.2], keys, ch=_Slow(), at_once=at_once))
+    assert got == dict.fromkeys(keys, 0.1)
+    assert peak == most
+
+
 @pytest.mark.usefixtures("codes")
 @pytest.mark.parametrize("copy", [False, True])
 def test_a_tie_group_reads_the_table_its_namespaces_vectors_are_in(copy: bool) -> None:
