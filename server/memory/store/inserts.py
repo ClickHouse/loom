@@ -45,6 +45,7 @@ async def insert_memory_versions(
     guard_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     read_heads: Mapping[IdentityKey, MemoryRow | None] | None = None,
     starts_over: bool = False,
+    copies: bool = False,
     on_send: Callable[[], None] | None = None,
     on_inserted: Callable[[], None] | None = None,
     refuse_values: bool = False,
@@ -61,7 +62,8 @@ async def insert_memory_versions(
     them before inserting. A ClickHouse writer passes the heads it read in `read_heads`, so
     a concurrent change to a capture timer also checks the version it read, and with
     `starts_over` a key a blacklist sweep deleted since raises `HeadMoved`, on which the
-    caller starts over (`write_fence.checked_write`).
+    caller starts over; with `copies` a live copy of a head deleted since is refused
+    (`write_fence.checked_write`).
     `on_send` marks a direct ClickHouse insert that passed admission and may land.
     `on_inserted` marks its successful answer before holder cleanup can be cancelled.
     Returns the row count; an empty batch writes nothing."""
@@ -103,6 +105,7 @@ async def insert_memory_versions(
             expected_heads=checked_heads if expected_heads is not None or guard_heads else None,
             read_heads=read_heads,
             starts_over=starts_over,
+            copies=copies,
             ch=ch,
             refuse_values=refuse_values,
         )

@@ -755,6 +755,10 @@ and the row's current one:
 | `stale`        | Someone attested, and the content has changed since.              |
 | `none`         | Never attested, or revoked.                                       |
 
+A JSON memory restored under the Postgres authority can read `stale` with its content
+unchanged: its hash is taken of the text it serves
+([snapshots](#snapshots-namespacesnapshot-and-namespacerestore)).
+
 `namespace.worklist` lists the active and conflicted rows of a namespace whose
 verification went stale, under its `stale_verification` kind, the most read key first,
 with who verified each and when
@@ -1256,10 +1260,13 @@ version it was written over, and the rollback's audit row names who rolled back
   422 before its first batch and writes nothing: `BLACKLISTED` for a text a blacklist
   pattern matches, `VALIDATION_FAILED` with `reason: "forgotten"` for a text the
   namespace's writers deleted. A deletion that lands after that check refuses the
-  batch that holds its text, with no row list: the batches before it stay, and the audit
-  row records `completed: false`. The refusal lists the refused rows in `refused_rows`, up
-  to 50 in the plan's order, each with its `memory_key`, `agent`, `user_id` and
-  `session_id`, and counts them all in `refused_rows_total`, as a
+  batch that holds its text, with no row list. On ClickHouse a blacklist sweep that
+  deletes the key's memory after it refuses the batch too, and names its rows; under
+  Postgres a change of the patterns stops the next batch with 503 `ADMISSION_CONTENDED`.
+  The batches before it stay, and the audit row records `completed: false`. The refusal
+  lists the refused rows in `refused_rows`, up to 50 in the plan's order, each with its
+  `memory_key`, `agent`, `user_id` and `session_id`, and counts them all in
+  `refused_rows_total`, as a
   [refused restore](#snapshots-namespacesnapshot-and-namespacerestore) does. Roll back
   the other keys by naming them in `memory_keys`. It names keys, so a key with a refused
   row is left as it is under every agent, user and session. It takes up to 500 keys: a

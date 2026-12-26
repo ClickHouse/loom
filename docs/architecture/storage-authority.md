@@ -100,7 +100,15 @@ A head changed after selection refuses the batch; the sweep re-reads it, removes
 candidates and retries once with the same admission check. A second refusal leaves the remaining batch for the
 next pass. Only accepted rows produce search mirrors and webhook events. Other copy
 writers that do not request exact-head admission fence only their insert: a write with
-a lower version between their source read and the fence is still overtaken.
+a lower version between their source read and the fence is still overtaken. A deletion is
+not: a live copy of a row deleted since it was read is refused with the same 503, so a
+touch, an unpin or a status mark never brings a deleted memory back. A write of a batch
+(a conflict mark, a touch by `memory_keys`, an automatic retirement, a run's retention, a
+rejection, `observe.crystallize`, the reactivation of orphan duplicates) reads its rows
+again and leaves the deleted one; a write of one memory answers the 503. A
+`namespace.rollback` reads again too, and reinstates the version it was asked for over the
+deletion, unless the deletion refuses that text: a `memory.delete` of it, or a blacklist
+sweep, whose patterns the rollback then checks again.
 Under Postgres the copy commits only
 over the head it read (`heads_unchanged`), and a head written since refuses it.
 
@@ -2693,11 +2701,12 @@ then. Under the ClickHouse authority each fence reads `loom.erasure_requests` wi
 and sequential consistency.
 
 A head is served by its `value` text, and the checks of a commit that hash the value it
-holds (the review rule, a required suite) take that text alone (`hashing.served_row_value`). Its `value_json` can hold the
-object as ClickHouse renders it, in a row restored from a snapshot made there or reinstated
-from the history by `namespace.rollback`: the head keeps that column for ClickHouse's copy,
-and a deletion records the digest of each reading (`refusals._readings`), so its refusal
-covers the text and the rendering.
+holds (the review rule, a required suite) take that text alone
+(`hashing.served_row_value`). Its `value_json` can hold the object as ClickHouse renders
+it, in a row restored from a snapshot made there or reinstated from the history by
+`namespace.rollback`: the head keeps that column for ClickHouse's copy, and a deletion
+records the digest of each reading (`refusals._readings`), so its refusal covers the text
+and the rendering.
 
 A restore and a rollback keep the `content_sha256` stored with the row, which other rows
 name its content by: a redaction finds the later copies of a version by it, and a read at a
