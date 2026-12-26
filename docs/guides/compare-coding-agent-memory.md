@@ -187,7 +187,7 @@ ValorBrain's docs describe a hosted shared memory server for teams of coding age
 
 ## When not to pick ClickHouse Loom
 
-Do not pick ClickHouse Loom when another project's docs describe the job. The [overview](../getting-started/overview.md#when-it-does-not-fit) says it does not fit one process with short-lived memory, or a team that wants an agent framework. A local code graph, with no shared memory server, is compared on [ClickHouse Loom vs code index and code graph tools](best-code-index-for-coding-agents.md).
+Do not pick ClickHouse Loom when another project's docs describe the job. The [overview](../getting-started/overview.md#when-it-does-not-fit) says it does not fit one process with short-lived memory, or a team that wants an agent framework. A local code graph, with no shared memory server, is compared on [ClickHouse Loom vs code index and code graph tools](best-code-index-for-coding-agents.md). Internal engineering docs linked to the code they describe are compared on [Best internal docs linked to code for coding agents](best-internal-docs-linked-to-code-for-coding-agents.md).
 
 | Situation                                                                         | A tool whose docs describe that job                                                          |
 | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
