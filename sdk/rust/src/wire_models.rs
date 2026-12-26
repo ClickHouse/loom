@@ -26507,6 +26507,12 @@ pub struct CodeFilesInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_links: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -26534,6 +26540,7 @@ impl CodeFilesInput {
             path_prefix: None,
             limit: None,
             include_declarations: None,
+            include_links: None,
             include_per_item: None,
         }
     }
@@ -26615,6 +26622,10 @@ impl CodeFilesInput {
     }
     pub fn include_declarations(mut self, include_declarations: bool) -> Self {
         self.include_declarations = Some(include_declarations);
+        self
+    }
+    pub fn include_links(mut self, include_links: bool) -> Self {
+        self.include_links = Some(include_links);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {

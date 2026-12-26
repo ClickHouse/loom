@@ -127,6 +127,7 @@ async def _search(ch: RecordingCH, c: dict[str, Any]) -> None:
     )
     # Code.grep's unit spans, one keyed read with the side-table subquery
     await repo.symbol_spans_by_ids(ORG, NS, ["sym-1", "sym-2"])
+    await repo.chunk_tag_owners(ORG, NS, ["sym-1", "sym-2"], MODEL)
     # The coverage claim's test-tree greps, one statement per round
     await repo.grep_files_many(
         ORG,

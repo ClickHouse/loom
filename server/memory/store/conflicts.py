@@ -501,9 +501,7 @@ async def settle(
         guard_sha256=expected_sha256,
         ch=ch,
         namespace=namespace,
-        strong=True,
         beside={memory_id: keep for memory_id in activate},
-        exact=True,
         whole=True,
     )
     return tombstoned or None
