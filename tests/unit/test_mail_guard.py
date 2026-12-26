@@ -947,15 +947,21 @@ async def test_mail_fields_and_a_description_are_one_card_row(mail_world: CardWo
 
 @pytest.mark.source_controls
 @pytest.mark.parametrize("sent", [{"mailboxes": [A]}, {"mailbox_attestations": [_attest(A)]}])
+@pytest.mark.parametrize("fleet", ["behind the mail migration", "behind every migration"])
 async def test_update_waits_for_every_process_to_read_mail_sources(
-    mail_world: CardWorld, sent: dict[str, Any]
+    mail_world: CardWorld, sent: dict[str, Any], fleet: str
 ) -> None:
     """Fails when the update, which is not idempotent, answers the mail fleet gate as a call
-    that may have written (`retryable: false`), or when the refused call takes the sources
-    lease, or writes a card row or a journal record. The body is built as HTTP builds it."""
+    that may have written (`retryable: false`), when a fleet behind the card table's
+    migration too, or unread, gets the card gate's refusal, which names no `retryable`, or
+    when the refused call takes the sources lease, or writes a card row or a journal record.
+    The body is built as HTTP builds it."""
     w: Any = mail_world
     _store_mail(mail_world, _config(A))
-    w.behind.add(rules.MAIL_SOURCES_MIGRATION)
+    if fleet == "behind every migration":
+        mail_world.fleet_ready = False
+    else:
+        w.behind.add(rules.MAIL_SOURCES_MIGRATION)
     with _person_admin(), pytest.raises(OverloadedError) as e:
         await catalog_admin.update_card(mail_world.sources["team-chat"], update(**sent))
     assert e.value.extra == _FLEET_BEHIND

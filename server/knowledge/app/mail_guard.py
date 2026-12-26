@@ -79,12 +79,7 @@ async def require_fleet() -> None:
     asks before it writes anything, so the refusal is resendable on an op that is not
     idempotent too (`retryable`)."""
     if not await machines.fleet_at(ch.get_client(), rules.MAIL_SOURCES_MIGRATION):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE,
-            retry_after_s=30,
-            reason="rollout_incomplete",
-            retryable=True,
-        )
+        raise machines.rollout_refusal(retryable=True)
 
 
 # -- facts ------------------------------------------------------------------------------------
