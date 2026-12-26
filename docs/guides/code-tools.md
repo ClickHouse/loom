@@ -210,6 +210,9 @@ identify two files, and a topic can match a module and its declarations.
 For a two-word topic, one word can name the file and the other a declaration.
 A type and an action shared by at least three of its methods can also point
 to one file. Competing filenames or directories can rule out the suggestion.
+When a topic includes a condition such as “while writes stay ordered” or
+“without blocking”, the catalog leaves it to a source lookup. A matching
+name alone cannot establish how the code behaves under that condition.
 For common location questions such as “where is” and “where does”, the
 SDK withholds a suggestion when there are fewer paths than questions.
 The count alone cannot tell which path answers each question.
