@@ -378,10 +378,18 @@ mod vectors {
             (br#"{"ignored_args":null,"items":[]}"#, false),
             (br#"{"ignored_args": null, "note": "ignored_args"}"#, false),
             (br#"{"rows":[]}"#, false),
-            (br#"{"ignored_args":null,"items":[{"ignored_args":["x"]}]}"#, true),
+            (
+                br#"{"ignored_args":null,"items":[{"ignored_args":["x"]}]}"#,
+                true,
+            ),
         ];
         for (answer, want) in cases {
-            assert_eq!(names_ignored(answer), want, "{}", String::from_utf8_lossy(answer));
+            assert_eq!(
+                names_ignored(answer),
+                want,
+                "{}",
+                String::from_utf8_lossy(answer)
+            );
         }
     }
 
