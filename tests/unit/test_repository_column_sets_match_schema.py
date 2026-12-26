@@ -91,6 +91,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         frozenset(),
     ),
     (
+        "server.memory.store.stored_advice",
+        "SCOPED_COLUMNS",
+        "loom.scoped_advice",
+        frozenset(),
+    ),
+    (
         "server.tracker.store.daily",
         "TRACKER_TEST_DAILY_COLS",
         "loom.qa_test_daily",
