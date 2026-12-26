@@ -966,8 +966,8 @@ async def _rows(
     """`fields` of each of `keys` the leg's scope still holds, `KEYED_BATCH` keys a
     statement, and with `distance` each one's exact distance from the query. The
     distance of a key the copy holds (`vector_copy.holds`) is read from the copy, in
-    statements sent beside the rows', and one the copy lacks takes `_UNREAD_DISTANCE`; a
-    readable shadow's key's is read with its row."""
+    statements sent beside the rows' and, like them, one at a time; one the copy lacks
+    takes `_UNREAD_DISTANCE`, and a readable shadow's key's is read with its row."""
     if not distance:
         return await _read_rows(ch, keys, where, common, fields)
     measured = [key for key in keys if vector_copy.holds(key[0])]
@@ -983,7 +983,9 @@ async def _rows(
     # `gather_or_cancel` takes awaitables of one type: the results are typed here instead.
     reads: tuple[Awaitable[Any], ...] = (
         read_both(),
-        copy_repo.distances(common["org"], common["model"], common["q"], measured, ch=ch),
+        copy_repo.distances(
+            common["org"], common["model"], common["q"], measured, ch=ch, at_once=1
+        ),
     )
     rows: dict[source_candidates.VersionKey, dict[str, Any]]
     distances: dict[source_candidates.VersionKey, float]

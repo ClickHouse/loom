@@ -286,7 +286,7 @@ def test_the_distances_are_read_64_keys_a_statement_with_their_addresses() -> No
             for k in params["keys"]
         ]
     )
-    got = asyncio.run(copy_repo.distances("acme", "m-1", [0.2, 0.4], keys, ch=ch))
+    got = asyncio.run(copy_repo.distances("acme", "m-1", [0.2, 0.4], keys, ch=ch, at_once=1))
     assert got == dict.fromkeys(keys, 0.5)
     assert [len(params["keys"]) for _, params, _ in ch.calls] == [64, 64, 2]
     for sql, params, sent in ch.calls:
@@ -295,13 +295,13 @@ def test_the_distances_are_read_64_keys_a_statement_with_their_addresses() -> No
         assert (params["org"], params["nss"], params["model"]) == ("acme", ["kb"], "m-1")
         assert "AND source_uri IN {uris:Array(String)} AND " in sql
         assert sql.split(" FROM ")[1].startswith("loom.chunk_ivf WHERE org = {org:String}")
-    assert asyncio.run(copy_repo.distances("acme", "m-1", [0.2], [], ch=ch)) == {}
+    assert asyncio.run(copy_repo.distances("acme", "m-1", [0.2], [], ch=ch, at_once=1)) == {}
     assert len(ch.calls) == 3
 
 
-@pytest.mark.parametrize(("at_once", "most"), [(8, 3), (2, 2), (None, 3)])
+@pytest.mark.parametrize(("at_once", "most"), [(8, 3), (2, 2), (1, 1)])
 def test_the_distance_statements_run_at_once_as_the_caller_bounds_them(
-    at_once: int | None, most: int
+    at_once: int, most: int
 ) -> None:
     """Fails when the statements of a page past one batch are sent one after another,
     beside a row read that sends its own at once, or past the caller's bound."""

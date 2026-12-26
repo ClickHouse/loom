@@ -13441,6 +13441,7 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     from server.core.vectors.index import state as index_state
     from server.knowledge.domain.vector_index import DOCUMENT_INDEX
     from tests.integration import _vector_index
+    from tests.integration._vector_search import whole_scope
 
     org, other_org = unique_org("leak-vs"), unique_org("leak-vs-other")
     ns = f"method-{uuid.uuid4().hex[:6]}"
@@ -13456,16 +13457,12 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     assert put.status_code == 200, put.text[:300]
     _in_process.run(lambda: _vector_index.set_method(org, ns))
 
-    def whole(answer: httpx.Response) -> dict[str, Any]:
-        """The documents whole-namespace scope of a status; {} when it lists none."""
-        (documents,) = [c for c in answer.json()["classes"] if c["vector_class"] == "documents"]
-        return next((s for s in documents["scopes"] if s["scope"] == ""), {})
-
     def held() -> tuple[str, int]:
         """Positive control: the namespace's admin reads its method and its size."""
         mine = _post(control_plane_url, owner, status, at)
         assert mine.status_code == 200, mine.text[:300]
-        return whole(mine)["configured"], whole(mine)["rows"]
+        scope = whole_scope(mine.json())
+        return scope["configured"], scope["rows"]
 
     assert held() == ("hnsw", 1)
     # The build is held by the org's share of the memory budget: the namespace's admin
@@ -13495,17 +13492,20 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     deployment = 98_765_432_109
     older = {"reset": 0, "reason": vi.CACHE_TOO_SMALL, vi.GRAPH_BYTES: deployment}
     before = written(vi.FAILED, older)
-    assert whole(before)["memory_counted_by"] == vector_budget.BLOCK_CAPACITY
+    assert whole_scope(before.json())["memory_counted_by"] == vector_budget.BLOCK_CAPACITY
     assert str(deployment) not in before.text, before.text[:300]
     budget = written(vi.HELD, by_share)
-    assert (whole(budget)["reason"], whole(budget)["budget_limit"]) == ("held", share)
-    assert whole(budget)["memory_bytes"] == figure, budget.text[:300]
+    by_budget = whole_scope(budget.json())
+    assert (by_budget["reason"], by_budget["budget_limit"]) == ("held", share)
+    assert by_budget["memory_bytes"] == figure, budget.text[:300]
 
     # A reader of the namespace reads the status and may not change the method.
     reader = mint_test_token(org=org, namespaces=[ns], roles=["viewer"], subject="carol")
     read = _post(control_plane_url, reader, status, at)
-    assert read.status_code == 200 and whole(read)["configured"] == "hnsw", read.text[:300]
-    assert whole(read)["budget_limit"] == "" and whole(read)["refused"] == {}, read.text[:300]
+    assert read.status_code == 200, read.text[:300]
+    viewed = whole_scope(read.json())
+    assert viewed["configured"] == "hnsw", read.text[:300]
+    assert viewed["budget_limit"] == "" and viewed["refused"] == {}, read.text[:300]
     for body in ({"method": "brute_force"}, {"method": "brute_force", "dry_run": True}):
         below = _post(control_plane_url, reader, change, {**at, **body})
         assert below.status_code == 403, below.text[:300]
@@ -13549,7 +13549,7 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     theirs = _post(control_plane_url, stranger, status, there)
     assert theirs.status_code == 200, theirs.text[:300]
     # It holds no documents and no state row: no scope is listed.
-    assert whole(theirs) == {} and share not in theirs.text, theirs.text[:300]
+    assert whole_scope(theirs.json()) == {} and share not in theirs.text, theirs.text[:300]
     assert str(figure) not in theirs.text, theirs.text[:300]
     for op, body in calls:
         crossed = _post(control_plane_url, stranger, op, {**at, **body})

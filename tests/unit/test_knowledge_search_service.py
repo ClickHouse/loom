@@ -340,7 +340,9 @@ class _LexicalStores:
         held = {self._key(at): self._row(at) for at in range(len(self.chunks))}
         return [held[key] for key in keys if key in held]
 
-    async def distances(self, org: str, model: str, q: Any, keys: Any, *, ch: Any) -> Any:
+    async def distances(
+        self, org: str, model: str, q: Any, keys: Any, *, ch: Any, at_once: int
+    ) -> Any:
         """The distance of each of `keys` from its copy row."""
         held = {self._key(at): chunk[3] for at, chunk in enumerate(self.chunks)}
         return {key: held[key] for key in keys if key in held}
