@@ -1,6 +1,7 @@
 """Postgres migrations: numbered SQL files in `schemas/pg_migrations/`, applied in
 order at boot under a session advisory lock, each ordinary file in a transaction
-with its ledger row (`loom.pg_migrations`, the file's SHA-256). Declared online
+with its ledger row (`loom.pg_migrations`, the file's SHA-256); on an empty ledger the
+files through the upgrade floor share one transaction (`_through_the_floor`). Declared online
 indexes, and their drops, run concurrently outside transactions under a separate
 session key; an index a later file drops is recorded without a build and checked on no
 boot. The router's directory (`schemas/router_migrations/`,
@@ -240,14 +241,38 @@ def _online_key(schema: str, lock_key: int) -> int:
     return key
 
 
+def _floored(schema: str, files: list[Path]) -> bool:
+    """Whether the upgrade floor judges the ledger: the server's own, of the files it ships."""
+    return (
+        schema == "loom"
+        and bool(files)
+        and files[0].parent.resolve() == PG_MIGRATIONS_DIR.resolve()
+    )
+
+
 async def _applied(conn: Any, schema: str, files: list[Path]) -> dict[str, str]:
     rows = await conn.fetch(f"SELECT filename, checksum FROM {schema}.pg_migrations")
     applied = {r["filename"]: r["checksum"] for r in rows}
     plan(applied, files)
-    if schema == "loom" and files and files[0].parent.resolve() == PG_MIGRATIONS_DIR.resolve():
+    if _floored(schema, files):
         if older := upgrade_floor.refusal("Postgres", applied, upgrade_floor.POSTGRES):
             raise SystemExit(older)
     return applied
+
+
+async def _through_the_floor(conn: Any, files: list[Path], schema: str) -> list[str]:
+    """Apply a new deployment's files through the upgrade floor in one transaction, each with
+    its ledger row: a failed file or a killed boot leaves the ledger empty, never stopped
+    short of the floor, where it would read as a store older than the release this build
+    upgrades from. None of these files is an online index, which runs outside a transaction
+    (tests/unit/test_deployment_versions.py)."""
+    through = [f for f in files if (migration_number(f.name) or 0) <= upgrade_floor.POSTGRES]
+    async with conn.transaction():
+        for path in through:
+            set_query_tag("migrate.postgres.apply")
+            await _apply(conn, path.name, path.read_text(), checksum(path), schema=schema)
+            log.info("applied Postgres migration %s", path.name)
+    return [f.name for f in through]
 
 
 async def _record_online(conn: Any, path: Path, schema: str, *, pending: bool) -> None:
@@ -304,6 +329,9 @@ async def _migrate(
     await conn.execute("SET synchronous_commit = 'on'")
     await conn.execute(_ledger(schema))
     applied = await _applied(conn, schema, files)
+    if not applied and _floored(schema, files):
+        done = await _through_the_floor(conn, files, schema)
+        applied = await _applied(conn, schema, files)
     for path in files:
         set_query_tag("migrate.postgres.apply")
         index = indexes[path.name]

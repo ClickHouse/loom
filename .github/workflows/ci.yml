@@ -2335,6 +2335,7 @@ jobs:
           tests/integration/test_org_scan_slots_pg.py
           tests/integration/test_budget_warning_claims_pg.py
           tests/integration/test_lease_rows_pg.py
+          tests/integration/test_pg_upgrade_floor.py
           tests/integration/test_supervisor_election_pg.py
           tests/integration/test_election_fence_pg.py
           tests/integration/test_cache_generations_pg.py

@@ -73,6 +73,7 @@ from server.core.schema import (
 from server.core.schema.journal import (
     baseline_map,
     classify_ledger,
+    migration_number,
     sorted_migrations,
     split_statements,
     through_target,
@@ -326,9 +327,10 @@ def _recorded_by(ch: Client, filename: str) -> str | None:
     return str(rows[0][0]) if rows else None
 
 
-def _record(ch: Client, filename: str, checksum: str, *, new_deployment: bool = False) -> None:
-    """Record `filename` in the ledger; `new_deployment` marks the first file of a run that
-    found the ledger empty (`upgrade_floor.NEW_DEPLOYMENT`)."""
+def _record(ch: Client, filename: str, checksum: str, *, aim: int | None = None) -> None:
+    """Record `filename` in the ledger. `aim`, given for the first file of a run that found
+    the ledger empty, is the last migration that run applies, and the row carries it
+    (`upgrade_floor.new_deployment`)."""
     # The belt under the lease: re-read the ledger for this filename first. Two appliers
     # that both ran the file (the lease table absent) write one row, not two.
     try:
@@ -348,7 +350,7 @@ def _record(ch: Client, filename: str, checksum: str, *, new_deployment: bool = 
                 filename,
                 checksum,
                 socket.gethostname()[:128]
-                + (upgrade_floor.NEW_DEPLOYMENT if new_deployment else ""),
+                + ("" if aim is None else upgrade_floor.new_deployment(aim)),
             ]
         ],
         column_names=["filename", "checksum", "applied_by"],
@@ -951,12 +953,12 @@ def _apply_pending(
     replicated: bool = False,
     baselined: frozenset[str] = frozenset(),
     renamed: frozenset[str] = frozenset(),
-    new_deployment: bool = False,
+    aim: int | None = None,
 ) -> int:
     """Apply `to_apply` in order, recording each; 1 on the first failure. A
     file in `baselined` or `renamed` (its text already ran under an older
-    name) is recorded without running. On a `new_deployment` the first file's
-    row says so."""
+    name) is recorded without running. On a run that found the ledger empty,
+    `aim` is its last migration, which the first file's row carries."""
     from server.core import pg
     from server.core.schema.vector_codec_ddl import creates_coded_table
 
@@ -983,9 +985,7 @@ def _apply_pending(
         )
 
     def record(f: Path) -> None:
-        _record(
-            ch, f.name, _checksum(f.read_text()), new_deployment=new_deployment and f is to_apply[0]
-        )
+        _record(ch, f.name, _checksum(f.read_text()), aim=aim if f is to_apply[0] else None)
 
     def apply(f: Path) -> None:
         if precheck := PRECHECKS.get(_unnumbered(f.name)):
@@ -1099,7 +1099,7 @@ def _apply_under_lease(ch: Client, files: list[Path], to_apply: list[Path]) -> i
             replicated=replicated,
             baselined=frozenset(report.baselined),
             renamed=frozenset(new for _old, new in report.renamed),
-            new_deployment=not applied,
+            aim=None if applied else migration_number(to_apply[-1].name),
         )
         if rc == 0:
             # Migration statements use the same CH client whose schema guard
@@ -1222,7 +1222,7 @@ def _floor_refusal(ch: Client, applied: dict[str, str], first: str, *, dry: bool
     read a ledger that stops below the floor. So a run that applies judges a refusal again
     on the ledger read under the lease, which it takes only then, once that process has
     finished; a dry run takes no lease and judges the ledger it read."""
-    older = _below_floor(ch, applied, first)
+    older = _ledger_floor_refusal(ch, applied, first)
     if older is None or dry:
         return older
     print(
@@ -1236,19 +1236,23 @@ def _floor_refusal(ch: Client, applied: dict[str, str], first: str, *, dry: bool
     try:
         if lease.outcome == "timeout":
             return _lease_wait_refusal(lease)
-        return _below_floor(ch, applied_migrations(ch), first)
+        return _ledger_floor_refusal(ch, applied_migrations(ch), first)
     finally:
         lease.release()
 
 
-def _below_floor(ch: Client, applied: dict[str, str], first: str) -> str | None:
-    """The floor's refusal of the ledger `applied`, unless the row of its first file,
-    `first`, says a new deployment's run began it: that run stopped short, and the store
-    served no release (`upgrade_floor.NEW_DEPLOYMENT`)."""
+def _ledger_floor_refusal(ch: Client, applied: dict[str, str], first: str) -> str | None:
+    """The floor's refusal of the ledger `applied`, or None. None too when the row of its
+    first file, `first`, carries the aim of the new deployment's run that began it and the
+    ledger stops short of that aim: the run stopped there, and nothing has served the store
+    (`upgrade_floor.unfinished_aim`)."""
     older = upgrade_floor.refusal("ClickHouse", applied, upgrade_floor.CLICKHOUSE)
-    if older is None or not upgrade_floor.started_new(_recorded_by(ch, first)):
+    if older is None:
+        return None
+    aim = upgrade_floor.unfinished_aim(_recorded_by(ch, first), applied)
+    if aim is None:
         return older
-    print(f"  · the ledger stops below migration {upgrade_floor.CLICKHOUSE} on a new deployment")
+    print(f"  · the ledger is a new deployment's first run, stopped short of migration {aim}")
     return None
 
 

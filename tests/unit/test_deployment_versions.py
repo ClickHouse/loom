@@ -113,11 +113,29 @@ def test_a_store_older_than_the_release_before_is_refused_with_that_release() ->
     assert f"Upgrade it to {upgrade_floor.UPGRADES_FROM} first" in text
 
 
-def test_only_a_ledger_a_new_deployment_s_run_began_says_so() -> None:
-    assert upgrade_floor.started_new("builder" + upgrade_floor.NEW_DEPLOYMENT)
-    assert not upgrade_floor.started_new("builder")  # a 1.4 build's row
-    assert not upgrade_floor.started_new("")  # an older build's default
-    assert not upgrade_floor.started_new(None)  # no first row
+def test_a_new_deployment_s_mark_counts_until_its_ledger_reaches_the_run_s_aim() -> None:
+    to_417 = "builder" + upgrade_floor.new_deployment(417)
+    assert upgrade_floor.unfinished_aim(to_417, ["000_a.sql", "050_b.sql"]) == 417
+    # at its aim the store may serve: a release later than the floor's line judges it
+    assert upgrade_floor.unfinished_aim(to_417, ["000_a.sql", "417_c.sql"]) is None
+    # `loom migrate --target 50`, as a restore runs before it loads a backup
+    to_50 = "builder" + upgrade_floor.new_deployment(50)
+    assert upgrade_floor.unfinished_aim(to_50, ["000_a.sql", "050_b.sql"]) is None
+    assert upgrade_floor.unfinished_aim("builder", ["000_a.sql"]) is None  # a 1.4 build's row
+    assert upgrade_floor.unfinished_aim("", ["000_a.sql"]) is None  # an older build's default
+    assert upgrade_floor.unfinished_aim(None, ["000_a.sql"]) is None  # no first row
+    assert upgrade_floor.unfinished_aim("builder (new deployment)", ["000_a.sql"]) is None
+
+
+def test_no_postgres_file_through_the_floor_is_an_online_index() -> None:
+    """A new deployment applies them in one transaction (pg_migrate._through_the_floor),
+    where an online index cannot run."""
+    from server.core.schema import pg_online_index
+
+    through = [
+        f for f in migration_files() if (migration_number(f.name) or 0) <= upgrade_floor.POSTGRES
+    ]
+    assert through and all(pg_online_index.declared(f.read_text()) is None for f in through)
 
 
 def test_the_release_before_names_migrations_this_build_carries() -> None:
@@ -277,7 +295,7 @@ def test_loom_migrate_refuses_a_clickhouse_older_than_the_release_before(
     old = {n: "" for n in REPO if (migration_number(n) or 0) < floor}
     monkeypatch.setattr(migrate, "client", lambda: object())
     monkeypatch.setattr(migrate, "applied_migrations", lambda ch: old)
-    # the first file's row as a 1.4 build wrote it: a host name, no new-deployment mark
+    # the first file's row as a build older than 1.4 wrote it: no new-deployment mark
     monkeypatch.setattr(migrate, "_recorded_by", lambda ch, name: "builder")
     assert migrate.main(["--dry-run"], check_server=False) == 1
     assert f"older than Loom {upgrade_floor.UPGRADES_FROM}" in capsys.readouterr().err

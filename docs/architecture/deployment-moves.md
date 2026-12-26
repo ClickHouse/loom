@@ -76,13 +76,19 @@ a version at once and none reads rows another version wrote:
 - **An upgrade keeps the type**, from the release line before
   (`server/core/schema/upgrade_floor.py`): `loom migrate` and the boot refuse stores whose
   ledger stops short of that line's newest migration, and name the release to upgrade to
-  first. A new deployment is not an upgrade: an empty ledger, or a ClickHouse ledger whose
-  first run began empty and stopped short (a failed file, a killed boot), which its first
-  file's row says (`upgrade_floor.NEW_DEPLOYMENT` in `applied_by`); the next run resumes
-  it. A run that applies judges a refusal again on the ledger it reads under the migration
-  lock: the processes of a new deployment boot together, and one that read the ledger while
-  another recorded the first files waits for that run rather than refusing. Each release
-  sets the floor to the line it follows.
+  first. A new deployment is not an upgrade. A run that finds the ClickHouse ledger empty
+  appends its aim, the last migration it applies, to the `applied_by` of its first file's
+  row (` (new deployment to N)`, `upgrade_floor.new_deployment`). A ledger below that aim is
+  the run stopped short (a failed file, a killed boot), and the next run resumes it whatever
+  the floor; at its aim the store may serve, or `loom backup restore` may load a backup
+  into it after `loom migrate --target`, so the floor judges it as any other ledger. A new
+  deployment's Postgres files through the floor apply in one transaction, so a stop leaves
+  its Postgres ledger empty. The mark cannot see an older build: a first install that
+  stopped short and was rolled back to an older image, which finished the ledger or served
+  it, is resumed by a later build as new. A run that applies judges a refusal again on the
+  ledger it reads under the migration lock: the processes of a new deployment boot
+  together, and one that read the ledger while another recorded the first files waits for
+  that run rather than refusing. Each release sets the floor to the line it follows.
 - **A move changes the type of a deployment at this version.** `loom deployment move`
   reads the source's ClickHouse and Postgres ledgers before its plan and refuses any
   pending or unknown migration, and never migrates the source itself. A move run with

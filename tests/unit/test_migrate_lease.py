@@ -312,52 +312,94 @@ def test_an_empty_ledger_is_judged_without_the_lock(monkeypatch) -> None:
 def test_a_new_deployment_whose_first_run_stopped_short_resumes(
     monkeypatch, tmp_path, capsys
 ) -> None:
-    """Its first run, which began on an empty ledger, marked its first file's row and
-    stopped below the floor (a failed file, a killed boot). The next run applies the rest
-    without judging the floor under the lock: the store has served no release."""
+    """Its first run, which began on an empty ledger, marked its first file's row with the
+    migration it aimed at and stopped below the floor (a failed file, a killed boot). The
+    next run applies the rest without judging the floor under the lock: nothing has served
+    the store."""
     d, applied, recorded, leases = _below_the_floor(
-        monkeypatch, tmp_path, under=BELOW, first_by="builder" + mig.upgrade_floor.NEW_DEPLOYMENT
+        monkeypatch,
+        tmp_path,
+        under=BELOW,
+        first_by="builder" + mig.upgrade_floor.new_deployment(1999),
     )
     assert mig.main(["--migrations-dir", str(d)]) == 0
     assert applied == [1] and recorded == ["1999_itest.sql"]
     assert len(leases) == 1  # the apply's alone
     out, err = capsys.readouterr()
-    assert "on a new deployment" in out and "older than" not in err
+    assert "a new deployment's first run, stopped short of migration 1999" in out
+    assert "older than" not in err
 
 
-def test_a_run_on_an_empty_ledger_marks_its_first_file_alone(monkeypatch, tmp_path) -> None:
+def test_a_new_deployment_at_its_aim_is_judged_as_any_ledger(monkeypatch, tmp_path, capsys) -> None:
+    """Its first run reached the migration it aimed at (`--target 5`, as a restore runs
+    before it loads a backup), so the store may have served or hold a restored backup: a
+    ledger below the floor is refused like one a release older than it wrote."""
+    d, applied, recorded, _ = _below_the_floor(
+        monkeypatch, tmp_path, under=BELOW, first_by="builder" + mig.upgrade_floor.new_deployment(5)
+    )
+    assert mig.main(["--migrations-dir", str(d)]) == 1
+    assert applied == [] and recorded == []
+    assert "stops at migration 5, before 1999" in capsys.readouterr().err
+
+
+def test_a_dry_run_shows_the_plan_of_a_new_deployment_that_stopped_short(
+    monkeypatch, tmp_path, capsys
+) -> None:
+    def boom(ch):
+        raise AssertionError("a dry run takes no lease")
+
+    d, applied, recorded, _ = _below_the_floor(
+        monkeypatch,
+        tmp_path,
+        under=BELOW,
+        first_by="builder" + mig.upgrade_floor.new_deployment(1999),
+    )
+    monkeypatch.setattr(mig, "_acquire_lease", boom)
+    assert mig.main(["--dry-run", "--migrations-dir", str(d)]) == 0
+    assert recorded == []
+    out, err = capsys.readouterr()
+    assert "1 migration(s) to apply" in out and "nothing applied" in out and "older than" not in err
+
+
+def _marks(monkeypatch) -> list[tuple[str, int | None]]:
+    marks: list[tuple[str, int | None]] = []
+    monkeypatch.setattr(mig, "_record", lambda ch, name, cs, aim=None: marks.append((name, aim)))
+    return marks
+
+
+def test_a_run_on_an_empty_ledger_marks_its_first_file_with_its_aim(monkeypatch, tmp_path) -> None:
     d, applied, _ = _runner(monkeypatch, tmp_path, applied_reads=[{}], lease=FakeLease("held"))
     (d / "0005_first.sql").write_text(FIRST)
-    marks: list[tuple[str, bool]] = []
-    monkeypatch.setattr(
-        mig,
-        "_record",
-        lambda ch, name, cs, new_deployment=False: marks.append((name, new_deployment)),
-    )
+    marks = _marks(monkeypatch)
     assert mig.main(["--migrations-dir", str(d)]) == 0
-    assert marks == [("0005_first.sql", True), ("1999_itest.sql", False)]
+    assert marks == [("0005_first.sql", 1999), ("1999_itest.sql", None)]
+
+
+def test_a_run_to_a_target_on_an_empty_ledger_aims_at_the_target(monkeypatch, tmp_path) -> None:
+    d, applied, _ = _runner(monkeypatch, tmp_path, applied_reads=[{}], lease=FakeLease("held"))
+    (d / "0005_first.sql").write_text(FIRST)
+    marks = _marks(monkeypatch)
+    assert mig.main(["--target", "5", "--migrations-dir", str(d)]) == 0
+    assert marks == [("0005_first.sql", 5)]
 
 
 def test_a_run_on_a_ledger_with_rows_marks_nothing(monkeypatch, tmp_path) -> None:
     held = {"0005_first.sql": mig._checksum(FIRST)}
     d, applied, _ = _runner(monkeypatch, tmp_path, applied_reads=[held], lease=FakeLease("held"))
     (d / "0005_first.sql").write_text(FIRST)
-    marks: list[tuple[str, bool]] = []
-    monkeypatch.setattr(
-        mig,
-        "_record",
-        lambda ch, name, cs, new_deployment=False: marks.append((name, new_deployment)),
-    )
+    marks = _marks(monkeypatch)
     assert mig.main(["--migrations-dir", str(d)]) == 0
-    assert marks == [("1999_itest.sql", False)]
+    assert marks == [("1999_itest.sql", None)]
 
 
-def test_record_names_a_new_deployment_in_the_first_file_s_row() -> None:
+def test_record_names_a_new_deployment_s_aim_in_the_first_file_s_row() -> None:
     ch = LedgerCH(None)
-    mig._record(ch, "000_migrations.sql", "0" * 64, new_deployment=True)
+    mig._record(ch, "000_migrations.sql", "0" * 64, aim=417)
     mig._record(ch, "002_task_leases.sql", "1" * 64)
+    assert ch.asked == ["000_migrations.sql", "002_task_leases.sql"]
     first, second = (rows[0][2] for _table, rows, _cols in ch.inserted)
-    assert mig.upgrade_floor.started_new(first) and not mig.upgrade_floor.started_new(second)
+    assert first.endswith(" (new deployment to 417)") and " (" not in second
+    assert mig.upgrade_floor.unfinished_aim(first, ["000_migrations.sql"]) == 417
 
 
 def test_lease_config_reads_settings(monkeypatch) -> None:
@@ -384,10 +426,12 @@ class LedgerCH:
     def __init__(self, existing: str | None) -> None:
         self.existing = existing
         self.inserted: list = []
+        self.asked: list[str] = []
         self.query_settings = None
 
     def query(self, sql, parameters=None, settings=None):
-        assert "loom._migrations FINAL" in sql and parameters == {"f": "1999_itest.sql"}
+        assert "loom._migrations FINAL" in sql and set(parameters) == {"f"}
+        self.asked.append(parameters["f"])
         self.query_settings = settings
         return SimpleNamespace(result_rows=[(self.existing,)] if self.existing else [])
 
@@ -398,7 +442,7 @@ class LedgerCH:
 def test_record_skips_a_filename_a_sibling_already_recorded(capsys) -> None:
     ch = LedgerCH("57bb565a79b9")
     mig._record(ch, "1999_itest.sql", "0" * 64)
-    assert ch.inserted == []
+    assert ch.inserted == [] and ch.asked == ["1999_itest.sql"]
     assert ch.query_settings == {"select_sequential_consistency": 1}
     assert "already holds 1999_itest.sql (applied_by 57bb565a79b9)" in capsys.readouterr().out
 
@@ -406,7 +450,7 @@ def test_record_skips_a_filename_a_sibling_already_recorded(capsys) -> None:
 def test_record_inserts_when_the_ledger_lacks_the_filename() -> None:
     ch = LedgerCH(None)
     mig._record(ch, "1999_itest.sql", "0" * 64)
-    assert len(ch.inserted) == 1
+    assert len(ch.inserted) == 1 and ch.asked == ["1999_itest.sql"]
     table, rows, cols = ch.inserted[0]
     assert table == "loom._migrations" and cols == ["filename", "checksum", "applied_by"]
     assert rows[0][:2] == ["1999_itest.sql", "0" * 64]
