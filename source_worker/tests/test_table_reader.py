@@ -641,7 +641,8 @@ async def test_a_private_row_is_listed_as_gone_unless_the_profile_allows_it(
 
 async def _retired_after(password: Path, mark: str, mode: str) -> None:
     """Two turns over three rows of a `mode` table; between them `row-2` gets `mark` and
-    a new time."""
+    a new time. Then a fresh reader's read by key and removal check of a row that gets
+    the mark after its listing."""
     rows = _rows(3)
     held = profile(password, "deleted", "private", deletion_mode=mode)
     table, loom = Table(rows), _Held()
@@ -654,6 +655,9 @@ async def _retired_after(password: Path, mark: str, mode: str) -> None:
     loom.full = False
     report = await _turn(loom, table, held)
     assert (loom.retired, report.retired) == (["row-2"], 1)
+    # The copy went by its row's mark, not by its absence from a listing.
+    seen = [seen for commit in loom.sent("commit") for seen in commit["observations"]]
+    assert [(one["document_id"], one["kind"]) for one in seen] == [("row-2", "gone")]
     assert (report.counts["failed"], report.counts["uploaded"], report.error) == (0, 0, "")
     # The marked row was not read.
     assert table.of("body") == []
@@ -678,7 +682,8 @@ async def _retired_after(password: Path, mark: str, mode: str) -> None:
 @pytest.mark.parametrize("mode", ["snapshot", "column"])
 async def test_a_row_turned_private_retires_its_copy(password: Path, mode: str) -> None:
     """Fails when the copy of a row that was marked private stays, when the row is
-    read again, or when the turn counts it as a failure, under either deletion mode."""
+    read again, when the turn counts it as a failure, or when a read by key or the
+    removal check does not answer the row gone, under either deletion mode."""
     await _retired_after(password, "private", mode)
 
 
