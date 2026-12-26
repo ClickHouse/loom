@@ -18,11 +18,9 @@ loaded it since its start, and an answer that names no method or no reason.
 
 The method row is written through the state module, to the store that holds the state,
 before the first write, so the server's writes carry their index rows; the build's
-turns run in the test's process. A server process keeps an org's state for one cache
-period, and the one that took the write read it before any build row, so each test
-searches once that period has passed since its write: every process then reads the
-build as ready. The removal entry is seeded to the store, as the label lapse tests
-seed one: no op writes it.
+turns run in the test's process, and each test searches once every server process reads
+the build as ready (`_Namespace.indexed`). The removal entry is seeded to the store, as
+the label lapse tests seed one: no op writes it.
 """
 
 from __future__ import annotations
@@ -120,9 +118,10 @@ class _Namespace:
         async with _in_process.stores():
             state = await _vector_index.build_until_ready(self.org, NS, model=model)
         assert state.detail["rows"] == len(ANIMALS) * len(PLACES), state.detail
-        # A read from before the build is kept by a process that began it before the
-        # write was answered, so none is kept past this wait. A poll would show the
-        # state of the one process that answers it, and the server runs several.
+        # The test sends the server nothing for the org between the write and the
+        # build, so a process that keeps a read from before the build began it before
+        # the write was answered, and none is kept past this wait. A poll would show
+        # the state of the one process that answers it, and the server runs several.
         await asyncio.sleep(max(0.0, written + vi.STATE_CACHE_SECONDS - time.monotonic()))
 
 

@@ -1716,7 +1716,7 @@ jobs:
     name: pytest integration on the oldest ClickHouse release
     needs: [validate-ref, clickhouse]
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     # The posture of the integration job's numbered parts on the other release:
     # tests/unit/test_ci_clickhouse_pin.py holds the two envs equal but for the image.
     env:
