@@ -163,7 +163,7 @@ WORKER_LEG = "worker-backfill"
 STANDALONE = frozenset({WORKER_LEG})
 WORKER_WORDS = 600  # words a document; the row reports the windows a document took
 WORKER_HARD_STOP = 2.0  # the leg gives up at this many times its bar
-TURN_MARGIN_S = 30.0  # a turn's commit is sent at least this long before its claim ends
+TURN_MARGIN_S = 30.0  # the time a turn leaves its commit after its last batch's budget
 RECENT_S = 30 * 86400  # the documents' modified times, newest first, span 30 days
 # A service account that is no agent's, so its source lives in a shared namespace.
 WORKER_SUBJECT = "sa:bench-backfill"
@@ -1534,7 +1534,6 @@ class WorkerBackfill:
             if e.response.status_code == 429:
                 # `post` raises the 429 past its waits instead of waiting it out.
                 self.waits -= 1
-                self.waited_s -= retry_after_s(e.response)
             why = f"{op} answered {e.response.status_code} {_error_code(e.response)}".rstrip()
         except httpx.TransportError as e:
             why = f"{op} failed: {type(e).__name__}"
@@ -1563,10 +1562,12 @@ class WorkerBackfill:
                     break
                 turn_s = claim["turn_ends_in_s"]
                 if turn_s <= self.budget_s + TURN_MARGIN_S:
+                    # Only another build's turn floor or op budget gets here: this build's
+                    # turn is at least 180 s (`knowledge_source_sync_max_pass_seconds`).
                     # The turn still commits, with no batch, to give its lease back.
                     self.refused = (
-                        f"a turn of {turn_s} s is shorter than a put_batch's {self.budget_s:g} s "
-                        f"budget and the commit's {TURN_MARGIN_S:g} s margin"
+                        f"a turn of {turn_s} s is no longer than a put_batch's "
+                        f"{self.budget_s:g} s budget and the commit's {TURN_MARGIN_S:g} s margin"
                     )
                 # The turn's lease is never renewed, and a batch still running when it
                 # lapses is refused whole. So the last batch starts while it can take the

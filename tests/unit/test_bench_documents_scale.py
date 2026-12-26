@@ -1343,7 +1343,7 @@ def test_a_turn_too_short_for_a_batch_is_refused(server: _Server) -> None:
     assert server.claims == 1 and server.calls(ds.PUT_BATCH) == []
     assert [c["listing"] for c in _commits(server)] == ["partial"]
     assert row["misses"][0] == (
-        "a turn of 80 s is shorter than a put_batch's 60 s budget and the commit's 30 s margin"
+        "a turn of 80 s is no longer than a put_batch's 60 s budget and the commit's 30 s margin"
     )
 
 

@@ -2673,12 +2673,12 @@ lane. A worker subject stores 100,000 documents (`--size fifth`: 20,000) of 600 
 words each in a fresh namespace through `knowledge.source.worker.put_batch` calls of 500
 entries, the most the op takes (`--worker-batch` sends fewer), at the default
 `source.worker.write` bucket, one claimed turn after another. A turn's lease is never
-renewed, and a batch it outlives is refused whole, so a turn starts its last batch while
-the op's 60-second p99 budget and 30 seconds for its commit remain, counted from when the
-claim was sent. A document's modified time falls in the last 30 days, the first document
-the newest. The server embeds with the local embedder, which calls no provider, and has
-sign-in on: the worker's token is signed with the checkout's `.env` key. The leg loads no
-corpus and runs alone.
+renewed, and a batch that outlives it is refused whole, so a turn starts its last batch
+while the op's 60-second p99 budget and 30 seconds for its commit remain, counted from
+when the claim was sent. A document's modified time falls in the last 30 days, the first
+document the newest. The server embeds with the local embedder, which calls no provider,
+and has sign-in on: the worker's token is signed with the checkout's `.env` key. The leg
+loads no corpus and runs alone.
 
 The bar is an hour (`fifth`: 720 s). The leg also misses on:
 
@@ -2692,8 +2692,8 @@ The bar is an hour (`fifth`: 720 s). The leg also misses on:
   copies ClickHouse would not count;
 - a server without a window setting for every content class, or one that still serves
   `knowledge_chunk_size`;
-- a turn shorter than that budget and the commit's 30 seconds together, which leaves no
-  time for a batch;
+- a turn no longer than that budget and the commit's 30 seconds together, which leaves
+  no time for a batch;
 - the hard stop at twice the bar, which names the last claim's answer when that claim
   started no turn, with the sources it says wait for a person.
 
