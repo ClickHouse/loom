@@ -7,7 +7,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from server.erasure.store.predicates import ACTOR_SUBJECT, PROVEN_QUERY_ACTOR
-from server.erasure.store.steps_proven import _KEYS, PROVEN_TABLES
+from server.erasure.store.steps_proven import _ROWS, PROVEN_TABLES
 from server.live.domain.proven import PROVEN_QUERY_MIGRATION
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -31,5 +31,5 @@ def test_each_table_indexes_the_expression_the_reads_match() -> None:
 def test_the_reads_match_the_writer_with_in() -> None:
     """A bloom filter serves `IN` over a set: the predicate and the key read keep it."""
     assert f"{ACTOR_SUBJECT} IN {{spellings:Array(String)}}" in PROVEN_QUERY_ACTOR
-    assert all(f"FROM {t} WHERE org = {{org:String}} AND " in _KEYS for t in PROVEN_TABLES)
-    assert _KEYS.count(PROVEN_QUERY_ACTOR) == len(PROVEN_TABLES)
+    for table in PROVEN_TABLES:
+        assert f"FROM {table} WHERE org = {{org:String}} AND {PROVEN_QUERY_ACTOR}" in _ROWS[table]

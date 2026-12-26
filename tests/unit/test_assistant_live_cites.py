@@ -201,10 +201,9 @@ def test_a_cited_call_is_paired_with_the_request_entry_at_its_place() -> None:
     reply whose id is not its call's is paired at all, or when a call cited twice, or by
     two prefixes of one digest, is listed twice."""
     sql = {"source": "acme-handbook/tickets", "sql": "SELECT 1"}
-    named = {"op": "acme-handbook/tickets/status", "id": "mine"}
-    first = call(op="acme-handbook/tickets", id="c0", generated=True)
-    second = call(op="acme-handbook/tickets/status", id="mine", rows=[], row_count=0)
-    second["receipt"] = {"digest": receipt_digest("x", [])}
+    named = {"op": STATUS, "id": "mine"}
+    first = live_call(op="acme-handbook/tickets", id="c0", generated=True)
+    second = live_call(id="mine", rows=[])
     request = ({"calls": [sql, named]}, {"calls": [first, second]})
     d1, d2 = first["receipt"]["digest"], second["receipt"]["digest"]
     pairs = live_cites.cited_calls([request], [d1[:12], d1, d2[:16], "f" * 12])

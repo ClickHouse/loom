@@ -1365,8 +1365,8 @@ so during a rolling upgrade only the token limits the connection: point a client
   hoc `sql` or `promql` call runs too, on a live source whose ad hoc switch is on
   (`LOOM_LIVE_SQL_ENABLED` and the source's own switch), whatever the caller's role; on
   any other it reads `refused: sql_disabled`. The checks the native assistant makes
-  before it sends a request (named operations only, its tool budget and the time left)
-  apply to its own answers only
+  before it sends a request (named operations and SQL only, its tool budget and the time
+  left) apply to its own answers only
   ([assistant answers](../architecture/live-broker.md#assistant-answers)).
 - **A read that names no namespace reads the token's.** The default is the first
   namespace the token's claim names and may read, not the first it may write: an

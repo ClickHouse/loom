@@ -411,8 +411,9 @@ def _live(citation: Citation, receipts: list[Receipt]) -> AssistantCitation:
         namespace, operation, title = str(source.get("namespace") or ""), "", ""
         digest = str(hit.get("statement_digest") or "")
     else:
-        address, title = parse_address(op), hit.get("title")
+        address, offered = parse_address(op), hit.get("title")
         namespace, operation = (address[0] if address else ""), op
+        title = offered if isinstance(offered, str) else ""
         digest = str(hit.get("operation_digest") or "")
     return AssistantCitation(
         kind="live",
@@ -421,7 +422,7 @@ def _live(citation: Citation, receipts: list[Receipt]) -> AssistantCitation:
         ref=op,
         namespace=namespace,
         operation=operation,
-        operation_title=title if isinstance(title, str) else "",
+        operation_title=title,
         parameter_digest=digest,
         fetched_at=hit.get("as_of"),
         row_count=hit.get("row_count"),
