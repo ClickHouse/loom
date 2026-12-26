@@ -20,7 +20,7 @@ import pytest
 from server.auth import authz, delegation, tenancy
 from server.auth import reach as auth_reach
 from server.core.fresh import Fresh
-from server.core.read_envelope import LEG_CHARS, LegCoverage
+from server.core.read_envelope import LEG_CHARS, LegCoverage, LegState
 from server.knowledge.app import entity_fresh
 from server.live.app import broker, engines, registrations
 from server.live.app.reach import LiveReach
@@ -195,7 +195,7 @@ async def test_the_call_is_the_binding_read_upstream_for_the_caller_until_the_de
     ],
 )
 async def test_rows_the_operation_or_its_bound_left_out_mark_the_answer_cut(
-    registry: Registry, runs: Runs, state: str, reason: str | None, table: ResultTable
+    registry: Registry, runs: Runs, state: LegState, reason: str | None, table: ResultTable
 ) -> None:
     runs.answer = lambda leg: _ended(leg, state, reason, table=table, as_of=READ_AT)
 
@@ -377,10 +377,11 @@ async def test_a_delegated_reach_reads_as_far_as_the_delegators_grant(
         assert ran_for is reach
 
 
-def test_a_long_namespace_is_cut_from_the_left_in_the_leg_name() -> None:
+async def test_a_long_namespace_is_cut_from_the_left_in_the_leg_name(runs: Runs) -> None:
     namespace = "team-" + "x" * 120
+    served = Served(_stored(namespace, "abc", kind="instance"), CALL)
 
-    name = entity_fresh._leg_name(namespace, "inventory")
+    name = (await _fresh(served, _reach(False))).leg.leg
 
     assert len(name) == LEG_CHARS and name.startswith("live:x") and name.endswith("x/inventory")
 

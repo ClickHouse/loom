@@ -25,7 +25,7 @@ from typing import Final
 
 from server.core.datetimes import utc_now
 from server.core.fresh import Fresh, FreshUnavailableReason
-from server.core.read_envelope import LEG_CHARS, LegCoverage, LegState
+from server.core.read_envelope import LegCoverage, LegState, live_leg_name
 from server.live.app import broker, fresh
 from server.live.app.reach import LiveReach
 from server.live.domain.model import LegResult
@@ -65,11 +65,11 @@ async def run_entity_fresh(
     call, record = served.live, served.record
     if call is None:
         return EntityFresh(None, "no_binding", _UNBOUND)
-    name = _leg_name(record.namespace, call.registration)
+    name = live_leg_name(record.namespace, call.registration)
     # A reach that cannot be read answers `unavailable` whatever its org, as a leg's does.
-    admitted = (
-        await reach.admits(record.namespace) if reach.unreadable or reach.org == org else False
-    )
+    if reach.org != org and not reach.unreadable:
+        return _missed(name, "not_permitted", "skipped", "not_permitted")
+    admitted = await reach.admits(record.namespace)
     if admitted is None:
         return _missed(name, "unavailable", "unavailable", "reach_unverified")
     if not admitted:
@@ -97,13 +97,6 @@ async def run_entity_fresh(
         return _answer(name, leg)
     [result] = await broker.run([leg], deadline, reach)
     return _answer(name, result)
-
-
-def _leg_name(namespace: str, registration: str) -> str:
-    """`live:<namespace>/<registration>`, the namespace cut from the left to fit the leg
-    name's bound, as a search names a live leg it qualifies."""
-    room = LEG_CHARS - len("live:/") - len(registration)
-    return f"live:{namespace[-room:] if room > 0 else ''}/{registration}"[:LEG_CHARS]
 
 
 def _answer(name: str, r: LegResult) -> EntityFresh:

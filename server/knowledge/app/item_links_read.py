@@ -1244,7 +1244,7 @@ def answer_graph(walk: LinkWalk, room: Room | None, *, graph_only: bool = False)
     and not one link fits, which no continuation mends."""
     graph, n = walk.graph(), len(walk.served)
     if room is not None and not room.fits(graph):
-        least = min(int(graph_only), n)
+        least = least_links(walk, graph_only)
         lo, hi, best = least, n - 1, None
         while lo <= hi:  # the most links that fit: each one more makes the graph longer
             mid = (lo + hi) // 2
@@ -1273,6 +1273,13 @@ def answer_graph(walk: LinkWalk, room: Room | None, *, graph_only: bool = False)
             cuts.add(graph.cut.reason)
         metrics.record_link_read(walk.seconds, depth=walk.depth, cuts=sorted(cuts))
     return graph
+
+
+def least_links(walk: LinkWalk, graph_only: bool) -> int:
+    """The fewest links `answer_graph` serves of `walk` in a room that cuts it: one when the
+    answer already asks for the graph alone (`graph_only`), which a `next` with none could
+    not continue, else none, the items read alone; at most the links `walk` served."""
+    return min(int(graph_only), len(walk.served))
 
 
 def note_walk(output: KnowledgeGetOutput, walk: LinkWalk, input: KnowledgeGetInput) -> None:

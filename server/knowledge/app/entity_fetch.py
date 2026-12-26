@@ -22,7 +22,6 @@ live call is run once (`entity_fresh`), and its leg's audit row is the one recor
 from __future__ import annotations
 
 import asyncio
-import bisect
 from collections.abc import Iterable, Mapping
 from itertools import batched
 
@@ -165,20 +164,25 @@ def _fit_fresh(
 
     n = len(rows)
     if not fits(n):
-        # The most leading rows that fit: each row more makes the answer longer.
-        n = bisect.bisect_left(range(n), True, key=lambda k: not fits(k + 1))
+        lo, hi, n = 1, n - 1, 0
+        while lo <= hi:  # the most leading rows that fit: each one more makes the answer longer
+            mid = (lo + hi) // 2
+            if fits(mid):
+                n, lo = mid, mid + 1
+            else:
+                hi = mid - 1
     out.fresh = first(n)
 
 
 def _fits(input: KnowledgeGetInput, out: KnowledgeGetOutput, walk: LinkWalk | None) -> bool:
-    """Whether `out` fits the reply budget beside the least graph `walk` serves, as
-    `item_links_read.answer_graph` would cut it, or alone with no walk. True with no
-    budget."""
+    """Whether `out` fits the reply budget beside the least graph `walk` serves when
+    `item_links_read.answer_graph` cuts it (`item_links_read.least_links`), or alone with
+    no walk. True with no budget."""
     if walk is None:
         left = document_reads.room_left(out)
         return left is None or left >= 0
     room = document_reads.graph_room(out, input)
-    least = min(int(item_links_read.graph_only(input.fields)), len(walk.served))
+    least = item_links_read.least_links(walk, item_links_read.graph_only(input.fields))
     return room is None or room.fits(walk.graph(least, room.reason))
 
 

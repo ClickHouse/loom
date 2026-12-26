@@ -608,20 +608,20 @@ or audience-bound request, and the registration's own credential mode. A caller 
 record but not run the call reads `not_permitted`, beside the record, whose `live` already names
 the call.
 
-The answer's `fresh` holds the rows the operation read, one object per row keyed by column, as
-the broker served them to the caller (field classes masked, within the registration's byte bound),
-cut to what the reply budget leaves beside the record with `rows_cut` set, before the mentions take
-the rest. `state` is `present` when there are rows and `unknown` when there are none, and `changed`
-is false: there is no stored copy to compare. Rows make the answer's `source_class` `external`, so
-its label says the answer holds upstream text and MCP fences every text value. A call that does
-not read answers `fresh_unavailable`, never an error: `no_binding` for a kind with no binding, a
-binding whose registration or operation is gone, or an operation that refuses the key before the
-call starts; `not_permitted`; `rate_limited`; `deadline`; or `unavailable` (a breaker open, an
-upstream error, a call the engine refuses once started, such as one over the operation's cost
-ceiling, or a reach or registry that cannot be read). The rows are stored nowhere: the leg's `live.leg` audit row, which names the
-source, its credential mode and the entity's address in `locators`, holds counts and digests only,
-and the ledger's `out_fresh` counts the outcome as `entity:<outcome>`. Each entity item of a read of
-several counts against `knowledge_fetch_fresh_max_items` as a document does.
+The answer's `fresh` holds the rows the operation read, one object per row keyed by column, as the
+broker served them to the caller (field classes masked, within the registration's byte bound), cut
+to what the reply budget leaves beside the record with `rows_cut` set, before the mentions take the
+rest. `state` is `present` when there are rows and `unknown` when there are none, and `changed` is
+false: there is no stored copy to compare. Rows make the answer's `source_class` `external`, so its
+label says the answer holds upstream text and MCP fences every text value. A call that does not read
+answers `fresh_unavailable`, never an error: `no_binding` for a kind with no binding, a binding
+whose registration or operation is gone, or an operation that refuses the key before the call
+starts; `not_permitted`; `rate_limited`; `deadline`; or `unavailable` (a breaker open, an upstream
+error, a call the engine refuses once started, such as one over the operation's cost ceiling, or a
+reach or registry that cannot be read). The rows are stored nowhere: the leg's `live.leg` audit row,
+which names the source, its credential mode and the entity's address in `locators`, holds counts and
+digests only, and the ledger's `out_fresh` counts the outcome as `entity:<outcome>`. Each entity
+item of a read of several counts against `knowledge_fetch_fresh_max_items` as a document does.
 
 ## Decisions on entity addresses
 

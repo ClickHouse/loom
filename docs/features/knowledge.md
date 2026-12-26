@@ -8981,8 +8981,9 @@ loom docs cat https://docs.example.com/d/plan --fresh
 The Python client's `knowledge.get`, `knowledge.get_many` and `knowledge.get_pages` send
 it with `fresh=True`, and `loom docs cat --fresh` prints, after the text, one line per
 document on standard error: `<address>: fresh: read <time>, changed`, or for an entity
-address `<address>: fresh: read <time>, rows: 2`, whose rows `--json` prints. A server a
-release behind serves the copy alone and names `fresh` in `ignored_args`, which the clients raise as not applied
+address `<address>: fresh: read <time>, rows: 2`, which ends `, more left out` when rows
+were cut; `--json` prints the rows. A server a release behind serves the copy alone and
+names `fresh` in `ignored_args`, which the clients raise as not applied
 ([rolling upgrades](../architecture/rolling-upgrades.md)).
 
 ### Grepping lines

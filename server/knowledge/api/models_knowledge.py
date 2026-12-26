@@ -2263,8 +2263,8 @@ class DocumentAnswer(FetchEvidence):
     # serves every field. Not served.
     _projection: frozenset[str] | None = PrivateAttr(default=None)
     # The coverage leg of an entity's fresh read: the live source it read and its state,
-    # or why none was read (`entity_fresh`); None for any other answer. Not served: the
-    # later contract that makes `coverage` the shared coverage block names it there.
+    # or why none was read (`entity_fresh`); None for any other answer. Not served: this
+    # answer's `coverage` is the extraction report, which names no leg.
     _fresh_leg: LegCoverage | None = PrivateAttr(default=None)
 
     # Legal holds, answered to a namespace admin only
