@@ -849,7 +849,20 @@ async def test_a_weak_path_match_cannot_recover_its_text_through_a_later_read(
 
 
 @pytest.mark.usefixtures("pages")
-@pytest.mark.parametrize("edit", ["conflicted", "strong", "active", "code", "source", "type"])
+@pytest.mark.parametrize(
+    "edit",
+    [
+        "conflicted",
+        "strong",
+        "active",
+        "code",
+        "source",
+        "type",
+        "session",
+        "weak_session",
+        "included_session",
+    ],
+)
 @pytest.mark.parametrize("explain", [False, True])
 async def test_a_cut_reply_rechecks_the_named_fact_against_the_answer_floor(
     world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, edit: str, explain: bool
@@ -862,7 +875,7 @@ async def test_a_cut_reply_rechecks_the_named_fact_against_the_answer_floor(
     key = "accounts/review"
     _verified_path(world, key)
     (hit,) = world.hits_by_ns["ns"]
-    if edit == "strong":
+    if edit in {"strong", "session", "included_session"}:
         world.hits_by_ns["ns"] = [replace(hit, rank_score=0.9, distance=0.1)]
     if edit == "code":
         world.hits_by_ns["ns"] = [replace(hit, verified=False)]
@@ -875,6 +888,7 @@ async def test_a_cut_reply_rechecks_the_named_fact_against_the_answer_floor(
         sections=["memory"],
         namespace_scope="this",
         explain=explain,
+        include_scoped=edit == "included_session",
     )
     out = await handle_search(asked)
     assert [h.memory_key for h in out._memory_hits] == [key]
@@ -892,6 +906,8 @@ async def test_a_cut_reply_rechecks_the_named_fact_against_the_answer_floor(
         # current state from the code evidence in its guidance instead.
         _changed_code(monkeypatch, key)
         monkeypatch.setattr(guidance, "guidance_code_states", changed)
+    elif edit.endswith("session"):
+        world.heads[key].update(version=2, tags=[HERE, "scope:session"])
     elif edit == "source":
         world.heads[key].update(version=2, source_class="external")
     elif edit == "type":
@@ -899,7 +915,11 @@ async def test_a_cut_reply_rechecks_the_named_fact_against_the_answer_floor(
     else:
         world.heads[key].update(version=2, status="conflicted" if edit == "strong" else edit)
     fresh = await handle_search(asked)
-    expected = [key] if edit in {"active", "strong"} or (edit == "code" and explain) else []
+    expected = (
+        [key]
+        if edit in {"active", "strong", "included_session"} or (edit == "code" and explain)
+        else []
+    )
     assert [h.memory_key for h in fresh._memory_hits] == expected
     again = await handle_search(SearchInput.model_validate({**cut.arguments, "query": "next"}))
     assert [h.memory_key for h in again._memory_hits] == expected
@@ -908,6 +928,54 @@ async def test_a_cut_reply_rechecks_the_named_fact_against_the_answer_floor(
         assert again._memory_hits[0].code_state == "changed"
     if edit == "strong":
         assert again._memory_hits[0].status == "conflicted"
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("places", [0, 1, 3])
+async def test_an_exact_guide_can_fill_a_vacancy_beyond_the_movement_limit(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, places: int
+) -> None:
+    monkeypatch.setattr(settings, "memory_search_code_changed_places", places)
+    old = [f"old{i}" for i in range(4)]
+    keys = ["ordinary", *old, "approved"]
+    _hold(world, **{key: (HERE,) for key in keys})
+    texts = [
+        "Look up the documents for manual processing.",
+        *(f"AccountSweep needs inspection under region number {i}." for i in range(len(old))),
+        "AccountSweep requires a regional receipt review.",
+    ]
+    world.hits_by_ns["ns"] = [
+        replace(
+            hit,
+            content_excerpt=text,
+            status="active",
+            rank_score=score,
+            distance=1 - score,
+            verified=True,
+            content_sha256="a" * 64,
+        )
+        for i, (hit, text) in enumerate(zip(world.hits_by_ns["ns"], texts, strict=True))
+        for score in [0.9 - i / 99]
+    ]
+    world.heads = {
+        key: {
+            "status": "rejected" if key in old else "active",
+            "version": 2 if key in old else 1,
+            "content_sha256": "a" * 64,
+            "verified_sha256": "a" * 64,
+            "verified_by": "reviewer",
+            "actor": "another",
+        }
+        for key in keys
+    }
+    plan = await search_plan(org="o", namespace="ns", query="AccountSweep", top_k=1)
+    asked = fanout._memory_input(plan)
+    out = await handle_memory_search(asked)
+    assert _keys(out) == ["approved"]
+    assert out.next_page
+    rest = await handle_memory_search(asked.model_copy(update={"page": out.next_page}))
+    assert _keys(rest) == ["ordinary"]
+    assert not rest.next_page
 
 
 @pytest.mark.usefixtures("pages")
