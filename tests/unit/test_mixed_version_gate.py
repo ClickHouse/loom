@@ -1378,7 +1378,7 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
     if fault == "refuses-the-grant":
         assert steps == []
         return
-    # Every answer is asked, and every asked run labelled, by the one granted viewer.
+    # Every ask, and every label on an asked run, comes from the one granted viewer.
     (asker,) = set(askers.values())
     assert granted == {asker.split("|")[0]: "viewer"} and asker.endswith("|viewer")
     assert {token for run_id, token in labels if run_id in askers} <= {asker}

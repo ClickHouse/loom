@@ -2514,8 +2514,8 @@ class Scenario:
         unrecorded as missing; N-1 then starts again for the cases after this one. That run
         stands for one N-1 answered, which has no record either. Beside a base build that
         carries the table, N records an answer at once and answers a run no answer recorded
-        as missing. A person granted viewer on the gate's namespace asks and labels
-        (`granted_asker`)."""
+        as missing. A person granted viewer on the gate's namespace asks each answer and
+        labels each run it asked (`granted_asker`)."""
         asker = self.granted_asker("gate-labeller@example.com")
         if asker is None:
             return
@@ -4542,7 +4542,7 @@ class Scenario:
             self.call("N", "grants.create", {**scope, "subject": subject, "role": "viewer"}, admin)
         except AssertionError as e:
             print(f"  {e}")
-            self.check(False, "N grants the asker a read of the gate's namespace")
+            self.check(False, f"N grants {subject} a read of the gate's namespace")
             return None
         return mint(self.org, scope["namespace"], "viewer", subject=subject, person=True)
 
