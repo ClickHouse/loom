@@ -389,6 +389,38 @@ describe("StructureTab", () => {
     expect(await screen.findByRole("dialog", { name: "Add starter vocabulary" })).toBeInTheDocument();
   });
 
+  // Fails when the focus stays on the first-run block's button, which leaves with the block
+  // once the re-read lists the added term.
+  it("gives the focus to More after a starter applied from the first-run block", async () => {
+    signIn("admin");
+    vi.mocked(api.listOntology)
+      .mockResolvedValueOnce(vocabulary())
+      .mockResolvedValue(vocabulary(term("entity_type", "service", { origin: "namespace" })));
+    vi.mocked(api.listStarters).mockResolvedValueOnce([
+      {
+        name: "engineering",
+        version: 1,
+        latest: 1,
+        title: "Engineering",
+        summary: "Services and teams",
+        terms: [{ kind: "entity_type", name: "service", description: "", aliases: [], follow: "" }],
+      },
+    ]);
+    const row = { kind: "entity_type" as const, name: "service", action: "add" as const, sha256: "x" };
+    const planned = { rows: [row], totals: {}, plan_sha256: "x", expect: [row], version: "engineering@1" };
+    vi.mocked(api.planOntology).mockResolvedValue(planned);
+    vi.mocked(api.applyOntology).mockResolvedValue({ ...planned, applied: { written: 1, skipped: [] } });
+    render(<StructureTab />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add a starter vocabulary" }));
+    await userEvent.click(await screen.findByRole("radio", { name: /^Engineering/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Add 1 term" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() =>
+      expect(screen.queryByRole("heading", { name: "team has no terms of its own yet." })).toBeNull(),
+    );
+    expect(screen.getByRole("button", { name: "More" })).toHaveFocus();
+  });
+
   it("accepts a starter's pending terms from the notice, says so and gives the focus to the heading", async () => {
     signIn("admin");
     const pending = (name: string) =>

@@ -86,17 +86,19 @@ export function DraftFromCode() {
  *  previews a starter or a file). A dialog opened from it gives the focus back to its
  *  button when it closes (`Modal`). */
 function MoreMenu({
+  more,
   onStarter,
   onExport,
   onApply,
 }: {
+  more: RefObject<HTMLButtonElement>;
   onStarter: () => void;
   onExport: () => void;
   onApply: () => void;
 }) {
   return (
     <Dropdown modal={false}>
-      <MenuTrigger>
+      <MenuTrigger ref={more}>
         <Button type="secondary" htmlType="button" iconRight="chevron-down">
           {docsText("ui.structure.more")}
         </Button>
@@ -112,7 +114,8 @@ function MoreMenu({
 
 /** The team vocabulary's toolbar, on one row: Find, Show, Origin, Add term, Draft from code
  *  and More. The page owns every value; `filterBox` holds Show, whose checked choice takes
- *  the focus when the last possibly stale row leaves. */
+ *  the focus when the last possibly stale row leaves, and `more` holds More's button, which
+ *  takes it after an apply. */
 export function VocabularyToolbar({
   namespace,
   find,
@@ -123,6 +126,7 @@ export function VocabularyToolbar({
   origin,
   onOrigin,
   filterBox,
+  more,
   registerReason,
   onAdd,
   onStarter,
@@ -138,6 +142,7 @@ export function VocabularyToolbar({
   origin: Origin;
   onOrigin: (next: Origin) => void;
   filterBox: RefObject<HTMLDivElement>;
+  more: RefObject<HTMLButtonElement>;
   registerReason: string | null;
   onAdd: () => void;
   onStarter: () => void;
@@ -169,7 +174,7 @@ export function VocabularyToolbar({
       </div>
       <AddTermButton reason={registerReason} onAdd={onAdd} />
       <DraftFromCode />
-      <MoreMenu onStarter={onStarter} onExport={onExport} onApply={onApply} />
+      <MoreMenu more={more} onStarter={onStarter} onExport={onExport} onApply={onApply} />
     </div>
   );
 }

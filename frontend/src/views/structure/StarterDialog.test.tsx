@@ -5,8 +5,9 @@
  * the focus on its radio, only the latest plan's answer shown, the first-types line and
  * the types warning following the ticks, a term the apply refuses put back in the table, a
  * busy apply and a busy vocabulary said, the newer version line, also over rows a bulk
- * Accept kept, the list's loading, failure and absent states, a plan or an apply a server
- * without starters refused, a viewer's preview, and the status line's sentence.
+ * Accept kept and only for a version that adds terms, the list's loading, failure and
+ * absent states, a plan or an apply a server without starters refused, a viewer's preview,
+ * and the status line's sentence, which under Pending counts a seed relation as accepted.
  */
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -178,8 +179,9 @@ describe("StarterDialog", () => {
 
   it("plans again when Add as changes and says so after a pending apply", async () => {
     vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
-    vi.mocked(planOntology).mockResolvedValue(plan([row("service", "add"), row("team", "add")]));
-    vi.mocked(applyOntology).mockResolvedValue({ ...plan([]), applied: { written: 2, skipped: [] } });
+    const planned = plan([row("service", "add"), row("team", "add")]);
+    vi.mocked(planOntology).mockResolvedValue(planned);
+    vi.mocked(applyOntology).mockResolvedValue({ ...planned, applied: { written: 2, skipped: [] } });
     const { onApplied } = show();
     await pick(/^Engineering/);
     await userEvent.click(screen.getByRole("radio", { name: "Pending (accept each first)" }));
@@ -189,10 +191,43 @@ describe("StarterDialog", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Add 2 terms" }));
     await waitFor(() =>
       expect(onApplied).toHaveBeenCalledWith(
-        "Added 2 terms from engineering@1; extraction uses the pending ones once they are accepted.",
+        "Added 2 terms from engineering@1; extraction uses them once they are accepted.",
       ),
     );
     expect(vi.mocked(applyOntology).mock.calls[0][1].status).toBe("pending");
+  });
+
+  // Fails when a seed relation, which Pending writes accepted, is counted as pending.
+  it("counts only the starter's own terms as pending after a pending apply", async () => {
+    const follow = row("caused_by", "add", {
+      kind: "relation_verb",
+      fields: [{ field: "layer", result: "follow" }],
+    });
+    const pendingApply = async (rows: PlanRow[]) => {
+      const planned = plan(rows);
+      vi.mocked(listStarters).mockResolvedValue([ENGINEERING]);
+      vi.mocked(planOntology).mockResolvedValue(planned);
+      vi.mocked(applyOntology).mockResolvedValue({ ...planned, applied: { written: rows.length, skipped: [] } });
+      const { onApplied } = show();
+      await pick(/^Engineering/);
+      await userEvent.click(screen.getByRole("radio", { name: "Pending (accept each first)" }));
+      await waitFor(() => expect(planOntology).toHaveBeenCalledTimes(2));
+      await userEvent.click(await screen.findByRole("button", { name: /^Add \d+ terms?$/ }));
+      await waitFor(() => expect(onApplied).toHaveBeenCalled());
+      const [said] = onApplied.mock.calls[0];
+      cleanup();
+      vi.clearAllMocks();
+      return said;
+    };
+    expect(await pendingApply([follow])).toBe(
+      "Added 1 term from engineering@1. Extraction uses it within a minute; agents are told nothing new until a term has usage notes.",
+    );
+    expect(await pendingApply([row("service", "add"), follow])).toBe(
+      "Added 2 terms from engineering@1; 1 of them is pending, and extraction uses it once it is accepted.",
+    );
+    expect(await pendingApply([row("service", "add"), row("team", "add"), follow])).toBe(
+      "Added 3 terms from engineering@1; 2 of them are pending, and extraction uses those once they are accepted.",
+    );
   });
 
   // Fails when Add as moves the focus to the summary, out of the radio group.
@@ -357,9 +392,10 @@ describe("StarterDialog", () => {
     expect(newerLines([older, next, CUSTOMER], accepted)).toEqual(["engineering@2 is available: 3 new terms"]);
     const all = ["service", "library", "team", "incident"].map((n) => entry(n, "starter:engineering@1"));
     expect(newerLines([older, next], all)).toEqual(["engineering@2 is available: 1 new term"]);
-    // never applied, or already at the latest: no line
+    // never applied, already at the latest, or a newer version that adds no term: no line
     expect(newerLines([older, next], [entry("service")])).toEqual([]);
     expect(newerLines([older, next], [entry("service", "starter:engineering@2")])).toEqual([]);
+    expect(newerLines([older, next], [...all, entry("runbook")])).toEqual([]);
   });
 
   it("says while the starters load, offers Retry when they could not be read, and names an older server", async () => {
