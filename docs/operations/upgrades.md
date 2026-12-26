@@ -1212,7 +1212,8 @@ is, and their namespace lists name no role from it. A service account made under
 handle inherits no grant, and with no verified email the account is not active for a
 consent, an invitation link or a connected account that names it. An instance import and
 a snapshot restore leave out a grant they would write under `public` and count it as
-`grants_public_reserved`. No migration is involved.
+`grants_public_reserved`, and `loom sso link` carries no revoked grant to the handle and
+reads no row under an address `public` as an account's. No migration is involved.
 
 Before upgrading, list such accounts and their live grant rows, and give each person an
 account under another handle with the grants the rows hold:

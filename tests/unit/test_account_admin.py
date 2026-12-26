@@ -1835,6 +1835,88 @@ def test_a_link_leaves_the_grants_of_the_principal_a_stored_address_spells(
     ]
 
 
+def _applied(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Lets `link_account` run over the `_link_over` directory with every claim free;
+    answers the list its grant rows are written to."""
+    from server.auth import grant_claims, identity_index
+    from server.core import leases
+    from server.identity.store import grants as grants_store
+
+    wrote: list[dict[str, Any]] = []
+
+    @contextlib.asynccontextmanager
+    async def claimed(*_a: Any, **_k: Any) -> Any:
+        yield True
+
+    async def insert_rows(rows: list[dict[str, Any]]) -> None:
+        wrote.extend(rows)
+
+    async def nothing(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        return ""
+
+    monkeypatch.setattr(account_admin, "account_change", claimed)
+    monkeypatch.setattr(leases, "holding", claimed)
+    monkeypatch.setattr(grant_claims, "grant_change", claimed)
+    monkeypatch.setattr(grants_store, "insert_rows", insert_rows)
+    monkeypatch.setattr(account_admin.sso_links, "link", nothing)
+    monkeypatch.setattr(account_admin.sso_links, "unlink", nothing)
+    monkeypatch.setattr(identity_index, "account_added", nothing)
+    monkeypatch.setattr(identity_index, "account_gone", nothing)
+    monkeypatch.setattr(account_admin.audit, "emit", emit)
+    return wrote
+
+
+@pytest.mark.parametrize("linked", [True, False])
+def test_a_link_away_from_the_address_public_reads_no_row_under_it(
+    monkeypatch: pytest.MonkeyPatch, linked: bool
+) -> None:
+    """A stored address `public` is one an account took before the name was reserved,
+    and a row under `public` is the public principal's. The link takes the account
+    whatever rows that principal holds, live, requested or ended, and carries none to
+    the owner."""
+    row = {"org": "acme", "namespace": "lee", "owner_email": "lee", "contact_email": "public"}
+    row |= {"active": True, "password_hash": "h", "updated_at": datetime(2026, 1, 1)}
+    ended = _grant_row("wiki", "public") | {"revoked_at": datetime(2026, 1, 1)}
+    held = [_grant_row("team", "public"), _grant_row("docs", "public", "pending"), ended]
+    _link_over(monkeypatch, row, held, linked=linked)
+    plan = asyncio.run(account_admin.link_plan("lee@corp.io", "acme", "lee"))
+    assert (plan["was"], plan["revoked"], plan["elsewhere"]) == ("public", [], False)
+
+    wrote = _applied(monkeypatch)
+    answer = asyncio.run(account_admin.link_account("lee@corp.io", "acme", "lee", by="op"))
+    assert answer == ("public", [], False)
+    assert wrote == []
+
+
+@pytest.mark.parametrize("elsewhere", [False, True])
+def test_a_link_carries_no_row_to_an_account_stored_under_public(
+    monkeypatch: pytest.MonkeyPatch, elsewhere: bool
+) -> None:
+    """An account stored under the handle `public` holds no row under it: a row there is
+    the public principal's. The link writes none under `public`, whether the old
+    address's rows were the account's or name another account."""
+
+    async def _held(org: str, namespace: str, email: str) -> bool:
+        return elsewhere
+
+    row = {"org": "acme", "namespace": "lee", "owner_email": "public"}
+    row |= {"contact_email": "lee@home.io", "active": True, "password_hash": "h"}
+    row |= {"updated_at": datetime(2026, 1, 1)}
+    ended = _grant_row("team", "lee@home.io") | {"revoked_at": datetime(2026, 1, 1)}
+    _link_over(monkeypatch, row, [ended])
+    monkeypatch.setattr(account_admin, "_verified_elsewhere", _held)
+    plan = asyncio.run(account_admin.link_plan("lee@corp.io", "acme", "lee"))
+    assert (plan["was"], plan["revoked"], plan["elsewhere"]) == ("lee@home.io", [], elsewhere)
+
+    wrote = _applied(monkeypatch)
+    answer = asyncio.run(account_admin.link_account("lee@corp.io", "acme", "lee", by="op"))
+    assert answer == ("lee@home.io", [], elsewhere)
+    assert wrote == []
+
+
 _ELSEWHERE = "names another account or another principal: its grants stay theirs"
 
 
