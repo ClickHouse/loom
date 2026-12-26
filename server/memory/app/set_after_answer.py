@@ -364,10 +364,10 @@ async def _audit_verdict(
 ) -> None:
     """The hash-only audit row of a verdict the step landed on the row holding the hash
     `judged`: the `status` it left and the `peers` it was reached against (the canonical row
-    of a duplicate). It carries the label of each row it names, so a reader the label scope
-    keeps from one of them is kept from the row, and leaves out a peer no longer stored,
-    whose label it cannot read. Never raises, as `audit.emit`: a failed read of the peers
-    drops the row."""
+    of a duplicate). The audit row carries the label of each row it names, so a reader the
+    label scope keeps from any of them is not served it, and it leaves out a peer no longer
+    stored, whose label it cannot read. Never raises: a failed read of the peers drops the
+    audit row, and `audit.emit` counts an insert that fails."""
     input = w.input
     try:
         heads = await memory_repo.heads_by_ids_for_write(

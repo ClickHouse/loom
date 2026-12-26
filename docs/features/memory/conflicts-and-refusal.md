@@ -290,9 +290,9 @@ lists it, and `memory.restore` brings it back. When the canonical row was itself
 duplicate since the check, the row it duplicates takes its place. A canonical row deleted or
 ended since the check, or an idea nobody decided that the row restates as decided, leaves
 the row as it is. A conflict, a close pinned row or a duplicate the step lands leaves a
-hash-only `memory.set.verdict` audit row, and a refinement its `memory.auto_supersede` row,
-or `memory.auto_supersede_refused` when a peer of higher standing stays live
-([audit](../observability/audit.md)).
+hash-only `memory.set.verdict` audit row, and a refinement leaves `memory.auto_supersede`
+for the rows it retires and `memory.auto_supersede_refused` for a peer of higher standing it
+leaves live ([audit](../observability/audit.md)).
 
 The search document follows the row as it is when the document is stored: an attestation, an
 amended field, a lock or a status that another call wrote meanwhile is on it. A row that
