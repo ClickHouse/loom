@@ -436,25 +436,28 @@ async def uris_by_link(
 
 @asynccontextmanager
 async def link_copies(
-    org: str, mirror: str, links: Sequence[str]
+    org: str, mirror: str, links: Sequence[str], *, suffix: str = ""
 ) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
     """Stream `(namespace, source_uri, source_link)` of every copy in `mirror` whose
     stored source link is one of `links`, by link then address, as `uris_by_link` reads
     them but with no row bound: which copies a caller is shown is decided row by row by
-    the caller's access check, so no copy it may not read can take another's place. The
-    sorted links are bound a part that fits one value at a time, a statement each, one
-    after another, so the rows keep their order across the parts."""
+    the caller's access check, so no copy it may not read can take another's place.
+    `suffix`, the one a source stores its copies under (`mirror_uri_suffix`), holds the
+    stream to that source's copies, so another source's copies of a link are not sent.
+    The sorted links are bound a part that fits one value at a time, a statement each,
+    one after another, so the rows keep their order across the parts."""
     sql = (
         "SELECT DISTINCT namespace, source_uri, source_link FROM loom.documents "
         "WHERE org = {org:String} AND namespace = {ns:String} "
-        "AND source_link IN {links:Array(String)} "
+        "AND source_link IN {links:Array(String)} AND endsWith(source_uri, {suffix:String}) "
         f"ORDER BY source_link, source_uri SETTINGS max_execution_time = {_LINK_READ_SECONDS} "
         "FORMAT JSONEachRow"
     )
 
     async def rows() -> AsyncGenerator[dict[str, Any], None]:
         for part in ch_params.chunks(sorted(set(links))):
-            async with candidates(sql, {"org": org, "ns": mirror, "links": part}) as stream:
+            params = {"org": org, "ns": mirror, "links": part, "suffix": suffix}
+            async with candidates(sql, params) as stream:
                 async for row in stream:
                     yield row
 

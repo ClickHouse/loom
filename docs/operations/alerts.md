@@ -1080,7 +1080,8 @@ SELECT extract(log_comment, 'leg:([a-z_]+):') AS leg,
        formatReadableSize(avg(read_bytes)) AS read_avg,
        count() AS statements
 FROM clusterAllReplicas('<cluster>', system.query_log)
-WHERE event_time > now() - INTERVAL 1 HOUR
+WHERE event_date >= toDate(now() - INTERVAL 1 HOUR)
+  AND event_time > now() - INTERVAL 1 HOUR
   AND type IN ('QueryFinish', 'ExceptionWhileProcessing')
   AND position(log_comment, 'leg:') > 0
 GROUP BY leg, op ORDER BY cpu_s_p95 DESC

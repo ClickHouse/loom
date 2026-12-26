@@ -931,12 +931,9 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # The tracker feed's deletes, from tables of the record database a feed writes and
         # not of Loom's: `test_the_tracker_record_deletes_are_classified` checks them.
         ("server/tracker/store/github_feed.py", "delete_items"): 4,
-        # The records of the deployment move and instance absorb commands, in the database
-        # of the store their caller names: an abandoned move's rows of `deployment_moves`;
-        # an abandoned absorb's target row there, and its units, orgs record, abandon mark
-        # and claim in `move_partitions`, whose claim a first pass that refused after
-        # writing it deletes too. Neither table holds memory content or carries a
-        # projection.
+        # The deployment move and instance absorb commands' own records, in the database
+        # the store is configured with: rows of `deployment_moves` and `move_partitions`,
+        # neither of which carries a projection.
         ("server/cli/consolidate_ch.py", "forget_claim"): 1,
         ("server/cli/consolidate_ch.py", "forget_units"): 1,
         ("server/cli/consolidate_ch.py", "forget_absorb"): 1,

@@ -21416,8 +21416,9 @@ in ClickHouse as before.
      (`knowledge.source.locate`, migration `440_documents_source_link_index.sql`): the
      migration adds a bloom filter skip index on `loom.documents.source_link`, a metadata
      change N-1 neither reads nor writes around. Inserts and merges on either build write
-     it into every new part, and a part written before it is read whole by the link
-     lookup until a merge rewrites it. The op is new and writes nothing: N-1 answers it
+     it into every new part; in a part written before it the link lookup reads every
+     granule of the namespace, the sort key's `(org, namespace)` prefix, until a merge
+     rewrites it. The op is new and writes nothing: N-1 answers it
      404, which the dashboard shows as a server that does not check links yet, and the
      command line prints as a refusal. Nothing waits for the fleet; the mixed-version
      gate checks that N answers it and that N-1 answers it 404.

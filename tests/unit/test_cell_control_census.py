@@ -382,9 +382,11 @@ GENERIC_SQL_EXCLUSIONS = {
     # share.
     "server/core/patch_parts.py": {("fold", "ALTER TABLE", "{table}"): 1},
     # A native backup's restore into a fresh database: each table of a group emptied of
-    # what the restore's own migrate wrote into it, and each table the retention settings
+    # what the restore's own migrate wrote into it, each table the retention settings
     # manage given the TTL it carried in the backup, read from a copy of its definition
-    # there that the restore created and drops.
+    # there that the restore created, and each copy dropped. A table kept without the
+    # block-number columns is first exchanged for its copy, so the drop of that copy's
+    # name removes the table the restore's own migrate created.
     "server/core/backup_groups.py": {("truncate_statement", "TRUNCATE TABLE", "{table}"): 1},
     "server/cli/backup.py": {
         ("_take_backup_definitions", "ALTER TABLE", "{table}"): 1,

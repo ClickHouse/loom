@@ -468,9 +468,9 @@ class MemoryHealthOutput(AudienceEcho):
     footprint: MemoryHealthFootprint = Field(default_factory=MemoryHealthFootprint)
     # Live conflicted rows in the caller's read scope, restatements of a replaced value
     # included: the count the session primer's conflicts line reads, and `total` beside the
-    # Review queue's `open_conflicts`, cached per read scope for
-    # `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. Null when the
-    # count could not be read, or from a server that does not report it.
+    # Review queue's `open_conflicts`, cached per read scope, credential and principal set
+    # for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. Null when the count could not be read, or
+    # from a server that does not report it.
     conflicted: int | None = None
     # Where the coding agents saved, over the sessions closed in the last
     # `silent_after_days` days (from 00:00 UTC): null with no counted session, with

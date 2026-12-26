@@ -831,9 +831,9 @@ TABLE_MODULES: dict[str, str] = {
     # past it.
     "server/knowledge/store/source_governance.py": "retirement and sync",
     # A source's sync, retirement and worker turns read its copies, a withheld one too;
-    # inspect drops the documents a read leaves out before it names them
-    # (`knowledge.app.sources._served_documents`).
-    "server/knowledge/store/sources.py": "worker, retirement and sync, count",
+    # inspect drops the documents a read leaves out before it names them.
+    "server/knowledge/store/sources.py": "worker, retirement and sync, count, "
+    "through: knowledge.app.sources._served_documents",
     # A speaker preview's statements find one person's words wherever the erasure that
     # follows it reaches, a withheld copy too.
     "server/knowledge/store/speaker_matches.py": "erasure",
