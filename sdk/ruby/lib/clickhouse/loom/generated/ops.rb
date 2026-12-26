@@ -3244,7 +3244,7 @@ module ClickHouse
         end
 
         # `knowledge.suites.decision_sample` (admin, experimental).
-        # Draw, read or close a namespace's measurement task of mined decisions.
+        # Draw, read, report on or close a namespace's measurement task of mined decisions.
         # Required: org, namespace, action.
         def suites_decision_sample(body = nil, request_options: nil, **fields)
           call_op("knowledge.suites.decision_sample", body, fields, request_options)
