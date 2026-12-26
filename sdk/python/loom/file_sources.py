@@ -61,8 +61,8 @@ _SKIP = (
 _REQUEST = re.compile(r"\b(?:find|how|identify|locate|show|what|where|which|who|why)\b", re.I)
 # A noun can name a target anywhere in a request. A matching reference is not a declaration.
 _DECLARATION_NOUN = re.compile(
-    r"\b(?:class(?:es)?|propert(?:y|ies)|alias(?:es)?|(?:a|an|the)\s+(?:\w+\s+)?records?"
-    r"|records?(?=\s+(?:on|in|for|of|named)\b)"
+    r"\b(?:class(?:es)?|propert(?:y|ies)|alias(?:es)?|(?:a|an|the)\s+records?"
+    r"|records?(?=\s+(?:on|in|for|of|named)\b|[.?]?$)"
     r"|(?:function|func|fn|def|method|procedure|routine|subroutine|helper|callable|callback|handler"
     r"|constructor|destructor|accessor|getter|setter|struct|structure|interface|protocol|enum"
     r"|enumeration|type|typedef|trait|union|fixture|module|namespace|member|attribute|field"
@@ -431,7 +431,12 @@ class SourceCatalog:
         parts, modifiers = _parts(query)
         terms = sorted({term for part in parts for term in part})
         anchors = set(_ordered_anchors(query))
-        anchors.update(word for word in _IDENTIFIER.findall(query) if _SPELLED.search(word))
+        # A leading article or first-person pronoun is not an explicit constant.
+        anchors.update(
+            word
+            for word in _IDENTIFIER.findall(query)
+            if word not in {"I", "A"} and _SPELLED.search(word)
+        )
         if len(terms) < 3 or not all(parts) or len(parts) > _MAX_PARTS or len(anchors) > 1:
             return ()
         anchor = next(iter(anchors), "")

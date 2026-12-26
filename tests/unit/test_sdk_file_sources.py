@@ -561,6 +561,22 @@ def test_an_unknown_adjective_alone_does_not_point_to_another_source() -> None:
     assert local.shortlist(question, expected_commit=_COMMIT) == ("src/jobs.py",)
 
 
+@pytest.mark.parametrize(
+    "question",
+    [
+        "Where can I record the invoice currency before rounding fractional charges?",
+        "Where does the checkout record invoice currency before rounding fractional charges?",
+        "A checkout can record invoice currency before rounding fractional charges.",
+    ],
+)
+def test_an_article_pronoun_or_verb_can_introduce_a_source_question(question: str) -> None:
+    catalog = _catalog(_SOURCES)
+    assert not catalog.shortlist(question, expected_commit=_COMMIT)
+    local = catalog.with_sources(_SOURCES, expected_commit=_COMMIT)
+    assert local is not None
+    assert local.shortlist(question, expected_commit=_COMMIT) == ("src/jobs.py",)
+
+
 def test_a_purpose_or_target_needs_support_even_when_its_words_are_missing_or_shared() -> None:
     sources = {
         **_SOURCES,
