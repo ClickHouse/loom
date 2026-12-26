@@ -554,6 +554,16 @@ async def _read_bodies(
     return bodied
 
 
+def _set_excerpt(hit: Any, text: str, input: Any) -> None:
+    """A summary served short keeps its read call whichever limit cut it first."""
+    if text == getattr(hit, "content_excerpt", ""):
+        return
+    hit.content_excerpt = text
+    if text and getattr(input, "short_summaries", False) and served_by_its_head(hit):
+        hit.body_truncated = True
+        hit.next = _get_call(hit, input)
+
+
 def _resolve_dates(hits: list[_MemorySearchHit], input: MemorySearchInput) -> int:
     """Resolve an event day first, then ground any remaining bare relative phrase."""
     from server.memory.domain.reader_dates import ground_hits
@@ -601,15 +611,16 @@ async def _apply_snippets(hits: list[_MemorySearchHit], input: MemorySearchInput
             if not await _copy_reads_high(h, text):
                 values[id(h)] = text
     for hit in hits:
-        hit.content_excerpt = query_snippet(
+        snippet = query_snippet(
             hit.content_excerpt, terms, chars, value=values.get(id(hit)), key=hit.memory_key
         )
+        _set_excerpt(hit, snippet, input)
     # A whole value can put a relative date back into an already resolved excerpt.
     # If resolving it takes more room, score again to keep the matching words.
     grounded = _resolve_dates(hits, input)
     for hit in hits:
         if len(hit.content_excerpt) > chars:
-            hit.content_excerpt = query_snippet(hit.content_excerpt, terms, chars)
+            _set_excerpt(hit, query_snippet(hit.content_excerpt, terms, chars), input)
     return grounded
 
 
@@ -973,11 +984,7 @@ def _apply_bodies(hits: list[Any], input: Any) -> int:
                 new = body if len(body) <= limit else body[: limit - 1] + "…"
         else:
             new = body
-        if new != body:
-            h.content_excerpt = new
-            if summary and new:
-                h.body_truncated = True
-                h.next = _get_call(h, input)
+        _set_excerpt(h, new, input)
         # a summary the iterative retry's pass clipped is served short here too
         shortened += bool(summary and getattr(h, "body_truncated", False))
     return shortened

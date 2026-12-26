@@ -567,6 +567,8 @@ examines up to 128,000 characters of whole values across the hits and uses the s
 excerpts for the rest. A snippet can show a late match in a retrieved note. It does
 not add words to the search index. Omit the field to keep the usual prefix.
 With `bodies: "excerpt"`, the configured excerpt limit still applies.
+With `short_summaries`, a summary cut to a snippet keeps `body_truncated: true` and
+the `memory.get` call in `next` that reads the whole summary.
 `bodies: "none"`, `"unit"` and `"source"` keep their own behavior.
 
 ### Kinds

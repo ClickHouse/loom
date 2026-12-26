@@ -62,7 +62,12 @@ from server.memory.app.past_time import (
 from server.memory.app.retrieval.fusion import _rrf_lexical_weight
 from server.memory.app.retrieval.lexical import _lexical_score_expr
 from server.memory.app.search import pg_validation
-from server.memory.app.search.payload import SNIPPET_SCAN_CHARS, _apply_bodies, _value_text
+from server.memory.app.search.payload import (
+    SNIPPET_SCAN_CHARS,
+    _apply_bodies,
+    _set_excerpt,
+    _value_text,
+)
 from server.memory.app.search.request import _apply_top_k_ceiling
 from server.memory.app.search.scoring import rows_per_key
 from server.memory.app.search.telemetry import _schedule_exposure
@@ -661,9 +666,8 @@ def _historical_snippets(served: list[_Served], input: MemorySearchInput) -> Non
             if len(text) <= left:
                 value = text
                 left -= len(text)
-        hit.content_excerpt = query_snippet(
-            hit.content_excerpt, terms, chars, value=value, key=hit.memory_key
-        )
+        snippet = query_snippet(hit.content_excerpt, terms, chars, value=value, key=hit.memory_key)
+        _set_excerpt(hit, snippet, input)
 
 
 async def _private_hits(

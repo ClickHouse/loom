@@ -801,16 +801,26 @@ async def test_historical_snippets_share_the_whole_value_scan_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     value = "Preamble. " * 7_000 + "Use retry_delay."
-    kept = [(key, row.model_copy(update={"value": value})) for key, row in _session_rows(_days(2))]
+    kept = [
+        (key, row.model_copy(update={"value": value, "tags": ["kind:summary"]}))
+        for key, row in _session_rows(_days(2))
+    ]
     _sessions_held(monkeypatch, kept)
     asked = MemorySearchInput(
-        org="o", namespace="ns", agent="a", query="retry_delay", top_k=2, snippet_chars=80
+        org="o",
+        namespace="ns",
+        agent="a",
+        query="retry_delay",
+        top_k=2,
+        snippet_chars=80,
+        short_summaries=True,
     )
     with degradations.unit():
         out = await past_time.search_at(asked, INSTANTS)
     first, second = out.results
     assert "Use retry_delay." in first.content_excerpt
     assert second.content_excerpt == value[:79] + "…"
+    assert all(hit.body_truncated and hit.next.startswith("memory.get(") for hit in out.results)
 
 
 async def test_a_row_the_cap_leaves_out_is_not_read_and_leaves_no_record(
