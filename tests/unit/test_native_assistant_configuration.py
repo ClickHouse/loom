@@ -329,11 +329,17 @@ def _span_attributes(monkeypatch) -> dict:
         def set_attribute(self, key, value):
             attrs[key] = value
 
+    class Call(genai._Attempt):
+        """The call and its one sent request, on one recording span."""
+
+        def sent(self, *, start_ns):
+            pass
+
     @contextlib.contextmanager
     def span(**kw):
-        yield genai._Generation(Span(), kw["model"])
+        yield Call(Span(), kw["model"])
 
-    monkeypatch.setattr(genai, "generation_span", span)
+    monkeypatch.setattr(genai, "provider_call", span)
     return attrs
 
 
@@ -348,7 +354,8 @@ def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, mo
 
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(1000, 10)
             turn.stop, turn.text = "stop", "Hello!"
             yield turn.text
@@ -381,7 +388,8 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
             assert maximum == 128 and descriptors == []
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(100, 10)
             turn.stop, turn.text = "stop", "Hello!"
             yield turn.text

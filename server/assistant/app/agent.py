@@ -228,11 +228,11 @@ def _account(
     turn: models.Turn,
     model: str,
     reserve: float,
-    generation: Any,
+    generation: genai.ProviderCall,
 ) -> None:
     if not turn.sent:
         state.reasoning_known = False
-        generation.record_accounting(usage_status="not_sent", price_model=model)
+        generation.record_not_sent(model)
         return
     usage = turn.reported_usage()
     if usage is None:
@@ -311,7 +311,7 @@ async def _model(
             assistant_price_model=definition.price_model,
         ):
             span = stack.enter_context(
-                genai.generation_span(
+                genai.provider_call(
                     provider=definition.provider, model=definition.model, attach=False
                 )
             )
@@ -331,7 +331,7 @@ async def _model(
             state.spans.extend(turn.citations)
         finally:
             if turn.sent:
-                span.note_attempt()
+                span.sent(start_ns=turn.sent_ns)
                 # Whatever the turn's outcome: a failed answer's row names the effort its
                 # request carried.
                 state.effort = turn.effort_sent or state.effort
