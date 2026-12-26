@@ -22370,6 +22370,16 @@ in ClickHouse as before.
      needs no step. `tests/unit/test_served_row_value.py` and
      `tests/integration/test_pg_authority.py` check N; the mixed-version gate does not check
      this rule.
+918. **On ClickHouse a delete by id lands only over the head it judged, and a write over a
+     blacklist sweep's tombstone it did not read starts over** (no migration, no stored
+     form or wire field changes): nothing is gated. The check belongs to the build that
+     inserts, so until the last N-1 process is gone N-1's `memory.set` and
+     `memory.bulk_set` can still land under the tombstone of a sweep N runs, and a write of
+     either build that lands while a sweep N-1 runs is under way can end under its
+     tombstone, each answered as stored. N-1's sweeps and `memory.dedup_resolve` can still
+     answer a row that a newer write kept as deleted. The Keeper fences are the ones both builds take. A rollback needs no step.
+     `tests/unit/test_sweep_write_races_sql.py` and `tests/integration/test_blacklist.py`
+     check N; the mixed-version gate does not check this rule.
 
 ## What checks them
 
