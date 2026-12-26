@@ -33,7 +33,7 @@ from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import sources as store
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
-from tests.unit.notion_fake import TOKEN, PageStore, oid, under_block, under_page
+from tests.unit.notion_fake import EDITED, TOKEN, PageStore, oid, under_block, under_page
 
 X, Y = "person-x-own-token", "person-y-own-token"
 
@@ -241,6 +241,7 @@ async def test_the_title_reads_are_bounded_the_largest_root_first(
 async def test_a_source_that_names_its_pages_exposes_them_uncounted(
     fake: PageStore, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    fake.add_page(R1, title="Handbook")
     fake.databases[R2] = {"object": "database", "id": R2, "title": [{"plain_text": "Projects"}]}
     asked = _stored(monkeypatch, {}, {R1: "Handbook", R2: "Never asked"})
     items = [{"type": "page", "id": R1}, {"type": "database", "id": R2}]
@@ -252,9 +253,30 @@ async def test_a_source_that_names_its_pages_exposes_them_uncounted(
     # A page is titled by its copy, a database as the store answers it.
     assert asked == [[R1]] and fake.paths() == [f"/databases/{R2}"]
     assert not found.complete
-    assert _rooted(await notion_paths.preview(items, TOKEN)) == _rooted(found)
+    # Before anything is stored, the page is titled as the store answers it too.
+    fake.ledger.clear()
+    assert await notion_paths.preview(items, TOKEN) == found
+    assert fake.paths() == [f"/pages/{R1}", f"/databases/{R2}"]
     # Every root is named though none is counted, so another item moves the hash.
     assert kind.items_exposure(items[:1]).hash_parts() != found.hash_parts()
+
+
+@pytest.mark.asyncio
+async def test_a_preview_of_named_pages_titles_what_the_store_opens_within_its_bound(
+    fake: PageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake.add_page(R1, title="Handbook")
+    fake.add_page(R2, title="Roadmap")
+    items = [{"type": "page", "id": i} for i in (R1, R2, R3)]
+    # R3 is one the store no longer has, or does not share with the integration.
+    found = await notion_paths.preview(items, TOKEN)
+    assert _titled(found) == [(R1, "Handbook"), (R2, "Roadmap"), (R3, "")]
+    fake.ledger.clear()
+    monkeypatch.setattr(notion_paths, "EXPOSURE_TITLE_READS", 1)
+    bounded = await notion_paths.preview(items, TOKEN)
+    assert _titled(bounded) == [(R1, "Handbook"), (R2, ""), (R3, "")]
+    assert fake.paths() == [f"/pages/{R1}"]
+    assert bounded.hash_parts() == found.hash_parts()
 
 
 # -- what a source being added would expose -------------------------------------------
@@ -400,10 +422,38 @@ async def test_a_person_s_listing_holds_exactly_the_pages_their_account_opens(
     assert sorted(i.address for i in listed) == sorted(expected)
     edits = {i.address: i.edited_at for i in listed}
     assert edits[_url(P)] == datetime(2026, 3, 1, 10, tzinfo=UTC)
-    # Two result pages, of pages alone: no data source is listed.
+    # Two result pages, of pages alone, then the head again back to the listing's start:
+    # no data source is listed.
     searched = [b for m, p, b in fake.ledger if p == "/search"]
-    assert [b["filter"]["value"] for b in searched] == ["page", "page"]
+    assert [b["filter"]["value"] for b in searched] == ["page", "page", "page"]
     assert [i.address for i in await _listed(Y)] == [_url(Q, "Notes")]
+
+
+@pytest.mark.asyncio
+async def test_a_page_edited_while_the_listing_reads_is_listed_once(
+    fake: PageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expected = _people(fake)
+    began = datetime(2026, 4, 1, 12, 0, 30, tzinfo=UTC)
+    monkeypatch.setattr(notion_paths, "utc_now", lambda: began)
+    listing = notion_paths.list_for(X)
+    first = await anext(listing)
+    assert first.address == _url(Q, "Notes")
+    # Edited once the first result page is read, and stamped to the minute, before the
+    # start: Q, listed, and the page the search lists last, on the second result page.
+    # Both move to the head, and the pages between move one place on, so the second
+    # result page starts on one already listed.
+    oldest = oid(0, "7")
+    for page_id in (Q, oldest):
+        fake.edit(page_id, "2026-04-01T12:00:00.000Z")
+    listed = [first, *[item async for item in listing]]
+    assert sorted(i.address for i in listed) == sorted(expected)
+    edits = {i.address: i.edited_at for i in listed}
+    assert edits[_url(oldest)] == datetime(2026, 4, 1, 12, tzinfo=UTC)
+    # The head is read once more, back to the first page edited before the start less
+    # the settle margin.
+    searched = [b.get("start_cursor") for m, p, b in fake.ledger if p == "/search"]
+    assert searched == [None, "100", None]
 
 
 @pytest.mark.asyncio
@@ -418,7 +468,7 @@ async def test_a_listing_the_store_answers_incomplete_raises(fake: PageStore) ->
 @pytest.mark.asyncio
 async def test_a_page_the_search_answers_partially_is_read_for_its_link(fake: PageStore) -> None:
     _people(fake)
-    partial = [{"object": "page", "id": i} for i in (P, oid(9, "8"))]
+    partial = [{"object": "page", "id": i, "last_edited_time": EDITED} for i in (P, oid(9, "8"))]
     fake.answers["/search"] = httpx.Response(
         200, json={"results": partial, "has_more": False, "next_cursor": None}
     )
