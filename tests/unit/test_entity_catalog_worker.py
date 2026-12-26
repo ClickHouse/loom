@@ -195,12 +195,24 @@ async def test_a_commit_applies_only_the_partitions_the_guard_accepts(
     assert (state.held["2"].proposed, state.partitions["2"].baseline) == (1, 10)
 
 
-async def test_a_commit_confirms_a_hold_after_the_setting_s_count_of_agreeing_runs(
+@pytest.mark.parametrize(
+    ("runs", "applied", "held", "confirmed"),
+    [
+        (0, {"1"}, {"2": 1}, []),
+        (1, {"1", "2"}, {}, [("2", "auto", 1)]),
+        (2, {"1"}, {"2": 1}, []),
+    ],
+)
+async def test_a_commit_confirms_a_hold_after_the_settings_count_of_agreeing_runs(
     monkeypatch: pytest.MonkeyPatch,
+    runs: int,
+    applied: set[str],
+    held: dict[str, int],
+    confirmed: list[tuple[str, str, int]],
 ) -> None:
     """Fails when a commit takes the count of agreeing runs that confirms a hold from
-    anywhere but `knowledge_entity_catalog_auto_confirm_runs`: at 0 an agreeing run is
-    counted and confirms nothing; at 2 the second one applies the held partition."""
+    anywhere but `knowledge_entity_catalog_auto_confirm_runs`: the first agreeing run
+    applies the held partition at 1, and at 0 or 2 it is counted and confirms nothing."""
     states = States(monkeypatch)
     calls = _put(monkeypatch)
     decl = DECL.model_copy(update={"partition_column": "tier"})
@@ -217,16 +229,12 @@ async def test_a_commit_confirms_a_hold_after_the_setting_s_count_of_agreeing_ru
         held={"2": ec.HeldPartition(proposed=1, first_held_at=accepted)},
     )
     monkeypatch.setattr(settings, "knowledge_entity_catalog_partition_keep_ratio", 0.5)
-    monkeypatch.setattr(settings, "knowledge_entity_catalog_auto_confirm_runs", 0)
-    projected = await app.project(ref, SERVICE, COLUMNS, ROWS)
-    state = await app.apply_run(ref, projected)
-    assert calls[-1]["partitions"] == {"1"}
-    assert (state.state, state.held["2"].agreeing_runs) == ("held", 1)
-    monkeypatch.setattr(settings, "knowledge_entity_catalog_auto_confirm_runs", 2)
-    state = await app.apply_run(ref, projected)
-    assert calls[-1]["partitions"] == {"1", "2"}
-    assert (state.state, state.held, state.partitions["2"].baseline) == ("fresh", {}, 1)
-    assert [(c.partition, c.by, c.proposed) for c in state.confirmations] == [("2", "auto", 1)]
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_auto_confirm_runs", runs)
+    state = await app.apply_run(ref, await app.project(ref, SERVICE, COLUMNS, ROWS))
+    assert calls[-1]["partitions"] == applied
+    assert state.state == ("held" if held else "fresh")
+    assert {p: h.agreeing_runs for p, h in state.held.items()} == held
+    assert [(c.partition, c.by, c.proposed) for c in state.confirmations] == confirmed
 
 
 async def test_a_confirmation_lets_the_next_commit_apply_the_held_count(
