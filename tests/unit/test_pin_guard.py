@@ -270,9 +270,9 @@ async def test_an_agents_new_pin_stands_beside_no_row_a_person_stands_behind() -
 
 
 async def test_an_entry_written_alone_meets_the_protection_of_the_row_it_would_replace() -> None:
-    """An entry `memory.bulk_set` or `memory.import` writes alone is judged against the
-    row it replaces before any other guard: it is refused, and its dry run answers the
-    refusal as a verdict that names the row."""
+    """An entry `memory.bulk_set` or `memory.import` writes alone meets the protection of
+    the row it replaces before the pin: it is refused, and its dry run answers the refusal
+    as a verdict that names the row and carries the refusal the batch's answer reads."""
     write, dry_run = _set(_OTHER), _set(_OTHER, dry_run=True)
     write._audited_as = dry_run._audited_as = "memory.bulk_set"
     head = _head(_PINNED, pinned=True)
@@ -283,6 +283,7 @@ async def test_an_entry_written_alone_meets_the_protection_of_the_row_it_would_r
     assert refused.value.extra["memory_id"] == "own-1"
     assert dry is not None and (dry.memory_id, dry.conflict_verdict) == ("own-1", "rejected")
     assert dry.next.endswith(refused.value.message)
+    assert dry._refusal == refused.value.to_detail()
 
 
 @pytest.mark.parametrize(
