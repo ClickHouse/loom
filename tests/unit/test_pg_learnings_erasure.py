@@ -20,7 +20,7 @@ import pytest
 
 from server.core import jobs, lease_writes, leases, pg
 from server.erasure.app import saga_steps
-from server.erasure.store import census, steps_pg, steps_proven
+from server.erasure.store import census, steps_pg
 from server.memory.domain.assistant_rules import SOURCE_KIND as ASSISTANT_RULE_KIND
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
@@ -324,8 +324,7 @@ def test_a_user_id_postgres_cannot_store_still_takes_and_counts_the_orphan_draft
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
     residue = asyncio.run(steps_pg.pg_residue("o", "user_id", bad))
-    # With the user's shared proven-query records ClickHouse holds, which this count takes.
-    zero = dict.fromkeys([*steps_pg.pg_census("user_id"), *steps_proven.PROVEN_RESIDUE], 0)
+    zero = dict.fromkeys(steps_pg.pg_census("user_id"), 0)
     assert residue == {**zero, "pg:loom.learning_candidates": 1}
     assert asyncio.run(steps_pg.delete_pg_learnings_by_user("o", bad)) == 1
 
@@ -355,9 +354,7 @@ def test_a_users_residue_counts_their_supporters_and_the_orphan_drafts(
         {"namespace": "a", "candidate_id": UUID(int=i), "source_resource_id": f"report:r{i}"}
         for i in range(3)
     ]
-    # The user wrote no shared proven-query record.
-    proven = "SELECT namespace, memory_key, count(*) AS n FROM"
-    conn = _Conn({steps_pg._REPORT_DRAFTS: [drafts], steps_pg._PERSON_PAGE: [], proven: []})
+    conn = _Conn({steps_pg._REPORT_DRAFTS: [drafts], steps_pg._PERSON_PAGE: []})
     _run(monkeypatch, conn, {("a", "r0")})
     monkeypatch.setattr(pg, "enabled", lambda: True)
     out = asyncio.run(steps_pg.pg_residue("o", "user_id", "u1"))

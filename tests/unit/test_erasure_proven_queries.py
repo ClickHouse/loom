@@ -5,7 +5,9 @@ also wrote a version at in either store, and purges the rest by key with no line
 mutations tagged; a key left unconfirmed is purged again once the step's own mutations
 finish, a mutation another writer runs fails the step with its attempt given back, and a
 key still left with nothing running fails it; the census counts the records left from
-the step's own read, so it leaves the keys the step leaves, and reopens the step."""
+the step's own read, once and with its own client, so it leaves the keys the step leaves,
+and reopens the step; an evidence census files a failed read under the store that
+failed."""
 
 from __future__ import annotations
 
@@ -15,6 +17,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
+from clickhouse_connect.driver.exceptions import ClickHouseError
 
 from server.core import pg
 from server.erasure.app import saga, saga_steps
@@ -97,13 +100,18 @@ def test_a_hot_count_reopens_the_step_in_a_user_scope_alone() -> None:
     assert census.steps_to_reopen({"proven_query:loom.memory": 0}, "user_id") == set()
 
 
-def test_the_postgres_census_counts_the_authority_s_records(
+def test_the_census_counts_the_authority_s_records_under_it_alone(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(census.pg, "enabled", lambda: True)
     keys = {f"proven_query:pg:{t}" for t in ("loom.memory_current", "loom.memory_journal")}
-    assert keys <= set(steps_pg.pg_census("user_id"))
-    assert not keys & set(steps_pg.pg_census("namespace"))
+    assert set(steps_proven.PG_PROVEN_RESIDUE) == keys
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert not keys & set(census.census_tables("user_id"))
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert keys <= set(census.census_tables("user_id"))
+    assert not keys & set(census.census_tables("namespace"))
+    # Postgres's own census runs Postgres's statements alone.
+    assert not keys & set(steps_pg.pg_census("user_id"))
     hot = {"proven_query:pg:loom.memory_journal": 1}
     assert census.steps_to_reopen(hot, "user_id") == {steps_proven.PROVEN_STEP}
 
@@ -189,48 +197,107 @@ def test_a_name_postgres_cannot_store_reads_clickhouse_alone(
     assert conn.opened == 0
 
 
-def test_the_census_counts_the_records_with_the_store_the_step_reads_them_from(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a census counts a store's records apart from the other's, or counts
-    ClickHouse's twice: without the authority ClickHouse's count holds them, with it the
-    authority's count holds both stores'."""
-    read: list[str] = []
+@pytest.fixture
+def reads(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The censuses with every count but the proven queries' stubbed, one ClickHouse table's
+    and one Postgres table's: the client each read of the records was given."""
+    clients: list[Any] = []
 
-    async def records(org: str, spellings: list[str], **_: Any) -> ProvenRecords:
-        read.append(org)
+    async def records(org: str, spellings: list[str], *, ch: Any = None) -> ProvenRecords:
+        clients.append(ch)
         held = {"pg:loom.memory_journal": {A: 2}} if pg.enabled() else {}
         return ProvenRecords({"loom.memory": {A: 1}, **held}, frozenset())
 
+    async def tables(*_: Any, **__: Any) -> dict[str, int]:
+        return {"loom.memory": 3}
+
+    async def pg_tables(*_: Any, **__: Any) -> dict[str, int]:
+        return {"pg:loom.memory_current": 4}
+
+    async def held(*_: Any, **__: Any) -> tuple[list[Any], list[Any], list[Any]]:
+        return [], [], []
+
     monkeypatch.setattr(census, "proven_records", records)
-    monkeypatch.setattr(steps_pg, "proven_records", records)
-    monkeypatch.setattr(census, "_live_substrates", _no_substrates)
-    monkeypatch.setattr(census, "_erased_message_residue", _none)
-    monkeypatch.setattr(census, "count_principals", _none)
-    monkeypatch.setattr(census, "copy_residue", _none)
-    monkeypatch.setattr(census.steps_held, "bind_held", _none)
-    for enabled, counted in ((False, {"proven_query:loom.memory": 1}), (True, {})):
-        monkeypatch.setattr(pg, "enabled", lambda on=enabled: on)
-        out = asyncio.run(
-            census.table_residue(
-                ORG,
-                "user_id",
-                "ada",
-                ch=RecordingCH(),  # type: ignore[arg-type]
-                spellings=SPELLINGS,
-                contact_keys=[],
-            )
-        )
-        assert {k: n for k, n in out.items() if k.startswith("proven_query:")} == counted
-    assert read == [ORG]
-    monkeypatch.setattr(pg, "unstorable", lambda _: True)
-    out = asyncio.run(steps_pg.pg_residue(ORG, "user_id", "ada", spellings=SPELLINGS))
-    assert out["proven_query:loom.memory"] == 1 and out["proven_query:pg:loom.memory_journal"] == 2
-    assert read == [ORG, ORG]
+    monkeypatch.setattr(census, "_user_named", _none)
+    monkeypatch.setattr(census, "table_residue", tables)
+    monkeypatch.setattr(census, "pg_residue", pg_tables)
+    monkeypatch.setattr(census, "_pg_held", held)
+    monkeypatch.setattr(census, "_pre_copy_residue", _none)
+    return clients
 
 
-async def _no_substrates(*_: Any) -> tuple[()]:
-    return ()
+async def _evidence(*args: Any, **kw: Any) -> dict[str, int]:
+    out, errors = await census.evidence_census(*args, **kw)
+    assert errors == {}
+    return out
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_each_census_counts_the_records_once_with_its_own_client(
+    reads: list[Any], monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    """Fails when a census counts a store's records apart from the other's, counts them
+    twice, or reads them through a client other than the one it was given."""
+    monkeypatch.setattr(pg, "enabled", lambda: enabled)
+    ch = RecordingCH()
+    held = {"proven_query:pg:loom.memory_journal": 2} if enabled else {}
+    for run in (census.residue_census, _evidence):
+        out = asyncio.run(run(ORG, "user_id", "ada", ch=ch, spellings=SPELLINGS, contact_keys=[]))
+        assert out == {
+            "loom.memory": 3,
+            "pg:loom.memory_current": 4,
+            "proven_query:loom.memory": 1,
+            **held,
+        }
+    assert reads == [ch, ch]
+    # Another scope reads none.
+    asyncio.run(census.residue_census(ORG, "namespace", "shop", ch=ch))
+    assert reads == [ch, ch]
+
+
+@pytest.mark.usefixtures("reads")
+@pytest.mark.parametrize(
+    ("error", "store"),
+    [(ClickHouseError("too many parts"), "clickhouse"), (ConnectionError("down"), "postgres")],
+)
+def test_an_evidence_census_files_a_failed_read_of_the_records_under_the_store(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, store: str
+) -> None:
+    """Fails when a failed read of the records is filed under another store, costs any
+    other count, or answers a count of them."""
+
+    async def failing(*_: Any, **__: Any) -> Any:
+        raise error
+
+    monkeypatch.setattr(census, "proven_records", failing)
+    out, errors = asyncio.run(
+        census.evidence_census(
+            ORG, "user_id", "ada", ch=RecordingCH(), spellings=SPELLINGS, contact_keys=[]
+        )  # type: ignore[arg-type]
+    )
+    assert errors == {store: error}
+    assert out == {"loom.memory": 3, "pg:loom.memory_current": 4}
+
+
+def test_an_evidence_census_whose_read_of_the_memories_fails_still_counts_the_records(
+    reads: list[Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a failed read of the memories naming the user costs the count of the
+    records, which does not take them."""
+    down = ConnectionError("the authority is unreachable")
+
+    async def unread(*_: Any, **__: Any) -> Any:
+        raise down
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(census, "_user_named", unread)
+    ch = RecordingCH()
+    out, errors = asyncio.run(
+        census.evidence_census(ORG, "user_id", "ada", ch=ch, spellings=SPELLINGS, contact_keys=[])  # type: ignore[arg-type]
+    )
+    assert errors == {"postgres": down}
+    assert out == {"loom.memory": 3, "proven_query:loom.memory": 1}
+    assert reads == [ch]
 
 
 async def _none(*_: Any, **__: Any) -> dict[str, int]:

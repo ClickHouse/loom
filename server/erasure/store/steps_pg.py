@@ -145,7 +145,6 @@ from server.erasure.store.predicates import (
     pg_names_user,
     resolver_pattern,
 )
-from server.erasure.store.steps_proven import PG_PROVEN_RESIDUE, PROVEN_STEP, proven_records
 from server.knowledge.domain import corrections as correction_rules
 from server.knowledge.domain import reports as report_rules
 from server.knowledge.domain.conversations import (
@@ -2729,9 +2728,6 @@ _PRINCIPALS_STEP = "pg_memory_principals.scrub"
 PG_PRINCIPAL_CENSUS = {
     f"{c}:pg:{t}": _PRINCIPALS_STEP for t in _PG_MEMORY_ROWS for c in MEMORY_PRINCIPALS
 }
-# A user's shared proven-query records in the heads and the journal, counted in a user
-# scope with ClickHouse's (`steps_proven.proven_records`) and purged by the same step.
-PG_PROVEN_CENSUS = dict.fromkeys(PG_PROVEN_RESIDUE, PROVEN_STEP)
 
 
 def _memory_row(table: str) -> str:
@@ -4734,14 +4730,13 @@ PG_SESSION = frozenset(
 def pg_census(scope_type: str) -> dict[str, str]:
     """PG_CENSUS's substrates a scope counts: a user scope leaves out PG_NAMESPACE_ONLY and
     adds the memory rows of any writer that name the user as the principal of an act on
-    the memory (`PG_PRINCIPAL_CENSUS`) and the user's shared proven-query records
-    (`PG_PROVEN_CENSUS`), and a session scope counts PG_SESSION alone."""
+    the memory (`PG_PRINCIPAL_CENSUS`), and a session scope counts PG_SESSION alone."""
     if scope_type == "namespace":
         return PG_CENSUS
     if scope_type == "session":
         return {t: step for t, step in PG_CENSUS.items() if t in PG_SESSION}
     kept = {t: step for t, step in PG_CENSUS.items() if t not in PG_NAMESPACE_ONLY}
-    return kept | PG_PRINCIPAL_CENSUS | PG_PROVEN_CENSUS
+    return kept | PG_PRINCIPAL_CENSUS
 
 
 # The governance outbox, in Postgres and in ClickHouse (`census.NO_MEMORY_CONTENT`).
@@ -5636,12 +5631,8 @@ async def pg_residue(
     head names, and its upload records older than the sweep's minimum age whose original
     has no catalog row (`_lone_records`). A user's memory rows naming them as a writer or
     a resolver are counted on the memories `named`, read here unless the caller read them
-    (`memory_names.named_memories`). A user's shared proven-query records are counted in
-    ClickHouse too, as the step reads them (`steps_proven.proven_records`), on a session
-    of their own: a key either store shows another writer at is in neither count, and
-    `census.table_residue` leaves ClickHouse's count to this one. A session scope counts
-    its thread head, its message heads, its extraction jobs, its runs' reads and their
-    item entries (`PG_SESSION`)."""
+    (`memory_names.named_memories`). A session scope counts its thread head, its message
+    heads, its extraction jobs, its runs' reads and their item entries (`PG_SESSION`)."""
     if not pg.enabled():
         return {}
     if scope_type == "session":
@@ -5663,7 +5654,6 @@ async def pg_residue(
     else:
         pred, arg = "user_id = $2", scope_value
         held = not pg.unstorable(scope_value)
-        out |= (await proven_records(org, spellings)).residue()
     if pg.unstorable(org) or (scope_type == "namespace" and not held):
         return out  # no row holds what Postgres cannot store
     # Its own connection, with no statement timeout: the evidence of a large erasure

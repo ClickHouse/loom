@@ -143,7 +143,12 @@ from server.erasure.store.steps_pg import (
     pg_people_args,
     pg_residue,
 )
-from server.erasure.store.steps_proven import PROVEN_RESIDUE, PROVEN_STEP, proven_records
+from server.erasure.store.steps_proven import (
+    PG_PROVEN_RESIDUE,
+    PROVEN_RESIDUE,
+    PROVEN_STEP,
+    proven_records,
+)
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.source_bindings import (
     NATIVE_ACCOUNT_BINDING,
@@ -2115,9 +2120,12 @@ def _principal_keys(scope_type: str) -> list[str]:
 
 
 def _proven_keys(scope_type: str) -> list[str]:
-    """The keys of the user's shared proven-query records left in ClickHouse
-    (`steps_proven.PROVEN_RESIDUE`), which only a user scope counts."""
-    return list(PROVEN_RESIDUE) if scope_type == "user_id" else []
+    """The keys of the user's shared proven-query records left (`_proven_residue`), which
+    only a user scope counts: ClickHouse's (`steps_proven.PROVEN_RESIDUE`) and, under the
+    Postgres authority, its own (`PG_PROVEN_RESIDUE`)."""
+    if scope_type != "user_id":
+        return []
+    return [*PROVEN_RESIDUE, *(PG_PROVEN_RESIDUE if pg.enabled() else ())]
 
 
 def _mapped_code_vector_tables() -> list[str]:
@@ -2161,7 +2169,7 @@ async def _live_substrates(scope_type: str, ch: _CHClient) -> tuple[Substrate, .
 def census_tables(scope_type: str) -> list[str]:
     """The substrates the census covers for a scope (exposed for tests/docs): the
     ClickHouse tables, a user's principal keys (`PRINCIPAL_RESIDUE`) and proven-query
-    keys (`PROVEN_RESIDUE`), then the Postgres authority's (`pg:`)."""
+    keys (`_proven_keys`), then the Postgres authority's (`pg:`)."""
     return [
         *(s.table for s in _substrates(scope_type) if s.counted_in(scope_type)),
         *_principal_keys(scope_type),
@@ -2318,8 +2326,9 @@ async def residue_census(
     contact_keys: Sequence[str] | None = None,
 ) -> dict[str, int]:
     """Rows still in scope, per substrate: ClickHouse's tables (`table_residue`),
-    the Postgres authority's and, while a `loom authority migrate` pre-copy exists, its
-    rows (`authority_copy.residue`). A user scope's `spellings` are the user's spellings,
+    the Postgres authority's, a user's shared proven-query records in both
+    (`_proven_residue`) and, while a `loom authority migrate` pre-copy exists, its rows
+    (`authority_copy.residue`). A user scope's `spellings` are the user's spellings,
     the user id among them, lower-cased: what a step keyed by spelling deletes under; its
     `contact_keys` the entity person keys of the user's verified emails. Bucket objects
     are not counted here: see `object_residue`, which a namespace scope's verify and
@@ -2354,6 +2363,7 @@ async def residue_census(
                 named=named,
             )
         )
+        out.update(await _proven_residue(org, scope_type, spellings, ch=ch))
         if scope_type != "session":
             out.update(
                 await _pre_copy_residue(org, scope_type, scope_value, spellings or (), named, ch=ch)
@@ -2370,6 +2380,38 @@ async def _user_named(
     if scope_type != "user_id":
         return None
     return await memory_names.named_memories(org, spellings or (), ch=ch)
+
+
+async def _proven_residue(
+    org: str, scope_type: str, spellings: Sequence[str] | None, *, ch: _CHClient | None
+) -> dict[str, int]:
+    """A user scope's shared proven-query records left (`_proven_keys`), counted from the
+    one read of both stores the step purges by (`steps_proven.proven_records`), so a key
+    either store shows another writer at is in neither store's count. Nothing for any
+    other scope."""
+    if scope_type != "user_id":
+        return {}
+    return (await proven_records(org, spellings or (), ch=ch)).residue()
+
+
+async def _proven_or_unread(
+    org: str,
+    scope_type: str,
+    spellings: Sequence[str] | None,
+    errors: dict[str, Exception],
+    *,
+    ch: _CHClient | None,
+) -> dict[str, int]:
+    """`_proven_residue` for evidence: a read that fails counts none of the records and
+    files its error in `errors` under the store it could not read, so every other count
+    stands."""
+    try:
+        return await _proven_residue(org, scope_type, spellings, ch=ch)
+    except pg.AuthorityMismatch:
+        raise  # another deployment's database: a refusal, not a store that failed
+    except Exception as e:  # noqa: BLE001 — the other counts stand; the caller reports the error
+        errors[_unread_store(e)] = e
+        return {}
 
 
 async def _pre_copy_residue(
@@ -2560,10 +2602,6 @@ async def table_residue(
         for table, n in (await _erased_message_residue(org, params, ch)).items():
             out[table] += n
         out.update(await count_principals(org, params["spellings"], named=named, ch=ch))
-        # Under the authority `pg_residue` counts them with its own, as the step reads
-        # both stores.
-        if not pg.enabled():
-            out.update((await proven_records(org, params["spellings"], ch=ch)).residue())
     out.update(await copy_residue(org, scope_type, scope_value, ch=ch))
     return out
 
@@ -2690,7 +2728,9 @@ async def evidence_census(
     store's counts are, so a resume reads the ledger's count of that table. A user's read
     of the memories naming them (`_user_named`, which reads the Postgres authority too)
     that fails costs every count that takes it: Postgres's, a pre-copy's and ClickHouse's
-    of the writer and the resolver, which are left out.
+    of the writer and the resolver, which are left out. A user's shared proven-query
+    records are read from both stores at once (`_proven_residue`), so a read of either
+    that fails costs those counts in both, under the store that failed.
     Returns the counts and each such store's error."""
     errors: dict[str, Exception] = {}
     try:
@@ -2708,7 +2748,9 @@ async def evidence_census(
             named=memory_names.Named(),
             contact_keys=contact_keys,
         )
-        return {t: n for t, n in out.items() if t not in _BY_MEMORY_RESIDUE}, errors
+        out = {t: n for t, n in out.items() if t not in _BY_MEMORY_RESIDUE}
+        out.update(await _proven_or_unread(org, scope_type, spellings, errors, ch=ch))
+        return out, errors
     out = await table_residue(
         org,
         scope_type,
@@ -2745,6 +2787,7 @@ async def evidence_census(
         raise  # another deployment's database: a refusal, not a store that failed
     except Exception as e:  # noqa: BLE001 — the counts above stand; the caller reports the error
         errors["postgres"] = e
+    out.update(await _proven_or_unread(org, scope_type, spellings, errors, ch=ch))
     if scope_type == "namespace":
         try:
             out.update(await bucket_residue(org, scope_value))
