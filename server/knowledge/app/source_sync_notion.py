@@ -609,7 +609,7 @@ async def read_page(
         return sync.wait(f, result, failures.failed_reason("fetch_failed", e), type(e).__name__)
 
 
-def unwritten(doc: kinds.NativeDocument) -> str:
+def unwritten(doc: NativeDocument) -> str:
     """Why a composed page gets no copy: `no_text` when it holds no text, `too_large` past
     the size bound; '' when it gets one."""
     if not doc.text.strip():
