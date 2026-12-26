@@ -24,7 +24,7 @@ from server.core.vectors.index.ivf import Assigned
 
 # The migration from which the copy holds the one full-precision vector of a chunk whose
 # namespace drops it (`drops_vector`) (schemas/migrations/441_chunk_vectors_in_copy.sql):
-# its runner refuses the file while a namespace's copy is not complete, so from then on
+# its runner completes every namespace's copy before it applies the file, so from then on
 # every chunk of such a namespace that carries a vector has its copy row. A write stores
 # no vector in `loom.chunks` for it, and the clear pass empties the older rows, only once
 # every live replica of every deployment runs it: an older build reads the chunks'
