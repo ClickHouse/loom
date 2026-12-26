@@ -9,8 +9,10 @@ address's last row, keyed or not. A head names the number of the key that wrappe
 document key, so a read asks for keys by number and a key made after an erasure never
 stands in for an earlier one. A key row whose wrap is gone is an internal error, never a key
 erased: while the org exists, no write of Loom's deletes a wrap a key is still under. The
-org's deletion deletes its wraps and keeps its key rows, so for a deleted org `read_keys`,
-`writer_keys` and `speaker_key` raise instead of answering empty.
+org's deletion deletes its wraps and keeps its key rows, so for a deleted org `read_keys`
+and `speaker_key` raise instead of answering empty. `writer_keys` must never run for a
+deleting or deleted org: its lock would make the org a new first wrap, and its old keys
+would then open to wrong bytes.
 
 Two statements, as design section 2.4 splits them:
 - The read (`read_keys`): the unwrapped keys of the numbers a request's rows name. It makes

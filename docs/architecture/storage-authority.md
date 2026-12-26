@@ -891,8 +891,10 @@ never makes a key, and no key appears that an erasure does not track. A mirrored
 key is in the mirror namespace that holds its copies. A key row whose wrap is gone is an
 internal error to both statements and to the speaker key's read, as for a content key: while
 the org exists, no write of Loom's deletes a wrap a key is still under. The org's deletion
-deletes its wraps and keeps its key rows, so for a deleted org these statements raise
-instead of answering empty.
+deletes its wraps and keeps its key rows, so for a deleted org the read statement and the
+speaker key's read raise instead of answering empty. The writer's statement must never run
+for a deleting or deleted org: its lock would make the org a new first wrap, and its old
+keys would then open to wrong bytes.
 
 **Where this departs from the rule above, and what it keeps.** The rule above is that
 Postgres alone makes a key and no process supplies a key's bytes or keeps them past its
