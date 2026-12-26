@@ -496,7 +496,7 @@ async def end_statements(client: Any, process: str, cluster: str) -> None:
 # --- Commands -----------------------------------------------------------------------------
 
 
-async def precopy(cells: Cells, directory: Directory, org: str, *, threads: int) -> dict[str, Any]:
+async def precopy(cells: Cells, directory: Directory, org: str) -> dict[str, Any]:
     """Open the move or take it over, mark both tenancy rows, clear X at C2 on the move's
     first pass and copy every table, each recorded unit C1 no longer lists deleted at C2.
     `cmd_precopy` refuses before it (`RECEIPT_HOLD`)."""
@@ -523,8 +523,9 @@ async def precopy(cells: Cells, directory: Directory, org: str, *, threads: int)
             cells.source_pg, cells.target_pg, the, pt, fmt=planned.pg_format
         )
     for ct in planned.ch_tables:
+        # A unit's reads take 4 threads: `cmd_precopy` refuses, so no flag sets them.
         units += await copy.copy_ch_table(
-            cells.source_ch, cells.target_ch, cells.target_pg, the, ct, threads=threads
+            cells.source_ch, cells.target_ch, cells.target_pg, the, ct, threads=4
         )
     return {**planned.answer(org, str(cells.source.cell)), "move_id": the.move_id, "units": units}
 
