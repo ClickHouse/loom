@@ -486,6 +486,7 @@ __all__ = [
     "readings",
     "reads_stamps",
     "reset_after_restore",
+    "restamp_interval",
     "restamp_patches",
     "rewrite_path",
     "stamped_clauses",

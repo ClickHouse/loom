@@ -145,8 +145,8 @@ async def applies_by(ch: Any, org: str, *, lowers: bool, lengthens: bool) -> dat
     reaches the rows written before it on its slowest table, as an estimate; None for no
     change. A lengthening holds the rows at the next reconcile pass. A lowering reaches
     them after the eligibility delay, the table's next restamp run plus one run per
-    share of the org's backlog, and the TTL merge its recalculation schedules, within
-    that table's own `merge_with_ttl_timeout`."""
+    share of the org's backlog, and the TTL merge that follows, which a patched table's
+    recalculation schedules, within that table's own `merge_with_ttl_timeout`."""
     if not (lowers or lengthens):
         return None
     now = naive_utc_now()

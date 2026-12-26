@@ -195,9 +195,10 @@ def _measure(
     rewrite: bool,
 ) -> None:
     """The restamp gauges of `table`, from the first read of the pass. The oldest change
-    is reported once it is older than two of the table's intervals (`_interval`): a run
-    takes a change within one and has the next to finish, so a younger change is not
-    behind, whichever path restamps the table."""
+    is reported once it is older than two of the table's intervals
+    (`retention_state.restamp_interval`): a run takes a change within one and has the
+    next to finish, so a younger change is not behind, whichever path restamps the
+    table."""
     key = (("table", table),)
     gauges["restamp_pending_pairs"][key] = len(entries)
     gauges["restamp_orgs_waiting"][key] = len({e.org for e in entries})

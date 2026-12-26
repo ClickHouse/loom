@@ -409,6 +409,30 @@ async def test_a_replica_that_does_not_answer_does_not_stop_the_restamps_path_re
     assert preflight.replicas_sql("version()").endswith("SETTINGS skip_unavailable_shards = 0")
 
 
+async def test_a_cluster_whose_replicas_all_fail_to_answer_reads_this_servers_release(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the release read of a restamp has no row to take the newest of: a
+    cluster that does not list this server answers nothing once every replica it lists
+    is down, and this server still runs the statement."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "ch_cluster", "prod")
+
+    class NoneAnswers(_Async):
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            if sql == preflight.replicas_sql("version()", reachable=True):
+                return []
+            if sql == preflight.replicas_sql("version()", cluster=""):
+                return [{"version()": self.versions[0]}]
+            return await super().query_all(sql, params)
+
+    assert await retention_state.restamp_patches(NoneAnswers("1", ["memory"])) == {"loom.memory"}
+    # A release that refuses a patch of a stamp is read from this server too.
+    refuses = NoneAnswers("1", ["memory"], versions=("26.12.7.8",))
+    assert await retention_state.restamp_patches(refuses) == frozenset()
+
+
 def test_the_doctor_names_a_table_that_kept_its_layout(monkeypatch: pytest.MonkeyPatch) -> None:
     asked: list[tuple[str, dict[str, Any]]] = []
 
