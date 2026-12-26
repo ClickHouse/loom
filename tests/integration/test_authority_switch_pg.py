@@ -18,6 +18,7 @@ import pytest
 
 from server.cli import authority_switch
 from server.core import content_keys, idempotency, pg
+from server.core.label_scope import ItemRef
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
 
@@ -59,6 +60,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
         "row_namespace": "team",
         "handler_checks": {"ops": "reader", "notes": "writer"},
         "served_namespaces": ["team", "ops"],
+        "served_items": [("docs", "s3://a"), ("docs", "s3://b")],
     }
     plain = {
         **checked,
@@ -72,6 +74,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
         "row_namespace": "",
         "handler_checks": {},
         "served_namespaces": [],
+        "served_items": [],
     }
     await ch.insert("loom.idempotency", [checked, plain])
 
@@ -126,6 +129,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
             "row_namespace": "team",
             "handler_checks": {"ops": "reader", "notes": "writer"},
             "served_namespaces": ["team", "ops"],
+            "served_items": [["docs", "s3://a"], ["docs", "s3://b"]],
         },
         f"{org}-plain": {
             "org": org,
@@ -145,6 +149,7 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
             "row_namespace": None,
             "handler_checks": None,
             "served_namespaces": None,
+            "served_items": None,
         },
     }
     # Sealed by the boot, the replay a retry gets opens the answer and checks the roles
@@ -157,7 +162,16 @@ async def test_the_switch_copies_every_column_of_a_stored_answer(ch: Any) -> Non
     assert checked.handler_checks == {"ops": "reader", "notes": "writer"}
     assert checked.row_namespace == "team"
     assert checked.served_namespaces == ("team", "ops")
-    assert (plain.body, plain.handler_checks, plain.served_namespaces) == (None, {}, ())
+    assert checked.served_items == (
+        ItemRef("docs", "s3://a"),
+        ItemRef("docs", "s3://b"),
+    )
+    assert (plain.body, plain.handler_checks, plain.served_namespaces, plain.served_items) == (
+        None,
+        {},
+        (),
+        (),
+    )
 
 
 async def test_the_switch_copies_each_ended_erasure_of_the_ledger(
