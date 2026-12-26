@@ -595,12 +595,12 @@ is the `entity_record.namespace` a `knowledge.get` of the node's address answers
 ### Fresh reads of an entity
 
 A fetch of an entity address with `fresh` runs the record's `live` call once, in the same call
-(`server/knowledge/app/entity_fresh.py`), after `describe` served the record and its namespace
-passed the call's gate, and beside the walk of the items that mention it: an address no readable
-record answers runs nothing, writes no audit row and answers as an unknown one does. The call is
-one leg of the [live broker](live-broker.md), built from the binding's registration and
-operation in the record's namespace with the record's key as its one parameter, read from the
-upstream rather than the broker's cache, and cut at the fetch's fresh deadline:
+(`server/knowledge/app/entity_fresh.py`), after `entity_read.served_records` served the record
+and its namespace passed the call's gate, and beside the walk of the items that mention it: an
+address no readable record answers runs nothing, writes no audit row and answers as an unknown one
+does. The call is one leg of the [live broker](live-broker.md), built from the binding's
+registration and operation in the record's namespace with the record's key as its one parameter,
+read from the upstream rather than the broker's cache, and cut at the fetch's fresh deadline:
 `knowledge_live_search_timeout_s`, or what is left of the request's latency budget when that ends
 first. It runs under the request's live reach: the caller's role on the record's namespace, read
 before the registry, and the operation's audience, both under the effective reach of a delegated
