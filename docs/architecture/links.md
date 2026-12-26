@@ -1218,7 +1218,9 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   `DeriveInput`, so the contributor reads no cache; a profile check compiles in a
   worker thread too, so no compile holds the event loop. Nothing else keeps a compiled
   rule once its wave or dry run ends, so the cache's bound of 64 rules holds every rule
-  a replica keeps compiled, whatever the dry runs its writers send. Past 64 distinct
+  a replica keeps compiled, whatever the dry runs its writers send. Container rules are
+  kept apart, in `container_of`'s own cache of 64 programs, each within RE2's 8 MiB
+  bound, which a writer's dry runs fill with distinct patterns too. Past 64 distinct
   rules between a replica's sources, the cache can miss every rule a wave runs, and the
   wave compiles each again: 0.2 to 3.5 ms a rule for a ticket key rule and the shipped
   rules, in that worker thread. A default this build does not ship and a stored rule it
@@ -1698,8 +1700,11 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   and the leg is `unavailable` with no hit expanded; past the budget the leg is
   `cut_off` (`deadline`). A node's state is read over every link the read gathered to
   it, as the fetch's page holds them.
-- **One read for the page.** The scope is the one `knowledge.get` reads, with each hit's
-  namespace added. `with_keys` reads the owned aliases of every hit in one statement
+- **One read for the page.** The scope is the one `knowledge.get` addressed to the
+  search's namespace reads, with the namespace of each hit it expands added, so a hit
+  can carry a link an item of another such namespace asserts, which `knowledge.get`
+  addressed to the hit's own namespace does not read. A hit shown in a namespace that
+  lacks one of the relations is neither placed nor added to the scope. `with_keys` reads the owned aliases of every hit in one statement
   per form field's worth of hits, and `node_links` reads the ends of every hit in one
   paged end read, a hit's own rows trusted because its item passed the reader's check.
   Two items of one address share their keys, and the read gives each row to one seed,
@@ -1856,7 +1861,11 @@ parked refs of the namespaces' own documents it reads, and compiles nothing when
 none: `linked_to` as the search compiles it, and `not_linked` over the documents of those
 refs alone, in their namespaces whatever the source filter selects now, with no candidate
 read and no bound, since the page's first answer kept those documents under the bounds.
-A source gone since the first answer refuses no page.
+A source gone since the first answer refuses no page. A later page of a `search.query`
+listing by date also plans its knowledge section from the call's arguments
+(`_listed_on`), for the documents past its cursor, its facet counts and `set_changed`:
+that compiles both filters over the scope under their bounds, as the first page does,
+so a filter past a bound by then refuses the page, its parked refs included.
 
 The terms ride on `HybridSearchQuery` beside `docset`, not in `DocSetFilter`: a list
 of documents is bound across several parameters (`ch_params.one_of`, `none_of`), and

@@ -312,6 +312,38 @@ async def test_each_hit_reads_relations_as_its_namespace_registers_them(
     assert "linked" not in tracked[0] and _others(tracked[1]) == [Q]
 
 
+async def test_a_hit_whose_namespace_lacks_a_relation_is_neither_placed_nor_scoped(
+    world: LinkWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a hit that carries nothing is read anyway: its item placed by a head read
+    and its namespace added to the scope's source plan and extractor checks, inside the
+    op's remaining budget."""
+    a, z = "docs/a.md", "docs/z.md"
+    world.reach |= {"team", "zeta"}
+    world.registries["team"] = relations.index(
+        (relations.RelationDef("tracks", inverse="tracked_by"),)
+    )
+    world.doc(a, ns="team")
+    world.doc(Q, ns="team")
+    world.doc(z, ns="zeta")
+    world.link(Q, Q, a, ns="team", relation="tracks")
+    world.head_reads.clear()
+    scope_for, also = item_links_read.scope_for, []
+
+    async def scoped(org: str, namespace: str, **kw: Any) -> Any:
+        also.append(sorted(kw.get("also", ())))
+        return await scope_for(org, namespace, **kw)
+
+    monkeypatch.setattr(item_links_read, "scope_for", scoped)
+    expand = {"links": {"relations": ["tracked_by"]}}
+    hits = [_hit(a, ns="team"), _hit(z, ns="zeta")]
+    team, zeta = (await _knowledge(monkeypatch, hits, expand=expand))["results"]
+
+    assert _others(team) == [Q] and "linked" not in zeta
+    assert [ns for ns, _uris in world.head_reads if ns == "zeta"] == []
+    assert also == [["team"]]
+
+
 async def test_expansion_and_fetch_read_the_same_authority_rows(
     world: LinkWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

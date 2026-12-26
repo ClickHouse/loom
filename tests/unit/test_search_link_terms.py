@@ -141,6 +141,8 @@ def test_a_filter_sent_and_not_compiled_keeps_no_document() -> None:
     assert knowledge_search._link_docs(sent.model_copy())["unlinked_docs"] == (
         ("ns", "issues/1.md"),
     )
+    # A deep copy of the input shares the compiled terms, which never change.
+    assert sent.model_copy(deep=True)._links is sent._links
 
 
 def test_a_cursor_holds_to_the_link_filters_it_was_cut_for() -> None:
@@ -247,6 +249,44 @@ async def test_a_search_compiles_its_link_filters_once(monkeypatch: pytest.Monke
     assert knowledge_search._link_docs(request.input)["linked_docs"] == (("ns", "issues/1.md"),)
     await knowledge_search.resolve_search(_input(linked_to={"address": "issues/1.md"}))
     assert compiled == [["ns", "team"]] * 2
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"cursor": "not-a-cursor"},
+        {"since": "2026-02-01T00:00:00Z", "until": "2026-01-01T00:00:00Z"},
+    ],
+    ids=["cursor", "dates"],
+)
+async def test_a_refused_search_compiles_no_link_filter(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    """Fails when a link-filtered search resolves its scope or reads links before the
+    refusals that come before any read: a cursor that does not decode, `until` earlier
+    than `since`."""
+    from server.knowledge.app import link_filters
+
+    reads: list[str] = []
+
+    async def compile_link_filters(*_: Any, **__: Any) -> LinkFilterTerms:
+        reads.append("links")
+        return LinkFilterTerms()
+
+    async def resolve_scope(input: KnowledgeSearchInput, **_: Any) -> SearchScope:
+        reads.append("scope")
+        return SearchScope(("ns",), ())
+
+    monkeypatch.setattr(link_filters, "compile_link_filters", compile_link_filters)
+    monkeypatch.setattr(knowledge_search, "resolve_scope", resolve_scope)
+    monkeypatch.setattr(knowledge_search, "_scoped_for_caller", lambda input: input)
+    sent = KnowledgeSearchInput(
+        **{"org": "o", "namespace": "ns", "query": "deploy window", **fields},
+        not_linked={"relations": ["fixes"], "direction": "in"},
+    )
+    with pytest.raises(ValidationError):
+        await knowledge_search._ordinary_search(sent)
+    assert reads == []
 
 
 async def test_a_search_compiles_onto_its_input_for_the_glossarys_pass(
@@ -364,3 +404,35 @@ async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_r
     monkeypatch.setattr(parked_reads, "readable_subset", none_readable)
     served, failed, _ = await parked_reads.serve_parked_chunks(asked, refs)
     assert (served, failed, len(compiled)) == ([], 1, 1)
+
+
+@pytest.mark.parametrize("model", ["search.query", "knowledge.search"])
+def test_a_build_without_the_filters_names_them_ignored(model: str) -> None:
+    """A build that predates the filters serves them as any field it does not know: named
+    in `ignored_args`, which the SDKs raise as not applied, and searched unfiltered."""
+    from types import SimpleNamespace
+
+    from pydantic import create_model
+
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.arg_check import ignored_block
+
+    current = OPERATIONS_BY_NAME[model].input_model
+    filters = {"linked_to", "not_linked"}
+    fields: dict[str, Any] = {
+        name: (f.annotation, f) for name, f in current.model_fields.items() if name not in filters
+    }
+    before = create_model("Before", **fields)  # type: ignore[call-overload]
+    args = {
+        "org": "o",
+        "namespace": "ns",
+        "query": "q",
+        "linked_to": {"address": "issues/1.md"},
+        "not_linked": {"relations": ["fixes"], "direction": "in"},
+    }
+
+    assert ignored_block(SimpleNamespace(input_model=before), args)["ignored_args"] == [
+        "linked_to",
+        "not_linked",
+    ]
+    assert ignored_block(SimpleNamespace(input_model=current), args) == {}

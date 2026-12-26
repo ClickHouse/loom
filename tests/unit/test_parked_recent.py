@@ -21,7 +21,7 @@ from server.auth.context import principal_of, set_current_auth
 from server.auth.jwt import AuthInfo
 from server.core.diagnostics import codes_only
 from server.core.errors import CursorFiltersChangedError, LimitExceededError, RateLimitedError
-from server.core.read_envelope import Coverage, LegCoverage, ReplyBudget, bind_budget
+from server.core.read_envelope import Applied, Coverage, LegCoverage, ReplyBudget, bind_budget
 from server.knowledge.api.models_facets import FacetFieldCounts, FacetValueCount
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import facet_reads, parked_reads
@@ -460,6 +460,42 @@ async def test_a_later_page_of_the_listing_rechecks_as_the_first_call_asked(
     assert page is not None
     [(leg, cursor)] = listing.asked
     assert cursor == CURSOR and leg.recheck_permissions == 3
+
+
+async def test_a_later_page_expands_the_documents_it_lists_past_the_cursor(
+    monkeypatch: pytest.MonkeyPatch, blobs: list[dict[str, Any]]
+) -> None:
+    """Fails when a page of a listing sent with `expand` serves the documents it lists
+    past its cursor without their linked items, leaves out the expansion's leg or what
+    it served otherwise than sent, or expands the parked refs."""
+    _Listing(monkeypatch)
+    clamp = Applied(field="expand.links.limit", requested=50, served=10, reason="clamped")
+    prepared: list[Any] = []
+
+    async def expanding_for(input: SearchInput, plan_: Any) -> Any:
+        prepared.append(input.expand)
+        return SimpleNamespace(applied=(clamp,))
+
+    async def decorate(
+        org: str, namespace: str, expanding: Any, hits: list[dict[str, Any]], **_: Any
+    ) -> LegCoverage:
+        for hit in hits:
+            hit["linked"] = []
+        return LegCoverage(leg="links_expand", state="searched", hits=len(hits))
+
+    monkeypatch.setattr(handler, "expanding_for", expanding_for)
+    monkeypatch.setattr(parked.links_expand, "decorate", decorate)
+    blob = _blob([_ref("doc://a")])
+    blob["args"] = {**blob["args"], "expand": {"links": {}}}
+    page = await parked.search_query_recent_page(_call(page="page/x@0"), ("page/x", 0, blob))
+    assert page is not None and len(prepared) == 1 and prepared[0] is not None
+    linked = {h["source_uri"]: "linked" in h for h in page.knowledge["results"]}
+    assert linked == {"doc://a": False, "doc://z": True}
+    assert page.coverage is not None
+    assert [(leg.leg, leg.hits) for leg in page.coverage.legs if leg.leg == "links_expand"] == [
+        ("links_expand", 1)
+    ]
+    assert clamp in page.applied
 
 
 async def test_a_page_whose_refs_fill_top_k_keeps_the_cursor(

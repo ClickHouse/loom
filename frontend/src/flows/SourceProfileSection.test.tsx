@@ -181,6 +181,47 @@ describe("SourceProfileSection", () => {
     await waitFor(() => expect(dryRun()).toBeDisabled());
   });
 
+  it("offers no dry run until the apply's read lands, and keeps the applied line when that read fails", async () => {
+    const answer = { profile_version: 2, digest: "links=0123456789abcdef", changed: true };
+    let fail: (e: Error) => void = () => {};
+    const reread = new Promise<Record<string, unknown>>((_, reject) => (fail = reject));
+    const calls: Call[] = [];
+    const queue: Answer[] = [
+      { name: "tickets", preview: PREVIEW },
+      { name: "tickets", profile: answer },
+    ];
+    vi.mocked(post).mockImplementation(async (path: string, body: unknown) => {
+      calls.push({ path, body: body as Record<string, unknown> });
+      if (path === "/v1/knowledge.source.inspect") return reread;
+      return queue.shift() as Record<string, unknown>;
+    });
+    await open();
+    await userEvent.click(personEdges());
+    await userEvent.click(dryRun());
+    await waitFor(() => expect(apply()).toBeEnabled());
+    await userEvent.click(apply());
+    expect(await screen.findByText("Applied: profile version 2.")).toBeInTheDocument();
+    // The editor still holds the stored profile as read before the apply.
+    expect(dryRun()).toBeDisabled();
+    fail(refusal(503, "BACKEND_UNAVAILABLE", "the store is down"));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    expect(screen.getByText("Applied: profile version 2.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Link profile" })).toBeInTheDocument();
+    expect(dryRun()).toBeDisabled();
+    expect(inspects(calls)).toHaveLength(1);
+  });
+
+  it("edits a later answer of the dialog whose profile differs", async () => {
+    server(STORED);
+    const view = await open();
+    expect(personEdges()).not.toBeChecked();
+    view.rerender(section({ name: "tickets", profile: { ...STORED } }));
+    expect(personEdges()).not.toBeChecked();
+    view.rerender(section({ name: "tickets", profile: { ...STORED, person_edges: true } }));
+    await waitFor(() => expect(personEdges()).toBeChecked());
+    expect(dryRun()).toBeDisabled();
+  });
+
   it("renders the preview's rule changes, totals and links", async () => {
     server(STORED, { name: "tickets", preview: PREVIEW });
     await open();

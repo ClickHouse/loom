@@ -356,10 +356,12 @@ function fieldClassChoices(defined: readonly string[] | null | undefined, ...pro
 
 /**
  * A source's link profile, for a namespace admin: the edge switches and a list per rule
- * key, edited as a copy of the stored profile the dialog's inspect answer holds. "Dry
- * run" previews the keys that differ from it; "Apply" writes exactly the body the last
- * successful dry run previewed, and the profile is read again after it. The Extractors
- * list offers each of `extractorDefaults` the profile does not name.
+ * key, edited as a copy of the stored profile the dialog's inspect answer holds, and of a
+ * later answer whose profile differs. "Dry run" previews the keys that differ from it;
+ * "Apply" writes exactly the body the last successful dry run previewed, and the profile
+ * is read again after it, with no dry run until that read lands. A read that fails is
+ * said under the editor, beside what the apply answered. The Extractors list offers each
+ * of `extractorDefaults` the profile does not name.
  */
 export function SourceProfileSection({
   org,
@@ -390,10 +392,25 @@ export function SourceProfileSection({
   // The schemes input's text as typed; the draft holds its lines.
   const [schemes, setSchemes] = useState(schemesText(detail.profile));
   const [applies, setApplies] = useState(0);
+  // The apply whose profile the editor holds: behind `applies` while its read is pending.
+  const [readFor, setReadFor] = useState(0);
   const [busy, setBusy] = useState<"dry" | "apply" | null>(null);
   const [previewed, setPreviewed] = useState<{ body: string; preview: ProfilePreview } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [applied, setApplied] = useState<ProfileAnswer | null>(null);
+  // The dialog's profile last adopted: a later answer whose profile differs from it and
+  // from the one edited replaces the one edited.
+  const givenText = canonicalJson(detail.profile ?? null);
+  const [given, setGiven] = useState(givenText);
+  if (givenText !== given) {
+    setGiven(givenText);
+    if (givenText !== canonicalJson(read.profile ?? null)) {
+      setRead(detail);
+      setDraft(detail.profile ?? {});
+      setSchemes(schemesText(detail.profile));
+      setPreviewed(null);
+    }
+  }
 
   useAbortableEffect(
     async (signal, live) => {
@@ -405,6 +422,7 @@ export function SourceProfileSection({
         setRead(fresh);
         setDraft(fresh.profile ?? {});
         setSchemes(schemesText(fresh.profile));
+        setReadFor(applies);
         setReadError(null);
       } catch (e) {
         if (live()) setReadError(e);
@@ -413,7 +431,6 @@ export function SourceProfileSection({
     [org, namespace, name, applies],
   );
 
-  if (readError) return <Alert role="alert" state="danger" text={humanizeError(readError, { read: true })} />;
   const loaded = read.profile;
   if (!loaded) {
     // A server that answers no profile, or one that could not read the stored one.
@@ -424,6 +441,8 @@ export function SourceProfileSection({
   const body = changedKeys(loaded, draft);
   const bodyText = canonicalJson(body);
   const differs = Object.keys(body).length > 0;
+  // A dry run compares with the stored profile: none while the apply's read is pending.
+  const rereading = readFor !== applies;
   const refusals = rowRefusals(error);
   const edit = (next: SourceProfile) => {
     setDraft(next);
@@ -562,8 +581,14 @@ export function SourceProfileSection({
             : "Nothing changed: the profile sent equals the stored one."}
         </p>
       )}
+      {readError !== null && <Alert role="alert" state="danger" text={humanizeError(readError, { read: true })} />}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button type="secondary" htmlType="button" disabled={!differs || busy !== null} onClick={() => void dryRun()}>
+        <Button
+          type="secondary"
+          htmlType="button"
+          disabled={!differs || busy !== null || rereading}
+          onClick={() => void dryRun()}
+        >
           Dry run
         </Button>
         <Button

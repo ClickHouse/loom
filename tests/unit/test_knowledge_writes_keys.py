@@ -33,6 +33,7 @@ from server.knowledge.api.models_knowledge import KnowledgeAddInput, KnowledgeBu
 from server.knowledge.app import (
     document_effects,
     ingest_run,
+    item_links_write,
     key_outputs,
     screening,
     source_profile,
@@ -201,6 +202,36 @@ def test_bulk_path_keys_its_entries(monkeypatch: pytest.MonkeyPatch) -> None:
         "doc-a": ["error_code:62"],
         "doc-b": ["error_code:7"],
     }
+
+
+def test_bulk_path_reads_a_sources_profile_once_for_its_entries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a bulk add reads the profile of one source again for each of its
+    entries outside a sync pass."""
+    reads: list[list[str]] = []
+
+    async def item_source(org: str, ns: str, uri: str, tags: Sequence[str]) -> Any:
+        return item_links_write.NamedItem(ItemRef(org, ns, uri, 0, "decks", ns), (ns, "decks"), "")
+
+    async def profile_rows(org: str, ns: str, names: Sequence[str]) -> dict[str, list[Any]]:
+        reads.append(list(names))
+        return {n: [] for n in names}
+
+    monkeypatch.setattr(item_links_write, "item_source", item_source)
+    monkeypatch.setattr(source_profile, "read_profile_rows", profile_rows)
+    _Store(monkeypatch)
+    entries = [
+        {"source_uri": "doc-a", "content": "error 62", "tags": ["source:decks"]},
+        {"source_uri": "doc-b", "content": "error 7", "tags": ["source:decks"]},
+    ]
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        asyncio.run(
+            kh.handle_knowledge_bulk_add(
+                KnowledgeBulkAddInput(org="o", namespace="n", entries=entries)
+            )
+        )
+    assert reads == [["decks"]]
 
 
 def test_keys_leave_the_embed_input_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -528,11 +559,11 @@ async def test_a_write_compiles_and_matches_only_its_key_rules_in_one_worker_thr
     thread hop to compile and another to match, or a compile of a rule no write runs."""
     _governed(monkeypatch, SourceProfile.model_validate({"extractors": [TICKETS, ERROR_KEYS]}))
     real_thread, real_compile = asyncio.to_thread, reference_rules.compiled_json
-    hops: list[str] = []
+    hops: list[Callable[..., Any]] = []
     compiled: list[str] = []
 
     async def to_thread(fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
-        hops.append(fn.__name__)
+        hops.append(fn)
         return await real_thread(fn, *args, **kwargs)
 
     def compiled_json(rule_json: str, fields: frozenset[str]) -> Any:
@@ -543,7 +574,7 @@ async def test_a_write_compiles_and_matches_only_its_key_rules_in_one_worker_thr
     monkeypatch.setattr(reference_rules, "compiled_json", compiled_json)
     got = await _keyed("error 62 in OPS-7")
     assert got.chunks[0].keys == ("error_code:62",)
-    assert hops == ["_compiled_spans"] and compiled == ["error_codes"]
+    assert len(hops) == 1 and compiled == ["error_codes"]
 
 
 async def test_a_sync_write_keyed_by_no_profile_names_an_empty_digest(

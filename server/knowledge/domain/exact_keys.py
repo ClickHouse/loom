@@ -74,6 +74,7 @@ def kind_keys(query: str, kinds: Sequence[str]) -> list[str]:
     # A term holds letters, digits and marks alone, so one with no digit that is not all
     # letters holds a mark; the sort is stable, so each group keeps the order written.
     ranked = sorted(terms, key=lambda t: (_DIGIT.search(t) is None, t.isalpha()))
+    kinds = list(dict.fromkeys(kinds))
     return list(islice((f"{kind}:{term}" for term in ranked for kind in kinds), MAX_QUERY_KEYS))
 
 

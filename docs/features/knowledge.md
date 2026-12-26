@@ -8244,10 +8244,11 @@ answer still says what it is: `found: false`, `replaced_by` for a renamed addres
 text sends no `links`. A read with `known_as_of` or `revision` and a catalogue card read
 no links and name `links` in `ignored_args`, and a read of several documents names
 `links.derived` there. A server a release behind that reads no links, or that reads
-links at depth 1 alone and is sent `items`, names `links` in `ignored_args`, and the
-SDKs raise their not-applied error
-([rolling upgrade](../architecture/links.md#rolling-upgrade)). A deleted document answers
-no `graph`.
+links at depth 1 alone and is sent `items`, names `links` in `ignored_args` too
+([rolling upgrade](../architecture/links.md#rolling-upgrade)). The SDKs raise their
+not-applied error whenever an answer names `links` there, this server's answers
+included, and the error holds none of the answer: an SDK caller leaves `links` out of a
+read at a past time and of a catalogue card. A deleted document answers no `graph`.
 
 #### Derived links
 
@@ -8382,9 +8383,9 @@ loom call knowledge.search query="rotate the signing key" expand.links.relations
 `expand.links` takes `relations` and `authority` as `links` does, and `limit`, the
 linked items per hit, 1 to 100. `knowledge_links_expand_max` (10 by default) serves an
 unset `limit` and caps a larger one, which `applied` names; the setting at 0 turns
-expansion off. Each hit reads as `knowledge.get` on it does, in the namespace the hit
-is shown in: that namespace's relations resolve `relations`, and a hit whose namespace
-does not register one of them carries no linked item. A name that neither the
+expansion off. Each hit's relations resolve as `knowledge.get` on it resolves them, in
+the namespace the hit is shown in: that namespace's relations resolve `relations`, and a
+hit whose namespace does not register one of them carries no linked item. A name that neither the
 addressed namespace nor any namespace the search may read registers is refused before
 the search runs (422, `relation_unknown`), whichever hits rank. Those are the
 `namespaces` you name, a collection and the collections inside it, or your fan-out,
@@ -8396,10 +8397,15 @@ refused and the leg is `cut_off` (`deadline`). A `search.query` whose knowledge 
 does not run (`sections` without `knowledge`, `reviewed_only`, or a `namespaces` list
 you read none of) checks no name, names no clamp and has no such leg. Each entry of
 `linked` holds an `edge` and a `node`, in the order `knowledge.get` with the same
-`relations` and `authority` serves them: strong first, then newest first. For a
-document with at most `knowledge_links_hub_degree` links, each is exactly as that fetch
-serves it. `fields` keeps `linked` and `linked_cut` whichever fields it names, and
-`format: "table"` sends each as one cell of the hit's row.
+`relations` and `authority` serves them: strong first, then newest first. The links of
+a page's hits are read in one scope: the one `knowledge.get` addressed to the search's
+namespace reads, with the namespace of every hit it expands. A hit can so carry a link
+that an item of another such namespace asserts, which `knowledge.get` addressed to the
+hit's own namespace does not read (an end user's reads that namespace alone, and
+anyone's leaves out a namespace outside their fan-out), and `linked_cut.remaining`
+counts it. Otherwise, for a document with at most `knowledge_links_hub_degree` links,
+each is as that fetch serves it. `fields` keeps `linked` and `linked_cut` whichever
+fields it names, and `format: "table"` sends each as one cell of the hit's row.
 
 A hit with more links than `limit` carries `linked_cut`: reason `limit`, the links not
 yet served in `remaining`, and in `next` the `knowledge.get` that reads every link of
@@ -8415,7 +8421,10 @@ expansion runs within what is left of the search's latency budget; past it the l
 `cut_off` (`deadline`) and no hit is expanded. When the expansion fails, the hits come
 as ranked, unexpanded, and the leg is `unavailable`. A search with `known_as_of`
 (`search.query`: with `as_of` or `known_as_of`) refuses `expand`: links are read as
-they stand now. A server a release behind names `expand` in `ignored_args`.
+they stand now. A server a release behind names `expand` in `ignored_args`. A later
+page of a `search.query` listing by date expands the documents it lists past its
+cursor as the first page does, with a `links_expand` leg of its own; the parked hits it
+serves again carry no linked item.
 
 Under a reply budget (`reply_chars`, or `mcp_reply_max_chars` over MCP), the linked
 items are the first thing a cut gives up: before any hit is dropped or clipped, hits
@@ -8882,8 +8891,9 @@ loom docs cat docs/runbook.md knowledge:support/faq.md
   `reason: "source_uri_required"`. An item's range, and `include_superseded` or
   `include_hidden` beside an item that addresses a [catalogue card](#catalogue-hits) the
   reader is shown, are refused as a read of one document refuses them, before any read.
-  `links` is not refused: the items are served without their links, and `ignored_args`
-  names `links`.
+  `links` is not refused: one graph walks from every item
+  ([links](#reading-an-items-links)), and a `links.derived` sent is named in
+  `ignored_args`.
 - **Read receipts** name the documents an answer served, never a deferred one.
 
 `loom docs cat` with several addresses reads them in one call and prints each document
