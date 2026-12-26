@@ -925,7 +925,7 @@ the index state kept; an unheld namespace's index is dropped with its state as b
 
 **The waits.** The step `erasure_hold_waits.record`, before `verify.residue`, writes one
 `waiting` row per held document of the scope in `loom.erasure_hold_waits`, with the holds
-that cover it, the source its head names and the reference its erasure was requested with.
+that cover it, the source its head names and the reference of its erasure's ledger row.
 For a user's scope the held documents are those with a row of the user's and those that
 name an original of the user's upload records, and both are counted below.
 `erasure.request`, `erasure.status` and
