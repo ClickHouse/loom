@@ -356,6 +356,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
+            "server.identity.app.namespace_audit:coordination_as_memory",
             "server.identity.app.namespace_audit:version_churn",
             "server.knowledge.app.lexical_leg:_held_ranked",
             "server.knowledge.app.lexical_leg:_held_rows",
@@ -807,9 +808,14 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.event_refs:first_written",
             "server.memory.store.event_refs:first_written_in",
             "server.memory.store.names_replaced:replaced_rows",
+            "server.memory.store.pg_memory:live_ids_by_keys",
             "server.memory.store.profile_sources:profile_head_hold",
             "server.memory.store.profile_sources:user_facts",
             "server.memory.store.profile_sources:users_behind",
+            "server.memory.store.reads:live_ids_by_identity_keys",
+            "server.memory.store.records:key_records",
+            "server.memory.store.records:next_maker_org",
+            "server.memory.store.records:records_with_maker",
         ),
         _BACKGROUND,
     ),

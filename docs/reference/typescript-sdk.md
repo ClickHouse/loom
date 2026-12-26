@@ -385,7 +385,10 @@ the charts it declared over the rows of its own queries (`AssistantChart`: `titl
 spec whose inline values are the rows it plots), read from its `loom.chart` events, and
 `chartsDropped` those it left out (`ChartDropped`: `title` and `reason`;
 [charts](../architecture/assistant.md#charts); `[]` from an older server);
-`charts: false`, sent in the `loom` object, offers the answer no chart. The live
+`charts: false`, sent in the `loom` object, offers the answer no chart. `screenWithheld`
+says why the [outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)
+withheld an answer written for an audience wider than its asker, `block` or `unavailable`,
+with no text, citation or chart; `''` when it did not, and from an older server. The live
 `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
 server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
 its typed error before any text; an `error` event after the answer began throws the same

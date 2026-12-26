@@ -3037,6 +3037,9 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &["namespace", "org"],
         &[],
     ),
+    ("content.screen", true, true, &["namespace", "org"], &[]),
+    ("content.screen_terms.set", true, false, &["org"], &[]),
+    ("content.screen_terms.list", true, false, &["org"], &[]),
     (
         "memory.user_corrections.list",
         true,
@@ -3136,6 +3139,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("live", "live"),
             ("namespaces", "namespaces_read"),
             ("audience", "audience"),
+            ("answer_chars", ""),
+            ("charts", ""),
+            ("effort", ""),
+            ("history", ""),
+            ("history_budget_chars", ""),
+            ("include_per_item", ""),
+            ("question", ""),
+            ("turn_key", ""),
         ],
     ),
     (
@@ -3215,7 +3226,16 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("audience", "audience"),
         ],
     ),
-    ("delegation.consent_link", &[("audiences", "audiences")]),
+    (
+        "delegation.consent_link",
+        &[
+            ("audiences", "audiences"),
+            ("client_state", ""),
+            ("code_challenge", ""),
+            ("platform_user_hint", ""),
+            ("return_url", ""),
+        ],
+    ),
     (
         "erasure.list",
         &[("person_email", ""), ("reply_offset", "")],
@@ -3250,7 +3270,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("grants.revoke", &[("dry_run", "dry_run")]),
     (
         "insights.query",
-        &[("doc_sets", "doc_sets"), ("audience", "audience")],
+        &[
+            ("doc_sets", "doc_sets"),
+            ("audience", "audience"),
+            ("include_per_item", ""),
+            ("limit", ""),
+            ("reply_chars", ""),
+            ("sql", ""),
+        ],
     ),
     (
         "namespace.register",
@@ -3412,6 +3439,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("entries[].labels", "labels_applied"),
             ("entries[].replaces", "replaces_linked"),
             ("audience", "audience"),
+            ("entries", ""),
+            ("include_per_item", ""),
+            ("replace", ""),
+            ("source_class", ""),
         ],
     ),
     (
@@ -3436,11 +3467,30 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("turns_cursor", ""),
             ("reply_offset", ""),
             ("audience", "audience"),
+            ("fields", ""),
+            ("include_per_item", ""),
+            ("include_superseded", ""),
+            ("known_as_of", ""),
+            ("reply_chars", ""),
+            ("reply_item_offset", ""),
+            ("reply_set", ""),
+            ("revision", ""),
+            ("source_uri", ""),
         ],
     ),
     (
         "knowledge.catalog",
-        &[("cursor", ""), ("audience", "audience")],
+        &[
+            ("cursor", ""),
+            ("audience", "audience"),
+            ("fields", ""),
+            ("include_items", ""),
+            ("include_per_item", ""),
+            ("kinds", ""),
+            ("namespaces", ""),
+            ("reply_chars", ""),
+            ("sources", ""),
+        ],
     ),
     (
         "knowledge.citations.check",
@@ -3704,6 +3754,33 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("private", ""),
             ("stage", ""),
             ("audience", "audience"),
+            ("char_limit", ""),
+            ("citations", ""),
+            ("classify", ""),
+            ("clear_expiry", ""),
+            ("confidence", ""),
+            ("dry_run", ""),
+            ("entities", ""),
+            ("evidence_class", ""),
+            ("expire_reason", ""),
+            ("files", ""),
+            ("if_match_sha256", ""),
+            ("include_per_item", ""),
+            ("memory_key", ""),
+            ("memory_type", ""),
+            ("on_expire", ""),
+            ("pinned", ""),
+            ("proposed", ""),
+            ("relations", ""),
+            ("sensitivity", ""),
+            ("source_class", ""),
+            ("source_resource_id", ""),
+            ("source_trace", ""),
+            ("tags", ""),
+            ("ttl_seconds", ""),
+            ("valid_at", ""),
+            ("valid_to", ""),
+            ("value", ""),
         ],
     ),
     ("memory.update", &[("entity_types", "")]),
@@ -3717,6 +3794,10 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("entries[].labels", "labels_applied"),
             ("entries[].entity_types", "types_resolved"),
             ("audience", "audience"),
+            ("contextualize", ""),
+            ("detect_updates", ""),
+            ("entries", ""),
+            ("include_per_item", ""),
         ],
     ),
     (
@@ -3778,6 +3859,38 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("until", ""),
             ("uri_prefix", ""),
             ("audience", "audience"),
+            ("as_of", ""),
+            ("bodies", ""),
+            ("body_budget_tokens", ""),
+            ("brute_force", ""),
+            ("collapse_sections", ""),
+            ("coverage", ""),
+            ("dedupe", ""),
+            ("fields", ""),
+            ("format", ""),
+            ("include_per_item", ""),
+            ("include_scoped", ""),
+            ("include_superseded", ""),
+            ("kinds_first", ""),
+            ("known_as_of", ""),
+            ("lexical_weight", ""),
+            ("literal", ""),
+            ("live", ""),
+            ("min_similarity", ""),
+            ("namespace_scope", ""),
+            ("narrow_spans", ""),
+            ("page", ""),
+            ("prefer", ""),
+            ("query", ""),
+            ("recipe", ""),
+            ("rerank", ""),
+            ("reviewed_only", ""),
+            ("rewrite", ""),
+            ("search_mode", ""),
+            ("sections", ""),
+            ("snippet_chars", ""),
+            ("tags", ""),
+            ("top_k", ""),
         ],
     ),
     (
@@ -3850,10 +3963,14 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("derived_from_complete", "label_checked"),
             ("derived_from_run", "label_checked"),
             ("labels", "label_checked"),
+            ("block_key", ""),
+            ("char_limit", ""),
+            ("content", ""),
         ],
     ),
     ("agents.connected", &[("reply_offset", "")]),
     ("assistant.feedback.list", &[("audience", "audience")]),
+    ("assistant.feedback.submit", &[("label", ""), ("note", "")]),
     (
         "blacklist.list",
         &[("reply_offset", ""), ("audience", "audience")],
@@ -4089,7 +4206,20 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         "decision.review_queue",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
-    ("delegation.list", &[("reply_offset", "")]),
+    (
+        "delegation.list",
+        &[
+            ("reply_offset", ""),
+            ("bot", ""),
+            ("cursor", ""),
+            ("limit", ""),
+            ("person", ""),
+            ("reply_chars", ""),
+            ("reply_item_offset", ""),
+            ("reply_set", ""),
+            ("scope", ""),
+        ],
+    ),
     ("entity.decide", &[("audience", "audience")]),
     (
         "entity.history",
@@ -4115,14 +4245,32 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("help.get", &[("reply_offset", "")]),
     ("help.search", &[("reply_offset", "")]),
     ("hypothesis.record", &[("audience", "audience")]),
-    ("identity.members_in", &[("reply_offset", "")]),
+    (
+        "identity.members_in",
+        &[
+            ("reply_offset", ""),
+            ("group", ""),
+            ("persons", ""),
+            ("reply_chars", ""),
+            ("reply_item_offset", ""),
+            ("reply_set", ""),
+        ],
+    ),
     (
         "inbox.list",
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     ("inbox.policy_list", &[("reply_offset", "")]),
     ("inbox.register", &[("audience", "audience")]),
-    ("insights.catalog", &[("reply_offset", "")]),
+    (
+        "insights.catalog",
+        &[
+            ("reply_offset", ""),
+            ("reply_chars", ""),
+            ("reply_item_offset", ""),
+            ("reply_set", ""),
+        ],
+    ),
     ("insights.sql_access", &[("reply_offset", "")]),
     ("instance.bundle.get_part", &[("audience", "audience")]),
     ("knowledge.composite.list", &[("reply_offset", "")]),
@@ -4161,7 +4309,22 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("knowledge.links.audit", &[("audience", "audience")]),
     (
         "knowledge.query",
-        &[("reply_offset", ""), ("audience", "audience")],
+        &[
+            ("reply_offset", ""),
+            ("audience", "audience"),
+            ("aggregates", ""),
+            ("datasets", ""),
+            ("group_by", ""),
+            ("include_per_item", ""),
+            ("joins", ""),
+            ("limit", ""),
+            ("order_by", ""),
+            ("reply_chars", ""),
+            ("reply_item_offset", ""),
+            ("reply_set", ""),
+            ("select", ""),
+            ("where", ""),
+        ],
     ),
     ("knowledge.reads", &[("reply_offset", "")]),
     (
@@ -4202,7 +4365,23 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[("reply_offset", ""), ("audience", "audience")],
     ),
     ("learnings.quality", &[("reply_offset", "")]),
-    ("live.query", &[("audience", "audience")]),
+    (
+        "live.query",
+        &[
+            ("audience", "audience"),
+            ("calls", ""),
+            ("deadline_ms", ""),
+            ("format", ""),
+            ("handle", ""),
+            ("handle_ttl_s", ""),
+            ("include_per_item", ""),
+            ("limit", ""),
+            ("max_age_s", ""),
+            ("offset", ""),
+            ("reduce", ""),
+            ("reply_chars", ""),
+        ],
+    ),
     ("live.source.approve", &[("audience", "audience")]),
     ("live.source.check", &[("audience", "audience")]),
     (
@@ -4477,7 +4656,16 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     ("skill.usage", &[("reply_offset", "")]),
     (
         "stewardship.get",
-        &[("reply_offset", ""), ("audience", "audience")],
+        &[
+            ("reply_offset", ""),
+            ("audience", "audience"),
+            ("include_per_item", ""),
+            ("reply_chars", ""),
+            ("reply_item_offset", ""),
+            ("reply_set", ""),
+            ("target_key", ""),
+            ("target_kind", ""),
+        ],
     ),
     (
         "stewardship.list",
@@ -16454,6 +16642,10 @@ pub enum ChartDroppedReason {
     TooManyCharts,
     #[serde(rename = "rows_cut")]
     RowsCut,
+    #[serde(rename = "screened")]
+    Screened,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -16525,6 +16717,19 @@ pub struct AssistantCompletion {
     pub feedback_note_chars: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantAskOutputScreenWithheld {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "block")]
+    Block,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct AssistantAskOutput {
@@ -16566,6 +16771,8 @@ pub struct AssistantAskOutput {
     pub namespaces_unread_count: Option<Integer>,
     #[serde(default = "default_assistant_ask_output_live")]
     pub live: Option<bool>,
+    #[serde(default = "default_assistant_ask_output_screen_withheld")]
+    pub screen_withheld: AssistantAskOutputScreenWithheld,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -26278,6 +26485,12 @@ pub struct CodeFilesInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_declarations: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -26304,6 +26517,7 @@ impl CodeFilesInput {
             stem: None,
             path_prefix: None,
             limit: None,
+            include_declarations: None,
             include_per_item: None,
         }
     }
@@ -26381,6 +26595,10 @@ impl CodeFilesInput {
     }
     pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
         self.limit = Some(limit.into());
+        self
+    }
+    pub fn include_declarations(mut self, include_declarations: bool) -> Self {
+        self.include_declarations = Some(include_declarations);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -41263,6 +41481,357 @@ impl ConsolidationsListInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<ConsolidationsListOutput>, crate::CallFailure> {
         client.call("consolidations.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ContentScreenOutputVerdict {
+    #[serde(rename = "pass")]
+    Pass,
+    #[serde(rename = "redact")]
+    Redact,
+    #[serde(rename = "block")]
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScreenSpanKind {
+    #[serde(rename = "email")]
+    Email,
+    #[serde(rename = "phone")]
+    Phone,
+    #[serde(rename = "card")]
+    Card,
+    #[serde(rename = "term")]
+    Term,
+    #[serde(rename = "classifier")]
+    Classifier,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ScreenSpan {
+    pub start: Integer,
+    pub end: Integer,
+    pub kind: ScreenSpanKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ContentScreenOutput {
+    pub verdict: ContentScreenOutputVerdict,
+    pub screened: bool,
+    #[serde(default = "default_content_screen_output_spans")]
+    pub spans: Vec<ScreenSpan>,
+    #[serde(default = "default_content_screen_output_redacted")]
+    pub redacted: String,
+    #[serde(default = "default_content_screen_output_revision")]
+    pub revision: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ContentScreenInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub reply_chars: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub text: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub destination: Option<String>,
+}
+impl ContentScreenInput {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            reply_chars: None,
+            org: None,
+            namespace: None,
+            text: text.into(),
+            destination: None,
+        }
+    }
+    pub fn reply_chars(mut self, reply_chars: impl Into<Integer>) -> Self {
+        self.reply_chars = Some(Some(reply_chars.into()));
+        self
+    }
+    pub fn reply_chars_null(mut self) -> Self {
+        self.reply_chars = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn destination(mut self, destination: impl Into<String>) -> Self {
+        self.destination = Some(destination.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ContentScreenOutput>, crate::CallFailure> {
+        client.call("content.screen", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScreenTermOutAction {
+    #[serde(rename = "redact")]
+    Redact,
+    #[serde(rename = "block")]
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ScreenTermOut {
+    pub term_id: String,
+    pub term: String,
+    pub action: ScreenTermOutAction,
+    pub author: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ContentScreenTermsListOutputDetectorsValue {
+    #[serde(rename = "redact")]
+    Redact,
+    #[serde(rename = "block")]
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ContentScreenTermsListOutput {
+    #[serde(default = "default_content_screen_terms_list_output_terms")]
+    pub terms: Vec<ScreenTermOut>,
+    #[serde(default = "default_content_screen_terms_list_output_detectors")]
+    pub detectors: std::collections::HashMap<String, ContentScreenTermsListOutputDetectorsValue>,
+    pub count: Integer,
+    pub revision: String,
+    #[serde(default = "default_content_screen_terms_list_output_next_after")]
+    pub next_after: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ContentScreenTermsListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub after: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub contains: Option<String>,
+}
+impl Default for ContentScreenTermsListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl ContentScreenTermsListInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            after: None,
+            limit: None,
+            contains: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn after(mut self, after: impl Into<String>) -> Self {
+        self.after = Some(after.into());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn contains(mut self, contains: impl Into<String>) -> Self {
+        self.contains = Some(contains.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ContentScreenTermsListOutput>, crate::CallFailure> {
+        client
+            .call("content.screen_terms.list", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ContentScreenTermsSetOutput {
+    pub added: Integer,
+    pub removed: Integer,
+    pub count: Integer,
+    pub revision: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ScreenTermInAction {
+    #[serde(rename = "redact")]
+    Redact,
+    #[serde(rename = "block")]
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ScreenTermIn {
+    pub term: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub action: Option<ScreenTermInAction>,
+}
+impl ScreenTermIn {
+    pub fn new(term: impl Into<String>) -> Self {
+        Self {
+            term: term.into(),
+            action: None,
+        }
+    }
+    pub fn action(mut self, action: ScreenTermInAction) -> Self {
+        self.action = Some(action);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ContentScreenTermsSetInputDetectorsValue {
+    #[serde(rename = "redact")]
+    Redact,
+    #[serde(rename = "block")]
+    Block,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ContentScreenTermsSetInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub add: Option<Vec<ScreenTermIn>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub remove: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub detectors:
+        Option<std::collections::HashMap<String, ContentScreenTermsSetInputDetectorsValue>>,
+}
+impl Default for ContentScreenTermsSetInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl ContentScreenTermsSetInput {
+    pub fn new() -> Self {
+        Self {
+            org: None,
+            add: None,
+            remove: None,
+            detectors: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    #[allow(clippy::should_implement_trait)]
+    pub fn add(mut self, add: Vec<ScreenTermIn>) -> Self {
+        self.add = Some(add);
+        self
+    }
+    pub fn remove(mut self, remove: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.remove = Some(remove.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn detectors(
+        mut self,
+        detectors: std::collections::HashMap<String, ContentScreenTermsSetInputDetectorsValue>,
+    ) -> Self {
+        self.detectors = Some(detectors);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<ContentScreenTermsSetOutput>, crate::CallFailure> {
+        client
+            .call("content.screen_terms.set", &self, options)
+            .await
     }
 }
 
@@ -165257,6 +165826,9 @@ fn default_assistant_ask_output_namespaces_unread_count() -> Option<Integer> {
 fn default_assistant_ask_output_live() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_assistant_ask_output_screen_withheld() -> AssistantAskOutputScreenWithheld {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_assistant_feedback_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -169351,6 +169923,25 @@ fn default_connection_entry_account_email() -> Option<String> {
 }
 fn default_connection_entry_scopes() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_content_screen_output_spans() -> Vec<ScreenSpan> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_content_screen_output_redacted() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_content_screen_output_revision() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_content_screen_terms_list_output_terms() -> Vec<ScreenTermOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_content_screen_terms_list_output_detectors(
+) -> std::collections::HashMap<String, ContentScreenTermsListOutputDetectorsValue> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_content_screen_terms_list_output_next_after() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_context_fetch_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

@@ -1,6 +1,6 @@
 """A consolidation run in the test process against the stores of the server under test,
-with the merge model stubbed: rows are written through `memory.set` over HTTP, and the
-handler clusters, merges and records them as a server process would."""
+with the merge model stubbed: rows are written through `memory.set` over HTTP, or by the
+test itself, and the handler clusters, merges and records them as a server process would."""
 
 from __future__ import annotations
 
