@@ -926,7 +926,8 @@ go on. Such a session says so when it starts:
 
 Where a prompt gets code pointers from a search, one that reads as a bug report (twelve
 words or more, or the vocabulary of a failure) asks the server's pick model to choose
-them; a named question asks for no pick and keeps the 2.5 s bound, whatever it reads as. The
+them; a named question asks for no pick and keeps the 2.5 s bound, whatever it reads as,
+and so does every prompt under `LOOM_PROMPT_PLAN=compact`. The
 model says one word for how sure it is. On `high` (it is confident of its first pick)
 or `medium` (one of its picks probably is the place) at most its first three results,
 which open with the picks, are sent, and none when the first is no place to edit: one
