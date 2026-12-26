@@ -195,14 +195,18 @@ def test_one_module_builds_the_client_of_another_clickhouse() -> None:
 
 def test_no_other_http_client_library_is_imported() -> None:
     """Fails when a module takes a name from a client library whose senders these
-    scans do not read, or one of the six modules that do takes another name or uses
+    scans do not read, or one of the seven modules that do takes another name or uses
     its name once more. The cloud credential refresh opens the one session its
     credential library sends with. The builder of a client for another ClickHouse names
     the session and response classes its driver sends with, where it wraps the session's
     request method, and its classifier of such a client's failures names one error class.
     The three command modules name error and message classes of the standard library's
     client and open no connection with it; the local model download names its error
-    class, which a response cut short raises through the opener the scan above holds."""
+    class, which a response cut short raises through the opener the scan above holds.
+    `knowledge.source.locate` names the base error class of the library the ClickHouse
+    driver sends with, which a streamed body that breaks once the response has opened
+    raises through the driver unwrapped, so that it answers that read 503; it opens no
+    connection."""
     found = {name: names for name, _, tree in _modules() if (names := _taken(tree))}
     assert found == {
         "server/cli/_client.py": [
@@ -230,5 +234,6 @@ def test_no_other_http_client_library_is_imported() -> None:
             "aiohttp.ClientSession",
         ],
         "server/embedding/local_models.py": ["http.client", "http.client.HTTPException"],
+        "server/knowledge/app/source_locate.py": ["aiohttp", "aiohttp.ClientError"],
         "server/llm/vertex_auth.py": ["requests.Session", "requests.Session()"],
     }
