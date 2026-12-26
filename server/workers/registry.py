@@ -1374,8 +1374,7 @@ _WORKERS: tuple[_Worker, ...] = (
         # due, and a re-check starts only with RECHECK_NEEDS_S left of the pass.
         60,
     ),
-    # Always on: a shape below the live_promotion_* thresholds is never proposed.
-    _Worker("live_promotion", "server.live.workers.promotion", None, 3600),
+    _Worker("live_promotion", "server.live.workers.promotion", "live_promotion_enabled", 3600),
 )
 
 

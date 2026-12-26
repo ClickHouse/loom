@@ -22437,11 +22437,13 @@ in ClickHouse as before.
      exists. A build that takes the kind as private but cannot approve it refuses its
      promote 503 `OVERLOADED` (`reason: "rollout_incomplete"`, a retry after 30 s), so an
      approval that reaches such a process while the fleet rolls is retried, and N
-     approves it. Postgres migration 177 builds the partial index of private candidates
-     over the four kinds online, and 178 drops the index of three: N-1's statements,
-     which spell three, imply the new index's predicate and read through it. A rollback
-     below migration 457 keeps the records and the indexes: an N-1 erasure leaves a
-     record its user wrote, which a later N's erasure of that user removes. The rollback
+     approves it. A reject such a process serves does not withdraw a spec an approval
+     of the candidate on N left pending: an admin replaces it on the Live tab. Postgres
+     migration 177 builds the partial index of private candidates over the four kinds
+     online, and 178 drops the index of three: N-1's statements, which spell three,
+     imply the new index's predicate and read through it. A rollback below migration 457
+     keeps the records and the indexes: an N-1 erasure leaves a record its user wrote,
+     which a later N's erasure of that user removes. The rollback
      removes every `live_operation` candidate before an N-1 reader starts, as for the
      other private kinds ([definition drafts](definition-drafts.md#erasure-audit-and-upgrades)),
      since N-1 lists one as an ordinary candidate. `tests/unit/test_live_proven_keep.py`,

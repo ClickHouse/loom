@@ -2297,21 +2297,23 @@ describe("DefinitionsPanel: operations proposed from proven queries", () => {
     expect(listLearnings).toHaveBeenCalledTimes(2);
   });
 
-  it("takes a draft gone from the drafts read again after an unanswered approval as approved", async () => {
+  it("says a draft gone from the drafts read again after an unanswered approval is no longer pending", async () => {
+    // Another admin's rejection also takes it out of the pending drafts: not called approved.
     const onDecided = vi.fn();
     render(<ToastViewport />);
     await showDrafts([draft()], onDecided);
     vi.mocked(reviewLearning).mockRejectedValueOnce(new DOMException("aborted", "AbortError"));
     vi.mocked(listLearnings).mockResolvedValue({ rows: [] });
     await userEvent.click(within(card()).getByRole("button", { name: "Approve" }));
-    expect(await screen.findByText(`Approved ${OP}`)).toBeInTheDocument();
+    expect(await screen.findByText(`${OP} is no longer pending`)).toBeInTheDocument();
+    expect(screen.queryByText(`Approved ${OP}`)).toBeNull();
     expect(onDecided).toHaveBeenCalledTimes(1);
     expect(screen.queryByText(MAY_STILL_RUN)).toBeNull();
   });
 
   it("shows the server's refusal as it is worded and keeps the draft", async () => {
     await showDrafts();
-    const refusal = "another reviewer is approving this draft";
+    const refusal = "another reviewer is deciding this draft";
     vi.mocked(reviewLearning).mockRejectedValueOnce(new ApiError({ status: 503, message: refusal }));
     await userEvent.click(within(card()).getByRole("button", { name: "Approve" }));
     expect(await within(card()).findByRole("alert")).toHaveTextContent(`${refusal}.`);

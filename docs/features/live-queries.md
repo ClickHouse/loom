@@ -813,7 +813,8 @@ An approval leaves the draft pending when it cannot finish:
   approve or replace that spec on the Live tab first; a draft whose source is gone is
   listed with no hash and no `golden_params`;
 - no record of the shape that the admin can read remains to take golden parameters from;
-  the draft is then listed with no hash and no `golden_params`;
+  the draft is then listed with no hash and no `golden_params`, and the draft's own
+  pending spec is withdrawn, keeping none of the values;
 - an erasure of the person who wrote the record the golden parameters come from is
   running, a retryable refusal, also when it begins while the approval sets the spec:
   the draft's own pending spec is then withdrawn, keeping none of the values. Once the
@@ -822,19 +823,22 @@ An approval leaves the draft pending when it cannot finish:
   the golden parameters since the list: a 409 `PRECONDITION_FAILED`, and listing the
   draft again shows the new values and hash;
 - the golden check or the spec's checks refuse it;
-- another admin is approving the same draft, a retryable refusal.
+- another admin is approving or rejecting the same draft, a retryable refusal.
 
 An approval that stopped after its spec was set approves that same pending spec when
-sent again, or sets it again when a newer record changed its golden parameters, and one
-sent after the operation is active marks the draft promoted with no new write. To rename
-the operation's parameters or change its title or description, approve the draft, then
-set an edited spec on the Live tab. Rejecting the draft keeps the source's spec as it is.
+sent again. When a newer record changed its golden parameters, it withdraws that spec,
+keeping none of the older values, and sets the spec again. One sent after the operation
+is active marks the draft promoted with no new write. To rename the operation's
+parameters or change its title or description, approve the draft, then set an edited
+spec on the Live tab. Rejecting the draft withdraws the spec an approval of it left
+pending, keeping none of the values, and leaves the source's approved spec as it is.
 
-| Setting                         | Default | Bounds                                                   |
-| ------------------------------- | ------- | -------------------------------------------------------- |
-| `live_promotion_min_runs`       | 10      | Runs of one shape before it is proposed, 1 to 1,000,000. |
-| `live_promotion_min_principals` | 3       | Distinct people among those runs, 1 to 100,000.          |
-| `live_promotion_window_days`    | 14      | Days of proven queries the worker counts, 1 to 365.      |
+| Setting                         | Default | Meaning                                                                  |
+| ------------------------------- | ------- | ------------------------------------------------------------------------ |
+| `live_promotion_enabled`        | true    | Runs the worker. Off, no shape is proposed; drafts can still be decided. |
+| `live_promotion_min_runs`       | 10      | Runs of one shape before it is proposed, 1 to 1,000,000.                 |
+| `live_promotion_min_principals` | 3       | Distinct people among those runs, 1 to 100,000.                          |
+| `live_promotion_window_days`    | 14      | Days of proven queries the worker counts, 1 to 365.                      |
 
 ## PromQL sources
 

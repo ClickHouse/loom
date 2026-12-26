@@ -472,11 +472,13 @@ async def approve_draft(
     it.
 
     Repeatable: an operation already in the approved spec answers that spec's digest, and
-    a spec an earlier attempt left pending is approved without being set again, or set
-    again when a newer record changed its golden parameters. A refusal leaves the draft
-    pending. The handlers run as on the Live tab, with the caller's authority, and each
-    writes the audit row its op writes: a caller who is not a namespace admin is answered
-    as for a missing draft."""
+    a spec an earlier attempt left pending is approved without being set again. When a
+    newer record changed its golden parameters, or no record remains to take them from,
+    that spec is withdrawn (`_withdraw`) before the spec is set again or the approval is
+    refused, so no older record's literals stay in it. A refusal leaves the draft pending.
+    The handlers run as on the Live tab, with the caller's authority, and each writes the
+    audit row its op writes: a caller who is not a namespace admin is answered as for a
+    missing draft."""
     if await authz.row_reach(org, namespace, Role.ADMIN) is not True:
         raise NotFoundError(f"candidate not found: {row['candidate_id']}")
     value, name, op_id = _proposed(row)
@@ -492,6 +494,7 @@ async def approve_draft(
     read_s = int(time.time())
     example = (await newest_examples(reg, {shape12})).get(shape12)
     if example is None:
+        await _withdraw_own(reg, active, value, op_id, reason="NO_RECORD")
         raise ValidationError(
             "no proven query of this shape that you can read remains on the live source to "
             "take golden parameters from"
@@ -512,7 +515,7 @@ async def approve_draft(
     # The pending spec is the draft's own: this one, or one an earlier attempt set from an
     # older record.
     own = bool(reg.pending_spec) and (
-        digest == reg.pending_spec or await _own_pending(reg, new, op_id)
+        digest == reg.pending_spec or await _own_pending(reg, active, value, op_id)
     )
     writer = {actor_subject(record.actor)}
     await _refuse_erased(reg, reg.pending_spec if own else "", op_id, read_s, writer)
@@ -522,6 +525,10 @@ async def approve_draft(
                 f"the live source's spec {reg.pending_spec[:12]} is pending on the Live tab: "
                 "approve or replace it there, then approve this draft again"
             )
+        if own and digest:
+            # Withdrawn, not replaced by the set below: a replaced spec is retired with the
+            # older record's literals as its golden parameters.
+            await _withdraw(reg, reg.pending_spec, op_id, reason="REPLACED")
         set_spec = LiveSourceSetSpecInput(org=org, namespace=namespace, name=name, spec=raw)
         stored = await handle_set_spec(set_spec)
         await _audited(live_source_set_spec, set_spec, stored)
@@ -533,6 +540,20 @@ async def approve_draft(
     approved = await handle_approve(approve)
     await _audited(live_source_approve, approve, approved)
     return approved.active_spec
+
+
+async def withdraw_draft(org: str, namespace: str, row: Mapping[str, Any]) -> None:
+    """Withdraw the spec an approval of the draft `row`, which the admin is rejecting, left
+    pending (`_withdraw`), so the Live tab never approves the rejected operation from it
+    and it keeps no record's literals; any other pending spec is left as it is. The caller
+    holds the draft's claim and read `row` under it."""
+    value, name, op_id = _proposed(row)
+    reg = await registrations.row(org, namespace, name, fresh=True)
+    if reg is None or reg.deleted or reg.source_id != value["source_id"] or not reg.pending_spec:
+        return
+    active = await specs.read(org, namespace, name, reg.active_spec)
+    if active is not None:
+        await _withdraw_own(reg, active, value, op_id, reason="REJECTED")
 
 
 async def _refuse_erased(
@@ -550,16 +571,16 @@ async def _refuse_erased(
         await refuse_erased(reg.org, reg.namespace, read_s, writer)
     except ErasureRunningError:
         if own_spec:
-            await _withdraw(reg, own_spec, op_id)
+            await _withdraw(reg, own_spec, op_id, reason=ErasureRunningError.code)
         raise
 
 
-async def _withdraw(reg: SourceRow, digest: str, op_id: str) -> None:
+async def _withdraw(reg: SourceRow, digest: str, op_id: str, *, reason: str) -> None:
     """Retire the spec `digest` an approval set pending on `reg`'s live source, with the
     golden parameters of its operation `op_id` emptied, so it is never approved and keeps
-    no literal of the writer being erased; a spec another write set pending since is left
-    as it is. The withdrawal writes an audit row of its own, with the caller as the actor
-    `_audited` names."""
+    no record's literals; a spec another write set pending since is left as it is. The
+    withdrawal writes an audit row of its own naming `reason`, with the caller as the
+    actor `_audited` names."""
     started = int(time.time())
     org, ns, name = reg.org, reg.namespace, reg.source_name
     async with registrations.writing(org, ns, wait_s=registrations.WRITE_WAIT_S):
@@ -582,30 +603,29 @@ async def _withdraw(reg: SourceRow, digest: str, op_id: str) -> None:
             "name": name,
             "digest": digest,
             "state": "retired",
-            "reason": ErasureRunningError.code,
+            "reason": reason,
         },
     )
 
 
+async def _withdraw_own(
+    reg: SourceRow, active: Spec, value: Mapping[str, Any], op_id: str, *, reason: str
+) -> None:
+    """Withdraw `reg`'s pending spec when it is the draft's own (`_own_pending`)."""
+    if reg.pending_spec and await _own_pending(reg, active, value, op_id):
+        await _withdraw(reg, reg.pending_spec, op_id, reason=reason)
+
+
 async def _audited(op: Operation, input: Any, answer: BaseModel) -> None:
     """The audit row the transport writes once `op` answers, which its handler called here
-    does not write: the op's own subject, else the input's (`audit.input_subject`), and
-    the caller as the actor (`anonymous` with no token, as the transport names one). A
-    subject that cannot be built is written as {}, as the transport writes it."""
-    try:
-        subject = (
-            op.audit_subject(input, answer.model_dump(mode="json"))
-            if op.audit_subject
-            else audit.input_subject(input)
-        )
-    except Exception:  # noqa: BLE001 — a subject that cannot be built still gets an audit row
-        subject = {}
+    does not write: the op's subject as the transport builds it (`audit.op_subject`), and
+    the caller as the actor (`anonymous` with no token, as the transport names one)."""
     await audit.emit(
         op.name,
         org=input.org,
         namespace=input.namespace,
         actor=acting_subject() or "anonymous",
-        subject=subject,
+        subject=audit.op_subject(op, input, answer.model_dump(mode="json")),
     )
 
 
@@ -626,23 +646,18 @@ def _parsed(reg: SourceRow, raw: Mapping[str, Any]) -> Spec | None:
     return None if isinstance(parsed, list) else parsed
 
 
-async def _own_pending(reg: SourceRow, new: Spec | None, op_id: str) -> bool:
-    """Whether `reg`'s pending spec is `new` but for the golden parameters of the operation
-    `op_id`: the spec an earlier approval of the draft set from an older record."""
-    if new is None:
-        return False
+async def _own_pending(reg: SourceRow, active: Spec, value: Mapping[str, Any], op_id: str) -> bool:
+    """Whether `reg`'s pending spec is the one an approval of the draft of `value` set,
+    from any record: the approved spec `active` with the draft's operation `op_id` added
+    under the golden parameters the pending spec gives it."""
     pending = await specs.read(reg.org, reg.namespace, reg.source_name, reg.pending_spec)
-    if pending is None:
+    if pending is None or op_id not in pending.operations or op_id in active.operations:
         return False
-
-    def but_golden(s: Spec) -> dict[str, Any]:
-        form = spec.canonical(s)
-        form["operations"] = [
-            {**o, "golden_params": {}} if o["id"] == op_id else o for o in form["operations"]
-        ]
-        return form
-
-    return but_golden(pending) == but_golden(new)
+    raw = spec.canonical(active)
+    golden = dict(pending.operations[op_id].golden_params)
+    raw["operations"].append({**value["operation"], "golden_params": golden})
+    parsed = _parsed(reg, raw)
+    return parsed is not None and parsed.digest == reg.pending_spec
 
 
 async def require_promoted(org: str, namespace: str, row: Mapping[str, Any]) -> None:

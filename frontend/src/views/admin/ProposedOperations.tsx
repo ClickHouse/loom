@@ -4,7 +4,8 @@
  * as a named operation. The section is drawn for an admin only, and only while a draft is
  * pending or the read failed. Approving runs the spec's golden check on the source, up to
  * 60 s, under the long bound; a call that ends without an answer reads the drafts again
- * before it says anything, since the server may have finished it.
+ * before it says anything, since the server may have finished it: a draft gone from them
+ * is no longer pending, which another admin's decision would also explain.
  */
 import { useId, useState } from "react";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
@@ -13,7 +14,7 @@ import { listLearnings, reviewLearning, type LearningEntry } from "../../api/con
 import { Alert, Panel, SectionHeading, Summary, Unavailable } from "../../components/ui";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ListState } from "../../components/ui/ListState";
-import { toast } from "../../components/Toast";
+import { toast, type ToastKind } from "../../components/Toast";
 import { refusalLine } from "../../lib/errorWords";
 import { ApiError, isLostConnection } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";
@@ -130,8 +131,8 @@ function ProposedOperation({
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
 
-  const decided = (word: string) => {
-    toast(word, "ok");
+  const decided = (word: string, kind: ToastKind = "ok") => {
+    toast(word, kind);
     onDecided();
   };
 
@@ -148,10 +149,11 @@ function ProposedOperation({
     } catch (e) {
       if (!mounted.current) return;
       if (unanswered(e)) {
-        // The server may have finished: the drafts read again say whether it did.
+        // The server may have finished: a draft gone from the drafts read again was
+        // decided, by this approval or by another admin's review meanwhile.
         const now = await reread();
         if (now !== null && !now.some((r) => r.candidate_id === row.candidate_id)) {
-          decided(`Approved ${p.id}`);
+          decided(`${p.id} is no longer pending`, "info");
           return;
         }
         if (mounted.current) setError(MAY_STILL_RUN);

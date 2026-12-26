@@ -204,10 +204,11 @@ A registration for schema checks only waits for every live replica to hold the
 
 Rollback requires a maintenance window before any older reader starts:
 
-1. Disable both `knowledge_gaps_enabled` and `knowledge_query_history_enabled`. Stop new
-   private drafting, review and source-registration requests and query-history worker
-   turns. Quiesce their queued work and every admitted model call, review, registration
-   and removal. Disabling a flag does not cancel an existing request or review.
+1. Disable `knowledge_gaps_enabled`, `knowledge_query_history_enabled` and
+   `live_promotion_enabled`. Stop new private drafting, review and source-registration
+   requests and query-history and live-promotion worker turns. Quiesce their queued work
+   and every admitted model call, review, registration and removal. Disabling a flag does
+   not cancel an existing request or review.
 2. Let those operations finish or terminate, then settle their uncertain server sends
    and retained writer leases through their bounds. Do not clean the tables while an
    admitted operation can still write a candidate, decision or registration.
@@ -261,17 +262,24 @@ ordinary memory read. The approval is refused while an erasure of the record's w
 unfinished or has finished since that read: it asks before `set_spec` and again once the
 spec is stored. On a refusal the candidate's own pending spec, one this approval set
 included, is withdrawn rather than approved: its rows are retired with the operation's
-golden parameters emptied, and a `live.source.spec_withdrawn` audit row names its digest,
-with the admin as the actor. A withdrawal that cannot be written answers its own
-retryable refusal and leaves the spec pending with the values, approvable on the Live
-tab, until an approval of the candidate refused for the same erasure withdraws it. So
-the review approves a spec only with values stored before any erasure of their writer
-began; from then on they are spec content, which no user erasure reaches. A spec pending
-under another digest refuses rather than being replaced; the candidate's own pending
-spec is approved without a second `set_spec`, or set again when a newer record changed
-its golden parameters, and an operation already active needs no write. The review then
-marks the candidate promoted only while the active spec still holds the operation. Any
-refusal leaves the candidate pending. `destination` is refused.
+golden parameters emptied, and a `live.source.spec_withdrawn` audit row names its digest
+and the reason, with the admin as the actor. So the review approves a spec only with
+values stored before any erasure of their writer began; from then on they are spec
+content, which no user erasure reaches. A spec pending under another digest refuses
+rather than being replaced. The candidate's own pending spec is approved without a
+second `set_spec` while the newest record still gives its values; when a newer record
+changed them it is withdrawn the same way before the spec is set again, and when no
+record remains, before the refusal. Rejecting the candidate withdraws it too. An
+operation already active needs no write. The review then marks the candidate promoted
+only while the active spec still holds the operation. Any refusal leaves the candidate
+pending. `destination` is refused.
+
+A spec the candidate left pending, after a failed golden check or a withdrawal that
+could not be written (which answers its own retryable refusal), keeps its values until
+the candidate is approved or rejected again, also after their writer's erasure finishes:
+once that writer's records are gone, an approval takes another record's values or finds
+none, and withdraws it. Approved or replaced on the Live tab before that, it is approved
+with the values, or retired with them, as any spec there.
 
 After approval the operation is spec content the approving admin read and approved, in
 `loom.live_specs`, its golden parameters included; the candidate follows the learnings

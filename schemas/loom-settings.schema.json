@@ -5717,6 +5717,11 @@
           "type": "string",
           "description": "Comma-separated hostnames or IP literals, no port, that a live source may reach on a loopback or private address (never a link-local or instance-metadata address)."
         },
+        "live_promotion_enabled": {
+          "default": true,
+          "type": "boolean",
+          "description": "Run the live_promotion worker, which proposes the statement shapes past the live_promotion_* thresholds as named operations. Off, no shape is proposed; the drafts already proposed can still be reviewed."
+        },
         "live_promotion_min_principals": {
           "default": 3,
           "maximum": 100000,

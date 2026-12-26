@@ -4645,6 +4645,10 @@ class LiveSettings(BaseModel):
     # Distinct values of one admin-selected column that join its table's schema card. A
     # column with more is left out of the index. Zero turns the value index off.
     live_value_index_max_values: Annotated[int, LIVE] = Field(default=1000, ge=0, le=100_000)
+    # Run the live_promotion worker, which proposes the statement shapes past the
+    # live_promotion_* thresholds as named operations. Off, no shape is proposed; the drafts
+    # already proposed can still be reviewed.
+    live_promotion_enabled: bool = True
     # Proven-query runs of one statement shape on a live source, within
     # live_promotion_window_days, before Loom proposes the shape as a named operation for
     # a namespace admin to approve.
@@ -11549,7 +11553,8 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # parameters are read four live sources at a time (`proven.SERVED_SOURCES_AT_ONCE`):
     # for each, up to four reads (its registration, the label scope, the newest keys of
     # the drafts' statement shapes and those records), about memory.get's 25 ms each.
-    # Priced as two such rounds, eight live sources, on the list's 80 ms. Not measured.
+    # Priced as two such rounds on the list's 80 ms, so it assumes the page's drafts name
+    # at most eight live sources; each four more add a round. Not measured.
     "learnings.list": {"live_operation": 300},
     # "org_wide": an org admin's rollup under the Postgres authority: one aggregate over
     # the org's candidates of the kinds it counts, an index-only scan (of
@@ -11562,9 +11567,11 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "rewrite": a curator draft's rewrite, which holds one `memory.set` of the reviewer's
     # text: that op's 250 ms on the review's 150 ms. "live_operation": a proposed live
     # operation's promote, which holds `live.source.set_spec` and `live.source.approve`, its
-    # golden check included: those ops' 1,000 ms and 65,000 ms on the review's 150 ms. Not
-    # measured.
-    "learnings.review": {"live_operation": 66150, "rewrite": 400},
+    # golden check included: those ops' 1,000 ms and 65,000 ms on the review's 150 ms.
+    # "live_operation_reject": its reject, which reads its live source's registration and
+    # two specs and may withdraw the pending spec under the registration lease: about ten
+    # statements of memory.get's 25 ms on the review's 150 ms. Not measured.
+    "learnings.review": {"live_operation": 66150, "live_operation_reject": 400, "rewrite": 400},
     # "code_links": a served row names an indexed repository, so the code links of the rows
     # were read last, within 250 ms (`code_state.WITHIN_S`). Priced as that wait on top of
     # the op's largest shape it can follow: "audited" here, the base budget for memory.list,

@@ -312,7 +312,7 @@ async def handle_learnings_review(
     parameters it showed, and adds its operation with those parameters to the live
     source's approved spec, then approves the new spec, its golden check included, before
     the draft is marked promoted; it takes no `destination`. A refused approval leaves the
-    draft pending.
+    draft pending. Rejecting one first withdraws the spec an approval of it left pending.
     """
     from fastapi import HTTPException
 
@@ -342,8 +342,12 @@ async def handle_learnings_review(
         # Past the caller's reach on the candidate and before its claim: the candidate
         # stays pending, whatever the destination.
         await refuse_non_person(input.org, input.namespace)
-        if row.get("source_kind") == LIVE_OPERATION_DRAFT_KIND:
-            await _approve_operation(input)
+    if (
+        row is not None
+        and row.get("source_kind") == LIVE_OPERATION_DRAFT_KIND
+        and input.decision in ("promote", "reject")
+    ):
+        await _settle_operation(input)
     if row is not None and row.get("source_kind") in PRIVATE_CANDIDATE_KINDS:
         from server.core import leases
         from server.core.errors import OverloadedError
@@ -370,24 +374,31 @@ async def handle_learnings_review(
     return await _review(input, row)
 
 
-async def _approve_operation(input: LearningsReviewInput) -> None:
-    """Approve a proposed live operation into its live source's spec, before the review's
-    private claim and writer fence: the approval runs the golden check, which outlasts
-    both, under a claim of its own sized from that check's bound. A draft another review
-    promoted or removed meanwhile is left to the review, which answers for it."""
+async def _settle_operation(input: LearningsReviewInput) -> None:
+    """Settle a proposed live operation's place in its live source's spec before the
+    review's private claim and writer fence, under a claim of its own sized from the
+    golden check's bound: a promote approves the operation into the spec, its golden check
+    included, which outlasts both; a reject withdraws the spec an approval of the draft
+    left pending (`proven.withdraw_draft`). A draft another review decided or removed
+    meanwhile is left to the review, which answers for it."""
     from server.core import leases
     from server.core.errors import OverloadedError
-    from server.live.app.proven import approve_draft, draft_claim_ttl_s
+    from server.live.app.proven import approve_draft, draft_claim_ttl_s, withdraw_draft
 
-    if input.destination is not None:
+    promote = input.decision == "promote"
+    if promote and input.destination is not None:
         raise ValidationError("a proposed live operation is approved into its live source's spec")
-    note_budget_shape("live_operation")
+    note_budget_shape("live_operation" if promote else "live_operation_reject")
     claim = f"live.draft/{input.org}/{input.namespace}/{input.candidate_id}"
     async with leases.holding(claim, ttl_s=draft_claim_ttl_s()) as held:
         if not held:
-            raise OverloadedError("another reviewer is approving this draft", retry_after_s=1)
+            raise OverloadedError("another reviewer is deciding this draft", retry_after_s=1)
         row = await learnings_repo.find_candidate(input.org, input.namespace, input.candidate_id)
-        if row is not None and row.get("status") != "promoted" and row.get("proposed_value"):
+        if row is None or not row.get("proposed_value"):
+            return
+        if not promote:
+            await withdraw_draft(input.org, input.namespace, row)
+        elif row.get("status") != "promoted":
             await approve_draft(
                 input.org, input.namespace, row, approved_sha256=input.approved_sha256
             )

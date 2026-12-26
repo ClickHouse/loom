@@ -5,7 +5,9 @@ parameters of the shape's newest surviving record the reviewer read, by the hash
 `learnings.list` served with them, before the review's private claim and writer fence:
 the golden check outlasts both. Each handler's audit row is written as its op writes it.
 The approval repeats safely, resumes or replaces the spec it left pending, never replaces
-another pending spec, and leaves the draft pending on any refusal."""
+another pending spec, and leaves the draft pending on any refusal. A spec it left pending
+is withdrawn, its golden parameters emptied, when it is replaced, when no record remains
+and when the draft is rejected."""
 
 from __future__ import annotations
 
@@ -243,6 +245,26 @@ def _review(w: World, golden: str = "checkout", **fields: Any) -> LearningsRevie
             "approved_sha256": _sha(w, golden),
         }
         | fields
+    )
+
+
+def _reject() -> LearningsReviewInput:
+    """A reject of the draft."""
+    return LearningsReviewInput(org="acme", namespace="team", candidate_id=CID, decision="reject")
+
+
+def _withdrawal(digest: str, reason: str) -> tuple[str, dict[str, Any]]:
+    """The audit row of the withdrawal of the spec `digest` for `reason`."""
+    return (
+        "live.source.spec_withdrawn",
+        {
+            "org": "acme",
+            "namespace": "team",
+            "name": "events",
+            "digest": digest,
+            "state": "retired",
+            "reason": reason,
+        },
     )
 
 
@@ -589,7 +611,8 @@ async def test_a_newer_record_replaces_the_spec_it_left_pending(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when a retry is refused for the draft's own pending spec once a newer record
-    changed its golden parameters, or approves the older record's values."""
+    changed its golden parameters, approves the older record's values, or retires the
+    spec it replaces with them."""
     await _ready(world)
     approve, failed = proven.handle_approve, []
 
@@ -610,9 +633,9 @@ async def test_a_newer_record_replaces_the_spec_it_left_pending(
     head = world.store.rows[-1]
     assert head["active_spec"] == _digest(_with_operation(world, "billing")) != first
     assert dict((await _active(world)).operations[OP].golden_params) == {"p1": "billing"}
-    # The older pending spec was retired by the set that replaced it.
-    states = [r["state"] for r in world.store.specs if r["spec_digest"] == first]
-    assert states[-1] == "retired"
+    # The older pending spec was withdrawn before the set, keeping none of its values.
+    _assert_emptied(world, first)
+    assert _withdrawal(first, "REPLACED") in world.audited
 
 
 async def test_promoting_twice_adds_one_operation(world: World) -> None:
@@ -647,7 +670,7 @@ async def test_two_reviewers_at_once_approve_once(world: World) -> None:
     outcomes = sorted([first, second], key=lambda o: isinstance(o, BaseException))
     assert not isinstance(outcomes[0], BaseException) and outcomes[0].new_status == "promoted"
     assert isinstance(outcomes[1], OverloadedError)
-    assert "another reviewer is approving this draft" in outcomes[1].message
+    assert "another reviewer is deciding this draft" in outcomes[1].message
     assert len(world.checked) == 1 and world.store.rows[-1]["check_state"] == "ready"
 
 
@@ -755,21 +778,11 @@ async def test_an_erasure_that_begins_while_the_spec_is_set_withdraws_it(
         "live.source.set_spec",
         "live.source.spec_withdrawn",
     ]
-    assert world.audited[-1][1] == {
-        "org": "acme",
-        "namespace": "team",
-        "name": "events",
-        "digest": digest,
-        "state": "retired",
-        "reason": "ERASURE_RUNNING",
-    }
+    assert world.audited[-1] == _withdrawal(digest, "ERASURE_RUNNING")
 
 
-def _assert_withdrawn(w: World, digest: str) -> None:
-    """The spec `digest` is retired unapproved, its operation's golden parameters emptied,
-    and the draft is pending."""
-    head = w.store.rows[-1]
-    assert (head["active_spec"], head["pending_spec"]) == (DIGEST, "")
+def _assert_emptied(w: World, digest: str) -> None:
+    """The spec `digest` is retired, its operation's golden parameters emptied."""
     stored = [r for r in w.store.specs if r["spec_digest"] == digest]
     assert stored and stored[-1]["state"] == "retired"
     [*_, operation] = [r for r in stored if r["operation"] == OP]
@@ -777,6 +790,14 @@ def _assert_withdrawn(w: World, digest: str) -> None:
         "retired",
         {},
     )
+
+
+def _assert_withdrawn(w: World, digest: str) -> None:
+    """The spec `digest` is retired unapproved, its operation's golden parameters emptied,
+    and the draft is pending."""
+    head = w.store.rows[-1]
+    assert (head["active_spec"], head["pending_spec"]) == (DIGEST, "")
+    _assert_emptied(w, digest)
     assert w.checked == [] and w.draft()["status"] == "pending"
 
 
@@ -789,7 +810,7 @@ async def test_a_spec_a_withdrawal_left_pending_is_withdrawn_by_the_next_refusal
     monkeypatch.setattr(gaps, "erasure_since", _writer_erased_after(2))
     withdraw = proven._withdraw
 
-    async def busy(*_: Any) -> None:
+    async def busy(*_: Any, **__: Any) -> None:
         raise OverloadedError("live sources are being changed", retry_after_s=1)
 
     monkeypatch.setattr(proven, "_withdraw", busy)
@@ -843,6 +864,78 @@ async def test_a_failed_golden_check_leaves_the_draft_pending(world: World) -> N
     assert e.value.extra["reason"] == "check_failed"
     head = world.store.rows[-1]
     assert head["active_spec"] == DIGEST and head["pending_spec"] == _digest(_with_operation(world))
+    assert world.draft()["status"] == "pending"
+
+
+async def _left_pending(w: World) -> str:
+    """The digest of the spec a promote whose golden check failed left pending."""
+    w.check_ok = False
+    with pytest.raises(ValidationError):
+        await learnings.handle_learnings_review(_review(w))
+    w.check_ok = True
+    digest = _digest(_with_operation(w))
+    assert w.store.rows[-1]["pending_spec"] == digest
+    w.audited.clear()
+    return digest
+
+
+async def test_rejecting_the_draft_withdraws_the_spec_it_left_pending(world: World) -> None:
+    """Fails when a rejected draft leaves its own pending spec, holding a person's literals
+    as golden parameters, for the Live tab to approve the operation the admin rejected."""
+    await _ready(world)
+    digest = await _left_pending(world)
+    out = await learnings.handle_learnings_review(_reject())
+    assert out.new_status == "rejected" and world.draft()["status"] == "rejected"
+    head = world.store.rows[-1]
+    assert (head["active_spec"], head["pending_spec"]) == (DIGEST, "")
+    _assert_emptied(world, digest)
+    assert world.audited == [_withdrawal(digest, "REJECTED")]
+
+
+async def test_rejecting_the_draft_leaves_a_spec_another_write_set_pending(
+    world: World,
+) -> None:
+    await _ready(world)
+    raw = copy.deepcopy(RAW)
+    raw["operations"][1]["title"] = "One error"
+    other = (await handlers.handle_set_spec(_set(raw))).digest
+    written = (len(world.store.rows), len(world.store.specs))
+    out = await learnings.handle_learnings_review(_reject())
+    assert out.new_status == "rejected"
+    assert world.store.rows[-1]["pending_spec"] == other
+    assert (len(world.store.rows), len(world.store.specs)) == written
+    assert world.audited == []
+
+
+async def test_a_reject_is_held_to_its_priced_shape(world: World) -> None:
+    """Fails when a reject that reads the live source and may withdraw its pending spec is
+    held to the review's base budget, or to the promote's."""
+    await _ready(world)
+    token = budget_shape_var.set("")
+    try:
+        await learnings.handle_learnings_review(_reject())
+        assert current_budget_shape() == "live_operation_reject"
+        assert (
+            declared_budget_ms("learnings.review", OP_BUDGETS_P99_MS["learnings.review"])
+            == (OP_SHAPE_BUDGETS_P99_MS["learnings.review"]["live_operation_reject"])
+        )
+    finally:
+        budget_shape_var.reset(token)
+
+
+async def test_no_surviving_record_withdraws_the_spec_it_left_pending(world: World) -> None:
+    """Fails when the draft's own pending spec keeps the literals of a record that is gone,
+    an erased writer's among them, once no record remains to approve it from."""
+    await _ready(world)
+    digest = await _left_pending(world)
+    world.records = [_record(f"proven_query:events:{SHAPE}:c", "src-old", "billing")]
+    with pytest.raises(ValidationError) as e:
+        await learnings.handle_learnings_review(_review(world))
+    assert "no proven query of this shape that you can read remains" in e.value.message
+    head = world.store.rows[-1]
+    assert (head["active_spec"], head["pending_spec"]) == (DIGEST, "")
+    _assert_emptied(world, digest)
+    assert world.audited == [_withdrawal(digest, "NO_RECORD")]
     assert world.draft()["status"] == "pending"
 
 
