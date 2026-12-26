@@ -1,11 +1,10 @@
 // The namespaces an Ask AI answer reads besides its home one, as Ask AI's picker and a
 // namespace's Answers tab offer them: only what the caller reads (`namespace.list_mine` and
 // `collection.list`), collections apart from the other kinds, each named as the Library
-// names it. Pure.
+// names it. Pure, but for the bus a settings save tells (`settingsSaved`).
 import type { CollectionEntry, MyNamespaceEntry } from "../api";
-import { ANSWER_SET_READS, ANSWER_SET_READS_DEFAULT, type HomeKind } from "./answerSetWords";
+import { ANSWER_SET_READS, ANSWER_SET_READS_DEFAULT } from "./answerSetWords";
 import { collectionTitle, looksRepeated, rowTitle } from "./collections";
-import { ApiError } from "./errors";
 import { isCollectionName } from "./namespace";
 
 /** A namespace the caller reads, as a checklist lists it: its name, the title the Library
@@ -26,9 +25,6 @@ export interface PickerListing {
   groups: PickerGroup[];
   listed: Set<string>;
 }
-
-/** Whether `home` is a collection or a namespace, for the lines that name it. */
-export const homeKind = (home: string): HomeKind => (isCollectionName(home) ? "collection" : "namespace");
 
 /** Every namespace the caller reads, one entry per name: each collection `collection.list`
  *  serves (every page), which also holds those reached through a parent, a group or
@@ -129,9 +125,23 @@ export function filtered(
   return groups.map((g) => ({ ...g, names: g.names.filter(holds) })).filter((g) => g.names.length > 0);
 }
 
-/** The limit a refusal of too many namespaces names (422 `namespaces_over_limit`: an ask's
- *  set, or a default set written); null for any other error. */
-export function overLimit(e: unknown): number | null {
-  if (!(e instanceof ApiError) || e.detail.reason !== "namespaces_over_limit") return null;
-  return typeof e.detail.limit === "number" ? e.detail.limit : null;
+// The bus that tells a view a namespace's or a collection's settings were written in this
+// tab, so one that keeps them read (Ask AI's answer set) reads them again. A settings save
+// (`saveFields`) calls it once the server answered the write.
+
+type Listener = (org: string, namespace: string) => void;
+
+const listeners = new Set<Listener>();
+
+/** Tell every listener that the settings of `namespace` in `org` were written. */
+export function settingsSaved(org: string, namespace: string): void {
+  for (const listener of listeners) listener(org, namespace);
+}
+
+/** Call `listener` after each settings write in this tab; returns the unsubscribe. */
+export function onSettingsSaved(listener: Listener): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }

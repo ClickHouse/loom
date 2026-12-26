@@ -7,7 +7,15 @@ import { AnswerSetChecklist } from "../../components/AnswerSetChecklist";
 import { CHIP_OUTLINE_CLASS } from "../../components/ui/Chip";
 import { PopoverTrigger } from "../../components/ui/Menu";
 import { Tip } from "../../components/ui/Tooltip";
-import { chipLabel, chosenFor, homeKind, pickerGroups, preselected, readNames, titlesOf } from "../../lib/answerSet";
+import {
+  chipLabel,
+  chosenFor,
+  onSettingsSaved,
+  pickerGroups,
+  preselected,
+  readNames,
+  titlesOf,
+} from "../../lib/answerSet";
 import {
   ANSWER_SET_HOME,
   ANSWER_SET_HOME_ONLY,
@@ -16,10 +24,11 @@ import {
   ANSWER_SET_READ_FAILED,
   ANSWER_SET_TOO_MANY,
   ANSWER_SET_USE_DEFAULT,
+  homeKind,
 } from "../../lib/answerSetWords";
 import { useDock } from "../../lib/assistantDock";
 import { type EveryCollection, sharedEveryCollection } from "../../lib/collectionPlaces";
-import { onSettingsSaved } from "../../lib/settingsSaved";
+import { COLLECTIONS_LISTED } from "../../lib/collections";
 import { sharedMine } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
 import { sendsChosen, setChosen, useChat } from "./chatStore";
@@ -177,7 +186,7 @@ export function AnswerSetPicker({ home }: { home: string }) {
             </Button>
           </>
         ) : tooMany ? (
-          <p className="m-0 text-xs text-text-muted">{ANSWER_SET_TOO_MANY}</p>
+          <p className="m-0 text-xs text-text-muted">{ANSWER_SET_TOO_MANY(COLLECTIONS_LISTED)}</p>
         ) : chosen === null ? (
           <p className="m-0 text-xs text-text-muted">{ANSWER_SET_LOADING}</p>
         ) : (

@@ -1,5 +1,7 @@
 import {
+  lazy,
   memo,
+  Suspense,
   useDeferredValue,
   useEffect,
   useId,
@@ -28,7 +30,6 @@ import { hasOwnReach } from "../lib/role";
 import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
 import { joinsThroughCreator } from "../lib/joinActions";
 import { MembersDialog } from "../flows/MembersDialog";
-import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { SqlAccessDialog } from "../flows/SqlAccessLine";
 import { GuideDialog } from "../flows/GuideDialog";
 import { COLLECTION_PREFIX, NAMESPACE_NAME, isCollectionName, isPersonalCollection } from "../lib/namespace";
@@ -58,6 +59,11 @@ import { PageContainer } from "../layout/PageContainer";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { oneOf } from "../lib/oneOf";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
+
+// The settings dialog pulls in its tabs' forms; its chunk loads on its first open.
+const NamespaceSettingsDialog = lazy(() =>
+  import("../flows/NamespaceSettingsDialog").then((m) => ({ default: m.NamespaceSettingsDialog })),
+);
 
 const isCodeKind = (kind: string | undefined) => kind === "code";
 const isTrackerKind = (kind: string | undefined) => kind === "qa" || kind === "tracker";
@@ -760,17 +766,19 @@ export function Browse() {
         />
       )}
       {settingsNs && (
-        <NamespaceSettingsDialog
-          open={true}
-          onOpenChange={(v) => {
-            if (!v) {
-              setSettingsNs(null);
-              load();
-            }
-          }}
-          org={identity.org}
-          namespace={settingsNs}
-        />
+        <Suspense fallback={null}>
+          <NamespaceSettingsDialog
+            open={true}
+            onOpenChange={(v) => {
+              if (!v) {
+                setSettingsNs(null);
+                load();
+              }
+            }}
+            org={identity.org}
+            namespace={settingsNs}
+          />
+        </Suspense>
       )}
       {sqlAccessNs && (
         <SqlAccessDialog

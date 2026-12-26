@@ -12,8 +12,7 @@ import { announceAssistant } from "../../lib/assistantDockRuntime";
 import { fmtDuration } from "../../lib/duration";
 import { useStore } from "../../lib/state";
 import { usd } from "../../lib/usd";
-import { homeKind } from "../../lib/answerSet";
-import { ANSWER_READ_HOME_ONLY, ANSWER_SET_UNREAD } from "../../lib/answerSetWords";
+import { ANSWER_READ_HOME_ONLY, ANSWER_SET_UNREAD, homeKind } from "../../lib/answerSetWords";
 import { AnswerText, citationKey, citationNumbers, numberedCitations } from "./AnswerText";
 import { CodeBlock } from "./CodeBlock";
 import {

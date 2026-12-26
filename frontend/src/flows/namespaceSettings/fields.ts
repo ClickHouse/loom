@@ -10,15 +10,14 @@ import {
   type OptOutEntry,
   type SharedSettingsFields,
 } from "../../api";
-import { overLimit } from "../../lib/answerSet";
-import { ANSWER_SET_LIMIT } from "../../lib/answerSetWords";
+import { settingsSaved } from "../../lib/answerSet";
+import { ANSWER_SET_LIMIT, overLimit } from "../../lib/answerSetWords";
 import { ApiError, errorRequestId } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { commaEntries } from "../../lib/format";
 import { isRecord } from "../../lib/guards";
 import { requireApplied } from "../../lib/notApplied";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { settingsSaved } from "../../lib/settingsSaved";
 import type { SettingsSubject, SettingsTab } from "./tabs";
 
 /** How a row is set: a date, a list of names typed or a checklist of the namespaces the

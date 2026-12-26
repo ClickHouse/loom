@@ -83,9 +83,7 @@ function storedKeys(): string[] {
 export function forgetAssistantConversations(): void {
   bumpEpoch();
   try {
-    for (const k of storedKeys()) localStorage.removeItem(k);
-    localStorage.removeItem(INDEX_KEY);
-    localStorage.removeItem(SETS_KEY);
+    for (const k of [...storedKeys(), INDEX_KEY, SETS_KEY]) localStorage.removeItem(k);
   } catch {
     /* refused: nothing stored */
   }

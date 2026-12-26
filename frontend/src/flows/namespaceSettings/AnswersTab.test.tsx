@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import type { CollectionEntry, MyNamespaceEntry, NamespaceInfo } from "../../api";
 import { ANSWERS_TAB_TOO_MANY } from "../../lib/answerSetWords";
+import { COLLECTIONS_LISTED } from "../../lib/collections";
 import { ROLLOUT_LINE } from "../../lib/errorWords";
 import { invalidateShared } from "../../lib/sharedReads";
 import { useStore } from "../../lib/state";
@@ -172,7 +173,7 @@ describe("the Answers tab", () => {
     // Every page names a next one: the stored collection may sit past the last page read.
     collections = async () => json({ collections: [], next_cursor: "more" });
     await tab(NAMESPACE, { ...INFO, assistant_default_namespaces: ["col-past", "elsewhere"] });
-    expect(field()).toHaveTextContent(ANSWERS_TAB_TOO_MANY);
+    expect(field()).toHaveTextContent(ANSWERS_TAB_TOO_MANY(COLLECTIONS_LISTED));
     expect(box("col-past")).toBeChecked();
     expect(box("elsewhere (not in your namespaces)")).toBeChecked();
   });

@@ -7,14 +7,13 @@ import {
   chipLabel,
   chosenFor,
   filtered,
-  homeKind,
   nameLabel,
-  overLimit,
   pickerGroups,
   preselected,
   readNames,
   titlesOf,
 } from "./answerSet";
+import { homeKind, overLimit } from "./answerSetWords";
 import { repeatedLooks } from "./collections";
 import { ApiError } from "./errors";
 

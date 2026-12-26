@@ -17,6 +17,7 @@ import {
   ANSWERS_TAB_TOO_MANY,
 } from "../../lib/answerSetWords";
 import { useEveryCollection } from "../../lib/collectionPlaces";
+import { COLLECTIONS_LISTED } from "../../lib/collections";
 import { commaEntries } from "../../lib/format";
 import { isCollectionName } from "../../lib/namespace";
 import { useStore } from "../../lib/state";
@@ -222,7 +223,9 @@ function ChecklistControl({ field, subject, info, admin, text, edit, disabled }:
         <p className="m-0 text-xs text-text-muted">{ANSWER_SET_LOADING}</p>
       ) : (
         <>
-          {collections.truncated && <p className="m-0 text-xs text-text-muted">{ANSWERS_TAB_TOO_MANY}</p>}
+          {collections.truncated && (
+            <p className="m-0 text-xs text-text-muted">{ANSWERS_TAB_TOO_MANY(COLLECTIONS_LISTED)}</p>
+          )}
           <AnswerSetChecklist
             groups={groups}
             titles={titles}
