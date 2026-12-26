@@ -16,9 +16,10 @@ value, its first non-null `anyOf` branch, or a value of its type within its boun
 string with a `pattern` that the typed value does not match takes "" when the pattern
 admits it and needs an example otherwise, and so does a request a model validator
 refuses: the generator never guesses, and its stop names each remedy. Every entry of
-`EXAMPLES`, `BASES` and `COMPANIONS` names an op with a contract and fields it has, and an
-`EXAMPLES` entry never shadows a field's own examples. Every request is validated by the
-op's input model and the answer by its output model before the file is written.
+`EXAMPLES` and `BASES` names an op with a contract and fields it has, and an `EXAMPLES`
+entry never shadows a field's own examples; every `COMPANIONS` field is one an op with a
+contract has, and each op that has it has its companions. Every request is validated by
+the op's input model and the answer by its output model before the file is written.
 
     python scripts/codegen/contract_vectors.py          # rewrite the file
     python scripts/codegen/contract_vectors.py --check  # exit 1 when it is stale
@@ -138,15 +139,19 @@ EXAMPLES: Mapping[str, Mapping[str, tuple[Any, ...]]] = {
     },
 }
 _TIMES = {"date-time": "2001-02-03T04:05:06Z", "date": "2001-02-03", "time": "04:05:06"}
-# The remedies a stop names: for a value the generator cannot make up, in a request and in
-# an answer, and for a request a model validator refuses, which names no field.
-_VALUE_FIX = "Field(examples=[...]) on the field, or an EXAMPLES entry for its request field"
-_ANSWER_VALUE_FIX = "Field(examples=[...]) on the field"
+# The remedies a stop names: for a request a model validator refuses, which names no field,
+# and for a value the generator cannot make up (`_value_fix`).
 _VALIDATOR_FIX = (
     "a model validator refused it: name the field it needs beside the request's field in "
     "COMPANIONS, or in BASES where it takes exactly one of several; or give a value with "
-    + _VALUE_FIX
 )
+
+
+def _value_fix(*, request: bool) -> str:
+    """The remedies for a value the generator cannot make up: an example on the field, or
+    for a request, one in `EXAMPLES` for the request field that holds it."""
+    on_field = "Field(examples=[...]) on the field"
+    return f"{on_field}, or an EXAMPLES entry for its request field" if request else on_field
 
 
 class _Cycle(Exception):
@@ -158,7 +163,7 @@ class _Values:
 
     def __init__(self, op: str, schema: dict[str, Any], *, request: bool) -> None:
         self.op, self.defs = op, schema.get("$defs", {})
-        self.fix = _VALUE_FIX if request else _ANSWER_VALUE_FIX
+        self.fix = _value_fix(request=request)
 
     def of(self, node: dict[str, Any], path: str, seen: tuple[str, ...] = ()) -> Any:
         if node.get("examples"):
@@ -247,13 +252,12 @@ def _refused(op: Operation, what: str, error: ValidationError, *, request: bool)
     """The stop for a generated value the op's model refuses, naming the op, where the
     model refused it and each remedy: a value for the field it names, or, for a model
     validator's refusal, which names none, the declarations of the field it needs."""
-    first = error.errors()[0]
+    first, value = error.errors()[0], _value_fix(request=request)
     stop = f"{op.name}: {what} is refused"
     if first["loc"]:
         where = ".".join(map(str, first["loc"]))
-        fix = f"give {where} a value: {_VALUE_FIX if request else _ANSWER_VALUE_FIX}"
-        return SystemExit(f"{stop} at {where} ({first['msg']}); {fix}")
-    fix = _VALIDATOR_FIX if request else f"give the fields it reads a value: {_ANSWER_VALUE_FIX}"
+        return SystemExit(f"{stop} at {where} ({first['msg']}); give {where} a value: {value}")
+    fix = _VALIDATOR_FIX + value if request else f"give the fields it reads a value: {value}"
     return SystemExit(f"{stop} ({first['msg']}); {fix}")
 
 
@@ -314,12 +318,14 @@ def check_declarations(pinned: Sequence[Operation]) -> None:
     or a field its op does not have, at an `EXAMPLES` entry for a field whose schema holds
     examples of its own, and at a `COMPANIONS` field no op with a contract has, or one
     whose companion an op holding it lacks."""
-    props = {op.name: op.input_model.model_json_schema()["properties"] for op in pinned}
+    props: dict[str, dict[str, Any]] = {
+        op.name: op.input_model.model_json_schema()["properties"] for op in pinned
+    }
 
     def fields(table: str, name: str) -> dict[str, Any]:
         if name not in props:
             raise SystemExit(f"{table}: {name} is no op with a contract")
-        return dict(props[name])
+        return props[name]
 
     for name, entry in EXAMPLES.items():
         have = fields("EXAMPLES", name)
@@ -331,7 +337,7 @@ def check_declarations(pinned: Sequence[Operation]) -> None:
     for name, bases in BASES.items():
         have = fields("BASES", name)
         for field, base in bases.items():
-            for named in [*([] if field == OTHER_FIELDS else [field]), *base]:
+            for named in base if field == OTHER_FIELDS else (field, *base):
                 if named not in have:
                     raise SystemExit(f"BASES: {name} has no field {named}")
     for field, companions in COMPANIONS.items():

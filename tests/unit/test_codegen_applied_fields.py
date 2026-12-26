@@ -101,13 +101,14 @@ def test_a_field_a_current_server_names_for_role_is_left_unchecked() -> None:
 @pytest.mark.parametrize(
     ("entry", "error"),
     [
-        ({"memory.list": frozenset({"prefix"})}, "memory.list is no op with a contract"),
-        ({"memory.set": frozenset({"agent"})}, "memory.set has no field agent"),
-        ({"memory.set": frozenset({"labels"})}, "APPLIED_FIELDS checks memory.set labels"),
+        ({"memory.list": {"prefix": "why"}}, "memory.list is no op with a contract"),
+        ({"memory.set": {"agent": "why"}}, "memory.set has no field agent"),
+        ({"memory.set": {"labels": "why"}}, "APPLIED_FIELDS checks memory.set labels"),
+        ({"memory.set": {"wait_for_verdict": ""}}, "memory.set wait_for_verdict gives no reason"),
     ],
 )
-def test_an_unchecked_field_is_a_contract_field_no_row_checks(
-    monkeypatch: pytest.MonkeyPatch, entry: dict[str, frozenset[str]], error: str
+def test_an_unchecked_field_is_a_contract_field_no_row_checks_with_a_reason(
+    monkeypatch: pytest.MonkeyPatch, entry: dict[str, dict[str, str]], error: str
 ) -> None:
     monkeypatch.setattr(server_table, "UNCHECKED_CONTRACT_FIELDS", entry)
     with pytest.raises(ValueError, match=f"UNCHECKED_CONTRACT_FIELDS: {error}"):

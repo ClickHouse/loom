@@ -617,18 +617,25 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
 }
 
 # The fields of an op with a contract that no SDK checks, though a server a release behind
-# names each in `ignored_args`: what changes without one is when the answer returns, not
-# what is stored or read. The SDK tools and framework adapters send `wait_for_verdict` on
-# every remember; a server that does not know it stores the memory and answers before the
-# verdict, and an error there would only make a caller that retries write it twice.
-UNCHECKED_CONTRACT_FIELDS: dict[str, frozenset[str]] = {
-    "memory.set": frozenset({"wait_for_verdict"}),
+# names each in `ignored_args`, each with why: what changes without one is when the answer
+# returns, not what is stored or read, and an error there would only make a caller that
+# retries write it twice.
+UNCHECKED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
+    "memory.set": {
+        "wait_for_verdict": (
+            "the SDK tools and framework adapters send it on every remember; a server that "
+            "does not know it stores the memory and answers before the verdict"
+        ),
+    },
 }
 
 # The fields of an op with a contract that a server knowing them may still name in
-# `ignored_args`, for a reason other than its version, each with that reason. No SDK checks
-# them: an SDK error there would refuse a call the server served as designed. A caller reads
-# `ignored_args` for them itself, as `loom sources catalog --lint` does.
+# `ignored_args`, for a reason the caller cannot see in its own request, each with that
+# reason. No SDK checks them: an SDK error there would refuse a call the server served as
+# designed, and the caller could not avoid it. A caller reads `ignored_args` for them
+# itself, as `loom sources catalog --lint` does. A field named for a reason the request
+# shows stays checked, so a caller can leave it out: `knowledge.get` names `links` and
+# `explain` at a past time and `links` for a catalogue card.
 KNOWN_IGNORED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.catalog": {
         "lint": (

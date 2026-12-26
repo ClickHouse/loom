@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
@@ -298,12 +298,14 @@ def contract_fields(op: Operation) -> tuple[str, ...]:
 
 
 def _check_unchecked(
-    table: str, unchecked: Mapping[str, Iterable[str]], explicit: Mapping[str, Mapping[str, str]]
+    table: str,
+    unchecked: Mapping[str, Mapping[str, str]],
+    explicit: Mapping[str, Mapping[str, str]],
 ) -> None:
     """ValueError naming the first entry of the exemption table `table`
     (`UNCHECKED_CONTRACT_FIELDS`, `KNOWN_IGNORED_FIELDS`) that is not a field of
     `contract_fields` of an op with a contract, that its `APPLIED_FIELDS` row checks, or
-    that a table of reasons gives none."""
+    that gives no reason."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
     for name, fields in unchecked.items():
@@ -315,7 +317,7 @@ def _check_unchecked(
                 raise ValueError(f"{table}: {name} has no field {field}")
             if field in explicit.get(name, {}):
                 raise ValueError(f"{table}: APPLIED_FIELDS checks {name} {field}")
-            if isinstance(fields, Mapping) and not fields[field]:
+            if not fields[field]:
                 raise ValueError(f"{table}: {name} {field} gives no reason")
 
 

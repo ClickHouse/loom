@@ -13,6 +13,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
+import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -89,7 +90,7 @@ def test_a_validator_refusal_names_the_declarations_and_the_values_that_fix_it(
     with pytest.raises(SystemExit) as stop:
         requests(OPERATIONS_BY_NAME["live.query"])
     message = str(stop.value)
-    assert message.startswith("live.query: the request for audience is refused (")
+    assert re.match(r"live\.query: the request for \w+ is refused \(", message)
     assert all(name in message for name in ("COMPANIONS", "BASES", "Field(examples", "EXAMPLES"))
 
 
