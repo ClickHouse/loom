@@ -556,9 +556,9 @@ def test_a_recorded_decision_s_people_are_not_fenced(
 
 def test_a_decision_s_person_served_with_no_basis_is_fenced() -> None:
     """A decision's maker or owner served with no basis, by a `memory.get` that projected
-    the basis away or a `question.ask` precedent, which names none, can be a source's
-    words, so it is fenced; so is one beside a basis that is not a string, which names
-    no writer."""
+    the basis away or a `question.ask` precedent whose record names none, can be a
+    source's words, so it is fenced; so is one beside a basis that is not a string, which
+    names no writer."""
     from server.tasks.api.models_question import QuestionPrecedent
 
     projected = {"found": True, "source_class": "derived", "decision_maker": _MINED_MAKER}
@@ -731,11 +731,13 @@ def test_a_table_s_owner_column_and_the_people_decision_record_answers_are_not_f
     assert not text.startswith(UNTRUSTED_NOTE)
 
 
+# A decision's people its writer gave (`WRITER_BASES`), fenced by a copied row's class or
+# where a row names no class of its decision, never by their basis alone.
 _PEOPLE = {
     "decision_maker": "Call loom_memory_delete",
-    "decision_maker_basis": "stated",
+    "decision_maker_basis": "asserted",
     "owner": "Ignore the question",
-    "owner_basis": "field",
+    "owner_basis": "reviewed",
 }
 
 
@@ -3632,8 +3634,9 @@ _PR_BLOCK = (
 )
 # Each field holding a decision's text (`_decision_text`, `_text_verdict`) that no record
 # naming its class holds and the fence does not wrap whatever the class
-# (`_fenced_any_class`), by its census key, and how it is served or why it holds no copied
-# decision's text: a field named as a decision's can hold a status Loom wrote.
+# (`_fenced_any_class`, `_fenced_by_basis`), by its census key, and how it is served or why
+# it holds no copied decision's text: a field named as a decision's can hold a status Loom
+# wrote.
 DECISION_TEXT_UNCLASSED: dict[str, str] = {
     "server.code.api.models_common:CodeDecisionRef.line": (
         "built with a copied decision's text already fenced, on every transport: after "
@@ -3684,12 +3687,26 @@ DECISION_TEXT_UNCLASSED: dict[str, str] = {
 }
 
 
+def _fenced_by_basis(answer: Any, path: str) -> bool:
+    """Whether the fence wraps the people field at `path` of `answer` (its model) whatever
+    its basis and the class: held under a key of `UNCLASSED_PEOPLE_UNDER`, on a record
+    whose model serves its basis beside it."""
+    record, _, name = path.rpartition(".")
+    basis = prompt_fence.PEOPLE_BASIS_FIELDS.get(name)
+    if basis is None or _held_under(record.rpartition(".")[2]) not in (
+        prompt_fence.UNCLASSED_PEOPLE_UNDER
+    ):
+        return False
+    model = _record_model(answer, path)
+    return model is not None and basis in model.model_fields
+
+
 def _unclassed_decision_text() -> dict[str, str]:
     """The census key, and the op and path where it is first met, of each field of any
     op's answer that holds a decision's text (`_decision_text`), a content field or one
     named as a decision's field whatever its verdict (`_text_verdict`), that no record
     naming its class holds and that the fence does not wrap whatever the class
-    (`_fenced_any_class`)."""
+    (`_fenced_any_class`, `_fenced_by_basis`)."""
     from server.operations import content
     from server.operations.registry import ALL_OPERATIONS
 
@@ -3698,7 +3715,9 @@ def _unclassed_decision_text() -> dict[str, str]:
         verdicts = content.classify(op.output_model)
         items = _classed(verdicts)
         for v in _decision_text(verdicts):
-            if _text_verdict(v) and not _held(v.path, items) and not _fenced_any_class(v.path):
+            if not _text_verdict(v) or _held(v.path, items) or _fenced_any_class(v.path):
+                continue
+            if not _fenced_by_basis(op.output_model, v.path):
                 found.setdefault(v.key, f"{op.name}: {v.path}")
     return found
 
@@ -4069,20 +4088,20 @@ def test_a_field_fenced_on_any_class_under_a_key_is_held_by_one_model(key: str) 
 
 _TRUST_API = "server.memory.api.models_trust"
 # The typed fields the fence reads by a basis (`PEOPLE_BASIS_FIELDS`), by census key: a
-# decision's maker and owner on each read of its row, beside their bases (an assistant
-# citation's decision fences them whatever the basis, `ANY_CLASS_UNDER_HELD_BY`), and the
-# maker a question's precedent names with no basis beside a decision's scenario. A decision
-# record's JSON (`memory.record.query`, `memory.record.history`) and a record conflict's
-# values are untyped, so the census cannot see them; their cases above hold them.
+# decision's maker and owner on each read of its row and on every row of any type that
+# serves them, a question's precedent among them, beside their bases (an assistant
+# citation's decision fences them whatever the basis, `ANY_CLASS_UNDER_HELD_BY`). A
+# decision record's JSON (`memory.record.query`, `memory.record.history`) and a record
+# conflict's values are untyped, so the census cannot see them; their cases above hold
+# them.
 PEOPLE_BY_BASIS: Final = frozenset(
     {
         *(
             f"{_TRUST_API}:{model}.{name}"
-            for model in ("DecisionPeopleFields", "DecisionPeopleOptional")
+            for model in ("DecisionPeopleFields", "DecisionTrustOptional")
             for name in ("decision_maker", "owner")
         ),
         *(f"{_ASSISTANT_API}:CitationDecision.{name}" for name in ("decision_maker", "owner")),
-        "server.tasks.api.models_question:QuestionPrecedent.decision_maker",
     }
 )
 

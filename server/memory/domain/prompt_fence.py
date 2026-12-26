@@ -252,11 +252,10 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # locator (`origin`) and its quote (`AssistantCitation.quote`), words of the item's text
 # or, for a citation a provider citation span verified, the read text the span cites, the
 # citation naming no class of the item; the decision maker and owner a pack's guidance
-# entry of a decision line (`ContextUseGuidance` under `use_guidance`) and a conflict row
-# (`conflicts.list`, under `rows`) name, read off the decision's record, neither naming
-# the class of its decision, and alike on a review queue's row, which shares the key (no
-# other answer holds those fields, nor the decision fields above, on a record under
-# `citations`, `decision` or `use_guidance`:
+# entry of a decision line names (`ContextUseGuidance` under `use_guidance`), read off the
+# decision's record, naming no class of its decision (no other answer holds those fields,
+# nor the decision fields above, on a record under `citations`, `decision` or
+# `use_guidance`:
 # `ANY_CLASS_UNDER_HELD_BY` in `tests/unit/test_untrusted_fence.py`); and what a mined
 # decision's quotes show of the meeting, chat or document it was mined from (its words,
 # speaker and title, the turns around it, the item's title and topic: `QuoteOut`,
@@ -294,7 +293,6 @@ UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "rests_on": frozenset({"scenario", "successor_scenario"}),
     "citations": frozenset({"title", "snippet", "topic", "tags", "origin", "quote"}),
     "use_guidance": frozenset({"decision_maker", "owner"}),
-    "rows": frozenset({"decision_maker", "owner"}),
     "quote": frozenset({"text", "speaker", "source_title", "turn_before", "turn_after"}),
     "more_quotes": frozenset({"text", "speaker"}),
     "item": frozenset({"title", "topic"}),
@@ -453,7 +451,12 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     # the agent stands (`ProcedureLocateOutput.rendered`), the step list
     # (`ProcedureReviseOutput.steps`, `ProcedureForkOutput.steps`), the steps no run took
     # or its runs fail on and the transitions its runs fail on, each written with the ids
-    # of its two nodes (`ProcedureEvolveOutput`)
+    # of its two nodes (`ProcedureEvolveOutput`); and the maker and owner a read of one
+    # decision row serves with no basis beside them (a `memory.get` whose `fields` leave
+    # the basis out), which `_sourced` reads as a source's whatever the class. A record
+    # that names its class itself is fenced by this entry wherever it sits, as it is
+    # served alone, so an entry of `memory.bulk_get`, held under its memory key, is fenced
+    # as `memory.get` serves the row
     "": frozenset(
         {
             "answer",
@@ -466,6 +469,8 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
             "dead_end_steps",
             "fail_prone_steps",
             "fail_prone_transitions",
+            "decision_maker",
+            "owner",
         }
     ),
     # a merge's summary, written by a model over its members' text
@@ -505,9 +510,9 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "failure_notes": frozenset({"note"}),
 }
 # A decision's people fields, each by the field beside it that says how it is known
-# (`DecisionPeopleFields`, and the decision schema's record): its decision maker and owner,
-# each with the JSON of its person keys a record holds (`decision_schema.REF_FIELDS`), and
-# the words a due date was said in (`due_text`).
+# (`DecisionPeopleFields`, `DecisionTrustOptional` and the decision schema's record): its
+# decision maker and owner, each with the JSON of its person keys a record holds
+# (`decision_schema.REF_FIELDS`), and the words a due date was said in (`due_text`).
 PEOPLE_BASIS_FIELDS: Final[Mapping[str, str]] = {
     "decision_maker": "decision_maker_basis",
     "decision_maker_ref": "decision_maker_basis",
@@ -524,6 +529,7 @@ PEOPLE_BASIS_FIELDS: Final[Mapping[str, str]] = {
 # is neither is fenced, and so is one served with no basis, which can be either, on a
 # record that is a decision (`DECISION_MARK`) or on the answer itself where its entry of
 # `UNTRUSTED_FIELDS_UNDER` names it (a `memory.get` whose `fields` leave the basis out).
+# Under a key of `UNCLASSED_PEOPLE_UNDER`, one beside any basis is fenced.
 WRITER_BASES: Final = frozenset({"asserted", "reviewed", "self"})
 # The field that marks a record as a decision's (`DecisionRow`, `QueueRow`,
 # `QuestionPrecedent`, the decision schema's record), so a person it names with no basis
@@ -534,6 +540,12 @@ DECISION_MARK: Final = "scenario"
 # people `decision.record` answers its caller with (`DecisionRecordOutput.people`), which
 # are the names its request sent, or the caller itself.
 PEOPLE_ECHO_UNDER: Final = frozenset({"people"})
+# The keys whose records serve a decision's people with no class of the decision: a
+# conflict row's (`conflicts.list`); a review queue's row shares the key. A person beside
+# its basis there is fenced whatever the basis, since a copied decision's cannot be told
+# from a written one's; a table's `owner` column held there (a dataset's sample row, a
+# query's result row) has no basis and is not.
+UNCLASSED_PEOPLE_UNDER: Final = frozenset({"rows"})
 # The fields of a record conflict that hold its field's two values
 # (`MemoryRecordConflictRow`): a people field's of the decision schema are fenced as that
 # field is served with no basis, since the row names none for either value.
@@ -599,15 +611,16 @@ def fence_untrusted(value: Any, nonce: str) -> tuple[Any, int]:
     is served alone, by the fields `UNTRUSTED_FIELDS_UNDER` names for the answer ('') as
     well as for its key, so an entry held under a map's key (a memory key) is fenced
     too. A decision's people field whose basis is no writer's, or that names no basis on
-    a decision's record, is fenced whatever the class (`WRITER_BASES`). A list of
-    records under a field of `RECORD_LIST_FIELDS` is fenced record by record. A table of
-    items is fenced as the items its rows stand for (`_fenced_table`). The fields of
-    `UNTRUSTED_ANY_CLASS_FIELDS`, and on a record under a key of
-    `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, are fenced on a mapping of any
-    class, but not below a field of `UNTRUSTED_KEYED_FIELDS` of a trusted one, whose
-    writer chose its keys (a memory's JSON value naming a `decision`). Pure: a part that
-    fences nothing is the same object, and only the containers above a fenced field are
-    copied."""
+    a decision's record, is fenced whatever the class (`WRITER_BASES`), and so is one
+    beside any basis on a record that names no class of its decision
+    (`UNCLASSED_PEOPLE_UNDER`). A list of records under a field of `RECORD_LIST_FIELDS`
+    is fenced record by record. A table of items is fenced as the items its rows stand
+    for (`_fenced_table`). The fields of `UNTRUSTED_ANY_CLASS_FIELDS`, and on a record
+    under a key of `UNTRUSTED_ANY_CLASS_FIELDS_UNDER` its fields there, are fenced on a
+    mapping of any class, but not below a field of `UNTRUSTED_KEYED_FIELDS` of a trusted
+    one, whose writer chose its keys (a memory's JSON value naming a `decision`). Pure: a
+    part that fences nothing is the same object, and only the containers above a fenced
+    field are copied."""
     return _fence(value, nonce, False, "")
 
 
@@ -675,10 +688,11 @@ def _fence(
 
 def _sourced(record: Mapping[Any, Any], key: Any, under: str, scoped: Collection[str]) -> bool:
     """Whether `key` of `record`, held under `under`, holds a decision's people field a
-    source may have given (`WRITER_BASES`): one whose basis beside it is no writer's, one
-    with no basis on a decision's record (`DECISION_MARK`) or on the answer itself where
-    `scoped` names it, or either value of a decision record's conflict over one
-    (`CONFLICT_VALUE_FIELDS`). None under `PEOPLE_ECHO_UNDER`."""
+    source may have given (`WRITER_BASES`): one whose basis beside it is no writer's, or
+    is any under `UNCLASSED_PEOPLE_UNDER`, one with no basis on a decision's record
+    (`DECISION_MARK`) or on the answer itself where `scoped` names it, or either value of
+    a decision record's conflict over one (`CONFLICT_VALUE_FIELDS`). None under
+    `PEOPLE_ECHO_UNDER`."""
     if under in PEOPLE_ECHO_UNDER:
         return False
     if key in CONFLICT_VALUE_FIELDS:
@@ -693,7 +707,11 @@ def _sourced(record: Mapping[Any, Any], key: Any, under: str, scoped: Collection
         return False
     if basis in record:
         named = record[basis]
-        return not isinstance(named, str) or named not in WRITER_BASES
+        return (
+            under in UNCLASSED_PEOPLE_UNDER
+            or not isinstance(named, str)
+            or named not in WRITER_BASES
+        )
     return DECISION_MARK in record or (not under and key in scoped)
 
 
