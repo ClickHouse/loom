@@ -2449,6 +2449,70 @@ describe("ReviewQueue", () => {
     expect(tabNames()).toContain("Entity suggestions");
   });
 
+  it.each([
+    ["stewardship", 2],
+    ["proposals", 0],
+  ] as const)("a collection replaces a memory link to %s on open and on Back", async (tab, labelled) => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=${tab}`);
+    act(() =>
+      useStore.setState({
+        identity: { org: ORG, namespace: "col-x", agent: "loom-ui" },
+        whoami: { ...person, declassifies: true },
+        myNamespaces: [{ ...member("col-x", "viewer"), kind: "collection" }],
+        adminBadges: { overCap: false, newAgents: 0, labelled },
+      }),
+    );
+    onTestFinished(() => useStore.setState({ adminBadges: null }));
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Labelled outputs/), WAIT);
+    expect(tabNames()).toHaveLength(1);
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("labelled");
+    window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
+    act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
+    await waitFor(() => selected(/Labelled outputs/), WAIT);
+    expect(tabNames()).toHaveLength(1);
+    expect(new URLSearchParams(window.location.search).get("tab")).toBe("labelled");
+    expect(readReviewWork).not.toHaveBeenCalled();
+    expect(listDocumentDuplicates).not.toHaveBeenCalled();
+  });
+
+  it.each(["labelled", "upstream", "entity_suggestions", "meetings_chat", "learnings", "other"])(
+    "a narrowed link to %s explains the scope before mounting the reader",
+    async (tab) => {
+      window.history.replaceState(null, "", `${QUEUE}?tab=${tab}`);
+      seed("ns-a", "admin");
+      act(() => useStore.setState({ whoami: { ...person, read_scope: "own_user" } }));
+      render(<ReviewQueue />);
+      expect(await screen.findByText("Needs a token that can read the whole namespace.", {}, WAIT)).toBeVisible();
+      expect(readReviewWork).not.toHaveBeenCalled();
+      expect(listReviewQueue).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a narrowed duplicate view still lists the documents", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
+    seed("ns-a", "admin");
+    act(() => useStore.setState({ whoami: { ...person, read_scope: "own_session" } }));
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listDocumentDuplicates).toHaveBeenCalled(), WAIT);
+    expect(listMemoryDuplicates).not.toHaveBeenCalled();
+    expect(screen.getByText(/Checking duplicate memories needs/)).toBeVisible();
+  });
+
+  it("a narrowed retirement list skips audit and never offers an enabled Undo", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=auto`);
+    seed("ns-a", "admin");
+    act(() => useStore.setState({ whoami: { ...person, read_scope: "own_user" } }));
+    vi.mocked(listAutoResolved).mockResolvedValue(page([retired("user_city")]));
+    render(<ReviewQueue />);
+    const action = await screen.findByRole("button", { name: "Undo retirement of user_city" }, WAIT);
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(action);
+    expect(restoreMemory).not.toHaveBeenCalled();
+    expect(listUnsuperseded).not.toHaveBeenCalled();
+    expect(screen.queryByText("Checking…")).toBeNull();
+  });
+
   // Fails if a collection, which holds no memory, offers a memory queue or reads the
   // worklist's counts, or if a caller with labelled outputs to review does not land on them.
   it("opens a collection on Labelled outputs for a caller who declassifies, with no memory tab", async () => {

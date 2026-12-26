@@ -395,6 +395,23 @@ describe("the Stewardship tab's weekly reminder", () => {
     expect(selector()).toHaveTextContent("ops");
   });
 
+  it("keeps a refused reminder save focused on a phone", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 639px)",
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }));
+    await open();
+    await userEvent.click(screen.getByText("Weekly reminder: Off"));
+    await pick("ops");
+    register = () => answer({ detail: "reminder_inbox: ops is not an inbox of team" }, 422);
+    const button = save();
+    await userEvent.click(button);
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(button).toHaveFocus();
+    expect(button).toBeEnabled();
+  });
+
   // Fails when a refused save shows the picked inbox as stored, hides the server's words,
   // leaves Save dead, or lets a second press send a second register.
   it("a failed save keeps the stored inbox on screen", async () => {

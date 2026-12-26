@@ -4,7 +4,7 @@ import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
 import { getNamespace, reregisterNamespace, type NamespaceInfo } from "../api";
 import { listInboxes, type Inbox } from "../api/tasks";
-import { Loading, Unavailable } from "../components/ui";
+import { Loading, Summary, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
 import { holdsDirectRow, manageLine, unreadLine } from "../lib/callReason";
 import { errorLine } from "../lib/errorWords";
@@ -55,6 +55,7 @@ export function NamespaceReminderInbox({ org, namespace, phone }: { org: string;
   const [picked, setPicked] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [refused, setRefused] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
   const [dropped, setDropped] = useState(false);
   // The tab is mounted per (org, namespace), so an answer never lands under another scope.
   const scope = { org, namespace };
@@ -164,11 +165,11 @@ export function NamespaceReminderInbox({ org, namespace, phone }: { org: string;
 
   const status = <span className="wrap-anywhere">Weekly reminder: {inbox || "Off"}</span>;
   // Keep a failed read or a reminder that will not be sent in view.
-  const compact = phone && !foreign && owned !== "failed" && !refused && !dropped;
+  const warning = !!foreign || owned === "failed" || !!refused || dropped;
   const setup = (
     <div className="space-y-1.5 text-sm">
       <div className="flex flex-wrap items-center gap-2">
-        {!compact && status}
+        {!phone && status}
         {owned === null ? (
           <Loading layout="inline" label="Loading the namespace's inboxes" />
         ) : owned === "failed" ? (
@@ -238,10 +239,14 @@ export function NamespaceReminderInbox({ org, namespace, phone }: { org: string;
       )}
     </div>
   );
-  if (!compact) return setup;
+  if (!phone) return setup;
   return (
-    <details className="min-w-0 space-y-2 text-sm">
-      <summary className="cursor-pointer py-1">{status}</summary>
+    <details
+      className="min-w-0 space-y-2 text-sm"
+      open={warning || expanded}
+      onToggle={(event) => setExpanded(event.currentTarget.open)}
+    >
+      <Summary className="py-1">{status}</Summary>
       {setup}
     </details>
   );
