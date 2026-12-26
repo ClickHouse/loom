@@ -1391,6 +1391,14 @@ async def _session_receipt(ch: RecordingCH, c: dict[str, Any]) -> None:
     await receipt_reads.served_counts(ORG, ["s1"], own_subjects=["ana@x"], since=_DT, ch=ch)
 
 
+async def _principal_calls(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """`loom contracts report`'s read of one bot's calls in an org, over both ledger
+    streams."""
+    from server.insights.store import principal_calls
+
+    await principal_calls.principal_op_calls(ch, org=ORG, bot="b1", days=14)
+
+
 async def _ledgers(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.core import namespace_write_marks as W
     from server.insights.store import audit as A
@@ -5118,6 +5126,7 @@ def cases() -> list[Case]:
         Case("suite_drafts", "server.knowledge.store.suite_drafts", _suite_drafts, {}),
         Case("suite_copies", "server.knowledge.store.suite_copies", _suite_copies, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
+        Case("principal_calls", "server.insights.store.principal_calls", _principal_calls, {}),
         Case(
             "session_receipt",
             "server.insights.store.session_cost",

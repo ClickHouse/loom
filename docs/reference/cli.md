@@ -338,6 +338,24 @@ retired with `loom revoke-token`. `--read-scope own_user` limits reads to the
 [consumer tag](http-api.md#the-consumer-tag) to the credential. See
 [Tokens and grants](../guides/tokens-and-grants.md).
 
+### Check what your bots call
+
+```bash
+# In CI: exits 1 when a bot calls an experimental op at run time with no disposition
+loom contracts check --census deploy/consumer-census.yaml
+
+# Before and after a bot's cutover: what each bot called in the last 14 days
+docker exec loom-server loom contracts report --census /etc/loom/consumer-census.yaml
+```
+
+A consumer census lists each of a deployment's bots and the ops it calls, with why each
+call keeps working across releases. `contracts check` reads the file alone, against the ops
+of the installed build, so it runs in the deployment's CI with no connection. `contracts
+report` also reads each bot's calls from the ledger and exits 1 when a bot marked
+`migrated` called an experimental op its census does not cover, and 2 when the ledger
+cannot be read. The format, the findings and the report's columns are in
+[Consumer census](operations.md#consumer-census).
+
 ### Connect a client
 
 ```bash
@@ -1146,6 +1164,9 @@ python scripts/codegen/docs_reference.py
 | `loom bot create` | Register a bot: its namespaces, and a key (--generate-key or --public-key) and/or a CI trust (--issuer, --audience, --claim). | `--name`, `--org`, `--namespace-role`, `--generate-key`, `--public-key`, `--issuer`, `--audience`, `--claim`, `--jwks-uri`, `--max-token-age`, `--max-access-token-ttl`, `--max-agents`, `--agent-claim`, `--platform-admin`, `--read-only`, `--grants-only`, `--acting-for`, `--require-audience`, `--delegation`, `--redirect-uri`, `--reads-as`, `--audience-groups`, `--dry-run`, `--companion-writer`, `--declares-derivation`, `--isolates-contexts`, `--replace`, `--clear-flags` |
 | `loom bot list` | Every bot, active or disabled. |  |
 | `loom bot disable` | Refuse its proofs, and revoke the tokens it holds and the consents people gave it. | `--name` |
+| `loom contracts` | Hold a census of bots' operations against the stable contracts. |  |
+| `loom contracts check` | Check a census file against this build's operations, with no connection. | `--census` |
+| `loom contracts report` | List each op every census bot called in its org, from the ledger, with its maturity, disposition and verdict. | `--census`, `--days`, `--principal`, `--json` |
 | `loom identity` | The router's email-to-org index for this cell. |  |
 | `loom identity reindex` | Write every account's and email grant's row of the router's email-to-org index for this cell's orgs, and delete the rows nothing names any more. | `--org` |
 | `loom doctor` | Diagnose pre-boot misconfig (Python version, settings, JWT, CH reachability) and print the problem list /v1/health carries, each with its fix. | `--json`, `--client`, `--server-url`, `--pg-allow-role`, `--stray-orgs`, `--stray-orgs-budget`, `--capacity`, `--rollback-to`, `--quiet-s`, `--writers-window-s`, `--capacity-org`, `--capacity-namespace`, `--token`, `--security`, `--last`, `--remove`, `--yes` |
