@@ -1,5 +1,5 @@
 // Claude Code's single endpoint also determines where its hooks call HTTP ops.
-import { perItemValue } from "./automatic-reads.mjs";
+import { perItemWord } from "./automatic-reads.mjs";
 import { withoutTrailing } from "./end-strip.mjs";
 
 const CURATED = new Set(["core", "coding", "atomic", "tasks", "tracker", "context"]);
@@ -48,9 +48,7 @@ export const INVALID_PER_ITEM = "invalid";
 /** A connection's `include_per_item` as the server reads it (`connection_value`):
  *  trimmed as Python trims, in any case; INVALID_PER_ITEM for any other word. */
 function connectionPerItem(value) {
-  const word = trimSpace(value);
-  // perItemValue trims as JavaScript does, which also drops a character Python keeps.
-  return (word === word.trim() ? perItemValue(word) : null) ?? INVALID_PER_ITEM;
+  return perItemWord(trimSpace(value).toLowerCase()) ?? INVALID_PER_ITEM;
 }
 
 /** A complete endpoint, its control-plane base and the explicitly requested roster.

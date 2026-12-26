@@ -616,8 +616,13 @@ async function descend(self, box, rec, { fire, row, heard, lineage }) {
     await fire("SessionStart", { source: "startup" }, "", child);
     await exchange(child, "summarise the notes", "The notes are summarised.");
   });
-  // Claude Code starts a fork as a resume, and its transcript names the session it copied.
-  const fork = { session_id: `${sid}-fork`, transcript_path: path.join(box.dir, "fork.jsonl"), env };
+  // Claude Code starts a fork as a resume, with a shell file of its own, and its transcript
+  // names the session it copied.
+  const fork = {
+    session_id: `${sid}-fork`,
+    transcript_path: path.join(box.dir, "fork.jsonl"),
+    env: { ...env, CLAUDE_ENV_FILE: path.join(box.dir, "fork-env.sh") },
+  };
   fs.copyFileSync(box.transcript, fork.transcript_path);
   await step("fork", async () => {
     await fire("SessionStart", { source: "resume" }, "", fork);

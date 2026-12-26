@@ -15,13 +15,16 @@ the session resumed, a `claude -p` started from its shell and a fork), and the f
 begins naming the session's run as `parent_run`. The same sessions after a search of a
 namespace with no mirrored source go on sending.
 
-A `loom: save` of another session (`tests/e2e/save-session.mjs`) counts, by key, the rows
-its write's answer names as kept in the person's own scope that the list of what it kept
-returned and those it left out, at `own` and at `false`. A `loom: save "<sentence>"` says
-so after its key, and the save report names the rows of a bulk write the server kept from
-the write's answer. The plugin reads the MCP endpoint's `include_per_item` as the server
-reads it, and its SessionStart primer speaks only when that differs from the setting
-(`tests/e2e/per-item-readings.mjs` gives the plugin's readings).
+A `loom: save` of another session (`tests/e2e/save-session.mjs`) is a write drawn from the
+same reads. Its case holds the server to keeping every memory the save extracts in the
+person's own scope, naming `withheld.kept_in` on each written row, and the save's report to
+counting them by key: those the list of what it kept returned and those it left out, at
+`own` and at `false`. The server stores the extraction write of `memory.set_from_messages`
+unlabelled, with no `withheld.kept_in`, so that case fails until that write is labelled. A
+`loom: save "<sentence>"` says so after its key, and the save report names the rows of a
+bulk write the server kept from the write's answer. The plugin reads the MCP endpoint's
+`include_per_item` as the server reads it, and its SessionStart primer speaks only when that
+differs from the setting (`tests/e2e/per-item-readings.mjs` gives the plugin's readings).
 
 No hook's own read asks for documents (their packs name no `include_knowledge`), so this
 server serves no automatic read a mirrored copy: the flag that a hook's own read sets is
@@ -325,7 +328,7 @@ def test_a_search_of_no_mirrored_source_leaves_the_session_sending(
 
 
 @pytest.mark.parametrize("searched", [ARCHIVE, NOTES])
-def test_the_sessions_that_descend_from_a_flagged_session_send_only_their_runs_mark(
+def test_the_sessions_that_descend_from_a_session_follow_its_flag(
     world: dict[str, Any], searched: str, tmp_path: Path
 ) -> None:
     """Fails when, after a search that served a mirrored copy, a subagent of the session,
@@ -374,6 +377,7 @@ def _save(world: dict[str, Any], scenario: str, peritem: str, tmp: Path) -> dict
 
 
 def _posts(session: dict[str, Any], path: str) -> list[dict[str, Any]]:
+    """The requests to `path` the save session's recorder kept."""
     return [r for r in session["requests"] if r["path"] == path]
 
 
@@ -411,18 +415,19 @@ def test_a_save_report_names_the_rows_a_bulk_write_kept_as_its_answer_names_them
 def test_a_saves_report_counts_by_key_what_its_write_kept_in_the_persons_own_scope(
     world: dict[str, Any], peritem: str, tmp_path: Path
 ) -> None:
-    """Fails when the done event of a `loom: save` does not count the rows the list of what
-    it kept returned, and, by key, of the rows its write's answer names as kept in the
-    person's own scope, those the list returned (`aside`) and those it left out
-    (`unlisted`); when that list does not ask per-item rows as the setting says; or when
-    the next prompt says a memory went to the person's own scope with none counted, or
-    says nothing of one counted."""
+    """Fails when the write of a `loom: save` by the person's token after its search served
+    the copy stores a memory it extracts for every reader of `notes`, its written row naming
+    no `withheld.kept_in` of the person; when its list of what it kept does not ask per-item
+    rows as the setting says, or leaves one of those memories out at `own` or returns one at
+    `false`; when the done event does not count the rows that list kept and, by key, the
+    written rows it returned (`aside`) and those it left out (`unlisted`); or when the next
+    prompt says a memory went to the person's own scope with none counted, or says nothing
+    of one counted."""
     session = _save(world, "save", peritem, tmp_path)
     [post] = _posts(session, "/v1/memory.set_from_messages")
     written = (post.get("answer") or {}).get("written") or []
-    assert written and all(row.get("memory_key") for row in written), post.get("answer")
-    aside = [row for row in written if (row.get("withheld") or {}).get("kept_in")]
-    assert all(_kept_for(world, row) for row in aside), written
+    assert written and all(_kept_for(world, row) for row in written), post.get("answer")
+    keys = [row["memory_key"] for row in written]
     tagged = f"save:{session['save_id']}"
     lists = [r for r in _posts(session, "/v1/memory.list") if tagged in r["body"].get("tags", [])]
     assert lists, [r["path"] for r in session["requests"]]
@@ -433,8 +438,9 @@ def test_a_saves_report_counts_by_key_what_its_write_kept_in_the_persons_own_sco
     returned = {e["memory_key"] for e in entries}
     [done] = [e for e in session["notices"] if e["e"] == "done" and e["id"] == session["save_id"]]
     counted = (done["n"], done.get("aside", 0), done.get("unlisted", 0))
-    shown = sum(row["memory_key"] in kept for row in aside)
-    unlisted = sum(row["memory_key"] not in returned for row in aside)
+    shown = sum(key in kept for key in keys)
+    unlisted = sum(key not in returned for key in keys)
+    assert unlisted == (len(keys) if peritem == "false" else 0), (entries, keys)
     assert counted == (len(kept), shown, unlisted), (done, entries, written)
     line = str(session["outputs"]["next"].get("systemMessage", ""))
     n = len(kept)
@@ -449,7 +455,7 @@ def test_a_verbatim_save_kept_in_the_persons_own_scope_says_so_after_its_key(
     """Fails when the answer to `loom: save "<sentence>"` that the server kept in the
     person's own scope reads as a memory every reader of `notes` gets."""
     session = _save(world, "verbatim", "own", tmp_path)
-    first = next(r for r in _posts(session, "/v1/memory.set"))
+    first = _posts(session, "/v1/memory.set")[0]
     assert _kept_for(world, first.get("answer") or {}), first.get("answer")
     reason = str(session["outputs"]["save"].get("reason", ""))
     assert reason.startswith('Loom kept: "') and KEPT_ASIDE.search(reason), reason

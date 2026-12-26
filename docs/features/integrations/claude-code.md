@@ -629,13 +629,17 @@ A forked session's run begins with the run of the session it was made from as
 `parent_run`, so what that run read counts as this run's. Where the server refuses the link
 (a parent run it does not find, or a chain too long), the begin is sent again without it.
 
-The report of a `loom: save` says which of the memories it kept are in your own memories
-alone, as the write's answer names them (`withheld.kept_in`), and the answer to
-`loom: save "<sentence>"` says so after the key it kept. Its list of what the save kept
-reads per-item rows as `automatic_per_item` says, so with `false` it counts those memories
-apart from the ones it lists. A save the server extracts later has no such answer: with
-`false`, its report counts only the memories its list returns, and where the list returns
-none, it says Loom could not confirm what the save kept.
+The answer to `loom: save "<sentence>"` says after the key it kept when the server kept
+that memory in your own memories alone (`withheld.kept_in`). The report of a bare
+`loom: save` says the same of the rows its write's answer names so, and its list of what
+the save kept reads per-item rows as `automatic_per_item` says, so with `false` it counts
+those memories apart from the ones it lists. The server names no such row for a bare save:
+it stores what `memory.set_from_messages` extracts for every reader of the namespace, even
+after the session's token read per-item content. To keep a point from such a session in your
+own memories, use `loom: save "<sentence>"` or ask the agent to save it. A save the server
+extracts later has no answer to read: with `false`, its report counts only the memories its
+list returns, and where the list returns none, it says Loom could not confirm what the save
+kept.
 
 ## Requirements
 
