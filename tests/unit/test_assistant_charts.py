@@ -42,9 +42,6 @@ def _receipt(
 ) -> QueryReceipt:
     fields: dict[str, Any] = {
         "digest": f"sha256:{DIGEST}/40",
-        "op": "insights.query",
-        "part": "",
-        "statement_digest": f"sha256:{DIGEST}/40",
         "columns": columns,
         "kinds": kinds,
         "rows": rows,

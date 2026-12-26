@@ -18,6 +18,7 @@ from typing import Any, Final, Literal
 
 from server.assistant.domain import live_cites
 from server.core.hashing import sha256_value
+from server.core.read_envelope import continues
 
 QUERY_OPS: Final = frozenset({"insights.query", "knowledge.query", "live.query"})
 # How a column's values read on an axis.
@@ -54,16 +55,12 @@ _KNOWLEDGE_KINDS: Final[Mapping[str, Kind]] = {
 @dataclass(frozen=True)
 class QueryReceipt:
     """One query result a chart may plot: the digest it is named by, as the op returned
-    it (a `knowledge.query` result's is the host's, shown as `loom_receipt`), its op, the
-    live call's id ('' for the other ops), the digest of the statement it ran, its
-    columns, how each reads (`kinds`, one per column) and its rows, each the width of the
-    columns. `lower_bound`: a document set or a dataset read was cut, so a count is at
-    least the one shown. `rows_cut`: not every row of the result is in `rows`."""
+    it (a `knowledge.query` result's is the host's, shown as `loom_receipt`), its columns,
+    how each reads (`kinds`, one per column) and its rows, each the width of the columns.
+    `lower_bound`: a document set or a dataset read was cut, so a count is at least the
+    one shown. `rows_cut`: not every row of the result is in `rows`."""
 
     digest: str
-    op: str
-    part: str
-    statement_digest: str
     columns: tuple[str, ...]
     kinds: tuple[Kind, ...]
     rows: tuple[tuple[Any, ...], ...]
@@ -115,9 +112,6 @@ def _insights(_arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
     return (
         QueryReceipt(
             digest=digest,
-            op="insights.query",
-            part="",
-            statement_digest=digest,
             columns=tuple(name for name, _ in columns),
             kinds=tuple(_clickhouse_kind(kind) for _, kind in columns),
             rows=rows,
@@ -136,21 +130,17 @@ def _knowledge(arguments: Mapping[str, Any], result: Mapping[str, Any]) -> tuple
     if rows is None:
         return ()
     ran = {"sql": receipt.get("sql"), "params": receipt.get("params")}
-    statement = "sha256:" + sha256_value(ran)
     names = tuple(name for name, _ in columns)
     return (
         QueryReceipt(
-            digest=sha256_value(["knowledge.query", arguments, statement, names, rows]),
-            op="knowledge.query",
-            part="",
-            statement_digest=statement,
+            digest=sha256_value(["knowledge.query", arguments, ran, names, rows]),
             columns=names,
             kinds=tuple(_KNOWLEDGE_KINDS.get(kind, "other") for _, kind in columns),
             rows=rows,
             lower_bound=result.get("complete") is False,
             # A page that continues a cut reply holds only the rows earlier pages left
             # out, though the last of them names no cut.
-            rows_cut=_cut(result) or _continues(arguments),
+            rows_cut=_cut(result) or continues(arguments),
         ),
     )
 
@@ -170,13 +160,8 @@ def _live_call(call: Mapping[str, Any]) -> QueryReceipt | None:
     if table is None:
         return None
     columns, rows = table
-    statement = call.get("operation_digest") or call.get("statement_digest")
-    part = call.get("id")
     return QueryReceipt(
         digest=digest,
-        op="live.query",
-        part=part if isinstance(part, str) else "",
-        statement_digest=statement if isinstance(statement, str) else "",
         columns=columns,
         kinds=tuple(_inferred_kind(row[at] for row in rows) for at in range(len(columns))),
         rows=rows,
@@ -237,12 +222,6 @@ def _rows(raw: Any, width: int) -> tuple[tuple[Any, ...], ...] | None:
 def _cut(result: Mapping[str, Any]) -> bool:
     """Whether a result or a live call says it left rows out: `truncated`, or a `cut`."""
     return result.get("truncated") is True or bool(result.get("cut"))
-
-
-def _continues(arguments: Mapping[str, Any]) -> bool:
-    """Whether a call reads a cut reply on from a position its earlier pages served, as
-    a `cut.next` replays it (`server.core.read_envelope.continues`)."""
-    return bool(arguments.get("reply_offset") or arguments.get("reply_item_offset"))
 
 
 def _clickhouse_kind(type_name: str) -> Kind:
