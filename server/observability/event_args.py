@@ -1921,13 +1921,23 @@ def _positive(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
+def _composite_found(call: Mapping[str, Any]) -> bool:
+    """Whether a part of a composite call answered an item: a leg of its coverage counts
+    hits."""
+    coverage = call.get("coverage")
+    legs = coverage.get("legs") if isinstance(coverage, Mapping) else None
+    return any(isinstance(leg, Mapping) and _positive(leg.get("hits")) for leg in legs or ())
+
+
 # The rules both maps below share.
 _PRESENT: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     # A presence verdict other than `present` is no find.
     ("code.symbol", "presence"): lambda row: row.get("verdict") == "present",
-    # A live call is a find when it answered rows; a refused or empty one is not.
+    # A live call is a find when it answered rows, a composite call when a part answered
+    # an item; a refused or empty one is not.
     ("live.query", "calls"): lambda row: (
-        row.get("status") in ("ok", "partial") and _positive(row.get("row_count"))
+        row.get("status") in ("ok", "partial")
+        and (_positive(row.get("row_count")) or _composite_found(row))
     ),
 }
 # `out_hits` reads these: the rows of an op's list that are a find only when they say so,

@@ -1286,7 +1286,10 @@ hits sent. A document that carries no label, as in an answer stored by a build t
 not label documents, is listed `unknown`; any other hit with no label is counted in
 `unlabelled`. The reply budget measures `content` and `structuredContent` alone, so
 `_meta` never cuts a reply. A replayed answer keeps `idempotentReplay` beside `ifc`. A
-result with no hit and a `knowledge.get` that found no document carry no `ifc`.
+result with no hit and a `knowledge.get` that found no document carry no `ifc`, and
+neither does a `loom_query` result, also when a composite call's parts serve hits or
+documents: each keeps its own label fields in its part's `result`, and a client reads the
+result as unlabelled.
 
 Every continuation a result's op declares, a document hit's `next` and a cut's `next`
 and `next_live`, names a tool the connection lists, or `loom_op` with the op inside where

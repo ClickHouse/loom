@@ -378,10 +378,15 @@ async def test_final_5xx_marks_row() -> None:
     assert len(api.bodies) == 1 + agent_loop.REQUEST_ATTEMPTS
 
 
-async def test_refused_request_raises() -> None:
+async def test_refused_request_raises_with_the_requests_paid_before_it() -> None:
     api = _Api(httpx.Response(401, json={"error": {"message": "invalid x-api-key"}}))
-    with pytest.raises(httpx.HTTPStatusError):
+    with pytest.raises(agent_loop.RefusedRequest) as e:
         await _run(api)
+    assert (e.value.response.status_code, e.value.requests) == (401, [])
+    refused = httpx.Response(400, json={"error": {"message": "bad request"}})
+    with pytest.raises(httpx.HTTPStatusError) as later:  # what other callers catch
+        await _run(_Api(_reply(_use("a")), refused))
+    assert isinstance(later.value, agent_loop.RefusedRequest) and len(later.value.requests) == 1
 
 
 CODE_TYPE = "code_execution_20260101"

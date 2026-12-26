@@ -516,6 +516,57 @@ measure the judge. `bench/fixtures/judge_trust/` holds inputs that write a passi
 snapshot. A `read_surface.py` plan states the thresholds
 (`plan --trust-thresholds`) and `goal_report.py` reads the snapshot its manifest names.
 
+#### Claim verifier
+
+`bench/claim_verifier.py` judges two arms' answers claim by claim, reading Loom's
+documents through the `context` MCP listing ([claim verifier](./methodology.md#claim-verifier)).
+`run` pays two models for every answer and repeat, so it runs on request only, under
+`--max-spend-usd`; it refuses before any model request when an input, a model, the token
+or the listing does not fit the judge spec. Run it after a rollout completes, so every
+replica serves the listing the spec pins.
+
+1. Copy `bench/fixtures/judge_trust/judge_spec.json` and set `reach` to the org and
+   namespaces the verifier reads.
+2. Mint a viewer token with exactly that reach, for a subject that holds no grant in the
+   org: a token also reads, at the grant's role, where its subject holds a grant, and
+   `run` refuses a token that reads a namespace the spec does not declare or holds more
+   than viewer anywhere. A repository the org lets every member read stays readable under
+   any token of the org.
+
+   ```bash
+   loom mint-token --subject verifier --org <org> --namespaces <ns> --roles viewer
+   ```
+
+3. Pin the digest of the three read tools this checkout serves as
+   `verifier_toolset_sha256`:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py toolset
+   ```
+
+4. Judge, then gate:
+
+   ```bash
+   LOOM_TOKEN=<viewer token> PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py run \
+     --spec spec.json --items items.jsonl --answers answers.jsonl \
+     --base-url "$LOOM_BASE_URL" --max-spend-usd 20 --out bench/out/claims
+   PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py gate --spec spec.json \
+     --items items.jsonl --judgments bench/out/claims/judgments.jsonl --a base --b change \
+     --trust-snapshot bench/out/trust_snapshot.json
+   ```
+
+Each `--items` line is `{id, cohort, question, gold}`, with gold a person wrote or
+verified ([gold](./methodology.md#gold-a-person-wrote-or-verified)), and no id is listed
+twice. Each `--answers` line is one answer of one arm and trial: `answer_id`, `item_id`,
+`arm`, `trial`, `answer`, `answer_usd` and `models`, every model that answered, ranked or
+reranked it, for the circular check; `run` refuses a repeated `answer_id` and a second
+answer of one arm to one item in one trial. `run` writes `judgments.jsonl`, one line per
+answer with its repeat labels, each claim's decision and citations and no answer text, and
+`run.json` with the spend and the counts by reason. `gate` always prints the verdict
+block, and exits 0 on pass, 1 on fail, 3 on any other verdict and 2 when it refuses: rows
+of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, or an
+arm that judges one item and trial twice.
+
 ### Replaying a ranking-neutral change
 
 A change that claims not to move ranking replays `memory.search` on main and on the
@@ -2402,6 +2453,90 @@ keep them out of the repository and commit only synthetic fixtures. The fixture'
 are written by `tests/unit/_goal_report_world.py`, and its `expected/` files by the
 command itself; neither is edited by hand.
 
+### Decision strata
+
+`bench/decision_strata.py` scores decision mining per origin against gold decisions matched
+by quote position ([method](./methodology.md#decision-strata)). Its free commands need no
+server; `bench/fixtures/decision_strata/` is a small example set with two items per origin,
+and the default `--dataset`:
+
+```bash
+make bench-decision-strata-check
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run \
+  --base-url http://localhost:7777 --out /tmp/decision_strata
+```
+
+`check` prints one line per problem of the gold set (a duplicate reference, a span outside
+its item, a `same_as` pointer that names another set or no gold decision, a row people
+verified with no `by` key) and exits 1 on any; a field it does not know, a licence other
+than `synthetic` with no `attribution`, or a meeting speaker that a WebVTT voice tag cannot
+carry as it is (over 80 characters, an angle bracket, a run of whitespace), stops it at
+that file and line. Two counts are for a set meant to gate a release, and the example set
+holds too few to pass either. `check --dataset DIR --minimum N` checks the dataset's
+coverage: per origin, all five included, N gold decisions of any provenance, 30 of them
+naming an owner, and 30 same-decision item pairs. `check --dataset DIR --scored` counts
+what a run scores: on each origin a run loads, 100 person-verified gold decisions, 30 of
+them naming an owner, and 30 same-decision item pairs between items a run loads, which may
+join through an item it does not load. `run` without `--paid` prints the plan (items and
+gold per origin, how each origin is loaded, the spend cap and the wait) and calls nothing.
+
+A run uploads the meeting and document items, each meeting as a WebVTT transcript and
+each document as a Markdown file. It loads no chat, email or issue item: the server mines
+such a thread under its origin only when a source of that kind reads it from its
+upstream, and takes no pushed thread record. So `--origins` refuses those origins with
+exit 2, and they read `not_run`.
+
+A paid run mines every item it loads and spends real model money, so it runs only on
+request. The server converts a WebVTT transcript itself and sends every other format to a
+document extractor, so the document origin needs one that takes Markdown
+(`LOOM_DOCUMENT_EXTRACTOR_URL`, or a `markdown` route in `LOOM_DOCUMENT_EXTRACTORS_JSON`).
+
+```bash
+export LOOM_TOKEN=<a token that administers the bench namespace>
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py run --paid --max-spend-usd 40 \
+  --base-url http://localhost:7777 --out /tmp/decision_strata
+```
+
+It refuses with exit 2 without `--max-spend-usd`, without `LOOM_TOKEN`, when the gold set
+fails `check`, and when `--out` holds a run. It registers a bench namespace, reads
+`knowledge.formats`, turns upload mining on and reads `decision.review_queue` once per run
+origin with that `origin` named. It refuses with exit 2, before it loads any item, when the
+deployment reads no file of a run origin's format or could not read the extractor that
+says so, when the review queue refuses a run origin, or when an answer names a field the
+run sent in `ignored_args`. It then uploads the items and reads each upload's ingest every
+30 seconds. The server serves no mining state of uploads, so once they are ingested the
+review queue, read with `origin` unset, must list a decision and read the same for
+`--settle-s` (600), longer than the mining worker's period. Past `--timeout-s` (3600), with
+the namespace's spend past the cap, a failed ingest, a request that failed after its
+retries, or a decision served under an origin the run did not load or other than that of
+the item it was mined from, the run is `broken`, scores nothing and exits 2. However the
+run ends, it turns upload mining off, so a namespace kept with `--keep` mines nothing more.
+The run reads the spend after each upload and at each 30-second poll and sets no cap on the
+server, so it can pass the cap by what mining spends between two reads. It writes
+`results.json` and `report.md` to `--out` and erases the namespace unless `--keep`, which
+registers it so the idle cleanup leaves it. `--origins meeting` runs one origin; `--org`
+defaults to `LOOM_ORG`, else `bench`.
+
+To gate a run and commit its result:
+
+```bash
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py gate --results /tmp/decision_strata/results.json
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py gate --results /tmp/decision_strata/results.json --write
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py release-check
+PYTHONPATH=$PWD .venv/bin/python bench/decision_strata.py --check-doc
+```
+
+`gate` prints each origin's state and every figure with its interval. It exits 1 when a
+released default origin no longer passes, naming the origin and its first failing figure,
+or `not_run` for an origin the run did not load, unless `--drop <o>` takes it off that
+list. `--write` copies the results to `docs/benchmarks/decision-strata.json`, writes the
+[results page](./decision-strata.md) and the passing origins into
+`server/core/decision_origins.py`. `release-check` exits 1 unless the committed result's
+gold version is the dataset's, its passing origins are the released default origins, and
+each of them reads `pass`. `--write-doc` writes the page again from the committed result
+and `--check-doc` fails when the two differ. Never commit a run's `--out` folder: the
+committed result holds no host, date or commit.
+
 ### Parity replay
 
 `bench/baseline_replay.py` measures a loaded Loom deployment against a baseline search
@@ -3009,6 +3144,7 @@ scored on the labelled one; downloads go there or wherever `--dataset` / `--data
 | `bench/fixtures/dependency_marks_labels.json`                                    | 50 labelled marks (`worth_a_look`, `why`)                                       | `dependency_marks.py score`                                             | Commits, paths and symbols of two public repositories, labelled by an agent; no text of either            |
 | `bench/fixtures/knowledge_retrieval/`                                            | 21 documents, 81 queries (76 in 5 kinds, 5 unanswerable)                        | `knowledge_retrieval.py`                                                | Synthetic: fictional products, runbooks, policies and notes                                               |
 | `bench/fixtures/served_status/`                                                  | 280 write steps, 46 labelled queries, 12 replay-only queries                    | `served_status_fixture.py`, `retrieval_recall.py`                       | Synthetic: fictional places; every status a search serves or hides                                        |
+| `bench/fixtures/decision_strata/`                                                | 10 items, 11 gold decisions and a recorded review-queue answer                  | `decision_strata.py`, `tests/unit/test_bench_decision_strata.py`        | Synthetic: invented people and companies                                                                  |
 | `bench/fixtures/agent_command/`                                                  | 1 request, 1 reply                                                              | `tests/unit/test_bench_agent_command.py`                                | Hand-written samples of the [agent command contract](#run-an-agent-as-a-command); made-up names           |
 | `bench/fixtures/coding_agent_qa.json`                                            | 13 lessons, 16 questions                                                        | `coding_agent_qa.py`                                                    | Generic coding lessons                                                                                    |
 | `bench/fixtures/dialogue_consistency_smoke.json`                                 | 7 dialogues                                                                     | `dialogue_consistency.py --dataset smoke`                               | Synthetic; a lost fact shows as a contradiction                                                           |

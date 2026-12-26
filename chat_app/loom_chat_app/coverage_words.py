@@ -74,11 +74,22 @@ REASON_WORDS: Final[Mapping[str, str]] = {
     "kind": "its kind is not searched live",
     "source_limit": "past the live source limit",
     "access_lists": "too many access lists to check",
+    "input_unavailable": "a part it reads from did not return",
+    "input_empty": "a part it reads from found nothing",
+    "policy": "an access rule denies it",
 }
 
 # A leg skipped for one of these reasons was narrowed away by the request.
 NARROWING_REASONS: Final = frozenset(
-    {"filtered_out", "identity", "no_query", "not_at_record_time", "order_recent", "owner"}
+    {
+        "filtered_out",
+        "identity",
+        "input_empty",
+        "no_query",
+        "not_at_record_time",
+        "order_recent",
+        "owner",
+    }
 )
 
 # A live:<name> leg reads these words and the name.
