@@ -283,6 +283,20 @@ def test_carried_keeps_the_marks_of_the_same_text_alone() -> None:
     assert hidden_text.carried(_head("A.", "", checked=0), "A.") is None
 
 
+def test_without_screen_keeps_the_extraction_s_marks_alone() -> None:
+    vanish = HiddenSpan("h1", "vanish", "", 0, 4)
+    comment = HiddenSpan("c1", "markup_comment", "comment", 6, 12)
+    assert hidden_text.without_screen(None) is None
+    extracted = hidden_text.HiddenMarks((vanish,), True)
+    assert hidden_text.without_screen(extracted) is extracted
+    both = hidden_text.HiddenMarks((vanish, comment), False)
+    assert hidden_text.without_screen(both) == hidden_text.HiddenMarks((vanish,), False)
+    # The screen's alone: checked keeps an empty check, never checked is nothing to keep.
+    checked = hidden_text.without_screen(hidden_text.HiddenMarks((comment,), True))
+    assert checked == hidden_text.HiddenMarks((), True)
+    assert hidden_text.without_screen(hidden_text.HiddenMarks((comment,), False)) is None
+
+
 def test_blank_ranges_keeps_offsets_and_line_breaks() -> None:
     text = "a\n# hidden\nb"
     blanked = hidden_text.blank_ranges(text, [(2, 10)])

@@ -37,6 +37,7 @@ from server.memory.app.ask.pool import (
     _complete_facets,
     _complete_options,
     _ground_and_cut,
+    _hold_out_unattested,
     _inject_named_evidence,
     _mark_definitions,
     _omitted_rows,
@@ -128,6 +129,7 @@ async def _fast_precedent(
             shape_sha256=precedent_shape,
             max_age_hours=int(_settings.memory_ask_precedents_fast_max_age_hours),
             targets=sorted(run.precedent_scopes or ()),
+            held_out=bool(_settings.memory_ask_exclude_unverified_external),
         )
         if _prior is not None:
             return MemoryAskResult(
@@ -170,6 +172,7 @@ async def _reuse_precedent(
             shape_sha256=precedent_shape,
             max_age_hours=int(_settings.memory_ask_precedents_max_age_hours),
             retrieved_at=run.retrieved_at,
+            held_out=bool(_settings.memory_ask_exclude_unverified_external),
         )
         if prior is not None:
             _shown_keys = _keys_of(run.memories)
@@ -194,9 +197,10 @@ async def _reuse_precedent(
 def _answer_class(run: _AskRun, reader: _AskReader, ans: _AskAnswer, block: AskBlock) -> str:
     """The class a synthesized answer is served under (`answer_class`): that of the pool's
     rows, the rows its bridge entities were read from and the knowledge passages, or
-    `imported` when a synthesis read text that names no class: the working-memory blocks
-    of the run the ask names, which can hold a tool's output, or session turns (the order
-    window's, the not-recorded second reading's or the deep pass's)."""
+    `imported` when a synthesis read text it cannot class: the working-memory blocks of
+    the run the ask names, which name no class and can hold a tool's output, or session
+    turns (the order window's, the not-recorded second reading's or the deep pass's),
+    whose stored class the ask does not read."""
     turns = reader.order_turns_text or ans.when_turns_used > 0 or ans.answered_depth == "raw"
     if reader.scratchpad or turns:
         return "imported"
@@ -302,10 +306,11 @@ def _start_knowledge_read(
 async def _fill_pool(
     run: Any, *, llm: Any, llm_cheap: Any, decompose: str | None
 ) -> tuple[bool, bool, bool]:
-    """Retrieval, the question-shaped legs and the completions that add rows,
-    then the hard tag belt after the last of them; sets the run's results and
-    synthesis pool. Returns the reader notes the question's shape switched on
-    (inference, temporal derive, chain)."""
+    """Retrieval, the question-shaped legs and the completions that add rows, each
+    passing what it adds through probation, then a last probation pass and the hard
+    tag belt after the last of them; sets the run's results and synthesis pool.
+    Returns the reader notes the question's shape switched on (inference, temporal
+    derive, chain)."""
     # Loom's model answers from this pool and never read the request's instruction file:
     # the searches leave out nothing that file carries. A pool that holds unattested
     # external rows out has the aggregate the searches compute leave them out too.
@@ -322,7 +327,10 @@ async def _fill_pool(
 
         await _complete_facets(run)
 
-    # The hard tag belt and the authority's check, after the last leg that adds a row.
+    # Probation, the hard tag belt and the authority's check, after the last leg that adds
+    # a row. Each leg already held out what it added; this pass is the last check over
+    # the whole pool.
+    run.ranked = _hold_out_unattested(run, run.ranked)
     run.ranked = await _tag_belt(run.ranked, run.search_input)
     run.ranked = await _served_pool(run.ranked, run.search_input)
     # The reranks and injections above order by recency and identifiers: a governed

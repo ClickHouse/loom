@@ -2,8 +2,7 @@
  * The words of a background worker's row on Health: its state, why it is off, and what its
  * last pass counted. Pure: no I/O, no React.
  */
-
-const plural = (n: number, one: string, many: string) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+import { fmtCount } from "./format";
 
 /** The state `degraded` on a row whose failure streak and last pass say nothing of it. */
 export const DEGRADED = "Degraded";
@@ -12,7 +11,7 @@ export const STATE_UNKNOWN = "State unknown";
 export const STATE_UNKNOWN_TIP =
   "The server answered no state for this worker. A server one release behind answers none.";
 /** In the toolbar: how many rows that are on carry no state this build knows. */
-export const stateUnknownFor = (n: number) => `State unknown for ${plural(n, "worker", "workers")}`;
+export const stateUnknownFor = (n: number) => `State unknown for ${fmtCount(n, "worker")}`;
 
 /** After a failure's class, on a row the server sent without the error's text. */
 export const ERROR_TEXT_IN_LOG = "the error's text is in the server log";
@@ -20,7 +19,7 @@ export const ERROR_TEXT_IN_LOG = "the error's text is in the server log";
 /** A worker the process that answers does not run, because of the mode it runs in. */
 export const NOT_RUN_IN_THIS_MODE = "Not run in this mode";
 
-export const showDisabled = (n: number) => `Show ${plural(n, "disabled worker", "disabled workers")}`;
+export const showDisabled = (n: number) => `Show ${fmtCount(n, "disabled worker")}`;
 export const HIDE_DISABLED = "Hide disabled workers";
 export const EVERY_WORKER_DISABLED = "Every worker is disabled.";
 
@@ -142,11 +141,11 @@ const COUNT_SENTENCES = new Map<string, CountSentence[]>([
       {
         keys: ["lag_seconds", "pending_windows"],
         say: (c) =>
-          `The tamper check trails by ${lagWords(c.lag_seconds)}; ${plural(c.pending_windows, "window waits", "windows wait")}.`,
+          `The tamper check trails by ${lagWords(c.lag_seconds)}; ${fmtCount(c.pending_windows, "window waits", "windows wait")}.`,
       },
       {
         keys: ["windows_closed"],
-        say: (c) => `${plural(c.windows_closed, "window", "windows")} closed in the last pass.`,
+        say: (c) => `${fmtCount(c.windows_closed, "window")} closed in the last pass.`,
       },
     ],
   ],
@@ -156,13 +155,13 @@ const COUNT_SENTENCES = new Map<string, CountSentence[]>([
       {
         keys: ["expired_seen", "reads", "batches_deleted"],
         say: (c) =>
-          `Read ${plural(c.expired_seen, "expired sign-in key", "expired sign-in keys")} in ${plural(c.reads, "read", "reads")} and deleted ${plural(c.batches_deleted, "batch", "batches")}.`,
+          `Read ${fmtCount(c.expired_seen, "expired sign-in key")} in ${fmtCount(c.reads, "read")} and deleted ${fmtCount(c.batches_deleted, "batch", "batches")}.`,
       },
       {
         keys: ["batches_voided"],
         say: (c) =>
           c.batches_voided > 0
-            ? `${plural(c.batches_voided, "batch", "batches")} changed while the pass ran and ${c.batches_voided === 1 ? "waits" : "wait"} for a later one.`
+            ? `${fmtCount(c.batches_voided, "batch", "batches")} changed while the pass ran and ${c.batches_voided === 1 ? "waits" : "wait"} for a later one.`
             : null,
       },
       {

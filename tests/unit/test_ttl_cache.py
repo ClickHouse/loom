@@ -536,12 +536,15 @@ UNTIMED_MEMOS: dict[str, str] = {
         "none: a table and a slot the code names"
     ),
     "server/core/vectors/index/state.py::sql": "none: an index spec the code declares",
+    "server/core/vectors/index/warm.py::_alone": "none: the cluster name a setting holds",
     "server/core/vectors/placeholders.py::_shared_placeholder": "none: a vector dimension",
     "server/help/app/docs.py::_split_shipped": "none: the path of a page this build ships",
     "server/help/domain/index.py::_fold_shipped": "none: a word of a page this build ships",
     "server/identity/domain/relation_map.py::stored_form": (
         "none: a relation spelling an admin's ontology register names"
     ),
+    "server/knowledge/app/composite_run.py::_input_schema": "none: a model class",
+    "server/knowledge/app/knowledge_search.py::_index_head_max": "none: two settings' values",
     "server/knowledge/domain/catalog_card.py::_phrase_patterns": "none: a setting's phrases",
     "server/knowledge/domain/extraction.py::container_of": (
         "none: a source profile's container rule"
@@ -555,7 +558,9 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/knowledge/domain/near_duplicates.py::projection_matrix": "none: a dimension and a seed",
     "server/knowledge/domain/reference_rules.py::compiled_json": "none: a configured rule",
     "server/knowledge/domain/source_rules.py::occurrence_window": "none: a day and a time zone",
-    "server/live/app/engines/clickhouse.py::_decoder": "none: a column type a live source names",
+    "server/memory/domain/definitions.py::unspaced": (
+        "none: one character of a text, no content alone"
+    ),
     "server/memory/domain/durable_facts.py::_peer_host_patterns": "none: a setting's value",
     "server/memory/domain/entity_kinds.py::_key_matcher": "none: an admin's entity kind pattern",
     "server/memory/domain/fact_quality.py::_actor_patterns": "none: a setting's value",
@@ -579,6 +584,7 @@ UNTIMED_MEMOS: dict[str, str] = {
     "server/settings/catalog.py::_identity_refusals": "none: a setting's value",
     "server/settings/catalog.py::_local_roots": "none: a setting's value",
     "server/settings/catalog.py::_security_event_transmitters": "none: a setting's value",
+    "server/settings/catalog.py::ascii_host_set": "none: a setting's value",
     "server/settings/catalog.py::parse_insecure_allowed": "none: a setting's value",
     "server/settings/catalog.py::rerank_endpoints": "none: two settings' values",
     "server/settings/catalog.py::rerank_options": "none: a setting's value",
@@ -597,22 +603,60 @@ _MEMOS = frozenset({"cache", "lru_cache"})
 _UNTIMED_MEMO_TAGS = ("none: ", "stamped: ")
 
 
-def _untimed_memos() -> set[str]:
-    """`<path>::<function>` of each module-level function in server/ that takes an
-    argument and that `functools.cache` or `functools.lru_cache` wraps."""
+def _is_memo(f: ast.expr) -> bool:
+    return (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")) in _MEMOS
+
+
+def _memos_in(path: str, tree: ast.Module) -> set[str]:
+    """`<path>::<name>` of each module-level function of `tree` that takes an argument
+    and that `functools.cache` or `functools.lru_cache` wraps, and of each module-level
+    name assigned such a wrap of a function (`_key = lru_cache(maxsize=64)(fold)`)."""
     found = set()
-    for path, tree in _server_trees():
-        for node in tree.body:
-            if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+    for node in tree.body:
+        if isinstance(node, ast.Assign | ast.AnnAssign):
+            v = node.value
+            if not (isinstance(v, ast.Call) and v.args):
                 continue
-            a = node.args
-            if not (a.posonlyargs or a.args or a.kwonlyargs or a.vararg or a.kwarg):
-                continue
-            for d in node.decorator_list:
-                f = d.func if isinstance(d, ast.Call) else d
-                if (f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")) in _MEMOS:
-                    found.add(f"{path}::{node.name}")
+            if _is_memo(v.func.func if isinstance(v.func, ast.Call) else v.func):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                found |= {f"{path}::{t.id}" for t in targets if isinstance(t, ast.Name)}
+            continue
+        if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            continue
+        a = node.args
+        if not (a.posonlyargs or a.args or a.kwonlyargs or a.vararg or a.kwarg):
+            continue
+        for d in node.decorator_list:
+            if _is_memo(d.func if isinstance(d, ast.Call) else d):
+                found.add(f"{path}::{node.name}")
     return found
+
+
+def _untimed_memos() -> set[str]:
+    """`_memos_in` of every module in server/."""
+    return {name for path, tree in _server_trees() for name in _memos_in(path, tree)}
+
+
+def test_the_memo_census_finds_a_memo_written_as_an_assignment() -> None:
+    """A wrap assigned to a module-level name counts as the decorated form does, called
+    or bare, annotated or not; a memo of no argument, a call of something else and a name
+    inside a function do not. Fails when the census reads only decorators."""
+    tree = ast.parse(
+        "import functools\n"
+        "from functools import cache, lru_cache\n"
+        "_key = lru_cache(maxsize=64)(fold)\n"
+        "_kind: Callable[[str], str] = functools.lru_cache(maxsize=8)(fold)\n"
+        "_bare = cache(fold)\n"
+        "_other = sorted(fold)\n"
+        "_unused = lru_cache(maxsize=8)\n"
+        "@functools.lru_cache(maxsize=4)\n"
+        "def parse(text): ...\n"
+        "@functools.cache\n"
+        "def settings_once(): ...\n"
+        "def inner():\n"
+        "    _local = lru_cache(maxsize=2)(fold)\n"
+    )
+    assert _memos_in("m.py", tree) == {"m.py::_key", "m.py::_kind", "m.py::_bare", "m.py::parse"}
 
 
 def test_every_memo_that_takes_arguments_says_why_an_erasure_need_not_wait_for_it() -> None:

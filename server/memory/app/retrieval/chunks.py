@@ -230,24 +230,25 @@ def _unserved_parent_pred(terms: _ParentTerms, chunks: str) -> str:
 # multiply every chunk by its parent's row count (72.9x over 180 candidates):
 # the stage-2 LIMIT of 90 rows then carries 31 distinct chunks.
 #
-# Keyed, it reads only what stage 1 already knows. The parent side is one row per
+# Keyed, it reads only what the statement already names. The parent side is one row per
 # memory_key and the digest side one row per session_id, so a filter on the group key
 # changes nothing about the max() each group returns — it only stops the read from
 # merging every row of the namespace under FINAL (52k `memory_embeddings` rows for a
 # 3-chunk window on the largest tenant). The candidates' parent keys come from stage 1;
 # the neighbour rows' parents are not known before the read, so they come from a narrow
 # primary-key read of `memory_chunks` over the neighbour windows (no FINAL: a superset
-# of keys is harmless, the join is by key).
+# of keys is harmless, the join is by key). Stage 2 and the separate neighbour statement
+# both key their joins this way.
 _PARENT_KEYS = "memory_key IN {pd_keys:Array(String)}"
 
 
-def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str = "") -> str:
+def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str) -> str:
     """The parent-date side over the parents the read serves (`names_sql`), keyed by
-    `keys` ('' reads the namespace's): the newest dates of each parent key's live rows, the
-    classes they store (`provenance.chunk_class`), and whether one of them is an `external`
-    row no attestation covers (`verified`), which probation reads for the chunk; a chunk
-    whose parent the read finds no row of joins 0."""
-    keyed = f"\n              AND {keys}" if keys else ""
+    `keys`, a term over `memory_key` that holds at least the parent key of every chunk the
+    statement returns: the newest dates of each parent key's live rows, the classes they
+    store (`provenance.chunk_class`), and whether one of them is an `external` row no
+    attestation covers (`verified`), which probation reads for the chunk; a chunk whose
+    parent the read finds no row of joins 0."""
     return f"""
         LEFT JOIN (
             SELECT memory_key AS pd_memory_key,
@@ -259,36 +260,26 @@ def _parent_date_join(q: SearchQuery, params: dict[str, Any], keys: str = "") ->
             FROM loom.memory_embeddings FINAL
             WHERE org = {{org:String}}
               AND {names_sql(q, params, alias="")}
-              AND tombstoned_at IS NULL{keyed}
+              AND tombstoned_at IS NULL
+              AND {keys}
             GROUP BY memory_key
         ) AS pd ON pd.pd_memory_key = c.parent_memory_key"""
 
 
-def _neighbour_parent_keys(q: SearchQuery, params: dict[str, Any]) -> str:
-    """The keyed parent-date term of a statement that reads the neighbour windows too:
-    the candidates' parent keys, or a neighbour chunk's."""
-    return f"""({_PARENT_KEYS}
-                   OR memory_key IN (
+def _neighbour_parent_keys(q: SearchQuery, params: dict[str, Any], windows: str) -> str:
+    """The parent-date term of the neighbour rows a statement reads: the parent keys of
+    the chunks `windows` names (a predicate over `loom.memory_chunks`), the namespace's
+    names alone bound in `params` (`names_key_sql`)."""
+    return f"""memory_key IN (
                        SELECT parent_memory_key
                        FROM loom.memory_chunks
                        WHERE org = {{org:String}}
                          AND {names_key_sql(q, params, alias="")}
-                         AND (session_id, chunk_index) IN
-                             arrayZip({{nb_sess:Array(String)}}, {{nb_idx:Array(UInt32)}})))"""
+                         AND {windows})"""
 
 
+# The digest side, keyed by every session the statement reads (`all_sess`).
 _CHUNK_SESSION_DATE_JOIN = """
-        LEFT JOIN (
-            SELECT session_id AS ss_session_id, max(valid_at) AS session_date
-            FROM loom.session_summaries FINAL
-            WHERE org = {org:String}
-              AND namespace = {ns:String}
-              AND tombstoned_at IS NULL
-              AND valid_at IS NOT NULL
-            GROUP BY session_id
-        ) AS ss ON ss.ss_session_id = c.session_id"""
-
-_CHUNK_SESSION_DATE_JOIN_KEYED = """
         LEFT JOIN (
             SELECT session_id AS ss_session_id, max(valid_at) AS session_date
             FROM loom.session_summaries FINAL
@@ -314,8 +305,7 @@ def _chunk_date_sql(
     params: dict[str, Any],
     source: str | None = None,
     *,
-    keyed: bool = False,
-    neighbors: bool = False,
+    keys: str,
 ) -> tuple[str, str]:
     """SELECT expressions and JOIN clauses that date a verbatim chunk and carry its parent
     side: the classes its parent key's live rows store (`parent_classes`) and whether one of
@@ -329,25 +319,23 @@ def _chunk_date_sql(
     Both return the epoch sentinel for undated rows; `_iso_date` maps it to
     ''. The clauses use the `org` / `ns` query parameters every chunk query
     already binds, and bind the namespace condition of the parents' read in `params`.
+    Both sides are keyed: the parent side by `keys` (`_parent_date_join`), the digest
+    side by the sessions in `all_sess`, which the caller binds.
 
     Under Postgres the parent's dates, classes and attestation come from its key's heads
-    (`_ParentHeads.fill`), so the statement joins no parent side and selects the session
-    digest's date alone, as `session_date` (empty under `parent`).
+    (`_ParentHeads.fill`), so the statement joins no parent side (`keys` goes unused) and
+    selects the session digest's date alone, as `session_date` (empty under `parent`).
     """
     if source is None:
         source = str(settings.memory_search_chunk_date_source)
     if pg.enabled():
         if source == "parent":
             return "'' AS session_date", ""
-        ss_join = _CHUNK_SESSION_DATE_JOIN_KEYED if keyed else _CHUNK_SESSION_DATE_JOIN
-        return "toString(coalesce(ss.session_date, toDateTime(0))) AS session_date", ss_join
-    if keyed:
-        keys = _neighbour_parent_keys(q, params) if neighbors else _PARENT_KEYS
-        pd_join = _parent_date_join(q, params, keys)
-        ss_join = _CHUNK_SESSION_DATE_JOIN_KEYED
-    else:
-        pd_join = _parent_date_join(q, params)
-        ss_join = _CHUNK_SESSION_DATE_JOIN
+        return (
+            "toString(coalesce(ss.session_date, toDateTime(0))) AS session_date",
+            _CHUNK_SESSION_DATE_JOIN,
+        )
+    pd_join = _parent_date_join(q, params, keys)
     if source == "parent":
         select = (
             "toString(coalesce(pd.temporal_anchor, toDateTime(0))) AS temporal_anchor,\n"
@@ -362,7 +350,7 @@ def _chunk_date_sql(
         " AS valid_at,\n"
         f"            {_PARENT_SIDE}"
     )
-    return select, ss_join + pd_join
+    return select, _CHUNK_SESSION_DATE_JOIN + pd_join
 
 
 def _chunk_query_tokens(s: str) -> set[str]:
@@ -925,6 +913,37 @@ def _chunk_neighbor_hit(r: dict[str, Any], q: SearchQuery, q_tokens: set[str]) -
     )
 
 
+def _chunk_primary_hits(
+    rows: list[dict[str, Any]], q: SearchQuery, q_tokens: set[str]
+) -> list[SearchHit]:
+    """Stage 2's rows as hits in rank order: each row's cosine, its parent's entity boost
+    (`_chunk_parent_boosts`), its token density and, under the lexical modes, its lexical
+    score (`_chunk_primary_hit`)."""
+    parent_boost = _chunk_parent_boosts(rows)
+
+    _parity = q.search_mode in ("lexical", "hybrid", "bm25_hybrid", "rrf")
+    # Digit runs (PR/issue/test numbers) count as tokens for
+    # the parity score: the alpha-only tokenizer `_chunk_query_tokens` drops them, so a
+    # chunk that cites "107585" would get no credit while the fact leg pins the number.
+    q_tokens_all = q_tokens | set(re.findall(r"\d{4,}", q.query_text or ""))
+    _alpha = float(q.alpha or 0.5)
+
+    primary_hits = [
+        _chunk_primary_hit(
+            r,
+            q,
+            q_tokens,
+            q_tokens_all,
+            boost=parent_boost.get(r.get("parent_memory_key") or "", 0.0),
+            parity=_parity,
+            alpha=_alpha,
+        )
+        for r in rows
+    ]
+    primary_hits.sort(key=hit_sort_key)
+    return primary_hits
+
+
 async def _search_memory_chunks(
     ch: _CHClient,
     q: SearchQuery,
@@ -1038,7 +1057,12 @@ async def _search_memory_chunks(
     chunk_params["all_sess"] = sorted(
         set(chunk_params["cand_sess"]) | {sess for sess, _i in windows}
     )
-    date_select, date_join = _chunk_date_sql(q, chunk_params, keyed=True, neighbors=neighbors)
+    # The candidates' parent keys, or a window row's.
+    keys = _PARENT_KEYS
+    if neighbors:
+        nb_keys = _neighbour_parent_keys(q, chunk_params, _NB_CHUNKS)
+        keys = f"({_PARENT_KEYS} OR {nb_keys})"
+    date_select, date_join = _chunk_date_sql(q, chunk_params, keys=keys)
     sql = _chunk_stage2_one_trip_sql(
         cand_pred=scoped(_CAND_CHUNKS),
         nb_pred=scoped(_NB_CHUNKS),
@@ -1074,28 +1098,7 @@ async def _search_memory_chunks(
     if not rows:
         return []
 
-    parent_boost = _chunk_parent_boosts(rows)
-
-    _parity = q.search_mode in ("lexical", "hybrid", "bm25_hybrid", "rrf")
-    # Digit runs (PR/issue/test numbers) count as tokens for
-    # the parity score: the alpha-only tokenizer above drops them, so a chunk
-    # that cites "107585" would get no credit while the fact leg pins the number.
-    q_tokens_all = q_tokens | set(re.findall(r"\d{4,}", q.query_text or ""))
-    _alpha = float(q.alpha or 0.5)
-
-    primary_hits = [
-        _chunk_primary_hit(
-            r,
-            q,
-            q_tokens,
-            q_tokens_all,
-            boost=parent_boost.get(r.get("parent_memory_key") or "", 0.0),
-            parity=_parity,
-            alpha=_alpha,
-        )
-        for r in rows
-    ]
-    primary_hits.sort(key=hit_sort_key)
+    primary_hits = _chunk_primary_hits(rows, q, q_tokens)
 
     # Neighbor expansion: for the top-3 anchors, fetch ±1 chunk_index
     # neighbors from the same session, ranked below their anchor.
@@ -1160,14 +1163,16 @@ def _chunk_neighbor_sql(
     """The separate ±1 neighbour-window statement: a third round trip, only
     for an anchor the stage-2 prefetch did not cover. Neighbours are dated
     the same way as their anchors and scoped like them (the leg's identity and
-    parent predicates)."""
+    parent predicates). Its date joins are keyed as stage 2's are: the parent side by
+    the parent keys of the chunks in the windows, the digest side by the anchors'
+    sessions."""
     neighbor_params: dict[str, Any] = {
         "q": base_params["q"],
         "org": base_params["org"],
         "ns": base_params["ns"],
         "model": base_params["model"],
+        "all_sess": sorted({sess for sess, _idx in anchor_keys}),
     }
-    date_select, date_join = _chunk_date_sql(q, neighbor_params)
     for i, (sess, idx) in enumerate(anchor_keys):
         neighbor_params[f"ns{i}"] = sess
         neighbor_params[f"lo{i}"] = max(0, idx - 1)
@@ -1182,11 +1187,15 @@ def _chunk_neighbor_sql(
         )
 
     # The statement's own predicate is `c.`-qualified, as every chunk statement's
-    # is; the parents' subquery reads the chunk table alone and names its columns bare.
+    # is; the parents' subqueries read the chunk table alone and name its columns bare.
     # The identity terms carry the run (`run_id`), user and session bounds; both
     # builders bind the parameters they name.
+    named = f"({windows('')})"
+    date_select, date_join = _chunk_date_sql(
+        q, neighbor_params, keys=_neighbour_parent_keys(q, neighbor_params, named)
+    )
     identity_pred = _chunk_identity_pred(q, neighbor_params)
-    parent_pred = _chunk_parent_pred(q, neighbor_params, f"({windows('')})")
+    parent_pred = _chunk_parent_pred(q, neighbor_params, named)
     neighbor_sql = f"""
             SELECT
                 concat('chunk:', toString(c.session_id),

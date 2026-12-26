@@ -1,4 +1,10 @@
-"""Public provider ingress, authenticated by provider proof rather than a Loom token."""
+"""Public provider ingress, authenticated by provider proof rather than a Loom token.
+
+A delivery refused for its proof or its setup answers 403 with no body, or 401
+`PUSH_UNVERIFIED` where a Standard Webhooks setup refuses it as unproven or unreadable; a
+duplicate check that could not run answers 503 with no body. A refusal after the proof
+answers its error's status and JSON body, such as 409 `ERASURE_RUNNING` or 503
+`OVERLOADED`."""
 
 from __future__ import annotations
 
@@ -7,13 +13,14 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse
 
 from server.auth import tenancy
 from server.core import write_deadline
 from server.core.ch import set_query_tag
 from server.core.errors import ORG_REFUSED, OverloadedError
 from server.core.naming import sent_name_refusal
-from server.knowledge.app.source_push import receive
+from server.knowledge.app.source_push import HintStoreUnavailable, receive
 from server.knowledge.domain.source_push import MAX_BODY_BYTES, DeliveryRefused
 
 router = APIRouter()
@@ -49,8 +56,12 @@ async def notification(
             await receive(
                 org, namespace, str(source_id), str(generation), bytes(raw), dict(request.headers)
             )
-    except DeliveryRefused:
-        return Response(status_code=403)
+    except DeliveryRefused as refused:
+        if refused.status == 401:
+            return JSONResponse({"code": "PUSH_UNVERIFIED"}, status_code=401)
+        return Response(status_code=refused.status)
+    except HintStoreUnavailable:
+        return Response(status_code=503, headers={"Retry-After": "1"})
     except TimeoutError as exc:
         if not deadline.expired():
             raise

@@ -23,13 +23,20 @@ BODY_COLUMNS = ("content", "symbol_ids", "context_description")
 
 
 class _StubCH:
+    """The statements the legs send, with their parameters and their own settings."""
+
     def __init__(self) -> None:
-        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.calls: list[tuple[str, dict[str, Any], dict[str, Any]]] = []
 
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = None
+        self,
+        sql: str,
+        params: dict[str, Any] | None = None,
+        *,
+        settings: dict[str, Any] | None = None,
+        **_: Any,
     ) -> list[dict[str, Any]]:
-        self.calls.append((sql, params or {}))
+        self.calls.append((sql, params or {}, settings or {}))
         return []
 
 
@@ -37,7 +44,7 @@ def _norm(sql: str) -> str:
     return " ".join(sql.split())
 
 
-async def _leg_statements() -> list[tuple[str, dict[str, Any]]]:
+async def _leg_statements() -> list[tuple[str, dict[str, Any], dict[str, Any]]]:
     ch = _StubCH()
     repo = CodeRepo(ch)  # type: ignore[arg-type]
     await repo.lexical_search_chunks("o", "n", "m", ["quota", "key"], [1.5, 0.7], pool=200)
@@ -53,7 +60,7 @@ def test_pool_depths_stay_under_the_lazy_materialization_cap() -> None:
 
 @pytest.mark.asyncio
 async def test_each_leg_is_one_ordered_limited_statement_naming_its_bodies() -> None:
-    for sql, params in await _leg_statements():
+    for sql, params, settings in await _leg_statements():
         flat = _norm(sql)
         select = flat.split(" FROM ", 1)[0]
         for col in BODY_COLUMNS:
@@ -61,4 +68,5 @@ async def test_each_leg_is_one_ordered_limited_statement_naming_its_bodies() -> 
         assert flat.count(" ORDER BY ") == 1 and " LIMIT {pool:UInt32}" in flat
         assert params["pool"] <= LAZY_LIMIT_CAP
         assert "query_plan_optimize_lazy_materialization" not in flat
+        assert "query_plan_optimize_lazy_materialization" not in settings
         assert "PREWHERE" not in flat

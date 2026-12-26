@@ -4,12 +4,18 @@
  * `POST /v1/assistant/chat/completions`;
  * the server checks each citation the answer writes against Loom, as the caller, when
  * the answer ends. An answer that began is never resent: asking again is a new answer,
- * with its own spend.
+ * with its own spend. `namespaces` names more namespaces for the answer to read beside its
+ * own, `audience` the reader it is written for: the answer reads only what that reader
+ * may also read, `live: false` runs no live operation, and `charts: false` offers the
+ * answer no chart.
  *
  *     for await (const event of loom.assistant.stream({ namespace, question })) {
  *       if (event.type === "text") process.stdout.write(event.text);
  *       else console.log(event.answer.citations.filter((c) => c.verified));
  *     }
+ *
+ * `feedback` labels an answer's run (`answer.runId`) once its completion says it takes one
+ * (`answer.completion.feedbackRecorded`).
  */
 
 import {
@@ -20,22 +26,33 @@ import {
   NETWORK_ERROR_CODE,
   TimeoutError,
 } from "./errors.js";
+import { AUDIENCE_HEADER, missingFields, notAppliedError } from "./not-applied.js";
+import { HEADER_TEXT } from "./runtime.js";
 import { type SessionCapture, SessionProtectionUnavailable } from "./session-protection.js";
 import { ASSISTANT_ROUTE, type Transport } from "./transport.js";
 
+const FEEDBACK_OP = "assistant.feedback.submit";
 /** How long one read of an answer waits by default: the answer is silent while one tool
  * call runs, and Node's fetch cuts a body read that waits longer than this anyway. */
 export const DEFAULT_READ_TIMEOUT_MS = 300_000;
+/** The fields of the request's `loom` object, each with the field of the answer only a
+ *  server that applied it sends. */
+const APPLIED: Readonly<Record<string, string>> = {
+  namespaces: "namespaces_read",
+  audience: "audience",
+  live: "live",
+};
 
 /** One citation the answer wrote, whether Loom verified it, and why not. A verified
  *  citation also carries what the item of the read it matched holds; each such field is
  *  empty where the read carried none, and from an older server. */
 export interface AssistantCitation {
-  kind: "memory" | "doc" | "help" | "code" | "sql" | string;
+  kind: "memory" | "doc" | "help" | "code" | "sql" | "live" | string;
   text: string;
   verified: boolean;
   reason: string;
-  /** The memory key, document source, documentation page or code path it names ('' for sql). */
+  /** The memory key, document source, documentation page, code path or live operation it
+   *  names ('' for sql). */
   ref: string;
   /** A verified help citation's section anchor on its page; '' otherwise. */
   anchor: string;
@@ -57,15 +74,21 @@ export interface AssistantCitation {
   status: string;
   /** How far readers may rely on the item's source, as graded. */
   authority: string;
-  /** True when the read covered the cited item completely. */
+  /** True when the read covered the cited item completely; for live, when the call answered
+   *  every row. */
   complete: boolean;
   /** Where the cited passage sits in its item (its locator); null for none. */
   origin: Record<string, unknown> | null;
   /** The namespace the read found the item in. */
   namespace: string;
-  /** The name of the source that wrote the item, and its kind. */
+  /** The name of the source that wrote the item (for live, the live source it ran on), and
+   *  its kind. */
   source: string;
   sourceKind: string;
+  /** `chat` or `meeting` when the cited document is a discussion; '' otherwise. */
+  discussion: "chat" | "meeting" | "";
+  /** A discussion's topic as its store names it, such as a channel; '' when none. */
+  topic: string;
   /** The item's tags, at most 20. */
   tags: string[];
   /** The passage of the cited item that a provider citation points at, else the start of its text, at most 200 characters. */
@@ -74,6 +97,16 @@ export interface AssistantCitation {
   sqlDigest: string;
   /** For sql: the document sets an insights.query statement read, in name order; empty for a knowledge.query read. */
   docSets: AssistantCitationDocSet[];
+  /** For live: the operation, as `<namespace>/<live source>/<operation>`. */
+  operation: string;
+  /** For live: the operation's title, when the answer offered the operation; '' otherwise. */
+  operationTitle: string;
+  /** For live: the digest of the operation and its bound parameters. */
+  parameterDigest: string;
+  /** For live: when the live source read the rows, ISO UTC; '' otherwise. */
+  fetchedAt: string;
+  /** For live: how many rows the call's reply carried; null otherwise. */
+  rowCount: number | null;
 }
 
 /** One document set a sql citation's statement read: every filter of the set as the op
@@ -168,6 +201,12 @@ export interface AssistantCompletion {
   /** Whether the request's turn key was checked: false when the server could not check it
    *  and answered anyway; absent when the request sent no key or the server reads none. */
   turnKeyChecked?: boolean;
+  /** Whether the run takes a label (`feedback`); absent from a server that does not say,
+   *  which predates answer feedback. */
+  feedbackRecorded?: boolean;
+  /** The characters a label's note may hold then, 0 when the run takes none; absent with
+   *  `feedbackRecorded`. */
+  feedbackNoteChars?: number;
 }
 
 /** A call the answer asked for after it wrapped up, which was not sent: its op and the label
@@ -185,6 +224,31 @@ export interface AssistantHistoryUsed {
   read: number;
   leftOut: number;
   cut: number;
+}
+
+/** One chart the answer declared over the rows of one of its own query results: its title
+ *  (ending " (lower bound)" when a count it plots is at least the one shown), its mark,
+ *  the result columns on `x` and `y` and the one that splits the rows into series (`color`,
+ *  null for one series), the digest of the result it plots (`receipt`), how many rows it
+ *  plots (`points`), and `spec`, a Vega-Lite v5 spec whose inline values are those rows,
+ *  unchanged. */
+export interface AssistantChart {
+  title: string;
+  mark: "bar" | "line" | "point" | "arc" | (string & {});
+  x: string;
+  y: string;
+  color: string | null;
+  receipt: string;
+  points: number;
+  lowerBound: boolean;
+  spec: Record<string, unknown>;
+}
+
+/** A chart the answer declared and left out: its title and the reason, such as
+ *  `unknown_receipt`, `missing_column` or `too_many_points`. */
+export interface ChartDropped {
+  title: string;
+  reason: string;
 }
 
 /** The whole answer; `runId` is the `run_id` of its ledger rows. */
@@ -226,6 +290,34 @@ export interface AssistantAnswer {
    *  predates fitting, which reads no `name` or `speaker` and refuses a history over its
    *  context bound. */
   historyUsed: AssistantHistoryUsed | null;
+  /** The namespaces it read: its own first, then each one of its set (those named, or
+   *  its namespace's default answer set) its caller (and its audience) may read; [] from
+   *  an older server. */
+  namespacesRead: string[];
+  /** How many namespaces of its set it left out, never which. */
+  namespacesUnreadCount: number;
+  /** The audience it was written for, as the server reads it (stripped and lower-cased);
+   *  '' for none. */
+  audience: string;
+  /** The `live` option it applied; null when none was sent. */
+  live: boolean | null;
+  /** The charts it declared over its own query results, in the order it declared them;
+   *  [] from an older server and with `charts: false`. The text is the same either way. */
+  charts: AssistantChart[];
+  /** The charts it left out, each with why; [] from an older server. */
+  chartsDropped: ChartDropped[];
+}
+
+/** A label on an answer's run; `retracted` withdraws the caller's label. */
+export type AnswerLabel = "correct" | "partly_correct" | "wrong" | "unsure" | "retracted";
+
+/** What `feedback` answers: the label stored, whether a person or automation gave it, and
+ *  when. */
+export interface AnswerFeedback {
+  run_id: string;
+  label: AnswerLabel;
+  labeler_kind: string;
+  recorded_at: string;
 }
 
 export type AssistantEvent = { type: "text"; text: string } | { type: "answer"; answer: AssistantAnswer };
@@ -258,6 +350,22 @@ export interface AskInput {
   /** How hard the model reasons, where its provider takes an effort; absent uses the
    *  deployment's effort, and a request may ask more or less. */
   effort?: "low" | "medium" | "high";
+  /** More namespaces to read beside `namespace`; one the caller cannot read is left out
+   *  and counted. Absent reads the namespace's default answer set, and [] the namespace
+   *  alone. A server that did not read them throws `NotAppliedError` once the answer
+   *  ends, in place of the answer. */
+  namespaces?: string[];
+  /** The reader the answer is written for (`group:<id>`, `everyone`, `public` or
+   *  `user:<person>`): it reads only what that reader may read too. Sent in the
+   *  `X-Loom-Audience` header as well as the body, so it must be printable ASCII: for a
+   *  person whose address is not, send `user:<handle>`. A server that did not apply it
+   *  throws `NotAppliedError` once the answer ends. */
+  audience?: string;
+  /** `false` runs no live operation. A server that did not apply it throws
+   *  `NotAppliedError` once the answer ends. */
+  live?: boolean;
+  /** `false` offers the answer no chart; charts are on by default, so only `false` is sent. */
+  charts?: boolean;
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -269,15 +377,34 @@ export interface AskInput {
 export interface AssistantChat {
   /** Each piece of the answer's text as it is written, then the answer. A refusal, or a failure after the answer began, throws its typed error. */
   stream(input: AskInput): AsyncGenerator<AssistantEvent, void, undefined>;
+  /** Label one answer by its run id. The label is stored under the person the token stands
+   *  for (or acts for), replaces the caller's earlier label on the run, and a run the caller
+   *  cannot read answers 404. `org` defaults to the token's. */
+  feedback(runId: string, label: AnswerLabel, opts?: { note?: string; org?: string }): Promise<AnswerFeedback>;
 }
 
 export function assistantChat(transport: Transport): AssistantChat {
   async function* stream(input: AskInput): AsyncGenerator<AssistantEvent, void, undefined> {
-    const options = {
+    // The audience rides a header too, which carries printable ASCII alone: one it cannot
+    // carry is refused before anything is sent.
+    if (input.audience && !(HEADER_TEXT.test(input.audience) && input.audience === input.audience.trim()))
+      throw classed(
+        new LoomError(
+          `${ASSISTANT_ROUTE}: not sent: audience must be printable ASCII text with no space at either end`,
+          { op: ASSISTANT_ROUTE },
+        ),
+        "input",
+        false,
+      );
+    const options: Record<string, unknown> = {
       ...(input.answerChars === undefined ? {} : { answer_chars: input.answerChars }),
       ...(input.turnKey === undefined ? {} : { turn_key: input.turnKey }),
       ...(input.historyBudgetChars === undefined ? {} : { history_budget_chars: input.historyBudgetChars }),
       ...(input.effort ? { effort: input.effort } : {}),
+      ...(input.namespaces === undefined ? {} : { namespaces: [...input.namespaces] }),
+      ...(input.audience ? { audience: input.audience } : {}),
+      ...(input.live === undefined ? {} : { live: input.live }),
+      ...(input.charts === false ? { charts: false } : {}),
     };
     const body = {
       stream: true,
@@ -285,6 +412,9 @@ export function assistantChat(transport: Transport): AssistantChat {
       ...(Object.keys(options).length === 0 ? {} : { loom: options }),
     };
     const headers: Record<string, string> = input.namespace ? { "X-Loom-Namespace": input.namespace } : {};
+    // In the header too: a server a release behind skips the `loom` object and would answer
+    // for the caller alone, but refuses an audience header before it answers.
+    if (input.audience) headers[AUDIENCE_HEADER] = input.audience;
     // One signal for the request: the caller's abort, or no data for `ms`.
     const ms = input.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS;
     const cut = new AbortController();
@@ -343,7 +473,15 @@ export function assistantChat(transport: Transport): AssistantChat {
         wrappedUp: false,
         notChecked: [],
         historyUsed: null,
+        namespacesRead: [],
+        namespacesUnreadCount: 0,
+        audience: "",
+        live: null,
+        charts: [],
+        chartsDropped: [],
       };
+      // What the answer echoed of what it read, as the server sent it.
+      const echo: Record<string, unknown> = {};
       let complete = false;
       try {
         for await (const data of events(res, transport.baseUrl, requestId, cut.signal, touch)) {
@@ -359,7 +497,7 @@ export function assistantChat(transport: Transport): AssistantChat {
             // A build that sent no status: the answer failed upstream, as a 503.
             throw errorFromResponse(ASSISTANT_ROUTE, count(error.status) || 503, { detail: error }, requestId);
           }
-          const text = fold(event, answer);
+          const text = fold(event, answer, echo);
           if (text) {
             pause();
             yield { type: "text", text };
@@ -372,6 +510,8 @@ export function assistantChat(transport: Transport): AssistantChat {
       if (!answer.runId)
         throw new LoomError(`${ASSISTANT_ROUTE}: the stream ended before the answer began`, { requestId });
       if (!complete) throw new LoomError(`${ASSISTANT_ROUTE}: the stream ended before completion`, { requestId });
+      const missing = missingFields(APPLIED, options, echo, false);
+      if (missing.length) throw notAppliedError(ASSISTANT_ROUTE, missing, false, { requestId });
       pause();
       yield { type: "answer", answer };
     } finally {
@@ -380,7 +520,21 @@ export function assistantChat(transport: Transport): AssistantChat {
     }
   }
 
-  return { stream };
+  async function feedback(
+    runId: string,
+    label: AnswerLabel,
+    opts: { note?: string; org?: string } = {},
+  ): Promise<AnswerFeedback> {
+    const body: Record<string, unknown> = {
+      org: opts.org ?? transport.tokenClaims()?.org ?? "",
+      run_id: runId,
+      label,
+    };
+    if (opts.note) body.note = opts.note;
+    return transport.post<AnswerFeedback>(FEEDBACK_OP, body);
+  }
+
+  return { stream, feedback };
 }
 
 /** Each server-sent event's `data`, as the body arrives. */
@@ -510,10 +664,17 @@ function citationOf(c: Record<string, unknown>): AssistantCitation {
     namespace: text(c.namespace),
     source: text(c.source),
     sourceKind: text(c.source_kind),
+    discussion: c.discussion === "chat" || c.discussion === "meeting" ? c.discussion : "",
+    topic: text(c.topic),
     tags: texts(c.tags),
     snippet: text(c.snippet),
     sqlDigest: text(c.sql_digest),
     docSets: (Array.isArray(c.doc_sets) ? c.doc_sets : []).filter(isObject).map(docSetOf),
+    operation: text(c.operation),
+    operationTitle: text(c.operation_title),
+    parameterDigest: text(c.parameter_digest),
+    fetchedAt: text(c.fetched_at),
+    rowCount: typeof c.row_count === "number" && Number.isInteger(c.row_count) ? c.row_count : null,
   };
 }
 
@@ -542,6 +703,24 @@ function docSetOf(d: Record<string, unknown>): AssistantCitationDocSet {
     truncated: d.truncated === true,
     cut: text(d.cut),
   };
+}
+
+/** A chart as the server sent it; null when it is malformed. */
+function chartOf(c: Record<string, unknown>): AssistantChart | null {
+  const { title, mark, x, y, color, receipt, points, spec } = c;
+  if (
+    typeof title !== "string" ||
+    typeof mark !== "string" ||
+    typeof x !== "string" ||
+    typeof y !== "string" ||
+    typeof receipt !== "string" ||
+    !(color === null || color === undefined || typeof color === "string") ||
+    typeof points !== "number" ||
+    !Number.isInteger(points) ||
+    !isObject(spec)
+  )
+    return null;
+  return { title, mark, x, y, color: color ?? null, receipt, points, lowerBound: c.lower_bound === true, spec };
 }
 
 /** A number the server sent, or null when it is none. */
@@ -575,12 +754,16 @@ function completionOf(raw: unknown): AssistantCompletion | null {
     effortApplied: raw.effort_applied === true,
     outcome: String(raw.outcome ?? ""),
     ...(typeof raw.turn_key_checked === "boolean" ? { turnKeyChecked: raw.turn_key_checked } : {}),
+    ...(typeof raw.feedback_recorded === "boolean"
+      ? { feedbackRecorded: raw.feedback_recorded, feedbackNoteChars: count(raw.feedback_note_chars) }
+      : {}),
   };
 }
 
-/** Fold one chunk into `answer`; the text it adds. Any other `loom.*` event, such as one a
- *  newer server sends, adds nothing and changes nothing. */
-function fold(event: Record<string, unknown>, answer: AssistantAnswer): string {
+/** Fold one chunk into `answer`, and what it echoes of what it read into `echo`; the text
+ *  it adds. Any other `loom.*` event, such as one a newer server sends, adds nothing and
+ *  changes nothing. */
+function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Record<string, unknown>): string {
   if (event.object === "loom.citations") {
     answer.citations = (Array.isArray(event.citations) ? event.citations : []).filter(isObject).map(citationOf);
     answer.support = supportOf(event.support);
@@ -613,6 +796,23 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer): string {
     answer.historyUsed = isObject(used)
       ? { read: count(used.read), leftOut: count(used.left_out), cut: count(used.cut) }
       : null;
+    for (const key of ["namespaces_read", "namespaces_unread_count", "audience", "live"])
+      if (key in event) echo[key] = event[key];
+    answer.namespacesRead = (Array.isArray(event.namespaces_read) ? event.namespaces_read : []).map(String);
+    answer.namespacesUnreadCount = count(event.namespaces_unread_count);
+    answer.audience = String(event.audience ?? "");
+    answer.live = typeof event.live === "boolean" ? event.live : null;
+    answer.chartsDropped = (Array.isArray(event.charts_dropped) ? event.charts_dropped : [])
+      .filter(isObject)
+      .flatMap((d) =>
+        typeof d.title === "string" && typeof d.reason === "string" ? [{ title: d.title, reason: d.reason }] : [],
+      );
+    return "";
+  }
+  // One chart per event, in the order the answer declared them; a malformed one is skipped.
+  if (event.object === "loom.chart") {
+    const chart = isObject(event.chart) ? chartOf(event.chart) : null;
+    if (chart) answer.charts.push(chart);
     return "";
   }
   // How the answer ran, which the answer carries: no event of its own.

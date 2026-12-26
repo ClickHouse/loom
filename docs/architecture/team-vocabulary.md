@@ -79,6 +79,12 @@ A chain cut anyway, by a parent type an older build retired or a pending parent 
 
 `server/identity/domain/ontology_hash.py` gives each entry a digest, `term_sha256`: the sha256 of the compact, key-sorted JSON of the fields that decide what the term means (`HASHED`), with the aliases, endpoint types and code refs sorted and every field at its default left out, so a field added later with a default leaves earlier digests alone. The code refs enter as the id forms the reader can read and the count of the others, as the list serves them. A term the namespace stores no row for is `absent`. The list serves it as each entry's `sha256` and the register as its answer's; a save sends it back as `if_match_sha256`. Step 7 compares a save with the stored entry over the same fields, but with the aliases and endpoint types in order, since the list serves them in stored order: a save that only reorders them is stored, under the same digest.
 
+## Ontology files
+
+`namespace.export_ontology` writes the vocabulary as a `loom-ontology/1` document (`server/identity/domain/ontology_doc.py`). It reads every row of the namespace in the list's statement (`store.ontology.read_entries` with no filter), takes no lease since it writes nothing, and builds one entry per row with `ontology_doc.entry_of`: an own term, or a seed relation's row as `follow`, `copy_of` or `hide` with its memory-facts use, the stored status recovered from those (`TermEntry.stored_status`). An entry holds the fields its row's digest covers, through the same field builder (`ontology_hash.row_fields`), so the `meta.sha256` of an export with meta is the list's `sha256` for the caller, hidden refs counted. A row whose kind, status or relation fields this build cannot read is named in `partial.unreadable` and left out. A code ref left out while the repository registry or a grant could not be read (`RefView.unread`) may be in a repository the caller reads, so the export refuses with 503 `ref_access_unread`, as `namespace.confirm_ontology` does, rather than write a file that counts it as unreadable to the caller.
+
+The YAML is written by hand, not by a YAML library, for three reasons: a comment above an entry (the seed's fields at export, the hidden refs) needs an emitter that writes comments; a library's line folding and quoting choices change a diff when one word changes; and the scalar rule (plain only when both the pure-Python and the libyaml loaders read the text back unchanged) is what makes a document load back as its tree under either. `tests/unit/test_ontology_doc.py` checks that property over generated documents.
+
 ## Seed relations
 
 Every namespace inherits the seed relations (`server/identity/domain/relation_seed.py`). `server/identity/domain/ontology_layers.py` merges them with the namespace's rows into one view, `Terms`, which the list, the register's name and spelling checks, the relation map and `namespace.set_inherited_ontology` read: a seed relation the namespace stores no row of is served from the seed, accepted, with `sha256` `absent`; a stored row of a seed name holds the namespace's state of it in its status:
@@ -254,7 +260,9 @@ A build before the refs table writes no ref row: its register changes an entry's
 - `server/identity/app/code_refs.py`: `resolve_refs`, `readable_repo_ids`, the refusal texts.
 - `server/identity/app/namespace_ontology.py`: the register, the list, `load_snapshot`, the audit subject.
 - `server/identity/app/ontology_lease.py`: the namespace's vocabulary claim.
-- `server/identity/domain/ontology_hash.py`: `term_sha256`, `form`.
+- `server/identity/domain/ontology_hash.py`: `term_sha256`, `form`, `row_fields`.
+- `server/identity/domain/ontology_doc.py`: `entry_of`, `tree`, `render_yaml`, `render_json`.
+- `server/identity/app/ontology_files.py`: `namespace.export_ontology`.
 - `server/identity/domain/relation_map.py`: `build`, `RelationMap.resolve`, `RelationMap.cardinality`, `spelling_claims`, `SpellingClaims.collides`.
 - `server/identity/store/ontology_refs.py`: the refs table's statements and rows.
 - `server/identity/domain/ontology_refs.py`: `material_change`, `shown_state`, `worst`, `direct_members`.

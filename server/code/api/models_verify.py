@@ -15,7 +15,7 @@ from server.code.api.models_common import (
     _WorkingTree,
     _WorkingTreeOut,
 )
-from server.code.api.models_symbol import RegistrationWire, _drop_no_registrations
+from server.code.api.models_symbol import RegistrationWire, _drop_empty_sites
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.operations.arguments import PerItemInput
@@ -58,7 +58,7 @@ class CodeVerifyInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
 class CodeVerifyOutput(AudienceEcho):
     @model_serializer(mode="wrap")
     def _drop_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        return _drop_no_registrations(handler(self))
+        return _drop_empty_sites(handler(self))
 
     # A subject or object that resolves no symbol is a RESOURCE_NOT_FOUND refusal, not a
     # verdict; its detail carries `role` (subject | object) and `did_you_mean`, up to 5
@@ -109,6 +109,11 @@ class CodeVerifyOutput(AudienceEcho):
     # How many registrations were read and not listed, a floor when more than 200 rows have
     # the name; off the wire when 0.
     registrations_more: int = 0
+    # Dynamic dispatch in the indexed body. Each row names its owner, path, line,
+    # form, literal key when visible, and one line of source.
+    boundaries: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
+    # Sites read beyond the eight shown.
+    boundaries_more: int = 0
     # Id of this call's trace row; pass it to `code.outcome`.
     trace_run_id: str = ""
 

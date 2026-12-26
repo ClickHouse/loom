@@ -1,56 +1,54 @@
-"""memory.for_file — what Loom knows about one file, shaped for the moment
-before an edit.
+"""memory.for_file — what Loom knows about one file, shaped for the moment before an
+edit.
 
-A constraint an agent must respect while editing `src/x.cpp` ("never call
-allocate() here", "this file is generated — edit the template") is only
-useful if it arrives BEFORE the edit, without the agent remembering to
-search. The plugin's PreToolUse hook on Edit/Write calls this op with the
-target path and injects the rendered block as additional context. Memories
-reach a file through the `files[]` facet the extractor fills, when an entry is
-the file's path, a tail of it (a bare file name, `search/handler.py`) or an
-absolute path that ends in it, never by the file's name alone under another
-directory; or through a link to code in it (`server.memory.app.code_links`). The links
-are those of the repository an `extra_namespaces` entry names, else the first `repo:` tag;
-with neither, a code `namespace` reads its own.
+A constraint an agent must respect while editing `src/x.cpp` ("never call allocate()
+here", "this file is generated — edit the template") is only useful if it arrives BEFORE
+the edit, without the agent remembering to search. The plugin's PreToolUse hook on
+Edit/Write calls this op with the target path and injects the rendered block as
+additional context. Memories reach a file through the `files[]` facet the extractor
+fills, when an entry is the file's path, a tail of it (a bare file name,
+`search/handler.py`) or an absolute path that ends in it, never by the file's name alone
+under another directory; or through a link to code in it
+(`server.memory.app.code_links`). The links are those of the repository an
+`extra_namespaces` entry names, else the first `repo:` tag; with neither, a code
+`namespace` reads its own.
 
 Read-only, VIEWER. An undecided memory (one nobody decided) is not served here;
-memory.search and memory.list serve it. Rows tagged `constraint` sort first, then pinned, then
-confidence; a row the conflict check linked to an older one of its namespace is
-placed above it (two typed decisions keep their order). In `rendered` a decision
-or constraint prints whole, outside `token_budget`, up to the
-`memory_for_file_whole_tokens` ceiling between them (one that would pass it is
-named on a closing line); the other rows are cut at `token_budget` (its header
-and removal footer always print, and its "… more" line whenever a row is left
-out). `extra_namespaces` (a repository's primary code namespace, where its team
-file rules and design decisions live) runs the same query per readable
-namespace, merged in the same order, team rows marked with their author. Where
-the deployment's default scope is `all_mine`
-(`memory_search_default_namespace_scope`) and the request names its repository
-(a `repo:` tag), the rows the caller wrote in their other own namespaces are
-read as well, by those tags; they follow the others in the places `top_k` and
-`token_budget` leave, each on one capped line that names its namespace. With
-`include_taken_up` the first three memory namespaces the caller took up are read
-too, in one statement, for the rows whose `files` name the path: at most two of
-each, after every other row and on top of `top_k`, each on one capped line that
-names its namespace and author, outside `token_budget`; a row tagged for a
-repository (`repo:<id>`) is served only to a request that carries that tag, and
-the taken-up namespaces past the third are named in `namespaces_skipped`. Each
-hit carries its `source_resource_id` and its `verification` state; a
-decision's rendered line carries the source after its value. `printed` names
-the rows `rendered` prints, each with its line there, so a reader that was
-already given a line can leave it out; a team row, a decision and a constraint
-are marked `binding`, to be left in, unless refuted or set aside. A row printed with
-lines under it (its check lines, or the other definitions of a disputed definition) has
-them in its line, which then spans text lines: the coding plugins' file hook takes such
-a row out whole, with those lines, from a later block. A
-row copied from outside Loom (source class `imported` or `external`) has its text fenced
-as data on its line in `rendered` and `printed`, and a copied document's path, title and
-text are fenced on its rows' lines and edit lines, on every transport: the hook prints
-them as served. A mark's lines (`document_marks`) name the file as the request sent it,
-unfenced. A definition of `namespace` that another definition of its name disputes
-prints in `rendered` as in a search text: with the lead that names the other when that
-one is a row of the block too or is printed under an earlier row, and otherwise with the
-other definitions on the lines under it, in the room the rows left of `token_budget`.
+memory.search and memory.list serve it. Rows tagged `constraint` sort first, then
+pinned, then confidence; a row the conflict check linked to an older one of its
+namespace is placed above it (two typed decisions keep their order). In `rendered` a
+decision or constraint prints whole, outside `token_budget`, up to the
+`memory_for_file_whole_tokens` ceiling between them (one that would pass it is named on
+a closing line); the other rows are cut at `token_budget` (its header and removal footer
+always print, and its "… more" line whenever a row is left out). `extra_namespaces` (a
+repository's primary code namespace, where its team file rules and design decisions
+live) runs the same query per readable namespace, merged in the same order, team rows
+marked with their author. Where the deployment's default scope is `all_mine`
+(`memory_search_default_namespace_scope`) and the request names its repository (a
+`repo:` tag), the rows the caller wrote in their other own namespaces are read as well,
+by those tags; they follow the others in the places `top_k` and `token_budget` leave,
+each on one capped line that names its namespace. With `include_taken_up` the first
+three memory namespaces the caller took up are read too, in one statement, for the rows
+whose `files` name the path: at most two of each, after every other row and on top of
+`top_k`, each on one capped line that names its namespace and author, outside
+`token_budget`; a row tagged for a repository (`repo:<id>`) is served only to a request
+that carries that tag, and the taken-up namespaces past the third are named in
+`namespaces_skipped`. Each hit carries its `source_resource_id` and its `verification`
+state; a decision's rendered line carries the source after its value. `printed` names
+the rows `rendered` prints, each with its line there, so a reader that was already given
+a line can leave it out; a team row, a decision and a constraint are marked `binding`,
+to be left in, unless refuted or set aside. A row printed with lines under it (its check
+lines, or the other definitions of a disputed definition) has them in its line, which
+then spans text lines: the coding plugins' file hook takes such a row out whole, with
+those lines, from a later block. A row copied from outside Loom (source class `imported`
+or `external`) has its text fenced as data on its line in `rendered` and `printed`, and
+a copied document's path, title and text are fenced on its rows' lines and edit lines,
+on every transport: the hook prints them as served. A mark's lines (`document_marks`)
+name the file as the request sent it, unfenced. A definition of `namespace` that another
+definition of its name disputes prints in `rendered` as in a search text: with the lead
+that names the other when that one is a row of the block too or is printed under an
+earlier row, and otherwise with the other definitions on the lines under it, in the room
+the rows left of `token_budget`.
 """
 
 from __future__ import annotations

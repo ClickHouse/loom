@@ -26,12 +26,17 @@ aggregate function included):
 | `conversations` | `conversation_embeddings.embedding`, `session_summaries.summary_embedding`                                                                                                     |
 | `entities`      | `entity_vectors.entity_embedding`, `entity_summaries.summary_embedding`                                                                                                        |
 | `tracker`       | `qa_item_embeddings.embedding`                                                                                                                                                 |
-| `other`         | `categories.embedding`, `query_nodes.embedding`, `events.embedding`                                                                                                            |
+| `other`         | `categories.embedding`, `query_nodes.embedding`                                                                                                                                |
 
-Excluded: the graph tables `chunk_vectors` and `memory_vectors` (copies of a class's
-column), `embedding_cache` (provider embeddings kept by text, which no search ranks), and
-lists of scores or confidences that are not vectors (`search_trace_log.returned_scores`,
-`code_search_trace.returned_scores`, `discussion_turns.turn_confidence`, `events.scores`).
+Excluded: the graph tables `chunk_vectors` and `memory_vectors` and their staging
+tables (copies of a class's column), `embedding_cache` (provider embeddings kept by
+text, which no search ranks), `vector_centroids.centroid` (the means of a clustered
+copy's vectors, read whole into the process to route a query),
+`knowledge_catalog_index.embedding` (catalogue card lines, compared whole),
+`events.embedding` (the request telemetry stream, whose rows record that a call ran; no
+writer fills the column and no search ranks it), and lists of scores or confidences that
+are not vectors (`search_trace_log.returned_scores`, `code_search_trace.returned_scores`,
+`discussion_turns.turn_confidence`, `events.scores`).
 
 ## Methods
 
@@ -52,14 +57,17 @@ default, a later change of it included. A method a class does not serve is refus
 Each class has a default method, the live platform setting
 `LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`: `hnsw` for documents and `codes_first` for every
 other class, which reads a table whose column carries no codec (`code_chunks_prefix`,
-`query_nodes`, `events`, or every table of an install without the codec) exactly. A
-setting admits only the methods its class serves. A default is reported: no build begins
-for a scope whose row does not name `hnsw` or `ivf`, and such a scope is read by its
-class's scan. The memory default sets the method of a write's conflict check candidate
-read in a namespace with no `method` row. Only a platform admin changes a default
-(`/v1/admin/settings.set`); an org admin who asks is refused with a 403 that names the
-setting as a platform setting, and so is one who asks to change the memory budget, the
-org share or any other deployment setting.
+`query_nodes`, or every table of an install without the codec) exactly. A setting admits
+only the methods its class serves. No build begins for a scope whose row does not name
+`hnsw` or `ivf`. A document search ranks a namespace with no `method` row by the documents
+default, and `hnsw` or `ivf` there by the class's scan
+([a search through the index](clickhouse.md#a-search-through-the-index)). An `exact`
+memory default turns the codes-first read of a memory search's main fact leg off, and a
+write's conflict check candidate read takes the memory default in a namespace with no
+`method` row. No search reads the other classes' defaults. Only a platform admin changes
+a default (`/v1/admin/settings.set`); an org admin who asks is refused with a 403 that
+names the setting as a platform setting, and so is one who asks to change the memory
+budget, the org share or any other deployment setting.
 
 ## Scopes and their state rows
 
@@ -92,14 +100,16 @@ order of the table above, each with its `default`, `exact_tables` (the tables a
 with, `vector_copy` (the documents class's coded copy, [the coded
 copy](../features/document-vector-search.md#the-coded-copy)) and `scopes`. A class lists
 its scopes only where the namespace holds its vectors (one `LIMIT 1` read per table, on
-the `(org, namespace)` key prefix) or a `method` or `build` row of it; the
-whole-namespace scope comes first. While the existence read fails, every class lists
-its scopes. A call that names a class in `vector_class` answers that class alone, with
-its scopes whatever the namespace holds. Beside the classes it answers
-`can_change_defaults` (the caller is a platform admin) and, for a namespace admin,
-`org_budget`: the loaded bytes of the org's graphs over its share of the memory budget
-(`memory_share`, null with the budget at `0`). An `ivf` router is not counted there, nor
-in the budget a change is weighed against.
+the `(org, namespace)` key prefix) or a `method` or `build` row of it; the whole-namespace
+scope comes first. No class holds a request trace, a table whose rows record only that a
+call ran, such as the latency readings on `events`: how long a call took lists no scope
+(`tests/unit/test_vector_classes.py`). While the existence read fails, every class lists
+its scopes. A call that names a class in `vector_class` answers that class alone, with its
+scopes whatever the namespace holds. Beside the classes it answers `can_change_defaults`
+(the caller is a platform admin) and, for a namespace admin, `org_budget`: the loaded
+bytes of the org's graphs over its share of the memory budget (`memory_share`, null with
+the budget at `0`). An `ivf` router is not counted there, nor in the budget a change is
+weighed against.
 
 A scope answers `configured` (its method, or the class default) and `source` (`default`,
 `override` or `upgrade`), `serving` (what a search reads now) and `phase` (`ready`,
@@ -131,13 +141,13 @@ verified reads the viewer's status.
 `documents`), `scope` (default `''`), `method` and `dry_run`. It refuses, in this order,
 and writes nothing on a refusal:
 
-| Status | `reason`                                | When                                                                                                                                                                                                                                                                                                                                                                       |
-| ------ | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                                                                                                                                        |
-| 422    | `method_unavailable`                    | the class does not serve the method                                                                                                                                                                                                                                                                                                                                        |
-| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read, or a chunk retention applies; for `ivf` also, the namespace's graph is still in place (below) |
-| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                                                    |
-| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need (a write only)                                                                                                                                                                                                                                                                                                      |
+| Status | `reason`                                | When                                                                                                                                                                                                                                                                                                                                         |
+| ------ | --------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 422    | `invalid_scope`                         | the scope is not one of the class's                                                                                                                                                                                                                                                                                                          |
+| 422    | `method_unavailable`                    | the class does not serve the method                                                                                                                                                                                                                                                                                                          |
+| 409    | `not_eligible`                          | the row would name `hnsw` or `ivf` and the namespace cannot take it now: for both, the namespace is an access mirror or a code store, or the memory budget cannot be read; for `hnsw` also, a ClickHouse replica runs a release Loom does not or its release cannot be read; for `ivf` also, the namespace's graph is still in place (below) |
+| 422    | `budget_exceeded`, `org_share_exceeded` | the change queues a graph or router whose loaded bytes pass the memory budget, or the org's share of it; one of no bytes passes a budget of `0` alone, where the sentence says indexes are switched off                                                                                                                                      |
+| 503    | `rollout_incomplete`                    | a live process runs below the migration the slots need (a write only)                                                                                                                                                                                                                                                                        |
 
 A budget sentence names the setting and the change's own need, never another org's
 graphs. A dry run (`dry_run: true`) takes the same refusals and writes nothing; it
@@ -151,6 +161,9 @@ benchmark row where one is published, the org's share of its allowance and, for 
 platform admin alone, the deployment's share of the budget, the clusters of an `ivf`
 build, and `warnings`, each with the setting that bounds it. A share past 80% of its
 bound warns; a graph below `knowledge_vector_index_min_chunks` warns and is not refused.
+A graph of a namespace whose chunks expire warns `index_rows_expire`: its rows expire
+with their chunks, and a row still there twice `merge_with_ttl_timeout` past its expiry
+starts a rebuild at the next hourly audit.
 
 A write runs `methods.plan`, which reads the scope's rows now with sequential
 consistency, so a row another replica wrote a moment ago is in them, then

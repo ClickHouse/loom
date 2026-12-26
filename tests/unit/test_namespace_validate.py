@@ -49,6 +49,10 @@ class _CH:
                 return rows
         return []
 
+    def scoped_keys(self) -> list[Any]:
+        """The `keys` bound to each statement that filters on them."""
+        return [p.get("keys") for s, p in zip(self.sqls, self.params, strict=True) if "{keys:" in s]
+
     async def query_one(self, sql: str, params: dict[str, Any] | None = None):
         self.sqls.append(sql)
         return {"n": self.code_rows}
@@ -294,13 +298,13 @@ async def test_keys_reach_clickhouse_and_are_echoed(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(nv, "get_client", lambda: ch)
     out = await nv.handle_namespace_validate(_inp(keys=["deploy_window", "db_engine"]))
     assert out.keys_scoped == 2
-    assert all(p.get("keys") == ["deploy_window", "db_engine"] for p in ch.params)
+    assert ch.scoped_keys() == [["deploy_window", "db_engine"]] * len(nv._CHECKS)
     # the unscoped report binds an empty array (ClickHouse folds `empty([])`)
     ch2 = _CH({})
     monkeypatch.setattr(nv, "get_client", lambda: ch2)
     out2 = await nv.handle_namespace_validate(_inp())
     assert out2.keys_scoped == 0
-    assert all(p.get("keys") == [] for p in ch2.params)
+    assert ch2.scoped_keys() == [[]] * len(nv._CHECKS)
 
 
 def test_keys_are_bounded_to_two_hundred() -> None:
@@ -400,8 +404,20 @@ async def test_two_hundred_keys_that_fit_one_read_reach_every_check(
         *_CODE_LINK_CHECKS,
         *nv._CODE_UNLINKED,
     }
-    assert len(ch.params) >= len(nv._CHECKS)
-    assert all(p.get("keys") == keys for p in ch.params)
+    assert ch.scoped_keys() == [keys] * len(nv._CHECKS)
+
+
+@pytest.mark.asyncio
+async def test_the_orphan_check_is_sent_the_duplicates_that_name_one_another(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    links = [{"mid": "a", "duplicate_of": "b"}, {"mid": "b", "duplicate_of": "a"}]
+    ch = _CH({"SELECT toString(memory_id) AS mid, duplicate_of": links})
+    monkeypatch.setattr(nv, "get_client", lambda: ch)
+    out = await nv.handle_namespace_validate(_inp())
+    assert out.skipped == []
+    sent = [p["rings"] for sql, p in zip(ch.sqls, ch.params, strict=True) if "{rings:" in sql]
+    assert sent == [["a", "b"]]
 
 
 @pytest.mark.asyncio

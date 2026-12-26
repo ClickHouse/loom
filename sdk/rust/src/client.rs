@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 
 use crate::{
     capabilities::supports_namespace_hint,
+    error::delegation_required,
     session_protection::{decode_answer, Unchecked},
     ApiError, CallFailure, CallMetadata, CallOptions, CallResult, Capabilities, DeleteResponse,
     Error, GetResponse, RetryPolicy, SearchRequest, SearchResponse, SetRequest, SetResponse,
@@ -777,11 +778,12 @@ impl Client {
                     submission.store(true, Ordering::Release);
                 }
                 let (status, headers, response) = send(request, &mut metadata).await?;
-                // From the head until the body is in hand, a dropped call marks the store.
+                // From the head until the body is in hand, a dropped call marks the store
+                // and, for a 401, sets the token aside.
                 let mut unchecked = Unchecked::armed(self.protection.as_ref());
-                if status == StatusCode::UNAUTHORIZED {
-                    self.auth.reject(&token);
-                }
+                let mut rejection = self
+                    .auth
+                    .rejection(&token, status == StatusCode::UNAUTHORIZED);
                 // Completion admission refusals are known before reading the body.
                 if matches!(status.as_u16(), 401 | 408 | 429) {
                     if let Some(submission) = &submission {
@@ -790,6 +792,11 @@ impl Client {
                 }
                 let bytes = response.bytes().await;
                 unchecked.disarm();
+                // A consent only the person can give: a renewed token cannot pass it.
+                if bytes.as_deref().is_ok_and(delegation_required) {
+                    rejection.keep();
+                }
+                drop(rejection);
                 Ok::<_, reqwest::Error>((status, headers, bytes?))
             }
             .await;
@@ -840,7 +847,10 @@ impl Client {
                         }
                     }
                     self.record_rate_state(op, &headers).await;
-                    if status == StatusCode::UNAUTHORIZED && !refreshed {
+                    if status == StatusCode::UNAUTHORIZED
+                        && !refreshed
+                        && !delegation_required(&bytes)
+                    {
                         refreshed = true;
                         match self.auth.refresh(&token).await {
                             Ok(Some(replacement)) => {
@@ -1122,10 +1132,11 @@ impl ClientBuilder {
     }
 
     /// Send an operation that stores content (`memory.set`, `memory.pin`,
-    /// `knowledge.upsert`) only once `ops.capabilities` reads `write_labels` `enforced`
-    /// (default: false). Until then such a call fails with [`Error::NotApplied`] naming
-    /// `write_labels`, with `stored` false, and sends nothing. `enforced` is kept for the
-    /// client's life and `pending` for [`WRITE_LABELS_PENDING_FOR`].
+    /// `knowledge.upsert`, the `working_memory` writes and the bulk writes) only once
+    /// `ops.capabilities` reads `write_labels` `enforced` (default: false). Until then
+    /// such a call fails with [`Error::NotApplied`] naming `write_labels`, with `stored`
+    /// false, and sends nothing. `enforced` is kept for the client's life and `pending`
+    /// for [`WRITE_LABELS_PENDING_FOR`].
     pub fn require_write_labels(mut self, require: bool) -> Self {
         self.require_write_labels = require;
         self

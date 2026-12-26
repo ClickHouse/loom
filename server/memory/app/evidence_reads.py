@@ -9,7 +9,7 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import audit_label, label_scope, pg
 from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.app.restricted_access import reads_named_namespace
@@ -139,15 +139,20 @@ async def _belief_links(
 
 
 # Its own function, so handle_memory_evidence stays under the function-length gate.
-async def _audit_sensitive_read(input: MemoryEvidenceInput, memory_id: str) -> None:
-    """The `memory.sensitive_read` audit row, noted as the "audited" budget shape."""
+async def _audit_sensitive_read(input: MemoryEvidenceInput, memory_id: str, row: Any) -> None:
+    """The `memory.sensitive_read` audit row of `row`, the memory read, with its label:
+    noted as the "audited" budget shape."""
     note_budget_shape("audited")
     await _audit.emit(
         "memory.sensitive_read",
         org=input.org,
         namespace=input.namespace,
         actor=writer_actor(input.agent),
-        subject={"memory_key": input.memory_key, "memory_id": memory_id},
+        subject={
+            "memory_key": input.memory_key,
+            "memory_id": memory_id,
+            **audit_label.subject_field(row),
+        },
     )
 
 
@@ -173,7 +178,8 @@ async def _key_head(
             params[column] = value
     hit = await ch.query_all(
         "SELECT toString(memory_id) AS mid, value, sensitivity, memory_type, agent, user_id, "
-        "session_id, source_resource_id, source_class FROM loom.memory FINAL "
+        "session_id, source_resource_id, source_class, input_namespaces, label_set_id, "
+        "reach_removed FROM loom.memory FINAL "
         f"WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}} "
         "AND tombstoned_at IS NULL"
         + axes
@@ -306,7 +312,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     if sensitivity == "high":
         # A key read of a 'high' row is audited, as memory.get audits it,
         # once the answer is built.
-        await _audit_sensitive_read(input, memory_id)
+        await _audit_sensitive_read(input, memory_id, trust_row)
     out = MemoryEvidenceOutput(
         found=True,
         memory_key=input.memory_key,
@@ -342,11 +348,14 @@ async def _live_thread(
             return False, ""
         if pg.enabled():
             return True, await thread_heads.head_title(input.org, input.namespace, thread_id)
+        params: dict[str, Any] = {"o": input.org, "t": thread_id}
+        # A title carries the removals of the turns it was written from.
+        names = await label_scope.where(params, org=input.org, targets=[input.namespace])
         tt = await _get_client().query_one(
             "SELECT title FROM loom.conversation_threads FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String} "
+            f"WHERE org = {{o:String}} AND {names} "
             "AND thread_id = {t:String} AND tombstoned_at IS NULL LIMIT 1",
-            {"o": input.org, "n": input.namespace, "t": thread_id},
+            params,
         )
     except Exception as e:  # noqa: BLE001 — a thread link is a hint; the rest of the answer is served
         log.warning("memory.provenance: thread unread: %s: %s", type(e).__name__, e)

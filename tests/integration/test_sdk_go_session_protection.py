@@ -1,5 +1,5 @@
-"""Run the Go client's session protection cases against a live Loom server that has
-mirrored sources on."""
+"""Run the Go client's session protection cases against a live Loom server whose
+deployment has the mirror latch set (mirrored sources on, or a live mirror)."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import httpx
 import pytest
 
 from tests.integration._resources import unique_org
+from tests.integration._session_protection import UNDECLARED
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -22,7 +23,8 @@ ROOT = Path(__file__).resolve().parents[2]
 async def test_go_session_protection_against_loom(control_plane_url, mint_test_token, tmp_path):
     """A Go client that declares with a store writes and reads back; one that does not
     declare is refused. The test never turns mirrored sources on: the switch writes a
-    durable row that refuses every later undeclared session-content call on that store."""
+    durable row that refuses every later undeclared session-content call on that store. The
+    probe declares nothing, so it is refused only where the latch is set."""
     go = shutil.which("go")
     if go is None:
         pytest.skip("Go is not installed")
@@ -30,12 +32,14 @@ async def test_go_session_protection_against_loom(control_plane_url, mint_test_t
     token = mint_test_token(org=org, namespaces=["notes"], roles=["writer"])
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as client:
         refused = await client.post(
-            "/v1/conversation.append", json={}, headers={"Authorization": f"Bearer {token}"}
+            "/v1/conversation.append",
+            json={},
+            headers={"Authorization": f"Bearer {token}", **UNDECLARED},
         )
     detail = refused.json().get("detail")
     code = detail.get("code") if isinstance(detail, dict) else ""
     if (refused.status_code, code) != (409, "SESSION_PROTECTION_REQUIRED"):
-        pytest.skip("needs a server with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true")
+        pytest.skip("needs a server whose deployment has the mirror latch set")
     env = {
         **os.environ,
         "LOOM_GO_PROTECTION_URL": control_plane_url,

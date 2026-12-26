@@ -45,7 +45,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.archive_parts import ArchiveMember, ArchiveReader
-from server.knowledge.domain import screen
+from server.knowledge.domain import access_list, screen
 from server.knowledge.domain import slack as slack_domain
 from server.knowledge.domain.archive_jobs import DecisionRow, JobRow, UndoCounts, new_job_id
 from server.knowledge.domain.legal_holds import HeldSet
@@ -78,6 +78,10 @@ from tests.unit.test_knowledge_source_slack_gate import _rule
 from tests.unit.test_knowledge_source_sync_slack import BEN, _answer, _Docs, _msg, _thread
 from tests.unit.test_knowledge_source_sync_slack import docs as docs
 from tests.unit.test_knowledge_sources import NS, ORG
+from tests.unit.test_slack_private_options import MEMBERS, SECRET
+from tests.unit.test_slack_private_options import _added as _private_added
+from tests.unit.test_slack_private_options import private as private  # the fixtures
+from tests.unit.test_slack_private_turn import mirror as mirror
 
 DAY = T0.replace(hour=12)  # after the channels' read_from: live sync's
 OLD = datetime(2026, 3, 1, 9, tzinfo=UTC)  # long before the read floor
@@ -765,6 +769,55 @@ def test_an_author_the_source_excludes_by_id_never_reaches_the_screen(
     assert (counts.documents, counts.messages, counts.threads) == (2, 5, 1)
 
 
+@pytest.mark.parametrize(
+    ("channels", "skipped", "documents"),
+    [([], {"bot_thread": 2}, 1), ([DESIGN], {}, 2)],
+    ids=["left_out", "kept_channel"],
+)
+def test_a_thread_no_person_wrote_in_is_left_out_of_an_import_as_live_sync_leaves_it(
+    world: _World,
+    docs: _Docs,
+    leg: Leg,
+    monkeypatch: pytest.MonkeyPatch,
+    channels: list[str],
+    skipped: dict[str, int],
+    documents: int,
+) -> None:
+    # Under the bot thread rule a thread only a bot wrote in plans nothing, and one a
+    # person replied in is planned; in a channel the rule keeps, both are.
+    _excluding(monkeypatch)
+    src = _added(world, links=LINKS)
+    world.set_controls(src)
+    world.controls[src.name] |= {"bot_threads_exclude": 1, "bot_threads_keep_channels": channels}
+    alone = _thread(world, DESIGN, OLD, [OLD + timedelta(hours=1)])
+    for m in world.slack.threads[(DESIGN, alone)]:
+        m.update(user=HELPER, bot_id=HELPER_BOT)
+    answered = _thread(world, DESIGN, OLD + timedelta(days=1), [OLD + timedelta(days=1, hours=1)])
+    world.slack.threads[(DESIGN, answered)][0].update(user=HELPER, bot_id=HELPER_BOT)
+    row, counts = _preview(world, leg, src, monkeypatch)
+
+    assert row.state == "previewed" and counts.skipped == skipped
+    assert counts.documents == documents
+
+
+def test_a_source_rule_keeps_out_a_bot_thread_before_the_bot_thread_rule(
+    world: _World, docs: _Docs, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # As live sync, which checks the source's rules on a thread's listing before it reads
+    # the thread, so the two agree on the count and on what a hold's release judges.
+    _excluding(monkeypatch)
+    src = _added(world, links=LINKS)
+    world.set_controls(src)
+    world.controls[src.name] |= {"bot_threads_exclude": 1}
+    alone = _thread(world, DESIGN, OLD, [OLD + timedelta(hours=1)])
+    for m in world.slack.threads[(DESIGN, alone)]:
+        m.update(user=HELPER, bot_id=HELPER_BOT)
+    _rule(world, "r_1", "author", {"non_human": "true"}, age_s=7200)
+    _, counts = _preview(world, leg, src, monkeypatch)
+
+    assert counts.skipped == {"rule": 2} and counts.documents == 0
+
+
 @pytest.mark.parametrize("status", [s for s in slack_domain.CHANNEL_STATUSES if s != "ok"])
 def test_every_status_a_turn_stops_a_channel_for_skips_it_under_its_own_word(
     status: str,
@@ -1002,6 +1055,27 @@ def test_a_confirmed_import_writes_at_the_live_address_marked_with_its_job(
     assert leg.during[-1] == []
     before, after, changed_before, changed_after = leg.charged[-1]
     assert before == after and changed_after == changed_before + 1
+
+
+def test_an_imported_copy_of_a_member_access_channel_takes_the_channel_s_list(
+    world: _World, docs: _Docs, mirror: Any, leg: Leg, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an imported copy of a private channel is written with another access
+    list than a live copy of it gets: its human members' confirmed emails read this turn."""
+    _private_added(world, MEMBERS)
+    src = slack_tests._stored(world)
+    world.slack.messages[SECRET] = [_msg(OLD, "kickoff")]
+    job = leg.job(world, src)
+    _turn(world, src, monkeypatch)
+    leg.confirm(job)
+    _turn(world, src, monkeypatch)
+
+    assert leg.row(job).state == "done"
+    imported = [
+        kw for _, item, kw in docs.items if item.metadata.get("source_import_job") == job.job_id
+    ]
+    want = access_list.AccessList(emails=("ann@example.com", "cat@example.com"))
+    assert [kw["permissions"] for kw in imported] == [want]
 
 
 def test_an_imported_thread_is_written_as_a_live_thread_with_the_export_s_names(

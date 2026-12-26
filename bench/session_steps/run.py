@@ -686,7 +686,8 @@ def seeded(args: argparse.Namespace, chain: Chain | Record) -> Iterator[Loom]:
             ):
                 sys.exit(f"{namespace} is not registered at {args.server_url}")
             for memory in chain["memories"]:
-                stored = post("memory.set", scope | {"agent": "team"} | memory)
+                waits = {"wait_for_verdict": True}  # for the status read below and the search
+                stored = post("memory.set", scope | {"agent": "team"} | memory | waits)
                 if stored["status"] != "active":
                     sys.exit(f"{memory['memory_key']} was stored as {stored['status']}")
             packs()  # a server that cannot answer this fails here, before the session spends

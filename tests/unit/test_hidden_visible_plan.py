@@ -268,6 +268,7 @@ def test_the_route_reflags_the_chunks_stores_the_choice_and_audits_hashes(
         "visible": [A],
         "reviewed": 2,
         "all_current": False,
+        "row_labels": [],  # the document is not labelled
     }
     assert SECRET not in repr(audit)
 

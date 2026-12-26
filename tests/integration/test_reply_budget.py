@@ -47,6 +47,7 @@ async def _seed_memories(http: httpx.AsyncClient, me: dict[str, str], n: int) ->
                 "memory_key": f"note-{i:02d}",
                 "memory_type": "preference",
                 "value": f"budget ledger entry {i}: " + _WORDS * 12,
+                "wait_for_verdict": True,
             },
         )
         assert response.status_code == 200, response.text
@@ -145,6 +146,11 @@ async def test_an_http_read_is_cut_to_the_calls_budget_and_a_refusal_names_the_l
         retried = await http.post("/v1/memory.search", json=_search(me, reply_chars=least))
         assert retried.status_code == 200, retried.text
         assert _compact(retried.json()) <= least
+
+        # `snippet_chars` cuts document hits only, and this answer holds memories alone.
+        unified = await http.post("/v1/search.query", json=_search(me, reply_chars=50))
+        assert unified.status_code == 422, unified.text
+        assert unified.json()["detail"]["narrow"] == ["top_k", "sections", "bodies", "fields"]
 
 
 async def test_a_cut_http_search_carries_no_reader_block_of_a_hit_it_left_out(
@@ -449,8 +455,11 @@ async def test_a_changed_ceiling_bounds_the_next_mcp_reply_and_leaves_http_uncut
     async with httpx.AsyncClient(
         base_url=control_plane_url, headers={"Authorization": f"Bearer {me['token']}"}, timeout=60
     ) as http:
-        await _seed_memories(http, me, 36)
-        arguments = {"query": "budget ledger entry harbor lantern", "top_k": 36}
+        # A hit costs about 1,500 characters of the reply: 20 are well over the 20,000 set
+        # below, and each can grow by half before they reach the default ceiling.
+        hits = 20
+        await _seed_memories(http, me, hits)
+        arguments = {"query": "budget ledger entry harbor lantern", "top_k": hits}
         whole = (await _mcp(http, "loom_search", arguments, "?toolset=core"))["result"]
         assert reply_chars(whole["structuredContent"]) > 20_000
         assert "cut" not in whole["structuredContent"]
@@ -463,7 +472,7 @@ async def test_a_changed_ceiling_bounds_the_next_mcp_reply_and_leaves_http_uncut
                 cut = result["structuredContent"]["cut"]
                 assert (cut["reason"], cut["dropped"] > 0) == ("transport_ceiling", True)
             # The ceiling bounds MCP alone: an HTTP call without `reply_chars` is uncut.
-            full = await http.post("/v1/memory.search", json=_search(me, top_k=36))
+            full = await http.post("/v1/memory.search", json=_search(me, top_k=hits))
             assert full.status_code == 200, full.text
             assert _compact(full.json()) > 20_000 and "cut" not in full.json()
 

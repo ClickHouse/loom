@@ -5,6 +5,8 @@ The only module here that imports handlers; the model modules stay free of them.
 
 from __future__ import annotations
 
+import dataclasses
+
 from server.code.api.models_branch import CodeBranchDiffInput, CodeBranchDiffOutput
 from server.code.api.models_common import _WorkingTree
 from server.code.api.models_context import (
@@ -231,11 +233,26 @@ from server.code.app.symbol import (
 )
 from server.code.app.symbol_history import handle_code_symbol_history
 from server.operations.base import Operation, Role
-from server.operations.reply_shape import OFFSET, ReplyShape
+from server.operations.reply_shape import DEFAULT_SHAPE, OFFSET, ReplyShape
 
 # A checkout's edited files are what the session wrote: the fields of an op whose other
 # calls carry no session content.
 _WORKING_TREE = frozenset(_WorkingTree.model_fields)
+
+
+def _beside_lessons(shape: ReplyShape) -> ReplyShape:
+    """`shape` for an answer that carries `lessons` (`result_lessons.WithLessons`), read for
+    its caller alone: the reply is fitted without them, then holds the first its budget has
+    room for and counts the rest in `lessons_left_out`, so they never cost the answer a row
+    or fail the call."""
+    return dataclasses.replace(
+        shape, spare=("lessons", "lessons_left_out"), spare_left_out="lessons_left_out"
+    )
+
+
+# The shape the transport gives a read op that declares none, with the answer's lessons
+# beside it.
+_DEFAULT_BESIDE_LESSONS = _beside_lessons(DEFAULT_SHAPE)
 
 OPERATIONS: list[Operation] = [
     Operation(
@@ -250,11 +267,13 @@ OPERATIONS: list[Operation] = [
         # replays it: it continues with a cursor at the pool position of the first unit it
         # leaves out (`search_cursor.code_search_parker`), which reads past the answer's
         # own `next_cursor` too, and `has_more`, which mirrors it.
-        reply_shape=ReplyShape(
-            kind="items",
-            paths=("results",),
-            narrow=("top_k", "token_budget", "bodies"),
-            replaced_by_next=("next_cursor", "has_more"),
+        reply_shape=_beside_lessons(
+            ReplyShape(
+                kind="items",
+                paths=("results",),
+                narrow=("top_k", "token_budget", "bodies"),
+                replaced_by_next=("next_cursor", "has_more"),
+            )
         ),
         audience_split=CodeSearchInput.splits_audience,
     ),
@@ -296,6 +315,7 @@ OPERATIONS: list[Operation] = [
         idempotent=True,
         required_role=Role.VIEWER,
         session_content_fields=_WORKING_TREE,
+        reply_shape=_DEFAULT_BESIDE_LESSONS,
     ),
     Operation(
         name="code.callees",
@@ -306,6 +326,7 @@ OPERATIONS: list[Operation] = [
         idempotent=True,
         required_role=Role.VIEWER,
         session_content_fields=_WORKING_TREE,
+        reply_shape=_DEFAULT_BESIDE_LESSONS,
     ),
     Operation(
         name="code.impact",
@@ -315,6 +336,7 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_impact, result_lessons.impact_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        reply_shape=_DEFAULT_BESIDE_LESSONS,
     ),
     Operation(
         name="code.test_gate",
@@ -473,6 +495,7 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_grep, result_lessons.grep_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        reply_shape=_DEFAULT_BESIDE_LESSONS,
     ),
     Operation(
         name="code.read",
@@ -484,7 +507,7 @@ OPERATIONS: list[Operation] = [
         idempotent=True,
         required_role=Role.VIEWER,
         # the bundle is fitted to the reply budget as it is read (`bundle.budget_for`)
-        reply_shape=ReplyShape(kind="self"),
+        reply_shape=_beside_lessons(ReplyShape(kind="self")),
     ),
     Operation(
         name="code.tests_for",
@@ -512,6 +535,7 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_enclosing, result_lessons.enclosing_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        reply_shape=_DEFAULT_BESIDE_LESSONS,
     ),
     Operation(
         name="code.outline",
@@ -522,6 +546,7 @@ OPERATIONS: list[Operation] = [
         handler=result_lessons.WithLessons(handle_code_outline, result_lessons.outline_paths),
         idempotent=True,
         required_role=Role.VIEWER,
+        reply_shape=_DEFAULT_BESIDE_LESSONS,
     ),
     Operation(
         name="code.verify",

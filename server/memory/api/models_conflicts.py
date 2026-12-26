@@ -55,6 +55,19 @@ class ConflictsListInput(ReplyResume, PerItemInput, AudienceInput):
     fields: list[str] | None = Field(default=None, fail_fast=True)
 
 
+class _ClaimOrder(BaseModel):
+    """Times used to check whether a suggested update can be accepted in bulk.
+
+    Decimal nanoseconds keep adjacent revisions distinct. Two facts dated to the
+    same day need a person to decide."""
+
+    effective_ns: str
+    asserted_ns: str
+    dated_day: str = ""
+    # Latest restore of this value after retirement by each visible peer.
+    restored: dict[str, str] = Field(default_factory=dict)
+
+
 class _ConflictRow(ProjectedRow, DecisionTrustOptional):
     @model_serializer(mode="wrap")
     def _project_trust(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -68,6 +81,8 @@ class _ConflictRow(ProjectedRow, DecisionTrustOptional):
     version: int
     # The same version as decimal text for clients whose JSON numbers lose precision.
     version_text: str = ""
+    # Absent for a row without a visible peer, a protected row or an unavailable history.
+    claim_order: _ClaimOrder | None = None
     pinned: bool
     created_at: datetime
     conflict_with: list[str]

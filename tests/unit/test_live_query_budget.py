@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.auth import reach as auth_reach
 from server.code.domain import units
 from server.core import read_envelope
 from server.core.read_envelope import Applied, ReplyBudget
@@ -23,6 +24,7 @@ from server.live.domain import jsonrows, receipts
 from server.live.domain.model import Operation
 from server.observability import degradations
 from server.settings import settings
+from tests.fixtures.live.audience import ALONE, GROUP, real_reach
 from tests.fixtures.live.clickhouse import ch_operation
 from tests.fixtures.live.handles import MemoryHandles, RowsEngine, serve
 
@@ -266,6 +268,32 @@ async def test_a_cut_stored_for_its_next_names_every_row_its_leg_read_for_receip
     out = await _ask(_call("large"))
     [c] = out.calls
     assert c.handle is None and [leg.rows for leg in out._live_legs] == [c.row_count]
+
+
+async def test_a_cut_for_an_audience_pages_only_for_that_audience(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """The handle is stored under the audience's principal set, so the `next` of a cut
+    names the audience: sent as it says, it pages the rows, and sent without the audience
+    it answers as an unknown handle."""
+    _serve(monkeypatch, engine, large=_rows(1000, 200))
+    real_reach(monkeypatch)
+    with auth_reach.bound(GROUP):
+        out = await _ask(_call("large"))
+    [c] = out.calls
+    _previewed(c, held)
+    assert c.cut is not None and c.cut.next is not None
+    args = c.cut.next.arguments
+    assert args["audience"] == "group:g"
+    page = LiveQueryInput(org="acme", **args)
+    with auth_reach.bound(GROUP), read_envelope.bind_budget(ReplyBudget(chars=40_000)):
+        paged = await query.handle_live_query(page)
+    assert paged.calls[0].status == "ok" and paged.calls[0].row_count > 0
+    assert isinstance(paged.calls[0].rows, list)
+    assert paged.calls[0].rows[0]["id"] == 1000 + c.row_count
+    with auth_reach.bound(ALONE), read_envelope.bind_budget(ReplyBudget(chars=40_000)):
+        alone = await query.handle_live_query(page)
+    assert (alone.calls[0].status, alone.calls[0].reason) == ("not_found", "handle_not_found")
 
 
 async def test_a_label_equal_to_an_automatic_id_takes_no_other_calls_receipts(
@@ -662,3 +690,51 @@ async def test_over_mcp_a_refusal_counts_the_note_a_row_its_least_reaches_needs(
     [c] = out.calls
     assert c.status == "ok" and c.row_count >= 1, (c.status, c.rewrite)
     assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= least
+
+
+async def test_over_mcp_a_refusal_counts_no_note_when_no_row_its_least_reaches_needs_one(
+    monkeypatch: pytest.MonkeyPatch, engine: RowsEngine, held: MemoryHandles
+) -> None:
+    """A call whose first row passes the budget is refused with the least budget that
+    serves it. When no row a reply of that least can hold is copied or holds a marker,
+    MCP writes no line on the markers, so the least does not count it: it is
+    `NOTE_LINE_CHARS` short of the least of the same call whose second row is copied.
+    Fails when the least counts that line for rows that need none. At its least the call
+    serves its first row, and the text MCP writes fits beside the room a page keeps."""
+    from server.core.read_envelope import PAGE_MARGIN_CHARS
+    from server.memory.domain import prompt_fence
+
+    columns = (("id", "UInt64"), ("title", "String"), ("source_class", "String"))
+    # The same rows under names of one length, but for the class of the second, which
+    # only "copied" fences.
+    for name, second in (("copied", "external"), ("stated", "derived")):
+        engine.results[name] = [
+            [1000, "x" * 4000, "asserted"],
+            [1001, "Words a source wrote", second],
+            *([1002 + i, "y", "asserted"] for i in range(50)),
+        ]
+    serve(
+        monkeypatch, engine, [ch_operation(n, columns=columns, params=()) for n in engine.results]
+    )
+
+    async def ask(name: str, chars: int) -> tuple[LiveQueryOutput, ReplyBudget]:
+        calls = [_call(name, format="table")]
+        budget = _over_mcp(calls, chars)
+        request = LiveQueryInput(org="acme", calls=[LiveCallIn(**c) for c in calls])
+        with read_envelope.bind_budget(budget):
+            return await query.handle_live_query(request), budget
+
+    leasts = {}
+    for name in ("copied", "stated"):
+        out, _ = await ask(name, 2000)
+        [c] = out.calls
+        assert (c.status, c.reason) == ("refused", "reply_budget_too_small")
+        assert c.rewrite is not None
+        leasts[name] = c.rewrite["min_reply_chars"]
+    assert leasts["copied"] - leasts["stated"] == units.NOTE_LINE_CHARS
+    out, budget = await ask("stated", leasts["stated"])
+    [c] = out.calls
+    assert c.status == "ok" and c.row_count >= 1, (c.status, c.rewrite)
+    sent = budget.as_sent(out.model_dump(mode="json"))
+    assert prompt_fence.fence_untrusted(sent, "0" * 8)[1] == 0, "nothing it serves is fenced"
+    assert _text_chars(out, budget) + PAGE_MARGIN_CHARS <= leasts["stated"]

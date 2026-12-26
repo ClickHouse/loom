@@ -12,7 +12,7 @@ from server.memory.app.search.evidence_support import _evidence_support_count
 from server.memory.app.search.scope import _SearchRun
 from server.memory.domain.context_block import NEWEST_OF_KEY, NEWEST_OF_KEY_LIFT
 from server.memory.domain.search_sql import agent_filter_note
-from server.memory.domain.search_types import TIER_COMPONENTS
+from server.memory.domain.search_types import REPLACED_LIFT, TIER_COMPONENTS
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -214,7 +214,9 @@ def _calibrate_final_hits(
     # One list for every gate below: the served rows in fused order (a reranker's moves
     # undone among them).
     gated = gate_order(final_hits)
-    second_similarity = 1.0 - gated[1].distance if len(gated) > 1 else 0.0
+    # A replaced fact seated behind the one that replaced it is no rival of the first row.
+    second = next((h for h in gated[1:] if REPLACED_LIFT not in h.score_components), None)
+    second_similarity = 1.0 - second.distance if second else 0.0
     calibration = calibrate_retrieval(
         top_similarity=_gate_top_sim(gated) or 0.0,
         second_similarity=second_similarity,

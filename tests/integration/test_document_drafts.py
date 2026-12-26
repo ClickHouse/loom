@@ -1363,9 +1363,9 @@ async def test_a_batch_holds_its_agents_edits_within_the_limits(
             await _write(ns, uri, f"# {uri}\n")
     real, embedded = writes._embed_entries, []
 
-    async def recorded(org: str, namespace: str, entries: Any, *rest: Any) -> Any:
+    async def recorded(b: Any, entries: Any, *rest: Any) -> Any:
         embedded.extend(e.source_uri for e in entries)
-        return await real(org, namespace, entries, *rest)
+        return await real(b, entries, *rest)
 
     monkeypatch.setattr(writes, "_embed_entries", recorded)
     entries = [

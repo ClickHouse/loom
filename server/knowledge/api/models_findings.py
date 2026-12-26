@@ -39,5 +39,7 @@ class KnowledgeLinksConfirmOutput(BaseModel):
     authority: Literal["strong", "lead"]
     # The live asserters of the link after the write: the agent and each confirming person.
     asserters: list[str]
-    # False: the caller's confirmation was already live, and nothing was written.
+    # False: the caller's confirmation was already live with the record's identity tuple
+    # as it stands, and nothing was written; a record its user wrote again from another
+    # session or agent since is confirmed again, under that record's tuple.
     written: bool

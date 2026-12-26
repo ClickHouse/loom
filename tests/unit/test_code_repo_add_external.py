@@ -34,7 +34,13 @@ from tests.unit import code_paths_kit as kit
 from tests.unit.claims_fake import FakeLockTable
 from tests.unit.test_code_paths_ingest import _payloads
 from tests.unit.test_code_paths_ingest import _Repo as _StagingRepo
-from tests.unit.test_code_repo_self_service import ORG, _registered, plane  # noqa: F401
+from tests.unit.test_code_repo_self_service import (  # noqa: F401
+    ORG,
+    _add_refusal,
+    _registered,
+    _writing_to,
+    plane,
+)
 
 pytestmark = pytest.mark.usefixtures("scalar_code_repo")
 
@@ -268,6 +274,26 @@ async def test_a_name_in_use_in_the_org_is_refused(receiving: Any) -> None:
         "other namespace"
     )
     assert _registered(receiving) == []
+
+
+async def test_a_write_claim_adds_an_external_entry_only_under_a_name_it_names(
+    receiving: Any,
+) -> None:
+    """As a local add: a name outside the token's write claim is refused before the
+    taken-name check, so a free and a taken name answer alike."""
+    receiving.ch.taken.add("widgets-dev")
+    taken = _external(branch="dev", index_namespace="widgets-dev")
+    assert (await _add_refusal(taken, "widgets-dev"))["code"] == "REPO_EXISTS"
+    set_current_auth(_writing_to("other"))
+    answers = [
+        await _add_refusal(_external(), "widgets-main"),
+        await _add_refusal(taken, "widgets-dev"),
+    ]
+    assert answers[0]["code"] == "AUTH_INSUFFICIENT"
+    assert answers[0] == answers[1]
+    assert receiving.ch.inserted == []
+    set_current_auth(_writing_to("widgets-main"))
+    assert (await admin.handle_code_repo_add(_external())).namespace == "widgets-main"
 
 
 async def test_a_local_add_names_no_namespace(receiving: Any) -> None:

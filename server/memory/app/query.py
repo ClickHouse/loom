@@ -9,6 +9,7 @@ import logging
 import math
 import re
 import uuid
+from collections.abc import Sequence
 from datetime import datetime
 from functools import partial
 from typing import Any, Literal, TypedDict
@@ -16,11 +17,11 @@ from typing import Any, Literal, TypedDict
 from fastapi import HTTPException
 
 from server.auth.context import current_auth
-from server.core import label_scope, pg, usage_counters
+from server.core import audit_label, label_scope, pg, usage_counters
 from server.core.ch import caller_shaped, get_client
 from server.core.datetimes import naive_utc_now
 from server.core.past_time import Instants
-from server.core.read_envelope import continues
+from server.core.read_envelope import Coverage, continues
 from server.core.tag_sql import TagFilter, list_tag_filter, tag_where
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
@@ -45,13 +46,15 @@ from server.memory.api.models_search import (
     MemoryAggregateOutput,
     _AggregateRow,
 )
-from server.memory.app import private_notes, scope_ended, serve_line
+from server.memory.app import labels, private_notes, scope_ended, serve_line
 from server.memory.app.code_state import read_states, set_states, wants_states
-from server.memory.app.decision_trust import apply_page_trust, wanted_trust_fields
+from server.memory.app.decision_trust import PEOPLE_WIRE, apply_page_trust, wanted_trust_fields
 from server.memory.app.expiry import awaits_delete
 from server.memory.app.get_output import duplicate_of_shown, reads_usage_totals, row_output
 from server.memory.app.protected_marks import mark_protected
 from server.memory.app.provenance import writer_actor
+from server.memory.app.read_coverage import present_read_coverage
+from server.memory.app.restore_marks import mark_restore_refused
 from server.memory.app.serve_line import person_label
 from server.memory.app.served_superseded import ServedFlags, shown_successors
 from server.memory.domain import memory_stage, provenance, usage_score
@@ -64,7 +67,7 @@ from server.memory.domain.provenance import fenced_class
 from server.memory.store.rows import MemoryRow
 from server.observability import audit as _audit
 from server.observability import degradations
-from server.observability.budget_shape import note_budget_shape
+from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
 
 log = logging.getLogger(__name__)
 
@@ -474,6 +477,8 @@ async def _handle_memory_list(
         input, identity, tag_filter, _served, scope, namespace_version, ids
     )
     preview_chars = _preview_chars(input)
+    lapses: labels.Lapses = {}
+    label_views = {str(r.memory_id): await labels.view_of(input.org, r, lapses) for r in rows}
     out = MemoryListOutput(
         total=total,
         today=today,
@@ -483,6 +488,7 @@ async def _handle_memory_list(
             _MemoryListEntry(
                 memory_key=r.memory_key,
                 memory_id=str(r.memory_id),
+                label=label_views.get(str(r.memory_id)),
                 memory_type=r.memory_type,
                 confidence=r.confidence,
                 version=r.version,
@@ -533,17 +539,42 @@ async def _handle_memory_list(
     await mark_protected(input.org, pairs)
     if code_states:
         set_states(out.entries, await read_states("memory.list", input.org, rows))
+    if input.deleted_only:  # after the link read, whose shape this one's budget covers
+        await mark_restore_refused(
+            input.org, input.namespace, pairs, narrowed=scope.narrowed, by=input._marks_by
+        )
     return _project_entries(out, keep)
 
 
 # The private notes the first page of a team's list carries; `private_to` reads the rest.
 PRIVATE_ENTRIES = 50  # not a setting: an answer's bound, as the output model states it
+# not a setting: the seconds the private list keeps, after its restore marks, to answer
+# inside its own cut
+_AFTER_MARKS_S = 0.05
 
 
 async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
-    """The memory.list op: `_listed`, and on the first page of today's list the caller's own
-    private notes about the namespace, listed beside it from their own under the same
-    filters. The team's part is the one every other caller gets, `unchanged` included."""
+    """The memory.list op: `_list_op`, with what a list of the present covered
+    (`present_read_coverage`), the same on the team's part."""
+    out = await _list_op(input)
+    if out.coverage is None:
+        out.coverage = _list_coverage(out)
+        if (team := private_notes.team_part(out)) is not out:
+            team.coverage = _list_coverage(team)
+    return out
+
+
+def _list_coverage(out: MemoryListOutput) -> Coverage:
+    """The coverage of `out`, a list of the present: the entries it holds, an answer
+    that counts rows or tells a poller nothing moved holding something."""
+    held = len(out.entries) + len(out.private_entries)
+    return present_read_coverage(held, empty=not held and not out.total and not out.unchanged)
+
+
+async def _list_op(input: MemoryListInput) -> MemoryListOutput:
+    """`_listed`, and on the first page of today's list the caller's own private notes
+    about the namespace, listed beside it from their own under the same filters. The
+    team's part is the one every other caller gets, `unchanged` included."""
     today = input.as_of is None and input.known_as_of is None and input.cursor is None
     if input.offset or input.private_to or not today or continues(input):
         return await _listed(input)
@@ -559,8 +590,9 @@ async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
         reading.cancel()
     if notes is None:
         return out
-    # For a person who has none too: the team's ledger shows the budget of each call.
-    note_budget_shape("private")
+    # For a person who has none too: the team's ledger shows the budget of each call. A
+    # page that read the refusal policy for its marks keeps that shape's larger budget.
+    note_costlier_budget_shape("memory.list", "private")
     home, page = notes
     if page.total:
         out._team_part = out.model_copy()
@@ -572,6 +604,11 @@ async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
 async def _own_notes(input: MemoryListInput) -> tuple[str, MemoryListOutput] | None:
     """The caller's own namespace and its list of their private notes about
     `input.namespace`; None for a caller the notes are not for."""
+    # This read is cut at `private_notes.READ_S`. The marks of its deleted rows stop
+    # `_AFTER_MARKS_S` short of that, so a cut policy read leaves the marks out and the
+    # notes answer; under Postgres they do when the cut read's connection is given back
+    # in that time.
+    marks_by = asyncio.get_running_loop().time() + private_notes.READ_S - _AFTER_MARKS_S
     to = await private_notes.reach(input.org, input.namespace, if_room=True)
     if to is None:
         return None
@@ -581,6 +618,7 @@ async def _own_notes(input: MemoryListInput) -> tuple[str, MemoryListOutput] | N
     asked = {"namespace": to.home, "private_to": to.team, "agent": "*", "known_version": None}
     own = input.model_copy(update={**asked, "limit": PRIVATE_ENTRIES})
     own._count_today = False  # the answer has no field for it
+    own._marks_by = marks_by
     return to.home, await _listed(own)
 
 
@@ -1163,15 +1201,16 @@ async def handle_memory_bulk_get(
     from server.operations import read_projection
 
     # One whitelist for every entry; an unknown name is a 422
-    # before the read. None = every field.
+    # before the read. None = every field. A decision's people fields are served on a read
+    # of one row alone, so a whitelist cannot name them here.
     instants = past_time.instants_of(
         "memory.bulk_get",
         known_as_of=input.known_as_of,
         as_of=input.as_of,
         stated_dates_only=input.stated_dates_only,
     )
-    keep = read_projection.resolve(
-        MemoryGetOutput,
+    keep = read_projection.resolve_names(
+        read_projection.wire_names(MemoryGetOutput) - PEOPLE_WIRE,
         list(input.fields or []),
         always=read_projection.GET_ALWAYS if instants is None else read_projection.GET_AT_ALWAYS,
     )
@@ -1215,6 +1254,7 @@ async def handle_memory_bulk_get(
     # sees identity, lifecycle, sensitivity, attestation and code links without N gets. The
     # conflict verdict is left to memory.get.
     fetched: dict[str, tuple[MemoryRow, MemoryGetOutput]] = {}
+    lapses: labels.Lapses = {}
     for r in rows:
         canonical_key = canonical.get(r.memory_key)
         out = row_output(
@@ -1223,6 +1263,7 @@ async def handle_memory_bulk_get(
             canonical_key=canonical_key,
             duplicate_of=duplicate_of_shown(r, canonical_key),
             superseded_by=successors.get(str(r.memory_id), ""),
+            label=await labels.view_of(input.org, r, lapses),
         )
         out._projection = keep
         fetched[r.memory_key] = (r, out)
@@ -1249,7 +1290,7 @@ async def handle_memory_bulk_get(
             continue
         answered[str(row.memory_id)] = row
     high = [
-        {"memory_key": r.memory_key, "memory_id": mid}
+        {"memory_key": r.memory_key, "memory_id": mid, **audit_label.subject_field(r)}
         for mid, r in answered.items()
         if r.sensitivity == "high"
     ]
@@ -1321,6 +1362,15 @@ async def live_row_count(org: str, namespace: str, *, ch: Any | None = None) -> 
     return await memory_repo.live_row_count(org, namespace, ch=ch)
 
 
+async def live_row_counts_by_writer(
+    org: str, namespace: str, *, not_by: Sequence[str]
+) -> tuple[int, int]:
+    """`live_row_count`, and how many of those rows no actor in `not_by` wrote."""
+    import server.memory.store as memory_repo
+
+    return await memory_repo.live_row_counts_by_writer(org, namespace, not_by=not_by)
+
+
 async def shared_memory_count(org: str, namespace: str) -> int:
     """How many live memory rows of the namespace are written for no one user (`user_id`
     '-'): what every reader of the namespace reads, whoever asks."""
@@ -1330,12 +1380,16 @@ async def shared_memory_count(org: str, namespace: str) -> int:
     return (await memory_repo.live_tally(org, namespace, scope=shared))[0]
 
 
-async def memory_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
+async def memory_tally(
+    org: str, namespace: str, *, stored_only: bool = False
+) -> tuple[int, datetime | None]:
     """How many live memory rows the namespace holds inside the request's read scope,
-    and the newest write."""
+    and the newest write; `stored_only`, of its own rows, without its shadow's."""
     import server.memory.store as memory_repo
 
-    return await memory_repo.live_tally(org, namespace, scope=request_scope())
+    return await memory_repo.live_tally(
+        org, namespace, scope=request_scope(), stored_only=stored_only
+    )
 
 
 async def document_decision_tally(

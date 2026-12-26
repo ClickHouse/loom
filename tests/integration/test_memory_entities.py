@@ -79,6 +79,7 @@ async def test_entity_filter_boosts_match_past_cosine_winner(
         "weather_note",
         "Today the weather is sunny in Mumbai",
         memory_type="semantic",
+        wait_for_verdict=True,  # the searches below read it
     )
     _tag(
         ch_client,

@@ -92,7 +92,7 @@ async def test_a_request_for_a_session_spelling_a_lone_surrogate_is_refused(
     bind it, so the saga could not finish. The refusal names the field, never the value."""
     begun: list[Any] = []
 
-    async def _begin(input: Any) -> None:
+    async def _begin(input: Any, **_: Any) -> None:
         begun.append(input)
 
     monkeypatch.setattr(handlers, "begin_erasure", _begin)

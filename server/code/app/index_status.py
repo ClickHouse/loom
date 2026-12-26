@@ -44,10 +44,11 @@ from server.code.app.spans import set_code_span_attributes
 from server.code.app.stable_head import unread
 from server.code.domain.event_coverage import coverage_cause, coverage_for
 from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_LANG, TEXT_SOURCE_LANGUAGES
-from server.code.domain.index import repo_documents
+from server.code.domain.index import repo_documents, tier_health
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.repos import externally_indexed
 from server.code.domain.index.state import (
+    REPAIR_KEYS,
     SHIPMENT_KEY,
     IndexState,
     shipment_unfinished,
@@ -462,7 +463,6 @@ def tier_health_rows(state: IndexState, lags: dict[str, int]) -> list[CodeTierHe
     from dataclasses import asdict
 
     from server.code.app.index.tier_health import switched_off_tiers
-    from server.code.domain.index import tier_health
 
     off = switched_off_tiers()
     return [
@@ -757,6 +757,18 @@ async def _index_quality(
         return _s((state.get(key) or {}).get("value"))
 
     warnings: list[str] = []
+    if any(value(key) not in ("", "0") for key in REPAIR_KEYS):
+        warnings.append(
+            "Dependent files still need repair. Caller and impact results can contain "
+            "stale links or miss callers."
+        )
+    ingest = tier_health.from_state(state).get("ingest")
+    if ingest is not None and ingest.failing and ingest.kind == "dependents_backlog":
+        warnings.append(
+            "The dependents repair queue is full: new commits wait until the drain frees "
+            "room, a first index runs its slice again each pass until then, and the fast "
+            "index falls behind its mirror meanwhile."
+        )
     if not git_head:
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:

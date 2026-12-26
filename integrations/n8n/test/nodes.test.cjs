@@ -130,6 +130,7 @@ test("the action node returns Loom search results and binds writes to the user",
   const [remembered] = await node.execute.call(context({ operation: "remember", memoryKey: "seat", value: '"aisle"' }));
   assert.ok(remembered[0].json.memory_id);
   assert.equal(calls[0].body.user_id, "alice");
+  assert.equal(calls[0].body.wait_for_verdict, true);
   const [recalled] = await node.execute.call(context({ operation: "recall", query: "seat", limit: 5 }));
   assert.equal(recalled[0].json.entries[0].value, "aisle");
   const [knowledge] = await node.execute.call(context({ operation: "searchKnowledge", query: "seat", limit: 5 }));

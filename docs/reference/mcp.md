@@ -227,11 +227,11 @@ whether it got it: the SDKs' toolset helper refuses a connection whose echo diff
 
 `LOOM_MCP_AUTH_MODE` decides which methods need a bearer:
 
-| Mode                 | Bearer required on                                                                                                                                           |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `required` (default) | every method except the `notifications/…` methods; a message with no `id` needs the bearer its method needs                                                  |
-| `discovery_only`     | `tools/call` only; every other method is open                                                                                                                |
-| `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, which is refused |
+| Mode                 | Bearer required on                                                                                                                                                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `required` (default) | every method except the `notifications/…` methods; a message with no `id` needs the bearer its method needs                                                                                                                                                   |
+| `discovery_only`     | `tools/call` only; every other method is open                                                                                                                                                                                                                 |
+| `open`               | nothing; a bearer that fails verification is ignored (trusted networks only), except an assistant answer's token or one delegated from one, a bearer the server cannot check yet and a bot's token whose flags the server does not enforce, which are refused |
 
 A server on a non-loopback `LOOM_BIND_HOST` refuses to start with `open` unless
 `LOOM_ALLOW_INSECURE=1`. A deployment with auth off (`LOOM_AUTH_REQUIRED=false`)
@@ -240,8 +240,9 @@ behaves as `open`. A missing or invalid bearer on a gated method is HTTP `401` w
 `error_description` that starts with the reason when a token was sent). The JSON-RPC error
 frame's `data` carries `code: AUTH_INVALID` and `reason`: `missing`, `malformed`,
 `expired`, `revoked`, `invalid`, or `authorized_party` for a token that misses a required
-claim condition of its end-user issuer. A token that cannot be checked yet, because the revocation
-list has not loaded, is HTTP `503` with `Retry-After` instead, so the client
+claim condition of its end-user issuer. A token that cannot be checked yet, for example
+because the revocation list or the signing keyring has not loaded, is HTTP `503` with
+`Retry-After` and `code: AUTH_UNAVAILABLE` instead, in `open` mode too, so the client
 keeps the token and retries; so is a bot's token whose flags this server does not enforce,
 with `reason: bot_flags_pending` and `Retry-After: 30`.
 **Why a 401 and not a JSON-RPC error:** clients key their
@@ -646,7 +647,7 @@ of every listing, and so does `context` alone; it stays callable by name:
 | Tool            | Does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `loom_search`   | One call searches memory, profile, knowledge, conversations and the tracker records the caller can read, in parallel. It returns the four sections, led by a `tracker` section when the tracker leg found matches or a duplicate-check verdict. `explain: true` adds why each memory hit ranked. `known_as_of` or `as_of` searches what memory, and at a record time documents, had recorded then, in one namespace, and the text starts with what the answer covers ([past-time reads](../features/memory/past-time-reads.md#search-and-ask)).                                                                                                                                                                                                                                                                       |
-| `loom_activate` | Returns the session primer (profile, preferences, default workspace), the same text as the `loom` prompt.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| `loom_activate` | Returns the base primer from the `loom` prompt (profile, preferences, default workspace). A connection that lists `loom_context_pack` may also receive [guides and pins](../features/integrations/mcp-clients.md).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `loom_op`       | `{op, arguments}` runs any op the roster does not list, through the same path as a listed tool; `{op: "help", query}` lists up to 15 matching ops (`_CATALOG_LIMIT`), each with its required and optional arguments; a `query` that is not valid UTF-8 or is past the bound of a name an error repeats ([Errors](#errors)) is refused with `VALIDATION_FAILED` and matched against nothing. A key either form does not read that holds a value (`args`, an op argument beside `arguments`, `query` beside an op) is refused with `UNKNOWN_ARGUMENT`, and an op's `arguments` that is neither an object nor empty (a JSON string) with `VALIDATION_FAILED` and a `hint`; neither runs anything. An empty `arguments` (`null`, `""`, `[]`, `0`, `false`) is none, and another key sent as `null`, `""` or `{}` is none. |
 
 `loom_search` is the registry's `search.query` operation (`POST /v1/search.query`
@@ -684,6 +685,10 @@ part does not list them; a call that sends them is served.
 ([sections](../features/unified-search.md#sections-the-deadline-and-coverage)). No
 listing names it; a call that sends it is served.
 
+`include_superseded: true` also serves the memories a later write replaced, each labelled
+as replaced ([replaced facts](../features/unified-search.md#replaced-facts)). A toolset
+with a `context` part does not list it; a call that sends it is served.
+
 `expand: {"links": {}}` adds each document hit's readable links under `linked`, ranked
 as without it ([linked items](../features/unified-search.md#linked-items)). A toolset
 with a `coding` or `tasks` part does not list it, and `context` alone hides it
@@ -697,6 +702,18 @@ names what was not searched,
 `loom_context_pack` tool takes the same argument, and the last line of its text names
 the sections left out
 ([a pack of reviewed rows only](../features/unified-search.md#a-pack-of-reviewed-rows-only)).
+
+`entity_type` keeps only the memory rows naming an entity of that accepted type or a
+subtype. The text names what was not searched,
+`Not searched (entity_type filters memories only): knowledge, profile, conversations, tracker`
+(with `reviewed_only` beside it, the line names `reviewed_only`),
+and adds a line for each namespace the type was checked on ranked results in
+(`entity_type account checked on ranked results alone in ops, so fewer results may show.`)
+or not searched in (`entity_type account is not an accepted entity type in ops; ops not searched.`), and
+one when hits could not be type-checked
+([memories of one entity type](../features/unified-search.md#memories-of-one-entity-type)).
+A toolset with a `coding` or `atomic` part, and `context` alone, do not list it; a call
+that sends it is served.
 
 The text prints the other definitions of a disputed definition under it, each as an
 item with its own writer and a lead that prefers none, and the first such item names
@@ -771,7 +788,8 @@ on every toolset except `assistant` (`readonly` included). Its write twin,
 hidden ops, for a deployment whose uploader of compiler-tier indexes, or of an index another
 Loom instance builds, reaches Loom through MCP only. The four are then callable on every
 toolset but `assistant`, by tool name and through `loom_op`, except that `loom_op` routes
-only the two status ops on `readonly`, and `context` serves only those two either way. `all` lists the compiler-tier pair by its own rules, so only with
+only the two status ops on `readonly`, and `context` serves only those two either way.
+`all` lists the compiler-tier pair by its own rules, so only with
 `LOOM_MCP_CODE_TOOLS=true`, and `readonly` then lists `code.scip_status`; no curated roster
 lists either. No toolset lists `code.paths_ingest` or `code.paths_status`, which are
 experimental. Each keeps its role: writer for the upload, viewer for the status.
@@ -856,9 +874,9 @@ every op that is not hidden stays callable by tool name there.
 
 `core+context` and `coding+context` list the other roster's tools, and `loom_fetch` and
 `loom_query` with their fixed sets, and their `loom_search` lists the fixed set followed by
-every other field the other roster's `loom_search` lists. Both route writes by role. `context` alone makes
-no startup recall in the `initialize` instructions, and `core+context` recalls as `core`
-does.
+every other field the other roster's `loom_search` lists. Both route writes by role.
+`context` alone makes no startup recall in the `initialize` instructions, and
+`core+context` recalls as `core` does.
 
 #### `loom_search` on `context`
 
@@ -904,7 +922,9 @@ does.
 | `explain`             | hidden | Every section unwithheld, with each memory hit's ranking terms.                                   |
 | `live_deadline_ms`    | hidden | Milliseconds `live` may take.                                                                     |
 | `reviewed_only`       | hidden | Only memory a person other than its writer verified.                                              |
+| `entity_type`         | hidden | Only memory naming an entity of this type or a subtype.                                           |
 | `include_scoped`      | hidden | Also memories kept for one session, branch or person.                                             |
+| `include_superseded`  | hidden | Also memories a later write replaced, each labelled as replaced.                                  |
 | `include_turns`       | hidden | Every cited turn of a meeting or chat document hit.                                               |
 | `coverage`            | hidden | `full` lists every leg, source and namespace.                                                     |
 | `lifecycle`           | hidden | How hits of archived sources rank.                                                                |
@@ -1088,51 +1108,51 @@ when it is `private`. A `coding` URL with `schema_profile=compact`, and any `plu
 <!-- Generated by `python scripts/codegen/docs_reference.py`; edit the source, not this region. -->
 <!-- prettier-ignore-start -->
 
-The default listing is 9 tools, 22,677 bytes (22.7 KB) and 5,669 tokens. The budget test counts it as 5,686 tokens and `estimate_value` as 6,020.
+The default listing is 9 tools, 22,546 bytes (22.5 KB) and 5,636 tokens. The budget test counts it as 5,652 tokens and `estimate_value` as 5,996.
 
 | Listing | Tools | Bytes | KB | Tokens |
 | --- | ---: | ---: | ---: | ---: |
-| Default: `core`, `standard` | 9 | 22,677 | 22.7 | 5,669 |
-| `core`, `compact` | 9 | 14,040 | 14.0 | 3,510 |
-| `core`, `full` | 9 | 106,019 | 106.0 | 26,504 |
-| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,541 | 36.5 | 9,135 |
-| `coding`, `standard` | 24 | 42,625 | 42.6 | 10,656 |
-| `coding`, `compact` | 24 | 29,775 | 29.8 | 7,443 |
-| `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 16,118 | 16.1 | 4,029 |
-| `coding`, `plugin` | 21 | 26,868 | 26.9 | 6,717 |
-| `coding`, `plugin`, `mode=memory` | 7 | 10,549 | 10.5 | 2,637 |
-| `coding`, `plugin`, `mode=code` | 14 | 16,186 | 16.2 | 4,046 |
-| `atomic`, `standard` | 11 | 24,972 | 25.0 | 6,243 |
-| `tasks`, `standard` | 16 | 19,434 | 19.4 | 4,858 |
-| `tracker`, `standard` | 16 | 24,984 | 25.0 | 6,246 |
-| `readonly`, `standard` | 47 | 58,664 | 58.7 | 14,666 |
-| `assistant`, `standard` | 37 | 67,707 | 67.7 | 16,926 |
-| `all`, `standard` | 80 | 124,823 | 124.8 | 31,205 |
-| `context`, `standard` | 4 | 12,809 | 12.8 | 3,202 |
-| `core+context`, `standard` | 11 | 30,408 | 30.4 | 7,602 |
-| `coding+context`, `standard` | 26 | 51,829 | 51.8 | 12,957 |
+| Default: `core`, `standard` | 9 | 22,546 | 22.5 | 5,636 |
+| `core`, `compact` | 9 | 14,136 | 14.1 | 3,534 |
+| `core`, `full` | 9 | 108,663 | 108.7 | 27,165 |
+| `core`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 17 | 36,393 | 36.4 | 9,098 |
+| `coding`, `standard` | 24 | 42,454 | 42.5 | 10,613 |
+| `coding`, `compact` | 24 | 29,713 | 29.7 | 7,428 |
+| `coding`, `compact`, `X-Loom-Code-Scope` set | 14 | 15,998 | 16.0 | 3,999 |
+| `coding`, `plugin` | 21 | 26,806 | 26.8 | 6,701 |
+| `coding`, `plugin`, `mode=memory` | 7 | 10,607 | 10.6 | 2,651 |
+| `coding`, `plugin`, `mode=code` | 14 | 16,066 | 16.1 | 4,016 |
+| `atomic`, `standard` | 11 | 24,735 | 24.7 | 6,183 |
+| `tasks`, `standard` | 16 | 19,332 | 19.3 | 4,833 |
+| `tracker`, `standard` | 16 | 24,853 | 24.9 | 6,213 |
+| `readonly`, `standard` | 54 | 73,620 | 73.6 | 18,405 |
+| `assistant`, `standard` | 38 | 72,053 | 72.1 | 18,013 |
+| `all`, `standard` | 89 | 146,460 | 146.5 | 36,615 |
+| `context`, `standard` | 4 | 12,868 | 12.9 | 3,217 |
+| `core+context`, `standard` | 11 | 30,310 | 30.3 | 7,577 |
+| `coding+context`, `standard` | 26 | 51,652 | 51.7 | 12,913 |
 
 Other combinations of the selectors:
 
 | Listing | Tools | Bytes | KB | Tokens |
 | --- | ---: | ---: | ---: | ---: |
-| `atomic`, `compact` | 11 | 19,526 | 19.5 | 4,881 |
-| `tasks`, `compact` | 16 | 14,126 | 14.1 | 3,531 |
-| `tracker`, `compact` | 16 | 14,892 | 14.9 | 3,723 |
-| `readonly`, `compact` | 47 | 45,575 | 45.6 | 11,393 |
-| `assistant`, `compact` | 37 | 54,334 | 54.3 | 13,583 |
-| `all`, `compact` | 80 | 92,039 | 92.0 | 23,009 |
-| `context`, `compact` | 4 | 10,908 | 10.9 | 2,727 |
-| `core+context`, `compact` | 11 | 21,717 | 21.7 | 5,429 |
-| `coding+context`, `compact` | 26 | 39,636 | 39.6 | 9,909 |
-| `all`, `full` | 80 | 534,855 | 534.9 | 133,713 |
-| `coding+tracker`, `standard` | 34 | 53,683 | 53.7 | 13,420 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 97 | 147,695 | 147.7 | 36,923 |
-| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 64 | 81,536 | 81.5 | 20,384 |
-| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,272 | 44.3 | 11,068 |
-| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 99 | 148,730 | 148.7 | 37,182 |
-| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,754 | 26.8 | 6,688 |
-| `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 16,072 | 16.1 | 4,018 |
+| `atomic`, `compact` | 11 | 19,516 | 19.5 | 4,879 |
+| `tasks`, `compact` | 16 | 14,251 | 14.3 | 3,562 |
+| `tracker`, `compact` | 16 | 14,988 | 15.0 | 3,747 |
+| `readonly`, `compact` | 54 | 57,108 | 57.1 | 14,277 |
+| `assistant`, `compact` | 38 | 57,519 | 57.5 | 14,379 |
+| `all`, `compact` | 89 | 108,687 | 108.7 | 27,171 |
+| `context`, `compact` | 4 | 10,967 | 11.0 | 2,741 |
+| `core+context`, `compact` | 11 | 21,846 | 21.8 | 5,461 |
+| `coding+context`, `compact` | 26 | 39,568 | 39.6 | 9,892 |
+| `all`, `full` | 89 | 675,296 | 675.3 | 168,824 |
+| `coding+tracker`, `standard` | 34 | 53,512 | 53.5 | 13,378 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 106 | 169,315 | 169.3 | 42,328 |
+| `readonly`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 71 | 96,475 | 96.5 | 24,118 |
+| `core+context`, `standard`, `LOOM_MCP_CODE_TOOLS=true` | 19 | 44,157 | 44.2 | 11,039 |
+| `all`, `standard`, `LOOM_MCP_CODE_TOOLS=true`, `LOOM_MCP_CODE_UPLOAD_TOOLS=true` | 108 | 170,350 | 170.3 | 42,587 |
+| `coding`, `plugin`, `X-Loom-Tool-Loading: on-demand` | 21 | 26,692 | 26.7 | 6,673 |
+| `coding`, `plugin`, `mode=code`, `X-Loom-Tool-Loading: on-demand` | 14 | 15,952 | 16.0 | 3,988 |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: mcp_footprint -->
@@ -1198,6 +1218,10 @@ a partial read keeps `degraded` at the top
 toolset always get the full result (on `assistant`, a `memory.search` without its per-hit
 score breakdown).
 
+A `memory.set` over MCP answers with its conflict verdict, where the same call over HTTP may
+answer `pending`. `wait_for_verdict: false`, which no listing names, gets that answer here
+too ([who waits](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+
 A document hit of `loom_search` or of `knowledge.search` also leaves out each
 [evidence field](read-envelope.md#evidence-fields) whose value says no more than its
 documented default (`evidence: "discovery"`, `authority: "unrated"`,
@@ -1240,9 +1264,9 @@ or `members` when the section names none. Every list of hits counts: a memory an
 beside `results`. A `knowledge.search` answer whose `live` section serves an item, and a
 `live` section that serves rows of live sources' operations, keep the label on each hit:
 stated once, it would read as the label of those items too, and a live hit reads
-`personal` while an operation's row carries none. Under
-`explain: true`, and on the assistant toolset, each hit and fetched document keeps every
-label field but a document's `_meta`.
+`personal` while an operation's row carries none. When a call sets `explain` (`true` on a
+search, `"facets"` on `knowledge.get`), and on the assistant toolset, each hit and fetched
+document keeps every label field but a document's `_meta`.
 
 ### Result `_meta`
 
@@ -1252,7 +1276,7 @@ result's `_meta.ifc`, beside `content` and `structuredContent`:
 
 | Field              | Meaning                                                                                                                                            |
 | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `source_classes`   | Every distinct `source_class` of the items, `unknown` for a row stored before its class was kept and for a hit whose section names none.           |
+| `source_classes`   | Every distinct `source_class` of the items, `unknown` for an item that names none and for a hit whose section names none.                          |
 | `audience_labels`  | Every distinct `audience_label` of the items.                                                                                                      |
 | `machine_authored` | True when a program wrote any of them.                                                                                                             |
 | `items`            | Each item the reply serves, in reply order, and of a read of several documents each item it found: its `ref`, `namespace`, and the three.          |
@@ -1272,11 +1296,14 @@ or `mixed`; a profile, tracker, catalogue or live hit stores no author and reads
 
 Each label is read from the full answer, so it holds what lean rendering left out, and
 `items` lists only what the reply budget kept, whatever `fields` and `format` make of the
-hits sent. A document that carries no label, from an answer a build that does not label
-stored, is listed `unknown`; any other hit with no label is counted in `unlabelled`. The
-reply budget measures `content` and `structuredContent` alone, so `_meta` never cuts a
-reply. A replayed answer keeps `idempotentReplay` beside `ifc`. A result with no hit and
-a `knowledge.get` that found no document carry no `ifc`.
+hits sent. A document that carries no label, as in an answer stored by a build that does
+not label documents, is listed `unknown`; any other hit with no label is counted in
+`unlabelled`. The reply budget measures `content` and `structuredContent` alone, so
+`_meta` never cuts a reply. A replayed answer keeps `idempotentReplay` beside `ifc`. A
+result with no hit and a `knowledge.get` that found no document carry no `ifc`, and
+neither does a `loom_query` result, also when a composite call's parts serve hits or
+documents: each keeps its own label fields in its part's `result`, and a client reads the
+result as unlabelled.
 
 Every continuation a result's op declares, a document hit's `next` and a cut's `next`
 and `next_live`, names a tool the connection lists, or `loom_op` with the op inside where
@@ -1320,15 +1347,16 @@ server has not read its repositories, no answer says that one is not indexed.
 
 ### The assistant toolset
 
-`?toolset=assistant` is the connection a chat client uses to investigate Loom on behalf
-of the signed-in person: what a namespace holds, how it is used, and cited answers over
-memory, documents and code. The value names `assistant` alone (in any case): a misspelling or a
-union such as `assistant+core` does not resolve and the connection gets the deployment's
-default listing, with no error. The URL the operator configures and a `viewer` token
-carry the guarantee, not the client. A replica one release older does not know the value
-either and serves its default listing, so during a rolling upgrade only the token limits
-the connection: point a client at `?toolset=assistant` once every replica runs a build
-that serves it, and give it a `viewer` token in any case. On it:
+`?toolset=assistant` is the connection a chat client uses to investigate Loom on behalf of
+the signed-in person: what a namespace holds, how it is used, and cited answers over
+memory, documents, code and the approved operations of its live sources. The value names
+`assistant` alone (in any case): a misspelling or a union such as `assistant+core` does
+not resolve and the connection gets the deployment's default listing, with no error. The
+URL the operator configures and a `viewer` token carry the guarantee, not the client. A
+replica one release older does not know the value either and serves its default listing,
+so during a rolling upgrade only the token limits the connection: point a client at
+`?toolset=assistant` once every replica runs a build that serves it, and give it a
+`viewer` token in any case. On it:
 
 - **Only its reads are callable.** A `tools/call` for any other tool, `loom_op`
   included, answers `isError` before the handler runs, whatever the token allows: with
@@ -1348,6 +1376,15 @@ that serves it, and give it a `viewer` token in any case. On it:
   `namespace.audit` and `namespace.summary`); `namespace.audit` reports how many it left out in
   `summary.inspector_calls`. A token whose `consumer` claim names another consumer keeps
   its claim, and its calls are counted.
+- **It runs live operations.** `live.query` is listed: a call runs approved operations
+  of the live sources under the token's reach, each checked by the live plane as on any
+  connection, with its rate and load refusals, and each runs a statement upstream. An ad
+  hoc `sql` or `promql` call runs too, on a live source whose ad hoc switch is on
+  (`LOOM_LIVE_SQL_ENABLED` and the source's own switch), whatever the caller's role; on
+  any other it reads `refused: sql_disabled`. The checks the native assistant makes
+  before it sends a request (named operations only, its tool budget and the time left)
+  apply to its own answers only
+  ([assistant answers](../architecture/live-broker.md#assistant-answers)).
 - **A read that names no namespace reads the token's.** The default is the first
   namespace the token's claim names and may read, not the first it may write: an
   assistant answer's token is minted for one namespace, while its subject's personal
@@ -1518,8 +1555,9 @@ arguments."` followed by each field error, every unknown key with the field
   names the operation and request ID in its message. Its `error.data` carries
   `op`, `tool`, and `request_id`. A fault Loom names (`OVERLOADED`,
   `BACKEND_TIMEOUT`, `SCHEMA_PENDING`, `EMBED_TIMEOUT`) also carries the HTTP
-  `detail`, `status` and, when specified, `retry_after_s`. For a retryable fault
-  without a specific next step, the message tells the caller when to retry. An unexpected fault
+  `detail`, `status` and, when specified, `retry_after_s`, as does a handler's coded
+  401, less any `consent_link`: that link goes only to the person the call acts for. For
+  a retryable fault without a specific next step, the message tells the caller when to retry. An unexpected fault
   carries `INTERNAL_ERROR` and a `next` step to share the request ID with a
   Loom administrator. For an operation that can change state, it also sets
   `outcome_unknown: true` and asks the caller to verify what was saved before retrying.
@@ -1573,27 +1611,27 @@ cause and fix, is in the [errors reference](./errors.md).
   a batch, before a session id is assigned, an agent kept or the caller's profile read.
   Past the limit it is refused at once, with no wait: a JSON-RPC error whose `data`
   holds `code: "RATE_LIMITED"`, `retry_after_s`, `tier` (`slot` or `org`) and
-  `status: 429`. It keeps no agent and files no ledger row. The other entries of its batch keep their answers and run
-  without the session the handshake would have opened. An `initialize` sent with no
-  verified token draws nothing.
+  `status: 429`. It keeps no agent and files no ledger row. The other entries of its
+  batch keep their answers and run without the session the handshake would have opened.
+  An `initialize` sent with no verified token draws nothing.
 - **Audit**: ops declared `audit=True` write the same `loom.audit_log` rows.
 - **Idempotency**: MCP has no idempotency header, so every op but one of kind `read`,
   `idempotent, no replay` or `write, no replay` takes `_idempotency_key` (or
   `idempotency_key`) in its arguments. It is removed before validation and replays
   exactly as the HTTP `Idempotency-Key` does: only after authorization, and only to the
-  caller that stored it (its org, subject and pinned end user). A keyed call whose stored
-  answer cannot be read, or that has none and cannot take its in-progress claim, fails
-  closed (under the Postgres memory authority, so does one Postgres cannot answer): a
-  JSON-RPC error whose `data` holds `code: "BACKEND_UNAVAILABLE"`, `status: 503`,
-  `retryable: true` and `reason: "idempotency_unavailable"`. Nothing ran, so send it
-  again with the same key. A stored answer needs no claim, so it is still served while
-  only the claim store is down, once the caller holds each role the first call's
-  handler was admitted at on a namespace, and that of a call addressed by a row's id
-  once the caller also holds the op's role on the namespace that held the row;
-  otherwise the call runs and its result carries no `_meta.idempotentReplay`. A
-  duplicate sent while the first call with the key still runs is a tool result with
-  `isError: true` whose `structuredContent` holds `code: "IDEMPOTENT_IN_PROGRESS"`,
-  `in_progress: true` and `retry_after_s: 1`.
+  caller that stored it (its org, subject, pinned end user and the parties it runs
+  through). A keyed call whose stored answer cannot be read, or that has none and cannot
+  take its in-progress claim, fails closed (under the Postgres memory authority, so does
+  one Postgres cannot answer): a JSON-RPC error whose `data` holds
+  `code: "BACKEND_UNAVAILABLE"`, `status: 503`, `retryable: true` and
+  `reason: "idempotency_unavailable"`. Nothing ran, so send it again with the same key. A
+  stored answer needs no claim, so it is still served while only the claim store is down,
+  once the caller holds each role the first call's handler was admitted at on a
+  namespace, and that of a call addressed by a row's id once the caller also holds the
+  op's role on the namespace that held the row; otherwise the call runs and its result
+  carries no `_meta.idempotentReplay`. A duplicate sent while the first call with the key
+  still runs is a tool result with `isError: true` whose `structuredContent` holds
+  `code: "IDEMPOTENT_IN_PROGRESS"`, `in_progress: true` and `retry_after_s: 1`.
 
 ## Exporting the action schema
 

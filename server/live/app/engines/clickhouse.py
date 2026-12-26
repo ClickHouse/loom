@@ -20,7 +20,6 @@ hash of the principal set; the parameter values go to it bound, never in the tex
 from __future__ import annotations
 
 import asyncio
-import functools
 import json
 import logging
 import math
@@ -35,12 +34,12 @@ from typing import Any, Final, Literal, NoReturn
 from clickhouse_connect.driver.exceptions import ProgrammingError
 
 from server.clients import upstream_draw
-from server.core import upstream_budget
+from server.core import ttl_cache, upstream_budget
 from server.core.background import create_deferred_task, retrieve_task
 from server.core.ch_errors import error_code, error_name, is_transient_network_error
 from server.core.datetimes import utc_now
 from server.core.secrets_at_rest import unseal
-from server.live.app import broker, registrations
+from server.live.app import broker, column_types, registrations
 from server.live.app.pinned_clients import Key, PinnedClients
 from server.live.app.registrations import Pinned
 from server.live.domain import checks, digests, guard, jsonrows, outcomes, schema_text, sqltext
@@ -487,15 +486,21 @@ def _of(t: Any) -> Decoder:
     return _loose
 
 
-@functools.lru_cache(maxsize=1024)
+@ttl_cache.memo(maxsize=1024)
 def _decoder(type_name: str) -> Decoder:
-    """The decoder of one column type, parsed once by clickhouse-connect's type parser;
-    a type it cannot parse keeps its values loosely."""
-    from clickhouse_connect.datatypes.registry import get_from_name
-
+    """The decoder of one column type, parsed once per memo window (`column_types.parse`,
+    which leaves no name in the parser's cache or log); a type it cannot parse keeps its
+    values loosely, and the log names its length. A caller's ad hoc CAST to an Enum or a
+    named Tuple puts request text in the type's name, so the memo is timed and no name
+    outlives the erasure bound."""
     try:
-        return _of(get_from_name(type_name))
+        return _of(column_types.parse(type_name))
     except Exception:  # noqa: BLE001 — a type the parser does not know still answers its values
+        log.warning(
+            "the type parser does not know a column type of %d characters: its values are "
+            "kept loosely",
+            len(type_name),
+        )
         return _loose
 
 

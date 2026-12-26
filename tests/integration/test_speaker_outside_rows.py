@@ -14,13 +14,18 @@ line on who erases them; B's admin's preview scoped to B lists them, and its con
 erases them, whether B's admin took that preview before A's confirmation or after it.
 Once judged, no later preview lists them. A's meeting deleted between A's admin's preview
 and its confirmation still decides the decision and the memory quoting it, which the
-confirmation erases.
+confirmation erases. Ana named by her tracker user id alone: B's decision quoting the
+issue she opened in A, which A's admin's erasure leaves, is listed by a later preview by
+that id whose blocks match it (B's admin's where B holds a tracker source, the org admin's
+over every namespace where B holds none) and erased by its confirmation.
 
 A defect these fail on: a decision in an unreadable namespace kept by an org admin's
 erasure, or named on its receipt; a copy left outside unrecorded, so no later preview
 lists it; a later confirmation that judges only the copies its preview listed; a judged
-copy listed again; a receipt without its outside count, line or namespaces reached; or a
-source removed after the preview that no longer decides what quotes it.
+copy listed again; a receipt without its outside count, line or namespaces reached; a
+source removed after the preview that no longer decides what quotes it; or a copy left by
+an erasure that names the person by upstream ids alone recorded with no hash of them, so
+no later preview lists it and no confirmation judges it.
 
 Skips without LOOM_BASE_URL and LOOM_CH_HOST.
 """
@@ -29,6 +34,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -51,6 +57,12 @@ pytestmark = pytest.mark.slow
 EMAIL = "ana.ruiz@acme.test"
 ANA = Participant("Ana Ruiz", EMAIL, "zoom-ana")
 BEN = Participant("Ben Ortiz", "ben@acme.test", "zoom-ben")
+ANA_UID = "a0000001-aaaa-4aaa-8aaa-000000000001"  # Ana's tracker user id
+# Ana and Ben on the tracker, each an author by user id alone, with no email stored.
+TRACKER_PEOPLE = (
+    Participant("Ana Ruiz", "", ANA_UID, store_kind="linear"),
+    Participant("Ben Ortiz", "", "b0000002-bbbb-4bbb-8bbb-000000000002", store_kind="linear"),
+)
 SHIP = "We ship the export on Friday after the review."
 DEMO = "Then the demo moves to Monday morning."
 NOTE = "notes/export-date"  # the key of the memory an agent wrote from Ana's meeting
@@ -67,10 +79,16 @@ def _post(url: str, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]
 
 
 def _preview(
-    url: str, token: str, org: str, namespaces: list[str]
+    url: str,
+    token: str,
+    org: str,
+    namespaces: list[str],
+    identifiers: dict[str, list[str]] | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Ana's preview over `namespaces`: (its request, its answer)."""
-    request = {"org": org, "namespaces": namespaces, "identifiers": {"emails": [EMAIL]}}
+    """Ana's preview over `namespaces`, by her email unless `identifiers` names her: (its
+    request, its answer)."""
+    ids = identifiers or {"emails": [EMAIL]}
+    request = {"org": org, "namespaces": namespaces, "identifiers": ids}
     return request, _post(url, token, "erasure.speaker_preview", request)
 
 
@@ -128,6 +146,33 @@ def _seed(org: str, meeting_in: list[str], decisions_in: list[str]) -> tuple[str
                 turn_id=1,
             )  # fmt: skip
         return planning, keys
+
+    return run(seed)
+
+
+def _seed_issue(org: str, namespaces: list[str], decisions_in: list[str]) -> dict[str, str]:
+    """A tracker source reading issues alone, whose authors it keys by user id, in each
+    namespace of `namespaces`; an issue of the first that Ana opens and Ben answers; and a
+    decision mined from that issue, quoting Ana's words, in each namespace of
+    `decisions_in`: namespace -> the decision's key."""
+    home = namespaces[0]
+
+    async def seed() -> dict[str, str]:
+        issue = ""
+        for ns in namespaces:
+            src = _speakers.source(org, ns, "Tracker", "linear")
+            src = replace(src, items=[{"type": "workspace", "include": ["issues"]}])
+            await sources_store.insert_source(src)
+            if ns == home:
+                lines = [("Ana Ruiz", SHIP), ("Ben Ortiz", DEMO)]
+                issue = await _speakers.issue(src, "Export date", lines, TRACKER_PEOPLE)
+        keys: dict[str, str] = {}
+        for ns in decisions_in:
+            keys[ns], _ = await _speakers.mined(
+                org, ns, home, issue, scenario="export date", speaker="Ana Ruiz", words=SHIP,
+                turn_id=1,
+            )  # fmt: skip
+        return keys
 
     return run(seed)
 
@@ -240,6 +285,48 @@ def test_a_decision_as_admin_leaves_in_b_is_listed_and_erased_by_bs_admin(
     for token, ns in ((b_admin, b), (a_admin, a)):
         _, later = _preview(url, token, org, [ns])
         assert (later["outside_rows"], later["outside_rows_more"]) == ([], 0), later
+
+
+@pytest.mark.parametrize("b_holds_tracker", [True, False], ids=["b-admin", "org-admin"])
+def test_a_copy_left_by_an_erasure_naming_the_person_by_a_user_id_alone_is_erased_later(
+    control_plane_url: str, mint_test_token: Callable[..., str], b_holds_tracker: bool
+) -> None:
+    """A's admin erases Ana by her tracker user id alone, with no email or name: the
+    decision in B quoting the issue she opened in A stays, recorded with that id's hash.
+    Where B holds a tracker source, B's admin's preview by the same id matches it in B,
+    lists the copy, and its confirmation erases it. Where B holds none, the org admin's
+    preview over every namespace matches it in A, lists the copy, and its confirmation,
+    which reaches every namespace, erases it."""
+    org, tag = unique_org("speaker-outside-uid"), uuid.uuid4().hex[:6]
+    a, b = f"so-a-{tag}", f"so-b-{tag}"
+    keys = _seed_issue(org, [a, b] if b_holds_tracker else [a], [a, b])
+    a_admin = mint_test_token(org=org, namespaces=[a], roles=["admin"], subject="ada")
+    url, by_id = control_plane_url, {"upstream_ids": [f"linear:{ANA_UID}"]}
+
+    a_request, a_answer = _preview(url, a_admin, org, [a], by_id)
+    [block] = a_answer["namespaces"]
+    assert block["decisions_outside_scope"] == 1, block
+    a_status = _confirm(url, a_admin, org, a_request, a_answer)
+    assert (a_status["decisions_purged"], a_status["decisions_outside_scope"]) == (1, 1)
+    assert a_status["outside_left"] == 1, a_status
+    assert _decisions(org, a) == set()
+    assert _decisions(org, b) == {keys[b]}
+
+    if b_holds_tracker:
+        token = mint_test_token(org=org, namespaces=[b], roles=["admin"], subject="bea")
+        reach = [b]
+    else:
+        token = mint_test_token(org=org, namespaces=["*"], roles=["org_admin", "admin"])
+        reach = ["*"]
+    request, answer = _preview(url, token, org, reach, by_id)
+    assert [(r["kind"], r["namespace"], r["key"], r["basis"]) for r in answer["outside_rows"]] == [
+        ("decision", b, keys[b], "quotes")
+    ]
+    status = _confirm(url, token, org, request, answer)
+    assert (status["decisions_purged"], status["outside_left"]) == (1, 0), status
+    assert _decisions(org, b) == set()
+    _, later = _preview(url, token, org, reach, by_id)
+    assert (later["outside_rows"], later["outside_rows_more"]) == ([], 0), later
 
 
 def test_a_source_deleted_after_the_preview_still_decides_what_quotes_it(

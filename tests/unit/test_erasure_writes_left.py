@@ -330,7 +330,7 @@ async def test_a_user_erasures_answer_names_the_memories_the_person_wrote(
     """`erasure.request` of a user answers the counts beside the saga's outcome; another
     scope's answer holds none."""
 
-    async def begin(input: ErasureRequestInput):
+    async def begin(input: ErasureRequestInput, **_: Any):
         return input, {}, _ID, _AT
 
     async def saga(**_: Any) -> ErasureRequestOutput:
@@ -349,6 +349,12 @@ async def test_a_user_erasures_answer_names_the_memories_the_person_wrote(
     monkeypatch.setattr(handlers.hold_waits, "require_holds_rollout", nothing)
     monkeypatch.setattr(handlers, "_admin_of_scope_namespace", nothing)
     monkeypatch.setattr(handlers.authz, "org_wide_admin", lambda *_a: True)
+
+    async def no_plan(org: str, names: Any) -> str:
+        return ""
+
+    # No label namespace's rows to reach: the request reads no label state.
+    monkeypatch.setattr(handlers.label_reach, "plan_detail", no_plan)
     out = await handlers.handle_erasure_request(
         ErasureRequestInput(org=ORG, scope_type="user_id", scope_value=USER, requester="a")
     )

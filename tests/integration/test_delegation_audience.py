@@ -25,6 +25,7 @@ from tests.integration._delegation import (
     add_namespace,
     call_op,
     decide,
+    exchange,
     key_proof,
     link_body,
     returned_query,
@@ -33,7 +34,6 @@ from tests.integration._delegation import (
 )
 from tests.integration._delegation import world as world  # the fixture
 from tests.integration.test_delegation_tokens import (
-    _exchange,
     _grant_ada,
     _keyed_bot,
     _operator,
@@ -163,8 +163,8 @@ async def test_a_consent_of_several_audiences_binds_the_one_the_bot_names(world:
     first = await _redeem(w, bot, key, code, aud_principal="Public")
     assert _bound(first) == "public"
     grant = first.json()["refresh_token"]
-    assert _bound(await _exchange(w, bot, key, grant, aud_principal="everyone")) == "everyone"
-    assert _refused(await _exchange(w, bot, key, grant))[2] == "audience_ambiguous"
+    assert _bound(await exchange(w, bot, key, grant, aud_principal="everyone")) == "everyone"
+    assert _refused(await exchange(w, bot, key, grant))[2] == "audience_ambiguous"
 
 
 async def test_a_consent_without_audiences_refuses_a_binding_and_reads_as_the_person(
@@ -259,6 +259,7 @@ async def _remember(w: World, namespace: str, word: str, *, writer: str = "", **
         "agent": "a",
         "memory_key": f"note-{word}",
         "value": f"{word} {PHRASE}",
+        "wait_for_verdict": True,  # the searches that follow read it
         **fields,
     }
     r = await call_op(w, token, "memory.set", body)

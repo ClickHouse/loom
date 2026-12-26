@@ -416,7 +416,7 @@ def test_mismatch_names_the_first_difference_and_both_values() -> None:
         return fmt.mismatch(ours.model_copy(update=changes), cfg)
 
     assert differs(format_version=1) == (
-        "the indexer's format_version is 1 and this deployment's is 2"
+        f"the indexer's format_version is 1 and this deployment's is {fmt.FORMAT_VERSION}"
     )
     # a shape key that differs, one the indexer lacks and one only it has
     assert differs(shape={**ours.shape, "exclude": '["vendor/"]'}) == (
@@ -430,8 +430,10 @@ def test_mismatch_names_the_first_difference_and_both_values() -> None:
         "the indexer's shape.zz_later is true and this deployment's is (unset)"
     )
     # the first difference, the format version before the shape
-    both = differs(format_version=3, shape={**ours.shape, "namespace": '"other"'})
-    assert both.startswith("the indexer's format_version is 3")
+    both = differs(
+        format_version=fmt.FORMAT_VERSION + 1, shape={**ours.shape, "namespace": '"other"'}
+    )
+    assert both.startswith(f"the indexer's format_version is {fmt.FORMAT_VERSION + 1}")
     # the entry on this side: another namespace name is another chunk id
     assert fmt.mismatch(ours, kit.entry(namespace="code-y")) == (
         'the indexer\'s shape.namespace is "code-x" and this deployment\'s is "code-y"'
@@ -705,3 +707,18 @@ def test_the_pin_fails_on_a_changed_format_that_keeps_its_version(
     assert "bump FORMAT_VERSION" in _pin_problem(pinned, _format())
     monkeypatch.setattr(fmt, "FORMAT_VERSION", fmt.FORMAT_VERSION + 1)
     assert _pin_problem(pinned, _format()) == "FORMAT_VERSION moved: regenerate the pin"
+
+
+@pytest.mark.parametrize("ranges", [[(2, 2)], [(4, 3)], [(5, 8), (1, 3)], [(1, 2), (1, 2)]])
+def test_shipment_refuses_invalid_or_repeated_sites(ranges: list[tuple[int, int]]) -> None:
+    with pytest.raises(pydantic.ValidationError):
+        fmt.EdgeRecord(
+            edge_kind="calls", to_symbol_id="target", from_symbol_id="owner", site_ranges=ranges
+        )
+    with pytest.raises(pydantic.ValidationError):
+        fmt.MissRecord(
+            callee_name="target",
+            disposition="unresolved",
+            from_symbol_id="owner",
+            site_ranges=ranges,
+        )

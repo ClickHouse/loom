@@ -323,10 +323,11 @@ def test_unreadable_messages_name_what_did_not_happen() -> None:
 
 def test_the_sql_reads_the_head_and_fails_on_an_unknown_kind() -> None:
     assert "loom.documents FINAL" in d.HELD_DOCUMENTS_SQL
-    # Both the namespace's own targets and those projected onto its mirror fail on a
-    # kind this build does not know: an unread hold never reads as none in the mirror.
+    # The namespace's own targets and those projected onto its mirror and its derived
+    # shadow fail on a kind this build does not know: an unread hold never reads as none
+    # in a copy.
     assert (
-        d.HELD_TARGETS_SQL.count("throwIf(t.kind NOT IN ('source', 'document', 'repository')") == 2
+        d.HELD_TARGETS_SQL.count("throwIf(t.kind NOT IN ('source', 'document', 'repository')") == 3
     )
     assert "{held_ns:Array(String)}" in d.HELD_DOCUMENTS_SQL
     for fragment in (d.HELD_DOCUMENTS_SQL, d.released_sql(), d.covered_sql()):

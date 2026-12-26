@@ -20,7 +20,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 from server.code.domain import units
-from server.core import ifc, invisible_chars, label_scope, pg
+from server.core import audit_label, ifc, invisible_chars, label_scope, pg
 from server.core.cursors import (
     decode_bound_cursor,
     decode_cursor,
@@ -61,6 +61,9 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeListOutput,
     KnowledgeOutlineInput,
     KnowledgeOutlineOutput,
+    Unfurled,
+    UnfurledRange,
+    UnfurledSection,
     _KnowledgeListEntry,
     _OutlineEntry,
 )
@@ -100,6 +103,7 @@ from server.knowledge.app.source_list_proofs import ListProofs
 from server.knowledge.domain import (
     doc_lines,
     document_review,
+    entity_options,
     fetch_page,
     hidden_text,
     list_filters,
@@ -109,7 +113,9 @@ from server.knowledge.domain import (
     rolling,
     section_split,
     source_fields,
+    unfurl,
 )
+from server.knowledge.domain.addresses import parse_entity
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.date_range import date_range
@@ -122,8 +128,10 @@ from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import as_noted, text_owner
 from server.knowledge.store import document_parses
+from server.memory.app import labels as write_labels
 from server.memory.app.read_receipts import note_document, row_label
 from server.memory.domain import prompt_fence
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.read_receipts import ReceiptedDocument
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape, note_costlier_budget_shape
@@ -144,10 +152,11 @@ _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
 # come with a list row whatever `fields` names: a reader that asked for one by name
 # would get a 422 from a replica still on a build without it. A projected row carries no
 # key for one that holds null or the value of a document without it, given here (`[]`
-# for `open_drafts`: no draft waits); `properties` is `{}`, not None, for a document
-# parsed with no property. A held document's `on_hold` and `hold_ids` come with its row
-# the same way, from the row's serializer (`_KnowledgeListEntry._project`): they are set
-# once the projection is fixed.
+# for `open_drafts`: no draft waits; `""` for `source_class`, which every row names, so
+# its key always comes); `properties` is `{}`, not None, for a document parsed with no
+# property. A held document's `on_hold` and `hold_ids` come with its row the same way,
+# from the row's serializer (`_KnowledgeListEntry._project`): they are set once the
+# projection is fixed.
 _LIST_WHEN_SET: Mapping[str, object] = {
     "source_class": "",
     "topic": "",
@@ -224,11 +233,29 @@ async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None
     return await documents_repo.current_document_tally(org, namespace)
 
 
+async def document_counts_by_writer(
+    org: str, namespace: str, *, not_by: Sequence[str]
+) -> tuple[int, int]:
+    """How many current documents the namespace holds, and how many of them no actor in
+    `not_by` wrote."""
+    from server.knowledge.store import documents as documents_repo
+
+    return await documents_repo.current_document_counts_by_writer(org, namespace, not_by=not_by)
+
+
 async def shared_document_count(org: str, namespace: str) -> int:
     """How many current documents of the namespace are written for no one user."""
     from server.knowledge.store import documents as documents_repo
 
     return await documents_repo.shared_document_count(org, namespace)
+
+
+async def own_document_counts(org: str, namespace: str) -> tuple[int, int]:
+    """How many current documents the namespace itself holds that the request reads, and
+    how many of them carry no removal entry, which every reader of it reads."""
+    from server.knowledge.store import documents as documents_repo
+
+    return await documents_repo.own_document_counts(org, namespace)
 
 
 async def has_shared_document(org: str, namespace: str) -> bool:
@@ -249,10 +276,63 @@ async def document_heads(
     (`documents.label_hidden`), which answers as missing, as `knowledge.get` answers it."""
     from server.knowledge.store import documents as documents_repo
 
-    served = await copy_freshness.served(org, namespace, source_uris)
-    heads = await documents_repo.document_heads(org, namespace, served, own_write=True)
-    hidden = await documents_repo.label_hidden(org, namespace, list(heads), own_write=True)
+    heads = await _served_heads(org, namespace, source_uris)
+    hidden = await documents_repo.label_hidden(org, namespace, list(source_uris), own_write=True)
     return {uri: head for uri, head in heads.items() if uri not in hidden}
+
+
+async def document_heads_split(
+    org: str, namespace: str, source_uris: list[str], *, noted: bool = False
+) -> tuple[dict[str, DocumentHead], set[str]]:
+    """The live heads among `source_uris` of `namespace`, a target, as `document_heads`
+    reads them, and apart from them the sources the label condition hides, each judged by
+    its rows under the target and under its derived shadow (`documents.label_split`): a
+    read that names its targets, as stewardship does, leaves a hidden one out as one it
+    holds nothing for, never as a missing one, after the document is deleted, moved or
+    stored in the shadow too. A head is served only when the condition keeps its own row.
+
+    `noted`, for a call whose audit row names its targets' addresses (a stewardship
+    assign or review): each row the condition keeps of those a source is judged by is
+    noted for the request's audit rows that name its address (`audit_label.note`), so the
+    audit row is listed only to the readers of its label."""
+    from server.knowledge.store import documents as documents_repo
+
+    heads = await _served_heads(org, namespace, source_uris)
+    uris = list(source_uris)
+    kept, hidden = await documents_repo.label_split(org, namespace, uris, own_write=True)
+    if noted:
+        _note_kept(org, kept)
+    own = {uri for uri, rows in kept.items() if any(r["namespace"] == namespace for r in rows)}
+    return {uri: head for uri, head in heads.items() if uri in own}, hidden
+
+
+async def note_documents(org: str, namespace: str, source_uris: list[str]) -> None:
+    """The note of `document_heads_split` with `noted`, with no head read: for a call
+    whose audit row names the addresses and that reads none of their heads (a stewardship
+    assign that finds nothing stored and changes nothing)."""
+    from server.knowledge.store import documents as documents_repo
+
+    kept, _ = await documents_repo.label_split(org, namespace, source_uris, own_write=True)
+    _note_kept(org, kept)
+
+
+def _note_kept(org: str, kept: Mapping[str, Sequence[dict[str, Any]]]) -> None:
+    """Note each row of `kept`, by address, each under its own name, for the request's
+    audit rows that name its address."""
+    for uri, rows in kept.items():
+        for row in rows:
+            audit_label.note({**row, "org": org, "source_uri": uri})
+
+
+async def _served_heads(
+    org: str, namespace: str, source_uris: list[str]
+) -> dict[str, DocumentHead]:
+    """The live heads among `source_uris` of `namespace` no copy or native source rule
+    withholds, read without a title or a text, before any label is judged."""
+    from server.knowledge.store import documents as documents_repo
+
+    served = await copy_freshness.served(org, namespace, source_uris)
+    return await documents_repo.document_heads(org, namespace, served, own_write=True)
 
 
 async def document_counts(org: str, namespaces: list[str]) -> dict[str, int]:
@@ -771,7 +851,7 @@ def list_entries(
             namespace=r["namespace"],
             source_uri=r["source_uri"],
             title=r["title"] or "",
-            source_class=r["source_class"],
+            source_class=fenced_class(r["source_class"]),
             topic=facts.topics.get((r["namespace"], r["source_uri"]), ""),
             description=r.get("description") or "",
             tags=list(r["tags"]),
@@ -1061,7 +1141,8 @@ async def _outline_marks(doc: DocumentRow) -> list[tuple[str, MarkOut]]:
     )
     mode = mark_notes.write_mode(owner, verdicts.get(key, "publish"))
     # Over MCP the notes name a copied path by its field, which the reply fences.
-    noted = as_noted(owner, doc.source_class, fenced=current_budget().fences_copied_text)
+    fenced = current_budget().fences_copied_text
+    noted = as_noted(owner, fenced_class(doc.source_class), fenced=fenced)
     outs = marks_read.mark_outs(served, owner=noted, mode=mode)
     return [(m.section_key, out) for m, out in zip(served.marks, outs, strict=True)]
 
@@ -1085,8 +1166,9 @@ def _outline_output(
     chunks: list[Chunk],
     labels: Mapping[int, str],
 ) -> KnowledgeOutlineOutput:
-    """The outline of `chunks`; in `section_content`, a chunk the original hid (`labels`:
-    chunk index -> reason) is led by its label on a line of its own."""
+    """The outline of `chunks` of a document that stores `source_class`, named as the
+    class its text is read by (`fenced_class`); in `section_content`, a chunk the original
+    hid (`labels`: chunk index -> reason) is led by its label on a line of its own."""
     from server.knowledge.domain.chunking import outline
 
     by_idx = {c.idx: c for c in chunks}
@@ -1120,7 +1202,7 @@ def _outline_output(
         found=True,
         source_uri=input.source_uri,
         title=title,
-        source_class=source_class,
+        source_class=fenced_class(source_class),
         structured=bool(entries),
         chunk_count=len(chunks),
         sections=entries,
@@ -1138,14 +1220,17 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
     chat document answers its `discussion`, with a page of turns when `include_turns`. The
     address of a catalogue card of the namespace the reader is shown answers the card
     (`catalog_fetch`); any other is a document's. A call that names `items` answers each
-    as such a read (`fetch_items`). With `fresh`, each document served is read from its
-    source too (`fresh_reads`)."""
-    from server.knowledge.app import catalog_fetch
+    as such a read (`fetch_items`). An entity address answers the entity record the
+    reader may read there (`entity_fetch`). With `fresh`, each document served is read
+    from its source too (`fresh_reads`)."""
+    from server.knowledge.app import catalog_fetch, entity_fetch
 
     _check_call(input)
     keep = fetch_projection(input)
     if input.items is not None:
         return await _items_answer(input, keep)
+    if parse_entity(input.source_uri) is not None:
+        return await entity_fetch.fetch_entity(input, keep)
     address = catalog_fetch.card_of(input)
     # The card is read before its refused fields are checked: an address that names no
     # card the reader is shown is a document's, which takes them.
@@ -1293,7 +1378,7 @@ async def _fit_answer(
 
 async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGetOutput) -> None:
     """The served item's links in `output.graph`, as `input.links` asks
-    (`item_links_read.read_links`), cut to what the reply budget leaves (`_graph_room`).
+    (`item_links_read.read_links`), cut to what the reply budget leaves (`graph_room`).
     How the read served the request is noted first, so the graph is measured beside it:
     a depth served otherwise in `applied`, the options this build does not serve in
     `ignored_args` and the namespaces it leaves unread in `namespaces_unread_count`. With
@@ -1306,7 +1391,7 @@ async def _links(input: KnowledgeGetInput, row: DocumentRow, output: KnowledgeGe
     note_costlier_budget_shape("knowledge.get", item_links_read.budget_shape(walk))
     walk = await links_derived.add(input, walk)
     item_links_read.note_walk(output, walk, input)
-    output.graph = item_links_read.answer_graph(walk, _graph_room(output, input))
+    output.graph = item_links_read.answer_graph(walk, graph_room(output, input))
 
 
 async def _graph_alone(
@@ -1341,7 +1426,7 @@ async def _graph_alone(
     await item_labels.label_answer(input.org, output, walk.seeds[0].namespace)
     output._projection = keep
     item_links_read.note_walk(output, walk, input)
-    room = _graph_room(output, input)
+    room = graph_room(output, input)
     output.graph = item_links_read.answer_graph(walk, room, graph_only=True)
     await field_masking.mask_document(input.org, output, (input.namespace, input.source_uri))
     return output
@@ -1351,9 +1436,7 @@ async def _graph_alone(
 _GRAPH_KEY_CHARS: Final = len(', "graph": ')
 
 
-def _graph_room(
-    output: KnowledgeGetOutput, input: KnowledgeGetInput
-) -> item_links_read.Room | None:
+def graph_room(output: KnowledgeGetOutput, input: KnowledgeGetInput) -> item_links_read.Room | None:
     """What the reply budget leaves `output`'s graph once every other field `fields` keeps
     is measured as the reply sends it (`_sent_chars`) with the room a page leaves
     (`read_envelope.PAGE_MARGIN_CHARS`), and with text the least page of it
@@ -1385,6 +1468,17 @@ def _graph_room(
     )
 
 
+def room_left(output: KnowledgeGetOutput) -> int | None:
+    """What the reply budget leaves beside `output`, measured as the reply sends it
+    (`_sent_chars`), keeping the room a page leaves (`read_envelope.PAGE_MARGIN_CHARS`),
+    which also holds what an item of a read of several adds to its answer; negative when
+    `output` does not fit, None with no budget."""
+    budget = current_budget()
+    if budget.chars is None:
+        return None
+    return budget.chars - _sent_chars(output, budget) - PAGE_MARGIN_CHARS
+
+
 async def _fetched(
     input: KnowledgeGetInput, plan: ReadPlan, own: DocumentRow | None
 ) -> tuple[DocumentRow | None, KnowledgeGetOutput, bool]:
@@ -1407,6 +1501,8 @@ async def _fetched(
                 **row_label(own),
             )
         output = _get_output(own, input.source_uri, include_hidden=input.include_hidden, paged=True)
+        if own is not None:
+            output.label = await write_labels.view_of(input.org, own)
         return own, output, False
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
     if checked is None:
@@ -1480,6 +1576,7 @@ def _without_machine_text(
     output.content, output.body_total = served.text, len(served.text)
     output.line_count = doc_lines.line_count(served.text)
     output.machine_omitted = len(ranges) if turn_map is not None else 1
+    output.unfurled = _unfurled_out(row, served.cuts)
     cut = _cut_frontmatter(row.content, served.cuts)
     if cut is not None:
         output._cut_frontmatter = cut
@@ -1627,7 +1724,17 @@ async def _items_answer(
     (`fetch_items`) and projected to `keep`."""
     if input.include_hidden:  # before any item is read
         document_rules.require_person("include_hidden")
-    return await fetch_items.handle_items(input, handle_knowledge_get, keep)
+    return await fetch_items.handle_items(input, _item_answer, keep)
+
+
+async def _item_answer(input: KnowledgeGetInput) -> KnowledgeGetOutput:
+    """One item of a call that names `items`, read as a read of one document is, but an
+    entity address answers its record alone (`entity_fetch`)."""
+    from server.knowledge.app import entity_fetch
+
+    if parse_entity(input.source_uri) is not None:
+        return await entity_fetch.fetch_entity(input, fetch_projection(input), item=True)
+    return await handle_knowledge_get(input)
 
 
 def fetch_projection(input: KnowledgeGetInput) -> frozenset[str] | None:
@@ -1651,9 +1758,9 @@ def _check_call(input: KnowledgeGetInput) -> None:
 def check_items(input: KnowledgeGetInput) -> None:
     """Refuse a call that names no document, one that names `items` beside a field of a
     read of one document, one that names more than `knowledge_fetch_max_items` (with
-    `links`, `knowledge_links_traverse_max_seeds`) and an item's range a read of one
-    document refuses, before any read. A catalogue card's item is checked once its
-    namespace is (`fetch_items.handle_items`)."""
+    `links`, `knowledge_links_traverse_max_seeds`), an item's range a read of one
+    document refuses and a range on an entity address's item, before any read. A
+    catalogue card's item is checked once its namespace is (`fetch_items.handle_items`)."""
     if input.items is None:
         if not input.source_uri:
             raise ValidationError(SOURCE_URI_REQUIRED, reason="source_uri_required")
@@ -1679,6 +1786,8 @@ def check_items(input: KnowledgeGetInput) -> None:
         )
     for item in input.items:
         one = fetch_items.item_input(input, item)
+        if parse_entity(item.source_uri) is not None:
+            entity_options.refuse_document_fields(one, entity_options.ITEM_REFUSED)
         _check_lines(one)
         _check_chars(one)
 
@@ -1876,7 +1985,8 @@ def _living(
     mode = mark_notes.write_mode(owner, verdict)
     output.text_owner = owner
     # Over MCP the notes name a copied path by its field, which the reply fences.
-    noted = as_noted(owner, row.source_class, fenced=current_budget().fences_copied_text)
+    fenced = current_budget().fences_copied_text
+    noted = as_noted(owner, fenced_class(row.source_class), fenced=fenced)
     output.write_note = mark_notes.get_line(noted, mode, revision=row.revision)
     if page is None:
         return
@@ -2041,6 +2151,13 @@ async def readable_heads(
     return list(found.values())
 
 
+def missing_answer(source_uri: str) -> KnowledgeGetOutput:
+    """The answer of an address that holds nothing the reader may read, `source_uri` as
+    sent: a missing document, an unreadable one and an entity address no readable record
+    answers alike."""
+    return KnowledgeGetOutput(found=False, source_uri=source_uri)
+
+
 def _get_output(
     row: DocumentRow | None,
     source_uri: str,
@@ -2057,7 +2174,7 @@ def _get_output(
     whole; with `paged`, `_fit_page` serves the span and page asked and lists the passages
     and counts the controls of that page alone."""
     if row is None:
-        return KnowledgeGetOutput(found=False, source_uri=source_uri)
+        return missing_answer(source_uri)
     s = hidden_reads.served(
         row.content, row.hidden_json, row.hidden_visible, op="knowledge.get", include=include_hidden
     )
@@ -2085,7 +2202,7 @@ def _get_output(
         superseded=row.superseded_at is not None,
         doc_id=row.doc_id,
         revision=row.revision,
-        source_class=row.source_class,
+        source_class=fenced_class(row.source_class),
         author_kind=row.author_kind,
         evidence_class=row.evidence_class,
         format=row.format or None,
@@ -2100,10 +2217,29 @@ def _get_output(
         hidden_note=mark_notes.hidden_omitted_note(s.omitted),
         bidi_controls=0 if paged else len(invisible_chars.BIDI.findall(s.text)),
         hidden_passages=[] if paged else _passages_out(s.passages),
+        unfurled=_unfurled_out(row, s.cuts),
     )
     output._hidden_cuts, output._cut_frontmatter = s.cuts, cut
     output._served = s
     return output
+
+
+def _unfurled_out(row: DocumentRow, cuts: Sequence[tuple[int, int]]) -> Unfurled | None:
+    """The sections `row`'s write quoted, each range over the whole served text (`cuts`
+    the ranges of the stored text it leaves out), and the links it skipped. A section the
+    cuts leave out whole is not named: the reader is served none of its page. None when
+    the row stores none, a value of other text, or nothing is left to name."""
+    sec = unfurl.Sections.from_json(row.unfurl_json, row.content) if row.unfurl_json else None
+    if sec is None:
+        return None
+    shown = [
+        UnfurledSection(url=x.url, fetched_at=x.fetched_at, range=UnfurledRange(start=a, end=b))
+        for x, (a, b) in zip(sec.sections, unfurl.served_ranges(sec.ranges(), cuts), strict=True)
+        if a < b
+    ]
+    if not shown and not sec.skipped:
+        return None
+    return Unfurled(sections=shown, skipped=dict(sec.skipped))
 
 
 def _passages_out(passages: Sequence[hidden_text.ServedPassage]) -> list[HiddenPassageOut]:
@@ -2477,6 +2613,9 @@ async def served_chunks(
         org, namespace, source_uri, embedding_model=get_embedder().model_name
     )
     rows, _ = await pg_serving.keep_served(org, listed)  # as the outline's
+    for r in rows:
+        # The call's audit rows name a labelled document only to the readers of its label.
+        audit_label.note(r)
     shown = [r for r in rows if include_hidden or not r.hidden]
     out = [
         corpus_chunk(source_uri, r.chunk_idx, r.content, r.chunk_metadata, r.hidden_reason)

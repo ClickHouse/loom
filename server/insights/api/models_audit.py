@@ -107,9 +107,11 @@ class AuditListRow(ProjectedRow):
     # `erasure.abandoned` `last_error` an older build wrote with the driver's text is
     # cut to the step and the error's kind. A `memory.copy_rule.run` row's counts of
     # the rule's source namespace are withheld from a caller who does not read that
-    # source, and the subject then carries `source_counts: "withheld"`. `row_hash`
-    # covers the stored row, not the returned one: the stored subject, and for a
-    # `mirror` row the mirror's own name, which no answer carries.
+    # source, and the subject then carries `source_counts: "withheld"`. The labels of the
+    # labelled rows a subject names (`row_labels`) are never returned, and a row whose
+    # labels the caller's label scope does not admit is not listed. `row_hash` covers the
+    # stored row, not the returned one: the stored subject, and for a `mirror` row the
+    # mirror's own name, which no answer carries.
     subject: str
     request_id: str
     row_hash: str

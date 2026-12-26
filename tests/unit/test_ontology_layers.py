@@ -460,3 +460,24 @@ def test_the_offer_the_warning_and_the_list_name_is_the_extraction_prompts() -> 
     `types_over_offer` and the list's `offered_per_input` name, which the identity domain
     cannot import from the memory plane."""
     assert layers.OFFERED_TYPES == prompts.OFFERED_ONTOLOGY_NAMES
+
+
+def test_the_inherited_fields_are_a_seed_relations_shared_fields_with_defaults_left_out() -> None:
+    seed = layers.SEED_BY_NAME["decided_in"]
+    assert layers.inherited_fields("relation_verb", "decided_in") == {
+        "description": seed.description,
+        "inverse": "decided_from",
+        "direction": "item->item:decision",
+        "authority_class": "strong",
+        "from_types": ["item"],
+        "to_types": ["item:decision"],
+    }
+    assert layers.inherited_fields("relation_verb", "references") == {
+        "aliases": ["related_to"],
+        "description": layers.SEED_BY_NAME["references"].description,
+        "inverse": "referenced_by",
+        "from_types": ["item"],
+    }
+    # A namespace inherits no entity type and no relation outside the seed.
+    assert layers.inherited_fields("entity_type", "caused_by") is None
+    assert layers.inherited_fields("relation_verb", "depends_on") is None

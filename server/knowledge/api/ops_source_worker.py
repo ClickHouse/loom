@@ -3,18 +3,19 @@ opens and closes a turn of an assigned document source with, reads and uploads t
 source's copies inside it, and renews the turn's upstream share with. Their wire models
 are in `models_source_worker`.
 
-A claim names no namespace, so the gate admits a scoped token on its best role in the
-org (`row_scoped`), and the handler keeps only the rows whose `worker_subject` is the
+The gate checks no namespace for a claim, whose `namespace` only narrows the offers
+beside a source's `name`, so it admits a scoped token on its best role in the org
+(`row_scoped`), and the handler keeps only the rows whose `worker_subject` is the
 caller. An agent's claim reads the agent's own namespace; any other service account's
 reads the org's rows that name it and starts a turn only in a namespace where the caller
 holds the writer role, the role the turn's commit needs. A commit names its namespace,
 so the gate requires the writer role there first, and the handler then requires the
-assignment; `stored`, `put`, `put_identities` and `renew` are gated as a commit is.
-Anyone else is answered as for a source that does not exist. Only `stored`, a read, is
-idempotent. `claim`, `put`, `put_identities` and `renew` keep no replay
-(`replays=False`), so their answers stay out of every store and a resend runs again; a
-resend of `commit` under the same idempotency key is answered with the first call's
-answer."""
+assignment; `stored`, `put`, `put_batch`, `put_identities` and `renew` are gated as a
+commit is. Anyone else is answered as for a source that does not exist. `stored` and
+`put_batch` are idempotent: a read answers again, and put_batch's key names one batch of one
+turn. `claim`, `put`, `put_identities` and `renew` keep no replay (`replays=False`), so their
+answers stay out of every store and a resend runs again; a resend of `commit` or `put_batch`
+under the same idempotency key is answered with the first call's answer."""
 
 from __future__ import annotations
 
@@ -23,6 +24,8 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerClaimOutput,
     KnowledgeSourceWorkerCommitInput,
     KnowledgeSourceWorkerCommitOutput,
+    KnowledgeSourceWorkerPutBatchInput,
+    KnowledgeSourceWorkerPutBatchOutput,
     KnowledgeSourceWorkerPutIdentitiesInput,
     KnowledgeSourceWorkerPutIdentitiesOutput,
     KnowledgeSourceWorkerPutInput,
@@ -32,6 +35,7 @@ from server.knowledge.api.models_source_worker import (
     KnowledgeSourceWorkerStoredInput,
     KnowledgeSourceWorkerStoredOutput,
 )
+from server.knowledge.app.ingest_lane import handle_knowledge_source_worker_put_batch
 from server.knowledge.app.source_worker_identities import (
     handle_knowledge_source_worker_put_identities,
 )
@@ -46,6 +50,9 @@ from server.knowledge.app.source_worker_turns import (
 from server.operations.base import Operation, Role
 
 # The answer carries the turn's claim: no diagnostic keeps the arguments or the answer.
+# The `namespace` beside a source's `name` only narrows the offers, and a transport may
+# fill it from the caller's session: the handler offers a turn only in a namespace the
+# caller writes, so the gate checks none.
 knowledge_source_worker_claim = Operation(
     name="knowledge.source.worker.claim",
     maturity="experimental",
@@ -55,6 +62,7 @@ knowledge_source_worker_claim = Operation(
     idempotent=False,
     required_role=Role.WRITER,
     row_scoped=True,
+    skip_namespace_authz=True,
     retains_no_payload=True,
     # The answer stays out of every store, the idempotency cache's included.
     replays=False,
@@ -120,6 +128,27 @@ knowledge_source_worker_put_identities = Operation(
     criticality="background",
 )
 
+# The body is up to 500 documents' text: no diagnostic keeps the arguments. Idempotent:
+# the replay cache keeps the answer, statuses and addresses, under the worker's key for
+# the batch, so a call sent again answers as the first did and writes nothing. Not
+# audited by the transport: the turn's commit carries the counts, and a call that stored
+# a copy leaves one row with the labels' fields and the addresses' hashes. A bulk write,
+# shed with the others.
+knowledge_source_worker_put_batch = Operation(
+    name="knowledge.source.worker.put_batch",
+    maturity="experimental",
+    input_model=KnowledgeSourceWorkerPutBatchInput,
+    output_model=KnowledgeSourceWorkerPutBatchOutput,
+    handler=handle_knowledge_source_worker_put_batch,
+    idempotent=True,
+    required_role=Role.WRITER,
+    ingest=True,
+    retains_no_payload=True,
+    criticality="batch",
+    # Up to four extractions and one embedding call for 500 documents' windows.
+    client_timeout_s=180,
+)
+
 # Writes no turn state, but teaches the budget the rate-limit answers it carries: a resend
 # would teach them twice, so it is not idempotent. Not audited: the turn's commit
 # carries the counts.
@@ -141,6 +170,7 @@ OPERATIONS: list[Operation] = [
     knowledge_source_worker_commit,
     knowledge_source_worker_stored,
     knowledge_source_worker_put,
+    knowledge_source_worker_put_batch,
     knowledge_source_worker_put_identities,
     knowledge_source_worker_renew,
 ]

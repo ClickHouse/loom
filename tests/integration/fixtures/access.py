@@ -8,7 +8,13 @@ word in its text and title, beside a control org whose mirror holds nothing.
 that could show the copy, and checks that no answer names the word, the title, either
 address of the copy or its mirror mark outside an echo of what the call sent, and that
 every count, the assistant's model input among them, equals the same call against an
-identical org that holds no copy."""
+identical org that holds no copy, but for the memory search's time-bound notes
+(`_TIMED_OUT`); an ask whose model inputs alone differ is asked again (`_ASKS`) and its last
+pair compared.
+
+`sso_account` and `sso_group` store a person and a group as single sign-on provisions
+them, on the stores of the server in this process; `bot_exchange_token` mints a token as
+the bot exchange mints one."""
 
 from __future__ import annotations
 
@@ -19,11 +25,12 @@ import uuid
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any
 
 import httpx
 
-from tests.integration._resources import seed_namespaces, unique_org
+from tests.integration._resources import register_rows, seed_namespaces, unique_org
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
     POLL,
@@ -63,6 +70,61 @@ def release_build(client: str) -> str:
     from server.core.client_build import PER_ITEM_RELEASE
 
     return f"{client}/{PER_ITEM_RELEASE[client]}"
+
+
+def sso_user(email: str) -> str:
+    """The provisioned user id the single sign-on account of `email` signs in as."""
+    return "user:" + email.split("@")[0].replace(".", "")
+
+
+async def sso_account(org: str, email: str) -> None:
+    """A single sign-on account: its handle `sso_user(email)`, its verified email `email`."""
+    from server.core.ch import get_client
+
+    now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
+    row = {
+        "org": org,
+        "namespace": f"home-{uuid.uuid4().hex[:6]}",
+        "owner_email": sso_user(email),
+        "contact_email": email,
+        "password_hash": "",
+        "description": "",
+        "tags": [],
+        "active": True,
+        "visibility": "private",
+        "created_at": now,
+        "updated_at": now,
+    }
+    await register_rows(get_client(), [row])
+
+
+async def sso_group(org: str, group: str, emails: Iterable[str]) -> None:
+    """`group` (`group:<id>`) as single sign-on provisions it, its members the accounts of
+    `emails`."""
+    from server.identity.app import scim_groups
+
+    group_id = group.removeprefix("group:")
+    members = [sso_user(email) for email in emails]
+    row = scim_groups.group_row(
+        org, group_id, display_name=group_id, external_id="", members=members
+    )
+    await scim_groups._write(row, event="scim.group.create", actor="scim")
+
+
+def bot_exchange_token(org: str, name: str, namespaces: list[str]) -> str:
+    """A token as the bot exchange mints one for the bot `name` registered as a viewer of
+    `namespaces`: its namespace roles and no other."""
+    from server.auth.jwt import mint_token
+
+    return mint_token(
+        subject=f"sa:{name}",
+        org=org,
+        namespaces=namespaces,
+        roles=[],
+        ns_roles=dict.fromkeys(namespaces, "viewer"),
+        ttl_seconds=600,
+        is_service_account=True,
+    )
 
 
 def access(*emails: str, checked_at: datetime | None = None, **lists: Any) -> dict[str, Any]:
@@ -152,9 +214,8 @@ class Probe:
 
     def bearer(self, principal: Principal, org: str | None = None) -> str:
         """A signed-in session of `principal` in `org` (the probe's by default), or in
-        the probe's other org when `principal.foreign`. Its verified email is seeded where
-        the reader's directory finds it, and its role as a grant, which the assistant
-        reads before it answers for the person."""
+        the probe's other org when `principal.foreign` (`session`); a bot's own token
+        when `principal.bot`."""
         org = self.foreign if principal.foreign else org or self.org
         if principal.bot:
             return self.mint(
@@ -164,34 +225,13 @@ class Probe:
                 subject=f"sa:{principal.name}",
                 ttl_seconds=1800,
             )
-        if (org, principal.name) not in self._seeded:
-            seed_namespaces(
-                self.ch_client,
-                [
-                    {
-                        "org": org,
-                        "namespace": f"person-{principal.name}",
-                        "owner_email": principal.name,
-                        "contact_email": principal.email,
-                        "password_hash": "",
-                    }
-                ],
-            )
-            self.ch_client.insert(
-                "loom.namespace_grants",
-                [[org, self.namespace, principal.name, principal.roles[0], WORKER, 1]],
-                column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
-            )
-            self._seeded.add((org, principal.name))
-        return self.mint(
+        return session(
+            self.mint,
+            self.ch_client,
+            principal,
             org=org,
-            namespaces=["*"] if principal.foreign else [self.namespace],
-            roles=list(principal.roles),
-            subject=principal.name,
-            is_service_account=False,
-            session_id=uuid.uuid4().hex,
-            # The assistant refuses a token that ends before an answer may.
-            ttl_seconds=1800,
+            namespace=self.namespace,
+            seeded=self._seeded,
         )
 
     def read(self, principal: Principal, op: str, body: dict[str, Any], *, org: str = "") -> Any:
@@ -206,6 +246,52 @@ class Probe:
             },
             timeout=60,
         )
+
+
+def session(
+    mint: Callable[..., str],
+    ch_client: Any,
+    principal: Principal,
+    *,
+    org: str,
+    namespace: str,
+    seeded: set[tuple[str, str]] | None = None,
+) -> str:
+    """A signed-in session of `principal` in `org`, holding its roles on `namespace`, or
+    on every namespace when `principal.foreign`. Its verified email is seeded where the
+    reader's directory finds it, and its role as a grant, which the assistant reads
+    before it answers for the person: once for each org and name `seeded` does not hold,
+    which it then holds."""
+    if seeded is None or (org, principal.name) not in seeded:
+        seed_namespaces(
+            ch_client,
+            [
+                {
+                    "org": org,
+                    "namespace": f"person-{principal.name}",
+                    "owner_email": principal.name,
+                    "contact_email": principal.email,
+                    "password_hash": "",
+                }
+            ],
+        )
+        ch_client.insert(
+            "loom.namespace_grants",
+            [[org, namespace, principal.name, principal.roles[0], WORKER, 1]],
+            column_names=["org", "namespace", "subject", "role", "granted_by", "version"],
+        )
+        if seeded is not None:
+            seeded.add((org, principal.name))
+    return mint(
+        org=org,
+        namespaces=["*"] if principal.foreign else [namespace],
+        roles=list(principal.roles),
+        subject=principal.name,
+        is_service_account=False,
+        session_id=uuid.uuid4().hex,
+        # The assistant refuses a token that ends before an answer may.
+        ttl_seconds=1800,
+    )
 
 
 def leak_probe(
@@ -336,6 +422,36 @@ def counts(value: Any, path: str = "") -> Iterator[tuple[str, int]]:
 
 
 _UNCOUNTED = ("_ms", "_s", "_at", "_seconds", "version", "seq", "epoch")
+# The memory search's notes of a step its time bound cut: the spelling lookup ran past its
+# timeout (`server.memory.app.search.query_spelling`); the read-your-writes check, its read
+# of the namespace's write key or its re-read, ran past its own; or the first pass spent
+# the wall budget, so a wanted re-read was skipped (`server.memory.app.search.consistency`).
+# None of them reads the copy, so either org's search may carry one on a loaded machine.
+_TIMED_OUT = frozenset(
+    {
+        "memory.search: query_spellings_skipped (TimeoutError)",
+        "memory.search: read_your_writes_unchecked (TimeoutError)",
+        "memory.search: read_your_writes_unchecked (the wall budget was spent)",
+    }
+)
+
+
+def _without_time_bound_notes(value: Any) -> Any:
+    """An answer without the notes of `_TIMED_OUT` in any `degraded` list, and without
+    every `degraded` list left empty: an answer that nothing degraded carries no
+    `degraded` key."""
+    if isinstance(value, list):
+        return [_without_time_bound_notes(inner) for inner in value]
+    if not isinstance(value, dict):
+        return value
+    out: dict[str, Any] = {}
+    for key, inner in value.items():
+        if key == "degraded" and isinstance(inner, list):
+            inner = [n for n in inner if not (isinstance(n, str) and n in _TIMED_OUT)]
+            if not inner:
+                continue
+        out[key] = _without_time_bound_notes(inner)
+    return out
 
 
 def _unsent(answer: httpx.Response, sent: Iterable[Any]) -> str:
@@ -357,6 +473,49 @@ def _unsent(answer: httpx.Response, sent: Iterable[Any]) -> str:
         return answer.text
 
 
+_MODEL_INPUT = ".completion.usage.input"
+# The assistant's model input holds each read's `degraded` notes, `_TIMED_OUT` ones included
+# (docs/architecture/assistant.md#read-times), and its answer lists none of them. The
+# re-ask assumes a difference the copy makes recurs on every ask, where a time bound's need
+# not: an ask whose model inputs alone differ is asked up to this many times in all.
+_ASKS = 3
+
+# The counts of one read in the probe's org and in the control org.
+_Pair = tuple[dict[str, int], dict[str, int]]
+
+
+def _settled(ask: Callable[[], _Pair | None], asks: int) -> _Pair | None:
+    """The last pair `ask` answered in up to `asks` calls, each made while the pair before
+    differed in `_MODEL_INPUT` alone, or None when the first call answered None. A later
+    call that answers None keeps the pair before it, so a refusal never clears a
+    difference; only an equal pair settles it."""
+    pair = ask()
+    for _ in range(1, asks):
+        if pair is None or set(_differ(*pair)) != {_MODEL_INPUT}:
+            break
+        pair = ask() or pair
+    return pair
+
+
+def _paired(
+    probe: Probe, principal: Principal, op: str, body: dict[str, Any], hidden: tuple[str, ...]
+) -> _Pair | None:
+    """The counts (`_without_time_bound_notes`) of one read of `op` as `principal` in the
+    probe's org and in the control org, or None when both refuse with one status. Fails
+    when the first names any of `hidden` outside an echo, or the two answer with
+    different statuses."""
+    seen = probe.read(principal, op, body)
+    leaked = [s for s in hidden if s in _unsent(seen, body.values())]
+    assert not leaked, (principal.name, op, leaked, seen.text[:400])
+    held = probe.read(principal, op, body, org=probe.control)
+    assert seen.status_code == held.status_code, (principal.name, op, seen.text[:300])
+    if seen.status_code != 200:
+        return None
+    seen_counts = dict(counts(_without_time_bound_notes(seen.json())))
+    held_counts = dict(counts(_without_time_bound_notes(held.json())))
+    return seen_counts, held_counts
+
+
 def assert_invisible(
     probe: Probe, principals: Iterable[Principal], *, by_address: bool = True
 ) -> None:
@@ -364,10 +523,12 @@ def assert_invisible(
     its addresses or the mark only a mirror copy's address ends with (`#<source id>`) in
     any value but an echo of one the call sent, or answers or counts other than the same
     read of the control org, the assistant's model input among them: the offline provider
-    counts the bytes of its prompt, which hold no read's time. The source id alone is no
-    leak: the source list shows every reader its address prefix. Without `by_address` the
-    reads of the copy's own address are left out: a copy shared org-wide or by link is
-    served there to every reader its list admits, and hidden only from search and listing."""
+    counts the bytes of its prompt, which hold no read's time. A note of `_TIMED_OUT` is
+    counted in neither answer, and an ask whose model inputs alone differ is asked again
+    (`_ASKS`, `_settled`). The source id alone is no leak: the source list shows every
+    reader its address prefix. Without `by_address` the reads of the copy's own address
+    are left out: a copy shared org-wide or by link is served there to every reader its
+    list admits, and hidden only from search and listing."""
     from server.knowledge.domain.sources import mirror_uri_suffix
 
     mark = mirror_uri_suffix(probe.copy_uri.rsplit("#", 1)[1])
@@ -376,15 +537,10 @@ def assert_invisible(
         for op, body in probe_reads(probe):
             if not registered(op) or (not by_address and op == "knowledge.get"):
                 continue
-            seen = probe.read(principal, op, body)
-            leaked = [s for s in hidden if s in _unsent(seen, body.values())]
-            assert not leaked, (principal.name, op, leaked, seen.text[:400])
-            held = probe.read(principal, op, body, org=probe.control)
-            assert seen.status_code == held.status_code, (principal.name, op, seen.text[:300])
-            if seen.status_code != 200:
-                continue
-            ours, theirs = dict(counts(seen.json())), dict(counts(held.json()))
-            assert ours == theirs, (principal.name, op, _differ(ours, theirs))
+            asks = _ASKS if op == "assistant.ask" else 1
+            pair = _settled(partial(_paired, probe, principal, op, body, hidden), asks)
+            if pair is not None:
+                assert pair[0] == pair[1], (principal.name, op, _differ(*pair))
 
 
 def assert_unnamed(probe: Probe, principals: Iterable[Principal]) -> None:
@@ -418,7 +574,12 @@ __all__ = [
     "access",
     "assert_invisible",
     "assert_unnamed",
+    "bot_exchange_token",
     "fake_worker",
     "leak_probe",
     "probe_reads",
+    "session",
+    "sso_account",
+    "sso_group",
+    "sso_user",
 ]

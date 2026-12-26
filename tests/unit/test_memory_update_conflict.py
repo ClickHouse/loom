@@ -194,7 +194,7 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
     assert calls.embedding_rows[0]["status"] == "active"
     assert not calls.marked and not calls.refined
     # Same-key supersession ran with the value-carrying one-row batch, which carries what
-    # the revision's stage is read from.
+    # the revision's stage is read from, and its ends.
     assert calls.superseded == [
         [
             {
@@ -207,6 +207,8 @@ async def test_clear_verdict_writes_an_active_version_and_resets_the_old_mark(wi
                 "tags": [],
                 "pinned": False,
                 "verification": "",
+                "expires_at": None,
+                "valid_to": None,
             }
         ]
     ]
@@ -279,6 +281,35 @@ async def test_a_distilled_event_revision_disputes_nothing(wired, monkeypatch) -
     assert (rows[0]["status"], rows[0]["conflict_with"]) == ("active", [])
     assert not calls.marked
     assert calls.embedding_rows[0].get("conflict_checked_at") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("days", "ended"), [(-1, True), (1, False)])
+async def test_a_revision_keeps_the_rows_end_in_its_check(
+    wired, probes, days: int, ended: bool
+) -> None:
+    """A revision keeps `valid_to`, so one of a row whose validity ended is checked as a
+    version no search serves and probes no restatement of the text it replaces; one of a row
+    that ends later is judged as any other."""
+    end = _NOW + timedelta(days=days)
+    _, calls = wired(ConflictResult(verdict="clear", peers=[]), row=_row(valid_to=end))
+    await update_mod.handle_memory_update(_input())
+    assert [kw["ended"] for kw in calls.check] == [ended]
+    assert len(probes) == (not ended)
+    assert [row["valid_to"] for (row,) in calls.superseded] == [end]
+
+
+@pytest.mark.asyncio
+async def test_a_revived_rows_revision_is_judged_but_probes_no_replaced_value(
+    wired, probes
+) -> None:
+    """The version clears the expiry, so a search serves it; none served the text it replaced."""
+    expired = _row(expires_at=_NOW - timedelta(days=1))
+    _, calls = wired(ConflictResult(verdict="clear", peers=[]), row=expired)
+    await update_mod.handle_memory_update(_input(revive=True))
+    assert [kw["ended"] for kw in calls.check] == [False]
+    assert [row["expires_at"] for (row,) in calls.superseded] == [None]
+    assert probes == []
 
 
 @pytest.mark.asyncio
@@ -1098,5 +1129,6 @@ async def test_a_revision_of_a_shadow_row_is_judged_on_its_target(
         cfg_task=cfg_task,
         op="memory.update_by_id",
         undecided=False,
+        ended=False,
     )
     assert (configs, checks) == (["personal"], ["personal"])

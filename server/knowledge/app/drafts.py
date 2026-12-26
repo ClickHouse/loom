@@ -71,7 +71,7 @@ from server.knowledge.app import (
 )
 from server.knowledge.app.link_targets import LinkPlan
 from server.knowledge.app.mark_refs import ref
-from server.knowledge.domain import drafts, mark_notes, write_outcome
+from server.knowledge.domain import document_review, drafts, mark_notes, write_outcome
 from server.knowledge.domain.drafts import DraftRow, DraftState, Live, OpenDraft, OpenRow
 from server.knowledge.domain.marks import Mark, actor_kind, open_parts
 from server.knowledge.domain.sections import SectionLookup, from_record
@@ -1527,10 +1527,15 @@ async def _publish(
     input: KnowledgeDraftDecideInput, draft: DraftRow, publisher: str, channel: str
 ) -> KnowledgeDraftDecideOutput:
     """Publish the draft: embedded before the claim, then judged again and stored under
-    it, after the audit row."""
+    it, after the audit row. A draft at an address where a caller's write stores no
+    document, which an earlier build held, is refused 422 first
+    (`document_review.refuse_reserved_address`) and stays open for a reject."""
     # not served: the prior row gives the live revision and whether the draft landed
     prior = await documents_repo.get_one(
         input.org, input.namespace, input.source_uri, include_superseded=True
+    )
+    document_review.refuse_reserved_address(
+        "knowledge.draft_decide", input.source_uri, exists=live_of(prior).exists
     )
     prepared: PreparedText | None = None
     if draft.state == "open" and not _landed(draft, prior):

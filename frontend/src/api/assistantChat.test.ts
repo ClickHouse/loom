@@ -1,8 +1,15 @@
 // The chat stream's `loom.citations` event as the dashboard reads it: each citation with
 // the display fields of the item it matched, what the answer's searches covered, and what
-// its reads covered, as the server sent it or none.
+// its reads covered, as the server sent it or none; and the answer's charts.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type AnswerScope, type Citation, coverageOf, streamAssistantChat } from "./assistantChat";
+import {
+  type AnswerScope,
+  type Citation,
+  completionOf,
+  coverageOf,
+  streamAssistantChat,
+  submitAnswerFeedback,
+} from "./assistantChat";
 import type { ReadCoverage } from "./knowledge";
 
 /** A chat answer's stream: one server-sent event per item, then `[DONE]`. */
@@ -165,5 +172,134 @@ describe("an answer's coverage", () => {
     expect(coverageOf({ complete: "no", summary: BEHIND })).toBeNull();
     expect(coverageOf({ complete: false })).toBeNull();
     expect(coverageOf([])).toBeNull();
+  });
+});
+
+describe("an answer's label", () => {
+  // Fails when a server that predates answer feedback reads as one whose answers take no
+  // label, or a label is offered on a run whose record was not kept.
+  it("is offered only as the completion says, absent when the server says nothing", () => {
+    expect(completionOf({ duration_ms: 5 })).not.toHaveProperty("feedbackRecorded");
+    expect(completionOf({ duration_ms: 5, feedback_recorded: "yes" })).not.toHaveProperty("feedbackRecorded");
+    expect(completionOf({ duration_ms: 5, feedback_recorded: false, feedback_note_chars: 0 })).toMatchObject({
+      feedbackRecorded: false,
+      feedbackNoteChars: 0,
+    });
+    expect(completionOf({ duration_ms: 5, feedback_recorded: true, feedback_note_chars: 2000 })).toMatchObject({
+      feedbackRecorded: true,
+      feedbackNoteChars: 2000,
+    });
+  });
+
+  // Fails when the label goes to another op, or its body is not the one asked for: the
+  // server serves a field it does not know.
+  it("posts the run's label, its note and the org", async () => {
+    const fetchMock = vi.fn(async (_url: string, _init?: RequestInit) => Response.json({ label: "wrong" }));
+    vi.stubGlobal("fetch", fetchMock);
+    const runId = `assistant-${"a".repeat(32)}`;
+    await submitAnswerFeedback({ org: "acme", run_id: runId, label: "wrong", note: "Off by a week." });
+    await submitAnswerFeedback({ org: "acme", run_id: runId, label: "retracted" });
+    const sent = fetchMock.mock.calls.map(([url, init]) => {
+      const { consumer: _every, ...body } = JSON.parse(String(init?.body));
+      return [url.split("/v1/")[1], body];
+    });
+    expect(sent).toEqual([
+      ["assistant.feedback.submit", { org: "acme", run_id: runId, label: "wrong", note: "Off by a week." }],
+      ["assistant.feedback.submit", { org: "acme", run_id: runId, label: "retracted" }],
+    ]);
+  });
+});
+
+/** A chart event's payload as the server sends one. */
+const wireChart = (title: string) => ({
+  title,
+  mark: "bar",
+  x: "month",
+  y: "escalations",
+  color: null,
+  receipt: "sha256:ab12/40",
+  points: 2,
+  lower_bound: false,
+  spec: { $schema: "https://vega.github.io/schema/vega-lite/v5.json", title },
+});
+
+/** The handlers an answer streaming `events` called, in order, with what each received. */
+async function heardCharts(events: unknown[]): Promise<[string, unknown][]> {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => stream(events)),
+  );
+  const heard: [string, unknown][] = [];
+  await streamAssistantChat(
+    "team",
+    [{ role: "user", content: "How many escalations a month?" }],
+    {
+      onText: () => undefined,
+      onChart: (chart) => heard.push(["chart", chart]),
+      onChartsDropped: (dropped) => heard.push(["dropped", dropped]),
+      onCitations: () => heard.push(["citations", null]),
+    },
+    new AbortController().signal,
+  );
+  return heard;
+}
+
+describe("an answer's charts", () => {
+  const text = { id: "msg-1", choices: [{ delta: { content: "Twelve in January." } }] };
+  const textDone = { object: "loom.text_done", id: "msg-1", choices: [] };
+  const chartEvent = (chart: unknown) => ({ object: "loom.chart", id: "msg-1", choices: [], chart });
+  const citations = (extra: object = {}) => ({
+    object: "loom.citations",
+    id: "msg-1",
+    choices: [],
+    citations: [],
+    support: "none",
+    ...extra,
+  });
+
+  it("calls onChart for each chart in order, then the drops before the citations", async () => {
+    const dropped = [{ title: "By region", reason: "too_many_series" }];
+    const heard = await heardCharts([
+      text,
+      textDone,
+      chartEvent(wireChart("By month")),
+      chartEvent(wireChart("By week")),
+      citations({ charts_dropped: [...dropped, { title: 3 }] }),
+    ]);
+    expect(heard.map(([name]) => name)).toEqual(["chart", "chart", "dropped", "citations"]);
+    expect(heard[0][1]).toEqual({
+      title: "By month",
+      mark: "bar",
+      x: "month",
+      y: "escalations",
+      color: null,
+      receipt: "sha256:ab12/40",
+      points: 2,
+      lowerBound: false,
+      spec: wireChart("By month").spec,
+    });
+    expect((heard[1][1] as { title: string }).title).toBe("By week");
+    expect(heard[2][1]).toEqual(dropped);
+  });
+
+  it("skips a chart with a field missing or of the wrong type", async () => {
+    const { title: _title, ...untitled } = wireChart("By month");
+    const heard = await heardCharts([
+      text,
+      chartEvent(untitled),
+      chartEvent({ ...wireChart("By week"), mark: "image" }),
+      chartEvent({ ...wireChart("By day"), points: -1 }),
+      chartEvent(wireChart("By year")),
+      citations(),
+    ]);
+    expect(heard.map(([name, got]) => (name === "chart" ? (got as { title: string }).title : name))).toEqual([
+      "By year",
+      "citations",
+    ]);
+  });
+
+  it("calls neither chart handler for a server that sends no charts", async () => {
+    const heard = await heardCharts([text, textDone, citations()]);
+    expect(heard.map(([name]) => name)).toEqual(["citations"]);
   });
 });

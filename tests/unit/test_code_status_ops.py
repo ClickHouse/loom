@@ -1451,3 +1451,53 @@ async def test_a_commit_question_gets_the_compact_answer_by_default(
     assert full.state and full.ops
     plain = await index_status.handle_code_index_status(CodeIndexStatusInput())
     assert plain.commit_coverage is None and plain.state and plain.ops
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["dependents_owed", "dependents_pending", "dependents_scans"])
+async def test_status_warns_until_dependent_repairs_finish(
+    monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    from server.code.api.models_status import CodeIndexStatusInput
+
+    detail = json.dumps({"since": 12, "scans": [["imports", ["target"], "last.ts"]]})
+    monkeypatch.setitem(_STATE, key, {"value": "1", "detail": detail})
+    pending = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert any("Dependent files" in warning for warning in pending.quality_warnings)
+    if key == "dependents_scans":
+        assert json.loads(pending.state[key]["detail"]) == {"since": 12}
+    index_status.reset_repo_status_cache()
+    monkeypatch.setitem(_STATE, key, {"value": "0", "detail": ""})
+    settled = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert not any("Dependent files" in warning for warning in settled.quality_warnings)
+
+
+@pytest.mark.asyncio
+async def test_status_names_a_full_repair_queue_the_commits_wait_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    from server.code.api.models_status import CodeIndexStatusInput
+    from server.code.app.index.dependents import ScanQueueFull
+    from server.code.domain.index import tier_health
+    from server.core.errors import caller_text
+
+    at = datetime(2026, 9, 8, 10, tzinfo=UTC)
+    full = tier_health.failed(
+        None, "ingest", f"commit {'c' * 12}: {caller_text(ScanQueueFull(19, 57))}", at
+    )
+    key = tier_health.state_key("ingest")
+    monkeypatch.setitem(_STATE, key, {"value": full.to_json(), "detail": full.kind})
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    (row,) = [t for t in out.tier_health if t.tier == "ingest"]
+    assert row.kind == "dependents_backlog"
+    assert row.error_line == f"commit {'c' * 12}: ScanQueueFull"
+    assert "LOOM_CODE_RECONCILE_HEAL_PER_PASS" in row.fix
+    assert any(w.startswith("The dependents repair queue is full") for w in out.quality_warnings)
+
+    index_status.reset_repo_status_cache()
+    other = tier_health.failed(None, "ingest", f"commit {'c' * 12}: ValueError", at)
+    monkeypatch.setitem(_STATE, key, {"value": other.to_json(), "detail": other.kind})
+    out = await index_status.handle_code_index_status(CodeIndexStatusInput())
+    assert not any("repair queue is full" in w for w in out.quality_warnings)

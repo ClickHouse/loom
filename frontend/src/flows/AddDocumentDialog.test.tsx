@@ -435,7 +435,11 @@ describe("AddDocumentDialog", () => {
     // Typing leaves the notice; an administrator of the place is offered the suite's page.
     await user.type(screen.getByLabelText(/^Title/), " policy");
     expect(within(dialog).getByRole("alert")).toHaveTextContent(sha);
-    act(() => useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"] } }));
+    act(() =>
+      useStore.setState({
+        whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"], namespaces: ["*"], reads_org: true },
+      }),
+    );
     expect(within(dialog).getByRole("alert")).toHaveTextContent(
       "Record passing results for this hash from a runner, under the document's address, then add again.",
     );
@@ -558,7 +562,9 @@ describe("AddDocumentDialog", () => {
     // next act is theirs and offered cases the server refuses, or if a role that is not
     // read yet is taken for an administrator's.
     it("on a collection the collection's own role decides", async () => {
-      useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"] } });
+      useStore.setState({
+        whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"], namespaces: ["*"], reads_org: true },
+      });
       let listed: (page: { collections: CollectionEntry[]; next_cursor: null }) => void = () => {};
       vi.mocked(listCollections).mockReturnValue(new Promise((resolve) => (listed = resolve)));
       const { dialog, notice } = await refusedInCollection();
@@ -596,7 +602,9 @@ describe("AddDocumentDialog", () => {
 
     // Fails if a handed row is taken for an administrator's whatever role it names.
     it("a handed role below administrator is offered nothing", async () => {
-      useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"] } });
+      useStore.setState({
+        whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"], namespaces: ["*"], reads_org: true },
+      });
       vi.mocked(listCollections).mockResolvedValue(FIRST_PAGE);
       const { dialog, notice } = await refusedInCollection(handbook("writer"));
       expect(notice).toHaveTextContent(OTHERS);

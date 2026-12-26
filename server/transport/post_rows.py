@@ -225,6 +225,8 @@ async def post_handler_rows(
                     row_namespace=recorded,
                     handler_checks=checks,
                     served_namespaces=request_work.served_namespaces(),
+                    served_items=request_work.served_items(),
+                    touched_labelled=request_work.touched_labelled(),
                 ),
             )
         )

@@ -93,6 +93,10 @@ class TargetOrg:
     # The names landed in this org that the target refuses outright, lower-cased: revoked in
     # every org, or by this org's own SCIM token.
     revoked: frozenset[str] = frozenset()
+    # The deployment id and address of an absorb begun on the target and not landed that
+    # brings this org (`server.core.absorbs_here`): its passes delete the org's rows there
+    # as their own copies, an import's among them.
+    absorbing: tuple[str, str] | None = None
 
     def holds(self, name: str, key: str) -> bool:
         """Whether namespace `name` is still landing `key`'s: finished, or its row the one
@@ -758,6 +762,15 @@ def plan(
             revoked=revoked,
         )
         rows = o.rows
+        if target.absorbing is not None:
+            deployment, address = target.absorbing
+            o.problem(
+                f"orgs.{org}: an absorb begun on the target and not landed brings "
+                f"{target_org!r}, from deployment {deployment}"
+                + (f" ({address})" if address else "")
+                + ", and each of its passes deletes that org's rows there as its own copies: "
+                "map this org to another name, or let that absorb land first"
+            )
         # The rows an export writes, and no other: a checksum does not make a bundle's
         # content trusted. Another row is no landing, so neither it nor its subjects are
         # planned.

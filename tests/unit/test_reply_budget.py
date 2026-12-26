@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.code.api.models_common import _LessonsOut
 from server.code.domain.units import reply_chars
 from server.core.errors import BackendUnavailableError, ReplyBudgetTooSmallError
 from server.core.read_envelope import (
@@ -27,14 +28,13 @@ from server.memory.api.models_context_offload import ContextFetchOutput
 from server.memory.api.models_search import MemorySearchOutput
 from server.memory.app.context_offload import fetch_resume
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
-from server.operations.reply_shape import ReplyShape
+from server.operations.reply_shape import DEFAULT_SHAPE, ReplyShape
 from server.settings import settings
 from server.transport import reply_budget as reply_budgets
 from server.transport.mcp_outcome import _kept_hits
 from server.transport.reply_budget import (
     CLIP_MARKER,
     CUT_NEXT_DROPPED,
-    DEFAULT_SHAPE,
     HTTP_MEASURE,
     LIVE_HANDLE_UNSTORED,
     MIN_MARGIN_CHARS,
@@ -627,14 +627,20 @@ BESIDE = {
 }
 
 
-async def _answered(name: str, payload: dict[str, Any], chars: int, result: Any = None) -> Any:
+async def _answered(
+    name: str,
+    payload: dict[str, Any],
+    chars: int,
+    result: Any = None,
+    more: dict[str, Any] | None = None,
+    measure: Measure = HTTP_MEASURE,
+) -> Any:
     op = OPERATIONS_BY_NAME[name]
-    more = {"agent": "a"} if name == "memory.list" else {"query": "plan"}
+    if more is None:
+        more = {"agent": "a"} if name == "memory.list" else {"query": "plan"}
     asked = op.input_model.model_validate({"org": "acme", "namespace": "team", **more})
     with bind_budget(ReplyBudget(chars, "call")):
-        return await fit_answer(
-            op, result, payload, input_obj=asked, auth=None, measure=HTTP_MEASURE
-        )
+        return await fit_answer(op, result, payload, input_obj=asked, auth=None, measure=measure)
 
 
 @pytest.mark.parametrize("name", list(BESIDE))
@@ -663,6 +669,119 @@ async def test_private_notes_never_cost_a_reply_a_row(name, monkeypatch):
 
     every = await _answered(name, both, HTTP_MEASURE.whole(both))
     assert every.payload == both and every.kept == {}
+
+
+LESSONS = [
+    {"path": "a.py", "memory_key": f"m{i}", "namespace": "team", "excerpt": "z" * 300}
+    for i in range(3)
+]
+# Per op whose answer carries lessons: its own rows and a call to it.
+WITH_LESSONS = {
+    "code.search": ({"results": _hits(20)}, {"query": "plan"}),
+    "code.grep": ({"matches": _hits(20)}, {"pattern": "plan"}),
+    "code.read": ({"results": _hits(20)}, {"path": "a.py"}),
+    "code.callers": ({"edges": _hits(20)}, {"name": "f"}),
+    "code.callees": ({"edges": _hits(20)}, {"name": "f"}),
+    "code.impact": ({"impacted_symbols": _hits(20)}, {"name": "f"}),
+    "code.enclosing": ({"results": _hits(20)}, {"locations": ["a.py:1"]}),
+    "code.outline": ({"declarations": _hits(20)}, {"path": "a.py"}),
+}
+
+
+# MCP's measure of a reply: its JSON with every non-ASCII character escaped.
+MCP_MEASURE = Measure(whole=reply_chars, ascii=True)
+
+
+async def _with_lessons(
+    name: str, payload: dict[str, Any], chars: int, measure: Measure = HTTP_MEASURE
+) -> Any:
+    return await _answered(name, payload, chars, more=WITH_LESSONS[name][1], measure=measure)
+
+
+@pytest.mark.parametrize("measure", [HTTP_MEASURE, MCP_MEASURE], ids=["http", "mcp"])
+@pytest.mark.parametrize("name", list(WITH_LESSONS))
+async def test_lessons_never_cost_a_reply_a_row_or_fail_it(name, measure, monkeypatch):
+    """A code answer holds the rows it would hold with no lessons, over its budget and
+    within it, is never refused for them, and of the lessons holds the first that fit,
+    adding the others to `lessons_left_out`, as either transport measures its reply."""
+    monkeypatch.setattr(reply_budgets, "PARKERS", {})
+    own, _ = WITH_LESSONS[name]
+    lessons = {"lessons": LESSONS, "lessons_left_out": 2}
+    both = {**own, **lessons}
+    size = measure.whole(own)
+
+    for chars in (1_500, size - 1, size):
+        alone = await _with_lessons(name, own, chars, measure)
+        fitted = await _with_lessons(name, both, chars, measure)
+        assert without(fitted.payload, list(lessons)) == alone.payload, chars
+        assert fitted.kept == {**alone.kept, "lessons": (0, 0, 3)}
+        assert measure.whole(fitted.payload) <= chars
+
+    # Room for the count of every lesson and for no lesson.
+    counted = {**own, "lessons_left_out": 5}
+    none = await _with_lessons(name, both, measure.whole(counted), measure)
+    assert none.payload == counted and none.kept == {"lessons": (0, 0, 3)}
+
+    # Room for one lesson and the count of the others.
+    one = {**own, "lessons": LESSONS[:1], "lessons_left_out": 4}
+    some = await _with_lessons(name, both, measure.whole(one), measure)
+    assert some.payload == one
+    assert some.kept == {"lessons": (0, 1, 3)} and some.cut is None
+
+    # An answer that counts no lesson yet counts those the reply leaves out.
+    uncounted = await _with_lessons(name, {**own, "lessons": LESSONS}, measure.whole(one), measure)
+    assert uncounted.payload == {**own, "lessons": LESSONS[:1], "lessons_left_out": 2}
+
+    every = await _with_lessons(name, both, measure.whole(both), measure)
+    assert every.payload == both and every.kept == {}
+
+
+async def test_a_cut_code_answer_continues_in_its_rows_with_its_lessons_on_each_page(
+    monkeypatch,
+):
+    """An op cut by the default shape names a `next` in its own rows, never in its lessons:
+    following it serves every row once, in order, with no `set_changed`, and each page
+    holds the first lessons that fit the room its rows leave and counts the others."""
+    monkeypatch.setattr(reply_budgets, "PARKERS", {})
+    own, call = WITH_LESSONS["code.grep"]
+    answer = {**own, "lessons": LESSONS, "lessons_left_out": 0}
+    served: list[Any] = []
+    lessons_held: list[int] = []
+    resume: dict[str, Any] = {}
+    for _ in range(len(own["matches"])):
+        page = await _answered("code.grep", answer, 2_700, more={**call, **resume})
+        assert "set_changed" not in page.payload
+        held = page.payload.get("lessons", [])
+        assert held == LESSONS[: len(held)]
+        assert page.payload["lessons_left_out"] == len(LESSONS) - len(held)
+        served += page.payload["matches"]
+        lessons_held.append(len(held))
+        if page.cut is None:
+            break
+        resume = {
+            k: v
+            for k, v in page.payload["cut"]["next"]["arguments"].items()
+            if k.startswith("reply_")
+        }
+    assert served == own["matches"]
+    # The full pages had room for no lesson; the last, with fewer rows, holds one.
+    assert lessons_held == [0, 0, 1]
+
+
+def test_every_op_that_carries_lessons_fits_them_beside_its_rows():
+    """Each op whose answer carries file lessons fits its rows without them and then the
+    lessons its reply has room for, counted in `lessons_left_out`, and is one the test above
+    runs; but a task pack, whose lessons are the items its shape pages."""
+    carrying = {
+        name
+        for name, op in OPERATIONS_BY_NAME.items()
+        if isinstance(op.output_model, type) and issubclass(op.output_model, _LessonsOut)
+    }
+    assert carrying - {"code.context_pack"} == set(WITH_LESSONS)
+    for name in WITH_LESSONS:
+        shape = OPERATIONS_BY_NAME[name].reply_shape
+        assert shape is not None and shape.spare == ("lessons", "lessons_left_out"), name
+        assert shape.spare_left_out == "lessons_left_out", name
 
 
 async def test_the_ledgers_cut_counts_no_private_note(monkeypatch):
@@ -732,6 +851,34 @@ async def test_rows_drop_with_no_continuation():
     assert fitted.payload["row_count"] == len(served)
     assert "next" not in fitted.payload["cut"]
     assert fitted.payload["cut"]["dropped"] == 30 - len(served)
+
+
+@pytest.mark.parametrize(
+    ("op", "other_hits", "documents"),
+    [
+        (
+            "search.query",
+            {"memory": {"results": _hits(3)}, "knowledge": {"results": []}},
+            {"knowledge": {"results": _hits(3)}},
+        ),
+        ("knowledge.search", {"results": [], "live": {"results": _hits(3)}}, {"results": _hits(3)}),
+    ],
+)
+async def test_a_refusal_offers_snippet_chars_only_for_an_answer_with_document_hits(
+    op, other_hits, documents
+):
+    """Fails when a refusal measured as HTTP sends the reply offers `snippet_chars`, which
+    cuts document hits only, for an answer of other hits alone: a caller who follows the hint
+    is refused again."""
+    shape = OPERATIONS_BY_NAME[op].reply_shape
+    assert shape is not None and "snippet_chars" in shape.narrow
+    for payload, offered in (
+        (other_hits, [field for field in shape.narrow if field != "snippet_chars"]),
+        ({**other_hits, **documents}, list(shape.narrow)),
+    ):
+        with pytest.raises(ReplyBudgetTooSmallError) as refused:
+            await _fit(payload, 50, shape, op=op)
+        assert refused.value.extra["narrow"] == offered
 
 
 async def test_one_row_past_a_connection_budget_is_refused_with_no_larger_reply_chars():

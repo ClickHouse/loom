@@ -55,6 +55,10 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   the second the erasure completed in. That write waits for a sender in its step, so with
   every process stopped it fails that erasure's run (PUBLICATION_PENDING, the head
   committed), and the next run, whose first mirror rebuild lands the row, finds nothing.
+  A namespace erasure's `label_reached.erase` runs after a restore of either store too,
+  and marks nothing in the ledger row, since its Postgres and ClickHouse deletes are one
+  step: it erases the rows of other namespaces the request's reach plan admits, read from
+  the row's `detail`, which Postgres's ledger row keeps as its saga registered it.
   A step that fails is reported, and the reconcile is run again; the next run selects the
   erasure again from the other store.
 - An erasure with no terminal state is left to the recovery worker (`requeue`): after a
@@ -164,7 +168,7 @@ from server.core import governance_journal, pg, pg_lease, pg_registry
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.naming import is_mirror_name
 from server.erasure.api.erasure import ErasureRequestInput
-from server.erasure.app import speaker_saga
+from server.erasure.app import label_reach, speaker_saga
 from server.erasure.app.saga import (
     PG_STEPS,
     RECOVERY_WORKER_ACTOR,
@@ -189,13 +193,13 @@ from server.erasure.app.saga_steps import (
     erased_scope,
     folded_spellings,
     held_by_address,
-    pin_detail,
     pinning_in,
     record_held_waits,
     scrub_pg_document_people_beside_holds,
     steps_for,
 )
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
+from server.erasure.domain.receipts import pin_detail
 from server.erasure.domain.scopes import (
     census_scope_type,
     parse_namespace_list,
@@ -271,8 +275,9 @@ def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     """The Loom steps a replay runs whole on the restored store, in saga order (the
     external backends and the census are never among them). Of a session saga's steps, a
     Postgres restore replays the deletion of its extraction jobs, its thread head, its
-    message heads and its run reads alone. After a Postgres restore `replay` adds the
-    Postgres side of a user erasure's name rewrite (`_scrub_restored_names`)."""
+    message heads, its run reads and their item entries alone. After a Postgres restore
+    `replay` adds the Postgres side of a user erasure's name rewrite
+    (`_scrub_restored_names`)."""
     steps = steps_for(scope_type)
     if scope_type == "speaker":  # none is an authority's own: a ClickHouse restore runs all
         return [(n, step) for n, step in steps if restored == "clickhouse" or n in PG_STEPS]
@@ -376,7 +381,8 @@ def _request(
         requested_at=to_naive_utc(entry["requested_at"]),
         attempts=1,
         mirror_marked=bool(entry.get("mirror_marked")),
-        # A Postgres ledger entry holds no reference, and no detail but a user saga's pin.
+        # A Postgres ledger entry holds no reference, and the detail its saga registered or
+        # a user saga's pin.
         reference=str(entry.get("reference") or ""),
         detail=str(entry.get("detail") or pin_detail(entry.get("person_hashes"))),
     )
@@ -611,6 +617,7 @@ async def replay(
                     input.scope_type,
                     scope,
                     erasure_id=erasure_id,
+                    reference=row["reference"],
                     before=names_before,
                     in_force_from=in_force_from,
                 ),
@@ -705,10 +712,11 @@ async def _run_steps(
 ) -> None:
     """`steps` in order over the erasure's scope, as its saga runs them: each under its
     name in the mutation tag, a user erasure's keying the person hashes its saga pinned
-    (`saga_steps.pin_person_hashes`), its failure an `ErasureStepError` naming it, and all
-    of them, a speaker erasure's included, inside the removal path `erasure.request` and
-    the erasure's exemption from the memory protection, as quorum writes, as the saga's
-    own run. `discover` reaches a speaker saga's steps (`replay`)."""
+    (`saga_steps.pin_person_hashes`), the label reach reading its plan from the request
+    row, its failure an `ErasureStepError` naming it, and all of them, a speaker erasure's
+    included, inside the removal path `erasure.request` and the erasure's exemption from
+    the memory protection, as quorum writes, as the saga's own run. `discover` reaches a
+    speaker saga's steps (`replay`)."""
     from server.core import namespace_write_marks as marks
 
     with governance_journal.journalled_by("erasure.request"), protection.exempt("erasure"):
@@ -727,6 +735,7 @@ async def _run_steps(
             erasure_mutations.saga_scope(erasure_id),
             erasure_mutations.recorded_scope(row["requested_at"]),
             pinning_in(row) if input.scope_type == "user_id" else contextlib.nullcontext(),
+            label_reach.request_scope(row),
         ):
             for name, step in steps:
                 with erasure_mutations.step_scope(name):

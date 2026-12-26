@@ -108,6 +108,25 @@ def _sign(fields: dict[str, Any]) -> str:
 def params_hash(inp: Any, *, rerank: str, embedding_model: str) -> str:
     parts: dict[str, Any] = {f: getattr(inp, f, None) for f in _RANKING_FIELDS}
     parts["query"] = normalize_whitespace(str(parts.get("query") or ""))
+    if getattr(inp, "focus_paths", None):
+        parts["focus_paths"] = sorted(set(inp.focus_paths))
+    if getattr(inp, "delivered_ranges", None):
+        from server.auth.context import current_auth
+
+        auth = current_auth()
+        parts["delivery_fresh"] = inp.fresh
+        parts["delivery_report"] = inp.report
+        parts["delivery_caller"] = (
+            inp.agent,
+            inp.consumer,
+            auth.subject if auth else "",
+            auth.token_id if auth else "",
+        )
+        parts["delivered_ranges"] = sorted(
+            {(r.path, r.start_line, r.end_line, r.commit, r.blob_sha) for r in inp.delivered_ranges}
+        )
+    if getattr(inp, "connectivity", "off") != "off":
+        parts["connectivity"] = inp.connectivity
     parts["rerank"] = rerank
     parts["embedding_model"] = embedding_model
     return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()[:16]
@@ -246,6 +265,8 @@ def pool_entry(u: CodeUnit) -> dict[str, Any]:
     via = getattr(u, "via", "")
     if via:
         d["via"] = via
+    if u.fan_in:
+        d["fan_in"] = u.fan_in
     return d
 
 
@@ -344,6 +365,7 @@ def rebuild_units(entries: list[dict[str, Any]], rows: list[dict[str, Any]]) -> 
         if row is None:
             continue
         u = unit_from_chunk(row, score=float(e.get("score") or 0.0))
+        u.fan_in = int(e.get("fan_in") or 0)
         via = e.get("via")
         if via and "via" in CodeUnit.model_fields:
             u = u.model_copy(update={"via": via})

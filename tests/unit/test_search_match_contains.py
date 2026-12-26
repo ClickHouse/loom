@@ -42,7 +42,7 @@ from server.knowledge.domain.search_match import MATCH_ALL_MAX_TOKENS, inner_tok
 from server.knowledge.store import lexical, source_candidates
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH, Statement
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, LocalCH, ddl
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -72,7 +72,12 @@ def _chunk(uri: str, content: str, *, context: str = "runbook", namespace: str =
 
 def _local(*chunks: str) -> LocalCH:
     return LocalCH(
-        "SET enable_quantized_codec = 1", ddl("chunks"), ddl("chunk_supersessions"), *chunks
+        "SET enable_quantized_codec = 1",
+        ddl("chunks"),
+        ddl("chunk_supersessions"),
+        ddl("chunk_ivf"),
+        *chunks,
+        COPIED_CHUNKS,
     )
 
 
@@ -96,7 +101,8 @@ def _found(q: HybridSearchQuery, *chunks: str) -> set[str]:
 
 
 class _Recorder:
-    """A ClickHouse client that answers no row and records each statement with its
+    """A ClickHouse client that answers no row, and no key to a count of the keys a
+    filtered scan ranks the copy rows of, and records each statement with its
     parameters and per-statement settings."""
 
     def __init__(self) -> None:
@@ -110,7 +116,7 @@ class _Recorder:
         settings: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         self.calls.append((sql, dict(params or {}), settings))
-        return []
+        return [{"n": 0}] if "SELECT count() AS n" in sql else []
 
 
 def _input(**fields: Any) -> KnowledgeSearchInput:
@@ -259,7 +265,8 @@ def test_contains_is_a_parameter_never_spliced() -> None:
     asyncio.run(lexical_search(q, ch=ch))
     asyncio.run(keys_search(q, ch=ch))
     asyncio.run(recent_page(_q(contains=HOSTILE, recent=True), ch=ch))
-    assert len(ch.calls) == 4
+    # The vector leg counts the keys its filter selects, then ranks their copy rows.
+    assert len(ch.calls) == 5
     for sql, params, _settings in ch.calls:
         assert HOLDS_NEEDLE in sql
         assert params["needle"] == HOSTILE
@@ -373,7 +380,7 @@ async def test_both_are_hard_filters_on_every_leg(monkeypatch: pytest.MonkeyPatc
     assert not plan.failed
 
     statements = [(sql, params) for sql, params, _settings in ch.calls] + opened
-    assert len(statements) == 6 + 4
+    assert len(statements) == 7 + 4
     for sql, params in statements:
         for term in (*terms, *needle):
             assert term in sql

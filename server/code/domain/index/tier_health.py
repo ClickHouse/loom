@@ -369,6 +369,8 @@ _KINDS: tuple[tuple[str, re.Pattern[str]], ...] = (
         ),
     ),
     ("harness", re.compile(r"^(?:\w+: )?harness exit", re.IGNORECASE | re.MULTILINE)),
+    # the dependents step found its scan record full (`dependents.ScanQueueFull`)
+    ("dependents_backlog", re.compile(r"\bScanQueueFull\b")),
 )
 
 
@@ -812,6 +814,17 @@ def fix_for(kind: str, text: str, *, name_where: bool = True) -> str:
         )
     if kind == "harness":
         return "The indexer failed: the error holds the tail of its output."
+    if kind == "dependents_backlog":
+        return (
+            "The dependents repair queue is full, so the next commit waits until the drain "
+            "frees room, and a first index runs its slice again each pass until then. A "
+            "drain re-extracts up to LOOM_CODE_RECONCILE_HEAL_PER_PASS queued files within "
+            "the pass budget; raising it catches up sooner. If the worker log reads "
+            "'dependents scan record write passes its size limit', the drain itself cannot "
+            "write the record: no setting clears it and the entry stays stalled, so report "
+            "it as a defect with that log line. code.index_status shows the queue's size "
+            "in its state (dependents_pending, dependents_scans)."
+        )
     if kind == "shipment":
         return (
             "A shipped index was refused (the error names the first difference): ship from "
@@ -845,15 +858,16 @@ REASONS: dict[str, str] = {
     "jvm_build": "JVM build failed",
     "jvm_dependency": "JVM dependency unavailable",
     "shipment": "shipped index refused",
+    "dependents_backlog": "repair queue full",
     "unknown": "unclassified error",
 }
-# Whose fix each kind is, for the fleet gauges: `tenant` for the tenant's own
-# submodules, pins or build; `operator` for the host's disk, the operator's egress
-# proxy, Loom's own concurrent git and the host's file modes; `shared` where either can
-# be the cause (a credential the operator's git proxy holds or the tenant revoked, a
-# host one cannot reach, a timeout, an indexer crash, an unclassified error). An
-# operator-side cause fails many orgs' entries at once, so shared failures page only
-# above the fleet rules' entry and org floors.
+# Whose fix each kind is, for the fleet gauges: `tenant` for the tenant's own submodules,
+# pins or build; `operator` for the host's disk, the operator's egress proxy, Loom's own
+# concurrent git, the host's file modes and the dependents repair queue's pace; `shared`
+# where either can be the cause (a credential the operator's git proxy holds or the tenant
+# revoked, a host one cannot reach, a timeout, an indexer crash, an unclassified error). An
+# operator-side cause fails many orgs' entries at once, so shared failures page only above
+# the fleet rules' entry and org floors.
 OWNER_BY_KIND: dict[str, str] = {
     "submodule_url": "tenant",
     "pin_missing": "tenant",
@@ -870,6 +884,7 @@ OWNER_BY_KIND: dict[str, str] = {
     "egress": "operator",
     "git_lock": "operator",
     "permission": "operator",
+    "dependents_backlog": "operator",
     "credential": "shared",
     "network": "shared",
     "timeout": "shared",

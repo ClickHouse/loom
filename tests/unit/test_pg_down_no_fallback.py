@@ -4,7 +4,7 @@ POSTGRES_UNAVAILABLE and writes nothing to ClickHouse: it never falls back to a
 ClickHouse-only path.
 
 Every memory.* and knowledge.* op of the registry is sent here (`BODIES`) or exempt with
-its reason (`EXEMPT`), so a new op fails the census until it is classified. The four
+its reason (`EXEMPT`), so a new op fails the census until it is classified. The five
 ops of a source worker's turn that refuse a caller that is no worker before any row
 (`_TURNS`), and the worker's poll, are sent as that caller and once more as a worker,
 where each answers 503 the same way. ClickHouse answers a live shared copy, a matching
@@ -222,6 +222,12 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.access.explain": (
         "knowledge.access.explain",
         {"org": "o", "namespace": "n", "item": "doc.md", "principal": "carol@example.com"},
+    ),
+    # The namespace's sources are read from the registry, Postgres's under its authority,
+    # before any document head or stored link.
+    "knowledge.source.locate": (
+        "knowledge.source.locate",
+        {"org": "o", "namespace": "n", "entries": ["notion:x"]},
     ),
     # The source it names is read from the registry, Postgres's under its authority,
     # before any held row is read or written.
@@ -455,6 +461,7 @@ EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "knowledge.source.worker.put",
+            "knowledge.source.worker.put_batch",
             "knowledge.source.worker.put_identities",
             "knowledge.source.worker.renew",
             "knowledge.source.worker.stored",
@@ -700,6 +707,20 @@ _TURNS: dict[str, dict[str, Any]] = {
         "title": "t",
         "mime_type": "text/plain",
         "payload": "p",
+    },
+    "knowledge.source.worker.put_batch": {
+        **_SOURCE,
+        "claim": "w1.1.c",
+        "entries": [
+            {
+                "document_id": "d",
+                "revision": "r",
+                "text_sha256": "0" * 64,
+                "title": "t",
+                "mime_type": "text/plain",
+                "payload": "p",
+            }
+        ],
     },
     "knowledge.source.worker.put_identities": {**_SOURCE, "claim": "i1.1.c", "seq": 1},
     "knowledge.source.worker.renew": {**_SOURCE, "claim": "w1.1.c", "budget_want_rps": 1.0},

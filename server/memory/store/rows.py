@@ -20,15 +20,15 @@ from typing import Any, Final, NamedTuple, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from server.core import label_scope
-from server.core.datetimes import naive_utc_now, to_naive_utc
+from server.core import audit_label, label_scope
+from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.label_scope import HEAD_COLUMNS
 from server.core.nesting import nests_past
 from server.core.rmt_carry import register
 from server.memory.domain.delete_marks import carried_trace
 from server.memory.domain.expire_reasons import carried_reason
-from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.domain.temporal_sql import SERVED_STATUSES, past_end
 
 # A memory's key: (org, namespace, agent, user_id, session_id, memory_key).
 IdentityKey = tuple[str, str, str, str, str, str]
@@ -229,6 +229,8 @@ class MemoryRow(BaseModel):
     # '' / 'tombstone' | 'demote' | 'anonymize'. Applied by the expiry sweep.
     on_expire: str = ""
     expire_reason: str = ""
+    # From receipt of a tool observation. A scheduled demotion never sets a TTL.
+    capture_demote_days: int | None = None
     # Code-native facets: file paths the fact references + code concepts
     # (functions / symbols / libraries / error tokens).
     files: list[str] = Field(default_factory=list)
@@ -290,10 +292,7 @@ def served_now(
     deleted = row_field(row, "tombstoned_at") is not None
     if deleted or row_field(row, "status") not in statuses:
         return False
-    now = naive_utc_now()
-    # A stored time is naive UTC; a version not yet written may carry its zone.
-    ends = (to_naive_utc(row_field(row, "expires_at")), to_naive_utc(row_field(row, "valid_to")))
-    return all(end is None or end > now for end in ends)
+    return not past_end(row_field(row, "expires_at"), row_field(row, "valid_to"))
 
 
 def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
@@ -322,10 +321,15 @@ def memory_head_state(row: MemoryRow | None) -> dict[str, Any] | None:
             "pinned_by",
             "verified_via",
             "confirmed_at",
+            "capture_demote_days",
             # The row's label, which a build without the columns hashes as the same state.
             *HEAD_COLUMNS,
         }
     )
+    # Preserve hashes made before the timer existed. A live timer is part
+    # of the head even when a concurrent clear drew the same version.
+    if row.capture_demote_days is not None:
+        state["capture_demote_days"] = row.capture_demote_days
     state["value"] = compared_value(row)
     state["updated_at"] = row.updated_at or row.created_at
     return state
@@ -374,6 +378,7 @@ MEMORY_PERSISTED_COLS: tuple[str, ...] = (
     "tombstoned_at",
     "created_at",
     "expires_at",
+    "capture_demote_days",
     "pinned",
     "pinned_by",
     "run_id",
@@ -606,9 +611,21 @@ def build_memory_version_row(
         row["verified_via"] = ""
     if "confirmed_at" not in overrides and row["content_sha256"] != existing.content_sha256:
         row["confirmed_at"] = None
+    # The schedule is for the captured value. An explicit expiry or its removal
+    # replaces it. Tagging the observation ready for extraction keeps it.
+    if "capture_demote_days" not in overrides and (
+        row["content_sha256"] != existing.content_sha256
+        or row["tombstoned_at"] is not None
+        or "expires_at" in overrides
+        or row["pinned"]
+        or row["verified_by"]
+    ):
+        row["capture_demote_days"] = None
     for k in overrides:
         if k not in MEMORY_PERSISTED_COLS:
             row[k] = overrides[k]
+    # The request's audit rows name a labelled row it rewrites only to its readers.
+    audit_label.note(row)
     return row
 
 
@@ -656,7 +673,11 @@ ATTESTATION_RESETS: Final[dict[str, Any]] = {
 
 
 def build_revision_row(
-    existing: MemoryRow, new: Mapping[str, Any], *, capture_origin: str | None = None
+    existing: MemoryRow,
+    new: Mapping[str, Any],
+    *,
+    capture_origin: str | None = None,
+    clear_expiry: bool = False,
 ) -> dict[str, Any]:
     """The version row of a revision: `new` (the columns the write sets) over
     the live row `existing`, through `build_memory_version_row`, with
@@ -671,6 +692,10 @@ def build_revision_row(
         if c not in new
     }
     overrides.update(new)
+    # Point and bulk writes supply the resolved deadline even when neither
+    # version has one. Only an explicit clear cancels the observation timer.
+    if not clear_expiry and existing.expires_at is None and overrides.get("expires_at") is None:
+        overrides.pop("expires_at", None)
     content_sha256 = str(overrides.get("content_sha256") or existing.content_sha256 or "")
     if capture_origin is None and content_sha256 == existing.content_sha256:
         capture_origin = existing.capture_origin
@@ -703,6 +728,7 @@ FIRST_VERSION_DEFAULTS: dict[str, Any] = {
     "source_trace": "",
     "tombstoned_at": None,
     "expires_at": None,
+    "capture_demote_days": None,
     "pinned": 0,
     "pinned_by": "",
     "requires_review": 0,
@@ -1003,6 +1029,8 @@ ENTITY_SUMMARY_PERSISTED_COLS: dict[str, Any] = {
     "created_at": None,
     "tombstoned_at": None,
     "version": 0,
+    "label_set_id": 0,
+    "reach_removed": [],
 }
 
 
@@ -1222,6 +1250,7 @@ def _hydrate(row: dict[str, Any]) -> MemoryRow:
         locked_by=row.get("locked_by", "") or "",
         locked_at=row.get("locked_at"),
         on_expire=row.get("on_expire", "") or "",
+        capture_demote_days=row.get("capture_demote_days"),
         expire_reason=row.get("expire_reason", "") or "",
         client_op_id=row.get("client_op_id", "") or "",
         input_namespaces=[str(x) for x in (row.get("input_namespaces") or [])],

@@ -42,8 +42,8 @@ def test_an_unneeded_scope_in_the_manifest_is_named() -> None:
 
 
 def test_a_declared_method_the_code_never_calls_is_named() -> None:
-    methods = {**METHODS, "chat.update": Method("bot", frozenset({"chat:write"}))}
-    assert problems(manifest(), methods) == ["declared but never called: chat.update"]
+    methods = {**METHODS, "chat.scheduleMessage": Method("bot", frozenset({"chat:write"}))}
+    assert problems(manifest(), methods) == ["declared but never called: chat.scheduleMessage"]
 
 
 def test_a_called_method_left_undeclared_is_named() -> None:
@@ -60,14 +60,43 @@ def test_the_events_and_socket_mode_match_the_code() -> None:
     listed = manifest()
     listed["settings"]["event_subscriptions"]["bot_events"].append("reaction_added")
     listed["settings"]["socket_mode_enabled"] = False
+    read = sorted(scopes.EVENTS)
+    assert read == [
+        "agent_session_stopped",
+        "app_home_opened",
+        "app_mention",
+        "assistant_thread_started",
+        "message.im",
+    ]
     assert problems(listed) == [
-        "manifest events differ: ['app_mention', 'message.im', 'reaction_added'] "
-        "!= ['app_mention', 'message.im']",
+        f"manifest events differ: {sorted([*read, 'reaction_added'])} != {read}",
         "socket mode off while apps.connections.open is called",
     ]
+
+
+def test_the_home_tab_and_the_agent_view_are_on() -> None:
+    features = manifest()["features"]
+    assert features["app_home"]["home_tab_enabled"] is True
+    assert features["assistant_view"]["assistant_description"]
+    assert scopes.EVENTS["assistant_thread_started"] == {"assistant:write"}
+    assert METHODS["assistant.threads.setSuggestedPrompts"].scopes == {"assistant:write"}
+    assert METHODS["views.publish"].scopes == frozenset()
+
+
+def test_the_stop_button_needs_interactivity() -> None:
+    listed = manifest()
+    listed["settings"]["interactivity"]["is_enabled"] = False
+    assert problems(listed) == ["interactivity off while the app posts buttons"]
 
 
 def test_the_check_has_no_exemption_list() -> None:
     source = inspect.getsource(scopes)
     for word in ("EXEMPT", "ALLOW", "IGNORE", "SKIP"):
         assert word not in source.upper()
+
+
+def test_the_chart_files_need_files_write_and_the_dialog_no_scope() -> None:
+    for method in ("files.getUploadURLExternal", "files.completeUploadExternal", "files.delete"):
+        assert METHODS[method].scopes == frozenset({"files:write"})
+    assert METHODS["views.open"].scopes == frozenset()
+    assert "files:write" in manifest()["oauth_config"]["scopes"]["bot"]

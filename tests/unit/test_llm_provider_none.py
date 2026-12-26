@@ -130,6 +130,8 @@ _OVERRIDES: dict[str, dict[str, Any]] = {
     "memory.append_batch": {"entries": [{"memory_key": "k", "value": "v"}]},
     "memory.import": {"entries": [{"value": "v"}]},
     "knowledge.bulk_add": {"entries": [{"content": "c", "source_uri": "https://example.com/a"}]},
+    # A declassification names the rows it selects and the namespaces it drops.
+    "governance.declassify": {"run": "r", "drop_namespaces": ["legal"]},
 }
 
 
@@ -522,7 +524,8 @@ def _evidence_rows(
     evidence_ids: list[str], *, writer: str = "", turns: list[tuple[str, str]] = _TURNS
 ) -> list[dict[str, Any]]:
     """The evidence rows of `turns`, as a capture under `none` writes them; `writer` is
-    the request's person, none here, or on a replay the process that replays it."""
+    the request's person, none here, or on a replay the process that replays it. A turn
+    takes the class its request's facts take: `extracted`, for a request declaring none."""
     return [
         {
             "evidence_id": evidence_id,
@@ -543,6 +546,7 @@ def _evidence_rows(
             "metadata": json.dumps({"index": i, "operation": "memory.set_from_messages"}),
             "tombstoned_at": None,
             "writer": writer,
+            "source_class": "extracted",
         }
         for i, (evidence_id, (role, text)) in enumerate(zip(evidence_ids, turns, strict=True))
     ]
@@ -870,6 +874,8 @@ def _first_version(row: dict[str, Any], *, value: str, **fields: Any) -> dict[st
         "locked_at": None,
         "on_expire": "",
         "expire_reason": "",
+        # Only a tool observation asks for a later confidence reduction.
+        "capture_demote_days": None,
         "capture_origin": "",
         "capture_sha256": "",
         "client_op_id": "",

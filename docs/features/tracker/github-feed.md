@@ -51,8 +51,8 @@ GRANT SELECT ON team_feed.documents TO feed_reader;
 [Register the tracker source](record-contract.md#adding-a-tracker-source) in views mode
 using `feed_reader`. Include each repository in the source's namespace allowlist and
 use restricted namespaces for private records. Register it in the same organization:
-`configure`, `sync`, `documents` and `ignore` take a source of that organization by its
-name. Source registration keeps its existing host, credential and
+`configure`, `sync`, `documents`, `ignore` and `retention` take a source of that
+organization by its name. Source registration keeps its existing host, credential and
 contract checks. HTTP and private addresses require the development private-host
 setting; production connections use HTTPS.
 
@@ -107,7 +107,7 @@ sealed token.
   line on standard error.
 - A repository with no sealed token needs a record of schema version 3 or later. Run
   the same `init` command again to upgrade an older record, after every scheduled feed
-  job runs a build that reads the current version, 7: an older job refuses the upgraded
+  job runs a build that reads the current version: an older job refuses the upgraded
   record.
 - The three values apply to GitHub repositories. A [Linear team](linear-feed.md) given
   them is refused.
@@ -298,6 +298,89 @@ sets every repository's rebuild cursor to its first issue, so each repository's 
 `sync` composes its documents again with the head lines, the hygiene and the
 `repository:` tag.
 
+### Retention
+
+A knowledge table source can read the `documents` view into Loom, one source for each
+repository when its profile maps the view's `repository` to `container`. When that source
+has a [retention or a first-run window](../../architecture/source-governance.md#retention-and-its-scope),
+the repository can follow them, so the team's copy of it keeps no more than the source
+does. Map the profile's `date` to the view's `updated_at` and its `id` to the view's
+`item_id`, as the
+[example profile](../../guides/document-worker-as-a-service.md#the-table-profile) does:
+the copies and the record's rows then share one cut-off, and the record finds a legal
+hold on an issue's copy at the address of its `item_id`. With another column as `id`,
+no hold on a copy keeps its issue's rows; a hold on the whole source still stops
+retirement.
+
+Following a source needs a record server of ClickHouse 25.3 or later: the reads that
+decide a bound repository's scans and deletes send the `use_query_condition_cache`
+setting, which an earlier server refuses as unknown. `--follow` and each `sync` of a
+bound repository read the server's version and refuse an earlier one with
+`following a source needs ClickHouse 25.3 or later on the record`. Grant the writer
+`ALTER DELETE` on the record, then bind the repository, or clear its binding:
+
+```sql
+GRANT ALTER DELETE ON team_feed.* TO feed_writer;
+```
+
+```bash
+loom tracker-feed retention --org acme --source widgets --writer-user feed_writer \
+  --repo acme/widgets --follow team/widgets-issues
+loom tracker-feed retention --org acme --source widgets --writer-user feed_writer \
+  --repo acme/widgets --clear
+```
+
+- `--repo` names a configured repository of the source's allowlist, and `--follow` the
+  table source as `<namespace>/<name>`: a source of the record's organization assigned
+  to a worker subject, whose item is that repository or `*`, the whole table. A
+  mirrored source is refused, since its copies take no retention, as is a source of
+  another repository.
+- Before any request, each `sync` of the repository reads the source's retention, its
+  first-run window and the legal holds of its namespace. A source removed or replaced,
+  one that no longer reads the repository, or a retention or a hold that cannot be read
+  refuses the run with nothing written. Each page of retirement reads the binding, the
+  retention and the holds again, so a `--clear`, a longer retention or a hold that
+  lands during a run counts from the next page.
+- A stream with no cursor starts at the later of the retention's cut-off and the
+  window's start, and the run stores nothing older. Under a retention, such a stream
+  whose own rows the repository holds, as after a private repository is seen public,
+  starts at the cut-off instead, and a stream with a cursor goes on from it; both store
+  everything but what is past the cut-off, so an issue changed since its last scan
+  reads its latest version. A stream that stored nothing yet, such as the comments of
+  a first run that was cut or found none, starts at the window's start again.
+- The run then retires the issues and pull requests whose latest update, their own or
+  a comment's, is before the cut-off, with their comments, and the comments whose issue
+  the record does not hold once they are as old. It first writes a
+  `tracker.feed.retired` audit event in the source's namespace, then each issue's
+  document again with `deleted = 1` and no text, and then deletes the document's
+  earlier versions and the rows. An issue whose copy a legal hold keeps stays. A run
+  retires at most 5,000 items, so a long history spreads over several runs. `sync`
+  prints how many it retired and adds `retired` to its counts.
+- Every source that reads the `documents` view drops its copy of a retired issue, as it
+  would for an issue deleted upstream, whatever its own retention: a source of the
+  whole table in another namespace, with a longer retention or none, loses the copies
+  that the source a repository follows retires.
+- Retirement runs in a `sync` of the repository once every stream of that run read up
+  to now, since an issue is judged only after a complete scan. A scan that spends its
+  `--max-pages` budget leaves part of its window unread: a GitHub scan, which reads
+  oldest first, the later updates, and a Linear scan, which reads newest first, the
+  earlier ones. The next Linear scan reads only those earlier rows, so it leaves later
+  updates unread even when it completes. Such a run retires nothing and prints
+  `retirement waits for a run that reads every stream up to now`; a later run that
+  catches up retires. A repository no longer synced, because it left the allowlist or
+  its job stopped, or whose runs fail before the streams finish, as with a revoked
+  token or a repository deleted or renamed upstream, keeps its rows until a run
+  completes or the team erases them.
+- The writer needs `ALTER DELETE`. Without it, `retention --follow` and every `sync` of
+  a bound repository refuse with
+  `a bound repository needs ALTER DELETE on the feed database; grant it to the writer`.
+- `--clear` ends the binding, and the repository keeps its history from then on.
+
+Retention needs a record of schema version 8. Once every scheduled feed job runs the
+current build, run the same `init` command again, then grant `ALTER DELETE` and run
+`retention --follow` for each repository. A feed job of an earlier build refuses a
+writer that holds `ALTER DELETE`, as it refuses the upgraded record.
+
 ### Ignored labels and logins
 
 Issues opened by automation, and issues under labels such as spam or duplicates, are
@@ -358,7 +441,8 @@ writer, erase the affected raw rows, comments, issue documents (`feed_documents`
 repository configuration, cursors and provider marker (`feed_providers`), and exclude
 the repository before restarting. `feed_documents` is the team's to erase: Loom's erasure
 does not reach the record. The ignore lists (`feed_filters`) hold labels and logins,
-which name accounts, and are the team's to erase with the rest.
+which name accounts, and are the team's to erase with the rest. So is the retention
+binding (`feed_retention`).
 Dropping a Loom namespace removes Loom's derived data; it does not erase the team's
 database or backups. Initialization binds a record to one deployment and organization.
 Use a separate record for another deployment.

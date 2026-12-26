@@ -55,6 +55,7 @@ def test_the_body_org_follows_flag_then_token_then_dev(
         reviewed_only=False,
         since=None,
         until=None,
+        entity_type=None,
         tags=None,
         memory_type=None,
         explain=False,
@@ -149,6 +150,7 @@ def _search_args(**more: Any) -> argparse.Namespace:
         "reviewed_only": False,
         "since": None,
         "until": None,
+        "entity_type": None,
         "tags": None,
         "memory_type": None,
         "explain": False,
@@ -402,6 +404,41 @@ def test_an_ignored_date_window_prints_no_hit_and_exits_1(
     assert shell._cmd_memory_search(_search_args(**flags)) == 1
     printed = capsys.readouterr()
     assert printed.err.strip() == f"this server did not apply {error}"
+    assert printed.out == ""
+
+
+def test_an_entity_type_is_sent_and_its_type_check_printed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--entity-type` does not reach the request, when a search without it sends
+    the field, or when the text or the agent envelope leaves out what `type_check` says."""
+    check = {"ranked_only": ["team-a"], "skipped": ["team-b"], "partial": True}
+    hit = {"memory_key": "acct", "content_excerpt": "acme renews in May", "similarity": 0.9}
+    sent = _answering(monkeypatch, {"results": [hit], "type_check": check})
+    assert shell._cmd_memory_search(_search_args(entity_type="account")) == 0
+    assert sent[0]["entity_type"] == "account"
+    out = capsys.readouterr().out
+    assert "  account is not an accepted entity type in team-b; not searched\n" in out
+    assert "  account checked on the ranked hits alone in team-a, so fewer hits may show\n" in out
+    assert "Some hits could not be type-checked and were left out." in out
+    assert shell._cmd_memory_search(_search_args(entity_type="account", json_agent=True)) == 0
+    assert json.loads(capsys.readouterr().out)["type_check"] == check
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert "entity_type" not in sent[2]
+    parsed = _parser().parse_args([*_SEARCH, "--entity-type", "account"])
+    assert parsed.entity_type == "account"
+
+
+def test_an_ignored_entity_type_prints_no_hit_and_exits_1(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A server that does not know `entity_type` answers hits of every type and names it in
+    `ignored_args`. Fails when the command prints one of them or exits 0."""
+    hit = {"memory_key": "untyped", "content_excerpt": "of any type", "similarity": 0.9}
+    _answering(monkeypatch, {"results": [hit], "ignored_args": ["entity_type"]})
+    assert shell._cmd_memory_search(_search_args(entity_type="account")) == 1
+    printed = capsys.readouterr()
+    assert printed.err.strip() == "this server did not apply --entity-type"
     assert printed.out == ""
 
 

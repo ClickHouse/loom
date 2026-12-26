@@ -110,6 +110,31 @@ Reasoning counts toward `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` (2,048 by default), s
 effort set, raise it to the reply plus the reasoning expected before it, or a long
 reasoning turn leaves little room for the answer.
 
+`LOOM_ASSISTANT_THINKING` (empty by default, live) asks a Claude model on the `anthropic`
+or `bedrock` provider for thinking: `adaptive` sends `thinking: {"type": "adaptive"}` on
+every model turn of an answer ([thinking](../architecture/assistant.md#thinking)). It is
+for the models listed here. Claude Opus 4.8 and 4.7 reason only with it, as do Claude Opus
+4.6 and Claude Sonnet 4.6. Models that think by default (Claude Opus 5 and 5.5, Claude
+Sonnet 5 and 5.5, Claude Haiku 5.5 and the Claude Fable models) need none, and think as
+they do without it. Leave it empty for Claude 4.5 models (Opus, Sonnet, Haiku) and older:
+they take thinking only with a token budget, which Loom does not send, and refuse
+`adaptive`. On `anthropic`, a refusal whose message starts with the thinking field or
+with `adaptive thinking` fails its answer with `provider_refused`, and later answers to
+that model go without thinking until a restart. Any other refusal goes through the effort
+rules: one that names `output_config` or quotes its `effort` key, and quotes no effort
+level, is learned as a refusal of the effort, which leaves the effort out of that model's
+answers until a restart, even once the setting is cleared. A refusal of thinking Loom
+learns nothing from fails every answer to that model until the setting is cleared, as it
+does on `bedrock`, and on `anthropic` its log line says the request asked for thinking.
+The other providers ignore the setting. In a rolling upgrade, set it once every replica
+runs a build that knows it. Thinking counts toward `LOOM_ASSISTANT_MAX_OUTPUT_TOKENS` as
+reasoning does, and a turn whose thinking uses up that cap fails as `model_failed`. The
+cap changes only at a restart, while `LOOM_ASSISTANT_THINKING` is live, so raise the cap
+first (8,192 is a starting figure), restart, then turn thinking on. Each turn reserves its
+whole cap against `LOOM_ASSISTANT_ANSWER_CEILING_USD` and `LOOM_ASSISTANT_MAX_TOKENS`, so
+a larger cap needs a ceiling that holds it, and a long answer wraps up or ends as
+`token_budget` sooner.
+
 A model turn's tool calls are sent together, at most `LOOM_ASSISTANT_PARALLEL_TOOL_CALLS`
 at a time (4 by default, from 1 to 16, a live setting), under the answer's one cost
 allowance and in call order ([parallel tool calls](../architecture/assistant.md#parallel-tool-calls));
@@ -157,8 +182,11 @@ seconds, so an edit of a source's card or of the guide shows in answers within a
 
 Configure the total deadline, model steps, tool count, context, output, token and
 cost bounds in the [configuration reference](../reference/configuration.md).
-The namespace's assistant share and concurrency limit still apply. Real model
-verification spends budget and needs its owner's authorization.
+The namespace's assistant share and concurrency limit still apply, on the home namespace
+of an answer that reads several. `LOOM_ASSISTANT_MAX_NAMESPACES` bounds how many
+namespaces one answer reads, the home namespace included; a request over it is refused,
+never cut ([answer sets](../architecture/answer-sets.md)). Real model verification
+spends budget and needs its owner's authorization.
 
 A request that carries a [turn key](../architecture/assistant.md#turn-keys) is refused
 with a 409 while an answer with the same key from the same caller runs, and for
@@ -188,8 +216,8 @@ tokens grow with the square of its rounds of reads. Size the bounds for the answ
 expect from what one request holds:
 
 - P, the prefix: the instructions and corpus block (about 7 KB), the tool definitions
-  (about 24 KB with SQL and facet counting offered), the catalogue and the guide, within
-  `LOOM_ASSISTANT_CATALOG_CHARS` and `LOOM_ASSISTANT_GUIDE_CHARS`. About 51 KB of ASCII
+  (about 25 KB with SQL and facet counting offered), the catalogue and the guide, within
+  `LOOM_ASSISTANT_CATALOG_CHARS` and `LOOM_ASSISTANT_GUIDE_CHARS`. About 53 KB of ASCII
   text at the defaults.
 - H, the caller's thread, at most `LOOM_ASSISTANT_HISTORY_SHARE` (0.3) of the context
   bound; older messages past it are left out and counted in `history_used`.
@@ -211,12 +239,12 @@ The token check counts the next request by its bytes, a bound on its tokens, and
 turn's reservation is its request's bytes at the price's cache-write rate plus a whole
 output. For example, a thread of 30 messages of 1,650 characters (about 50 KB, under the
 history share, 0.3 × 260,000 = 78,000 bytes), a short catalogue and no guide (P about
-31 KB), and five rounds of two 10 KB reads after the planned search: the last of six
-requests is about 192 KB, 16 KB under 0.8 × 260,000. By that turn the answer has used
-about 164,000 tokens, and its check adds the request's 192,000 bytes and 8,192 output
-tokens: about 364,000, under 0.8 × 600,000. A thread of 30 messages of 2,500 characters
-(75 KB) puts the last request at about 218 KB, past 0.8 × 260,000, so that answer is
-asked to wrap up; a context bound of 275,000 holds it. At the defaults the same answer
+33 KB), and five rounds of two 10 KB reads after the planned search: the last of six
+requests is about 198 KB, 10 KB under 0.8 × 260,000. By that turn the answer has used
+about 171,000 tokens, and its check adds the request's 198,000 bytes and 8,192 output
+tokens: about 378,000, under 0.8 × 600,000. A thread of 30 messages of 2,500 characters
+(75 KB) puts the last request at about 224 KB, past 0.8 × 260,000, so that answer is
+asked to wrap up; a context bound of 285,000 holds it. At the defaults the same answer
 reads one round: its thread is cut to 30,000 bytes, the history share of a 100,000-byte
 context bound, and its second turn passes the token share and then the token bound,
 ending on `token_budget`.

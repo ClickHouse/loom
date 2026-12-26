@@ -400,6 +400,7 @@ def _pool(monkeypatch, hits, *, quality_filter=True, dated_out=()):
             quality_filter=quality_filter,
             reviewed_only=False,
             _serve_line=None,
+            _follow_replaced=False,
         ),
         all_hits=list(hits),
         actual_work={},

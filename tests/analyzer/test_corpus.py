@@ -163,7 +163,7 @@ async def test_the_admin_readers_are_driven_for_an_operator_a_long_pair_list_and
             try:
                 return await reader(*args, **kwargs)
             finally:
-                rendered = [corpus.shape_of(sql) for _, sql, _ in calls[first:]]
+                rendered = [corpus.shape_of(sql) for _, sql, _, _ in calls[first:]]
                 org_reads[reader_name] = (org_list(given["orgs"]), rendered)
 
         return called
@@ -250,6 +250,35 @@ async def test_every_shape_passes_the_analyzer(migrated_ch) -> None:
             lines.append(f"    {v.error[:300]}")
             lines.append(f"    {shapes[v.shape].head}")
         pytest.fail("\n".join(lines))
+
+
+@pytest.mark.parametrize("operation", ["query_all", "execute"])
+async def test_each_statement_keeps_its_external_table_for_explain(migrated_ch, operation) -> None:
+    from clickhouse_connect.driver.external import ExternalData
+
+    async def drive(ch, combo):
+        # Only the first statement has an attachment. A table shared across calls
+        # would make the second read pass as well.
+        external = ExternalData(
+            file_name="addresses",
+            data=b'{"source_uri":"one"}\n',
+            fmt="JSONEachRow",
+            structure=["source_uri String"],
+        )
+        sql = "SELECT source_uri FROM addresses"
+        if operation == "execute":
+            await ch.execute(
+                "INSERT INTO copies SELECT source_uri FROM addresses", external_data=external
+            )
+        else:
+            await ch.query_all(sql, external_data=external)
+        await ch.query_all("SELECT DISTINCT source_uri FROM addresses")
+
+    run = await corpus.run_case(corpus.Case("copies", "documents", drive))
+    assert not run.errors
+    first, second = run.rendered
+    ok = {v.shape: v.ok for v in corpus.check(corpus.collect([run]), migrated_ch)}
+    assert ok == {corpus.shape_of(first.sql): True, corpus.shape_of(second.sql): False}
 
 
 def test_the_analyzer_check_accepts_and_rejects(migrated_ch) -> None:
@@ -374,7 +403,7 @@ async def test_an_erasure_step_called_with_a_moved_signature_fails_its_case(
         )
     assert corpus.is_drive_defect(raised.value), str(raised.value)
     assert "delete_moved_by_namespace()" in str(raised.value)
-    deletes = [sql for _, sql, _ in ch.calls if "DELETE" in sql]
+    deletes = [sql for _, sql, _, _ in ch.calls if "DELETE" in sql]
     assert any("loom.label_removals" in sql for sql in deletes)
     assert any("loom.label_sets" in sql for sql in deletes)
 

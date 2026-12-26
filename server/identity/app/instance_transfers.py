@@ -1,4 +1,4 @@
-"""Handlers of the `instance.*` operations. They queue exports and imports, which the
+"""Handlers of the `instance.*` operations. They queue exports, imports and absorbs, which the
 `instance_transfers` worker runs (`server.cli.instance_jobs`), and move a stored bundle's
 parts in and out. Only a token that wields `platform_admin` reaches them, with auth on: a
 bundle holds whole orgs. Under the Postgres authority a transfer is a job
@@ -14,7 +14,7 @@ import json
 from typing import Any
 
 from server.auth import authz, machines, tenancy
-from server.core import ch, leases, pg
+from server.core import absorbs_here, ch, hosts, leases, pg
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
     NotFoundError,
@@ -23,11 +23,14 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import valid_unicode
+from server.core.lite_command import lite_flags
+from server.core.secrets_at_rest import seal
 from server.identity.api.models_instance import (
     BUNDLE_PART_BYTES,
     BundleGetPartInput,
     BundlePart,
     BundlePutPartInput,
+    InstanceAbsorbInput,
     InstanceExportInput,
     InstanceImportInput,
     Transfer,
@@ -36,6 +39,8 @@ from server.identity.api.models_instance import (
     TransferListInput,
     TransferListOutput,
 )
+from server.identity.domain import absorb_source, deployment_versions
+from server.identity.domain.deployment_shapes import CLICKHOUSE, POSTGRES
 from server.identity.domain.instance_map import load_map, named_orgs, org_refusal, quoted
 from server.identity.store import instance_transfers as store
 from server.identity.store import pg_transfers
@@ -47,6 +52,9 @@ BUNDLES = ("export", "upload")
 # The migration that adds the transfer tables; an older replica's erasure saga has no step
 # for them, so no bundle is stored while one serves in any deployment kind.
 TRANSFERS_MIGRATION = 156  # tests/unit/test_instance_transfers.py ties it to the file
+# The migration that adds an absorb's columns: a replica that predates it would run an
+# absorb as an upload, so none is queued or run while one serves.
+ABSORB_MIGRATION = 436  # tests/unit/test_instance_absorb_op.py ties it to the file
 
 
 def lease_name(transfer_id: str) -> str:
@@ -73,8 +81,13 @@ def status_of(row: dict[str, Any]) -> str:
 
 
 def transfer(row: dict[str, Any]) -> Transfer:
+    """The wire form of a row: an absorb's source without its sealed credentials."""
     result = json.loads(row["result"] or "{}")
-    return Transfer.model_validate({**row, "status": status_of(row), "result": result})
+    source = json.loads(row["source"]) if row.get("source") else None
+    shown = {k: v for k, v in row.items() if k != "sealed"}
+    return Transfer.model_validate(
+        {**shown, "status": status_of(row), "result": result, "source": source}
+    )
 
 
 async def read(transfer_id: str) -> dict[str, Any] | None:
@@ -227,6 +240,139 @@ async def handle_import(inp: InstanceImportInput) -> Transfer:
     return transfer(row)
 
 
+async def absorb_ready() -> bool:
+    """Whether every live replica runs the migration that adds an absorb's columns."""
+    return await machines.fleet_at(ch.get_client(), ABSORB_MIGRATION)
+
+
+def absorb_egress_refusal(clickhouse: str, postgres: str | None) -> str:
+    """The outbound host gate's refusal of the source's ClickHouse or Postgres host
+    (`hosts.egress_check`), or "": the worker that runs an absorb's pass opens both."""
+    for field, address in (("from_clickhouse", clickhouse), ("from_postgres", postgres)):
+        if address and (refused := hosts.egress_check(absorb_source.host(address))):
+            return f"{field}: {refused}"
+    return ""
+
+
+async def _refuse_beside(*, abandon: bool) -> None:
+    """Refuse an absorb pass or abandon that applies while another is queued or running
+    here: one applies at a time in a deployment (`instance_absorb.ABSORB_LEASE`, which its
+    run holds), and an abandon queued behind a pass, or a pass behind an abandon, would run
+    on what the other left. A plan reads only, and is neither refused nor counted. The read
+    is no lock: two requests on two replicas may both pass it, and the lease refuses the
+    second run."""
+    rows = await (pg_transfers.open_absorbs() if pg.enabled() else store.open_absorbs())
+    if rows:
+        other = bool(json.loads(rows[0]["source"] or "{}").get("abandon"))
+        what = "the abandon of an absorb" if other else "an absorb pass"
+        raise PreconditionFailedError(
+            f"{what} is queued or running here (transfer {rows[0]['id']}): "
+            f"{'abandon' if abandon else 'queue the pass'} once it ends"
+        )
+
+
+async def handle_absorb(inp: InstanceAbsorbInput) -> Transfer:
+    """Queue an absorb of another deployment's orgs: a plan, or with `apply` a pass that
+    copies them, while it serves (`live`) or, with it stopped, the last one. The worker
+    runs it with the engine `loom instance absorb` runs; its credentials stay sealed in the
+    transfer until the pass ends."""
+    actor = _admin()
+    if settings.storage == "chdb":
+        flags = lite_flags(settings.chdb_path)
+        postgres = bool(inp.from_postgres)
+        raise ValidationError(deployment_versions.absorb_on_lite(flags, postgres=postgres))
+    if settings.cell:
+        raise ValidationError("a cell of a cells deployment places orgs with `loom cell`")
+    if inp.abandon:
+        return await _queue_abandon(inp, actor)
+    if not inp.from_clickhouse:
+        raise ValidationError(
+            "from_clickhouse: name the source's ClickHouse, or an absorb begun here with abandon"
+        )
+    try:
+        ch_url, ch_password = absorb_source.clickhouse(inp.from_clickhouse)
+        pg_dsn, pg_password = (
+            absorb_source.postgres(inp.from_postgres) if inp.from_postgres else ("", "")
+        )
+    except absorb_source.BadAddress as e:
+        raise ValidationError(str(e)) from None
+    if pg.enabled() and not pg_dsn:
+        raise ValidationError(f"from_postgres: {deployment_versions.NAME_THE_POSTGRES}")
+    if pg_dsn and not pg.enabled():
+        raise ValidationError(
+            "from_postgres: " + str(deployment_versions.shape_refusal(POSTGRES, CLICKHOUSE))
+        )
+    orgs = sorted(set(inp.orgs))
+    for org in orgs:
+        if reason := org_refusal(org):
+            raise ValidationError(f"{quoted(org)}: {reason}")
+    # The worker checks again before it connects, so report mode tells a host once, there.
+    if settings.outbound_hosts_mode == "enforce" and (
+        refused := absorb_egress_refusal(ch_url, pg_dsn)
+    ):
+        raise ValidationError(refused)
+    if not await absorb_ready():
+        raise OverloadedError(
+            "not every replica serves absorbs yet; retry once the rollout is done",
+            retry_after_s=30,
+        )
+    if inp.apply:
+        await _refuse_beside(abandon=False)
+    secrets = {
+        "clickhouse": ch_password or inp.clickhouse_password,
+        "postgres": pg_password or inp.postgres_password,
+        "source_root": inp.source_secret,
+    }
+    source = {"clickhouse": ch_url, "postgres": pg_dsn, "live": inp.live, "abandon": ""}
+    row = _new_row(
+        "absorb",
+        "queued",
+        actor,
+        orgs=orgs,
+        apply=inp.apply,
+        source=json.dumps(source),
+        sealed=seal(absorb_source.SEALED_PURPOSE, json.dumps(secrets)),
+    )
+    # The row, then its orgs: an erasure of one finds the absorb, and ends it, by the org
+    # index. An absorb of every org the source holds names them once its run reads them.
+    row = await _queue(row)
+    if orgs:
+        await store.index_orgs(row["id"], orgs, row["expires_at"])
+    return transfer(row)
+
+
+async def _queue_abandon(inp: InstanceAbsorbInput, actor: str) -> Transfer:
+    """Queue the abandon of the absorb `inp.abandon` begun here and not landed: the worker
+    deletes what its passes copied here, then its record and its claim
+    (`instance_absorb.abandon`), with no credential, as it reads this deployment's stores
+    alone. Its orgs are those the claim names, indexed for an erasure as a pass's are."""
+    named = ("from_clickhouse", "clickhouse_password", "from_postgres", "postgres_password")
+    others = (*named, "orgs", "source_secret", "live")
+    if given := [name for name in others if getattr(inp, name)]:
+        raise ValidationError(
+            f"abandon names an absorb begun here alone: leave {', '.join(given)} empty"
+        )
+    begun = await absorbs_here.begun(ch.get_client())
+    if (absorb := next((a for a in begun if a.key == inp.abandon), None)) is None:
+        raise ValidationError(
+            f"abandon: no absorb {quoted(inp.abandon)} is begun here and not landed; "
+            "deployment.status lists those that are"
+        )
+    if not await absorb_ready():
+        raise OverloadedError(
+            "not every replica serves absorbs yet; retry once the rollout is done",
+            retry_after_s=30,
+        )
+    if inp.apply:
+        await _refuse_beside(abandon=True)
+    source = {"clickhouse": "", "postgres": "", "live": False, "abandon": inp.abandon}
+    orgs = list(absorb.orgs)
+    row = _new_row("absorb", "queued", actor, orgs=orgs, apply=inp.apply, source=json.dumps(source))
+    row = await _queue(row)
+    await store.index_orgs(row["id"], orgs, row["expires_at"])
+    return transfer(row)
+
+
 async def handle_get(inp: TransferGetInput) -> Transfer:
     """One transfer, with its map and its result."""
     _admin()
@@ -273,7 +419,7 @@ async def handle_delete(inp: TransferDeleteInput) -> Transfer:
             raise NotFoundError(f"no transfer {inp.transfer_id!r}")
         if row["status"] != "deleted":  # deleted already: a retry finishes the drops
             # Deleted first: a part stored after the drop finds it and drops itself.
-            row = store.next_row(row, status="deleted", map_yaml="", result="", error="")
+            row = store.next_row(row, status="deleted", map_yaml="", result="", error="", sealed="")
             await store.write(row)
         await store.drop_older_versions(row["id"])
         await store.drop_parts(row["id"])

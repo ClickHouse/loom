@@ -1703,7 +1703,9 @@ class CommitRef:
     parent: str = ""  # the first of %P; '' for a root commit
 
 
-# the time last: a field that may be empty at the end would go with the line's `strip`
+# The time last: a name may hold the separator. A reader takes only the newline off the
+# line, as `str.strip` takes the separator too, and the name of a line with no time would
+# then be read as its time.
 _COMMIT_FORMAT = "%H%x1f%P%x1f%an%x1f%ct"
 # not a setting: paths one `git log` names, well under any argument limit
 _LOG_PATHS = 500
@@ -1712,9 +1714,8 @@ _LOG_PATHS = 500
 def _commit_ref(line: str) -> CommitRef | None:
     sha, _, rest = line.partition("\x1f")
     parents, _, rest = rest.partition("\x1f")
-    author, _, when = rest.partition("\x1f")
-    # A line that is the rest of a file name holds any text where the time stands.
-    seconds = unix_time(when)
+    author, _, when = rest.rpartition("\x1f")
+    seconds = unix_time(when)  # a commit may hold a time that is no Unix time
     if not sha or seconds is None:
         return None
     return CommitRef(sha, author, seconds, parent=parents.partition(" ")[0])
@@ -1734,7 +1735,7 @@ async def last_commit(git_dir: str, sha: str, path: str) -> CommitRef | None:
         "--",
         path,
     )
-    return _commit_ref(out.strip())
+    return _commit_ref(out.removesuffix("\n"))
 
 
 async def path_commits(
@@ -1776,7 +1777,7 @@ async def ranked_commit(git_dir: str, sha: str, head: str) -> CommitRef | None:
     )
     rng = f"{_object_id(sha)}..{_object_id(head)}"
     rank = int(await run(git_dir, "rev-list", "--first-parent", "--count", rng))
-    ref = _commit_ref(line.strip())
+    ref = _commit_ref(line.removesuffix("\n"))
     return replace(ref, rank=rank) if ref else None
 
 
@@ -1807,13 +1808,15 @@ async def first_commits(git_dir: str, head: str, paths: Sequence[str]) -> dict[s
 
 # The first-parent log of the commits that changed some named paths, each with the names
 # it changed: a merge counts on its first parent, a rename as its old and its new path.
+# A NUL opens each commit line, so two NULs in a row stand only between two commits: a
+# name is never empty and holds no NUL, whatever else it holds.
 _NAMED_LOG = (
     "--literal-pathspecs",
     "log",
     "--first-parent",
     "--diff-merges=first-parent",
     "--no-renames",
-    f"--format=%x1e{_COMMIT_FORMAT}",
+    f"--format=%x00{_COMMIT_FORMAT}",
     "--name-only",
     "-z",
 )
@@ -1822,9 +1825,9 @@ _NAMED_LOG = (
 def _named_commits(text: str) -> Iterator[tuple[CommitRef, list[str]]]:
     """Each commit of a `_NAMED_LOG` output, newest first, with the names it changed:
     each block is the commit line, a NUL, a newline, then each name NUL-terminated."""
-    for block in text.split("\x1e"):
+    for block in text.removeprefix("\0").split("\0\0"):
         head_line, _, names = block.partition("\0")
-        ref = _commit_ref(head_line.strip())
+        ref = _commit_ref(head_line)
         if ref is not None:
             yield ref, [name for name in names.removeprefix("\n").split("\0") if name]
 
@@ -1860,13 +1863,14 @@ async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[s
 
 def _commit_meta(log: str) -> dict[str, tuple[str, int]]:
     """sha → (subject, committer unix seconds) for each `%H%x1f%s%x1f%ct` line of `log`.
-    A subject that holds the field separator is left out, as a line that is no commit."""
+    The time is last, so a subject keeps a field separator it holds."""
     meta: dict[str, tuple[str, int]] = {}
     for line in git_lines(log):
-        parts = line.split("\x1f")
-        when = unix_time(parts[2]) if len(parts) == 3 else None
-        if when is not None:
-            meta[parts[0]] = (parts[1], when)
+        sha, _, rest = line.partition("\x1f")
+        subject, _, seconds = rest.rpartition("\x1f")
+        when = unix_time(seconds)
+        if sha and when is not None:
+            meta[sha] = (subject, when)
     return meta
 
 
@@ -1921,14 +1925,85 @@ class BlobTooLarge(Exception):
         self.head = head
 
 
+def _local_blob_env() -> dict[str, str]:
+    return auth_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
+
+
+async def _start_cat_file(git_dir: str, env: dict[str, str]) -> asyncio.subprocess.Process:
+    return await asyncio.create_subprocess_exec(
+        "git",
+        *UNQUOTED_PATHS,
+        "--git-dir",
+        git_dir,
+        "cat-file",
+        "--batch",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        env=env,
+    )
+
+
+class LocalBlobBatch:
+    """Read local commit paths in order. Reuse Git only after a complete reply."""
+
+    def __init__(self, git_dir: str) -> None:
+        self.git_dir = git_dir
+        self.proc: asyncio.subprocess.Process | None = None
+        self._directory: os.stat_result | None = None
+
+    async def start(self) -> None:
+        """Open a local reader without sending any revision or path."""
+        self._directory = await asyncio.to_thread(os.stat, self.git_dir)
+        self.proc = await _start_cat_file(self.git_dir, _local_blob_env())
+
+    async def ready_for(self, git_dir: str) -> bool:
+        """A replaced mirror can have the same path as the one Git opened."""
+        return (
+            git_dir == self.git_dir
+            and self._directory is not None
+            and os.path.samestat(self._directory, await asyncio.to_thread(os.stat, git_dir))
+            # Git can exit while the directory check runs.
+            and self.proc is not None
+            and self.proc.returncode is None
+        )
+
+    async def discard(self) -> None:
+        """An unused reader has no reply to wait for."""
+        proc, self.proc = self.proc, None
+        if proc is not None:
+            await _kill(proc)
+
+    async def read(self, commit: str, path: str, *, max_bytes: int) -> bytes | None:
+        if len(commit) not in (40, 64) or not _OBJECT_ID.fullmatch(commit) or max_bytes <= 0:
+            return None
+        env = _local_blob_env()
+        return await _capped_blob(
+            self.git_dir, f"{commit}^{{commit}}", path, max_bytes, env=env, batch=self
+        )
+
+    async def aclose(self) -> None:
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        assert proc.stdin is not None
+        proc.stdin.close()
+        try:
+            async with asyncio.timeout(settings.code_git_timeout_s):
+                await proc.wait()
+        except TimeoutError:
+            raise GitTimedOut("git cat-file --batch timed out") from None
+        finally:
+            if proc.returncode is None:
+                await _kill(proc)
+
+
 async def show_local_commit_file(
     git_dir: str, commit: str, path: str, max_bytes: int
 ) -> bytes | None:
     """Read a bounded local blob and establish that its revision is a commit."""
-    if len(commit) not in (40, 64) or not _OBJECT_ID.fullmatch(commit) or max_bytes <= 0:
-        return None
-    env = auth_env() | {"GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
-    return await _capped_blob(git_dir, f"{commit}^{{commit}}", path, max_bytes, env=env)
+    async with contextlib.aclosing(LocalBlobBatch(git_dir)) as batch:
+        return await batch.read(commit, path, max_bytes=max_bytes)
 
 
 async def show_file(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> bytes | None:
@@ -1981,7 +2056,13 @@ async def _rev_parse(git_dir: str, spec: str, env: dict[str, str]) -> str | None
 
 
 async def _capped_blob(
-    git_dir: str, sha: str, path: str, max_bytes: int, *, env: dict[str, str] | None = None
+    git_dir: str,
+    sha: str,
+    path: str,
+    max_bytes: int,
+    *,
+    env: dict[str, str] | None = None,
+    batch: LocalBlobBatch | None = None,
 ) -> bytes | None:
     """`show_file` under a cap: one `git cat-file --batch` names the object's type and
     size before its bytes, and the read stops at the cap's verdict."""
@@ -1994,27 +2075,21 @@ async def _capped_blob(
         if oid is None:
             return None
         spec = oid
-    proc = await asyncio.create_subprocess_exec(
-        "git",
-        *UNQUOTED_PATHS,
-        "--git-dir",
-        git_dir,
-        "cat-file",
-        "--batch",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.DEVNULL,
-        env=env,
-    )
+    if batch is not None and batch.proc is not None:
+        proc, batch.proc = batch.proc, None
+    else:
+        proc = await _start_cat_file(git_dir, env)
     assert proc.stdin is not None and proc.stdout is not None
-    whole = False  # every byte git writes was read: it exits on its own
+    whole = False  # each complete frame ends at a line feed
     try:
         async with asyncio.timeout(settings.code_git_timeout_s):
             proc.stdin.write(os.fsencode(spec) + b"\n")  # a raw byte as git's argv takes it
             await proc.stdin.drain()
-            proc.stdin.close()
+            if batch is None:
+                proc.stdin.close()
             try:
-                parts = (await proc.stdout.readline()).split()
+                line = await proc.stdout.readline()
+                parts = line.split()
             except ValueError:  # a line past the stream limit echoes a long missing spec
                 return None
             if not parts:  # git died before it answered: no answer of absence
@@ -2022,13 +2097,15 @@ async def _capped_blob(
             if len(parts) != 3 or parts[1] != b"blob" or not parts[2].isdigit():
                 # a missing reply is the whole output; a directory's tree, however
                 # large, is left unread with the process killed
-                whole = len(parts) != 3
+                whole = line == os.fsencode(spec) + b" missing\n"
                 return None  # missing (`<spec> missing`, any path), a directory or a submodule
             size = int(parts[2])
             if size > max_bytes:
                 head = await proc.stdout.readexactly(min(size, OVERSIZE_HEAD_BYTES))
                 raise BlobTooLarge(path, size, parts[0].decode(), max_bytes, head)
             data = await proc.stdout.readexactly(size)
+            if await proc.stdout.readexactly(1) != b"\n":
+                raise GitError("git cat-file --batch: missing blob terminator")
             whole = True
             return data
     except TimeoutError:
@@ -2036,15 +2113,13 @@ async def _capped_blob(
     except (asyncio.IncompleteReadError, BrokenPipeError, ConnectionResetError) as e:
         raise GitError(f"git cat-file {path} failed: {type(e).__name__}") from None
     finally:
-        # It may still be writing the bytes past the cap. Once it is killed, what the pipe
-        # holds is read out: `wait` waits for the pipe to close, which a paused reader
-        # never sees.
-        if not whole and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                proc.kill()
-        with contextlib.suppress(OSError, asyncio.IncompleteReadError):
-            await proc.stdout.read()
-        await proc.wait()
+        if whole and batch is not None:
+            batch.proc = proc
+        elif not whole:
+            # Discard an unread tree or oversized blob before the next path.
+            await _kill(proc)
+        else:
+            await proc.wait()
 
 
 async def read_blobs(

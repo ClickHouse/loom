@@ -25,6 +25,7 @@ import {
   foundLine,
   groupsOf,
   listed,
+  mirrorDerived,
   mirrorLine,
   namingLabel,
   narrowedSelection,
@@ -704,6 +705,16 @@ describe("SpeakerErasure", () => {
     );
   });
 
+  // Fails when a platform admin's mirror line loses the derived rows behind it that the
+  // preview does not list, or a line without the figure (anyone else's) says any.
+  it("says how many derived rows sit behind a mirror only when the line carries the figure", () => {
+    expect(mirrorDerived(2)).toBe(" 2 derived rows built from this person's items behind this mirror are not listed.");
+    expect(mirrorDerived(1)).toBe(" 1 derived row built from this person's items behind this mirror is not listed.");
+    expect(mirrorDerived(0)).toBe(" 0 derived rows built from this person's items behind this mirror are not listed.");
+    expect(mirrorDerived(null)).toBe("");
+    expect(mirrorDerived(undefined)).toBe("");
+  });
+
   // Fails when a member ID found from the email that is another person's (a reused email)
   // cannot be left out, or still reaches the next preview or the erasure request.
   it("leaves a Slack member ID found from the email out of the next preview and the request", async () => {
@@ -811,7 +822,7 @@ describe("SpeakerErasure", () => {
               decisions_citing: 0,
             },
           ],
-          decisions_quoting: Array.from({ length: 9 }, (_, i) => ({
+          decisions_quoting: Array.from({ length: 11 }, (_, i) => ({
             memory_id: `m${i}`,
             namespace: "eng",
             memory_key: `k${i}`,
@@ -819,8 +830,10 @@ describe("SpeakerErasure", () => {
             frozen: i < 2,
             frozen_by: i < 2 ? "pinned" : "",
             source_uri: "",
+            scrub_only: i === 9,
+            kept: i === 10,
           })),
-          decisions_naming: [{ memory_id: "n1", namespace: "eng", outcome: "" }],
+          decisions_naming: [{ memory_id: "n1", namespace: "eng", outcome: "", by_field: true, kept: true }],
           decisions_outside_scope: 2,
         }),
       ),
@@ -834,7 +847,17 @@ describe("SpeakerErasure", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByText(
-        "1 decision names this person without quoting them; an erasure keeps them unless asked to delete them too.",
+        "1 decision stays; this person's words are removed from its earlier versions and pending proposals.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "1 decision recorded directly stays as written: its current version still quotes this person, whose words are removed only from earlier versions and pending proposals.",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "1 decision names this person without quoting them. An erasure keeps this decision, recorded directly, and removes this person's words from its earlier versions and pending proposals, unlinking it from this person as owner or decision maker.",
       ),
     ).toBeInTheDocument();
     // An answer that says nothing of the confirmation's reach comes from a server that
@@ -970,6 +993,84 @@ describe("SpeakerErasure", () => {
       });
       expect(kept[0]).toContain("0 titles are rewritten");
       expect(kept).toContain("1 title that names them is kept, and the erasure record lists it.");
+    });
+
+    it("counts the decisions that stay with this person removed apart from the ones deleted", () => {
+      const decision = (i: number, scrubOnly: boolean, kept = false) => ({
+        memory_id: `m${i}`,
+        namespace: "eng",
+        memory_key: `k${i}`,
+        outcome: "",
+        frozen: false,
+        frozen_by: "",
+        source_uri: "",
+        scrub_only: scrubOnly,
+        kept,
+      });
+      const shown = answer(
+        block({
+          documents: [doc("zoom://a")],
+          decisions_quoting: [
+            decision(1, false),
+            decision(2, true),
+            decision(3, true),
+            decision(4, true, true),
+            decision(5, false, true),
+            decision(6, false, true),
+          ],
+          decisions_naming: [
+            { memory_id: "n1", namespace: "eng", outcome: "", by_field: true },
+            { memory_id: "n2", namespace: "eng", outcome: "" },
+          ],
+        }),
+      );
+      const off = confirmSummary(shown, {
+        keepTitles: [],
+        includeNamingDecisions: false,
+        retitleLater: true,
+        leaveMirrors: [],
+      });
+      expect(off[0]).toContain("1 decision is deleted");
+      expect(off).toContain(
+        "3 decisions stay; this person's words are removed from their earlier versions and pending proposals.",
+      );
+      // Another writer's decisions whose current version quotes this person stay as written.
+      expect(off).toContain(
+        "2 decisions recorded directly stay as written: their current versions still quote this person, whose words are removed only from earlier versions and pending proposals.",
+      );
+      expect(off).toContain(
+        "1 decision that names this person stays, no longer linked to this person as owner or decision maker.",
+      );
+      const on = confirmSummary(shown, {
+        keepTitles: [],
+        includeNamingDecisions: true,
+        retitleLater: true,
+        leaveMirrors: [],
+      });
+      expect(on[0]).toContain("3 decisions are deleted");
+      expect(on.some((l) => l.includes("no longer linked"))).toBe(false);
+    });
+
+    it("counts a naming decision another writer holds as staying whatever the option asks", () => {
+      const shown = answer(
+        block({
+          documents: [doc("zoom://a")],
+          decisions_naming: [
+            { memory_id: "n1", namespace: "eng", outcome: "", by_field: true, kept: true },
+            { memory_id: "n2", namespace: "eng", outcome: "", by_field: true },
+          ],
+        }),
+      );
+      const on = confirmSummary(shown, {
+        keepTitles: [],
+        includeNamingDecisions: true,
+        retitleLater: true,
+        leaveMirrors: [],
+      });
+      expect(on[0]).toContain("1 decision is deleted");
+      expect(on).toContain(
+        "1 decision that names this person stays, no longer linked to this person as owner or decision maker.",
+      );
     });
 
     it("disables Continue while the selection changed since the preview", async () => {
@@ -1148,7 +1249,7 @@ describe("SpeakerErasure", () => {
       await userEvent.click(screen.getByRole("button", { name: "Erase" }));
       expect(
         await screen.findByText(
-          "This person's words in a selected document or an added row changed since the preview, the preview holds an added row you may not read, or Loom no longer holds the preview. Preview again; your choices are kept.",
+          "This preview can no longer be confirmed: a selected document or an added row changed, the preview holds an added row you may not read, or the preview expired or was made before an upgrade. Preview again; your choices are kept.",
         ),
       ).toBeInTheDocument();
       expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
@@ -1328,6 +1429,20 @@ describe("derived rows", () => {
       leaveMirrors: [],
     });
     expect(more).toContain("Up to 4 derived records built from this person's items are erased with every version.");
+  });
+
+  it("bounds the derived records an erasure removes when it leaves a mirror line", () => {
+    const code = "acl-0123456789abcdef0123abcd";
+    const preview = derived();
+    preview.namespaces[0].mirrors = [{ code, sources: ["Team Drive"], count: null }];
+    const choices = { keepTitles: [], includeNamingDecisions: false, retitleLater: false, leaveMirrors: [] };
+    expect(confirmSummary(preview, choices)).toContain(
+      "1 derived record built from this person's items is erased with every version.",
+    );
+    // A row resting on the copies behind the line left is kept, and no row names its line.
+    expect(confirmSummary(preview, { ...choices, leaveMirrors: [code] })).toContain(
+      "Up to 1 derived record built from this person's items is erased with every version.",
+    );
   });
 
   const OUTSIDE = "An org-wide admin's confirmation erases these.";

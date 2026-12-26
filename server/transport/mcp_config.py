@@ -140,8 +140,7 @@ _TRANSPORT_ERROR_ID = "loom-transport"
 
 
 # Synthetic tools — not backed by an Operation, defined directly here.
-# `loom_activate` is the natural-language activation fallback; it returns
-# the same primer text as the `loom` prompt.
+# `loom_activate` can append a startup pack to the base primer from the `loom` prompt.
 _LOOM_ACTIVATE_TOOL_NAME = "loom_activate"
 _LOOM_SEARCH_TOOL_NAME = "loom_search"
 

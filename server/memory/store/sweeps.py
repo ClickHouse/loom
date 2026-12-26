@@ -43,7 +43,8 @@ _NOT_TTL_MANAGED = (
 _NOT_LOCKED_AGAINST_EXPIRY = (
     " AND NOT (lock_mode != '' AND (lock_until IS NULL OR lock_until > now())"
     " AND (lock_mode = 'read_only'"
-    " OR (lock_mode = 'no_delete' AND on_expire NOT IN ('demote', 'anonymize'))))"
+    " OR (lock_mode = 'no_delete' AND expires_at IS NOT NULL"
+    " AND on_expire NOT IN ('demote', 'anonymize'))))"
 )
 
 # loom.memory's sort key: what FINAL collapses on, and what a keyed read names
@@ -65,14 +66,10 @@ async def find_expired_candidates(
     refused: Sequence[str],
     ch: _CHClient | None = None,
 ) -> list[MemoryRow]:
-    """Live rows whose `expires_at` has passed, oldest expiry first — the
-    expiry sweep's input — outside the namespaces whose table TTL deletes
-    them. An expiry is only ever the writer's
-    own (`ttl_seconds` / `expires_at`, a type's or a namespace's configured
-    window): loom sets none by default. Full projection so the sweep can
-    write a version row without a second read. The read filter already
-    hides these rows from get/search; the sweep gives them their post-action.
-    The `refused` orgs' rows (`org_registry.work_refused`) wait, taking no slot.
+    """Due expiries and observation demotions, oldest deadline first.
+
+    The sweep checks locks before the limit, then reads the full version it
+    will update. Refused orgs wait without taking a slot.
     """
     ch = ch or _default_client()
     # Under the ClickHouse authority a namespace with `retention_days` is deleted by its
@@ -81,7 +78,10 @@ async def find_expired_candidates(
     # there is already past that TTL and the next merge drops it, so the live
     # row stays and every pass rewrites it. Those rows are the TTL's. Under the
     # Postgres authority loom.memory has no retention TTL: every row is the sweep's.
-    extra = ("" if pg.enabled() else _NOT_TTL_MANAGED) + _NOT_LOCKED_AGAINST_EXPIRY
+    # An observation's confidence change has its own deadline. It never
+    # changes the table TTL, even if retention changed after the capture.
+    expiry_scope = "" if pg.enabled() else _NOT_TTL_MANAGED
+    extra = _NOT_LOCKED_AGAINST_EXPIRY
     params: dict[str, Any] = {"lim": int(batch_size)}
     if org_filter:
         extra += " AND org = {org_filter:String}"
@@ -90,9 +90,15 @@ async def find_expired_candidates(
         extra += " AND namespace = {ns_filter:String}"
         params["ns_filter"] = namespace_filter
     extra += org_registry.ch_refused_sql("org", refused, params)
-    due = f"""tombstoned_at IS NULL
-          AND expires_at IS NOT NULL
-          AND expires_at <= now(){extra}"""
+    # DateTime wraps at 2106. A future timer must never take a due row's
+    # slot. Count fixed days in seconds, as the head recheck does.
+    demote_at = "(toUInt64(toUnixTimestamp(created_at)) + toUInt64(capture_demote_days) * 86400)"
+    due_at = f"coalesce(toUInt64(toUnixTimestamp(expires_at)), {demote_at})"
+    due = f"""tombstoned_at IS NULL AND (
+          (expires_at IS NOT NULL AND expires_at <= now(){expiry_scope})
+          OR (expires_at IS NULL AND capture_demote_days IS NOT NULL
+              AND {demote_at} <= toUnixTimestamp(now()) AND pinned = 0 AND verified_by = '')
+          ){extra}"""
     # Ask whether anything has expired before any read under FINAL. The probe
     # is narrow and not FINAL: a live version that qualifies is a physical
     # row, so an empty probe means an empty sweep; a superseded version that
@@ -140,11 +146,11 @@ async def find_expired_candidates(
                 WHERE {due}
             )
               AND {due}
-            ORDER BY expires_at ASC
+            ORDER BY {due_at} ASC
             LIMIT {{lim:UInt32}}
         )
           AND {due}
-        ORDER BY expires_at ASC
+        ORDER BY {due_at} ASC
         LIMIT {{lim:UInt32}}
         {_SEQUENTIAL}
         """,

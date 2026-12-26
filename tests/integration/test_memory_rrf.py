@@ -28,11 +28,13 @@ async def test_rrf_returns_hits(agent) -> None:
         "deploy_window",
         "Deploy on Tuesday or Thursday, never Friday.",
         memory_type="preference",
+        wait_for_verdict=True,
     )
     await agent.memory.set(
         "coffee_pref",
         "User takes coffee with no sugar.",
         memory_type="preference",
+        wait_for_verdict=True,
     )
 
     hits = await agent.memory.search(
@@ -60,16 +62,19 @@ async def test_rrf_promotes_exact_token_match(agent) -> None:
         "rebase_pref",
         "Use git rebase, not merge.",
         memory_type="preference",
+        wait_for_verdict=True,
     )
     await agent.memory.set(
         "commit_pref",
         "Squash commits before pushing.",
         memory_type="preference",
+        wait_for_verdict=True,
     )
     await agent.memory.set(
         "branch_pref",
         "Feature branches off main.",
         memory_type="preference",
+        wait_for_verdict=True,
     )
 
     hits = await agent.memory.search(
@@ -95,11 +100,13 @@ async def test_rrf_stable_when_only_semantic_signal(agent) -> None:
         "fav_color",
         "User prefers blue tones in UI design.",
         memory_type="preference",
+        wait_for_verdict=True,
     )
     await agent.memory.set(
         "fav_food",
         "User likes Thai cuisine.",
         memory_type="preference",
+        wait_for_verdict=True,
     )
 
     # Query that doesn't lexically match either row
@@ -139,16 +146,19 @@ async def test_rrf_disagrees_with_hybrid_on_token_dominant_query(agent) -> None:
         "exact_token",
         "The word kafka appears here verbatim.",
         memory_type="semantic",
+        wait_for_verdict=True,
     )
     await agent.memory.set(
         "semantic_match",
         "Apache distributed event streaming platform messaging.",
         memory_type="semantic",
+        wait_for_verdict=True,
     )
     await agent.memory.set(
         "off_topic",
         "User prefers tabs over spaces.",
         memory_type="semantic",
+        wait_for_verdict=True,
     )
 
     rrf_hits = await agent.memory.search(

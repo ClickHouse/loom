@@ -31,7 +31,8 @@ const plural = (n: number, one: string, many: string) => `${fmtInt(n)} ${n === 1
 
 /** A label dry run's answer as lines: who loses reach (of the people judged one by one,
  *  when not all were), the rows a namespace taken out withholds, the admins who lose the
- *  subject's administration, and whether the caller keeps reach (a warning when not). */
+ *  subject's administration, what the bots named in "Working for" read in their runs for
+ *  people, and whether the caller keeps reach (a warning when not). */
 export function labelPreviewLines(
   answer: Readonly<Record<string, unknown>>,
   subject: SettingsSubject,
@@ -66,6 +67,17 @@ export function labelPreviewLines(
       warning: false,
     });
   }
+  if (typeof answer["working_for_rows"] === "number") {
+    const capped = answer["working_for_delegators_capped"] === true ? "+" : "";
+    lines.push(
+      { text: `Rows in this ${subject.kind}: ${fmtInt(n("working_for_rows"))}`, warning: false },
+      { text: `Rows not written by these bots: ${fmtInt(n("working_for_rows_not_by_named_bots"))}`, warning: false },
+      {
+        text: `Delegators of these bots with no grant here: ${fmtInt(n("working_for_delegators_without_grant"))}${capped}`,
+        warning: false,
+      },
+    );
+  }
   lines.push(
     answer["caller_keeps"] === false
       ? { text: `You lose reach to this ${subject.kind} and its administration.`, warning: true }
@@ -81,10 +93,10 @@ type Step = { values: SettingValues; preview: Preview };
  * served the subject's rows) and the bots the subject works for are an org admin's, each
  * change a dry run first that says who loses reach, confirmed by its hash; they show only
  * to an org admin. Who declassifies (on a collection, a group it grants) and whether its
- * labelled rows are listed for review are the subject's admins', saved at once. A default label naming namespaces the
- * caller cannot read is locked: a save would drop them. Settings the server could not read
- * lock the whole panel: a change could not be told from the stored value. The bots need a
- * label, so emptying it clears them too.
+ * labelled rows are listed for review are the subject's admins', saved at once. A default
+ * label naming namespaces the caller cannot read is locked: a save would drop them.
+ * Settings the server could not read lock the whole panel: a change could not be told
+ * from the stored value. The bots need a label, so emptying it clears them too.
  *
  * Names are typed, the lists comma-separated, as the dialog's other namespace list is: the
  * dashboard holds no list of every namespace an org admin reads nor of the org's bots, and

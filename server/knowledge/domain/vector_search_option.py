@@ -47,6 +47,7 @@ WarningCode = Literal[
     "no_reference",
     "one_cluster",
     "default_not_built",
+    "index_rows_expire",
 ]
 
 # How every sentence names a method: the dashboard's short method labels.
@@ -95,10 +96,6 @@ RESERVED: Final = (
     "This namespace is an access mirror or a code store, which Loom keeps for its own "
     "rows. It takes no graph or cluster index."
 )
-RETENTION: Final = (
-    "A chunk retention applies to this namespace. The graph table has no expiry, so a "
-    "vector would outlive its chunk."
-)
 BUDGET_UNREAD: Final = "The vector index memory budget could not be read."
 # The namespace's state that refuses clusters (`not_eligible`): partitions that may hold
 # a graph's rows, which nothing drops once the method row names `ivf`, and a state that
@@ -116,6 +113,9 @@ REASON_DISABLED: Final = "disabled"
 REASON_ONE_CLUSTER: Final = "one_cluster"
 REASON_DEFAULT_NOT_BUILT: Final = "default_not_built"
 REASON_DELETES_PENDING: Final = "deletes_pending"
+# A ready graph that a ClickHouse replica has not loaded, or read too slowly: the read
+# path's `cold`.
+REASON_WARMING: Final = "warming"
 
 # One sentence for each reason a scope's status carries. Placeholders: `{serving}`,
 # `{configured}` (methods, through METHOD_WORDS), `{limit}` (the setting that queues or
@@ -146,6 +146,11 @@ DETAIL: Final[Mapping[str, str]] = {
         "The graph has not been verified in the last ten minutes; {serving} serves until "
         "the index worker verifies it."
     ),
+    REASON_WARMING: (
+        "A ClickHouse replica has not loaded the graph since it started, has dropped it "
+        "from its cache, or read it too slowly; {serving} serves until the index worker "
+        "finds it loaded on every replica."
+    ),
     REASON_ERASURE: (
         "An erasure is removing vectors from the graph; {serving} serves until the graph "
         "is built again when the erasure ends."
@@ -156,6 +161,11 @@ DETAIL: Final[Mapping[str, str]] = {
     ),
     vi.RECALL_CHECK_FAILED: (
         "The recall check measured {recall} (needs {floor}); {serving} keeps serving."
+    ),
+    vi.MATERIALIZE_FAILED: (
+        "ClickHouse could not build the graph: the mutation that builds it was killed or "
+        "still failed an hour after it was created (system.mutations says why); {serving} "
+        "keeps serving. Setting {configured} again builds the graph again."
     ),
     vi.DELETES_UNAPPLIED: (
         "ClickHouse left the deletes of the rows the build moved into their clusters "
@@ -212,10 +222,11 @@ HELD_UNNAMED: Final = (
     "The build is held: its loaded bytes would pass the vector index memory budget; "
     "{serving} serves until memory is freed or the budget is raised."
 )
-# A held build whose graphs fit again, behind a bound on the builds in flight.
+# A held build whose graphs fit again, behind a bound on the builds in flight: it filled
+# its staging table, and waits to build its graphs there or to check their recall.
 HELD_FOR_SLOT: Final = (
-    "The build's graphs fit the vector index memory budget, and its recall check waits "
-    "for a free slot under {limit}; {serving} serves until it is ready."
+    "The build's graphs fit the vector index memory budget, and it waits for a free slot "
+    "under {limit} to build them or check their recall; {serving} serves until it is ready."
 )
 _SLOT_SETTINGS: Final = frozenset({VECTOR_BUILDS_SETTING, VECTOR_ORG_BUILDS_SETTING})
 _METHOD_KEYS: Final = ("serving", "configured")
@@ -344,8 +355,6 @@ class Facts(NamedTuple):
     # started.
     clickhouse_version: str | None
     clickhouse_refusal: str
-    # A chunk retention applies to the namespace: the deployment's or its own.
-    retention: bool
     # Whether the vector index memory budget could be read.
     budget_read: bool
 
@@ -353,7 +362,7 @@ class Facts(NamedTuple):
 def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str:
     """Why `method` may not be set for a documents namespace whatever its size, as one
     sentence; '' when it may. A scan is never refused. `hnsw`: the ClickHouse release,
-    a reserved name, a retention, an unread budget, in that order. `ivf`: a reserved
+    a reserved name, an unread budget, in that order. `ivf`: a reserved
     name, an unread budget, then a graph that may still be in place (`graph_in_place`,
     None while the namespace's state could not be read). A budget or share the change
     would pass depends on the change, so it is no refusal here: the set answers it."""
@@ -365,8 +374,6 @@ def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str
     if method in (vi.HNSW, vi.IVF):
         if facts.namespace_is_reserved:
             return RESERVED
-        if method == vi.HNSW and facts.retention:
-            return RETENTION
         if not facts.budget_read:
             return BUDGET_UNREAD
     if method == vi.IVF:
@@ -382,6 +389,26 @@ def _failed(index: vi.IndexState) -> bool:
     return (
         index.build == vi.FAILED and index.detail.get("reset") == index.reset and not index.held()
     )
+
+
+def _held(index: vi.IndexState) -> bool:
+    """Whether the build row says the build of the newest reset is held for the memory
+    budget. A held row of an older reset is begun again by the next pass."""
+    return index.held() and index.detail.get("reset") == index.reset
+
+
+def failed_reason(index: vi.IndexState) -> str:
+    """Why the build of the newest reset failed, as its row names it, one of
+    `vi.GRAPH_FAIL_REASONS`; '' when it did not fail or names none of them."""
+    reason = str(index.detail.get("reason") or "")
+    return reason if _failed(index) and reason in vi.GRAPH_FAIL_REASONS else ""
+
+
+def rebuild_reason(index: vi.IndexState) -> str:
+    """Why a rebuild whose searches still read the graph it is to replace has not
+    replaced it: held for the memory budget (`vi.HELD`), or failed (`failed_reason`);
+    '' while it is under way."""
+    return vi.HELD if _held(index) else failed_reason(index)
 
 
 def graph_ready(index: vi.IndexState, *, model: str, width: int) -> bool:
@@ -404,24 +431,24 @@ def not_serving(
         return ""
     if index.reset_pending:
         return REASON_ERASURE
-    if index.held() and index.detail.get("reset") == index.reset:
-        # A held row of an older reset is begun again by the next pass.
+    if _held(index):
         return vi.HELD
     if index.build == vi.QUEUED:
         # A queued row names no reset: it waits for a slot whichever reset is newest.
         return vi.QUEUED
     if _failed(index):
-        reason = str(index.detail.get("reason") or "")
-        return reason if reason == vi.RECALL_CHECK_FAILED else vi.SKIP_BUILDING
+        return failed_reason(index) or vi.SKIP_BUILDING
     if not fleet_ready or (
         index.build == vi.READY and below_age_ms is not None and index.build_age_ms >= below_age_ms
     ):
         return REASON_FLEET
     if skip in (vi.SKIP_PAGE_SIZE, vi.SKIP_FILTERED, vi.SKIP_MERGING):
-        # The plan's words for a search it refuses whatever the build holds, and for a
-        # ready, verified graph of a namespace that holds a withheld source or rows the
-        # caller's label condition leaves out.
+        # The plan's words for a ready, verified graph whose search asks for more
+        # candidates than the ceiling, of a namespace that holds a withheld source, or
+        # whose parts rescore too many rows. The status plans with no caller's removals.
         return skip
+    if skip == vi.SKIP_COLD:
+        return REASON_WARMING
     if skip in (vi.SKIP_UNVERIFIED, vi.SKIP_FAILED):
         return vi.SKIP_UNVERIFIED
     return vi.SKIP_BUILDING
@@ -451,7 +478,8 @@ VIEWER_FIELDS: Final = frozenset(
     }
 )
 # The sizes a viewer reads besides on documents' whole-namespace scope alone: the
-# namespace's own document vectors, which its readers already count.
+# namespace's own document vectors, which its readers already count, and whether each
+# replica holds its graph, by the replica's place (`ReplicaWarmth.replica`).
 WHOLE_DOCUMENTS_FIELDS: Final = frozenset(
     {
         "rows",
@@ -462,6 +490,7 @@ WHOLE_DOCUMENTS_FIELDS: Final = frozenset(
         "storage_bytes",
         "clusters",
         "ivf",
+        "replicas",
     }
 )
 # The `ivf` block's fields a viewer never reads, at the value it reads in their place.

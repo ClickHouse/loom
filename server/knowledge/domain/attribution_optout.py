@@ -35,7 +35,7 @@ _HASH = re.compile(r"[0-9a-f]{64}")
 _NAMED = re.compile(r"(?P<name>[^<>]*)<(?P<email>[^<>]*)>")  # `Name <email>`
 _ADDRESS = re.compile(r"[^\s@<>\"]+@[^\s@<>\"]+")
 _MASK = "•••"
-_NO_MATCH = DocMatch((), (), "", (), ())
+_NO_MATCH = DocMatch(turn_ids=(), labels=(), basis="", participants=(), turn_hashes=())
 
 
 @dataclass(frozen=True, slots=True)
@@ -241,7 +241,12 @@ def relabel_matched(item: DiscussionItem, m: DocMatch) -> tuple[DiscussionItem, 
     if not m.turn_ids and not m.participants:
         return item, 0
     r = speaker_text.relabel_turns(
-        item.text, item.turn_map, item.title, turn_ids=m.turn_ids, participants=m.participants
+        item.text,
+        item.turn_map,
+        item.title,
+        turn_ids=m.turn_ids,
+        participants=m.participants,
+        unfurled=None,  # an item is relabelled before any page is quoted after it
     )
     if (r.text, r.turn_map) == (item.text, item.turn_map):
         return item, 0

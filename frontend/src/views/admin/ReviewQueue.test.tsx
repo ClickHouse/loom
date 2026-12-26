@@ -113,6 +113,20 @@ vi.mock("../../api/upstream", () => ({
   linkEdge: vi.fn(),
   countDependents: vi.fn(async () => 0),
 }));
+// The Labelled outputs tab's reads, which no other tab makes: nothing is listed.
+vi.mock("../../api/labels", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/labels")>()),
+  labelledList: vi.fn(async (_scope: unknown, view: string) => ({
+    view,
+    namespaces: [],
+    rows: [],
+    counts: [],
+    declared: [],
+    external: [],
+    next_cursor: null,
+  })),
+  labelledWaiting: vi.fn(async () => []),
+}));
 // The Stewardship tab's read, which no other tab makes.
 vi.mock("../../api/stewardship", () => ({
   listStewardship: vi.fn(async () => ({ items: [], counts: { total: 0 } })),
@@ -177,6 +191,9 @@ vi.mock("./restates", async (importOriginal) => {
 import { NO_RESTATES, RESTATES_EVENT, restatesFrom, useRestates } from "./restates";
 import { readReviewWork, REVIEW_KINDS, type ReviewWork } from "../../api/reviewWork";
 import { listUpstreamChanges } from "../../api/upstream";
+import { labelledList } from "../../api/labels";
+import { listChangeRequests } from "../../api/changeRequests";
+import * as upstream from "../../lib/upstream";
 import { countSuggestions } from "../../api/suggestionCount";
 import { listSuggestions } from "../../api/suggestions";
 import { listStewardship } from "../../api/stewardship";
@@ -241,10 +258,17 @@ const conflict = (key: string): ConflictRow => ({
   content_sha256: "",
 });
 
+// Keep adjacent nanoseconds distinct even when they fit in the same JavaScript number.
+const asserted = (tick: number, effective = tick, dated_day = "") => ({
+  asserted_ns: String(1770000000000000000n + BigInt(tick)),
+  effective_ns: String(1770000000000000000n + BigInt(effective)),
+  dated_day,
+});
+
 /** Two conflicted rows that name each other, `a` the newer. */
 const pairOf = (a: string, b: string, version: number): ConflictRow[] => [
-  { ...conflict(a), version: version + 1, conflict_with: [`id-${b}`] },
-  { ...conflict(b), version, conflict_with: [`id-${a}`] },
+  { ...conflict(a), claim_order: asserted(2), version: version + 1, conflict_with: [`id-${b}`] },
+  { ...conflict(b), claim_order: asserted(1), version, conflict_with: [`id-${a}`] },
 ];
 
 const proposal: MemoryProposal = {
@@ -387,6 +411,7 @@ describe("ReviewQueue", () => {
     vi.mocked(countSuggestions).mockReset();
     vi.mocked(countSuggestions).mockResolvedValue({ links: 0, entities: 0 });
     vi.mocked(listSuggestions).mockClear();
+    vi.mocked(listChangeRequests).mockClear();
   });
 
   it.each(["bot", ""])("opens the exact hint memory for writer %j, user and session", async (agent) => {
@@ -772,6 +797,7 @@ describe("ReviewQueue", () => {
         {
           ...conflict("a"),
           memory_id: "a",
+          claim_order: asserted(2),
           conflict_with: ["b"],
           content_sha256: hashA,
           value: "new",
@@ -780,6 +806,7 @@ describe("ReviewQueue", () => {
         {
           ...conflict("b"),
           memory_id: "b",
+          claim_order: asserted(1),
           conflict_with: ["a"],
           content_sha256: hashB,
           value: "old",
@@ -788,6 +815,7 @@ describe("ReviewQueue", () => {
         {
           ...conflict("c"),
           memory_id: "c",
+          claim_order: asserted(2),
           conflict_with: ["b", "d"],
           content_sha256: hashC,
           value: "newer",
@@ -796,6 +824,7 @@ describe("ReviewQueue", () => {
         {
           ...conflict("d"),
           memory_id: "d",
+          claim_order: asserted(1),
           conflict_with: ["c"],
           content_sha256: hashD,
           value: "older",
@@ -857,6 +886,42 @@ describe("ReviewQueue", () => {
     });
     return { hashA, hashB, hashC, hashD, rows: page.rows };
   }
+
+  it.each([
+    [asserted(1), asserted(2), /suggested replacement is older/],
+    [asserted(2, 0), asserted(1), /suggested replacement is older/],
+    [asserted(2), asserted(2), /dates do not establish/],
+    [asserted(2, 2, "2026-01-01"), asserted(1, 1, "2026-01-01"), /same effective date/],
+    [{ ...asserted(2), restored: { b: asserted(3).asserted_ns } }, asserted(1), /reviewer reversed/],
+    [asserted(2), { ...asserted(1), restored: { a: asserted(3).asserted_ns } }, /reviewer reversed/],
+    [undefined, asserted(2), /could not confirm when/],
+    [asserted(2), { ...asserted(1), asserted_ns: "1.5" }, /could not confirm when/],
+  ] as const)("keeps an update for individual review if the order fails (%o vs %o)", async (a, b, why) => {
+    const { rows } = twoResolverSuggestions();
+    rows[0].claim_order = a;
+    rows[1].claim_order = b;
+    vi.mocked(listConflicts).mockResolvedValue({ rows: rows.slice(0, 2), next_before_version: null });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    expect(await screen.findByText(why, {}, WAIT)).toBeVisible();
+    if (a?.dated_day) expect(screen.getAllByText("2026-01-01")).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Accept selected" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Load older suggestions" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Keep A" })).toBeVisible();
+  });
+
+  it("breaks equal effective times with the original assertion, ignoring metadata edits", async () => {
+    const { rows } = twoResolverSuggestions();
+    rows[0].claim_order = asserted(2, 0);
+    rows[1].claim_order = { ...asserted(1, 0), restored: { a: asserted(2).asserted_ns } };
+    rows[1].version = rows[0].version + 1;
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    expect(await screen.findByRole("checkbox", { name: /Keep a and retire b/ }, WAIT)).toBeVisible();
+    expect(screen.getAllByText(/Value recorded/).length).toBeGreaterThanOrEqual(2);
+  });
 
   it.each([false, true])(
     "counts only the remaining visible checks after a manual decision (second selected: %s)",
@@ -1335,8 +1400,22 @@ describe("ReviewQueue", () => {
         .mockResolvedValue({ total: 1 });
       vi.mocked(listConflicts).mockResolvedValue({
         rows: [
-          { ...conflict("style"), memory_id: "a", value: "tabs", conflict_with: ["b"], content_sha256: hashA },
-          { ...conflict("style"), memory_id: "b", value: "spaces", conflict_with: ["a"], content_sha256: hashB },
+          {
+            ...conflict("style"),
+            memory_id: "a",
+            claim_order: asserted(1),
+            value: "tabs",
+            conflict_with: ["b"],
+            content_sha256: hashA,
+          },
+          {
+            ...conflict("style"),
+            memory_id: "b",
+            claim_order: asserted(2),
+            value: "spaces",
+            conflict_with: ["a"],
+            content_sha256: hashB,
+          },
           { ...conflict("c"), memory_id: "c", conflict_with: [], content_sha256: "c".repeat(64) },
         ],
         next_before_version: null,
@@ -1514,8 +1593,20 @@ describe("ReviewQueue", () => {
     const hashB = "b".repeat(64);
     vi.mocked(listConflicts).mockImplementation(async (id) => ({
       rows: [
-        { ...conflict(`${id.namespace}/a`), memory_id: "a", conflict_with: ["b"], content_sha256: hashA },
-        { ...conflict(`${id.namespace}/b`), memory_id: "b", conflict_with: ["a"], content_sha256: hashB },
+        {
+          ...conflict(`${id.namespace}/a`),
+          memory_id: "a",
+          claim_order: asserted(2),
+          conflict_with: ["b"],
+          content_sha256: hashA,
+        },
+        {
+          ...conflict(`${id.namespace}/b`),
+          memory_id: "b",
+          claim_order: asserted(1),
+          conflict_with: ["a"],
+          content_sha256: hashB,
+        },
       ],
       next_before_version: null,
     }));
@@ -1578,8 +1669,20 @@ describe("ReviewQueue", () => {
       const hashB = "b".repeat(64);
       vi.mocked(listConflicts).mockImplementation(async (id) => ({
         rows: [
-          { ...conflict(`${id.namespace}/a`), memory_id: "a", conflict_with: ["b"], content_sha256: hashA },
-          { ...conflict(`${id.namespace}/b`), memory_id: "b", conflict_with: ["a"], content_sha256: hashB },
+          {
+            ...conflict(`${id.namespace}/a`),
+            memory_id: "a",
+            claim_order: asserted(2),
+            conflict_with: ["b"],
+            content_sha256: hashA,
+          },
+          {
+            ...conflict(`${id.namespace}/b`),
+            memory_id: "b",
+            claim_order: asserted(1),
+            conflict_with: ["a"],
+            content_sha256: hashB,
+          },
         ],
         next_before_version: null,
       }));
@@ -1909,6 +2012,12 @@ describe("ReviewQueue", () => {
       render(<ReviewQueue />);
       await waitFor(() => selected(/Reports/), WAIT);
       expect(tabNames()).toEqual([label]);
+      const missing = [report === null && "Reports", correction === null && "Corrections"].filter(Boolean);
+      if (missing.length)
+        expect(screen.getByText(/Counts unavailable for/)).toHaveTextContent(
+          `Counts unavailable for ${missing.join(", ")}.`,
+        );
+      else expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
       expect(screen.getByRole("button", { name: open, pressed: true })).toBeVisible();
       if (!open.startsWith("Corrections")) {
         await userEvent.click(screen.getByRole("button", { name: /^Corrections/ }));
@@ -1953,6 +2062,209 @@ describe("ReviewQueue", () => {
     expect(address()).toBe(QUEUE);
   });
 
+  it("explains which queues the member can count without asking for a restricted list", async () => {
+    const work = counted({});
+    work.hidden = ["report", "duplicate", "correction"];
+    vi.mocked(listReports).mockClear();
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    expect(
+      await screen.findByText("No decisions are waiting in the queues you can see in ns-a.", {}, WAIT),
+    ).toBeVisible();
+    await userEvent.click(screen.getByText("Find a queue by task"));
+    const tasks = within(await screen.findByRole("navigation", { name: "Review tasks" }));
+    expect(tasks.getByText("Reports").parentElement).toHaveTextContent(
+      "You can see your own reports. Writers file reports. Admins investigate.",
+    );
+    expect(tasks.getByText("Proposals").parentElement).toHaveTextContent(
+      "You can read proposals. Admins decide for the team.",
+    );
+    expect(tasks.getByText("Owners & review dates").parentElement).toHaveTextContent("Admins set the schedule");
+    expect(tasks.getByText("Schema checks").parentElement).toHaveTextContent("Writers can run checks");
+    expect(tasks.getByText("Duplicates").parentElement).toHaveTextContent("Needs admin access");
+    expect(tasks.getByText("Curator").parentElement).toHaveTextContent("Needs admin access");
+    expect(tasks.getByText("Corrections").parentElement).toHaveTextContent("Needs writer access");
+    expect(tasks.getByText("Skills").parentElement).toHaveTextContent("Needs writer access");
+    expect(listReports).not.toHaveBeenCalled();
+    const duplicates = tasks.getByRole("button", { name: "Compare copies of the same information" });
+    expect(duplicates).toHaveAccessibleDescription("Duplicates Needs admin access");
+    await userEvent.click(tasks.getByText("Duplicates"));
+    await waitFor(() => selected(/Duplicates/), WAIT);
+    expect(screen.queryByRole("navigation", { name: "Review tasks" })).toBeNull();
+    expect(screen.getByText("Needs admin on ns-a. An admin of it can grant that.")).toBeVisible();
+  });
+
+  it("does not promise filing access when the server decides the writer role", async () => {
+    const work = counted({});
+    work.hidden = ["report", "duplicate"];
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    seed("ns-a", "viewer");
+    act(() => useStore.setState({ whoami: { ...person, roles: ["WRITER"], namespaces: ["*"] } }));
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByText("Find a queue by task", {}, WAIT));
+    const tasks = within(await screen.findByRole("navigation", { name: "Review tasks" }));
+    expect(tasks.getByText("Reports").parentElement).toHaveTextContent(
+      "The server decides this token's access to ns-a",
+    );
+    expect(tasks.getByText("Reports").parentElement).not.toHaveTextContent("You can file");
+  });
+
+  it("explains what a writer can decide while keeping the shared lists open", async () => {
+    const work = counted({});
+    work.hidden = ["report", "duplicate"];
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await screen.findByText("No decisions are waiting in the queues you can see in ns-a.", {}, WAIT);
+    await userEvent.click(screen.getByText("Find a queue by task"));
+    const tasks = within(await screen.findByRole("navigation", { name: "Review tasks" }));
+    expect(tasks.getByText("Proposals").parentElement).toHaveTextContent("In your personal namespace");
+    expect(tasks.getByText("Reports").parentElement).toHaveTextContent(
+      "You can file and view your own reports. Admins investigate.",
+    );
+    expect(tasks.getByText("Owners & review dates").parentElement).toHaveTextContent("Admins set the schedule");
+  });
+
+  it.each(["skills", "document_drafts"])("keeps a linked %s list without telling a viewer to check it", async (tab) => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=${tab}`);
+    const work = counted({});
+    for (const k of ["skill_draft", "document_draft", "conflict"]) delete work.counts[k];
+    work.unknown = ["skill_draft", "document_draft", "conflict"];
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    expect(await screen.findByText("Needs writer on ns-a. An admin of it can grant that.", {}, WAIT)).toBeVisible();
+    await waitFor(
+      () => expect(tabNames()).toEqual(["Conflicts", tab === "skills" ? "Skills" : "Document drafts"]),
+      WAIT,
+    );
+    expect(screen.getByText(/Counts unavailable for/)).toHaveTextContent("Counts unavailable for Conflicts.");
+  });
+
+  it("keeps a viewer out of uncounted skill and document drafts on first load", async () => {
+    const work = counted({});
+    for (const k of ["skill_draft", "document_draft"]) delete work.counts[k];
+    work.unknown = ["skill_draft", "document_draft"];
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    expect(
+      await screen.findByText("No decisions are waiting in the queues you can see in ns-a.", {}, WAIT),
+    ).toBeVisible();
+    expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
+    expect(screen.queryByRole("tab")).toBeNull();
+  });
+
+  it("distinguishes a missing count from a queue outside the role and clears the notice on recovery", async () => {
+    const work = counted({ conflict: 2 });
+    work.hidden = ["duplicate"];
+    delete work.counts.proposal;
+    work.unknown = ["proposal"];
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    expect(
+      await screen.findByText("Counts unavailable for Proposals. Open the list to check for work.", {}, WAIT),
+    ).toBeVisible();
+    expect(screen.getByRole("tab", { name: /Conflicts/ })).toHaveTextContent("2");
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ conflict: 2 }));
+    invalidateShared("review_work:");
+    await act(async () => {
+      await readReviewCounts({ org: ORG, namespace: "ns-a" });
+    });
+    await waitFor(() => expect(screen.queryByText(/Counts unavailable for/)).toBeNull(), WAIT);
+  });
+
+  it.each(["failed", "unknown", "waiting"])(
+    "reopens a decision list after an empty queue refreshes as %s",
+    async (outcome) => {
+      vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+      seed("ns-a", "admin");
+      render(
+        <main id="main">
+          <ReviewQueue />
+        </main>,
+      );
+      expect(await screen.findByText("Nothing waits for a decision in ns-a.", {}, WAIT)).toBeVisible();
+
+      const keepsFocus = outcome === "unknown";
+      const target = keepsFocus
+        ? screen.getByRole("button", { name: "Browse" })
+        : within(screen.getByRole("navigation", { name: "Browse the review queue" })).getByRole("button", {
+            name: "Owners & review dates",
+          });
+      target.focus();
+      expect(target).toHaveFocus();
+
+      const updated = counted({ conflict: 1 });
+      if (outcome === "unknown") {
+        delete updated.counts.conflict;
+        updated.unknown = ["conflict"];
+      }
+      if (outcome === "failed") vi.mocked(readReviewWork).mockRejectedValue(new Error("not counted"));
+      else vi.mocked(readReviewWork).mockResolvedValue(updated);
+      invalidateShared("review_work:");
+      await act(async () => {
+        await readReviewCounts({ org: ORG, namespace: "ns-a" }).catch(() => {});
+      });
+      await waitFor(() => selected(/Conflicts/), WAIT);
+      expect(screen.queryByText("Nothing waits for a decision in ns-a.")).toBeNull();
+      expect(await screen.findByText("value of city", {}, WAIT)).toBeVisible();
+      expect(keepsFocus ? target : screen.getByRole("heading", { level: 1 })).toHaveFocus();
+      expect(address()).toBe(QUEUE);
+    },
+  );
+
+  it("stays on the shortcuts if a refresh loses just an unreadable correction count", async () => {
+    const work = counted({});
+    work.hidden = ["report", "duplicate", "correction"];
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    vi.mocked(listReports).mockClear();
+    seed("ns-a", "viewer");
+    render(<ReviewQueue />);
+    const shortcuts = await screen.findByRole("navigation", { name: "Browse the review queue" }, WAIT);
+    const updated = counted({});
+    updated.hidden = ["report", "duplicate"];
+    delete updated.counts.correction;
+    updated.unknown = ["correction"];
+    vi.mocked(readReviewWork).mockResolvedValue(updated);
+    invalidateShared("review_work:");
+    await act(async () => {
+      await readReviewCounts({ org: ORG, namespace: "ns-a" });
+    });
+    expect(shortcuts).toBeVisible();
+    expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
+    expect(listReports).not.toHaveBeenCalled();
+  });
+
+  it("names a missing correction count when the team report total is hidden", async () => {
+    const work = counted({});
+    work.hidden = ["report"];
+    delete work.counts.correction;
+    work.unknown = ["correction"];
+    vi.mocked(readReviewWork).mockResolvedValue(work);
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    expect(
+      await screen.findByText("Counts unavailable for Corrections. Open the list to check for work.", {}, WAIT),
+    ).toBeVisible();
+    expect(await screen.findByRole("button", { name: "Corrections", pressed: true }, WAIT)).toBeVisible();
+  });
+
+  it("keeps the lists open when the namespace counts fail", async () => {
+    vi.mocked(readReviewWork).mockRejectedValue(new Error("not counted"));
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [conflict("city")], next_before_version: null });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    expect(
+      await screen.findByText("Queue counts are unavailable. Open a list to check for work.", {}, WAIT),
+    ).toBeVisible();
+    expect(await screen.findByText("value of city", {}, WAIT)).toBeVisible();
+  });
+
   // Fails when a page where nothing waits shows an empty tab, says nothing, or loses Browse.
   // Fails if a queue that holds more than what waits (Duplicates' repairs, the Definitions
   // list, the Reports and Corrections history, the decisions marked wrong, every
@@ -1974,6 +2286,8 @@ describe("ReviewQueue", () => {
       "Definitions",
       "Reports",
       "Link audits",
+      // An admin reaches the targets it answers for from its own Review queue.
+      "Labelled outputs",
     ]);
     selected(/Auto-resolved/);
     expect(address()).toBe(`${QUEUE}?tab=auto`);
@@ -2077,6 +2391,43 @@ describe("ReviewQueue", () => {
     expect(screen.queryByRole("tab")).toBeNull();
   });
 
+  it.each(["viewer", "writer", "admin"] as const)(
+    "explains the whole namespace requirement to a narrowed %s",
+    async (role) => {
+      vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+      vi.mocked(listReports).mockClear();
+      seed("ns-a", role);
+      act(() =>
+        useStore.setState({ whoami: { ...person, read_scope: role === "admin" ? "own_session" : "own_user" } }),
+      );
+      render(<ReviewQueue />);
+      await userEvent.click(await screen.findByText("Find a queue by task", {}, WAIT));
+      const tasks = within(await screen.findByRole("navigation", { name: "Review tasks" }));
+      for (const label of [
+        "Reports",
+        "Corrections",
+        "Owners & review dates",
+        "Schema checks",
+        "Curator",
+        "Definitions",
+        "Exceptions",
+        "Skills",
+      ]) {
+        expect(tasks.getByText(label).parentElement).toHaveTextContent(
+          "Needs a token that can read the whole namespace.",
+        );
+      }
+      expect(tasks.getByText("Proposals").parentElement).toHaveTextContent(
+        "Decisions need a token that can read the whole namespace.",
+      );
+      expect(tasks.queryByText(/You can file|You can see your own reports/)).toBeNull();
+      await userEvent.click(tasks.getByText("Reports"));
+      expect(await screen.findByText("Needs a token that can read the whole namespace.", {}, WAIT)).toBeVisible();
+      expect(screen.queryByText(/Open Corrections to check the list/)).toBeNull();
+      expect(listReports).not.toHaveBeenCalled();
+    },
+  );
+
   // Fails if a token narrowed below the namespace, which the worklist refuses, is asked for
   // the counts, or loses a queue for it, whether the proxy or the browser holds the token.
   it.each(["proxy", "browser"])("asks no count for a token narrowed below the namespace (%s)", async (holder) => {
@@ -2093,10 +2444,202 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await waitFor(() => expect(tabNames()).toHaveLength(14), WAIT);
     expect(tabNames().join()).not.toMatch(/\d/);
+    expect(
+      screen.getByText("This token can read only part of the namespace. Queue counts are unavailable."),
+    ).toBeVisible();
     expect(readReviewWork).not.toHaveBeenCalled();
     expect(countSuggestions).not.toHaveBeenCalled();
     expect(tabNames()).toContain("Suggestions");
     expect(tabNames()).toContain("Entity suggestions");
+  });
+
+  it.each([
+    ["code", "stewardship", 2, true],
+    ["code", "proposals", 0, false],
+    ["qa", "proposals", 0, true],
+    ["qa", "conflicts", 0, false],
+  ] as const)(
+    "a %s namespace replaces a memory link to %s on open and on Back (%i labelled, hint %s)",
+    async (kind, tab, labelled, declassifies) => {
+      const namespace = kind === "code" ? "code-forms" : "qa-forms";
+      window.history.replaceState(null, "", `${QUEUE}?namespace=${namespace}&tab=${tab}`);
+      act(() =>
+        useStore.setState({
+          identity: { org: ORG, namespace, agent: "loom-ui" },
+          whoami: { ...person, declassifies },
+          myNamespaces: [{ ...member(namespace, "viewer"), kind }],
+          adminBadges: { overCap: false, newAgents: 0, labelled },
+        }),
+      );
+      onTestFinished(() => useStore.setState({ adminBadges: null }));
+      vi.mocked(labelledList).mockClear();
+      render(<ReviewQueue />);
+      await waitFor(() => selected(/Labelled outputs/), WAIT);
+      await waitFor(() => expect(labelledList).toHaveBeenCalled(), WAIT);
+      expect(tabNames()).toHaveLength(1);
+      expect(new URLSearchParams(window.location.search).get("tab")).toBe("labelled");
+      window.history.replaceState(null, "", `${QUEUE}?namespace=${namespace}&tab=duplicates`);
+      act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
+      await waitFor(() => selected(/Labelled outputs/), WAIT);
+      expect(tabNames()).toHaveLength(1);
+      expect(new URLSearchParams(window.location.search).get("tab")).toBe("labelled");
+      expect(readReviewWork).not.toHaveBeenCalled();
+      expect(listDocumentDuplicates).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["labelled", "upstream", "entity_suggestions", "meetings_chat", "learnings", "other"])(
+    "a narrowed link to %s explains the scope before mounting the reader",
+    async (tab) => {
+      window.history.replaceState(null, "", `${QUEUE}?tab=${tab}`);
+      seed("ns-a", "admin");
+      act(() => useStore.setState({ whoami: { ...person, read_scope: "own_user" } }));
+      render(<ReviewQueue />);
+      expect(await screen.findByText("Needs a token that can read the whole namespace.", {}, WAIT)).toBeVisible();
+      expect(readReviewWork).not.toHaveBeenCalled();
+      expect(listReviewQueue).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a narrowed duplicate view still lists the documents", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=duplicates`);
+    seed("ns-a", "admin");
+    act(() => useStore.setState({ whoami: { ...person, read_scope: "own_session" } }));
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listDocumentDuplicates).toHaveBeenCalled(), WAIT);
+    expect(listMemoryDuplicates).not.toHaveBeenCalled();
+    expect(screen.getByText(/Checking duplicate memories needs/)).toBeVisible();
+  });
+
+  it("a narrowed retirement list skips audit and never offers an enabled Undo", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=auto`);
+    seed("ns-a", "admin");
+    act(() => useStore.setState({ whoami: { ...person, read_scope: "own_user", read_user_pinned: true } }));
+    vi.mocked(listAutoResolved).mockResolvedValue(page([retired("user_city")]));
+    render(<ReviewQueue />);
+    const action = await screen.findByRole("button", { name: "Undo retirement of user_city" }, WAIT);
+    expect(action).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(action);
+    expect(restoreMemory).not.toHaveBeenCalled();
+    expect(listUnsuperseded).not.toHaveBeenCalled();
+    expect(screen.queryByText("Checking…")).toBeNull();
+  });
+
+  // Fails if a collection, which holds no memory, offers a memory queue or reads the
+  // worklist's counts, or if a caller with labelled outputs to review does not land on them.
+  it.each(["conflicts", "auto", "proposals", "suggestions"])(
+    "keeps %s discoverable when the account needs a user or session ID",
+    async (tab) => {
+      window.history.replaceState(null, "", `${QUEUE}?tab=${tab}`);
+      for (const [read_scope, read_user_pinned] of [
+        ["own_session", true],
+        ["own_session", false],
+        ["own_user", false],
+      ] as const) {
+        seed("ns-a", "admin");
+        act(() => useStore.setState({ whoami: { ...person, read_scope, read_user_pinned } }));
+        const mounted = render(<ReviewQueue />);
+        const note = await screen.findByText(/token for one specific user/i, {}, WAIT);
+        const selected = screen.getByRole("tab", { selected: true });
+        const panel = screen.getByRole("tabpanel");
+        expect(selected).toHaveAttribute("aria-controls", panel.id);
+        expect(panel).toBeVisible();
+        expect(panel).toContainElement(note);
+        expect(listConflicts).not.toHaveBeenCalled();
+        expect(listAutoResolved).not.toHaveBeenCalled();
+        expect(listProposals).not.toHaveBeenCalled();
+        expect(listSuggestions).not.toHaveBeenCalled();
+        expect(listChangeRequests).not.toHaveBeenCalled();
+        mounted.unmount();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "counts dependents for a populated conflict only with namespace access (pinned %s)",
+    async (pinned) => {
+      window.history.replaceState(null, "", `${QUEUE}?tab=conflicts`);
+      seed("ns-a", "admin");
+      if (pinned)
+        act(() => useStore.setState({ whoami: { ...person, read_scope: "own_user", read_user_pinned: true } }));
+      const count = vi.spyOn(upstream, "countRestingOn").mockResolvedValue(null);
+      onTestFinished(() => {
+        count.mockRestore();
+      });
+      vi.mocked(listConflicts).mockResolvedValue({ rows: pairOf("a", "b", 10), next_before_version: null });
+      render(<ReviewQueue />);
+      expect(await screen.findByRole("region", { name: "Compare memories" }, WAIT)).toBeVisible();
+      if (pinned) {
+        expect(count).not.toHaveBeenCalled();
+        expect(listAuditLog).not.toHaveBeenCalled();
+      } else await waitFor(() => expect(count).toHaveBeenCalled(), WAIT);
+    },
+  );
+
+  it("checks a code namespace's explicit labelled link even with a missing access hint", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?namespace=code-forms&tab=labelled`);
+    act(() =>
+      useStore.setState({
+        identity: { org: ORG, namespace: "code-forms", agent: "loom-ui" },
+        whoami: { ...person, declassifies: false },
+        myNamespaces: [{ ...member("code-forms", "viewer"), kind: "code" }],
+      }),
+    );
+    vi.mocked(labelledList).mockClear();
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Labelled outputs/), WAIT);
+    await waitFor(() => expect(labelledList).toHaveBeenCalled(), WAIT);
+    expect(listConflicts).not.toHaveBeenCalled();
+  });
+
+  it("opens a tracker namespace on Labelled outputs for a caller who declassifies, with no memory tab", async () => {
+    act(() =>
+      useStore.setState({
+        identity: { org: ORG, namespace: "qa-forms", agent: "loom-ui" },
+        whoami: { ...person, declassifies: true },
+        myNamespaces: [{ ...member("qa-forms", "viewer"), kind: "qa" }],
+        adminBadges: { overCap: false, newAgents: 0, labelled: 2 },
+      }),
+    );
+    onTestFinished(() => useStore.setState({ adminBadges: null }));
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Labelled outputs2"]), WAIT);
+    selected(/Labelled outputs/);
+    expect(screen.queryByText("Find a queue by task")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Browse" })).toBeNull();
+    expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
+    expect(readReviewWork).not.toHaveBeenCalled();
+    expect(countSuggestions).not.toHaveBeenCalled();
+  });
+
+  // Fails if a memory namespace where only labelled outputs wait does not open on them.
+  it("opens on Labelled outputs when they are the only count above zero", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    seed("ns-a", "writer");
+    act(() =>
+      useStore.setState({
+        whoami: { ...person, declassifies: true },
+        adminBadges: { overCap: false, newAgents: 0, labelled: 3 },
+      }),
+    );
+    onTestFinished(() => useStore.setState({ adminBadges: null }));
+    render(<ReviewQueue />);
+    await waitFor(() => selected(/Labelled outputs/), WAIT);
+    expect(tabNames()).toEqual(["Labelled outputs3"]);
+    expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
+  });
+
+  // Fails if the tab is offered to a caller who neither reviews labelled outputs nor
+  // administers the namespace.
+  it("offers no Labelled outputs to a writer without labelled outputs to review", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({}));
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    expect(
+      await screen.findByText("No decisions are waiting in the queues you can see in ns-a.", {}, WAIT),
+    ).toBeVisible();
+    await userEvent.click(screen.getByRole("button", { name: "Browse" }));
+    expect(tabNames()).not.toContain("Labelled outputs");
   });
 
   // Fails if a writer, whose Definitions panel lists the names whose definitions differ,
@@ -2105,7 +2648,9 @@ describe("ReviewQueue", () => {
     vi.mocked(readReviewWork).mockResolvedValue(counted({}));
     seed("ns-a", "writer");
     render(<ReviewQueue />);
-    expect(await screen.findByText("Nothing waits for a decision in ns-a.", {}, WAIT)).toBeVisible();
+    expect(
+      await screen.findByText("No decisions are waiting in the queues you can see in ns-a.", {}, WAIT),
+    ).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Browse" }));
     expect(tabNames()).toContain("Definitions");
     expect(tabNames()).not.toContain("Duplicates");
@@ -2136,7 +2681,9 @@ describe("ReviewQueue", () => {
     vi.mocked(readReviewWork).mockResolvedValue(work);
     seed("ns-a", "viewer");
     render(<ReviewQueue />);
-    expect(await screen.findByText("Nothing waits for a decision in ns-a.", {}, WAIT)).toBeVisible();
+    expect(
+      await screen.findByText("No decisions are waiting in the queues you can see in ns-a.", {}, WAIT),
+    ).toBeVisible();
     expect(screen.queryByRole("tab", { name: /Duplicates/ })).toBeNull();
   });
 
@@ -2256,7 +2803,7 @@ describe("ReviewQueue", () => {
     vi.mocked(readReviewWork).mockResolvedValue(counted({}));
     seed("ns-a", "viewer");
     render(<ReviewQueue />);
-    await screen.findByText("Nothing waits for a decision in ns-a.", {}, WAIT);
+    await screen.findByText("No decisions are waiting in the queues you can see in ns-a.", {}, WAIT);
     if (from === "tab") await openBrowse(/Meetings and chat/);
     else await userEvent.click(await screen.findByRole("button", { name: "Meetings and chat" }, WAIT));
     await waitFor(
@@ -2385,6 +2932,15 @@ describe("ReviewQueue", () => {
     expect(countSuggestions).toHaveBeenCalledWith(expect.objectContaining({ namespace: "ns-a" }), false, false);
   });
 
+  it("explains scoped link decisions to a writer pinned to one user", async () => {
+    window.history.replaceState(null, "", `${QUEUE}?tab=suggestions`);
+    seed("ns-a", "writer");
+    act(() => useStore.setState({ whoami: { ...person, read_scope: "own_user", read_user_pinned: true } }));
+    render(<ReviewQueue />);
+    await waitFor(() => expect(listSuggestions).toHaveBeenCalled(), WAIT);
+    expect(screen.getByRole("tabpanel")).toHaveTextContent(/accepting a link needs access to the whole namespace/i);
+  });
+
   // Fails if Suggestions alone, where nothing else waits, does not open, or the page says
   // nothing waits.
   it("opens on Suggestions when only suggestions wait", async () => {
@@ -2409,6 +2965,32 @@ describe("ReviewQueue", () => {
     expect(tabNames()).toEqual(["Suggestions3"]);
     expect(screen.queryByText(/decides these/)).toBeNull();
   });
+
+  it.each(["links", "requests", "capped", "hidden", "both"])(
+    "explains missing Suggestions counts once while keeping a known lower bound for %s",
+    async (missing) => {
+      const work = counted({ change_request: 1 }, "writer");
+      if (missing === "requests" || missing === "both") delete work.counts.change_request;
+      if (missing === "capped") work.counts.change_request.capped = true;
+      if (missing === "hidden") work.hidden = ["change_request"];
+      vi.mocked(readReviewWork).mockResolvedValue(work);
+      const links = missing === "links" || missing === "both" ? null : missing === "capped" ? 0 : 1;
+      vi.mocked(countSuggestions).mockResolvedValue({ links, entities: 0 });
+      seed("ns-a", "writer");
+      render(<ReviewQueue />);
+      await waitFor(() => selected(/Suggestions/), WAIT);
+      const suffix = missing === "both" ? "" : missing === "hidden" ? "1" : "1+";
+      expect(tabNames()).toEqual([`Suggestions${suffix}`]);
+      if (missing === "hidden" || missing === "capped") {
+        expect(screen.queryByText(/Counts unavailable for/)).toBeNull();
+      } else {
+        const list = missing === "both" ? "" : missing === "links" ? " (links and kinds)" : " (change requests)";
+        expect(screen.getByText(/Counts unavailable for/)).toHaveTextContent(
+          `Counts unavailable for Suggestions${list}. Open the list to check for work.`,
+        );
+      }
+    },
+  );
 
   // Fails if a link to Suggestions lands elsewhere while none wait.
   it("opens Suggestions from a link though none wait", async () => {
@@ -2713,7 +3295,11 @@ describe("ReviewQueue", () => {
       ),
     ).toBeVisible();
     expect(screen.getByText("Flagged by similarity alone")).toBeVisible();
-    expect(screen.getByText("These totals count memories. A memory can appear in several conflicts.")).toBeVisible();
+    expect(
+      screen.getByText(
+        "These totals count memories. A memory can appear in several conflicts. Comparing it with one memory doesn't cover its other pairs.",
+      ),
+    ).toBeVisible();
     expect(screen.queryByText(/caller-written|Cosine-only|backlog/i)).toBeNull();
   });
 
@@ -3106,6 +3692,56 @@ describe("ReviewQueue", () => {
     await user.click(screen.getByRole("button", { name: "Load more" }));
     const line = await within(table).findByRole("button", { name: "m/a and m/b" }, WAIT);
     expect(line).toHaveAttribute("aria-current", "true");
+  });
+
+  it("explains the loaded pairs even when one memory has several peers", async () => {
+    const names = ["no-history", "no-change", "unknown", "different", "changed"];
+    const rows = [
+      { ...conflict("main"), conflict_with: names.map((n) => `id-${n}`), content_sha256: "main" },
+      ...names.map((n) => ({ ...conflict(n), content_sha256: n, conflict_with: ["id-main"] })),
+      conflict("alone"),
+    ];
+    vi.mocked(listConflicts).mockResolvedValue({ rows, next_before_version: null });
+    vi.mocked(listAuditLog).mockResolvedValue({
+      rows: [
+        {
+          ts: rows[0].created_at,
+          event_type: "memory.conflict_resolver",
+          actor: "process:loom",
+          request_id: "",
+          row_hash: "latest",
+          subject: JSON.stringify({
+            memory_id: "id-main",
+            content_sha256: "main",
+            pairs: [
+              { peer_id: "id-no-change", action: "clear" },
+              { peer_id: "id-unknown", action: "flag" },
+              { peer_id: "id-changed", action: "flag", memory_sha256: "main", peer_sha256: "old" },
+              {
+                peer_id: "id-different",
+                action: "flag",
+                memory_sha256: "main",
+                peer_sha256: "different",
+                verdict: "contradiction",
+              },
+              { peer_id: "id-closed", action: "clear" },
+            ],
+          }),
+        },
+      ],
+      next_cursor: null,
+    });
+    vi.mocked(proposeRevision).mockResolvedValue({ found: true, suggestions: [] });
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show resolver suggestions" }, WAIT));
+    const note = await screen.findByText(/5 pairs checked/, {}, WAIT);
+    expect(note).toHaveTextContent("1 without a saved comparison");
+    expect(note).toHaveTextContent("1 with no update to apply");
+    expect(note).toHaveTextContent("2 with changed or unverified versions");
+    expect(note).toHaveTextContent("1 needing an individual decision");
+    expect(screen.queryByRole("button", { name: "Load older suggestions" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show resolver suggestions" })).toBeNull();
   });
 
   // Fails when "Show resolver suggestions" goes away and nothing takes its place.
@@ -7635,6 +8271,11 @@ describe("ReviewQueue: a curator draft in Learnings", () => {
     useStore.setState({ reviewWork: {} });
     resetReviewWork();
     window.history.replaceState(null, "", QUEUE);
+    // The tests switch between the draft, its open report and a pending conflict.
+    vi.mocked(readReviewWork)
+      .mockReset()
+      .mockResolvedValue(counted({ conflict: 1, learning: 1, report: 1 }));
+    vi.mocked(countSuggestions).mockReset().mockResolvedValue({ links: 0, entities: 0 });
     for (const mock of [listConflicts, listLearnings, listAutoResolved, curatorStatus, reviewLearning])
       vi.mocked(mock).mockReset();
     vi.mocked(confirmAction).mockClear();

@@ -50,7 +50,9 @@ def _agent(url: str) -> Agent:
 async def exercise(url: str) -> str:
     """Write and find a memory, ingest the Word file; the ingestion's id."""
     async with _agent(url) as agent:
-        await agent.memory.set("deploy_window", "Deploys run on Tuesday and Thursday only.")
+        await agent.memory.set(  # waits for the vector the search reads
+            "deploy_window", "Deploys run on Tuesday and Thursday only.", wait_for_verdict=True
+        )
         hits = await agent.memory.search("which days do deploys run")
         assert [h.memory_key for h in hits][:1] == ["deploy_window"], hits
         status = await agent.knowledge.ingest_file(DOCUMENT, timeout_s=300)
@@ -72,8 +74,11 @@ async def exercise_copy(url: str, ingestion_id: str) -> None:
 async def exercise_pair(first: str, second: str) -> None:
     """Each of two Lites finds the memory written to it, and not the other's."""
     async with _agent(first) as one, _agent(second) as two:
-        await one.memory.set("harbour_rule", "Boats leave the harbour before the tide turns.")
-        await two.memory.set("orchard_rule", "Apples in the orchard are picked in October.")
+        for lite, key, rule in (
+            (one, "harbour_rule", "Boats leave the harbour before the tide turns."),
+            (two, "orchard_rule", "Apples in the orchard are picked in October."),
+        ):
+            await lite.memory.set(key, rule, wait_for_verdict=True)
         own = [h.memory_key for h in await one.memory.search("when do boats leave the harbour")]
         assert own[:1] == ["harbour_rule"] and "orchard_rule" not in own, own
         other = [h.memory_key for h in await two.memory.search("when do boats leave the harbour")]

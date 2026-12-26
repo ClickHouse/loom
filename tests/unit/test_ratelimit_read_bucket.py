@@ -196,6 +196,7 @@ _UNMARKED_READS = frozenset(
         "knowledge.corrections.list",
         "knowledge.gaps.list",
         "knowledge.query_history.list",
+        "knowledge.source.locate",
         "knowledge.source.push_status",
         "knowledge.source.worker_assign_preview",
         "knowledge.source.worker_profiles",
@@ -223,11 +224,11 @@ def test_knowledge_reads_draw_from_their_own_bucket() -> None:
     grep, which scans the text of the documents of the namespaces it names) draws on
     knowledge.read, the reports list among them, and so do the reads `_UNMARKED_READS`
     names: the suites reads, the gaps, query-history and worker-profile listings, a
-    source's push status, the assignment preview and the access explainer (admin floor),
-    and the corrections reads and a worker account's listing (writer floor). Every other
-    knowledge op stays in knowledge.add, knowledge.dedup_list among them (it reads the
-    whole namespace): a new read the set does not name fails here, not in production as
-    a read that spends the write bucket."""
+    source's push status, the assignment preview, the access explainer and the link check
+    (admin floor), and the corrections reads and a worker account's listing (writer
+    floor). Every other knowledge op stays in knowledge.add, knowledge.dedup_list among
+    them (it reads the whole namespace): a new read the set does not name fails here, not
+    in production as a read that spends the write bucket."""
     for op in ALL_OPERATIONS:
         if not op.name.startswith("knowledge.") or op.name in (
             "knowledge.search",
@@ -236,6 +237,7 @@ def test_knowledge_reads_draw_from_their_own_bucket() -> None:
             "knowledge.source.worker.claim",
             "knowledge.source.worker.commit",
             "knowledge.source.worker.put",
+            "knowledge.source.worker.put_batch",
             "knowledge.source.worker.put_identities",
             "knowledge.source.worker.renew",
             "knowledge.source.worker.stored",

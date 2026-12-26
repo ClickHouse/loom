@@ -193,3 +193,25 @@ async def test_recall_rejects_a_foreign_cursor(ch: _CH) -> None:
             _inp(query="six flags", order="recent", cursor="not-a-cursor!")
         )
     assert ei.value.detail["code"] == "BAD_CURSOR"
+
+
+@pytest.mark.asyncio
+async def test_each_turn_names_the_class_its_copy_was_kept_under(ch: _CH) -> None:
+    classes = ["imported", "external", "", "unknown", "extracted"]
+    ch.rows = [
+        {**_turn(i, f"2024-01-{24 - i:02d} 10:00:00", f"turn {i} six flags"), "source_class": c}
+        for i, c in enumerate(classes)
+    ]
+    ch.total = len(classes)
+    out = await h.handle_memory_recall(_inp(query="six flags", order="recent", top_k=5))
+    # A copied turn names its class; a turn kept with no class reads as copied; a turn
+    # Loom extracted itself names none.
+    assert [t.source_class for t in out.turns] == [
+        "imported",
+        "external",
+        "imported",
+        "imported",
+        "",
+    ]
+    page_sql = ch.calls[0][0]
+    assert "source_class" in page_sql

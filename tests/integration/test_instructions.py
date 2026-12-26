@@ -173,7 +173,7 @@ def test_sync_hides_with_header_only(control_plane_url: str, mint_test_token: An
     org, ns = unique_org("instructions-hide"), f"app-{uuid.uuid4().hex[:6]}"
     repo = _Repo(control_plane_url, mint_test_token, org, uuid.uuid4().hex[:10])
     key, path = "conventions/format", "src/widgets/app.py"
-    written = repo.remember(ns, key, files=[path])
+    written = repo.remember(ns, key, files=[path], wait_for_verdict=True)  # searched below
     text = f"Run the formatter before each commit ({key})."
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
     repo.sync_until_present(writer, [ns], [_marker(written)], loaded_by=("claude-code",))

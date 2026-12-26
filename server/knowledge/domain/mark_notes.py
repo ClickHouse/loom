@@ -883,6 +883,15 @@ REFUSALS: dict[str, str] = {
         "The record is stored; its finding link was not written. Write the record again to "
         "link it, or to read why the link is refused."
     ),
+    # The same, attesting a mail source's mailbox or acknowledging its wide credential.
+    "attestation_person_only": (
+        "Only a person admin can attest a mailbox or acknowledge a wide credential, over "
+        "HTTP, with `--attest-mailbox MAILBOX PURPOSE OWNER` or "
+        "`--acknowledge-wide-credential`: on `loom knowledge source update --namespace <ns> "
+        "--name <source>` for a registered source, and on `loom knowledge source assign` or "
+        "in the dashboard (Add a source, then a worker subject's connection, then Mailbox or "
+        "list archive) for a new one. Tell the user."
+    ),
     # The same, publishing or rejecting a document draft.
     "draft_person_only": (
         "Document drafts are published or rejected by a person. Tell the user; a person can "
@@ -1730,10 +1739,10 @@ def fenced_decisions(mark: ServedMark) -> ServedMark:
     """`mark` with what its parts' decisions quote (`_decision_lead`: the scenario, the
     outcome and the realized one, the successor's scenario and outcome) fenced as data on
     the line (`prompt_fence.fenced_line`), for lines a client pastes into a prompt as
-    served: a decision's record keeps no class, and any of it may be copied, so its text
-    is fenced whatever the class, as the answer's `decision` fields are
-    (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`). `UNREADABLE_SCENARIO` is Loom's
-    and stays. The same mark when no part quotes any."""
+    served: a mark reads a decision's text from its record without the record's class,
+    and any of it may be copied, so its text is fenced whatever the class, as the answer's
+    `decision` fields are (`prompt_fence.UNTRUSTED_ANY_CLASS_FIELDS_UNDER`).
+    `UNREADABLE_SCENARIO` is Loom's and stays. The same mark when no part quotes any."""
     parts = tuple(_fenced_part(p) for p in mark.parts)
     if all(a is b for a, b in zip(parts, mark.parts, strict=True)):
         return mark

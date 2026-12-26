@@ -44,7 +44,8 @@ from server.core.background import detached_task
 
 # How long the call that starts a read waits for it while the copy in hand can answer.
 # The wait serves a call in a quiet process a copy about `refresh_s` old while the store
-# answers, not one up to `max_stale_s` old.
+# answers, not one up to `max_stale_s` old. The read of an org's namespace classifications
+# counts it from the read's start for every call (`namespace_classification._young`).
 # not a setting: it bounds one call's wait and delays no change, since the read keeps
 # its statements' own deadlines
 STAND_IN_WAIT_S = 5.0

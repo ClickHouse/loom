@@ -37,6 +37,7 @@ describe("LoomMemoryStore (Strands adapter)", () => {
       memory_type: "semantic",
       user_id: "u1",
       tags: ["customer", "kind:preference", "source:chat"],
+      wait_for_verdict: true,
     });
   });
 

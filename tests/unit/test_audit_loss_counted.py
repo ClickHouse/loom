@@ -134,6 +134,7 @@ async def _set_receipt(ch: Any = None) -> None:
         source_class="first_party",
         verdict="clear",
         actor="user:ann",
+        memory_row={},
     )
 
 

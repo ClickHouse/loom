@@ -30,6 +30,7 @@ from typing import Any, get_args
 
 from pydantic import BaseModel
 
+from server.code.api.models_search import CodeSearchOutput
 from server.core import request_work
 from server.core.ifc import DEFAULT_LABEL, UNTRUSTED_CLASSES
 from server.core.invisible_chars import json_literal
@@ -217,7 +218,8 @@ def tool_text(output_model: Any, leaned: Any) -> str:
     itself, as `structuredContent` carries it, except what renders as nothing or breaks a
     line (`json_literal`)."""
     fenced, count = prompt_fence.fence_untrusted(leaned, prompt_fence.new_nonce())
-    text = json_literal(fenced, default=str)
+    separators = (",", ":") if output_model is CodeSearchOutput else None
+    text = json_literal(fenced, default=str, separators=separators)
     name = coverage_field(output_model)
     block = leaned.get(name) if name and isinstance(leaned, dict) else None
     summary = block.get("summary") if isinstance(block, dict) else None
@@ -601,6 +603,12 @@ def lean_dupcheck(payload: Any) -> Any:
 # `memory_type`, dates that say WHEN the fact holds, and the key and excerpt
 # (the answer).
 SEARCH_HIT_DROP: frozenset[str] = frozenset({"similarity", "status", "source_class", "version"})
+# The values of those a hit keeps: the class `fence_structured` fences a copied hit by, and
+# the status of a replaced fact, which stands when its successor could not be read.
+SEARCH_HIT_SAID: Mapping[str, frozenset[str]] = {
+    "source_class": UNTRUSTED_CLASSES,
+    "status": frozenset({"superseded"}),
+}
 # What a memory hit of a search at another time keeps beside the rest: the version
 # served, when it was recorded, what happened to the key since, how its similarity was
 # measured and why a hit has no text. An absent value is kept: it is part of the answer.
@@ -639,9 +647,8 @@ def _explained_search(payload: dict[str, Any], why: Callable[[dict[str, Any]], s
 # / `"unit"` keep the tags, `"none"` drops the chunk text too. The chunk text
 # itself stays whole by default: a 300-char window lost the answer in 30% of
 # relevant hits, and the best window policy saved less than the follow-up
-# knowledge.get it forced would cost. `_meta` repeats the hit's label, which the tool
-# result's own `_meta` carries outside the model's text (`result_labels`).
-KNOWLEDGE_HIT_DROP: tuple[str, ...] = ("score", "source", "_meta")
+# knowledge.get it forced would cost.
+KNOWLEDGE_HIT_DROP: tuple[str, ...] = ("score", "source")
 
 # The evidence values of a document hit that say no more than their documented default
 # (docs/reference/read-envelope.md#evidence-fields): a passage a search found, from a
@@ -875,8 +882,10 @@ def lean_knowledge_hits(
     reads_by_address: bool = True,
 ) -> None:
     """Trim loom_search's knowledge hits in place. A hit is trimmed by `lean_document_hit`
-    unless the call is `explained` (`reads_by_address` false keeps its default `next`),
-    and keeps its namespace unless that is `home_ns` and the hit keeps a `next`. A label
+    (`reads_by_address` false keeps its default `next`), its `_meta` among what it leaves
+    out; an `explained` call's hit keeps its evidence and label fields and leaves out its
+    `_meta` alone, whose label the tool result's `_meta` carries (`result_labels`). A hit
+    keeps its namespace unless that is `home_ns` and the hit keeps a `next`. A label
     every hit carries is stated once on the section (`factor_label`)."""
     if not isinstance(section, dict):
         return
@@ -884,7 +893,9 @@ def lean_knowledge_hits(
     for h in section.get("results") or []:
         if not isinstance(h, dict):
             continue
-        if not explained:
+        if explained:
+            h.pop("_meta", None)
+        else:
             lean_document_hit(h, reads_by_address=reads_by_address)
         for k in KNOWLEDGE_HIT_DROP:
             h.pop(k, None)
@@ -961,8 +972,8 @@ def lean_search_result(
     reads_by_address: bool = True,
 ) -> Any:
     """`lean_result` for `loom_search`: the structured memory hits drop
-    `similarity` (rank_score carries the order), `status` (always active on a
-    served row), `source_class` (kept on a hit copied from outside Loom, whose text
+    `similarity` (rank_score carries the order), `status` (kept on a
+    replaced fact), `source_class` (kept on a hit copied from outside Loom, whose text
     `fence_structured` fences by it), `version` (a write receipt, not a read),
     `created_at` when the row carries a `valid_at` or `temporal_anchor` and no
     `code_state` (the day a memory that names code was written), `user_id` when
@@ -1018,8 +1029,7 @@ def lean_search_result(
         if not isinstance(h, dict):
             continue
         for k in SEARCH_HIT_DROP:
-            # A hit copied from outside Loom keeps the class `fence_structured` reads.
-            if k != "source_class" or h.get(k) not in UNTRUSTED_CLASSES:
+            if h.get(k) not in SEARCH_HIT_SAID.get(k, ()):
                 h.pop(k, None)
         if not explain:
             lean_decision(h)

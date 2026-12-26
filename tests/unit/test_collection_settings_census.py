@@ -38,6 +38,7 @@ SHARED_FIELDS: dict[str, str] = {
     "attribution_opt_out_add": "attribution_opt_out",
     "attribution_opt_out_remove": "attribution_opt_out",
     "facet_person_grouping": "facet_person_grouping",
+    "assistant_default_namespaces": "assistant_default_namespaces",
     # read back at the top level too, and set by its own row
     "label_person_writes": "label_person_writes",
     **{f: f"label_settings.{f}" for f in LABEL_FIELDS if f != "label_person_writes"},
@@ -49,6 +50,9 @@ NAMESPACE_ONLY: dict[str, str] = {
     "classification": "restricts a registered namespace to a token that names it and a direct "
     "grant of the caller's own; a collection is admitted by its grants alone, before the "
     "restricted gate (authz.check_authorized), and namespace.register refuses its name",
+    "expected_owner_email": "only namespace.register can transfer a namespace to a new owner",
+    "writer_proposals": "only a memory namespace accepts proposals to its shared memory "
+    "under namespace.register's rule for writers and agents",
     "memory_protection": "memories in a collection, a personal one's chat memories included, "
     "are not protected: protection is a memory namespace's person rule beside the review rule "
     "(namespace.PERSON_RULES), which a collection does not take, set only by "

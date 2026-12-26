@@ -10,10 +10,12 @@ be read. The legs run at once through the broker, best ranked first, at most
 `knowledge_live_search_max_sources` of them; the rest are not run and read `skipped:
 source_limit`. Each leg reads at most its share of the search's row budget, the smaller of
 `top_k` and `knowledge_live_search_max_hits`, and the rows fill the budget leg by leg;
-the connected sources' search has its own cap and budget. One window, taken before the
-live sources are read, bounds the whole search. The words are every searcher's, so an
-error the target answers with, a code or a SQLSTATE, is that search's own and never opens
-the breaker that the source's operations share.
+the connected sources' search has its own cap and budget. The leg of a source held for its
+environment tier (`registration_tiers.held`) is not run either and reads `unavailable:
+tier_mismatch`: it takes no place under the cap and no share of the budget. One window,
+taken before the live sources are read, bounds the whole search. The words are every
+searcher's, so an error the target answers with, a code or a SQLSTATE, is that search's
+own and never opens the breaker that the source's operations share.
 
 A row is served only with an id and an http or https URL, within the hit bounds of
 `cards`; any other is dropped and counted in the leg's `withheld.unplaceable`, so no
@@ -27,7 +29,6 @@ from __future__ import annotations
 
 import asyncio
 import functools
-import json
 import math
 import time
 from collections.abc import Mapping, Sequence
@@ -41,12 +42,12 @@ from server.core.background import bounded_gather, gather_or_cancel
 from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.read_envelope import SERVED_STATES
-from server.live.app import broker, engines, registrations
+from server.live.app import broker, engines, registration_tiers, registrations
 from server.live.app.reach import LiveReach
 from server.live.domain import cards
+from server.live.domain.jsonrows import value_text
 from server.live.domain.model import (
     EngineAnswer,
-    JsonValue,
     Leg,
     LegContext,
     LegFailure,
@@ -88,8 +89,11 @@ async def _searched(runner: Runner, leg: Leg, ctx: LegContext, /) -> EngineAnswe
 def _leg(
     reg: Registration, op: Operation, params: Mapping[str, Any], runner: Runner, *, bodies: bool
 ) -> Leg:
-    """The leg of `op`'s search, run by `runner` through `_searched`, reading the hit
-    columns, and the excerpt when `bodies` asks for it and `op` answers one."""
+    """The leg of `op`'s search, run by `runner` through `_searched`, reading its hit
+    columns (`cards.hit_columns`) as id, title and url, in that order, then the excerpt
+    when `bodies` asks for it and `op` answers one: the order `rows_to_hits` reads."""
+    hit = cards.hit_columns(op)
+    assert hit is not None  # only an operation that joins a search has a leg
     excerpt = bodies and any(name == cards.EXCERPT_COLUMN for name, _ in op.columns)
     return Leg(
         id=f"live:{reg.namespace}/{reg.source_name}",
@@ -98,7 +102,7 @@ def _leg(
         runner=functools.partial(_searched, runner),
         operation=op,
         params=params,
-        fields=(*cards.SEARCH_COLUMNS, cards.EXCERPT_COLUMN) if excerpt else cards.SEARCH_COLUMNS,
+        fields=(*hit, cards.EXCERPT_COLUMN) if excerpt else hit,
     )
 
 
@@ -156,10 +160,11 @@ async def search(
     bodies: bool = True,
 ) -> tuple[list[LiveRowHit], list[LegResult]]:
     """The rows the live sources of `namespaces` answer `query` with, at most `top_k` and
-    `knowledge_live_search_max_hits`, and each leg as served, best ranked first; ([], [])
-    when the caller reaches no search operation. Choosing the legs and running them share
-    one window, `deadline_s` (default `knowledge_live_search_timeout_s`): `TimeoutError`
-    when it ends before the legs are chosen. Without `bodies` no excerpt is read."""
+    `knowledge_live_search_max_hits`, and each leg as served: those run and those past the
+    source cap, best ranked first, then those held for their tier; ([], []) when the caller
+    reaches no search operation. Choosing the legs and running them share one window,
+    `deadline_s` (default `knowledge_live_search_timeout_s`): `TimeoutError` when it ends
+    before the legs are chosen. Without `bodies` no excerpt is read."""
     reach = broker.request_reach(current_auth())
     if reach.unreadable or reach.org != org:
         return [], []
@@ -170,12 +175,22 @@ async def search(
         legs = await search_legs(org, namespaces, query, reach, bodies=bodies)
     if not legs:
         return [], []
+    # A source held for its tier serves nothing, so it leaves the cap and the budget to
+    # those that serve.
+    held: list[LegResult] = []
+    serving: list[Leg] = []
+    for leg in legs:
+        if registration_tiers.held(leg.registration):
+            held.append(broker.not_run(leg, "unavailable", "tier_mismatch"))
+        else:
+            serving.append(leg)
     limit = settings.knowledge_live_search_max_sources
     budget = min(top_k, settings.knowledge_live_search_max_hits)
-    share = math.ceil(budget / min(len(legs), limit))
-    legs = [replace(leg, max_rows=share) for leg in legs]
-    results = await broker.run(legs[:limit], deadline, reach)
-    results.extend(broker.not_run(leg, "skipped", "source_limit") for leg in legs[limit:])
+    share = math.ceil(budget / max(1, min(len(serving), limit)))
+    serving = [replace(leg, max_rows=share) for leg in serving]
+    results = await broker.run(serving[:limit], deadline, reach) if serving else []
+    results.extend(broker.not_run(leg, "skipped", "source_limit") for leg in serving[limit:])
+    results.extend(held)
     return _fill(results, budget)
 
 
@@ -204,20 +219,18 @@ def _fill(results: Sequence[LegResult], budget: int) -> tuple[list[LiveRowHit], 
 def rows_to_hits(result: LegResult) -> tuple[list[LiveRowHit], int]:
     """The rows of a search leg as hits, in order, and how many were dropped: a row whose
     id is empty or longer than `cards.HIT_ID_MAX`, or whose URL is not an http or https
-    URL (`linkable`). A title is cut to `cards.HIT_TITLE_MAX` characters and the excerpt to
-    `cards.HIT_EXCERPT_MAX`."""
+    URL (`linkable`). Each row holds the id, the title and the url, then the excerpt when
+    the leg read one (`_leg`). A title is cut to `cards.HIT_TITLE_MAX` characters and the
+    excerpt to `cards.HIT_EXCERPT_MAX`."""
     from server.memory.api.models_loom_search import LiveRowHit
 
     table = result.table
     if table is None:
         return [], 0
-    at = {name: i for i, (name, _) in enumerate(table.columns)}
-    id_at, title_at, url_at = (at[c] for c in cards.SEARCH_COLUMNS)
-    excerpt_at = at.get(cards.EXCERPT_COLUMN)
     address = f"{result.namespace}/{result.source_name}/{result.operation_id}"
     hits: list[LiveRowHit] = []
     for row in table.rows:
-        row_id, url = _text(row[id_at]), _text(row[url_at])
+        row_id, title, url, *excerpt = map(value_text, row)
         if not 0 < len(row_id) <= cards.HIT_ID_MAX or not linkable(url):
             continue
         hits.append(
@@ -226,21 +239,12 @@ def rows_to_hits(result: LegResult) -> tuple[list[LiveRowHit], int]:
                 namespace=result.namespace,
                 source=result.source_name,
                 id=row_id,
-                title=_text(row[title_at])[: cards.HIT_TITLE_MAX],
+                title=title[: cards.HIT_TITLE_MAX],
                 url=url,
-                content=_text(row[excerpt_at])[: cards.HIT_EXCERPT_MAX]
-                if excerpt_at is not None
-                else "",
+                content=excerpt[0][: cards.HIT_EXCERPT_MAX] if excerpt else "",
             )
         )
     return hits, len(table.rows) - len(hits)
-
-
-def _text(value: JsonValue) -> str:
-    """A row value as a hit's text: a string as it is, null as "", any other as JSON."""
-    if isinstance(value, str):
-        return value
-    return "" if value is None else json.dumps(value, ensure_ascii=False)
 
 
 def linkable(url: str) -> bool:

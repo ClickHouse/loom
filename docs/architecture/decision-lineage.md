@@ -613,8 +613,11 @@ release decides.
 `loom.document_removals` holds one record per address and removal: the address and the
 sha256 of it, the document's `doc_id`, the kind (`privacy` or `restorable`), the cause,
 the state, the source's name, the item's type and time, the numbers of the holds that
-deferred it, the change, rule and pass that wrote it, and how the removal was decided
-(below). No title and no text. A record
+deferred it, the change, rule and pass that wrote it, how the removal was decided
+(below), and on a privacy record written `removed` the version of the head its removal
+read (`removed_version`; 0 when it read none, and on every other record). No title and no
+text. After a restore, `loom reconcile` compares a document head with that version
+([restoring one store](../operations/backup-and-recovery.md#restoring-one-store)). A record
 moves `candidate` to `removed` to `purged`, `candidate` to `cancelled`, and from an open
 state or `removed` to `deferred` while a hold covers its document; `set_state` refuses
 any other move before it writes, and writes only a record still stored in the state it
@@ -667,8 +670,8 @@ live document through the document funnel (`knowledge.bulk_delete`'s path, revie
 `internal:privacy-removal`, which no review policy refuses), so a removal that stops
 between the two leaves a record the purge finds. Under the Postgres authority the removal
 first asks, in the read a list delete uses, whether an address of the call (one it was
-given, or the live summary a recording's transcript takes with it) has a head above the
-row it read of it, or a head and no row. With one, the whole call is refused
+given, or the summary's address of a recording's transcript it was given) has a head
+above the row it read of it, or a head and no row. With one, the whole call is refused
 with 409 (`HeadMoved`) before it writes a record, a tombstone or an audit row
 ([storage authority](storage-authority.md#knowledge-documents)). It writes one
 `knowledge.document.removed` or `knowledge.document.deferred` audit row per document,
@@ -717,7 +720,10 @@ that fits one form field:
    follows. A head that transaction locks and the floors did not account for (live, or
    written since the read) keeps its revision and what is newer
    (`pg_documents.locked_floors`), and the transaction answers its address as written
-   since. A finished job goes only if it was created before the removal.
+   since. On a whole purge a job created before the removal goes, open or finished, and
+   a run of a deleted job stops at its next read or save of it; the per-item labels'
+   references to the address go too, each item set that held one retired in the same
+   statement (step 6).
 2. The chunks, then their postings.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
@@ -727,8 +733,14 @@ that fits one form field:
    value, preview or placeholder positions: the decision outlives the versions it was made
    on, and none of their text stays.
 6. On a whole purge only, the tables without a revision column: ingestions, marks, links,
-   drafts and the decision proposals that quote the document, whichever namespace holds
-   their decision. None of an address written since the read: one the Postgres transaction
+   drafts, the decision proposals that quote the document, whichever namespace holds
+   their decision, and the per-item labels' references to it (`loom.label_item_sets`, by
+   its mirror). Each item set that held the document is first retired by a waited insert
+   of its retired row, and only those sets lose the item, so an item set first stored
+   since the read keeps it until the next pass. A retired set reads for nobody, even once
+   a document is written at the address again and a write cites it: that write stores its
+   items under another id ([labels](labels.md#per-item-entries)).
+   None of an address written since the read: one the Postgres transaction
    answered, or one with a `loom.documents` row step 0 did not see (checked just before,
    with sequential consistency). Of the ingestion jobs and drafts, which a new write at
    the address reaches before any `loom.documents` row (a re-upload, a draft of a new
@@ -741,12 +753,13 @@ that fits one form field:
 8. `loom.documents` last, so a retry before it still finds every key.
 
 An address the read found no head and no row of (an earlier pass deleted them and left a
-mark or an open job) keeps the whole floor: a write over no head numbers revision 1, like
-the rows a purge may have left, so no revision tells them apart. When the Postgres
-transaction finds it written, every floor of it drops to 0 and no later step names it.
-Otherwise its `loom.documents` delete is skipped when the check before step 6 finds it
-written since, and a write that lands after the transaction, or under the ClickHouse
-authority after the read, can lose its chunks and parses until it is written again.
+mark or a row a run in flight wrote after its step) keeps the whole floor: a write over
+no head numbers revision 1, like the rows a purge may have left, so no revision tells
+them apart. When the Postgres transaction finds it written, every floor of it drops to 0
+and no later step names it. Otherwise its `loom.documents` delete is skipped when the
+check before step 6 finds it written since, and a write that lands after the
+transaction, or under the ClickHouse authority after the read, can lose its chunks and
+parses until it is written again.
 
 Under the ClickHouse authority, a `loom authority migrate` pre-copy holds the documents'
 heads and dataset catalog too: after its deletes, a purge that named an address takes its
@@ -1036,15 +1049,77 @@ agent, for the decision maker only). A read (`decision_people.read_people`) serv
 decision maker equal to the extractor (`loom-decisions`) as no one, one equal to the
 writing agent with no stored basis as `self`, and a ref it cannot parse as the name alone.
 
+`decision.record` stores the decision maker it is sent (the calling agent when none), the
+owner and the due date, each with the basis `decision_people.record_basis` gives: `self`
+for a decision maker that is the calling agent, the writing principal or one the server
+proved (`question.answer`'s answerer, an in-session answer's person), `reviewed` for a
+field a person sends from their own session, `stated` for one the call's evidence states,
+else `asserted`. It stores a decision maker or owner the call sent with the person keys
+of the person the value names verifiably (`decision_people_resolve.identify_sent`): an
+email an account holds verified (`person_identity.identify_principal`), or a person
+address whose record the caller reads (`person_identity.keys_of_address`), at most 16
+keys each. Any other value, an email no account holds verified included, is stored as a
+name with no keys, so a caller cannot link a decision to a person by typing a name, and a
+failed lookup stores the name too and notes `decision_people: person_unread`. The row's
+people tags are those keys. `memory.get` and `memory.get_by_id` serve a decision's people
+fields from its active record, one read per namespace of the page
+(`decision_trust.trust_fields`), as the decision rows serve them. Each read serves a
+keyed person's address as the reader's own reach resolves it
+(`person_identity.addresses`, through `decision_people_resolve.served_addresses`), in one
+lookup for the page that makes no read when no person of the page holds keys; a failed
+lookup serves no address and notes `decision_people: person_unread`. The answer of
+`decision.record` also names, in `people.unlinked`, the persons stored as a name alone.
+
+The evidence check (`server/memory/app/decision_evidence.py`) runs before the call reads
+the decision or writes anything, once the decision's fields pass the blacklist. It reads
+each reference's document as `knowledge.get` serves it: the namespace's own head the
+request's label scope admits, under the namespace or its derived shadow
+(`source_claims.served_documents`), else the copy in one of its mirrors the caller's
+access list admits now (`source_documents.admitted_copies`). It reads the turn map and
+the text at the revision found, as the review queue does (`discussion_reads`), and a
+copy's as `source_documents.get` reads its text: as private work
+(`server.core.diagnostics.private_work`), with sequential consistency, so the replica
+answers the revision the admission read. Of each document it reads the turn and its
+neighbours or the turns within 30 seconds of an offset, at most 6,000 characters of them,
+the named turn or those said across the offset kept first, and makes one model call
+(stage `decision_evidence`) bounded at 10 seconds that quotes the words stating each
+field, as private work once the request planned a mirror read, as `knowledge.synthesize`
+calls a model. Each document whose turns were read is noted as the request's read, with
+its revision and label columns and a mirrored copy as a served item
+(`read_receipts.note_document`), so the run's record holds them beside the call's own
+namespace. A quote counts only when it is found in the window, holds at least 12
+characters and a word beyond the value and the turns' speaker labels, and names the
+field's value. A namespace whose read check cannot run, like a mirror's admission that
+cannot be checked, leaves the evidence unread, so a reference the caller can read is
+never dropped unsaid.
+
+The row writer of every decision write (`_write_decision`, behind `decision.record`,
+`decision.outcome` and a `decision.review` correction) drops every tag under the two
+people prefixes that its caller passes, in any case, adds the people tags of the record
+it writes, and writes them as the row's owner of those prefixes
+(`record_kinds.state_writer`), so they replace the stored row's. Once every live server
+runs the revision migration (`decision_gates.revision_ready`), it stamps the record's
+`revision`: the key's ordinal plus one, read from the record history
+(`records.held_decision_record_history`) with sequential consistency before the row
+write, which adds no record, so a read that fails writes nothing. A build before it
+writes a record with no revision, or with the revision of the record it replaces, so no
+key holds a stamp beside such a build. Nothing serializes two writes at one key, since
+`decision.record` takes no lease per key: two that read the same ordinal both stamp it
+plus one, so two records share a revision and the key's revision rises by one for both.
+Its readers stay right: the second write still moves the newest record version, which the
+key's state fingerprint holds, and a document's decision mark is decided by the claims
+and outcome digests (`decision_marks.classify`), not by the revision.
+
 Two reads serve every consumer, each as a decision statement (`ch.decision_reads`):
 
-- `decision_versions_read.versions` answers every version of a key held by an active
-  record, oldest first, keys in batches of 1,000: its texts, its people fields, its edges
-  (those whose `record_ids` or quotes name it; an edge that names none supports the active
+- `decision_versions_read.versions` answers, for each writer holding an active record of
+  a key, every version of that writer's decision at the key, under its decision key,
+  oldest first, keys in batches of 1,000: its texts, its people fields, its edges (those
+  whose `record_ids` or quotes name it; an edge that names none supports the active
   version) and the memory versions that hold its text (every one stating it, and the one
   written with its record when no record states that one,
   `redaction_lineage.versions_of_records`, over every version its writer holds of the
-  key), and optionally the key's pending proposals after them.
+  key), and optionally that writer's pending proposals at the key after them.
 - `decision_people_read.naming` answers the decision keys of some namespaces whose rows
   not deleted carry a people tag of any of a set of person keys, with the fields that
   matched, by `(namespace, key)` after a keyset cursor, served by the `tags_skip` bloom

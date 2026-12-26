@@ -32,6 +32,9 @@ class EvidenceInput:
     metadata: dict[str, Any] | None = None
     # Whom the turn belongs to (`session_owner()`), which session reach compares; '' is nobody's.
     writer: str = ""
+    # How the turn entered Loom (`provenance.SOURCE_CLASSES`): the class its request's
+    # write takes, which a read fences the turn by; '' names none and reads as copied.
+    source_class: str = ""
 
 
 @dataclass(frozen=True)
@@ -83,6 +86,7 @@ async def write_evidence_rows(
                 "metadata": metadata_json,
                 "tombstoned_at": None,
                 "writer": item.writer,
+                "source_class": item.source_class,
             }
         )
         out.append(EvidenceRow(evidence_id=evidence_id, content_sha256=content_sha))

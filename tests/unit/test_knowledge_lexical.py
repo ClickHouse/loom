@@ -104,7 +104,9 @@ async def test_lexical_search_sql_shape_and_cold_corpus_short_circuit() -> None:
 
     ch = Leg()
     hits = await lexical_search(_q(), ch=ch)
-    (sql, params), (row_sql, row_params) = ch.calls
+    (sql, params), *reads = ch.calls
+    [(row_sql, row_params)] = [c for c in reads if "FROM loom.chunks " in c[0]]
+    [(copy_sql, copy_params)] = [c for c in reads if "FROM loom.chunk_ivf " in c[0]]
     # token-based tf, as df is; the context and the text are split once and dl is
     # their word count
     assert sql.startswith(
@@ -126,12 +128,13 @@ async def test_lexical_search_sql_shape_and_cold_corpus_short_circuit() -> None:
     assert "cosineDistance" not in sql and "doc_superseded_at IS NULL" in sql
     assert params["toks"] == ["deploy", "rollback"] and params["idfs"] == [1.5, 2.5]
     assert params["avgdl"] == 120.0 and params["window"] == 10
-    # the row read: the hit's columns and the distance, at the ranked key, under the
-    # same filters
-    assert "cosineDistance(embedding, {q:Array(Float32)}) AS distance" in row_sql
+    # the row read: the hit's columns at the ranked key, under the same filters; the
+    # distance is read from the key's copy row, which holds the chunk's vector
+    assert "cosineDistance" not in row_sql
     assert "doc_superseded_at IS NULL" in row_sql
     assert "(namespace, source_uri, chunk_idx, doc_version) IN {keys:" in row_sql
-    assert row_params["keys"] == [("ns", "kb://a", 2, 7)]
+    assert row_params["keys"] == copy_params["keys"] == [("ns", "kb://a", 2, 7)]
+    assert "cosineDistance(embedding, {q:Array(Float32)}) AS distance" in copy_sql
     assert hits[0].lexical_score == 3.2 and hits[0].score == 3.2 and hits[0].section == "Ops"
     assert hits[0].context == "Ops"  # the stored context rides the hit, for a reranker
     assert hits[0].distance == 0.4  # the lexical leg carries the cosine too

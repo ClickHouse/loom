@@ -47,7 +47,8 @@ from server.memory.api.models_records import (
 )
 from server.memory.api.models_temporal import MemoryHistoryInput
 from server.memory.app import consolidate, curation, handlers, labels, promote, records, update
-from server.memory.app.write import SUPERSEDED_TRACE, handle_memory_set
+from server.memory.app.labels import SUPERSEDED_TRACE
+from server.memory.app.write import handle_memory_set
 from server.memory.domain.labels import LabelSet
 from tests.integration._consolidation import VALUES, MergeModel, merge_answer
 from tests.integration._eventually import eventually

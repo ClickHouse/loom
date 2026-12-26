@@ -1,8 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { ARCHIVE_SOURCE, installApi, routeArchiveImports, warmUp } from "./fixtures";
 
-// Every route has a budget. One parametrized test over every dashboard route in ROUTES with
-// the default fixtures at 4x CPU: the page paints (a heading in the shell's <main>), its largest
+// Each route in `ROUTES` has a budget. One parametrized test over them with the default
+// fixtures at 4x CPU: the page paints (a heading in the shell's <main>), its largest
 // contentful paint and its long tasks stay under budget, and its reads stay one per
 // question. The budgets are set for CI's slower runners — they catch a doubling, not a
 // drift (the drift shows in the ui.vitals rows).
@@ -11,22 +11,23 @@ test.beforeAll(({ browser }, testInfo) => warmUp(browser, testInfo));
 
 const LCP_BUDGET_MS = 2000;
 const LONG_TASK_BUDGET_MS = 1500;
-// Every route makes 12 reads besides its own: the shell's health, whoami, the caller's
+// Every route makes 13 reads besides its own: the shell's health, whoami, the caller's
 // namespaces and, for an org or platform admin, the org's namespaces (`namespace.list`),
-// the header's grants and task counts, and the sidebar's badges (the review counts, two
-// calls since one names at most 20 kinds, the budget, the new clients, whether the namespace
-// holds a watched edge, and the Runs badge). The most a route reads is 16 times, four of
-// them its own: Usage reads that many. The budget is that ceiling, so one more read on it
-// fails here.
-const CALL_BUDGET = 16;
-// An empty Documents page reads 17 times: it also reads the kinds of file the server takes
+// the header's grants, task counts and, for an org or platform admin in its own org, the
+// org's request alerts (`admin/requests.alerts`), and the sidebar's badges (the review
+// counts, two calls since one names at most 20 kinds, the budget, the new clients, whether
+// the namespace holds a watched edge, and the Runs badge). The most a route outside
+// `ROUTE_CALL_BUDGET` reads is 17 times, four of them its own: Usage and Health read that
+// many. The budget is that ceiling, so one more read on it fails here.
+const CALL_BUDGET = 17;
+// An empty Documents page reads 18 times: it also reads the kinds of file the server takes
 // (`knowledge.formats`), which its text names. Its Sources panel open on the Live tab reads
 // once more, the live sources. The worker accounts wait for the Sources tab, but the
 // panel's list does not: that read draws the header's toggle that closes the panel, with
 // its count and marks, and the toggle hides until the list is read.
 const ROUTE_CALL_BUDGET: Record<string, number> = {
-  "/documents": 17,
-  "/library?sources=open&sources_tab=live": 18,
+  "/documents": 18,
+  "/library?sources=open&sources_tab=live": 19,
 };
 
 // A read a route makes exactly once on load: none means the page did not read what it

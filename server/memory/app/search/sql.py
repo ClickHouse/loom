@@ -1,5 +1,5 @@
-"""Statement builders for the additive pool arms (anchor pool, key match, digest
-descent): each arm's identity predicates and its statement text."""
+"""Statement builders for the additive pool arms (anchor pool, key match, replaced facts,
+digest descent): each arm's identity predicates and its statement text."""
 
 from __future__ import annotations
 
@@ -13,8 +13,10 @@ from server.memory.domain.search_sql import (
     agent_filter,
     agent_or_shared_predicate,
     attested_copy_sql,
+    entity_type_where,
     hard_tag_where,
 )
+from server.memory.domain.search_types import TypeNames
 from server.memory.domain.temporal_sql import served_status_sql
 
 # A memory key's parts as the key-match arm stems them: split at `_` and at the six ASCII
@@ -63,11 +65,14 @@ def _attested_where(input: Any, alias: str = "e") -> list[str]:
     return [attested_copy_sql(alias)]
 
 
-def _anchor_pool_where(input: Any, params: dict[str, Any], label: LabelScope) -> list[str]:
+def _anchor_pool_where(
+    input: Any, params: dict[str, Any], label: LabelScope, etype: TypeNames | None = None
+) -> list[str]:
     """Identity predicates of the entity/temporal anchor pool: the fact leg's identity (the
     namespace condition of `label`, the request's label scope), the query's embedding
-    model, the served statuses, the agent (own rows plus shared), the run and the request's
-    hard tag filter; the caller binds `model` and adds the anchor terms.
+    model, the served statuses, the agent (own rows plus shared), the run, the request's
+    hard tag filter and, under `entity_type`, the namespace's entity names `etype`
+    (`SearchQuery.entity_names`); the caller binds `model` and adds the anchor terms.
 
     Without them the pool would read past what every other leg serves: another run's trace on
     the strength of the entities it carried, a superseded version or an unapproved proposal,
@@ -88,8 +93,9 @@ def _anchor_pool_where(input: Any, params: dict[str, Any], label: LabelScope) ->
     if run_id:
         parts.append("e.run_id = {run_id:String}")
         params["run_id"] = run_id
-    # The hard tag filter the fact leg carries, on this leg too.
+    # The hard tag filter and entity names the fact leg carries, on this leg too.
     parts += hard_tag_where(input, params)
+    parts += entity_type_where(etype, params)
     return (
         parts
         + _attested_where(input)
@@ -114,7 +120,9 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
     returns the rows its codes kept: of rows that hold one value any number can be missing,
     wherever they rank, as on every codes-first read."""
     codes = codes_first_applies(table="loom.memory_embeddings")
-    settings_sql = vector_search_settings(limit=limit, quantized=codes)
+    settings_sql = vector_search_settings(
+        limit=limit, quantized=codes, table="loom.memory_embeddings"
+    )
     if not codes:
         return f"""
                 SELECT e.memory_key AS memory_key,
@@ -176,6 +184,29 @@ def anchor_pool_sql(where_sql: str, limit: int) -> str:
                 ORDER BY distance ASC, agent, user_id, session_id, memory_key
                 {settings_sql}
             """
+
+
+# What `key_match._key_match_hit` reads of a row of `loom.memory_embeddings AS e`; the query's
+# vector is bound as `qv`.
+_HIT_COLUMNS = """e.memory_key AS memory_key,
+               e.memory_type AS memory_type,
+               e.content_excerpt AS content_excerpt,
+               1.0 - cosineDistance(e.embedding, {qv:Array(Float32)}) AS similarity,
+               toString(coalesce(e.temporal_anchor, toDateTime(0))) AS temporal_anchor,
+               e.temporal_confidence AS temporal_confidence,
+               toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
+               e.agent AS agent,
+               e.user_id AS user_id,
+               e.session_id AS session_id,
+               e.namespace AS namespace,
+               e.version AS version,
+               e.status AS status,
+               e.content_sha256 AS content_sha256,
+               ifNull(e.source_resource_id, '') AS source_resource_id,
+               e.source_class AS source_class,
+               e.verified AS verified,
+               toString(e.created_at) AS created_at,
+               e.tags AS tags"""
 
 
 def key_match_precheck_sql(names: str) -> str:
@@ -240,25 +271,7 @@ def key_match_sql(where_sql: str, names: str) -> str:
     """
     return f"""
         WITH{_key_stats(names)}
-        SELECT e.memory_key AS memory_key,
-               e.memory_type AS memory_type,
-               e.content_excerpt AS content_excerpt,
-               1.0 - cosineDistance(e.embedding, {{qv:Array(Float32)}}) AS similarity,
-               toString(coalesce(e.temporal_anchor, toDateTime(0))) AS temporal_anchor,
-               e.temporal_confidence AS temporal_confidence,
-               toString(coalesce(e.valid_at, toDateTime(0))) AS valid_at,
-               e.agent AS agent,
-               e.user_id AS user_id,
-               e.session_id AS session_id,
-               e.namespace AS namespace,
-               e.version AS version,
-               e.status AS status,
-               e.content_sha256 AS content_sha256,
-               ifNull(e.source_resource_id, '') AS source_resource_id,
-               e.source_class AS source_class,
-               e.verified AS verified,
-               toString(e.created_at) AS created_at,
-               e.tags AS tags,
+        SELECT {_HIT_COLUMNS},
                matched, key_parts,
                arraySum(arrayMap(q -> log(1.0 + n_keys / greatest(1.0, df[q])),
                         arrayFilter(k -> has({{stems:Array(String)}}, k),
@@ -281,7 +294,8 @@ def key_match_sql(where_sql: str, names: str) -> str:
         -- the rows of a key tie on strength, and on distance when they hold one value
         ORDER BY strength DESC, cosineDistance(e.embedding, {{qv:Array(Float32)}}) ASC,
                  e.agent, e.user_id, e.session_id, e.memory_key
-        LIMIT {{per_key:UInt32}} BY e.memory_key
+        -- replaced rows apart, as the block caps them (`cap_rows_per_key`)
+        LIMIT {{per_key:UInt32}} BY e.memory_key, e.status = 'superseded'
         LIMIT {{limit:UInt32}}
     """
 
@@ -312,6 +326,8 @@ def key_match_component_sql(where_sql: str, names: str) -> str:
                    expires_at, valid_to,
                    -- `reviewed_only` narrowing (`_attested_where`)
                    verified,
+                   -- `entity_type` narrowing (`_key_match_where`)
+                   entities,
                    arrayMap(t -> stem(t, 'en'),
                             {KEY_PARTS}) AS key_stems,
                    arrayCount(t -> has({{stems:Array(String)}}, t), key_stems) AS matched,
@@ -330,10 +346,58 @@ def key_match_component_sql(where_sql: str, names: str) -> str:
     """
 
 
-def _key_match_where(input: Any, params: dict[str, Any], label: LabelScope) -> list[str]:
+def replaced_facts_sql(where_sql: str, names: str) -> str:
+    """The rows that the rows of `{page}` replaced: in the page's order of the rows that
+    replaced them, newest first, so the cap keeps what the best ones replaced. `where_sql` is
+    the fact leg's own (`_build_where`), so a row the search's filters leave out is not among
+    them; `names` holds the namespace's names alone, over bare columns.
+
+    The link is the successor's `memory_id`, stored on the replaced row of `loom.memory`.
+    The two inner reads take no `FINAL`: they only pick keys. The outer one judges the newest
+    version of each row, and the read that names the successor confirms the link
+    (`served_superseded.annotate_pool_superseded`). It takes the keys as a set: `IN` over the
+    array itself does not use the primary key. The reads take one snapshot of the parts, and
+    the condition cache is off: it keeps granules by part name, while the sets' rows change."""
+    page = "{page:Array(Tuple(String, String, String, String, String))}"
+    key = "(namespace, agent, user_id, session_id, memory_key)"
+    hit_key = "(e.namespace, e.agent, e.user_id, e.session_id, e.memory_key)"
+    return f"""
+        WITH (
+            SELECT groupArray(id)
+            FROM (
+                SELECT toString(memory_id) AS id
+                FROM loom.memory
+                PREWHERE org = {{org:String}} AND {key} IN {page}
+                ORDER BY indexOf({page}, {key})
+            )
+        ) AS successors, (
+            SELECT groupArray(replaced_key)
+            FROM (
+                SELECT {key} AS replaced_key
+                FROM loom.memory
+                PREWHERE org = {{org:String}} AND {names}
+                  AND superseded_by IN (SELECT arrayJoin(successors))
+                ORDER BY indexOf(successors, superseded_by), version DESC, replaced_key
+            )
+        ) AS replaced
+        SELECT {_HIT_COLUMNS}
+        FROM loom.memory_embeddings AS e FINAL
+        WHERE {where_sql}
+          AND e.status = 'superseded'
+          AND {hit_key} IN (SELECT arrayJoin(replaced))
+        ORDER BY indexOf(replaced, {hit_key})
+        LIMIT {{top_k:UInt32}}
+        SETTINGS enable_shared_storage_snapshot_in_query = 1, use_query_condition_cache = 0
+    """
+
+
+def _key_match_where(
+    input: Any, params: dict[str, Any], label: LabelScope, etype: TypeNames | None = None
+) -> list[str]:
     """The key-match arm's identity predicates: the fact leg's identity (the namespace
     condition of `label`, the request's label scope), the served statuses, the agent (own
-    rows plus shared), the run and the request's hard tag filter."""
+    rows plus shared), the run, the request's hard tag filter and the entity names `etype`
+    (`_anchor_pool_where`)."""
     where = [
         "e.org = {org:String}",
         label_scope.namespaces_sql(label, params, alias="e"),
@@ -351,6 +415,7 @@ def _key_match_where(input: Any, params: dict[str, Any], label: LabelScope) -> l
         where.append("e.run_id = {run_id:String}")
         params["run_id"] = str(input.run_id)
     where += hard_tag_where(input, params)
+    where += entity_type_where(etype, params)
     return (
         where
         + _attested_where(input)
@@ -359,11 +424,13 @@ def _key_match_where(input: Any, params: dict[str, Any], label: LabelScope) -> l
     )
 
 
-def _digest_descent_where(input: Any, params: dict[str, Any], label: LabelScope) -> list[str]:
+def _digest_descent_where(
+    input: Any, params: dict[str, Any], label: LabelScope, etype: TypeNames | None = None
+) -> list[str]:
     """The descent's predicates over one session's facts: identity (the namespace condition
     of `label`, the request's label scope), the served statuses, the agent (own plus
-    shared), the run and the request's hard tag filter. `params` gains the bound values it
-    adds."""
+    shared), the run, the request's hard tag filter and the entity names `etype`
+    (`_anchor_pool_where`). `params` gains the bound values it adds."""
     where = [
         "org = {org:String}",
         label_scope.namespaces_sql(label, params),
@@ -386,6 +453,7 @@ def _digest_descent_where(input: Any, params: dict[str, Any], label: LabelScope)
         where.append("run_id = {run_id:String}")
         params["run_id"] = str(input.run_id)
     where += hard_tag_where(input, params, alias="")
+    where += entity_type_where(etype, params, alias="")
     return (
         where
         + _attested_where(input, alias="")

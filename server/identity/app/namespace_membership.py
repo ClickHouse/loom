@@ -19,10 +19,10 @@ from server.auth.fail_closed import noting_failures
 from server.auth.grant_claims import admins_change, grant_change
 from server.auth.jwt import AuthInfo
 from server.auth.sharing import collection_kind, is_collection, owns_personal
-from server.core import pg, pg_mirrors, pg_registry
+from server.core import pg, pg_grants, pg_mirrors, pg_registry
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import AuthInsufficientError, NotFoundError
-from server.core.grant_sql import LIVE_GRANT
+from server.core.grant_sql import LIVE_GRANT, UNENDED_GRANT, unended_grant
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.principals import is_public
@@ -45,7 +45,7 @@ from server.identity.api.models import (
 )
 from server.identity.app import namespace as _registry
 from server.identity.app import namespace_kinds
-from server.identity.app.grants import public_reserved
+from server.identity.app.grants import last_admin_taken, public_reserved
 from server.identity.app.invites import tell_admins
 from server.identity.app.namespace_classification import RESTRICTED, config_classification
 from server.identity.domain import join_policy as _jp
@@ -53,6 +53,9 @@ from server.identity.domain.grants import GrantRole, GrantState
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.operations.base import GRANT_ROLES, GrantRoleStr, Role, grant_rank
+
+# A join's new grant row, which replaces no live grant: no expiry and no reason.
+_NO_END = {"expires_at": None, "reason": ""}
 
 
 def _refuse_outside_role_map(op: str, org: str, namespace: str) -> None:
@@ -96,13 +99,13 @@ async def handle_namespace_join(
     collection and a repository `writer` join are refused. A new request emails the
     namespace's admins (`invites.tell_admins`), on a restricted one saying that only a
     token whose own role there is admin decides it. On a namespace with no admin it waits
-    on the org's admins (`grants.pending_for_me`), and one on a restricted namespace with
-    no admin, which no org authority reaches, is refused. The join decides over every live
-    row of the caller's, stored under any of their spellings
-    (`_caller_rows`), and writes over one of them rather than file a second one under the
-    spelling they signed in by: a row that already holds a request, which a new request
-    replaces, then the highest active grant, then the row spelled as the caller. A join
-    that would write over a row stored under the reserved subject `public` is refused.
+    on the org's admins (`grants.pending_for_me`), on a restricted one too, since an org
+    admin administers access there. The join decides over every live row of the caller's,
+    stored under any of their spellings (`_caller_rows`), and writes over one of them
+    rather than file a second one under the spelling they signed in by: a row that
+    already holds a request, which a new request replaces, then the highest active grant,
+    then the row spelled as the caller. A join that would write over a row stored under
+    the reserved subject `public` is refused.
 
     Idempotent where the namespace takes the join: asking for a role at or below one held,
     or again for the role a request waits on while that join still waits, changes nothing.
@@ -116,9 +119,8 @@ async def handle_namespace_join(
     _refuse_outside_role_map("namespace.join", input.org, input.namespace)
     if is_collection(input.namespace):
         raise ValidationError("a collection is shared by grants, not joined")
-    # The gate answers a namespace with a default label the request does not hold as
-    # missing, to a member too, and `namespace.list_mine` lists no row of it.
-    shown = await namespace_labels.admits(current_auth(), input.org, input.namespace)
+    # The gate's label step; a waiting caller holds no read of the name, so keep its labels.
+    shown = await namespace_labels.admits(current_auth(), input.org, input.namespace, keep="labels")
     if shown is None:
         raise _unverified(input)
     if not shown:
@@ -284,25 +286,10 @@ async def _join(
     the person holds across all of them (`_top_grant`), or, holding none, the one an
     inheriting service account reads through its creator (`_inherited_role`)."""
 
+    from server.identity.app.registration import namespace_row
+
     ch = get_client()
-    if pg.enabled():
-        row = await pg_registry.row(
-            input.org,
-            input.namespace,
-            ("visibility", "active", "requires_approval", "kind", "join_policy", "classification"),
-        )
-    else:
-        row = await ch.query_one(
-            """
-            SELECT toString(visibility) AS visibility, active, requires_approval,
-                   ifNull(kind, 'memory') AS kind, toString(join_policy) AS join_policy,
-                   toString(classification) AS classification
-            FROM loom.namespaces FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": input.org, "ns": input.namespace},
-        )
+    row = await namespace_row(input.org, input.namespace, ch=ch)
     if row is None or not bool(row.get("active", False)):
         raise _absent(input)
 
@@ -369,18 +356,6 @@ async def _join(
         # carries org admin (an org sign-in connection's admin group gives it). Their email
         # says which token.
         pending_admins = await list_namespace_admins(ch, input.org, input.namespace)
-        if restricted and not pending_admins:
-            # A request no namespace admin can decide waits on the org's admins, but no org
-            # authority reaches a restricted namespace: refused, not filed to wait unseen.
-            # The caller knows the name (a grant or request of theirs, or a listed
-            # repository), and that repository's listing already says it has no maintainer.
-            from server.core.errors import PreconditionFailedError
-
-            raise PreconditionFailedError(
-                f"{input.namespace!r} has no {_jp.role_word(kind, 'admin')} yet, and as it is "
-                "restricted no one else can approve a request; ask again once it has one",
-                reason="no_admin",
-            )
         # No active grant → status='pending' row (zero access until an
         # admin flips it active); a second request replaces the first, it
         # never becomes a base role. Active grant → keep that base role and
@@ -398,6 +373,7 @@ async def _join(
                     "granted_at": now,
                     "granted_by": subject,
                     "revoked_at": None,
+                    **_NO_END,  # it replaces at most a pending row
                     "version": time.time_ns(),
                 }
             )
@@ -427,6 +403,8 @@ async def _join(
                 "granted_at": now,
                 "granted_by": subject,
                 "revoked_at": None,
+                "expires_at": existing.expires_at,  # kept while the request waits
+                "reason": existing.reason,
                 "version": time.time_ns(),
             }
         )
@@ -457,6 +435,7 @@ async def _join(
             "granted_at": now,
             "granted_by": subject,
             "revoked_at": None,
+            **_NO_END,  # it replaces at most a pending row
             "version": time.time_ns(),
         }
     )
@@ -583,9 +562,9 @@ async def handle_namespace_leave(
             for subject, row in await _caller_rows(input.org, input.namespace, caller)
             if row.status != "pending"
         ]
-        admins = sum(row.role == "admin" for _, row in held)
+        admins = [row for _, row in held if row.role == "admin"]
         if admins:
-            await _refuse_last_admin(input, named=caller, also_going=admins - 1)
+            await _refuse_last_admin(input, admins, named=caller)
     out = NamespaceLeaveOutput(left=False, namespace=input.namespace)
     for subject, before in held:
         audit_as = caller if subject != caller or len(held) > 1 else None
@@ -596,20 +575,26 @@ async def handle_namespace_leave(
 
 
 async def _refuse_last_admin(
-    input: NamespaceLeaveInput, *, named: str, also_going: int = 0
+    input: NamespaceLeaveInput, going: list[GrantState], *, named: str
 ) -> None:
-    """Refuse a leave that would take the namespace's last active admin grant, with
-    `also_going` more of its admin rows taken by the same leave, naming the leaver as
-    they signed in (`named`), whichever spelling the grant is stored under."""
-    from server.identity.store import grants as grants_repo
+    """Refuse a leave that takes `going`, admin rows of the leaver's, when they hold the
+    namespace's last admin grant, or its last one that does not expire (`last_admin_taken`),
+    naming the leaver as they signed in (`named`), whichever spelling the grant is stored
+    under."""
+    from server.core.errors import PreconditionFailedError
 
-    admins = await grants_repo.count_active_admins(input.org, input.namespace, ch=get_client())
-    if admins <= 1 + also_going:
-        from server.core.errors import PreconditionFailedError
-
+    taken = await last_admin_taken(input.org, input.namespace, going)
+    who, where = quoted_name(named), quoted_name(input.namespace)
+    if taken == "admin":
         raise PreconditionFailedError(
-            f"{named!r} is the only admin of {input.namespace!r}; promote "
-            f"another member to admin (grants.create) before leaving"
+            f"{who} is the only admin of {where}; promote another member to admin "
+            "(grants.create) before leaving"
+        )
+    if taken == "lasting":
+        raise PreconditionFailedError(
+            f"{who} is the last admin of {where} whose grant does not expire; make another "
+            "member an admin with no expiry (grants.create role=admin replace=true, with no "
+            "expires_at) before leaving"
         )
 
 
@@ -648,7 +633,7 @@ async def _leave(
     if existing is None:
         return NamespaceLeaveOutput(left=False, namespace=input.namespace)
     if existing.role == "admin":
-        await _refuse_last_admin(input, named=caller)
+        await _refuse_last_admin(input, [existing], named=caller)
 
     now = datetime.now(UTC).replace(tzinfo=None)
     await _drop(
@@ -662,6 +647,8 @@ async def _leave(
             "granted_at": now,
             "granted_by": existing.granted_by,
             "revoked_at": now,
+            "expires_at": existing.expires_at,
+            "reason": existing.reason,
             "version": time.time_ns(),
         },
         audit_as,
@@ -766,6 +753,8 @@ async def _cancel_request(
                 "granted_at": now,
                 "granted_by": existing.granted_by or subject,
                 "revoked_at": now,
+                "expires_at": existing.expires_at,
+                "reason": existing.reason,
                 "version": time.time_ns(),
             },
             audit_as,
@@ -792,6 +781,8 @@ async def _cancel_request(
             "granted_at": now,
             "granted_by": existing.granted_by or subject,
             "revoked_at": None,
+            "expires_at": existing.expires_at,
+            "reason": existing.reason,
             "version": time.time_ns(),
         },
         audit_as,
@@ -836,9 +827,9 @@ _GRANT_ROWS = """
         ) AS v
             ON v.org = g.org AND v.namespace = g.namespace
         WHERE g.org = {org:String} AND lower(g.subject) IN {subs:Array(String)}
-          AND g.revoked_at IS NULL
+          AND {unended}
           AND ifNull(n.active, true) = true
-"""
+""".replace("{unended}", unended_grant("g"))
 
 # A grant on a namespace with no directory row (a repository listed only in
 # LOOM_CODE_REPOS_JSON) is a member's too: with the default, the join's empty side reads
@@ -874,18 +865,22 @@ _MEMBERSHIP_OWNED_SQL = f"""
 
 
 # `_MEMBERSHIP_SQL`'s grants and directory rows on the Postgres heads; the visits that clear
-# `is_new` stay in ClickHouse and are matched in `_pg_membership_rows`.
-_PG_GRANT_ROWS = """
+# `is_new` stay in ClickHouse and are matched in `_pg_membership_rows`. The grants are read
+# per spelling (`pg_grants.person_grants`).
+_PERSON_GRANTS = pg_grants.person_grants(
+    "org, namespace, subject, role, status, pending_role, pending_since, granted_at, granted_by",
+    UNENDED_GRANT,
+)
+_PG_GRANT_ROWS = f"""
     SELECT g.namespace, g.role, g.status, g.pending_role, g.pending_since,
            g.granted_at AS joined_at, g.granted_by, g.subject,
            coalesce(n.visibility, 'private') AS visibility, coalesce(n.kind, '') AS kind,
            coalesce(n.title, '') AS title, coalesce(n.description, '') AS description,
-           coalesce(n.owner_email, '') AS owner_email, coalesce(n.tags, '{}') AS tags,
+           coalesce(n.owner_email, '') AS owner_email, coalesce(n.tags, '{{}}') AS tags,
            coalesce(n.classification, 'standard') AS classification, 0 AS owned
-    FROM loom.namespace_grants AS g
+    FROM {_PERSON_GRANTS} AS g
     LEFT JOIN loom.namespaces AS n ON n.org = g.org AND n.namespace = g.namespace
-    WHERE g.org = $1 AND lower(g.subject) = ANY($2) AND g.revoked_at IS NULL
-      AND coalesce(n.active, true)
+    WHERE coalesce(n.active, true)
 """
 _PG_MEMBERSHIP_SQL = f"{_PG_GRANT_ROWS} ORDER BY g.granted_at DESC"
 # `_MEMBERSHIP_OWNED_SQL` on the heads.

@@ -293,22 +293,24 @@ function ToastCard({
       className="toast pointer-events-auto animate-fade-in flex items-start"
     >
       <Icon name={icon.name} size="sm" color={icon.color} aria-hidden="true" className="shrink-0 mt-0.5" />
-      <span className="flex flex-col flex-1 min-w-0">
+      <div className="flex flex-col flex-1 min-w-0">
         <span className="toast-title break-words">{item.msg}</span>
         {item.detail && <span className="toast-detail text-xs font-mono">{item.detail}</span>}
-      </span>
-      {action && (
-        <Button
-          type="secondary"
-          htmlType="button"
-          onClick={() => {
-            onAction(item.id);
-            action.run();
-          }}
-        >
-          {action.label}
-        </Button>
-      )}
+        {action && (
+          <div className="mt-2">
+            <Button
+              type="secondary"
+              htmlType="button"
+              onClick={() => {
+                onAction(item.id);
+                action.run();
+              }}
+            >
+              {action.label}
+            </Button>
+          </div>
+        )}
+      </div>
       <IconButton icon="cross" size="sm" label="Dismiss notification" onClick={() => onDismiss(item.id)} />
     </div>
   );

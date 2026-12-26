@@ -5,7 +5,8 @@ an entry carries: usage notes, code refs (`server/identity/app/code_refs.py`), a
 type's aliases and a relation verb's transitive flag. The statements are in
 `server/identity/store/ontology.py`. A namespace's entries are read once per namespace
 and cached (`load_snapshot`): the extraction prompt offers the accepted entity types and
-verbs, `facts.list` and `facts.related` read the accepted types (`load_ontology`), link
+verbs (`load_ontology`), the facts reads' types and type filters and a memory write's
+types take the accepted types from the snapshot's type tree (`types`), link
 writers and readers read the relation registry, the seed vocabulary merged under the
 namespace's relation verbs (`load_relations`), and the cardinality of stored triples
 (`load_relation_cardinality`) and a closure walk read the relation map, the verbs memory
@@ -31,12 +32,14 @@ the register answers it as stored.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import shlex
 import time
 from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import cached_property
@@ -110,9 +113,12 @@ from server.identity.store import ontology_refs as refs_store
 from server.identity.store.ontology_refs import RefRow
 from server.knowledge.domain import derived_rules, facet_counts
 from server.knowledge.domain.addresses import KIND_RE
+from server.knowledge.domain.entity_catalog import ENTITY_CATALOG_MIGRATION
+from server.memory.app import type_filter
 from server.memory.domain.entity_kinds import (
     ENTITY_RECORDS_MIGRATION,
     EntitySpec,
+    LiveBinding,
     stored_spec,
     validate_spec,
 )
@@ -148,7 +154,7 @@ _TEXT = {
     ),
     "parent_type_cycle": "Not registered: {chain} would make {name} its own parent type.",
     "parent_type_depth": (
-        "Not registered: {chain} would put {n} parent types above {leaf}; a type has at most 3."
+        "Not registered: {chain} would put {n} parent types above {leaf}; a type has at most {max}."
     ),
     "parent_type_pending": (
         "Not registered: {name}'s parent type {parent} is pending; accept {parent} first."
@@ -375,14 +381,16 @@ async def handle_namespace_register_ontology(
     if input.parent_type:
         # Uncached, as the registry's gate: a build before the column would drop it.
         await machines.require_fleet(get_client(), type_tree.ONTOLOGY_TYPES_MIGRATION)
+    declared = await _declared_facets(input)
     async with ontology_lease.scope_lease(input.org, input.namespace):
-        write = await _guarded_write(input, sent, actor)
+        write = await _guarded_write(input, sent, actor, declared)
     return await _answer(write.input, write, actor)
 
 
 @dataclass(frozen=True, slots=True)
 class _Write:
-    input: NamespaceRegisterOntologyInput  # the register as it applies (`_layered`)
+    # the register as it applies (`_layered`, `_binding_kept`)
+    input: NamespaceRegisterOntologyInput
     stored: dict[str, Any] | None  # the entry before the call
     row: dict[str, Any]  # the entry after it: the row written, or `stored` when none was
     refs: Refs
@@ -391,13 +399,18 @@ class _Write:
 
 
 async def _guarded_write(
-    input: NamespaceRegisterOntologyInput, sent: dict[str, Any], actor: str
+    input: NamespaceRegisterOntologyInput,
+    sent: dict[str, Any],
+    actor: str,
+    declared: Mapping[str, facet_counts.DeclaredField],
 ) -> _Write:
     """The register's read, checks and insert, under the scope's claim. A row equal to the
     stored entry is not written, so the retry of a save that landed is answered, never
     refused; then the preconditions (409), then the checks, over the rows read here and
     never the cached snapshot, which can miss another replica's write. A seed relation's
-    status change is refused after the preconditions too."""
+    status change is refused after the preconditions too. A live binding set or changed
+    is checked last, under the namespace's live sources claim, held through the insert.
+    `declared` is the facet fields a rule may project (`_declared_facets`)."""
     org, ns, relation = input.org, input.namespace, input.kind == "relation_verb"
     with sequential_reads():
         with query_step_tag("ontology.layers"):
@@ -406,6 +419,7 @@ async def _guarded_write(
         layers = LayersView(rows)
         stored = layers.stored(input.kind, input.name)
         live = await live_rows(org, ns, stored)
+    input = _binding_kept(input, stored)
     input, status = _layered(input, stored)
     if isinstance(status, Refused):
         # No retry of a landed save asks for a hide or a show, so none is answered here: a
@@ -422,7 +436,7 @@ async def _guarded_write(
         candidate = (
             _candidate(input, stored, sent)
             if input.derived is None
-            else await _derived_candidate(input, stored, layers.terms.link_defs())
+            else _derived_candidate(input, stored, layers.terms.link_defs(), declared)
         )
     refs = await _final_refs(input, stored, live)
     row = _row(input, status, stored, candidate, refs.final, actor)
@@ -437,7 +451,11 @@ async def _guarded_write(
     _check_names(input, stored, candidate if relation else None, layers)
     if input.kind == "entity_type":
         _check_types(input, stored, row, layers)
-    await store.insert_entry(row)
+    binding = _binding_set(input, stored)
+    async with (
+        nullcontext() if binding is None else _live_binding_checked(org, ns, input.name, binding)
+    ):
+        await store.insert_entry(row)
     forget(org, ns)
     if input.kind == "entity_type":
         _kind_namespaces.pop((org, input.name), None)
@@ -637,6 +655,60 @@ def _check_entity(input: NamespaceRegisterOntologyInput) -> None:
         )
 
 
+def _stored_binding(stored: Mapping[str, Any] | None) -> LiveBinding | None:
+    held = stored_spec(str((stored or {}).get("entity_spec") or ""))
+    return held.live if held is not None else None
+
+
+def _binding_kept(
+    input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None
+) -> NamespaceRegisterOntologyInput:
+    """`input` with the stored kind's live binding when its spec leaves `live` out, so a
+    save of the spec from a client that does not edit the binding keeps it; `live: null`
+    clears it."""
+    entity = input.entity
+    if entity is None or "live" in entity.model_fields_set:
+        return input
+    held = _stored_binding(stored)
+    if held is None:
+        return input
+    return input.model_copy(update={"entity": entity.model_copy(update={"live": held})})
+
+
+def _binding_set(
+    input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None
+) -> LiveBinding | None:
+    """The live binding the register sets or changes; None for none and for the stored
+    one, which was checked when it was set: one gone stale since, its source removed or
+    its operation changed, never stops a save of the kind's other fields."""
+    live = input.entity.live if input.entity is not None else None
+    return None if live is None or live == _stored_binding(stored) else live
+
+
+@asynccontextmanager
+async def _live_binding_checked(
+    org: str, namespace: str, kind: str, binding: LiveBinding
+) -> AsyncIterator[None]:
+    """Hold the namespace's live sources claim from the check of `binding` through the
+    kind's write, once every live replica keeps a binding (503 `rollout_incomplete`
+    before), after refusing a binding whose operation the kind's records cannot call with
+    their key (422 `live_binding_invalid`). `live.source.approve` checks the bindings to
+    its spec's operations under the same claim, and each keeps it while an insert it sent
+    is unanswered, until that insert can no longer land, so neither write lands on a check
+    that read the state before the other. Taken inside the ontology lease, which no live
+    source write takes."""
+    # Lazy: the live plane imports this module to read entity kinds.
+    from server.live.app import catalogues, registrations
+
+    # Uncached: an older build's register would rewrite the kind without its binding.
+    await machines.require_fleet(get_client(), ENTITY_CATALOG_MIGRATION)
+    async with registrations.writing(org, namespace, settle_writes=True):
+        problem = await catalogues.binding_problem(org, namespace, kind, binding)
+        if problem is not None:
+            raise ValidationError(problem, reason="live_binding_invalid", field="entity.live")
+        yield
+
+
 def _entity_spec(input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None) -> str:
     """The spec the row stores: the one sent, '' for an explicit null, else the stored
     text as it is, so a register that sends no spec (a status or description change, an
@@ -787,44 +859,6 @@ class LayersView:
         return next((r for r in self.rows if (r["kind"], r["name"]) == (kind, name)), None)
 
 
-def _hashed(row: Mapping[str, Any], refs: Sequence[str], hidden: int = 0) -> dict[str, Any]:
-    """A stored row's fields as its digest covers them (`ontology_hash`), with `refs`, the
-    id forms of its code refs a reader can read, beside the count of the others, `hidden`.
-    The JSON columns are compared as values, so their key order says nothing."""
-    return {
-        "kind": row["kind"],
-        "name": row["name"],
-        "status": row.get("status") or "",
-        "description": row.get("description") or "",
-        "usage_notes": row.get("usage_notes") or "",
-        "cardinality": row.get("cardinality") or "",
-        "transitive": bool(row.get("transitive")),
-        "inverse": row.get("inverse") or "",
-        "direction": row.get("direction") or "",
-        "authority_class": row.get("authority_class") or "",
-        "from_types": list(row.get("from_types") or ()),
-        "to_types": list(row.get("to_types") or ()),
-        "attributes": _parsed(row.get("attributes")),
-        "aliases": list(row.get("aliases") or ()),
-        "parent_type": row.get("parent_type") or "",
-        "entity": _parsed(row.get("entity_spec")),
-        "derived": _parsed(row.get("derived_json")),
-        "code_refs": list(refs),
-        "code_refs_hidden": hidden,
-    }
-
-
-def _parsed(text: object) -> Any:
-    """A stored JSON column's value; None for none, and text this build cannot parse as
-    its text."""
-    if not text:
-        return None
-    try:
-        return json.loads(str(text))
-    except ValueError:
-        return str(text)
-
-
 def entry_sha256(row: Mapping[str, Any], declared: Sequence[str]) -> str:
     """The digest of a stored entry as a reader sees it: `declared`, the id forms of the
     refs it can read (`shown_refs`), and how many others the row stores. The list and the
@@ -832,7 +866,7 @@ def entry_sha256(row: Mapping[str, Any], declared: Sequence[str]) -> str:
     matches. Two readers with different repository reads can get different digests, which
     can only make a precondition refuse."""
     hidden = len(row.get("code_refs") or ()) - len(declared)
-    return ontology_hash.term_sha256(_hashed(row, declared, hidden))
+    return ontology_hash.term_sha256(ontology_hash.row_fields(row, declared, hidden))
 
 
 def _same(stored: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
@@ -841,8 +875,8 @@ def _same(stored: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
     aliases and endpoint types in stored order, and the delivered line prints the aliases
     so: a new order is a change. The code refs are compared as a set, since the register
     appends the refs its writer cannot read after those it sent (`_final_refs`)."""
-    before = _hashed(stored, stored.get("code_refs") or ())
-    after = _hashed(row, row["code_refs"])
+    before = ontology_hash.row_fields(stored, stored.get("code_refs") or ())
+    after = ontology_hash.row_fields(row, row["code_refs"])
     return ontology_hash.form(before) == ontology_hash.form(after) and all(
         before[k] == after[k] for k in ("aliases", "from_types", "to_types")
     )
@@ -1345,17 +1379,18 @@ def _candidate(
     )
 
 
-async def _derived_candidate(
+def _derived_candidate(
     input: NamespaceRegisterOntologyInput,
     stored: Mapping[str, Any] | None,
     defs: list[RelationDef],
+    declared: Mapping[str, facet_counts.DeclaredField],
 ) -> RelationDef:
     """The derived rule this call stores, with no relation fields, under the call's name,
     status, description and cardinality. A seed relation's name, or a live relation's, is
     a stored relation and refuses; so does a path `derived_rules.parse` refuses over the
     seed and the namespace's relations `defs`, at the status they serve, but its own, and
-    a facet to project that no source of the namespace declares. A decision relation's
-    name takes no live rule."""
+    a facet to project that is not among the `declared` ones. A decision relation's name
+    takes no live rule."""
     derived = input.derived
     assert derived is not None
     if input.status != "tombstoned" and relations.is_reserved(input.name):
@@ -1377,7 +1412,7 @@ async def _derived_candidate(
         max_path=settings.knowledge_derived_rule_max_path,
     )
     if rule.project:
-        await _check_project(input.org, input.namespace, rule.project)
+        _check_project(rule.project, declared)
     return RelationDef(
         input.name,
         status=input.status,
@@ -1387,15 +1422,26 @@ async def _derived_candidate(
     )
 
 
-async def _check_project(org: str, namespace: str, field: str) -> None:
-    """Refuses a facet to project that no source of the namespace declares, so a
-    misspelt one is refused here rather than projecting nothing. The refusal names the
-    declared fields in `declared` and `declared_more`, as a search's does."""
+async def _declared_facets(
+    input: NamespaceRegisterOntologyInput,
+) -> Mapping[str, facet_counts.DeclaredField]:
+    """The facet fields the namespace's sources declare, for a rule that projects one;
+    none for any other register. Read before the scope's claim: the fields are the
+    sources', which the claim does not guard, and a read under it would hold every other
+    register of the namespace behind it."""
+    if input.derived is None or not input.derived.project:
+        return {}
     # Imported where it is called: it reaches the document write path, which loads this
     # module's relation registry.
     from server.knowledge.app import facet_reads
 
-    declared = await facet_reads.declared(org, [namespace])
+    return await facet_reads.declared(input.org, [input.namespace])
+
+
+def _check_project(field: str, declared: Mapping[str, facet_counts.DeclaredField]) -> None:
+    """Refuses a facet to project that no source of the namespace declares, so a
+    misspelt one is refused here rather than projecting nothing. The refusal names the
+    declared fields in `declared` and `declared_more`, as a search's does."""
     if field not in declared:
         shown, more = facet_counts.declared_named(declared)
         text = _TEXT["unknown_facet"].format(field=field, fields=", ".join(shown) or "none")
@@ -1631,6 +1677,7 @@ def _type_refusal(
             "chain": " > ".join(refused.chain),
             "n": str(len(refused.chain) - 1),
             "leaf": refused.chain[-1],
+            "max": str(type_tree.MAX_ABOVE),
         }
     if refused.children:
         shown = list(refused.children[:_CHILDREN_LISTED])
@@ -1688,8 +1735,12 @@ def _relation_defs(rows: Iterable[Mapping[str, Any]]) -> tuple[list[RelationDef]
 
 def _relation_wire(rel: RelationDef) -> dict[str, Any]:
     """The relation fields as an entry serves them, the attributes as objects, and a
-    derived rule's path; none for a rule this build cannot read."""
-    rule = derived_rules.from_json(rel.name, rel.derived) if rel.derived else None
+    derived rule's path; an empty one for a rule this build cannot read, which is still
+    a rule: no step may follow it."""
+    derived = None
+    if rel.derived:
+        rule = derived_rules.from_json(rel.name, rel.derived)
+        derived = _OntologyDerivedRule(path=[]) if rule is None else _derived_wire(rule)
     return {
         "inverse": rel.inverse,
         "direction": relations.direction_text(rel.direction),
@@ -1701,7 +1752,7 @@ def _relation_wire(rel: RelationDef) -> dict[str, Any]:
             for a in rel.attributes
         ],
         "aliases": list(rel.aliases),
-        "derived": None if rule is None else _derived_wire(rule),
+        "derived": derived,
     }
 
 
@@ -1974,7 +2025,10 @@ async def handle_namespace_list_ontology(
         input.origin != "seed" and input.kind is None and input.status in (None, "accepted")
     )
     delivery = delivery_for(rows, unfiltered=unfiltered)
-    view = await ref_view(input.org, [ref for r in shown for ref in r.get("code_refs") or ()])
+    view, counted = await asyncio.gather(
+        ref_view(input.org, [ref for r in shown for ref in r.get("code_refs") or ()]),
+        _type_counts(input, snap.types.accepted),
+    )
     live = await _listed_rows(input.org, input.namespace, shown)
     if any(r["shown_state"] == "unresolved" for rows in live.values() for r in rows):
         admin = await authz.row_in_scope(input.org, input.namespace, Role.ADMIN, hides_answer=False)
@@ -2004,7 +2058,17 @@ async def handle_namespace_list_ontology(
             TermWarning(code=c, text=t)
             for c, t in ontology_layers.section_warnings(snap, input.namespace)
         ],
+        type_counts=counted,
     )
+
+
+async def _type_counts(
+    input: NamespaceListOntologyInput, accepted: Collection[str]
+) -> dict[str, int] | None:
+    """The entities of each of `accepted` when the list asks for `counts`, else None."""
+    if not input.counts:
+        return None
+    return await type_filter.type_counts(input.org, input.namespace, accepted)
 
 
 def register_audit_subject(
@@ -2115,13 +2179,15 @@ def forget(org: str, namespace: str) -> None:
     vocabulary.forget(org, namespace)
 
 
-async def load_snapshot(org: str, namespace: str) -> OntologySnapshot:
+async def load_snapshot(org: str, namespace: str, *, fresh: bool = False) -> OntologySnapshot:
     """The namespace's entries, cached per process (`namespace_ontology_cardinality_ttl_s`);
     register_ontology drops the entry so a fresh registration reaches this process's next
-    read. A failed read raises and is not cached, so the next call reads again."""
+    read. `fresh` reads past the cached entry, for a check that must see a registration
+    another replica made. A failed read raises and is not cached, so the next call reads
+    again."""
     key = (org, namespace)
     now = time.monotonic()
-    hit = _ontology_cache.get(key)
+    hit = None if fresh else _ontology_cache.get(key)
     if hit is not None and now - hit[0] < settings.namespace_ontology_cardinality_ttl_s:
         return hit[1]
     registrations = _registrations
@@ -2209,15 +2275,20 @@ async def load_relations_of(org: str, namespaces: Iterable[str]) -> dict[str, Re
     return out
 
 
-async def load_entity_kinds(org: str, namespace: str) -> Mapping[str, EntitySpec]:
+async def load_entity_kinds(
+    org: str, namespace: str, *, fresh: bool = False
+) -> Mapping[str, EntitySpec]:
     """The namespace's entity kinds: its accepted entity types with a spec, by name,
-    cached as the ontology is. A failed read raises."""
-    return (await load_snapshot(org, namespace)).entity_kinds
+    cached as the ontology is, or read past the cache when `fresh`. A failed read raises."""
+    return (await load_snapshot(org, namespace, fresh=fresh)).entity_kinds
 
 
-async def entity_kind(org: str, namespace: str, kind: str) -> EntitySpec | None:
-    """The spec of entity kind `kind` in the namespace; None when it is none."""
-    return (await load_entity_kinds(org, namespace)).get(kind)
+async def entity_kind(
+    org: str, namespace: str, kind: str, *, fresh: bool = False
+) -> EntitySpec | None:
+    """The spec of entity kind `kind` in the namespace, read past the cache when `fresh`;
+    None when it is none."""
+    return (await load_entity_kinds(org, namespace, fresh=fresh)).get(kind)
 
 
 # not a setting: the namespaces of one entity kind a resolution reads

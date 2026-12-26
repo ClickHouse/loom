@@ -476,10 +476,10 @@ def reset_for_tests() -> None:
 # an add: a custom name, or a stem a branch inherits, waits until every live process runs it,
 # as an older one takes only the namespace claim (`repo_admin._require_branch_claim_fleet`).
 CODE_REPO_NAME_STEM_MIGRATION: Final = 333
-# The ClickHouse migration (`411_code_repo_entry_settings.sql`) that adds a row's own settings:
+# The ClickHouse migration (`450_code_repo_entry_settings.sql`) that adds a row's own settings:
 # a value other than the default waits until every live process runs it, as an older one
 # leaves what a removed entry held there (`repo_admin._require_settings_fleet`).
-CODE_REPO_SETTINGS_MIGRATION: Final = 411
+CODE_REPO_SETTINGS_MIGRATION: Final = 450
 
 
 class RegistryUnread(BackendUnavailableError):

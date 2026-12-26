@@ -1,11 +1,13 @@
-"""Which events start a turn, that every turn carries the configured platform's name, and
-that an intake error, or the end of the adapter's events, ends the replica with an error."""
+"""Which events start a turn, among them an edit that adds the app's mention, that every
+turn carries the configured platform's name, and that an intake error, or the end of the
+adapter's events, ends the replica with an error."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -39,7 +41,8 @@ async def test_a_question_of_a_kept_subtype_is_stored_then_acked(
 
 @embedded
 @pytest.mark.parametrize(
-    "change", [{"subtype": "member_joined"}, {"from_bot": True}, {"kind": "edit"}]
+    "change",
+    [{"subtype": "member_joined"}, {"from_bot": True}, {"kind": "edit"}, {"kind": "deleted"}],
 )
 async def test_an_event_that_asks_nothing_is_acked_without_a_turn(
     store: Store, platform: MemoryPlatform, change: dict[str, Any]
@@ -48,6 +51,39 @@ async def test_an_event_that_asks_nothing_is_acked_without_a_turn(
     await intake.take(event, store, platform, lambda: None)
     assert not await stored(store)
     assert platform.acks == [event]
+
+
+def edit(platform: MemoryPlatform, age_s: float, *, mention_added: bool = True) -> PlatformEvent:
+    """An edit of the message m1 in a direct conversation, sent `age_s` ago."""
+    sent = datetime.now(UTC) - timedelta(seconds=age_s)
+    event = ask(platform, "m1", kind="edit", posted_at=sent)
+    return replace(event, mention_added=mention_added)
+
+
+@embedded
+@pytest.mark.parametrize(
+    ("age_s", "mention_added", "asks"),
+    [(100, True, True), (300, True, False), (100, False, False)],
+    ids=["within_the_window", "past_the_window", "no_mention_added"],
+)
+async def test_an_edit_asks_only_when_it_adds_the_mention_within_the_window(
+    store: Store, platform: MemoryPlatform, age_s: float, mention_added: bool, asks: bool
+) -> None:
+    event = edit(platform, age_s, mention_added=mention_added)
+    await intake.take(event, store, platform, lambda: None, edit_window_s=240)
+    assert await stored(store) is asks
+    assert platform.acks == [event]
+
+
+@embedded
+async def test_an_edit_of_a_message_that_has_a_turn_starts_no_second_one(
+    store: Store, platform: MemoryPlatform, turn_events: list[str]
+) -> None:
+    await intake.take(ask(platform, "m1"), store, platform, lambda: None)
+    await intake.take(edit(platform, 100), store, platform, lambda: None, edit_window_s=240)
+    found = await store.turn(turn_id("testing", "workspace-1", "channel-1", "m1"))
+    assert found is not None and found.event_kind == "direct"
+    assert turn_events == ["stored", "duplicate"]
 
 
 @embedded

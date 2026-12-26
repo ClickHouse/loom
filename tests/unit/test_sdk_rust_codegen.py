@@ -547,8 +547,23 @@ def test_registered_factory_defaults_match_server_values() -> None:
                         continue
                     value = factory()
                     if isinstance(value, BaseModel):
+                        own = {
+                            f.alias or n: f.get_default(call_default_factory=True)
+                            for n, f in type(value).model_fields.items()
+                        }
                         value = value.model_dump(mode="json")
-                    assert prop["default"] == value
+                        # A model whose serializer leaves out a null key (`omit_none`), or a
+                        # key that holds its field's default (an empty people field), keeps
+                        # it in its schema default: an SDK reads that value and the absent
+                        # key alike.
+                        kept = {
+                            k: v
+                            for k, v in prop["default"].items()
+                            if k in value or (v is not None and v != own.get(k))
+                        }
+                        assert kept == value
+                    else:
+                        assert prop["default"] == value
                     checked.add((model.__name__, field))
     # A nested model's field, which no op's own fields reach: checked here.
     from server.knowledge.domain.reference_rules import AppliesTo

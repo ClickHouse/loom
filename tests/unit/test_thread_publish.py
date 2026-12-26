@@ -112,6 +112,8 @@ def _projected(head: pg_threads.Head) -> dict[str, Any]:
         "created_at": head.created_at.replace(tzinfo=None),
         "updated_at": head.updated_at.replace(tzinfo=None),
         "tombstoned_at": None,
+        "label_set_id": head.label_set_id,
+        "reach_removed": list(head.reach_removed),
     }
 
 
@@ -149,6 +151,9 @@ async def test_a_job_sends_its_head_only_while_the_head_is_projected_and_its_use
             "created_at": datetime(2026, 3, 4, 5, 6, 7),
             "updated_at": datetime(2026, 3, 4, 5, 6, 16),
             "tombstoned_at": None,
+            # The title's removals travel with the head.
+            "label_set_id": 0,
+            "reach_removed": [],
         },
         _projected(_head("dash", user="-")),
         {

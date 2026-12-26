@@ -336,6 +336,50 @@ async def test_a_user_erasure_deletes_the_user_s_jobs_alone(stores: None) -> Non
     await _end(mine, theirs)
 
 
+async def test_the_open_jobs_of_several_addresses_are_read_at_once(stores: None) -> None:
+    """Fails when the open jobs of a commit's retired addresses miss one, answer an ended
+    job or another address's, or leave out the bytes a job transcribes; an address
+    Postgres cannot store holds none."""
+    from server.knowledge.app import ingest_jobs
+    from server.knowledge.store import pg_jobs
+
+    org = unique_org("pgjobs-open")
+    a = _job(org, source_uri="media:a", sha256="a" * 64)
+    b = _job(org, source_uri="media:b", sha256="b" * 64)
+    ended = _job(org, source_uri="media:a", sha256="c" * 64, state="cancelled")
+    elsewhere = _job(org, source_uri="media:c", sha256="d" * 64)
+    for row in (a, b, ended, elsewhere):
+        await pg_jobs.insert(row)
+    try:
+        found = await ingest_jobs.open_at(org, "docs", ["media:a", "media:b", "media:\x00"])
+        assert sorted((j["ingestion_id"], j["sha256"]) for j in found) == sorted(
+            [(a["ingestion_id"], "a" * 64), (b["ingestion_id"], "b" * 64)]
+        )
+        assert await pg_jobs.open_at(org, "docs", ["media:\x00"], limit=4) == []
+    finally:
+        await _end(a, b, elsewhere)
+
+
+async def test_a_count_of_open_media_items_leaves_out_one_address(stores: None) -> None:
+    """Fails when the count of a source's open media items counts an ended job or the
+    address a put replaces; a `besides` Postgres cannot store leaves out none."""
+    from server.knowledge.store import pg_jobs
+
+    org = unique_org("pgjobs-media-items")
+    a, b = _job(org, source_uri="media:a"), _job(org, source_uri="media:b")
+    ended = _job(org, source_uri="media:c", state="cancelled")
+    for row in (a, b, ended):
+        await pg_jobs.insert(row)
+    try:
+        counts = [
+            await pg_jobs.open_media_items(org, "docs", "media:", besides=uri)
+            for uri in ("", "media:a", "media:\x00")
+        ]
+        assert counts == [2, 1, 2]
+    finally:
+        await _end(a, b)
+
+
 async def test_a_take_skips_a_job_another_transaction_holds(stores: None) -> None:
     """An erasure holds the rows it deletes until it commits: a take passes over such a
     job at once rather than waiting out its statement timeout."""

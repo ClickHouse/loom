@@ -1,0 +1,13 @@
+"""The `rules` a test hands `pg_memory.commit_versions` when it commits in the test
+process: the review rule of each row's namespace, read and off, as the write path's own
+read answers for a namespace that sets none. A commit whose `rules` do not name the
+namespace of a row the whole namespace is served is refused with 503."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+
+def rules_off(rows: Iterable[Mapping[str, Any]]) -> dict[tuple[str, str], str]:
+    return {(str(row["org"]), str(row["namespace"])): "" for row in rows}

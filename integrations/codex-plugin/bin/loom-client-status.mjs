@@ -78,7 +78,17 @@ const NOTE_ONLY = {
     "a settings file in the repository names working_tree, or holds an escaped letter (\\x5b, \\u0041) that could spell it, and only your own setting counts",
   unread: "git could not search the repository's settings files for working_tree, so nothing is sent",
 };
-const WRITER_ROLES = new Set(["writer", "admin", "jwt", "org_admin", "platform_admin"]);
+const WRITER_ROLES = new Set(["writer", "admin", "org_admin", "platform_admin"]);
+
+function hookRole(row, claims, rolesRead) {
+  if (!row || row.status !== "active") return null;
+  // A jwt row names the source of access. A scoped or delegated token can
+  // also hold less access than the grant listed for its owner.
+  if (row.role === "jwt" || claims.creator || Object.keys(claims.ns_roles || {}).length) {
+    return rolesRead ? row.token_role : null;
+  }
+  return row.token_role ?? row.role;
+}
 
 function staleFlushCount(directory, now) {
   try {
@@ -239,11 +249,14 @@ export async function clientStatus({
     if (auth.status === 200 && Array.isArray(auth.body?.rows)) {
       const rows = auth.body.rows;
       add("auth", "PASS", `token accepted; ${rows.length} namespace(s) listed`);
-      const row = rows.find((item) => item.namespace === scope.namespace && item.status !== "pending");
-      if (row && WRITER_ROLES.has(row.role)) {
-        add("namespace", "PASS", `${scope.namespace} has ${row.role} grant for hook writes`);
+      const row = rows.find((item) => item.namespace === scope.namespace);
+      const role = hookRole(row, claims, auth.body.token_roles_read);
+      if (WRITER_ROLES.has(role)) {
+        add("namespace", "PASS", `this token has ${role} access to ${scope.namespace} for hook writes`);
+      } else if (role === "viewer") {
+        add("namespace", "FAIL", `this token can only read ${scope.namespace}. Hook writes need writer access.`);
       } else {
-        add("namespace", "FAIL", `${scope.namespace} has no listed writer grant`);
+        add("namespace", "FAIL", `could not confirm writer access to ${scope.namespace} for this token`);
       }
       if (outOfDate) add("out-of-date checks", outOfDate.grade, outOfDate.detail);
       if (captureReview) {

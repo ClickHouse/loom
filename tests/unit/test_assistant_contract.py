@@ -19,6 +19,7 @@ event without breaking an older client."""
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import os
 from collections.abc import Callable
@@ -30,6 +31,11 @@ import pytest
 from loom.assistant import _read, _Reading
 from starlette.responses import JSONResponse, Response
 
+from server.assistant.api.models_chat import (
+    CHAT_EVENTS,
+    ChatCompletionAnswer,
+    ChatCompletionsRequest,
+)
 from server.assistant.app import routes, runtime, turn_keys
 from server.assistant.domain import outcomes
 from server.auth.jwt import AuthInfo
@@ -38,6 +44,7 @@ from server.core.errors import AnswerAlreadyStartedError, AuthInsufficientError
 from server.core.read_envelope import LegCoverage, SourceCoverage, present_coverage
 from server.llm import agent as model
 from server.operations.registry import OPERATIONS_BY_NAME
+from server.operations.stable_contracts import flatten_schema
 from server.settings import settings
 from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, whole_response
 from tests.unit.clock_fake import ManualClock
@@ -46,6 +53,7 @@ from tests.unit.test_assistant_authorization import client as client  # the fixt
 from tests.unit.test_assistant_authorization import world as world  # the fixture
 
 SNAPSHOT = Path(__file__).resolve().parent / "snapshots" / "assistant_contract.json"
+STABLE = SNAPSHOT.with_name("stable_op_contracts.json")
 UPDATE = os.environ.get("LOOM_UPDATE_ASSISTANT_SNAPSHOT") == "1"
 
 # The phases of a stream, in order: each event belongs to one, an event's phase never
@@ -63,6 +71,7 @@ EVENT_ORDER = [
         "chat.completion.chunk",
     ],
     ["loom.text_done"],
+    ["loom.chart"],
     ["loom.citations"],
     ["loom.done"],
     ["[DONE]"],
@@ -123,6 +132,21 @@ def _refused_tool(_name: str, _arguments: dict[str, Any]) -> Response:
 QUESTION = "When do deploys freeze?"
 FOUND = LegCoverage(leg="knowledge", state="searched", hits=1)
 OUTCOMES = ("ok", "ok_partial", "no_answer", "too_broad", "timeout", "error")
+# The streams played offline: one per outcome, and a supported answer with a chart.
+STREAMS = (*OUTCOMES, "chart")
+FREEZES = "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
+FREEZES_RESULT = {
+    "columns": [{"name": "weekday", "type": "String"}, {"name": "n", "type": "UInt64"}],
+    "rows": [["Friday", 3], ["Monday", 1]],
+    "row_count": 2,
+    "sql_digest": "sha256:" + "5e" * 32 + f"/{len(FREEZES)}",
+    "statement": FREEZES,
+    "doc_sets": [],
+}
+
+
+def _counted(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
+    return FREEZES_RESULT if name == "loom_insights_query" else {"results": []}
 
 
 def _outcome(name: str) -> dict[str, Any]:
@@ -182,6 +206,28 @@ def _outcome(name: str) -> dict[str, Any]:
             "clock": ManualClock(t=1000.0),
         },
         "error": {"turns": ["ok"], "tools_answer": _refused_tool},
+        # A supported answer that counts with SQL, cites the statement and charts its rows.
+        "chart": {
+            "turns": [
+                Turn(calls=[("loom_insights_query", {"sql": FREEZES})]),
+                Turn(
+                    calls=[
+                        (
+                            "loom_chart",
+                            {
+                                "receipt": FREEZES_RESULT["sql_digest"],
+                                "mark": "bar",
+                                "x": "weekday",
+                                "y": "n",
+                                "title": "Freezes per weekday",
+                            },
+                        )
+                    ]
+                ),
+                f"Most freezes fall on a Friday.\n\n```sql\n{FREEZES}\n```",
+            ],
+            "tools_answer": _counted,
+        },
     }[name]
 
 
@@ -204,7 +250,7 @@ def _masked(value: Any, key: str = "") -> Any:
 
 def _stream(name: str) -> list[Any]:
     with pytest.MonkeyPatch.context() as mp:
-        _, events = run_answer(mp, QUESTION, live=True, **_outcome(name))
+        _, events = run_answer(mp, QUESTION, progress=True, **_outcome(name))
     return [_masked(e) for e in events]
 
 
@@ -309,7 +355,7 @@ def _contract() -> dict[str, Any]:
         },
         "outcomes": _outcome_rows(),
         "streams": {
-            **{name: _stream(name) for name in OUTCOMES},
+            **{name: _stream(name) for name in STREAMS},
             "misconfigured": _misconfigured(),
             "duplicate": _duplicate(),
         },
@@ -395,7 +441,7 @@ def test_event_order_holds_in_every_stream() -> None:
         name: i for i, names in enumerate(_snapshot()["chat"]["event_order"]) for name in names
     }
     streams = _snapshot()["streams"]
-    for name in OUTCOMES:
+    for name in STREAMS:
         kinds = [_kind(e) for e in streams[name]]
         failed = kinds[-1] == "error"
         assert ("error" in kinds) is failed and kinds.count("error") <= 1, name
@@ -422,6 +468,27 @@ def test_sdk_readers_skip_unknown_events() -> None:
     assert plain[0].searched and plain[0].coverage
     for at in range(len(events) + 1):
         assert answer([*events[:at], future, *events[at:]]) == plain, at
+
+
+def test_a_chart_event_anywhere_adds_its_chart_and_leaves_the_rest_as_it_was() -> None:
+    """The `chart` stream's `loom.chart` event put in at each place of the `ok` stream
+    adds its chart to the answer the Python SDK reads, and changes nothing else: a reader
+    that predates charts skips it as any `loom.*` event it does not know."""
+    events = [e for e in _snapshot()["streams"]["ok"] if e != "[DONE]"]
+    streams = _snapshot()["streams"]
+    (chart,) = [e for e in streams["chart"] if isinstance(e, dict) and _kind(e) == "loom.chart"]
+
+    def answer(stream: list[Any]) -> Any:
+        reading = _Reading()
+        text = [_read(event, reading) for event in stream]
+        return reading.answer(), "".join(text)
+
+    plain, text = answer(events)
+    for at in range(len(events) + 1):
+        read, read_text = answer([*events[:at], chart, *events[at:]])
+        assert read_text == text, at
+        assert [c.receipt for c in read.charts] == [chart["chart"]["receipt"]], at
+        assert dataclasses.replace(read, charts=()) == plain, at
 
 
 def test_an_answer_from_an_older_server_reads_no_searches_and_no_coverage() -> None:
@@ -456,3 +523,37 @@ def test_outcomes_match_the_table() -> None:
                 code or "ANY_CODE", "any_reason" if reason is None else reason
             )
             assert got is row, (entry["row"], code, reason)
+
+
+def test_schemas_agree_with_the_stable_snapshot() -> None:
+    """This snapshot and the stable contracts pin the same `assistant.ask`, and the same
+    chat route: a change updates both or fails."""
+    pinned, snap = json.loads(STABLE.read_text(encoding="utf-8")), _snapshot()
+    op, ask = snap["op"], pinned["ops"]["assistant.ask"]
+    assert (op["maturity"], ask["maturity"], ask["contract"]) == ("stable", "stable", 1)
+    assert flatten_schema(op["input"], side="input") == ask["input"]
+    assert flatten_schema(op["output"], side="output") == ask["output"]
+    chat = snap["chat"]
+    assert chat["path"] in pinned["routes"]
+    assert chat["request"]["body"] == sorted(ChatCompletionsRequest.model_fields)
+    # The `ok` answer sets none of the keys sent only when set.
+    fields = ChatCompletionAnswer.model_fields
+    sometimes = {name for name, f in fields.items() if f.exclude_if is not None}
+    assert chat["whole_keys"] == sorted(fields.keys() - sometimes)
+
+
+def test_each_stream_event_holds_to_its_pinned_model() -> None:
+    """Every pinned event of every example stream validates against the route's model of
+    it, which refuses a key it does not declare; the `ok` stream sends each of them but
+    the head frame, which only a private answer sends, and `loom.chart`, which the
+    `chart` stream sends."""
+    sent: dict[str, set[str]] = {}
+    for name, events in _snapshot()["streams"].items():
+        if not isinstance(events, list):
+            continue  # a refusal, answered before any event
+        for event in events:
+            if (kind := _kind(event)) in CHAT_EVENTS:
+                CHAT_EVENTS[kind].model_validate(event)
+                sent.setdefault(name, set()).add(kind)
+    assert sent["ok"] == CHAT_EVENTS.keys() - {"mirrored", "loom.chart"}
+    assert "loom.chart" in sent["chart"]

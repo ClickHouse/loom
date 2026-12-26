@@ -84,9 +84,18 @@ deployment, never the writer; while `telemetry_unavailable` is a warning,
 The dashboard's namespace audit panel shows the same audit. `context.pack` carries a
 `namespace_health` block when the namespace is unhealthy (one critical finding, or two
 warnings among `exact_key_store`, `double_encoded_values`, `unembedded_rows` and
-`coordination_as_memory`), so an agent sees it at session start. A pack narrowed to one
-user or session carries no block, as the audit counts every user's rows and calls (a token
-narrowed to one user or session is refused `namespace.audit`).
+`coordination_as_memory`), so an agent sees it at session start. A pack whose other sections
+finish before the namespace's audit leaves the block out, and the audit goes on for the
+packs after it. Each server process keeps the answer for twice
+`LOOM_NAMESPACE_HEALTH_TTL_SECONDS` (two hours by default), for at most 2,048 namespaces
+(`LOOM_PROCESS_CACHE_ENTRIES` sets the cap of `memory.namespace_health`, and
+`loom.cache.evictions` counts the answers it drops sooner). So where the namespace's packs
+that ask for the block reach one process further apart than that, or after its answer was
+dropped, each starts the audit again, and carries the block only when its other sections
+outlast that audit. The plugins' Stop hook reports critical findings alone, so an agent
+hears of two warnings only from the block. A pack narrowed to one user or session carries no
+block, as the audit counts every user's rows and calls (a token narrowed to one user or
+session is refused `namespace.audit`).
 
 ## 2. Plan
 

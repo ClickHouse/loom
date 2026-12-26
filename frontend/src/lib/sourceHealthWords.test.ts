@@ -26,6 +26,8 @@ describe("columns", () => {
       "Kind",
       "State",
       "Last synced",
+      "First complete",
+      "Progress",
       "Success age / bound",
       "Rate",
       "Failures",

@@ -11,7 +11,9 @@ from typing import Any
 import pytest
 
 import server.memory.store as memory_repo
+from server.core import label_scope
 from server.core.label_scope import LabelScope
+from server.core.naming import shadow_of
 from server.memory.app import key_holders
 from server.memory.app.pg_admission import ProjectionBehindError
 from server.memory.app.search import pg_validation
@@ -71,33 +73,85 @@ def test_the_store_reads_sequentially_only_under_clickhouse(
     assert ("select_sequential_consistency" in sql) is not postgres
 
 
+@pytest.mark.parametrize(
+    ("label", "per_key"),
+    [
+        (LabelScope(targets=(NS,)), 2),
+        # A request's scope: the target, and its shadow where the request reads a set there.
+        (LabelScope(targets=(NS,), shadows={shadow_of(NS): (7,)}), 3),
+        (LabelScope(targets=(NS, shadow_of(NS))), 3),
+    ],
+)
+def test_the_store_reads_an_own_row_per_name_and_one_more(label: LabelScope, per_key: int) -> None:
+    """Fails when a read of a namespace and its shadow keeps two rows a key: the own rows
+    under both names would fill them and cut the live row of another identity that holds
+    the key."""
+    sent: list[str] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            sent.append(sql)
+            return []
+
+    asyncio.run(memory_repo.rows_at_keys(ORG, NS, ["k"], label=label, ch=_CH()))
+    (sql,) = sent
+    assert f"LIMIT {per_key} BY memory_key" in sql
+
+
+def _memory(
+    key: str, agent: str, *, deleted: bool = False, namespace: str = NS, label_set_id: int = 0
+) -> str:
+    """One version of `key` under `agent`, deleted or live."""
+    gone = "now64(3)" if deleted else "NULL"
+    return (
+        "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+        " value, version, tombstoned_at, label_set_id) VALUES"
+        f" ('{ORG}', '{namespace}', '{agent}', '-', '-', '{key}', 'v', 1, {gone}, {label_set_id})"
+    )
+
+
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 def test_a_live_row_of_any_identity_holds_the_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Run against the table: the store's two rows a key are enough to tell a key some
+    """Run against the table: the store's rows a key are enough to tell a key some
     identity still holds from one whose every row is deleted, in the namespace asked."""
-
-    def memory(key: str, agent: str, *, deleted: bool = False, namespace: str = NS) -> str:
-        gone = "now64(3)" if deleted else "NULL"
-        return (
-            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
-            " value, version, tombstoned_at) VALUES"
-            f" ('{ORG}', '{namespace}', '{agent}', '-', '-', '{key}', 'v', 1, {gone})"
-        )
-
     local = LocalCH(
         ddl("memory"),
-        memory("own-deleted-other-live", "-", deleted=True),
-        memory("own-deleted-other-live", "a", deleted=True),
-        memory("own-deleted-other-live", "b"),
-        memory("all-deleted", "-", deleted=True),
-        memory("all-deleted", "a", deleted=True),
-        memory("elsewhere", "-", namespace="other"),
-        memory("live", "a"),
+        _memory("own-deleted-other-live", "-", deleted=True),
+        _memory("own-deleted-other-live", "a", deleted=True),
+        _memory("own-deleted-other-live", "b"),
+        _memory("all-deleted", "-", deleted=True),
+        _memory("all-deleted", "a", deleted=True),
+        _memory("elsewhere", "-", namespace="other"),
+        _memory("live", "a"),
     )
     monkeypatch.setattr("server.core.repo_base._default_client", lambda: local)
     monkeypatch.setattr("server.memory.store.reads._default_client", lambda: local)
     keys = ["own-deleted-other-live", "all-deleted", "elsewhere", "live"]
     assert asyncio.run(key_holders.keys_held(ORG, NS, keys)) == {"own-deleted-other-live", "live"}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_another_identity_holds_a_key_whose_own_versions_under_both_names_are_deleted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run against the table, for a request that reads a label set of the namespace's
+    shadow. Fails when the own versions under the namespace and its shadow, both deleted,
+    fill the rows read for the key and cut the live row of another identity."""
+    shadow = shadow_of(NS)
+    local = LocalCH(
+        ddl("memory"),
+        _memory("k", "-", deleted=True),
+        _memory("k", "-", deleted=True, namespace=shadow, label_set_id=7),
+        _memory("k", "b"),
+    )
+
+    async def scope(org: str, targets: Any) -> LabelScope:
+        return LabelScope(targets=(NS,), shadows={shadow: (7,)})
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    monkeypatch.setattr("server.core.repo_base._default_client", lambda: local)
+    monkeypatch.setattr("server.memory.store.reads._default_client", lambda: local)
+    assert asyncio.run(key_holders.keys_held(ORG, NS, ["k"])) == {"k"}
 
 
 def test_the_holder_read_waits_for_published_reads(monkeypatch: pytest.MonkeyPatch) -> None:

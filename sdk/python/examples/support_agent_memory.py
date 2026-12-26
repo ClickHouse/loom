@@ -78,12 +78,13 @@ def _mentions(excerpts: list[str], facts: dict[str, str]) -> bool:
 async def remember_revise_erase(bot: Agent, users: dict[str, str]) -> list[str]:
     failures: list[str] = []
 
-    # 1. Remember what each customer said.
+    # 1. Remember what each customer said. `wait_for_verdict` answers once a search finds
+    # the memory.
     written: dict[str, dict[str, Any]] = {}
     for who, facts in FACTS.items():
         for key, text in facts.items():
             written[f"{who}/{key}"] = await bot.memory.set(
-                key, text, user_id=users[who], tags=["support"]
+                key, text, user_id=users[who], tags=["support"], wait_for_verdict=True
             )
     print(f"wrote {len(written)} facts for {users['keep']} and {users['erase']}")
 

@@ -11,7 +11,7 @@
 // itself.
 import { post } from "../api";
 import type { Identity } from "../api";
-import type { KnowledgeSourceRate } from "../lib/knowledgeSources";
+import type { KnowledgeSourceProgress, KnowledgeSourceRate } from "../lib/knowledgeSources";
 import type { CoverageLeg } from "./skills";
 
 type Scope = Pick<Identity, "org" | "namespace">;
@@ -297,6 +297,9 @@ export interface LiveOperationView {
   probed_at: string | null;
   /** Why the last probe failed; "" when it passed or none ran. */
   probe_reason: string;
+  /** Whose credential a call is sent with: the operation's own mode, else the source's; a
+   *  server a release behind leaves it out. */
+  credential_mode?: string;
   example: { op: string; arguments: Record<string, unknown> };
 }
 
@@ -336,6 +339,12 @@ export interface SourceCardSummary {
   tags_pending: boolean | null;
   examples: CardExample[];
   lifecycle: CardLifecycle | null;
+  /** Whether the source's documents are produced from Loom reads; absent from an older
+   *  server. */
+  derived?: boolean;
+  /** Of a table or push source, to a namespace admin alone: the id of the webhook told of
+   *  its erasures, "" for none; null for anyone else, absent from an older server. */
+  owner_webhook?: string | null;
 }
 
 export interface CatalogCard {
@@ -384,6 +393,9 @@ export interface CatalogCard {
   /** An approved composite read's parameters, parts and call; null on every other card,
    *  absent from an older server's card. */
   composite?: CompositeCardView | null;
+  /** How far the source's current listing has come, as the reader may see it; null unless
+   *  `fields` names `progress`, absent from an older server's card. */
+  progress?: KnowledgeSourceProgress | null;
   /** The header of a card an earlier page served, carrying this page's items of it. */
   continued?: boolean;
 }

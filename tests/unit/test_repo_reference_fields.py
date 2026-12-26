@@ -211,6 +211,7 @@ UNTYPED_OPTIONS = {
     "tracker-feed configure": _TRACKER,
     "tracker-feed sync": _TRACKER,
     "tracker-feed documents": _TRACKER,
+    "tracker-feed retention": "a configured owner/name, refused without its value",
 }
 
 

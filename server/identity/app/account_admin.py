@@ -26,6 +26,7 @@ from server.auth.org_view import OrgWideView
 from server.core import bot_quota, label_scope, pg, pg_grants, pg_registry, principals
 from server.core.background import bounded_gather, gather_or_cancel
 from server.core.errors import AuthInsufficientError, GrantBusyError
+from server.core.grant_sql import unended
 from server.core.listed_names import quoted_name
 from server.core.logging_config import log_value
 from server.core.naming import SSO_NAMESPACE_PREFIX
@@ -294,8 +295,8 @@ async def link_plan(
                 "behind in it, and grants made to it must be made again"
             )
         grants = await _grants_under(org, was)
-    pending = [g for g in grants if g["revoked_at"] is None and g["status"] == "pending"]
-    live = [g for g in grants if g["revoked_at"] is None]
+    pending = [g for g in grants if unended(g) and g["status"] == "pending"]
+    live = [g for g in grants if unended(g)]
     was_linked = elsewhere = False
     if was:
         with own_write_reads():  # a link another process just made
@@ -329,10 +330,10 @@ async def link_plan(
             f"address was never verified): grant them to {row['owner_email']} if "
             "they were meant for this account, and revoke them first"
         )
-    # Each revoked row under the old address capped this account's tokens while the
-    # tie held, and when the address is another account's or another principal's
+    # Each revoked or expired row under the old address capped this account's tokens while
+    # the tie held, and when the address is another account's or another principal's
     # every row is carried: each goes to the subject revoked, so the cap outlives the tie.
-    revoked = [g for g in grants if elsewhere or g["revoked_at"] is not None] if was else []
+    revoked = [g for g in grants if elsewhere or not unended(g)] if was else []
     if revoked:
         mine = await _namespaces_granted(org, str(row["owner_email"]))
         # Where the subject has a row of its own it caps its tokens already.
@@ -554,6 +555,7 @@ def bot_from(
     audience_groups: list[str] | None = None,
     companion_writer: str = "",
     declares_derivation: bool = False,
+    isolates_contexts: bool = False,
 ) -> machines.Machine:
     """A bot from what an operator gave; ValueError says what is wrong. With
     `agent_claim`, a trust whose agents each get their own subject and
@@ -573,7 +575,9 @@ def bot_from(
     may check (identity.members_in); they never enter a token. `companion_writer` names
     the bot that writes what this one reads, so a read-only bot's reads are recorded for
     its writes; `declares_derivation` says the bot declares what each write derives
-    from."""
+    from; `isolates_contexts` says the bot's host keeps the people and audiences it reads
+    for apart, so each write is attributed to the per-item reads of its own delegating
+    person and audience alone."""
     from server.auth.authz import GRANT_ROLES
 
     if not _BOT_NAME.fullmatch(name):
@@ -680,6 +684,7 @@ def bot_from(
                 require_audience=require_audience,
                 companion_writer=companion_writer,
                 declares_derivation=declares_derivation,
+                isolates_contexts=isolates_contexts,
                 delegation=delegation,
                 redirect_uris=tuple(uris),
                 reads_as=tuple(labels_checked(reads_as or [])),
@@ -908,7 +913,8 @@ class SaveUnfinished(Exception):
     """`create_bot` failed once its save had begun: the bot is saved, or may be, and with
     `tokens_left` the tokens of the bot it replaced may not be cut off yet
     (`unfinished_state`). The failure is its `__cause__`. Anything else `create_bot`
-    raises came before the save, so nothing of the bot was written."""
+    raises came before the save, or is machines.Moved, which the save raises having
+    written nothing, so nothing of the bot was written."""
 
     def __init__(self, name: str, cause: Exception, *, tokens_left: bool) -> None:
         self.tokens_left = tokens_left
@@ -925,19 +931,21 @@ async def create_bot(
     clear_flags: bool = False,
 ) -> machines.Machine | None:
     """Save `bot`, over the one of its name when `replace` (or a disabled one), and end the
-    tokens the one it replaces holds; return that bot, None for a new name. SaveUnfinished
-    for a failure from the save on, which a caller tells apart by type, not by the
-    failure's own. `admitted`, the orgs `admit_bot_move` admitted (the host CLI passes
-    none), is checked under the bot's lock against the org of the bot saved under the
-    name: GrantBusyError (retry) when a replace moved it to another org since. `may_name`
-    says whether a refusal may name a trust of an org the create does not act in
-    (`_shown`).
+    tokens the one it replaces holds; return that bot, None for a new name. A failure from
+    the save on raises SaveUnfinished, which a caller tells apart by type, not by the
+    failure's own, except machines.Moved, which the save raises having written nothing.
+    `admitted`, the orgs `admit_bot_move` admitted (the host CLI passes none), is checked
+    under the bot's lock against the org of the bot saved under the name: GrantBusyError
+    (retry) when a replace moved it to another org since. `may_name` says whether a
+    refusal may name a trust of an org the create does not act in (`_shown`).
 
     A narrowing flag is set only once every replica enforces it (`bot_flags.state`, and
     for `require_audience` every replica past `bot_flags.REQUIRE_AUDIENCE_MIGRATION`). A
     replace is the one way a flag or attribute changes: one that would leave unset a
     flag or attribute the saved bot carries is refused unless `clear_flags`, naming each
-    as `loom bot create` takes it (`bot_flags.dropped`)."""
+    as `loom bot create` takes it (`bot_flags.dropped`). A bot that keeps contexts apart
+    (`isolates_contexts`) waits until every replica records per-item reads
+    (`label_scope.PER_ITEM_MIGRATION`): 503 `rollout_incomplete` before."""
     from server.core.ch import get_client
 
     name = bot["name"]
@@ -947,6 +955,9 @@ async def create_bot(
         await machines.require_fleet(get_client(), label_scope.LABEL_MIGRATION)
         if not await _companion_held(bot):
             raise ValueError(_NO_COMPANION)
+    if flags.isolates_contexts:
+        # Every replica records per-item reads, and reads the flag of a token, first.
+        await machines.require_fleet(get_client(), label_scope.PER_ITEM_MIGRATION)
     # Its own, later gate: an earlier replica refuses the bot's tokens 503. A fleet past
     # it is past the other flags' gate too, so the flag does not wait on that one.
     if flags.require_audience and not await machines.fleet_at(
@@ -1001,20 +1012,20 @@ async def _save_checked(
     clear_flags: bool,
 ) -> machines.Machine | None:
     """Save `bot` under the claims its checks need, and return the bot of its name it
-    replaces, active or disabled. SaveUnfinished for a failure once the save began. The
-    save runs to its end within the claims, so a cancellation cannot hide that it landed,
-    and the change's bound running out once it answered is no failure. A cancellation once
-    it answered, or a save that raised (it may have landed), is finished here, failing
-    closed: the old tokens cut off whatever the save did, the rows written for a save that
-    answered."""
+    replaces, active or disabled. SaveUnfinished for a failure once the save began, but
+    machines.Moved, raised as itself, as the save wrote nothing. The save runs to its end
+    within the claims, so a cancellation cannot hide that it landed, and the change's
+    bound running out once it answered is no failure. A cancellation once it answered, or
+    a save that raised (it may have landed), is finished here, failing closed: the old
+    tokens cut off whatever the save did, the rows written for a save that answered."""
     from server.identity.store import namespaces
 
     name, org = bot["name"], bot["org"]
     saving = saved = False
 
-    async def save() -> None:
+    async def save(replaces: str | None) -> None:
         nonlocal saved
-        await machines.save(bot, by=by, active=True)
+        await machines.save(bot, by=by, active=True, replaces=replaces)
         saved = True
 
     try:
@@ -1048,11 +1059,12 @@ async def _save_checked(
             if bot["issuer"]:
                 await _refuse_shared_tokens(bot, may_name)
             saving = True
-            await to_its_end_within_claims(save(), name=f"bot-save {name}")
+            replaces = existing["org"] if existing else None
+            await to_its_end_within_claims(save(replaces), name=f"bot-save {name}")
     except BaseException as e:  # a cancellation too
         if saved and isinstance(e, Exception):  # only the bound ran out once the save answered
             return existing
-        if not saving:
+        if not saving or isinstance(e, machines.Moved):  # a Moved save wrote nothing
             raise
         tokens_left = False
         try:

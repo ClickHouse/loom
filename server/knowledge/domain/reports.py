@@ -96,7 +96,7 @@ def writer_lease_name(org: str) -> str:
 
 
 # A report row's columns, in the ClickHouse table's order: what a write stores and a read
-# answers, in either store.
+# answers there. The Postgres head holds them less the label columns (`PG_COLUMNS`).
 COLUMNS: tuple[str, ...] = (
     "org",
     "namespace",

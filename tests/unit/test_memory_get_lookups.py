@@ -387,6 +387,7 @@ async def test_only_the_op_reads_the_fallback_at_once(monkeypatch: pytest.Monkey
         memory_type="semantic",
         created_at=_AT,
         pinned=False,
+        source_class="",
     )
     any_agent_read = asyncio.Event()
     read: list[str] = []

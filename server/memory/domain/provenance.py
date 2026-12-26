@@ -65,6 +65,52 @@ def copied_of(*stored: str) -> str:
     return "imported" if "imported" in copied else "external" if copied else ""
 
 
+# The memory hits whose `source_class` names only the copied class of the text they
+# repeat, '' for Loom's own text: a chunk and the neighbour served beside it, a session
+# digest, an entity summary and a current-state observation (`chunk_class`,
+# `summary_sources._classed`), and a governed definition (`definitions._name_class`),
+# which no `source` marks. Any other hit's '' names no class (a row that stores none, a
+# computed date interval) and is read as copied text; a record hit names the class its
+# typed record is read by (`fenced_class`).
+COPIED_FORM_SOURCES: Final[frozenset[str]] = frozenset(
+    {"chunk", "summary", "entity_summary", "observation"}
+)
+
+
+def hit_class(hit: Any) -> str | None:
+    """The class a memory hit adds to text built from it, as `copied_of` reads it: the
+    `source_class` it names, or None for a hit that names only a copied class (of
+    `COPIED_FORM_SOURCES` by its `source`, or `governed`) and names none, its text being
+    Loom's own."""
+    stored = str(getattr(hit, "source_class", "") or "")
+    copied_form = str(getattr(hit, "source", "") or "") in COPIED_FORM_SOURCES or bool(
+        getattr(hit, "governed", False)
+    )
+    return None if copied_form and not stored else stored
+
+
+def hits_copied_class(hits: Iterable[Any]) -> str:
+    """The copied class of text built from memory `hits` (`copied_of` over `hit_class`):
+    '' when every one is Loom's own text, or there is none."""
+    return copied_of(*(c for h in hits if (c := hit_class(h)) is not None))
+
+
+# The classes strictest first: copied text, named `imported` over `external` as
+# `copied_of` names a mix (both are fenced alike), a model's inference over memories,
+# what a model lifted from a conversation, what Loom observed, and what a writer stated.
+_STRICTEST_FIRST: Final = ("imported", "external", "derived", "extracted", "observed", "asserted")
+
+
+def strictest_of(own: str, *others: str) -> str:
+    """The class text a write of class `own` builds with text of the `others` classes is
+    stored with: the strictest of them (`_STRICTEST_FIRST`), a class that is none of
+    `SOURCE_CLASSES` read as `imported` (`fenced_class`), so text kept from a copied
+    record stays copied and text kept from a model's inference is not stored as Loom's
+    own statement."""
+    classes = {fenced_class(c) for c in (own, *others)}
+    return next(c for c in _STRICTEST_FIRST if c in classes)
+
+
 # The mark of an OKF import (`loom import`). It starts the `source_trace` of every row
 # the import writes (`okf:<the concept's path in the bundle>`), the `source_url` of
 # every raw chunk it writes (`okf:<the chunk's file>`), and the tags it adds to a row,
@@ -274,9 +320,12 @@ def cli_actor(command: str) -> str:
 # server/ is one of these, or a `loom` command's (tests/unit/test_model_call_writers.py).
 # A source's identity stream, which records the source's users as entity records.
 IDENTITY_STREAM_ACTOR: Final = "process:identity-stream"
+# An entity catalogue's refresh, which records a live operation's rows as entity records.
+ENTITY_CATALOG_ACTOR: Final = "process:entity-catalog"
 PIPELINE_ACTORS: Final = frozenset(
     {
         IDENTITY_STREAM_ACTOR,
+        ENTITY_CATALOG_ACTOR,
         "process:memory_refusal",
         "process:session_contrast",
         # The rewrite of the stored meeting maps a namespace's attribution opt-out names.

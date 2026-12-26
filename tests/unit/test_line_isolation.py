@@ -168,7 +168,7 @@ async def test_unadopted_decision_waits_for_the_fleet(monkeypatch: pytest.Monkey
     async def no_forget(state: Any, facts: list[dict[str, Any]]) -> Any:
         return facts, set(), set()
 
-    async def write(state: Any, entries: list[Any], entity_types: Any) -> None:
+    async def write(state: Any, entries: list[Any]) -> None:
         written.extend(entries)
 
     async def newest_wins(state: Any) -> bool:
@@ -842,6 +842,7 @@ async def test_update_write_scope_from_revised_tags(monkeypatch: pytest.MonkeyPa
             cfg_task=asyncio.ensure_future(cfg()),
             op="memory.update_by_id",
             undecided=tags is None,
+            ended=False,
         )
     assert scopes == [("session", "abc"), EVERYWHERE_KEY, ("branch", REPO, "feat/x")]
     assert written == [(SESSION, True), (["lineage:abc"], False), (BRANCH_X, False)]
@@ -999,7 +1000,7 @@ async def test_same_key_batches_carry_session_id(monkeypatch: pytest.MonkeyPatch
     write = MemorySetInput(
         org="o", namespace="n", agent="a", session_id="s-9", memory_key="k", value="v"
     )
-    assert _same_key_batch(write, "n1")[0]["session_id"] == "s-9"
+    assert _same_key_batch(write, "n1", expires_at=None)[0]["session_id"] == "s-9"
     batches: list[list[dict[str, Any]]] = []
 
     async def supersede(*, new_rows: list[dict[str, Any]], **_: Any) -> int:
@@ -1007,9 +1008,8 @@ async def test_same_key_batches_carry_session_id(monkeypatch: pytest.MonkeyPatch
         return 0
 
     monkeypatch.setattr(key_supersession, "supersede_same_key_rows", supersede)
-    await _revision_supersession(
-        "o", _memory("k", SESSION), '"v"', SESSION, None, "newest_wins", []
-    )
+    row, ends = _memory("k", SESSION), {"expires_at": None, "valid_to": None}
+    await _revision_supersession("o", row, '"v"', SESSION, None, "newest_wins", [], **ends)
     assert batches[0][0]["session_id"] == "S-1" and batches[0][0]["tags"] == SESSION
 
 

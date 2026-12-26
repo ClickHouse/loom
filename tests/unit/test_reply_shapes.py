@@ -28,13 +28,14 @@ from server.memory.app.search.handler import handle_memory_search
 from server.operations.base import MCP_HIDDEN
 from server.operations.registry import ALL_OPERATIONS
 from server.operations.reply_shape import (
+    DEFAULT_SHAPE,
     NARROW_HINTS,
     OFFSET,
     REPLY_CHARS_WIRE_MAX,
     ReplyResume,
 )
 from server.settings import Settings
-from server.transport.reply_budget import DEFAULT_SHAPE, PARKERS, PINNERS, shape_of
+from server.transport.reply_budget import PARKERS, PINNERS, shape_of
 from tests.unit._call_graph import Function, callees, calls_method, paths_to
 from tests.unit._credential_fields import credential_fields
 from tests.unit.tracked_files import tracked
@@ -488,6 +489,18 @@ def test_every_narrow_name_is_an_input_field():
     assert set(NARROW_HINTS) <= {n for op in ALL_OPERATIONS for n in op.input_model.model_fields}
 
 
+def test_a_field_that_shortens_one_lists_items_names_a_list_the_shape_cuts():
+    """Fails when `narrow_items` names a field the shape does not offer or a list it does not
+    cut, or when a shape that offers `snippet_chars` does not say which list it shortens."""
+    for op in ALL_OPERATIONS:
+        if (shape := op.reply_shape) is None:
+            continue
+        shortens = dict(shape.narrow_items)
+        assert set(shortens) <= set(shape.narrow), op.name
+        assert set(shortens.values()) <= set(shape.paths), op.name
+        assert ("snippet_chars" in shape.narrow) == ("snippet_chars" in shortens), op.name
+
+
 def _offset_shape_problems(op) -> list[str]:
     """What breaks the offset rule for `op`: an `offset` shape exactly when its input takes
     `ReplyResume` (`knowledge.get`, which pages itself, takes it with no such shape), and
@@ -654,10 +667,13 @@ def test_a_read_op_with_no_declared_shape_takes_the_measured_default():
         op.name for op in ALL_OPERATIONS if op.reply_shape and op.reply_shape.kind == "items"
     ]
     # A declared `items` shape names its paths, but that of an op that is never replayed,
-    # which is cut where its reply is largest, as the default is.
+    # which is cut where its reply is largest, as the default is, and the default itself
+    # with what the answer holds beside its rows (`spare`).
     for name in declared_items:
         shape = BY_NAME[name].reply_shape
-        assert shape is not None and (shape.paths or name in NOT_REPLAYED), name
+        assert shape is not None
+        default = dataclasses.replace(shape, spare=(), spare_left_out="") == DEFAULT_SHAPE
+        assert shape.paths or name in NOT_REPLAYED or default, name
 
 
 def test_the_wire_maximum_is_the_ceiling_setting_maximum():

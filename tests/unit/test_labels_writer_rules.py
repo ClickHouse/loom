@@ -8,7 +8,7 @@ in place of itself."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from types import SimpleNamespace
 from typing import Any, get_args
 
@@ -24,6 +24,7 @@ from server.core.errors import (
     LabelTooWideError,
     ValidationError,
 )
+from server.core.label_scope import TargetGrants
 from server.core.principals import CREDENTIAL_KINDS
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.app import labels, run_reads
@@ -137,15 +138,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     w = World()
     run_reads._families.clear()
 
-    async def label_reads(org: str, key: str, *, chain: bool = True) -> RunReads:
+    async def label_reads(
+        org: str, key: str, *, chain: bool = True, extra_keys: Sequence[str] = ()
+    ) -> RunReads:
         return w.records.get(key, _reads())
 
     async def begin_of(org: str, key: str) -> BeginRow | None:
         w.begins_read.append(key)
         return w.begins.get(key)
 
-    async def incomplete_of(org: str, keys: Any, limit: int) -> list[str]:
-        return []  # each record says whether it lost reads
+    async def incomplete_of(org: str, keys: Any, limit: int, since: Any) -> set[Any]:
+        return set()  # each record says whether it lost reads
 
     async def facts(org: str, names: Any) -> dict[str, NamespaceLabelFacts]:
         out = {}
@@ -160,8 +163,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def label_person_writes(org: str, namespace: str) -> bool:
         return namespace in w.person_writes
 
-    async def everyone_granted(org: str, names: Any) -> tuple[frozenset[str], frozenset[str]]:
-        return frozenset(), frozenset()
+    async def target_grants(org: str, target: str, names: Any) -> TargetGrants:
+        return TargetGrants(target=target)
 
     async def row_reach(org: str, namespace: str, role: Any = None) -> bool:
         return True
@@ -178,7 +181,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(namespace_labels, "facts", facts)
     monkeypatch.setattr(namespace_labels, "default_label", default_label)
     monkeypatch.setattr(namespace_labels, "label_person_writes", label_person_writes)
-    monkeypatch.setattr(namespace_labels, "everyone_granted", everyone_granted)
+    monkeypatch.setattr(namespace_labels, "target_grants", target_grants)
     monkeypatch.setattr(namespace_labels, "label_writes_ready", ready)
     monkeypatch.setattr(namespace_labels, "removals_ready", ready)
     monkeypatch.setattr(authz, "row_reach", row_reach)
@@ -209,7 +212,7 @@ async def _label(p: Any = BOT, *, audience: str = "", auth: Any = None, **declar
 
 
 def _bot_token(**flags: Any) -> Any:
-    return SimpleNamespace(bot_flags=BotFlags(**flags), act="")
+    return SimpleNamespace(bot_flags=BotFlags(**flags), act="", session_id="", token_id="")
 
 
 async def test_a_bot_registered_to_declare_labels_its_write_from_its_declarations(

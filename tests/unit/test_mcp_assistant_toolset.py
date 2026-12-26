@@ -17,6 +17,7 @@ from typing import Any, get_args
 import pytest
 
 import server.transport.mcp as mcp
+from server.assistant.app.charts import CHART_TOOL
 from server.core import request_work
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import (
@@ -64,6 +65,14 @@ def test_the_listing_is_exactly_the_roster(monkeypatch: pytest.MonkeyPatch) -> N
     expected = {OPERATIONS_BY_NAME[n].mcp_tool_name for n in MCP_ASSISTANT_OPS}
     assert _listed("assistant") == expected
     assert "loom_op" not in expected and "loom_search" in expected
+
+
+@pytest.mark.parametrize("toolset", sorted(MCP_TOOLSETS))
+def test_no_listing_names_the_answer_s_chart_tool(toolset: str) -> None:
+    """The chart tool is the assistant's own, which it runs itself: no registry op, so an
+    MCP client can never call it."""
+    assert CHART_TOOL not in _listed(toolset)
+    assert CHART_TOOL not in {op.mcp_tool_name for op in OPERATIONS_BY_NAME.values()}
 
 
 def test_loom_search_lists_its_registry_schema_less_what_the_connection_sets() -> None:
@@ -117,7 +126,11 @@ async def test_an_assistant_search_records_no_usage(monkeypatch: pytest.MonkeyPa
     from tests.unit._search_plan import plan_of
 
     plan = plan_of(SearchInput(org="acme", namespace="home", query="deploy day"), "code-kj")
-    kept = SimpleNamespace(memory={"results": [{"memory_key": "a"}]})
+    kept = SimpleNamespace(
+        memory={"results": [{"memory_key": "a"}]},
+        _memory_hits=[SimpleNamespace(memory_key="a")],
+        _private_hits=[],
+    )
     searched: list[MemorySearchInput] = []
 
     async def memory_search(inp: MemorySearchInput) -> MemorySearchOutput:
@@ -327,6 +340,17 @@ def test_tune_apply_is_on_no_assistant_roster() -> None:
     one: the assistant drafts and a person approves, so the write is reached only by
     name, and never on the read-only listing."""
     op = OPERATIONS_BY_NAME["namespace.tune_apply"]
+    assert op.name not in MCP_ASSISTANT_OPS
+    assert op.name not in {o.name for o in assistant_ops()}
+    assert op_toolsets(op.name) == []
+    assert mcp_op.reachable(op, "core") and not mcp_op.reachable(op, "readonly")
+
+
+def test_remove_category_is_on_no_assistant_roster() -> None:
+    """Fails when the op that removes a category joins the assistant's roster or a curated
+    one: a person asks for a removal, so the write is reached only by name, and never on
+    the read-only listing."""
+    op = OPERATIONS_BY_NAME["namespace.remove_category"]
     assert op.name not in MCP_ASSISTANT_OPS
     assert op.name not in {o.name for o in assistant_ops()}
     assert op_toolsets(op.name) == []

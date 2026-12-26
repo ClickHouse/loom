@@ -1266,8 +1266,9 @@ class _ListedOn(NamedTuple):
     """What a listing's page read past its cursor (`_listed_on`): the note of where the
     listing continues, the knowledge section it listed and that run's coverage (None
     when it did not run), whether the listing changed since its first page (None when
-    that cannot be told), the options the run served otherwise than sent, and the facet
-    counts of the whole filter set: the run's, or read alone when it did not run."""
+    that cannot be told), the options the run or the counts read alone served otherwise
+    than sent, and the facet counts of the whole filter set: the run's, or read alone
+    when it did not run."""
 
     note: RecentNote
     section: dict[str, Any] | None = None
@@ -1286,7 +1287,8 @@ async def _listed_on(
     `recheck_permissions` included, over the scope the caller reads now (a named set's
     readable names, `named`, checked once for the page), and its cursor is the next
     page's. When it does not run the listing keeps its cursor, and the facet counts the
-    first call asked for are read alone (`_counted_alone`). When it fails the listing
+    first call asked for are read alone (`_counted_alone`), a `facet_values` past its
+    ceiling named in `applied` as on the first page. When it fails the listing
     ends there, its coverage naming the leg that failed: a next page from the same cursor
     would repeat the failure, and the caller searches again. A source the first call
     named that is gone selects nothing (`build_plan`'s `continued`) and changes the
@@ -1319,7 +1321,10 @@ async def _listed_on(
         counted = Counted(_FACET_COUNTS.validate_python(section.pop("facet_counts", None)))
         applied = tuple(payload.get(SERVED_APPLIED, []))
     elif asked.facet_counts and plan.knowledge is not None:
-        counted = await _counted_alone(*plan.knowledge)
+        prepared, read = plan.knowledge
+        counted = await _counted_alone(prepared, read)
+        if isinstance(prepared, RepoSearchRequest):
+            applied = prepared.base.facets.applied
     changed = None
     if plan.knowledge is not None and isinstance(plan.knowledge[0], RepoSearchRequest):
         changed = await _changed(plan.knowledge[0].base, plan.knowledge[1], note)

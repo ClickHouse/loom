@@ -304,6 +304,10 @@ export interface NamespaceInfo {
    *  never set, else the stored word, which reads as on and can be one a newer server
    *  stored. A server that does not serve the rule sends no field. */
   review_policy?: string | null;
+  /** Whether new shared memories from writers and agents wait for an admin. */
+  writer_proposals?: string | null;
+  writer_proposals_ready?: boolean;
+  writer_proposals_exempt?: boolean;
   /** Whether only a person may change a memory a person pinned or verified: `off` when never
    *  set, else the stored word (`people`), which can be one a newer server stored. A server
    *  that does not serve the rule sends no field. */
@@ -346,6 +350,11 @@ export interface NamespaceInfo {
   preferred_namespaces?: string[] | null;
   /** The factor a down-ranked search multiplies its archived hits by; null for the server's. */
   archived_down_rank_factor?: number | null;
+  /** The namespaces an answer here reads when its request names none: whole to an admin,
+   *  else only those the caller reaches; absent from a server a release behind. */
+  assistant_default_namespaces?: string[] | null;
+  /** The most namespaces one answer reads, this one included (the server's setting). */
+  assistant_max_namespaces?: number | null;
   /** The attribution opt-out list, oldest first; null unless the caller administers it. */
   attribution_opt_out?: OptOutEntry[] | null;
   /** "deny" when facet counts and group-by on person facets are refused here; absent from a
@@ -392,6 +401,14 @@ export interface LabelPreview {
   admins_losing: string[];
   admins_losing_total: number;
   caller_keeps: boolean;
+  /** What the bots a `working_for` change names read there in their runs for people:
+   *  the live rows under the caller's label scope, those the bots did not write, and their
+   *  delegators with no grant (a lower bound when capped); null unless `working_for`
+   *  changes to a non-empty list. */
+  working_for_rows?: number | null;
+  working_for_rows_not_by_named_bots?: number | null;
+  working_for_delegators_without_grant?: number | null;
+  working_for_delegators_capped?: boolean;
   preview_sha256: string;
 }
 
@@ -432,6 +449,8 @@ export interface SharedSettingsFields {
   archived_on?: string | null;
   /** The whole list; [] clears it. */
   preferred_namespaces?: string[];
+  /** The whole list; [] clears it. */
+  assistant_default_namespaces?: string[];
   attribution_opt_out_add?: string[];
   attribution_opt_out_remove?: string[];
   facet_person_grouping?: PersonGrouping;
@@ -450,6 +469,7 @@ export interface SharedSettingsFields {
 const SHARED_SETTINGS = Object.keys({
   archived_on: 1,
   preferred_namespaces: 1,
+  assistant_default_namespaces: 1,
   attribution_opt_out_add: 1,
   attribution_opt_out_remove: 1,
   facet_person_grouping: 1,
@@ -553,6 +573,7 @@ export interface NamespaceRegisterFields extends SharedSettingsFields {
   curator_mode?: CuratorMode;
   /** Omit to keep the stored rule. */
   review_policy?: "off" | "independent";
+  writer_proposals?: "off" | "required";
   /** Omit to keep the stored rule. */
   memory_protection?: MemoryProtection;
   /** The repository the namespace's documents describe when they name none; "" clears it.
@@ -567,7 +588,12 @@ export interface NamespaceRegisterFields extends SharedSettingsFields {
 }
 
 export type RegisterResult = {
+  writer_proposals?: string;
   registered: boolean;
+  /** True when the call created the namespace; false when it wrote a registered one's
+   *  settings or wrote nothing (`registered` false); absent from a server that does not
+   *  answer it. */
+  created?: boolean;
   namespace: string;
   updated_at: string;
   visibility?: string;
@@ -645,6 +671,9 @@ export async function registerNamespace(
   if (opts.review_policy !== undefined) {
     body["review_policy"] = opts.review_policy;
   }
+  if (opts.writer_proposals !== undefined) {
+    body["writer_proposals"] = opts.writer_proposals;
+  }
   if (opts.memory_protection !== undefined) {
     body["memory_protection"] = opts.memory_protection;
   }
@@ -684,6 +713,21 @@ export async function reregisterNamespace(
     requires_approval: ns.requires_approval ?? false,
     capture_generation_io: ns.capture_generation_io,
     ...patch,
+  });
+}
+
+/** Changing who can add shared memories must leave unrelated settings intact. */
+export async function setWriterProposals(
+  id: Pick<Identity, "org" | "namespace">,
+  row: Pick<NamespaceInfo, "owner_email">,
+  writer_proposals: NonNullable<NamespaceRegisterFields["writer_proposals"]>,
+): Promise<RegisterResult> {
+  return post("/v1/namespace.register", {
+    org: id.org,
+    namespace: id.namespace,
+    owner_email: row.owner_email,
+    expected_owner_email: row.owner_email,
+    writer_proposals,
   });
 }
 
@@ -1001,11 +1045,29 @@ export interface ErasureListRow extends ErasureHoldFields {
   documents_rewritten?: number | null;
   turns_removed?: number | null;
   decisions_purged?: number | null;
+  /** Kept decisions it removed the person from; absent from a server a release behind. */
+  decisions_person_removed?: number | null;
   /** Its derived rows by kind (`document`, `memory`, `shadow`), as `ErasureStatus` answers
    *  them; absent from a server a release behind. */
   derived_erased?: Record<string, number> | null;
   derived_scrubbed?: Record<string, number> | null;
   derived_outside_scope?: number | null;
+  /** Its mirror lines that count a derived row behind a mirror, each with `derived`
+   *  alone: for a platform admin only. */
+  mirror_lines?: SpeakerReceiptMirror[] | null;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::SpeakerReceiptMirror`: a mirror line of a
+ *  person receipt, included or left. */
+export interface SpeakerReceiptMirror {
+  code: string;
+  choice: "include" | "leave";
+  /** The person's documents erased there: for a platform admin only. */
+  count?: number | null;
+  /** The rows derived from the person's items behind the mirror that the erasure erased,
+   *  scrubbed or left outside its reach, which no other figure counts: for a platform
+   *  admin only. */
+  derived?: number | null;
 }
 
 /** Mirrors `server/erasure/api/erasure.py::WaitingOnHold`: documents of an erasure a
@@ -1155,6 +1217,8 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   titles_rewritten?: number | null;
   titles_kept?: number | null;
   decisions_purged?: number | null;
+  /** Kept decisions it removed the person from; absent from a server a release behind. */
+  decisions_person_removed?: number | null;
   decisions_outside_scope?: number | null;
   found_after_preview?: number | null;
   name_only_not_erased?: number | null;
@@ -1169,8 +1233,9 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   code_rows_stripped?: number | null;
   /** The upstream ids the preview matched, each as its hash. */
   matched_ids?: { kind: string; id_sha256: string; step: string }[] | null;
-  /** One line per mirror the request named; `count` for a platform admin only. */
-  mirror_lines?: { code: string; choice: "include" | "leave"; count?: number | null }[] | null;
+  /** One line per mirror the request named; `count` and `derived` for a platform admin
+   *  only, who also gets a line for each mirror it did not name that counts a derived row. */
+  mirror_lines?: SpeakerReceiptMirror[] | null;
   /** The source kinds whose upstream system keeps its own original. */
   upstream_holders?: string[] | null;
   /** The copies of the person's words Loom keeps no record of, which no erasure reaches. */
@@ -1214,6 +1279,25 @@ export interface ErasureStatus extends ErasureHoldFields, MemoriesWrittenLeftFie
   /** What a user erasure erases, which no person erasure does: the same words on every
    *  person receipt. */
   user_erasure_sentence?: string | null;
+  /** The owners of the table and push sources whose copies the erasure reached, each told
+   *  the raw records it keeps are its own to erase; absent from a server a release behind. */
+  owner_notices?: OwnerNotice[];
+  /** The sources it reached past the notices one erasure sends, whose owners were not
+   *  told; absent from a server a release behind. */
+  owner_notices_cut?: number;
+}
+
+/** Mirrors `server/erasure/api/erasure.py::OwnerNotice`. */
+export interface OwnerNotice {
+  source: string;
+  namespace: string;
+  channel: "webhook" | "mail" | "none";
+  state: "pending" | "enqueued" | "delivered" | "failed";
+  /** Why it failed; '' otherwise. */
+  reason: string;
+  /** The source's copies the erasure reached; null on a receipt whose counts are withheld. */
+  documents: number | null;
+  raw_copy: "owner_managed";
 }
 
 /** Mirrors `server/erasure/api/erasure.py::AddedOutcome`. */
@@ -2045,6 +2129,7 @@ export interface AuditReadsInput {
   source_id?: string;
   item?: { kind: string; key: string };
   request_id?: string;
+  run?: string;
   since?: string;
   until?: string;
   limit?: number;
@@ -2058,6 +2143,9 @@ export interface AuditReadsOutput {
   until: string;
   /** The call that reads the next, older page; absent on the last page. */
   next?: { op: string; arguments: AuditReadsInput } | null;
+  /** The input fields the server did not read: a server a release behind names `run` and
+   *  answers the receipts of every run. */
+  ignored_args?: string[] | null;
 }
 
 /** POST /v1/audit.reads: one page of read receipts, newest first. A later page is read by

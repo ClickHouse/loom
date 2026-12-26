@@ -10,9 +10,9 @@ from typing import Any
 
 from server.auth import field_access, identity_index, namespace_rows
 from server.auth.grant_claims import account_change
-from server.core import grant_cache, org_quota, pg, pg_namespace_types, pg_registry
+from server.core import audit_label, grant_cache, org_quota, pg, pg_namespace_types, pg_registry
 from server.core.ch import get_client
-from server.core.datetimes import naive_utc_now_seconds
+from server.core.datetimes import naive_utc_now_seconds, to_naive_utc, to_naive_utc_second
 from server.core.field_classes import check_defined
 from server.core.grant_sql import LIVE_GRANT
 from server.core.principals import is_public
@@ -71,7 +71,8 @@ async def handle_namespace_snapshot(
     # each one active, so a pending join request would come back as a grant.
     if pg.enabled():
         grant_rows = await pg.fetch_rows(
-            "SELECT subject, role, granted_by, field_classes FROM loom.namespace_grants"
+            "SELECT subject, role, granted_by, field_classes, expires_at, reason"
+            " FROM loom.namespace_grants"
             f" WHERE org = $1 AND namespace = $2 AND {LIVE_GRANT}",
             input.org,
             input.namespace,
@@ -79,7 +80,7 @@ async def handle_namespace_snapshot(
     else:
         grant_rows = await ch.query_all(
             """
-            SELECT subject, role, granted_by, field_classes
+            SELECT subject, role, granted_by, field_classes, expires_at, reason
             FROM loom.namespace_grants FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND {live}
@@ -92,6 +93,8 @@ async def handle_namespace_snapshot(
             role=g["role"],
             granted_by=g.get("granted_by") or "",
             field_classes=list(g.get("field_classes") or []),
+            expires_at=g.get("expires_at"),
+            reason=g.get("reason") or "",
         )
         for g in grant_rows
     ]
@@ -113,6 +116,12 @@ async def handle_namespace_snapshot(
                 "n": input.include_audit_tail_n,
             },
         )
+    # A row that names a labelled row only when the caller's label scope admits its label,
+    # as the memories hold only the rows it admits.
+    shown = await audit_label.served(
+        input.org, [str(a.get("subject_json") or "") for a in audit_rows]
+    )
+    audit_rows = [a for a, kept in zip(audit_rows, shown, strict=True) if kept]
     events = [(str(a["event_type"]), str(a.get("subject_json") or "")) for a in audit_rows]
     # A copy's source is named only to a reader of it, in a row's lineage and in the audit
     # tail alike, with one check per source: for any other caller the row carries no
@@ -229,6 +238,10 @@ async def _restore_payload(
     # Last: a refused restore leaves the target's namespace row, its grants and its
     # memory as they were, and writes no audit row, so the same snapshot restores later.
     await memory_snapshot.refuse_held(rows, ch=get_client())
+    # The rows' label sets and removal entries, before any row: each refuses alone.
+    await memory_snapshot.record_labels(
+        input.org, input.target_namespace, rows, actor=writer_actor()
+    )
     return rows, erased, protected
 
 
@@ -363,9 +376,11 @@ async def handle_namespace_restore(
             )
 
         # None is restored under the reserved subject `public` (a snapshot an older build
-        # took may hold one). The grants' classes are written as grants.create writes
-        # them: each defined, once every live replica reads them.
-        grants = [g for g in payload.grants if not is_public(g.subject)]
+        # took may hold one), nor one past its expiry. The grants' classes are written as
+        # grants.create writes them: each defined, once every live replica reads them.
+        named = [g for g in payload.grants if not is_public(g.subject)]
+        started = naive_utc_now_seconds()
+        grants = [g for g in named if g.expires_at is None or to_naive_utc(g.expires_at) > started]
         if classes := [c for g in grants for c in g.field_classes]:
             check_defined(classes, field="payload.grants")
             await field_access.require_rollout()
@@ -388,11 +403,15 @@ async def handle_namespace_restore(
     # Our namespace/grant writes move policy too: the insert rechecks all values and
     # captures admission after them, so concurrent blacklist changes still refuse.
     pending, late = await memory_snapshot.insert_version_rows(rows, ch=ch) if rows else (False, 0)
+    # A restored key's version under the other name (target or its derived shadow) goes once
+    # the restored one is in: a crash between the two leaves two live versions, which reads
+    # resolve by the served one.
+    await memory_snapshot.supersede_other_names(rows, ch=ch)
 
     await _restore_types(ch, input, now)
 
     # Grants. granted_by = caller so the restore is traceable; the
-    # original granted_by stays in the snapshot payload.
+    # original granted_by stays in the snapshot payload. Each keeps its expiry and reason.
     if grants:
         await grants_repo.insert_rows(
             [
@@ -404,6 +423,8 @@ async def handle_namespace_restore(
                     "granted_at": now,
                     "granted_by": caller,
                     "revoked_at": None,
+                    "expires_at": to_naive_utc_second(g.expires_at) if g.expires_at else None,
+                    "reason": g.reason,
                     "version": version_base + i,
                     # As the snapshot recorded them: none for one an older build took.
                     "field_classes": list(g.field_classes),
@@ -420,8 +441,10 @@ async def handle_namespace_restore(
     }
     if protected := protected + late:
         counts["skipped_protected"] = protected
-    if reserved := len(payload.grants) - len(grants):
+    if reserved := len(payload.grants) - len(named):
         counts["grants_public_reserved"] = reserved
+    if expired := len(named) - len(grants):
+        counts["grants_expired"] = expired
 
     # The replay check reads this row: written strictly, so a restore that fails here is
     # retried, not taken for done.

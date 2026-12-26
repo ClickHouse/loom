@@ -271,11 +271,11 @@ def rank(cards: Sequence[RankedCard], *, min_similarity: float) -> list[RankedCa
 class CatalogSection:
     """The catalogue cards the query names or means, over the namespaces of the knowledge
     section's scope (`scope`). It needs words, and a request that filters by literal
-    text, tags, dates or review, or orders by date, is left out: a card holds none of them
-    and is ranked by relevance alone. A source filter keeps the selected sources' cards.
-    A request at another time is left out too, since a card is read as it is now. It runs
-    beside the other sections (`run_sections`), and `mcp_loom_search_catalog_enabled`
-    turns it off."""
+    text, tags, dates, review or an entity type, or orders by date, is left out: a card
+    holds none of them and is ranked by relevance alone. A source filter keeps the
+    selected sources' cards. A request at another time is left out too, since a card is
+    read as it is now. It runs beside the other sections (`run_sections`), and
+    `mcp_loom_search_catalog_enabled` turns it off."""
 
     name = SECTION
 
@@ -285,7 +285,13 @@ class CatalogSection:
         if (skipped := time_skip(self.name, plan)) is not None:
             return skipped
         asked = plan.input
-        if asked.reviewed_only or asked.tags or asked.exclude_tags or date_window.asked(asked):
+        if (
+            asked.reviewed_only
+            or asked.entity_type is not None
+            or asked.tags
+            or asked.exclude_tags
+            or date_window.asked(asked)
+        ):
             return LegCoverage(leg=self.name, state="skipped", reason="filtered_out")
         # A filter first, then the words and the order (`order_skip`), as every section
         # checks them: a source filter keeps the selected sources' cards, and cards are
@@ -506,13 +512,20 @@ async def _served(org: str, ranked: Sequence[RankedCard], limit: int) -> list[_S
 
 async def _label(org: str, hits: Sequence[CatalogSearchHit]) -> None:
     """Set each of `hits`' audience label, from one lookup over their namespaces: its
-    namespace's, or `item_access` for an operation, which its live source's card lists
-    only to the roles and subjects the operation admits, not to every reader of the
-    namespace."""
-    named = {h.namespace for h in hits if h.type != "operation"}
+    namespace's as the request reads it (`audience_labels`), but `item_access` for an
+    operation's under no audience that narrows the read. Read so, its live source's card
+    lists the operations the caller's role and subject admit, which another reader of the
+    namespace may not be admitted to, and the hit does not say which. Under an audience
+    that narrows the read, the card lists only an operation every reader of the namespace
+    may call (`LiveReach.audience_admits`), of a source that reads no person's account
+    (`cards._admitted`), so the namespace's label holds for it as for the card."""
+    narrowed = reach.narrowed()
+    named = {h.namespace for h in hits if narrowed or h.type != "operation"}
     labels = await audience_label.audience_labels(org, named) if named else {}
     for h in hits:
-        h.audience_label = ITEM_ACCESS if h.type == "operation" else labels[h.namespace]
+        h.audience_label = (
+            ITEM_ACCESS if h.type == "operation" and not narrowed else labels[h.namespace]
+        )
 
 
 def _note(shown: Sequence[_Shown]) -> None:
@@ -567,9 +580,14 @@ def _parked_card(ref: Mapping[str, Any]) -> RankedCard | None:
 
 def _operation_hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
     """The hit of an operation's line from its live source's card, the card its
-    `source_uri` names, whose `next` calls the operation with its golden parameters; None
-    when the card does not list it, as for an operation the reader's role or subject is not
-    admitted to."""
+    `source_uri` names, whose `next` is the card's call of the operation: its golden
+    parameters, for the audience the search named. None when the card does not list it,
+    as for an operation the reader's role or subject is not admitted to, and under an
+    audience that narrows the request for one its spec keeps to a role or a subject
+    (`LiveReach.audience_admits`), for every one of a source that reads a person's
+    account, and for every one in a namespace `LiveReach.admits` does not admit, such as
+    a bot's working namespace in its delegated or strict run that the audience does not
+    read (`cards._admitted`)."""
     ops = card.live.operations if card.live is not None else []
     op = next((o for o in ops if o.id == r.item_key), None)
     if op is None:
@@ -592,11 +610,9 @@ def _operation_hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
 
 def _hit(r: RankedCard, card: CatalogCard) -> CatalogSearchHit | None:
     """The hit of `r` from the card its reader is shown; None for an item or an operation
-    it is not, and for every operation under an audience that narrows the request: its
-    `next` calls the live source, which refuses such an audience (`audience_unsupported`),
-    and the card lists the operations the caller's own role and subject are admitted to."""
+    it is not."""
     if r.card_type == "operation":
-        return None if reach.narrowed() else _operation_hit(r, card)
+        return _operation_hit(r, card)
     name, description, full = card.name, card.description, True
     if r.item_key:
         item = next((i for i in card.items if i.key == r.item_key), None)

@@ -107,6 +107,7 @@ STORED: dict[str, Any] = {
     "retention_days": 0,
     "review_policy": "off",
     "memory_protection": "off",
+    "writer_proposals": "off",
     "clean_up_auto": "",
     "curator_mode": "findings",
     "reminder_inbox": "",
@@ -258,7 +259,7 @@ LISTED = [
     "  1  namespace.guide     Name the key prefixes the guide leaves out"
     "  [applies; undo available]",
     "  2  namespace.category  Register the category billing"
-    "  [applies; no undo: corrected by registering it again]",
+    "  [applies; undo available while no memory is filed under it]",
     "  3  namespace.ontology  Accept the relation verb escalates_to"
     "  [ontology draft: choose it with --only 3]",
     "skipped: chunking: no live document",
@@ -268,6 +269,10 @@ UNDO = (
     "namespace.guide_set, expected_revision 5"
 )
 MOVED = "A category of this name was registered after the drafts were read; read the drafts again."
+# What an applied category draft answers: its detail, and the removal that takes it back.
+REMOVABLE = "Undone by removing the category while no memory is filed under it."
+DIGEST = hashlib.sha256(b"Invoices and refunds").hexdigest()
+UNDO_CATEGORY = {"op": "namespace.remove_category", "if_match_sha256": DIGEST}
 
 
 def _result(draft: dict[str, Any], status: str, **more: Any) -> dict[str, Any]:
@@ -889,6 +894,7 @@ def test_show_prints_the_policy_fields_first_then_the_rest(
         _shown("retention_days", "0"),
         _shown("review_policy", "off"),
         _shown("memory_protection", "off"),
+        _shown("writer_proposals", "off"),
         _shown("clean_up_auto", '""'),
         _shown("curator_mode", "findings"),
         _shown("reminder_inbox", '""'),
@@ -961,6 +967,28 @@ def test_set_without_apply_prints_before_and_after_and_sends_nothing(
         "",
     ]
     assert server.calls == [(GET, SUPPORT)]
+
+
+def test_set_prints_a_default_answer_set_change_and_sends_nothing_without_apply(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.row["assistant_default_namespaces"] = []
+    code, out, err = _run(capsys, "set", "support", "assistant_default_namespaces=docs-public")
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "would send namespace.register for support:",
+        '  assistant_default_namespaces  [] -> ["docs-public"]',
+        APPLY_HINT,
+        "",
+    ]
+    assert server.calls == [(GET, SUPPORT)]
+    code, _, err = _run(
+        capsys, "set", "support", "assistant_default_namespaces=docs-public", "--apply"
+    )
+    assert (code, err) == (0, "")
+    owner = {"owner_email": "alice@example.com", "tags": ["team"]}
+    sent = {**SUPPORT, **owner, "assistant_default_namespaces": ["docs-public"]}
+    assert server.calls[-1] == (REGISTER, sent)
 
 
 def test_set_sends_the_stored_owner_and_tags_and_only_what_changed(
@@ -1233,6 +1261,37 @@ def test_set_json_prints_the_body_then_the_answer(
     assert server.calls[-1] == (REGISTER, body)
 
 
+def test_writer_proposals_checks_the_owner_and_only_sends_tags_when_changed(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+    server.registered["writer_proposals"] = "required"
+    for extra, tags in (([], {}), (["tags=ops"], {"tags": ["ops"]})):
+        args = ["set", "support", "writer_proposals=required", *extra, "--apply"]
+        assert _run(capsys, *args)[0] == 0
+        assert server.calls[-1] == (
+            REGISTER,
+            {
+                **SUPPORT,
+                "owner_email": "alice@example.com",
+                "expected_owner_email": "alice@example.com",
+                "writer_proposals": "required",
+                **tags,
+            },
+        )
+
+
+def test_set_refuses_a_writer_rule_the_server_does_not_serve(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server.without[GET] = ("writer_proposals",)
+    code, _, err = _run(capsys, "set", "support", "writer_proposals=required", "--apply")
+    assert code == 2 and "proposal rule" in err
+    assert server.ops() == [GET]
+
+
 def test_set_sends_protected_prefixes_only_from_a_persons_terminal(
     server: _Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1484,12 +1543,12 @@ def test_from_prints_the_chosen_drafts_and_sends_nothing(
         "  name      billing",
         "  current   (none)",
         "  proposed  Invoices and refunds",
-        "  no undo: corrected by registering it again",
+        "  undo: available while no memory is filed under it",
         "4  namespace.category  Register the category refunds",
         "  name      refunds",
         "  current   Money returned",
         "  proposed  Refund requests and their outcome",
-        "  no undo: corrected by registering it again",
+        "  undo: available while no memory is filed under it",
         "would send namespace.tune_apply for 3 drafts of support",
         APPLY_HINT,
         "",
@@ -1676,6 +1735,52 @@ def test_results_print_status_revision_and_undo(
     ]
 
 
+def test_an_applied_category_prints_the_removal_that_undoes_it(
+    server: _Server, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The command holds the draft's name and the digest the answer carried, with the
+    session's options. Fails when the line is left out, names another draft's category,
+    or drops the server and profile the run was given."""
+    server.results = [
+        _result(CATEGORY, "applied", detail=REMOVABLE, undo_category=UNDO_CATEGORY),
+        _result(SECOND, "noop", detail="The category holds this description."),
+    ]
+    file = _file(tmp_path, [GUIDE, CATEGORY, ONTOLOGY, SECOND])
+    removal = f"loom call namespace.remove_category namespace=support name=billing if_match_sha256={DIGEST}"
+    run = ("tune", "support", "--from", file, "--only", "2,4", "--apply")
+    code, out, err = _run(capsys, *run)
+    assert (code, err) == (0, "")
+    assert out.split("\n") == [
+        "namespace.tune_apply for support: 1 applied, 1 noop",
+        f"  2  namespace.category  applied  {REMOVABLE}",
+        f"       undo: {removal} --org acme",
+        "  4  namespace.category  noop  The category holds this description.",
+        "",
+    ]
+    _signed_in_elsewhere(tmp_path)
+    code, out, err = _run(capsys, *run, *ELSEWHERE)
+    assert (code, err) == (0, "")
+    assert out.split("\n")[2] == f"       undo: {removal} --org acme{REPEATED}"
+    # A name a shell would split, or a terminal would act on, is one quoted, escaped word.
+    odd = {**CATEGORY, "apply": {**CATEGORY["apply"], "args": {"name": "a b\x1b[2J"}}}
+    server.results = [_result(odd, "applied", undo_category=UNDO_CATEGORY)]
+    code, out, _ = _run(capsys, "tune", "support", "--from", _file(tmp_path, [odd]), "--apply")
+    assert code == 0 and "\x1b" not in out
+    assert out.split("\n")[2] == (
+        "       undo: loom call namespace.remove_category namespace=support "
+        f"'name:=\"a b\\u001b[2J\"' if_match_sha256={DIGEST} --org acme"
+    )
+    # An answer of a server that names no removal prints none.
+    server.results = [_result(CATEGORY, "applied")]
+    file = _file(tmp_path, [GUIDE, CATEGORY])
+    code, out, _ = _run(capsys, "tune", "support", "--from", file, "--only", "2", "--apply")
+    assert code == 0 and out.split("\n") == [
+        "namespace.tune_apply for support: 1 applied",
+        "  2  namespace.category  applied",
+        "",
+    ]
+
+
 def _args(draft: dict[str, Any], write: str = "apply") -> dict[str, Any]:
     """The arguments of a draft's accept (`apply`) or `reject`, as drafted."""
     args: dict[str, Any] = draft[write]["args"]
@@ -1698,7 +1803,7 @@ def test_ontology_drafts_are_registered_only_when_only_names_them(
         "  name      billing",
         "  current   (none)",
         "  proposed  Invoices and refunds",
-        "  no undo: corrected by registering it again",
+        "  undo: available while no memory is filed under it",
         "would send namespace.tune_apply for 1 draft of support",
         "would register customer (accepted)",
         APPLY_HINT,
@@ -2387,6 +2492,10 @@ LABEL_PREVIEW = {
     "admins_losing": ["ada@example.com", "bo@example.com"],
     "admins_losing_total": 3,
     "caller_keeps": True,
+    "working_for_rows": None,
+    "working_for_rows_not_by_named_bots": None,
+    "working_for_delegators_without_grant": None,
+    "working_for_delegators_capped": False,
     "preview_sha256": PREVIEW_SHA,
 }
 
@@ -2466,6 +2575,32 @@ def test_a_dry_run_that_judged_only_some_grant_holders_says_more_may_lose_reach(
     assert lines[:2] == [
         "Nobody checked loses reach",
         "Checked 200 of 3000 people one by one, admins first: more may lose reach.",
+    ]
+
+
+def test_a_working_for_dry_run_prints_what_the_bots_read(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A working_for change's counts follow the label lines, a capped delegator count
+    marked with a plus."""
+    counts = {
+        "working_for_rows": 1200,
+        "working_for_rows_not_by_named_bots": 800,
+        "working_for_delegators_without_grant": 5000,
+        "working_for_delegators_capped": True,
+    }
+    server.registered = {
+        "registered": False,
+        "updated_at": READ_AT,
+        "label_preview": {**LABEL_PREVIEW, **counts},
+    }
+    code, out, err = _run(capsys, "set", "support", "working_for=triage")
+    assert (code, err) == (0, "")
+    assert out.split("\n")[4:8] == [
+        "Rows in this namespace: 1200",
+        "Rows not written by these bots: 800",
+        "Delegators of these bots with no grant here: 5000+",
+        "You keep reach.",
     ]
 
 

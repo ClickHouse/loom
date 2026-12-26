@@ -1,7 +1,9 @@
 /**
  * Settings → Structure → an entity type's entity kind: the form over its identity spec
  * (`EntitySpec`), empty for a type without one or filled from the stored spec. A save
- * registers the type again with `entity` and nothing else changed. A 422 shows each of its
+ * registers the type again with `entity` and nothing else changed; the kind's live
+ * binding, set through the API, is shown and left out of the spec sent, which keeps the
+ * stored one. A 422 shows each of its
  * `refusals` at its field; a 409 for a type changed since the list was read closes the
  * form and the list is read again; any other failure, a 503 while the servers finish an
  * upgrade included, shows one line under the form, which keeps its values and resends
@@ -14,6 +16,7 @@ import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   registerOntologyTerm,
   termMoved,
+  type EntityLiveBinding,
   type EntityMatchKey,
   type EntitySpec,
   type EntitySpecRefusal,
@@ -62,6 +65,8 @@ interface Form {
   windowS: string;
   minScore: string;
   person: boolean;
+  /** Shown only: a save leaves it out, which keeps the stored binding. */
+  live: EntityLiveBinding | null;
 }
 
 const list = (items: string[]) => items.join(", ");
@@ -82,6 +87,7 @@ function formOf(spec: EntitySpec | null | undefined): Form {
     windowS: String(spec?.tie_rule.window_s ?? 0),
     minScore: String(spec?.suggest_min_score ?? 0.8),
     person: spec?.person ?? false,
+    live: spec?.live ?? null,
   };
 }
 
@@ -309,6 +315,12 @@ export function EntityKindEditor({
           {refused.person && (
             <p role="alert" className="m-0 text-xs text-danger">
               {refused.person}
+            </p>
+          )}
+          {form.live && (
+            <p className="m-0 text-sm text-text-muted">
+              Live binding: {form.live.operation} of {form.live.registration}, called with the key as{" "}
+              {form.live.key_param}. Set through the API.
             </p>
           )}
           {failed && <Alert role="alert" state="danger" text={failed} />}

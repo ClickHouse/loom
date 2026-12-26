@@ -41,7 +41,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 from server.core import ch_params, label_scope
-from server.core.ch import get_client
+from server.core.ch import CHClient, get_client
 from server.core.datetimes import naive_utc_now_seconds
 from server.core.errors import ValidationError
 from server.identity.api.models_namespace_catalog import (
@@ -52,7 +52,7 @@ from server.identity.api.models_namespace_catalog import (
 from server.identity.app import namespace_ontology
 from server.identity.app.report_rules import RuleContract, RuleLog, attach_evidence
 from server.identity.domain.ontology_layers import term_warnings
-from server.memory.app import code_unlinked, event_ref_reads
+from server.memory.app import code_unlinked, dedup, event_ref_reads
 from server.memory.app.search import pg_validation
 from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.trust import STALE_SQL
@@ -82,10 +82,11 @@ _KEYS = "(empty({keys:Array(String)}) OR memory_key IN {keys:Array(String)})"
 # that tests the condition in its HAVING, which selects the label columns it tests at
 # `/*newest_label*/`. `_validate` fills each place into each statement
 # (`label_scope.fill`).
-_LIVE = (
-    f"FROM loom.memory FINAL WHERE org = {{org:String}} AND /*label*/ "
-    f"AND tombstoned_at IS NULL AND {_KEYS}"
+# `_LIVE_ANY_KEY` reads past `keys`: a duplicate's canonical may be a key the caller did not name.
+_LIVE_ANY_KEY = (
+    "FROM loom.memory FINAL WHERE org = {org:String} AND /*label*/ AND tombstoned_at IS NULL"
 )
+_LIVE = f"{_LIVE_ANY_KEY} AND {_KEYS}"
 
 # Time cues a fact's text can carry without the extractor having resolved an
 # event date for it. Deliberately narrow (relative phrases, month names,
@@ -209,16 +210,17 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
     ),
     "orphan_duplicates": (
         "warning",
-        "A row marked duplicate whose canonical is no longer a live active "
-        "memory: it defers to nothing and never surfaces. "
-        "memory.resolve_orphan_duplicates re-activates these.",
+        "A row marked duplicate whose canonical is deleted, superseded or was never "
+        "stored, or leads back to the row itself: it defers to nothing and never "
+        "surfaces. memory.resolve_orphan_duplicates re-activates these.",
         f"""
-        SELECT count() OVER () AS total, a.memory_key AS memory_key,
-               toString(a.memory_id) AS memory_id, a.duplicate_of AS duplicate_of
-        FROM (SELECT memory_key, memory_id, duplicate_of {_LIVE} AND status = 'duplicate') AS a
-        LEFT ANTI JOIN (SELECT toString(memory_id) AS mid {_LIVE}
-                        AND status = 'active') AS b
-          ON a.duplicate_of = b.mid
+        SELECT count() OVER () AS total, memory_key,
+               toString(memory_id) AS memory_id, duplicate_of
+        {_LIVE} AND status = 'duplicate'
+          AND (/*in_ring*/
+               OR duplicate_of NOT IN (
+                   SELECT toString(memory_id) {_LIVE_ANY_KEY}
+                     AND status IN ('active', 'conflicted', 'duplicate')))
         ORDER BY memory_key
         LIMIT {{lim:UInt32}}
         """,
@@ -373,7 +375,9 @@ _CONTRACT: dict[str, RuleContract] = {
         exceptions="A conflict younger than conflict_age_seconds is not counted.",
         uncertainty="The age threshold is a review expectation, not a stored contract.",
     ),
-    "orphan_duplicates": RuleContract("contract_violation", 1),
+    # Its predicate is the repair's (`store.dedup.find_orphan_duplicates`): a change there
+    # raises this version too.
+    "orphan_duplicates": RuleContract("contract_violation", 2),
     "superseded_dangling": RuleContract("contract_violation", 1),
     "stale_valid_to": RuleContract("contract_violation", 1),
     "expired_live": RuleContract(
@@ -509,6 +513,16 @@ def _sample_rows(rows: list[dict[str, Any]], limit: int) -> tuple[int, list[dict
         # strings already came back as str. Keep the sample flat.
         out.append(clean)
     return total, out
+
+
+async def _orphan_duplicates(
+    ch: CHClient, sql: str, params: dict[str, Any], label: label_scope.LabelScope
+) -> list[dict[str, Any]]:
+    """`orphan_duplicates`'s rows: its statement with the ids of every ring bound at
+    `/*in_ring*/`, in as many parameters as they take."""
+    rings = await dedup.duplicate_rings(params["org"], label, ch=ch)
+    in_ring, bound = ch_params.one_of("memory_id", rings, "rings")
+    return await ch.query_all(sql.replace("/*in_ring*/", in_ring), params={**params, **bound})
 
 
 # Read from the code links rather than with SQL of its own: the links decide what is
@@ -790,7 +804,10 @@ async def _validate(input: NamespaceValidateInput, rules: RuleLog) -> NamespaceV
     # CH client is per-call; checks run sequentially like namespace.summary.
     for name, (severity, detail, sql) in _CHECKS.items():
         sql = label_scope.fill(sql, label, params)
-        await run(name, severity, detail, functools.partial(ch.query_all, sql, params=params))
+        query = functools.partial(ch.query_all, sql, params=params)
+        if name == "orphan_duplicates":
+            query = functools.partial(_orphan_duplicates, ch, sql, params, label)
+        await run(name, severity, detail, query)
     await run("code_links_stale", *_CODE_LINKS_STALE, functools.partial(_code_links_stale, params))
     # Named in `skipped`, not counted as zero, where no ref can mark: a report of nothing
     # found would read as nothing out of date. The rule does not apply there, so the report

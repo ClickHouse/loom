@@ -12,6 +12,7 @@ export default {
     "billing",
     "troubleshooting",
     "backup-and-recovery",
+    "deployment-moves",
     "consolidation",
     "maintenance",
     "upgrades",

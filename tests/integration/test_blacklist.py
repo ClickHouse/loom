@@ -174,6 +174,7 @@ async def test_restore_cannot_revive_a_value_blacklisted_after_delete(
             value=pattern,
             memory_type=memory_type,
             sensitivity=sensitivity,
+            wait_for_verdict=True,
         )
         await agent.memory.delete("blocked")
         before = [await persisted(table) for table in ("memory", "memory_embeddings")]

@@ -4,11 +4,12 @@ for a batched insert (`batched_insert_settings`), a waited async insert
 (`async_insert_settings`), one nobody waits for (`unawaited_insert_settings`), a committed
 one (`committed_insert_settings`), a committed one into a table whose views fill other
 tables (`mirrored_insert_settings`), a committed one a majority of the table's replicas
-acknowledge one at a time (`sequential_quorum_insert_settings`) or a waited async one they
-acknowledge (`quorum_async_insert_settings`), the blocks an insert spanning many partitions is
-split into (`partition_blocks`, by a table's `partition_of`), and the row a ledger writer
-sends (`encodable_row`). Each returns a new dict the caller may change. A committed
-insert uses `committed_insert_settings` in a module that also batches, or where
+acknowledge one at a time (`sequential_quorum_insert_settings`, or `quorum_insert_settings`
+when the table may have one replica) or a waited async one they acknowledge
+(`quorum_async_insert_settings`), the blocks an insert spanning many partitions is split
+into (`partition_blocks`, by a table's `partition_of`), and the row a ledger writer sends
+(`encodable_row`). Each returns a new dict the caller may change. A committed insert uses
+`committed_insert_settings` in a module that also batches, or where
 `tests/unit/test_read_your_write_inserts.py` pins its table committed; elsewhere the
 literal dict is the same.
 """
@@ -20,6 +21,7 @@ import re
 from collections.abc import Callable, Hashable, Mapping
 from typing import Any
 
+from server.core import ch_names
 from server.core.hashing import as_valid_unicode
 from server.settings import settings
 
@@ -103,8 +105,7 @@ def sequential_quorum_insert_settings() -> dict[str, Any]:
     """`committed_insert_settings` acknowledged by a majority of the table's replicas
     (`insert_quorum: auto`: 2 of 2, 2 of 3), or refused within `QUORUM_INSERT_TIMEOUT_MS`,
     one quorum insert into the table at a time, so a sequentially consistent read on any
-    replica sees every acknowledged one (the authority marker). A table that is not
-    replicated ignores the quorum."""
+    replica sees every acknowledged one. A table that is not replicated ignores the quorum."""
     return {
         **committed_insert_settings(),
         "insert_quorum": "auto",
@@ -132,6 +133,48 @@ def quorum_async_insert_settings(wait_max_ms: int) -> dict[str, Any]:
         "insert_quorum_parallel": 1,
         "insert_quorum_timeout": QUORUM_INSERT_TIMEOUT_MS,
     }
+
+
+class QuorumUnseen(Exception):
+    """An insert into a table with one replica that a sequentially consistent read would not
+    see (`quorum_insert_settings`)."""
+
+
+async def quorum_insert_settings(ch: Any, table: str) -> dict[str, Any]:
+    """`sequential_quorum_insert_settings` for an insert into `table` (qualified, such as
+    `loom.storage_authority`) that lands on a majority of its replicas before it returns, so
+    a sequentially consistent read on any replica sees it. The quorum is 1 on a table with
+    one replica in `system.replicas`, else `'auto'`: `'auto'` on one replica waits out
+    `insert_quorum_timeout` and fails, and the failed quorum hides later parts from
+    sequentially consistent reads. Raises `QuorumUnseen` on one ReplicatedMergeTree replica
+    whose Keeper holds a quorum insert's state (`quorum/last_part` naming a part, or
+    `quorum/status`), left from when the table had more replicas or by a quorum that failed:
+    a sequentially consistent read then misses every later part an insert without a quorum
+    writes, and no insert with one lands until a second replica is back."""
+    from server.core.cell_ch import WHOLE_SETTINGS  # cell_ch imports ch, which imports this
+
+    database, name = ch_names.split_table(table)
+    row = await ch.query_one(
+        "SELECT total_replicas, engine, zookeeper_path FROM system.replicas "
+        f"WHERE database = {{d:String}} AND table = {{t:String}} SETTINGS {WHOLE_SETTINGS}",
+        {"d": database, "t": name},
+    )
+    quorum = 1 if row is not None and int(row["total_replicas"]) == 1 else "auto"
+    if quorum == 1 and str(row["engine"]).startswith("Replicated"):
+        held = await ch.query_one(
+            "SELECT count() AS n FROM system.zookeeper WHERE path = {p:String} "
+            "AND (name = 'status' OR (name = 'last_part' AND value != '')) "
+            f"SETTINGS {WHOLE_SETTINGS}",
+            {"p": f"{row['zookeeper_path']}/quorum"},
+        )
+        if held is not None and int(held["n"]):
+            raise QuorumUnseen(
+                f"{table} has one replica, and Keeper holds the state of a quorum insert into "
+                "it, from when it had more replicas or from one that failed: ClickHouse hides "
+                "an insert on one replica from sequentially consistent reads until a quorum "
+                "insert lands, which takes a second replica: add one back"
+            )
+    return {**sequential_quorum_insert_settings(), "insert_quorum": quorum}
 
 
 def batched_insert_settings() -> dict[str, Any]:
@@ -269,5 +312,7 @@ __all__ = [
     "insert_dedup_token",
     "mirrored_insert_settings",
     "quorum_async_insert_settings",
+    "quorum_insert_settings",
+    "QuorumUnseen",
     "sequential_quorum_insert_settings",
 ]

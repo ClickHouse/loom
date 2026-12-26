@@ -262,6 +262,7 @@ def _consolidation_canonical_row(
         "tombstoned_at": None,
         "created_at": created_at,
         "expires_at": None,
+        "capture_demote_days": None,
         # Pinned rows are excluded from the candidate query, so the merge
         # never swallows one; the canonical row starts unpinned.
         "pinned": 0,

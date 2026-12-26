@@ -43,6 +43,7 @@ from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import TextOwner, as_noted, text_owner
 from server.knowledge.store import document_links, document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
+from server.memory.domain.provenance import fenced_class
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -382,7 +383,7 @@ class Living:
             fenced = current_budget().fences_copied_text
             out["marks"] = marks_read.mark_outs(
                 doc,
-                owner=as_noted(owner, row["source_class"], fenced=fenced),
+                owner=as_noted(owner, fenced_class(row["source_class"]), fenced=fenced),
                 mode=_mode(row, owner, rules),
                 draft_clears=lambda m: m.mark_id in cleared,
             )

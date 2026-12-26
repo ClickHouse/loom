@@ -106,7 +106,7 @@ from server.knowledge.domain.mcp_worker_source import (
     decode_worker_source,
     worker_copied,
 )
-from server.knowledge.domain.source_fields import display_link
+from server.knowledge.domain.source_fields import DOCUMENT_ID_KEY, display_link
 from server.knowledge.domain.sources import (
     CUT_DOCUMENTS,
     CUT_TIME,
@@ -414,7 +414,7 @@ class _Turn:
                 extra_metadata={
                     "content_sha256": reading.content_sha256,
                     "mime_type": document.mime_type,
-                    "source_document_id": copy.item.id,
+                    DOCUMENT_ID_KEY: copy.item.id,
                     "source_link": display_link(document.source_link) or "",
                 },
                 permissions=access_list.AccessList(owner=src.owner_subject),
@@ -767,13 +767,13 @@ async def _sync_copies(
         # An id outside the selection names no copy and is ignored.
         copy.hinted = copy.item.id in noticed
     now = datetime.now(UTC)
+    read = [c.copy_due(config.interval_seconds, now) or c.refresh_due(requested) for c in copies]
     due = [
-        c
-        for c in copies
-        if c.copy_due(config.interval_seconds, now)
-        or c.refresh_due(requested)
-        or (c.stored and c.check_due(now))
+        c for c, text in zip(copies, read, strict=True) if text or (c.stored and c.check_due(now))
     ]
+    # A turn that reads every selected resource's text lists the registration from its
+    # start; one that reads some, or checks access alone, lists what changed since.
+    result.walk_began = bool(copies) and all(read)
     oldest = _oldest_confirmation(copies)
     if not due and oldest is not None and oldest.isoformat() == listed:
         return  # every copy was confirmed lately, and the listing says so

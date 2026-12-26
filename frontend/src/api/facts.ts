@@ -3,6 +3,23 @@
 // still import from `api.ts`.
 import { post } from "../api";
 import type { Coverage, RequestOpts } from "../api";
+import { notApplied, requireApplied } from "../lib/notApplied";
+
+// The entity-type filters of the facts reads, each worded as the line an older server's
+// answer shows in place of the walk or the list, which it would have answered unfiltered.
+const TYPE_FIELDS = {
+  node_types: "entity type",
+  neighbor_type: "entity type",
+  subject_type: "entity type",
+  object_type: "entity type",
+};
+
+/** `answer` when the server applied every type filter `body` sent; else throws the
+ *  NotAppliedError whose line the Explorer and the Inspector show. */
+function typesApplied<T extends { ignored_args?: string[] | null }>(op: string, answer: T, body: object): T {
+  const sent = Object.keys(TYPE_FIELDS).filter((field) => field in body);
+  return requireApplied(op, answer, sent, { labels: TYPE_FIELDS });
+}
 
 // ---------------------------------------------------------------------------
 // Entity graph (facts.traverse, facts.related, facts.path, facts.list) — the Graph explorer.
@@ -37,6 +54,8 @@ export interface TraversalNode {
   // relation asked; entity_a is the end nearer the seed, direction "out" when entity_a is
   // the subject as served.
   chain?: PathEdge[];
+  // With node_types only: the node's accepted entity type.
+  entity_type?: string;
 }
 
 /** One asked name the namespace's identity widened to more stored names, or hides
@@ -86,26 +105,26 @@ export async function traverseFacts(
     // Follow `relations[0]`, which the namespace marks transitive, from the seed: "out"
     // what it reaches, "in" what reaches it.
     closure?: "out" | "in";
+    // Walk only through nodes of these entity types or their subtypes; the seed is exempt.
+    node_types?: string[];
   } & RequestOpts = {},
 ): Promise<TraverseResponse> {
-  return post<TraverseResponse>(
-    "/v1/facts.traverse",
-    {
-      org: id.org,
-      namespace: id.namespace,
-      seed_entity: seed,
-      // Sent only when given: the server walks 2 hops, and a closure 4.
-      ...(opts.max_hops !== undefined ? { max_hops: opts.max_hops } : {}),
-      top_k_per_hop: opts.top_k_per_hop ?? 12,
-      min_co_occur: 1,
-      labeled: opts.labeled ?? false,
-      max_nodes: opts.max_nodes ?? 200,
-      ...(opts.relations && opts.relations.length ? { relations: opts.relations } : {}),
-      ...(opts.as_of ? { as_of: opts.as_of } : {}),
-      ...(opts.closure ? { closure: opts.closure } : {}),
-    },
-    opts.signal,
-  );
+  const body = {
+    org: id.org,
+    namespace: id.namespace,
+    seed_entity: seed,
+    // Sent only when given: the server walks 2 hops, and a closure 4.
+    ...(opts.max_hops !== undefined ? { max_hops: opts.max_hops } : {}),
+    top_k_per_hop: opts.top_k_per_hop ?? 12,
+    min_co_occur: 1,
+    labeled: opts.labeled ?? false,
+    max_nodes: opts.max_nodes ?? 200,
+    ...(opts.relations && opts.relations.length ? { relations: opts.relations } : {}),
+    ...(opts.as_of ? { as_of: opts.as_of } : {}),
+    ...(opts.closure ? { closure: opts.closure } : {}),
+    ...(opts.node_types && opts.node_types.length ? { node_types: opts.node_types } : {}),
+  };
+  return typesApplied("facts.traverse", await post<TraverseResponse>("/v1/facts.traverse", body, opts.signal), body);
 }
 
 /** The namespace's accepted relations marked transitive, the ones a closure follows
@@ -122,30 +141,82 @@ export async function transitiveRelations(
   return r.entries.filter((e) => e.transitive).map((e) => e.name);
 }
 
+/** An accepted entity type and its parent type, "" for a top-level one. */
+export interface EntityTypeOption {
+  kind: "entity_type";
+  name: string;
+  parent_type: string;
+}
+
+export interface EntityTypes {
+  /** The namespace's accepted entity types, by name. */
+  types: EntityTypeOption[];
+  /** About how many entities each type holds; null when not asked, when the server could not
+   *  count them, or when it does not count them yet (`countsApplied` false). */
+  counts: Record<string, number> | null;
+  countsApplied: boolean;
+}
+
+/** The accepted entity types a type filter offers; with `counts`, about how many entities
+ *  each holds (namespace.list_ontology with `counts`, a scan of the namespace's type rows,
+ *  so only a caller that shows them asks). */
+export async function entityTypes(
+  id: { org: string; namespace: string },
+  opts: { counts: boolean } & RequestOpts,
+): Promise<EntityTypes> {
+  const r = await post<{
+    entries: { name: string; parent_type?: string | null }[];
+    type_counts?: Record<string, number> | null;
+    ignored_args?: string[];
+  }>(
+    "/v1/namespace.list_ontology",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      kind: "entity_type",
+      status: "accepted",
+      ...(opts.counts ? { counts: true } : {}),
+    },
+    opts.signal,
+  );
+  return {
+    types: r.entries.map((e) => ({ kind: "entity_type", name: e.name, parent_type: e.parent_type ?? "" })),
+    counts: r.type_counts ?? null,
+    countsApplied: notApplied(r, ["counts"]).length === 0,
+  };
+}
+
 // One hop of co-occurrence neighbours (facts.related), for expanding a node
 // in place: no path, no ring — the caller hangs each entity under the node it expanded.
 export interface RelatedEntity {
   entity: string;
   co_occur: number;
   role: "subject" | "object" | "both";
+  // With neighbor_type only: the neighbour's accepted entity type.
+  entity_type?: string;
+}
+
+export interface RelatedResponse {
+  entity: string;
+  related: RelatedEntity[];
+  ignored_args?: string[];
 }
 
 export async function relatedFacts(
   id: { org: string; namespace: string },
   entity: string,
-  opts: { top_k?: number; as_of?: string } & RequestOpts = {},
-): Promise<{ entity: string; related: RelatedEntity[] }> {
-  return post(
-    "/v1/facts.related",
-    {
-      org: id.org,
-      namespace: id.namespace,
-      entity,
-      top_k: opts.top_k ?? 12,
-      ...(opts.as_of ? { as_of: opts.as_of } : {}),
-    },
-    opts.signal,
-  );
+  // `neighbor_type`: only the neighbours of that entity type or a subtype.
+  opts: { top_k?: number; as_of?: string; neighbor_type?: string } & RequestOpts = {},
+): Promise<RelatedResponse> {
+  const body = {
+    org: id.org,
+    namespace: id.namespace,
+    entity,
+    top_k: opts.top_k ?? 12,
+    ...(opts.as_of ? { as_of: opts.as_of } : {}),
+    ...(opts.neighbor_type ? { neighbor_type: opts.neighbor_type } : {}),
+  };
+  return typesApplied("facts.related", await post<RelatedResponse>("/v1/facts.related", body, opts.signal), body);
 }
 
 // How two entities connect (facts.path): a bounded bidirectional search over
@@ -237,10 +308,18 @@ export interface FactRow {
   read_from?: string | null;
 }
 
+export interface FactsPage {
+  rows: FactRow[];
+  truncated: boolean;
+  ignored_args?: string[];
+}
+
 export async function listFacts(
   id: { org: string; namespace: string },
   // `entity` is subject OR object and wins over `subject`/`object`, which AND
-  // together (the rows behind one edge). `provenance` keeps only those tiers.
+  // together (the rows behind one edge). `provenance` keeps only those tiers;
+  // `subject_type` and `object_type` only the rows whose served end has that entity type or
+  // a subtype.
   opts: {
     entity?: string;
     subject?: string;
@@ -248,22 +327,23 @@ export async function listFacts(
     limit?: number;
     as_of?: string;
     provenance?: Array<"extracted" | "inferred" | "facet">;
+    subject_type?: string;
+    object_type?: string;
   } & RequestOpts = {},
-): Promise<{ rows: FactRow[]; truncated: boolean }> {
-  return post(
-    "/v1/facts.list",
-    {
-      org: id.org,
-      namespace: id.namespace,
-      ...(opts.entity ? { entity: opts.entity } : {}),
-      ...(!opts.entity && opts.subject ? { subject: opts.subject } : {}),
-      ...(!opts.entity && opts.object ? { object: opts.object } : {}),
-      limit: opts.limit ?? 12,
-      include_sources: true,
-      include_source_status: true,
-      ...(opts.provenance && opts.provenance.length ? { provenance: opts.provenance } : {}),
-      ...(opts.as_of ? { as_of: opts.as_of } : {}),
-    },
-    opts.signal,
-  );
+): Promise<FactsPage> {
+  const body = {
+    org: id.org,
+    namespace: id.namespace,
+    ...(opts.entity ? { entity: opts.entity } : {}),
+    ...(!opts.entity && opts.subject ? { subject: opts.subject } : {}),
+    ...(!opts.entity && opts.object ? { object: opts.object } : {}),
+    limit: opts.limit ?? 12,
+    include_sources: true,
+    include_source_status: true,
+    ...(opts.provenance && opts.provenance.length ? { provenance: opts.provenance } : {}),
+    ...(opts.as_of ? { as_of: opts.as_of } : {}),
+    ...(opts.subject_type ? { subject_type: opts.subject_type } : {}),
+    ...(opts.object_type ? { object_type: opts.object_type } : {}),
+  };
+  return typesApplied("facts.list", await post<FactsPage>("/v1/facts.list", body, opts.signal), body);
 }

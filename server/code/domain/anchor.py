@@ -22,10 +22,11 @@ from server.code.domain.extract.lang_go import go_dir_scope
 from server.code.domain.extract.lang_rust import module_scope_rust
 from server.code.domain.extract.name_scope import TOP_LEVEL_SCOPE
 from server.code.domain.extract.treesitter import lang_for_path
-from server.code.domain.markdown_code import TICKED
 from server.code.domain.python_names import import_forms
 
 _TICKS = re.compile(r"`([^`\n]{3,160})`")
+# a Markdown code span on one line
+_TICKED = re.compile(r"`([^`\n]+)`")
 # One code name as written: `Name`, `A::b`, `a.b`, `~Dtor`.
 IDENT = re.compile(r"~?[A-Za-z_]\w*(?:(?:::|\.)~?[A-Za-z_]\w*)*")
 _PYTEST_NODE_ID = re.compile(
@@ -253,10 +254,9 @@ class Span(NamedTuple):
 
 
 # what quotes code and names none: a fenced block (an unclosed one runs to the end), a
-# URL, a quoted string (an apostrophe inside a word opens none). The fence is not
-# `markdown_code`'s, which reads "```a``` b" as a code span and closes a longer fence
-# only on as long a line: a change to what this parse yields raises
-# `anchor_grammar.PARSE_VERSION` and the `code_rename_edits` rule's version.
+# URL, a quoted string (an apostrophe inside a word opens none). A change to what this
+# parse yields raises `anchor_grammar.PARSE_VERSION` and the `code_rename_edits` rule's
+# version.
 _FENCED = re.compile(r"^[ \t]*(```|~~~)[^\n]*\n.*?(?:^[ \t]*\1[^\n]*$|\Z)", re.M | re.S)
 _URL = re.compile(r"(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\s`]+")
 _QUOTED = re.compile(r"\"[^\"\n]*\"|(?<!\w)'[^'\n]+'(?!\w)")
@@ -302,7 +302,7 @@ def code_spans(text: str) -> tuple[list[Span], list[tuple[int, int]]]:
     masked = _mask_pytest_nodes(text or "")
     for rx in (_FENCED, _URL, _QUOTED):
         masked = rx.sub(blank, masked)
-    masked = TICKED.sub(ticked, masked)
+    masked = _TICKED.sub(ticked, masked)
     for rx in (_QUALIFIED, _DOTTED_CALL, _EMPTY_CALL):
         found.extend(
             _span(m.start(), m[0]) for m in rx.finditer(masked) if not _joined(masked, *m.span())

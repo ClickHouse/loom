@@ -16,6 +16,7 @@ import {
   type ErasureScope,
   type ErasureStatus,
   type MemoriesWrittenLeft,
+  type OwnerNotice,
   type SourceWithoutReader,
   type WaitingOnHold,
 } from "../../api";
@@ -59,7 +60,7 @@ import { SpeakerErasure, type SpeakerStart } from "./SpeakerErasure";
 import { SpeakerSuppressions, WORDS_KEPT_OUT_ID } from "./SpeakerSuppressions";
 import { SourcePurges } from "./SourcePurges";
 import { useOpReason } from "../../lib/useOpReason";
-import { speakerCountsText, speakerScopeNamespaces, speakerScopeText } from "../../api/speakerErasure";
+import { count, speakerCountsText, speakerScopeNamespaces, speakerScopeText } from "../../api/speakerErasure";
 import { actorText } from "./auditGroups";
 
 const ERASURE_STATE: Record<string, BadgeState> = { completed: "success", failed: "danger" };
@@ -123,8 +124,9 @@ export function ErasuresPanel() {
   const eraseHere: ScopeKind[] = role === "admin" && hasWriterClaim(whoami) ? here : [];
   const eraseScopes: ScopeKind[] = [...eraseHere, ...orgWide];
   const eraseChoices: Choice[] = [...eraseScopes, ...(eraseHere.length || orgWide.length ? ["speaker" as const] : [])];
-  // A namespace export needs an admin claim and admin here, which a flat admin claim always
-  // is; the gate caps a delegated token's claim at its creator's grant (`roleOnNamespace`).
+  // A namespace export needs an admin claim and admin here. The claim alone is not admin
+  // here: its role is the namespace's row's, unless the server admits the token past its
+  // claim (`roleOnNamespace`).
   const exportScopes: ScopeKind[] = [...(hasAdminClaim(whoami) && role === "admin" ? here : []), ...orgWide];
   // Both stay in view for whoever reaches no scope, with what the token or the role lacks:
   // export gates on an admin claim and admin here, erasure on admin here and a writer claim.
@@ -810,6 +812,7 @@ function ErasureDetails({
             </MetaRow>
           )}
           <WrittenLeft status={status} />
+          <OwnerNotices status={status} />
         </MetaList>
       )}
       {status?.found && <DegradedNotes notes={status.degraded ?? []} className="mt-4" />}
@@ -890,6 +893,58 @@ function WrittenLeft({ status }: { status: ErasureStatus }) {
   return <MetaRow label="Not erased">{text ?? `${UNCOUNTED}. Open the details again in a moment.`}</MetaRow>;
 }
 
+const NOTICE_CHANNEL: Record<OwnerNotice["channel"], string> = {
+  webhook: "owner webhook",
+  mail: "email",
+  none: "no channel",
+};
+const NOTICE_STATE: Record<OwnerNotice["state"], string> = {
+  pending: "not sent yet",
+  enqueued: "sending",
+  delivered: "delivered",
+  failed: "failed",
+};
+const NOTICE_REASON: Record<string, string> = {
+  no_channel: "no owner webhook or verified email",
+  webhook_missing: "webhook removed",
+  webhook_dead: "delivery given up",
+  webhook_unknown: "no delivery outcome",
+  mail_off: "this server sends no mail",
+  mail_refused: "the mail server refused it",
+};
+
+/** One notice as a line: the source, its copies reached, the channel and how far it got. */
+function ownerNoticeText(n: OwnerNotice): string {
+  const copies =
+    n.documents === null ? "" : ` · ${n.documents.toLocaleString()} ${n.documents === 1 ? "copy" : "copies"}`;
+  const why = n.reason ? ` (${NOTICE_REASON[n.reason] ?? n.reason})` : "";
+  return `${n.namespace}/${n.source}${copies} · ${NOTICE_CHANNEL[n.channel]} · ${NOTICE_STATE[n.state]}${why} · raw records kept by the owner`;
+}
+
+/** The owners of the table and push sources whose copies the erasure reached: how each was
+ *  told and how far the notice got, and how many sources past the notices one erasure
+ *  sends were not told. The owner keeps the raw records the source copied. Nothing when
+ *  there are none, or from a server a release behind. */
+function OwnerNotices({ status }: { status: ErasureStatus }) {
+  const notices = status.owner_notices ?? [];
+  const cut = status.owner_notices_cut ?? 0;
+  if (notices.length === 0 && cut === 0) return null;
+  return (
+    <MetaRow label="Source owners told">
+      {notices.map((n) => (
+        <div key={`${n.namespace}/${n.source}`} className="text-xs">
+          {ownerNoticeText(n)}
+        </div>
+      ))}
+      {cut > 0 && (
+        <div className="text-xs">
+          {`${cut.toLocaleString()} more ${cut === 1 ? "source" : "sources"} past the notices one erasure sends: owners not told`}
+        </div>
+      )}
+    </MetaRow>
+  );
+}
+
 /** The speaker page a user erasure opens: its email filled in when the user id is one. */
 function userSpeakerStart(userId: string | null | undefined): SpeakerStart {
   return userId?.includes("@") ? { email: userId } : {};
@@ -905,11 +960,15 @@ function SpeakerCounts({ status, onSpeaker }: { status: ErasureStatus; onSpeaker
   const namespaces = speakerScopeNamespaces(status.scope_value ?? "");
   const elsewhere = !orgAdmin && !(namespaces.length === 1 && namespaces[0] === identity.namespace);
   const n = (v: number | null | undefined) => v ?? 0;
+  const removed = n(status.decisions_person_removed);
   const counts = [
     `${n(status.documents_rewritten).toLocaleString()} documents rewritten`,
     `${n(status.turns_removed).toLocaleString()} turns removed`,
     `${n(status.titles_rewritten).toLocaleString()} titles rewritten`,
     `${n(status.decisions_purged).toLocaleString()} decisions deleted`,
+    ...(removed > 0
+      ? [count(removed, "decision kept with this person removed", "decisions kept with this person removed")]
+      : []),
   ].join(" · ");
   const outside = n(status.decisions_outside_scope);
   // The copies it recorded for a later preview: null from a receipt that records none, and
@@ -1045,14 +1104,16 @@ function derivedText(byKind: Record<string, number> | null | undefined): string 
 }
 
 /** A speaker erasure's derived rows: erased and scrubbed by kind, those out of its reach,
- *  the held documents still waiting where you administer, and the receipt's fixed lines.
- *  Nothing from a server a release behind. */
+ *  the held documents still waiting where you administer, those behind each mirror that
+ *  counts any (a platform admin's receipt alone carries them), and the receipt's fixed
+ *  lines. Nothing from a server a release behind. */
 function DerivedCounts({ status }: { status: ErasureStatus }) {
   if (status.derived_erased == null && !status.derived_line) return null;
   const erased = derivedText(status.derived_erased);
   const scrubbed = derivedText(status.derived_scrubbed);
   const outside = status.derived_outside_scope ?? 0;
   const held = status.held_derived ?? [];
+  const behind = (status.mirror_lines ?? []).filter((m) => (m.derived ?? 0) > 0);
   return (
     <>
       <MetaRow label="Derived records erased">{erased || "None"}</MetaRow>
@@ -1067,6 +1128,11 @@ function DerivedCounts({ status }: { status: ErasureStatus }) {
       {held.length > 0 && (
         <MetaRow label="Derived, waiting on holds">
           {held.map((h) => `${h.namespace}/${h.source_uri}`).join(", ")}
+        </MetaRow>
+      )}
+      {behind.length > 0 && (
+        <MetaRow label="Derived rows behind mirrors">
+          {behind.map((m) => `${m.code}: ${(m.derived ?? 0).toLocaleString()}`).join(" · ")}
         </MetaRow>
       )}
       {status.held_sentence && <MetaRow label="Legal holds">{status.held_sentence}</MetaRow>}

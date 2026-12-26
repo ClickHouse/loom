@@ -42,7 +42,7 @@ import { VerticalStepper } from "@clickhouse/click-ui/VerticalStepper";
 import { PageContainer } from "../layout/PageContainer";
 import { useNamespaceRoleRead } from "../lib/namespaceRole";
 import { repoRoleWord } from "../lib/namespace";
-import { holdsAdminGrant, restrictedReason } from "../lib/namespaceUpdate";
+import { claimGap, holdsAdminGrant, restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
@@ -122,7 +122,6 @@ import {
 } from "../api";
 import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
 import { invalidateShared, shared, sharedHealth } from "../lib/sharedReads";
-import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
 import { joinTarget, withdrawTarget, leaveTarget, LEAVE_HELD, type JoinTarget } from "../lib/joinActions";
 import { freshness, type Fresh, lagLabel } from "../lib/codeFreshness";
@@ -187,9 +186,12 @@ import { oneOf } from "../lib/oneOf";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { useRowNav } from "../lib/useRowNav";
 
-// The register dialog loads on first open.
+// The register and settings dialogs load on first open.
 const RegisterTrackerSourceDialog = lazy(() =>
   import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.RegisterTrackerSourceDialog })),
+);
+const NamespaceSettingsDialog = lazy(() =>
+  import("../flows/NamespaceSettingsDialog").then((m) => ({ default: m.NamespaceSettingsDialog })),
 );
 // The Agent use tab and a session's timeline load with one chunk when either opens.
 const AgentUseTab = lazy(() => import("./code/AgentUse").then((m) => ({ default: m.AgentUseTab })));
@@ -834,7 +836,7 @@ function RepositoriesHome({
         void handlers.current.setAccess(g, b, classification, join_policy, opening),
       onSetInheritance: (b, on) => void handlers.current.setInheritance(b, on),
       onSetSource: (g, namespaces) => void handlers.current.bindSource(g, namespaces),
-      onDocumentsChanged: () => handlers.current.onChanged(),
+      onReread: () => handlers.current.onChanged(),
       trackerSources: tracker.sources,
       onRegisterSource: tracker.selfService ? (g) => setRegistering({ group: g }) : undefined,
     }),
@@ -4011,8 +4013,10 @@ export function AccessTab({
   const gateReason = restricted
     ? restrictedReason(grantRows, whoami, id, { name: repoName, adminWord: "maintainer", what: "its access" })
     : null;
-  // A scoped or delegated token's own role here, which the grant list does not carry.
-  const held = useNamespaceRoleRead(id.namespace).role;
+  // The role the token holds here by its claim, which the grant list does not carry: a scoped
+  // or delegated token's own, or a flat admin claim's where no grant row caps it.
+  const roleRead = useNamespaceRoleRead(id.namespace);
+  const held = roleRead.role;
   const canManage = holdsAdminGrant(whoami, myGrant, held) && gateReason === null;
   // A maintainer's controls stay in view for anyone else once the readers are read, with what
   // they need, named by the repository's label; grants.list is a viewer read.
@@ -4025,7 +4029,10 @@ export function AccessTab({
       return error ? unreadLine(false, repoName) : null;
     }
     if (!whoami) return loadingLine(repoName, id.namespace);
-    return manageLine(whoami, !!myGrant, true, repoName, held);
+    return (
+      claimGap(whoami, myGrant, roleRead, id.namespace, repoName, "a maintainer") ??
+      manageLine(whoami, !!myGrant, true, repoName, held)
+    );
   };
   const manageReason = manageNeeds();
   const active = (grants || []).filter((g) => g.status === "active");
@@ -4672,16 +4679,20 @@ export function AccessTab({
         </section>
       )}
 
-      <NamespaceSettingsDialog
-        open={settingsOpen}
-        onOpenChange={(o) => {
-          setSettingsOpen(o);
-          if (!o) load();
-        }}
-        org={id.org}
-        namespace={id.namespace}
-        label={repoRow ? `${repoRow.repo} @ ${repoRow.branch}` : undefined}
-      />
+      {settingsOpen && (
+        <Suspense fallback={null}>
+          <NamespaceSettingsDialog
+            open
+            onOpenChange={(o) => {
+              setSettingsOpen(o);
+              if (!o) load();
+            }}
+            org={id.org}
+            namespace={id.namespace}
+            label={repoRow ? `${repoRow.repo} @ ${repoRow.branch}` : undefined}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

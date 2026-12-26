@@ -40,6 +40,7 @@ async def test_hybrid_search_lexical_catches_exact_symbol(
         "memory_key": "crash",
         "memory_type": "preference",
         "value": "the crash happens in ColumnObject getExtremes",
+        "wait_for_verdict": True,
     }
     assert _post(control_plane_url, "/v1/memory.set", body, me["token"]).status_code == 200
 
