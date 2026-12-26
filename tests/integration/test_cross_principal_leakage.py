@@ -321,6 +321,7 @@ _UNPROBED_READS: dict[str, str] = {
 _REFUSES_A_SCOPED_TOKEN: dict[str, str] = {
     "connection.list": "a person's own connected accounts: it checks no namespace",
     "namespace.list": "asks for org_admin, which no entry of a role map holds",
+    "knowledge.vector_search_report": "asks for org_admin, which no entry of a role map holds",
     "grants.accept_invite": "an invitation is accepted on a person's own token",
     "code.repo.add": "adding a repository is closed to a token scoped to namespaces",
     "code.repo.remote_branches": "the read that prepares code.repo.add",

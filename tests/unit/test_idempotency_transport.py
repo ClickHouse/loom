@@ -512,6 +512,21 @@ def test_a_dry_run_of_any_other_op_is_checked(reads: list[Any]) -> None:
     assert kept.scope is not None and reads == [(kept.scope.key, kept.body_hash)]
 
 
+def test_the_vector_search_report_never_replays(reads: list[Any]) -> None:
+    """Its answer is the threshold watch's list as it stands, ranked for the caller's reach:
+    a stored replay would answer a page of an earlier pass, or of a namespace no longer
+    in reach."""
+    from server.knowledge.api.models_vector_search import VectorSearchReportInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    op = OPERATIONS_BY_NAME["knowledge.vector_search_report"]
+    assert op.replays is False
+    inp = VectorSearchReportInput(org="acme")
+    replay = asyncio.run(gates.idempotency_check(op, None, TARGET, "k", inp, transport="http"))
+    assert replay == gates.Replay()
+    assert reads == []
+
+
 def test_an_instructions_sync_never_replays(reads: list[Any]) -> None:
     """Fails when `memory.instructions_sync` sent with a key reads the stored answer. Its
     handler admits the caller on each namespace the call lists and notes no single one, so

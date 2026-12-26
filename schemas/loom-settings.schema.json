@@ -10600,6 +10600,20 @@
           "type": "integer",
           "description": "Rows per cluster an `ivf` training aims for, 1,000 to 1,000,000: clusters = rows / this, at most 32,768."
         },
+        "vector_method_check_share": {
+          "default": 1.0,
+          "maximum": 2.0,
+          "minimum": 0.1,
+          "type": "number",
+          "description": "Share of its method threshold, 0.1 to 2.0, past which a scope reads `over` and `loom doctor --capacity --check` fails."
+        },
+        "vector_method_clear_share": {
+          "default": 0.5,
+          "maximum": 1.0,
+          "minimum": 0.1,
+          "type": "number",
+          "description": "Share of its method threshold, 0.1 to 1.0, below which a listed scope clears."
+        },
         "vector_method_default_code": {
           "default": "codes_first",
           "enum": [
@@ -10666,54 +10680,110 @@
           "type": "string",
           "description": "The default vector search method of tracker items: `exact` or `codes_first` (exact on a table without a codec). No search reads it."
         },
+        "vector_method_not_helping_share": {
+          "default": 0.5,
+          "maximum": 1.0,
+          "minimum": 0.1,
+          "type": "number",
+          "description": "Share of a graph scope's vector reads, 0.1 to 1.0, that are filtered, key-range or version-resolved (at least 100 reads) past which the graph is reported as not helping its searches; a scope that never built its graph is never reported."
+        },
+        "vector_method_report_share": {
+          "default": 0.8,
+          "maximum": 1.0,
+          "minimum": 0.1,
+          "type": "number",
+          "description": "Share of its method threshold, 0.1 to 1.0, at which knowledge.vector_search_report lists a vector scope and an incident opens; it stays listed until the clear share."
+        },
         "vector_method_threshold_code": {
           "default": 1070000,
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of a code branch's chunks, summaries and answers, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of a code branch's chunks, summaries and answers, 10,000 to 50,000,000."
         },
         "vector_method_threshold_conversations": {
           "default": 1070000,
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of conversations and session summaries, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of conversations and session summaries, 10,000 to 50,000,000."
         },
         "vector_method_threshold_documents": {
           "default": 2200000,
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it; also the most rows of the coded copies one search reads whole."
+          "description": "The scan threshold of documents, 10,000 to 50,000,000: rows of one scope past which a codes-first scan of it no longer meets the search latency bar. An `ivf` coded copy past it is clustered and an `ivf` read's probes are cut to it, and it is the most rows of the coded copies one search reads whole. The threshold report measures each scope against it and never changes a method."
         },
         "vector_method_threshold_entities": {
           "default": 1070000,
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of entities, 10,000 to 50,000,000."
+        },
+        "vector_method_threshold_exact_code": {
+          "default": 160000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The exact-scan threshold of a code branch's vectors, at least 1,000."
+        },
+        "vector_method_threshold_exact_conversations": {
+          "default": 160000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The exact-scan threshold of conversations, at least 1,000."
+        },
+        "vector_method_threshold_exact_documents": {
+          "default": 300000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The exact-scan threshold of documents, at least 1,000: rows of one scope past which a full-precision scan no longer meets the search latency bar."
+        },
+        "vector_method_threshold_exact_entities": {
+          "default": 160000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The exact-scan threshold of entities, at least 1,000."
+        },
+        "vector_method_threshold_exact_memory": {
+          "default": 160000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The exact-scan threshold of a memory scope, at least 1,000."
+        },
+        "vector_method_threshold_exact_other": {
+          "default": 160000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The exact-scan threshold of categories and query nodes, at least 1,000."
+        },
+        "vector_method_threshold_exact_tracker": {
+          "default": 160000,
+          "minimum": 1000,
+          "type": "integer",
+          "description": "The exact-scan threshold of tracker items, at least 1,000."
         },
         "vector_method_threshold_memory": {
           "default": 1070000,
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of a memory scope, 10,000 to 50,000,000."
         },
         "vector_method_threshold_other": {
           "default": 1070000,
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of categories and query nodes, 10,000 to 50,000,000."
         },
         "vector_method_threshold_tracker": {
           "default": 1070000,
           "maximum": 50000000,
           "minimum": 10000,
           "type": "integer",
-          "description": "The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads it yet."
+          "description": "The scan threshold of tracker items, 10,000 to 50,000,000."
         },
         "vector_scan_concurrent_read_min_rows": {
           "default": 1024,

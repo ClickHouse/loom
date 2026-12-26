@@ -704,15 +704,22 @@ async def staged_rows(org: str, namespace: str, *, model: str, ch: _CHClient | N
 
 
 async def live_chunks(
-    org: str, namespace: str, *, model: str, days: int = 0, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    *,
+    model: str,
+    days: int = 0,
+    settings: dict[str, Any] | None = None,
+    ch: _CHClient | None = None,
 ) -> int:
     """The namespace's live chunk rows of `model`; in a namespace whose rows expire `days`
-    after their `created_at`, those not past it."""
+    after their `created_at`, those not past it. Read under `settings`: a background
+    reader's bounds, or the client's with None."""
     params = {"org": org, "ns": namespace, "model": model, **expiry_params(days)}
-    row = await (ch or _default_client()).query_one(
-        LIVE_UNEXPIRED_CHUNKS if days else LIVE_CHUNKS, params
+    rows = await (ch or _default_client()).query_all(
+        LIVE_UNEXPIRED_CHUNKS if days else LIVE_CHUNKS, params, settings=settings
     )
-    return int((row or {}).get("n") or 0)
+    return int(rows[0]["n"]) if rows else 0
 
 
 async def written_7d(org: str, namespace: str, *, model: str, ch: _CHClient | None = None) -> int:

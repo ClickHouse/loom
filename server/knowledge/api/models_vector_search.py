@@ -21,6 +21,12 @@ otherwise. A memory search and a write's conflict check candidate read rank a sc
 with no memory `method` row by the memory default, and `hnsw` there by the scan; an
 `exact` memory default also turns the codes-first read of a memory search's main fact
 leg off. No search reads the other classes' defaults.
+
+The documents class's whole-namespace scope also carries what the threshold watch last
+found of it (`threshold`): its share of its method's threshold, whether its graph helps
+its searches, and the methods that would bring it back under the report share.
+`knowledge.vector_search_report` lists every scope past the report share, or whose graph
+is not helping, ranked by its share of the deployment's scan CPU.
 """
 
 from __future__ import annotations
@@ -30,10 +36,20 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from server.core.input_bounds import ClosedModel
 from server.core.read_envelope import Applied
 from server.core.vectors.index.classes import Method, VectorClass
 from server.core.vectors.index.methods import MethodPhase
 from server.knowledge.domain.vector_copy import CopyState
+from server.knowledge.domain.vector_method_report import (
+    Binding,
+    Flag,
+    GraphRefusal,
+    PendingBuild,
+    RateSource,
+    ReportState,
+    ScopeKind,
+)
 from server.knowledge.domain.vector_search_option import RequestedMethod, WarningCode
 from server.operations.reply_shape import ReplyResume
 
@@ -183,6 +199,72 @@ class ReplicaWarmth(BaseModel):
     warmup_seconds: float | None = None
 
 
+class GraphEstimate(BaseModel):
+    """What an HNSW index of a scope's rows takes."""
+
+    # Bytes the index table adds on disk: the vectors a second time, and the graph.
+    storage_bytes: int
+    # Bytes the graph takes in ClickHouse's vector index cache once loaded: the
+    # allocator's block model of one graph of the scope's rows.
+    memory_bytes: int
+    # Seconds the build takes, at least.
+    build_seconds: int
+
+
+class ScopeThreshold(BaseModel):
+    """What the threshold watch last found of a scope."""
+
+    # `clear`, `report` (past vector_method_report_share of its method's threshold) or
+    # `over` (past vector_method_check_share).
+    threshold_state: ReportState
+    # The method the watch judged the scope on: the one its reads used then.
+    evaluated_method: Method
+    # The phase of the graph the namespace's `method` row set, while it serves nothing
+    # yet: `queued`, `building` or `held`. A set of `hnsw` changes nothing then, so it is
+    # not recommended; a failed build is told `hnsw`, which starts it again.
+    pending_build: PendingBuild | None = None
+    # Why a graph that would bring the scope back under the report share is withheld,
+    # so `recommended` leaves `hnsw` out: `indexes_off` (every vector index turned off),
+    # `fleet_upgrading` (a server below this release), `clickhouse_release` (a ClickHouse
+    # replica below Loom's floor, or its version unread), `not_settable` (no operation
+    # sets the scope's method, as for a memory scope), `below_minimum` (fewer live chunks
+    # than the graph minimum), `chunk_retention` or `memory_budget` (past the vector
+    # index memory budget or the org's share of it).
+    graph_refused: GraphRefusal | None = None
+    # The share of the bound `binding` names: 1.0 is at it.
+    share: float
+    # What `share` is a share of: `vector_rows` (the serving method's row threshold),
+    # `conflict_scan` (a memory scope's write-time conflict check p95 bound),
+    # `graph_memory`, `graph_parts` or `graph_rebuild` (a graph's memory, part and rebuild
+    # bounds); for a graph not helping with its threshold clear, `filtered_share` or
+    # `below_minimum`; null for a scope clear with its graph helping.
+    binding: Binding | None = None
+    # Every method this release serves that would bring the scope back under the report
+    # share, cheapest first: the class's scan (`codes_first` where its vector column
+    # carries a codec, else `exact`), then `hnsw`; empty when none would. A scope whose
+    # threshold is clear lists the scan while its graph is not helping, and nothing
+    # otherwise.
+    recommended: list[Method] = Field(default_factory=list, max_length=4)
+    # The physical rows the serving method scans or its graph holds.
+    scope_vectors: int
+    # The p95 latency of one search, projected from `share`.
+    projected_p95_ms: float
+    # The CPU time of one search, projected from `share`.
+    cpu_ms_per_search: float
+    # The share of the scope's vector reads in the last hour that were filtered,
+    # key-range or version-resolved; null under 100 reads.
+    filtered_share: float | None = None
+    # The scope's share of the deployment's scan CPU.
+    scan_cpu_share: float
+    # `ledger` when the rates come from 100 reads or more in the last hour, `default`
+    # (counted as 100 reads in the hour) otherwise.
+    rate_source: RateSource
+    # `method_threshold_passed` and `method_not_helping`, each when it holds.
+    flags: list[Flag] = Field(default_factory=list, max_length=2)
+    # When the watch last evaluated the scope.
+    evaluated_at: datetime
+
+
 class ScopeStatus(BaseModel):
     """One scope's method and the state of its index. A viewer reads the sizes of the
     documents class's whole-namespace scope only."""
@@ -251,6 +333,11 @@ class ScopeStatus(BaseModel):
     # size: a deployment state, or clusters over a graph still in place. Admin only.
     refused: dict[str, str] = Field(default_factory=dict)
     warnings: list[ScopeWarning] = Field(default_factory=list, max_length=16)
+    # What the threshold watch last found of the documents class's whole-namespace scope;
+    # null on every other scope, while the watch has never listed it (it has not
+    # evaluated it, or has found it clear each time), and again once the watch no longer
+    # evaluates it.
+    threshold: ScopeThreshold | None = None
 
 
 class ClassStatus(BaseModel):
@@ -303,3 +390,86 @@ class VectorSearchSetOutput(VectorSearchStatusOutput):
     changed: bool = False
     # How brute_force or default was served: the method it resolved to.
     applied: list[Applied] = Field(default_factory=list, max_length=2)
+
+
+class VectorSearchReportInput(ClosedModel):
+    """List the vector scopes past their method's report share, or whose graph is not
+    helping their searches, ranked by their share of the deployment's scan CPU."""
+
+    # The org whose scopes are listed; null lists every org's, for a platform admin only.
+    org: str | None = Field(default=None, max_length=128)
+    # Only this vector class's scopes; null lists every class.
+    vector_class: VectorClass | None = None
+    # `next_cursor` of the page before; null for the first page.
+    cursor: str | None = Field(default=None, max_length=1024)
+    # Entries a page holds, 1 to 200.
+    page_size: int = Field(default=50, ge=1, le=200)
+
+
+class VectorSearchReportEntry(BaseModel):
+    """One scope past its report share, or whose graph is not helping."""
+
+    org: str
+    # The namespace whose control sets the scope: a mirror's owning namespace (scope
+    # `mirror`) and a derived shadow's target (scope `derived`).
+    namespace: str
+    # `repository@branch` for a code branch's namespace; empty elsewhere.
+    label: str = ""
+    vector_class: VectorClass
+    # `''` for the whole namespace, `private`, `shared` or `chunks` for a memory scope,
+    # `mirror` or `derived`.
+    scope: str
+    scope_kind: ScopeKind
+    # The method set for the scope, and the one its reads use now.
+    configured: Method
+    serving: Method
+    # The phase of the graph the scope's own `method` row set, while it serves nothing
+    # yet: `queued`, `building` or `held`, and `failed` for a memory scope, since no
+    # operation sets its method to start the build again. A set of `hnsw` changes nothing
+    # then, so it is not recommended.
+    pending_build: PendingBuild | None = None
+    # Why a graph that would bring the scope back under the report share is withheld,
+    # so `recommended` leaves `hnsw` out: `indexes_off` (every vector index turned off),
+    # `fleet_upgrading` (a server below this release), `clickhouse_release` (a ClickHouse
+    # replica below Loom's floor, or its version unread), `not_settable` (no operation
+    # sets the scope's method, as for a memory scope), `below_minimum` (fewer live chunks
+    # than the graph minimum), `chunk_retention` or `memory_budget` (past the vector
+    # index memory budget or the org's share of it).
+    graph_refused: GraphRefusal | None = None
+    # `clear`, `report` or `over`.
+    threshold_state: ReportState
+    not_helping: bool
+    # The share of the bound `binding` names.
+    share: float
+    binding: Binding
+    # The scope's share of the deployment's scan CPU, the same for every caller.
+    scan_cpu_share: float
+    scope_vectors: int
+    projected_p95_ms: float
+    cpu_ms_per_search: float
+    filtered_share: float | None = None
+    rate_source: RateSource
+    # Every method this release serves that would bring the scope back under the report
+    # share, cheapest first: the class's scan (`codes_first` where its vector column
+    # carries a codec, else `exact`), then `hnsw`; empty for a mirror, whose method is
+    # fixed, and for a scope no served method brings under it. A not-helping scope whose
+    # threshold is clear lists the scan.
+    recommended: list[Method] = Field(default_factory=list, max_length=4)
+    # What a change to the first recommended method takes: an HNSW index's estimate;
+    # null for a scan, which builds nothing, and with no recommendation.
+    cost: GraphEstimate | None = None
+    flags: list[Flag] = Field(default_factory=list, max_length=2)
+    evaluated_at: datetime
+
+
+class VectorSearchReportOutput(BaseModel):
+    # In the order of their scan CPU share, highest first.
+    entries: list[VectorSearchReportEntry] = Field(default_factory=list, max_length=200)
+    # The cursor of the next page; null on the last.
+    next_cursor: str | None = None
+    # When the threshold watch last completed a pass; null before its first, or when
+    # it could not be read (`degraded` then names `watch_unread`). Older than three of
+    # its intervals, `degraded` names `watch_stale`.
+    last_pass_at: datetime | None = None
+    # vector_method_report_share: the share past which a scope is listed.
+    report_share: float

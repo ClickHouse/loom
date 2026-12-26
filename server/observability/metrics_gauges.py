@@ -1191,6 +1191,59 @@ def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any],
         unit="{read}",
     )
     _register_vector_budget_gauges(meter)
+    _register_vector_threshold_gauges(meter)
+
+
+def _register_vector_threshold_gauges(meter: Any) -> None:
+    """The vector method threshold watch's last pass in this process: the process that
+    holds its lease reports, every other none."""
+    from opentelemetry.metrics import Observation
+
+    from server.core.vectors.index.thresholds import levels
+
+    def _share_cb(_options: Any) -> Any:
+        found = levels()
+        if found is None:
+            return []
+        return [
+            Observation(v, attributes={"class": cls, "method": method})
+            for (cls, method), v in found.share.items()
+        ]
+
+    def _rows_cb(_options: Any) -> Any:
+        found = levels()
+        if found is None:
+            return []
+        return [
+            Observation(v, attributes={"class": cls, "method": method})
+            for (cls, method), v in found.rows.items()
+        ]
+
+    def _not_helping_cb(_options: Any) -> Any:
+        found = levels()
+        if found is None:
+            return []
+        return [Observation(n, attributes={"class": cls}) for cls, n in found.not_helping.items()]
+
+    meter.create_observable_gauge(
+        name="loom.vector.threshold_share",
+        callbacks=[_share_cb],
+        description="The largest share of its method's threshold a vector scope reached, by "
+        "class and serving method, as the threshold watch's last pass judged it",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector.scope_rows",
+        callbacks=[_rows_cb],
+        description="The vectors every scope of a class holds, by class and serving method",
+        unit="{vector}",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector.not_helping_scopes",
+        callbacks=[_not_helping_cb],
+        description="Vector scopes whose graph is not helping their searches, by class",
+        unit="{scope}",
+    )
 
 
 def _latest_level(name: str) -> Any:

@@ -1869,6 +1869,9 @@ export interface VectorScopeStatus {
   /** The sentence each method is refused with now; an admin's only. */
   refused?: Partial<Record<VectorSearchMethod, string>>;
   warnings?: VectorScopeWarning[];
+  /** What the threshold watch last found of the documents class's whole-namespace scope;
+   *  null on every other scope and while the watch has not listed it. */
+  threshold?: VectorScopeThreshold | null;
 }
 
 /** One vector class of the namespace: its default, the vector its search embeds, its
@@ -1930,6 +1933,115 @@ export interface VectorSearchSetAnswer extends VectorSearchStatus {
   applied?: { field: string; requested: string; served: string }[];
   /** The fields of the call the server did not apply. */
   ignored_args?: string[];
+}
+
+/** `report` past the report share of the method's threshold, `over` past the check share. */
+export type VectorThresholdState = "clear" | "report" | "over";
+/** What a report's `share` is a share of. */
+export type VectorBinding =
+  | "vector_rows"
+  | "conflict_scan"
+  | "graph_memory"
+  | "graph_parts"
+  | "graph_rebuild"
+  | "filtered_share"
+  | "below_minimum";
+export type VectorReportFlag = "method_threshold_passed" | "method_not_helping";
+/** The phase of a graph a scope's own `method` row set while it serves nothing yet: a set
+ *  of `hnsw` changes nothing then, so it is not recommended. `failed` is named only for a
+ *  memory scope: no operation sets its method to start the build again. */
+export type VectorPendingBuild = "queued" | "building" | "held" | "failed";
+/** Why a graph that would help a scope is withheld, as `knowledge.vector_search_set`
+ *  refuses `hnsw`: every vector index turned off, a server below this release, a ClickHouse
+ *  replica below the floor or unread, fewer live chunks than the graph minimum, a chunk
+ *  retention or the memory budget; or no operation sets the scope's method (a memory
+ *  scope). */
+export type VectorGraphRefusal =
+  | "indexes_off"
+  | "fleet_upgrading"
+  | "clickhouse_release"
+  | "not_settable"
+  | "below_minimum"
+  | "chunk_retention"
+  | "memory_budget";
+
+/** What the threshold watch last found of a scope. */
+export interface VectorScopeThreshold {
+  threshold_state: VectorThresholdState;
+  evaluated_method: VectorSearchMethod;
+  /** The phase of the graph the namespace's `method` row set, while it serves nothing yet. */
+  pending_build?: VectorPendingBuild | null;
+  /** Why a graph that would bring the scope under the report share is refused now. */
+  graph_refused?: VectorGraphRefusal | null;
+  share: number;
+  binding?: VectorBinding | null;
+  recommended: VectorSearchMethod[];
+  scope_vectors: number;
+  projected_p95_ms: number;
+  cpu_ms_per_search: number;
+  filtered_share?: number | null;
+  scan_cpu_share: number;
+  rate_source: "ledger" | "default";
+  flags: VectorReportFlag[];
+  evaluated_at: string;
+}
+
+/** One scope `knowledge.vector_search_report` lists. */
+export interface VectorSearchReportEntry {
+  org: string;
+  /** The namespace whose control sets the scope: a mirror's owner, a shadow's target. */
+  namespace: string;
+  /** `repository@branch` for a code branch's namespace; "" elsewhere. */
+  label: string;
+  vector_class: VectorClass;
+  /** "" for the whole namespace, `private`, `shared` or `chunks`, `mirror` or `derived`. */
+  scope: string;
+  scope_kind: "namespace" | "memory" | "derived" | "mirror";
+  configured: VectorSearchMethod;
+  serving: VectorSearchMethod;
+  /** The phase of the graph the scope's own `method` row set, while it serves nothing yet. */
+  pending_build?: VectorPendingBuild | null;
+  /** Why a graph that would bring the scope under the report share is refused now. */
+  graph_refused?: VectorGraphRefusal | null;
+  threshold_state: VectorThresholdState;
+  not_helping: boolean;
+  share: number;
+  binding: VectorBinding;
+  scan_cpu_share: number;
+  scope_vectors: number;
+  projected_p95_ms: number;
+  cpu_ms_per_search: number;
+  filtered_share: number | null;
+  rate_source: "ledger" | "default";
+  /** Every served method that would bring the scope under the report share, cheapest
+   *  first; empty for a mirror and for a scope none brings under it. */
+  recommended: VectorSearchMethod[];
+  /** What a change to the first recommended method takes; null with none. */
+  cost: { storage_bytes: number; memory_bytes: number; build_seconds: number } | null;
+  flags: VectorReportFlag[];
+  evaluated_at: string;
+}
+
+/** What `knowledge.vector_search_report` answers: a page of scopes, ranked by their share
+ *  of the scan CPU. */
+export interface VectorSearchReport {
+  entries: VectorSearchReportEntry[];
+  next_cursor: string | null;
+  /** When the threshold watch last completed a pass; null before its first, or unread. */
+  last_pass_at: string | null;
+  /** The share past which a scope is listed. */
+  report_share: number;
+  degraded?: string[];
+}
+
+/** The vector scopes past their method's report share, or whose graph is not helping
+ *  (`knowledge.vector_search_report`). `org: null` reads every org's: a platform admin's
+ *  read. */
+export async function vectorSearchReport(
+  body: { org: string | null; page_size: number; cursor?: string | null },
+  opts: RequestOpts = {},
+): Promise<VectorSearchReport> {
+  return post<VectorSearchReport>("/v1/knowledge.vector_search_report", body, opts.signal);
 }
 
 /** A namespace's coded copy of its document vectors, which its searches read. */

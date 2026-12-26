@@ -1963,3 +1963,114 @@ def test_the_vector_copy_line_counts_the_copies_of_the_embedder_that_serves(
         assert detail.endswith(f"could not be read: {_UNREAD}")
     else:
         assert "does not open with LOOM_SEALING_SECRET" in detail
+
+
+def _entry(state: str, namespace: str = "support", share: float = 1.05) -> Any:
+    from server.knowledge.api.models_vector_search import VectorSearchReportEntry
+
+    return VectorSearchReportEntry(
+        org="acme",
+        namespace=namespace,
+        vector_class="memory",
+        scope="shared",
+        scope_kind="memory",
+        configured="codes_first",
+        serving="codes_first",
+        threshold_state=state,
+        not_helping=False,
+        share=share,
+        binding="vector_rows",
+        scan_cpu_share=0.5,
+        scope_vectors=1_123_500,
+        projected_p95_ms=262.5,
+        cpu_ms_per_search=525.0,
+        rate_source="default",
+        evaluated_at="2026-01-01T00:00:00Z",
+    )
+
+
+@pytest.fixture
+def vector_report(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """What `vector_method_checks` reads through the declared stores."""
+    from datetime import UTC, datetime
+
+    from server.cli import doctor_capacity
+    from server.knowledge.app import vector_search_report
+
+    world: dict[str, Any] = {"entries": [], "at": datetime.now(UTC), "read": True, "orgs": []}
+
+    async def report(org: str | None) -> Any:
+        world["orgs"].append(org)
+        if isinstance(world["entries"], Exception):
+            raise world["entries"]
+        return list(world["entries"]), world["at"], world["read"]
+
+    monkeypatch.setattr(doctor_capacity, "_vector_report", report)
+    assert vector_search_report.STALE_AFTER.total_seconds() == 900
+    return world
+
+
+def test_check_fails_a_scope_past_its_method_threshold(vector_report: dict[str, Any]) -> None:
+    from server.cli.doctor import FAIL, PASS, WARN
+    from server.cli.doctor_capacity import vector_method_checks
+
+    vector_report["entries"] = [_entry("over"), _entry("report", "billing", 0.85)]
+    ((name, grade, detail),) = vector_method_checks("acme")
+    assert (name, grade) == ("vector_method_thresholds", FAIL)
+    assert detail == "past the method threshold: support/memory/shared 105%"
+    vector_report["entries"] = [_entry("report", "billing", 0.85)]
+    assert vector_method_checks("acme")[0][1] == WARN
+    vector_report["entries"] = []
+    assert vector_method_checks(None)[0][1] == PASS
+    assert vector_report["orgs"] == ["acme", "acme", None]
+
+
+def test_check_fails_closed_on_unread_stores_and_a_watch_with_no_pass(
+    vector_report: dict[str, Any],
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from server.cli.doctor import FAIL
+    from server.cli.doctor_capacity import vector_method_checks
+
+    vector_report["at"] = None
+    assert vector_method_checks("acme") == [
+        (
+            "vector_method_thresholds",
+            FAIL,
+            "the vector method watch has not completed a pass in 15 minutes",
+        )
+    ]
+    vector_report["at"] = datetime.now(UTC) - timedelta(minutes=20)
+    assert vector_method_checks("acme")[0][1] == FAIL
+    vector_report["at"], vector_report["read"] = datetime.now(UTC), False
+    assert vector_method_checks("acme")[0][2] == "the vector method watch could not be read"
+    vector_report["entries"] = RuntimeError("store down")
+    assert vector_method_checks("acme")[0][2] == "the stores could not be read"
+
+
+def test_check_needs_capacity_and_runs_with_it(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    vector_report: dict[str, Any],
+) -> None:
+    from server.cli import doctor, doctor_capacity
+
+    monkeypatch.setattr(doctor, "_run_doctor_checks", lambda roles: [])
+    args = argparse.Namespace(check=True, capacity=False)
+    assert doctor._cmd_doctor(args) == 1
+    assert "--check requires --capacity" in capsys.readouterr().out
+    monkeypatch.setattr(doctor_capacity, "_capacity", lambda org, ns: [])
+    vector_report["entries"] = [_entry("over")]
+    args = argparse.Namespace(check=True, capacity=True, capacity_org=None, capacity_namespace=None)
+    assert doctor._cmd_doctor(args) == 1
+    vector_report["entries"] = []
+    assert doctor._cmd_doctor(args) == 0
+
+
+def test_check_is_an_option_of_doctor() -> None:
+    from server.cli import doctor
+
+    parser = argparse.ArgumentParser()
+    doctor._add_doctor_flags(parser)
+    assert parser.parse_args(["--capacity", "--check"]).check

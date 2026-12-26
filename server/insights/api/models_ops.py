@@ -278,26 +278,41 @@ class OpsIncident(BaseModel):
     # deletion bound, `card_probe_failing`, one whose card's examples last found
     # nothing or rely on a field its last complete listing lacked, or `requalify_failed`,
     # a worker source whose qualification run no longer proves a word an earlier run
-    # proved; listed to a caller that reads the org whole), or `admission` (this server's
+    # proved; listed to a caller that reads the org whole), `admission` (this server's
     # rate limiter failed, so calls were refused, or admitted unmetered under
-    # `ratelimit_on_error`).
+    # `ratelimit_on_error`), `vector_method_threshold` (a vector scope past its method's
+    # report share) or `vector_method_not_helping` (a vector scope whose graph is not
+    # helping its searches, its threshold clear), each of the last two listed to a caller
+    # that reads the org whole.
     kind: Literal[
-        "readiness", "provider", "worker", "requests", "quota", "source_contract", "admission"
+        "readiness",
+        "provider",
+        "worker",
+        "requests",
+        "quota",
+        "source_contract",
+        "admission",
+        "vector_method_threshold",
+        "vector_method_not_helping",
     ]
     # Which one: the readiness check, the provider, the worker, the SLO class (`code`,
     # `search`, `read`, `write`, `admin`), the limit's unit (`memories`, `documents`,
-    # `code_repos`), `<namespace>/<source>`, or the limiter's gate (`early`, `namespace`,
-    # `route`, `route_org`, `session_end`, `initialize`, `hint`).
+    # `code_repos`), `<namespace>/<source>`, the limiter's gate (`early`, `namespace`,
+    # `route`, `route_org`, `session_end`, `initialize`, `hint`), or a vector scope's
+    # `<namespace>/<class>/<scope>`.
     subject: str
     # `error` when calls fail or answer without the part that failed, the org is at its
-    # limit, or calls were admitted unmetered; `warn` when answers are thinner or staler
-    # than normal, the org nears its limit, or the limiter's errors refused calls.
+    # limit, calls were admitted unmetered, or a vector scope is past its method's
+    # threshold; `warn` when answers are thinner or staler than normal, the org nears its
+    # limit, the limiter's errors refused calls, or a vector scope nears its threshold or
+    # its graph is not helping.
     severity: Literal["warn", "error"]
     # What is failing, in one line: the readiness check's reason, the provider's error
     # kind, the worker's streak and its last error's kind, the class's failed and total
-    # calls, the share of the limit the org holds, the source's reason and its bound, or
-    # the limiter's admitted and refused calls with its error's kind; never a provider's
-    # or a worker's error text, nor the org's count.
+    # calls, the share of the limit the org holds, the source's reason and its bound, the
+    # limiter's admitted and refused calls with its error's kind, or what a vector scope's
+    # share is a share of with the methods recommended; never a provider's or a worker's
+    # error text, nor the org's count.
     detail: str
     # Seconds since the failure was last seen; null when its source keeps no time.
     age_s: float | None = None

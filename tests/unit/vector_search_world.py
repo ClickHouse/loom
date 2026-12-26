@@ -29,6 +29,7 @@ from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_index as repo
+from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.app import vector_index_build as memory_build
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
@@ -92,6 +93,8 @@ class World:
         self.generation: list[dict[str, Any]] = []
         # The oldest generation of centroids the namespace stores (0 for none).
         self.oldest = 0
+        # The threshold watch's rows of the documents namespace's whole scope.
+        self.threshold: list[watch_store.SlotRow] | Exception = []
 
     def indexed(self, build: str = vi.READY, *, age_s: float = 20, **detail: Any) -> vi.IndexState:
         """The namespace's method is `hnsw`, with a build row of the newest reset, the
@@ -278,5 +281,11 @@ def install(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(option, "get_embedder", lambda: Embedder())
     monkeypatch.setattr(option, "get_client", lambda: object())
     monkeypatch.setattr(option, "writer_actor", lambda: "user:ada")
+
+    async def scope_slots(org: str, namespace: str, cls: str, scope: str) -> Any:
+        assert (org, namespace, cls, scope) == (ORG, NS, "documents", "")
+        return await _value(w.threshold)
+
+    monkeypatch.setattr(option.watch_store, "scope_slots", scope_slots)
     vector_index_read.reset_skips()
     return w

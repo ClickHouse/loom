@@ -1181,13 +1181,24 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_VECTOR_IVF_PROBES` | `int` | `64` | live | Clusters an `ivf` read probes besides the fresh tier, 1 to 4,096, until a build's recall check raises it for the namespace. |
 | `LOOM_VECTOR_IVF_TARGET_CLUSTER_ROWS` | `int` | `10000` | live | Rows per cluster an `ivf` training aims for, 1,000 to 1,000,000: clusters = rows / this, at most 32,768. |
 | `LOOM_VECTOR_IVF_CODES_MULTIPLIER` | `int` | `50` | live | Codes an `ivf` read rescores, as a multiple of its candidates, 1 to 100, until a build's recall check raises it for the namespace. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` | `int` | `2200000` | live | The scan threshold of documents, 10,000 to 50,000,000: rows of one namespace past which its `ivf` coded copy is clustered and an `ivf` read's probes are cut to it; also the most rows of the coded copies one search reads whole. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_MEMORY` | `int` | `1070000` | live | The scan threshold of memories, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_CODE` | `int` | `1070000` | live | The scan threshold of a code branch's chunks, summaries and answers, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_CONVERSATIONS` | `int` | `1070000` | live | The scan threshold of conversations and session summaries, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_ENTITIES` | `int` | `1070000` | live | The scan threshold of entities, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_TRACKER` | `int` | `1070000` | live | The scan threshold of tracker items, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
-| `LOOM_VECTOR_METHOD_THRESHOLD_OTHER` | `int` | `1070000` | live | The scan threshold of categories and query nodes, 10,000 to 50,000,000. Reserved: nothing reads it yet. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_DOCUMENTS` | `int` | `2200000` | live | The scan threshold of documents, 10,000 to 50,000,000: rows of one scope past which a codes-first scan of it no longer meets the search latency bar. An `ivf` coded copy past it is clustered and an `ivf` read's probes are cut to it, and it is the most rows of the coded copies one search reads whole. The threshold report measures each scope against it and never changes a method. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_MEMORY` | `int` | `1070000` | live | The scan threshold of a memory scope, 10,000 to 50,000,000. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_CODE` | `int` | `1070000` | live | The scan threshold of a code branch's chunks, summaries and answers, 10,000 to 50,000,000. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_CONVERSATIONS` | `int` | `1070000` | live | The scan threshold of conversations and session summaries, 10,000 to 50,000,000. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_ENTITIES` | `int` | `1070000` | live | The scan threshold of entities, 10,000 to 50,000,000. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_TRACKER` | `int` | `1070000` | live | The scan threshold of tracker items, 10,000 to 50,000,000. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_OTHER` | `int` | `1070000` | live | The scan threshold of categories and query nodes, 10,000 to 50,000,000. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_EXACT_DOCUMENTS` | `int` | `300000` | live | The exact-scan threshold of documents, at least 1,000: rows of one scope past which a full-precision scan no longer meets the search latency bar. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_EXACT_MEMORY` | `int` | `160000` | live | The exact-scan threshold of a memory scope, at least 1,000. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_EXACT_CODE` | `int` | `160000` | live | The exact-scan threshold of a code branch's vectors, at least 1,000. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_EXACT_CONVERSATIONS` | `int` | `160000` | live | The exact-scan threshold of conversations, at least 1,000. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_EXACT_ENTITIES` | `int` | `160000` | live | The exact-scan threshold of entities, at least 1,000. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_EXACT_TRACKER` | `int` | `160000` | live | The exact-scan threshold of tracker items, at least 1,000. |
+| `LOOM_VECTOR_METHOD_THRESHOLD_EXACT_OTHER` | `int` | `160000` | live | The exact-scan threshold of categories and query nodes, at least 1,000. |
+| `LOOM_VECTOR_METHOD_REPORT_SHARE` | `float` | `0.8` |  | Share of its method threshold, 0.1 to 1.0, at which knowledge.vector_search_report lists a vector scope and an incident opens; it stays listed until the clear share. |
+| `LOOM_VECTOR_METHOD_CHECK_SHARE` | `float` | `1.0` |  | Share of its method threshold, 0.1 to 2.0, past which a scope reads `over` and `loom doctor --capacity --check` fails. |
+| `LOOM_VECTOR_METHOD_CLEAR_SHARE` | `float` | `0.5` |  | Share of its method threshold, 0.1 to 1.0, below which a listed scope clears. |
+| `LOOM_VECTOR_METHOD_NOT_HELPING_SHARE` | `float` | `0.5` | live | Share of a graph scope's vector reads, 0.1 to 1.0, that are filtered, key-range or version-resolved (at least 100 reads) past which the graph is reported as not helping its searches; a scope that never built its graph is never reported. |
 | `LOOM_VECTOR_HNSW_EF_SEARCH` | `int` | `256` | live | Candidates an HNSW graph keeps while a search walks it, 16 to 10,000; a read that asks for more candidates keeps that many. |
 | `LOOM_VECTOR_HNSW_RESCORE_MULTIPLIER` | `float` | `8.0` | live | Candidates a search through an HNSW graph, or through an `ivf` namespace's clusters, asks for per row it serves, 1 to 100, and at least 60, each rescored at full precision. |
 | `LOOM_VECTOR_FILTER_POSTFILTER_MIN_SHARE` | `float` | `0.3` | live | Share of a namespace's graph rows, above 0 and at most 1, that a search's filters and the label removals it does not hold must leave for the graph to serve it; a smaller share is ranked by the namespace's scan. |

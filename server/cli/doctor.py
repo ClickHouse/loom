@@ -2095,9 +2095,13 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
     if getattr(_args, "capacity", False):
         from server.cli.doctor_capacity import capacity_checks
 
-        checks += capacity_checks(_args.capacity_org, _args.capacity_namespace)
+        checks += capacity_checks(
+            _args.capacity_org, _args.capacity_namespace, check=getattr(_args, "check", False)
+        )
     elif getattr(_args, "capacity_org", None) or getattr(_args, "capacity_namespace", None):
         checks.append(("capacity_scope", FAIL, "scope selection requires --capacity"))
+    if getattr(_args, "check", False) and not getattr(_args, "capacity", False):
+        checks.append(("capacity_check", FAIL, "--check requires --capacity"))
     if getattr(_args, "stray_orgs", False):
         checks += _stray_org_checks(_args.stray_orgs_budget)
     if getattr(_args, "rollback_to", None) is not None:
@@ -2287,6 +2291,13 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
         default=None,
         help="Only with --rollback-to: seconds of bot writers to list (600-2592000, default "
         "86400).",
+    )
+    p_doc.add_argument(
+        "--check",
+        action="store_true",
+        help="With --capacity: fail when a vector scope is past its method's threshold, or "
+        "the vector method watch has not completed a pass in 15 minutes; warn when one is "
+        "past its report share.",
     )
     p_doc.add_argument("--capacity-org", default=None, help="The single org to observe.")
     p_doc.add_argument(

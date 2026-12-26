@@ -1265,6 +1265,60 @@ Then the settings that bound each leg:
   `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` pins its threads.
 - `memory_lexical`: the lexical pool reads the scope's rows that hold a query word.
 
+## LoomVectorMethodThreshold
+
+A vector scope has been at or above 0.8 of its serving method's threshold for 15 minutes,
+by its class and method: the share of `loom.vector.threshold_share`, which the vector
+method threshold watch's lease holder reports from its last pass. A scan's threshold is
+the rows it scans (`vector_method_threshold_<class>`, `vector_method_threshold_exact_<class>`);
+a graph's is the largest of its loaded bytes against the org's share of the index memory,
+its parts against `vector_index_part_budget` and its rebuild time against 22 hours. The
+private memory scope also counts its write-time conflict check's p95 against 200 ms. 0.8
+is the default of `vector_method_report_share`; a deployment that changes the setting
+reads the scopes listed at its own share in the report. The watch changes no method.
+
+First step: `loom knowledge vector-search report --every-org` lists each scope past the
+report share, ranked by its share of the scan CPU, with the methods that would bring it
+back under the share and the cost of the first. Only a namespace's documents (scope
+`whole namespace`) take a method of their own: an admin of the namespace applies `hnsw`
+with `loom knowledge vector-search set hnsw --namespace <ns> --apply`, and the class's
+scan (`codes_first`, or `exact` where the vector column carries no codec) with
+`loom knowledge vector-search set brute_force --namespace <ns> --apply`, since
+`brute_force` reads as the class's scan method. No op sets the method of any other
+scope: a memory scope, or a scope of another class, follows its stored `method` row,
+else its class default (`LOOM_VECTOR_METHOD_DEFAULT_<CLASS>`), which sets every scope of
+the class that has no row, and a memory graph is built only for a namespace whose memory
+`method` row says `hnsw`. A documents scope whose graph is set and still to serve names
+its build's phase in place of a recommendation;
+`loom knowledge vector-search status --namespace <ns>` says what holds it. A memory scope
+whose `method` row says `hnsw` names its build's phase too, `failed` included, since no
+operation sets a memory scope's method to start its build again. A scope whose
+graph would help but is withheld names why (`graph_refused`): every vector index turned
+off (`vector_index_memory_budget_bytes` is 0), a server below this release, a ClickHouse
+replica below the floor or unread, a namespace with fewer live chunks than
+`knowledge_vector_index_min_chunks`, a chunk retention, the graph past the memory budget
+or the org's share of it beside the graphs already held, or, for a memory scope, no
+operation that sets its method (`not_settable`); the graph is recommended again once a
+deployment or namespace refusal clears. A scope with no recommendation otherwise needs
+fewer rows.
+
+## LoomVectorMethodNotHelping
+
+A scope that holds a built graph has had it not helping for an hour: at least 100 of its
+reads in the last hour, and `vector_method_not_helping_share` of them, were filtered,
+key-range or version-resolved, which the graph does not serve, or its rows fell below
+half of `knowledge_vector_index_min_chunks`. Its reads scan either way, so the graph
+costs memory and builds for nothing. A scope whose graph was never built is never
+flagged.
+
+First step: the scope in `loom knowledge vector-search report --every-org`, which
+recommends the class's scan: `codes_first`, or `exact` where the vector column carries no
+codec. For a namespace's documents,
+`loom knowledge vector-search set brute_force --namespace <ns> --apply` sets that scan
+and drops the graph. No op changes a memory scope's
+method: a memory graph stays while its namespace's memory `method` row says `hnsw`. The
+flag clears once the scope no longer holds a graph.
+
 ## LoomAgentTrustSurging
 
 `loom.auth.trusts_surging` reads above 0: a workload trust made

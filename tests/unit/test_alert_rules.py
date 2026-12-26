@@ -74,6 +74,10 @@ CLOSED = {
     # An answer's support grade and whether a citation or a name failed its check.
     "grade",
     "check_failed",
+    # The vector threshold gauges' class and method: the seven vector classes and the
+    # search methods.
+    "class",
+    "method",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another

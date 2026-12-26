@@ -1240,6 +1240,28 @@ def _json_list(entries: list[Any]) -> str:
     return json.dumps([str(e) for e in entries], ensure_ascii=False, separators=(",", ":"))
 
 
+# not a setting: a row names at most 32 vector legs, so this keeps every leg of a
+# request whose namespaces have names of common length
+_MAX_VECTOR_LEG_CHARS = 2048
+
+
+def _vector_leg_columns(work: Any) -> dict[str, str]:
+    """`out_vector_legs`: the vector legs as a JSON array, the legs past
+    `_MAX_VECTOR_LEG_CHARS` left out whole, so the array always parses; none when the bag
+    noted none or not even the first fits."""
+    legs = getattr(work, "vector_legs", None)
+    if not isinstance(legs, list):
+        return {}
+    kept: list[Any] = []
+    size = 2  # the brackets
+    for leg in legs:
+        size += len(json.dumps(str(leg), ensure_ascii=False)) + (1 if kept else 0)
+        if size > _MAX_VECTOR_LEG_CHARS:
+            break
+        kept.append(leg)
+    return {RESULT_PREFIX + "vector_legs": _json_list(kept)} if kept else {}
+
+
 def request_work_columns(work: Any) -> dict[str, str]:
     """The request's own work bag (`core.request_work`) flattened onto the row:
     `out_ch_statements`, `out_ch_read_rows`, `out_ch_read_bytes`, `out_ch_elapsed_ms` from
@@ -1257,15 +1279,18 @@ def request_work_columns(work: Any) -> dict[str, str]:
     `out_marked_sections`, the knowledge hits it served ranked lower for an open mark on
     their section, a JSON array of `namespace|source_uri#section_key`;
     `out_document_sections`, the covering sections a memory.for_file answer printed, a
-    JSON array of the same form; the five `out_*` figures of an assistant answer's quality
-    trail, on its row however the request ends once its checks ran; `out_idempotent_replay`,
-    how the call's idempotency key answered it (`replayed`, `committed` or `refused`);
-    `writer_rule` and `writer_kind`, the writer rule and kind of the label a write computed;
-    `reply_chars` and `cut`, the reply budget and its cut (`_reply_columns`); each of an
-    assistant answer's facts as `out_<key>` (`_answer_fact_columns`); and, when the handler
-    marked stages of its own and the result carries no `retrieval_work` partition
-    (memory.ask), the `out_stage_ms` stage columns from the bag's partition. Pure; anything
-    odd yields nothing; a bag that recorded nothing yields nothing."""
+    JSON array of the same form; `out_vector_legs`, the vector legs it ran, a JSON array
+    of `namespace|class|scope|method|skipped|would_skip|stage` (`note_vector_leg`), the
+    legs past a character bound left out whole (`_vector_leg_columns`); the five `out_*`
+    figures of an assistant answer's quality trail, on its row however the request ends
+    once its checks ran; `out_idempotent_replay`, how the call's idempotency key answered
+    it (`replayed`, `committed` or `refused`); `writer_rule` and `writer_kind`, the writer
+    rule and kind of the label a write computed; `reply_chars` and `cut`, the reply budget
+    and its cut (`_reply_columns`); each of an assistant answer's facts as `out_<key>`
+    (`_answer_fact_columns`); and, when the handler marked stages of its own and the
+    result carries no `retrieval_work` partition (memory.ask), the `out_stage_ms` stage
+    columns from the bag's partition. Pure; anything odd yields nothing; a bag that
+    recorded nothing yields nothing."""
     if work is None:
         return {}
     out: dict[str, str] = {}
@@ -1305,7 +1330,12 @@ def request_work_columns(work: Any) -> dict[str, str]:
         replay = getattr(work, "idempotent_replay", "")
         if isinstance(replay, str) and replay:
             out[RESULT_PREFIX + "idempotent_replay"] = replay
-        out.update(_writer_columns(work) | _reply_columns(work) | _answer_fact_columns(work))
+        out.update(
+            _writer_columns(work)
+            | _reply_columns(work)
+            | _answer_fact_columns(work)
+            | _vector_leg_columns(work)
+        )
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         return {}
     return out

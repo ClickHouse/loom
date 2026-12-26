@@ -941,6 +941,31 @@ def test_the_ledger_names_how_an_idempotency_key_answered_the_call() -> None:
     assert request_work_columns(bag)["out_idempotent_replay"] == "committed"
 
 
+def test_the_vector_legs_reach_the_ledger_whole_and_bounded() -> None:
+    """At most 32 legs a row, each with its would-skip reason, the legs past the
+    character bound left out whole, and never a mirror's."""
+    bag = rw.begin()
+    assert "out_vector_legs" not in request_work_columns(bag)
+    rw.note_vector_leg("acl-0123456789abcdef01234567", "documents", "", "codes_first", None, None)
+    rw.note_vector_leg("docs", "documents", "", "codes_first", None, "filtered")
+    rw.note_vector_leg("team", "memory", "private", "hnsw", None, None, stage="conflict")
+    legs = json.loads(request_work_columns(bag)["out_vector_legs"])
+    assert legs == [
+        "docs|documents||codes_first|-|filtered|search",
+        "team|memory|private|hnsw|-|-|conflict",
+    ]
+    bag = rw.begin()
+    for i in range(40):
+        rw.note_vector_leg(f"ns-{i}", "documents", "", "exact", "filtered", "filtered")
+    legs = json.loads(request_work_columns(bag)["out_vector_legs"])
+    assert len(bag.vector_legs) == 32 and legs == bag.vector_legs[: len(legs)]
+    bag = rw.begin()
+    for i in range(32):
+        rw.note_vector_leg("n" * 100 + str(i), "documents", "", "exact", None, None)
+    packed = request_work_columns(bag)["out_vector_legs"]
+    assert len(packed) <= 2048 and 0 < len(json.loads(packed)) < 32
+
+
 def test_a_search_answer_puts_its_coverage_on_the_ledger() -> None:
     answer = {
         "coverage": {

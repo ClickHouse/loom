@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from server.knowledge.api.models_vector_search import (
+    VectorSearchReportInput,
+    VectorSearchReportOutput,
     VectorSearchSetInput,
     VectorSearchSetOutput,
     VectorSearchStatusInput,
@@ -12,6 +14,7 @@ from server.knowledge.app.vector_search_option import (
     handle_vector_search_set,
     handle_vector_search_status,
 )
+from server.knowledge.app.vector_search_report import handle_vector_search_report
 from server.operations.base import Operation, Role
 
 vector_search_status = Operation(
@@ -34,4 +37,20 @@ vector_search_set = Operation(
     audit=True,
 )
 
-OPERATIONS: list[Operation] = [vector_search_status, vector_search_set]
+# An operator's read of the scopes past their method's threshold, on no namespace: the
+# transport authorizes an org admin of the org it names (a platform admin names none for
+# every org's). Its answer can name other orgs' scopes, so the replay cache keeps none of it.
+vector_search_report = Operation(
+    name="knowledge.vector_search_report",
+    maturity="experimental",
+    input_model=VectorSearchReportInput,
+    output_model=VectorSearchReportOutput,
+    handler=handle_vector_search_report,
+    idempotent=True,
+    required_role=Role.ORG_ADMIN,
+    skip_namespace_authz=True,
+    replays=False,
+    audit=False,
+)
+
+OPERATIONS: list[Operation] = [vector_search_status, vector_search_set, vector_search_report]

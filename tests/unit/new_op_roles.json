@@ -100,6 +100,7 @@
   {"op": "knowledge.suites.decision_sample", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "NOT_YET_IN_DASHBOARD", "doc_page": "docs/features/memory/decision-strata.md", "kind": "new"},
   {"op": "knowledge.suites.publish", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "knowledge.upsert", "required_role": "writer", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
+  {"op": "knowledge.vector_search_report", "required_role": "org_admin", "scope": "org", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": "docs/features/document-vector-search.md", "kind": "new"},
   {"op": "knowledge.vector_search_set", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "knowledge.vector_search_status", "required_role": "viewer", "scope": "namespace", "id_addressed": false, "mcp": "loom_op", "dashboard": "call_site", "doc_page": null, "kind": "changed"},
   {"op": "live.catalogue.confirm", "required_role": "admin", "scope": "namespace", "id_addressed": false, "mcp": "hidden", "dashboard": "call_site", "doc_page": "docs/features/knowledge.md", "kind": "new"},

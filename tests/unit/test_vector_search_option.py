@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import re
 import string
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pydantic
@@ -59,6 +59,7 @@ from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.observability import degradations
 from server.settings import VECTOR_BUDGET_SETTING, VECTOR_ORG_SHARE_SETTING, settings
@@ -1679,3 +1680,65 @@ async def test_a_graph_no_search_can_read_lists_no_replicas(world: World) -> Non
     scope = _scope(await _status())
 
     assert (scope.phase, scope.reason, scope.replicas) == ("building", "building", [])
+
+
+def _report_slots(at: Any) -> list[watch_store.SlotRow]:
+    """The namespace's threshold and not-helping rows, written at `at`: reported."""
+    detail = {
+        "vector_class": "documents",
+        "serving": "codes_first",
+        "share": 0.85,
+        "binding": "vector_rows",
+        "recommended": ["hnsw"],
+        "scope_vectors": 1_870_000,
+        "projected_p95_ms": 212.5,
+        "cpu_ms_per_search": 850.0,
+        "filtered_share": 0.1,
+        "scan_cpu_share": 0.4,
+        "rate_source": "ledger",
+        "evaluated_at": at.isoformat(),
+    }
+    return [
+        watch_store.SlotRow(ORG, NS, "threshold/documents/", "report", detail, at),
+        watch_store.SlotRow(ORG, NS, "not_helping/documents/", "clear", detail, at),
+    ]
+
+
+@pytest.mark.parametrize("held", ["none", "unread", "expired"])
+async def test_a_namespace_the_watch_has_not_evaluated_has_no_threshold(
+    world: World, held: str
+) -> None:
+    """No slot, an unread one (named in `degraded`) and one the watch stopped rewriting
+    two hours ago answer the documents scope's threshold null."""
+    degradations.begin()
+    if held == "unread":
+        world.threshold = RuntimeError("state down")
+    elif held == "expired":
+        world.threshold = _report_slots(datetime.now(UTC) - timedelta(hours=2))
+    assert _scope(await _status()).threshold is None
+    noted = "knowledge: threshold_unread" in degradations.current()
+    assert noted == (held == "unread")
+
+
+@pytest.mark.parametrize("admin", [True, False])
+async def test_the_status_carries_the_watchs_report_of_the_namespace(
+    world: World, admin: bool
+) -> None:
+    """The documents class's whole-namespace scope carries it, for a viewer too; no other
+    scope does."""
+    world.admin = admin
+    world.present = frozenset({"documents", "memory"})
+    at = datetime.now(UTC).replace(microsecond=0)
+    world.threshold = _report_slots(at)
+    answer = await _status()
+    held = _scope(answer).threshold
+    assert held is not None
+    assert (held.threshold_state, held.evaluated_method, held.binding) == (
+        "report",
+        "codes_first",
+        "vector_rows",
+    )
+    assert (held.share, held.scope_vectors, held.recommended) == (0.85, 1_870_000, ["hnsw"])
+    assert (held.filtered_share, held.rate_source, held.evaluated_at) == (0.1, "ledger", at)
+    assert held.flags == ["method_threshold_passed"]
+    assert _scope(answer, "memory").threshold is None

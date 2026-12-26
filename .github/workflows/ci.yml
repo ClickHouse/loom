@@ -1586,6 +1586,7 @@ jobs:
           tests/integration/test_audience_surfaces.py
           tests/integration/test_public_grant.py
           tests/integration/test_ops_incidents.py
+          tests/integration/test_vector_search_report.py
           tests/integration/test_knowledge_suites.py
           tests/integration/test_knowledge_suite_drafts.py
           tests/integration/test_suite_results.py

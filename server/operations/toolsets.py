@@ -249,6 +249,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "admin.users",
         # A platform admin's billing read of every org's meters, from the API or an SDK.
         "usage.month",
+        # An operator's read of the vector scopes past their method's threshold.
+        "knowledge.vector_search_report",
         # History policy: rules are an operator surface; the dry run
         # `policy.check` stays callable so an agent can ask first.
         "policy.set",

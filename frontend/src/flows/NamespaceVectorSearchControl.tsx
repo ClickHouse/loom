@@ -21,6 +21,7 @@ import { oneOf } from "../lib/oneOf";
 import { isOpAbsent } from "../lib/opAbsent";
 import { useStore, viewHref } from "../lib/state";
 import { useOpReason } from "../lib/useOpReason";
+import { size } from "../lib/vectorMethods";
 
 // The four methods, in the order the docs list them, and their names on the dashboard.
 const METHODS = ["exact", "codes_first", "hnsw", "ivf"] as const;
@@ -58,16 +59,6 @@ const COUNTED_BY: Record<string, string> = {
   observed: " loaded (observed)",
   block_capacity: " loaded (block model)",
 };
-
-/** A byte count as the server and the command line print it: `1.3 GiB`. */
-function size(bytes: number): string {
-  let value = bytes;
-  for (const unit of ["B", "KiB", "MiB", "GiB"]) {
-    if (value < 1024) return unit === "B" ? `${value} B` : `${value.toFixed(1)} ${unit}`;
-    value /= 1024;
-  }
-  return `${value.toFixed(1)} TiB`;
-}
 
 /** A duration in one unit, rounded, as the command line prints it: `45 s`, `12 min`,
  *  `4 h`, `7 days`. */

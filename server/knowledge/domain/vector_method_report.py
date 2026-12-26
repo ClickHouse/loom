@@ -1,0 +1,361 @@
+"""The threshold report of a vector scope: its share of its method's threshold, whether
+its graph helps its searches, and the methods that would bring it back under the
+report share.
+
+A scope is one (class, namespace, scope) whose rows a vector search scans or reads
+through a graph. Its share is that of the method it serves now, whose rows
+`ScopeFacts.rows` counts:
+
+- `exact`: rows over the exact threshold;
+- `codes_first`: rows over the scan threshold;
+- `hnsw`: the largest of the graph's loaded bytes over the org's share of the index
+  memory budget, its parts over the part budget, and its rebuild time over 22 hours.
+
+A scope that serves another method is not judged (`JUDGED`): an `ivf` read scans the
+clusters it probes, which the scope's rows do not bound.
+
+A memory scope whose vector share is below the report share reads the share of its
+write-time conflict check's p95 over 200 ms where that is larger: a wall time stands in
+for CPU time, since the read is single-threaded.
+The projected p95 and CPU per search scale the class's bounds by the share, so a scope
+at its threshold is projected at them.
+
+The state moves with hysteresis: from `clear` to `report` at the report share and to
+`over` at the check share; from `report` back to `clear` only below the clear share; from
+`over` back to `report` below the check share.
+
+A graph is not helping when it had at least 100 reads in the window, of which the
+not-helping share or more were filtered, key-range or version-resolved, or when its rows
+fall below half the graph minimum. It stays so while its rows are below the minimum or,
+from 100 reads, half that share of them are filtered; it clears otherwise, and once the
+scope no longer holds a built graph. A scope that never built one is never flagged: a
+document namespace configured `hnsw` below the minimum serves the scan, as it should.
+
+The methods recommended are the class's scan (`codes_first` where its base column carries
+a codec, else `exact`) and `hnsw`. A graph that would help but that the deployment
+refuses now, or that no operation can set for the scope, is withheld, and the judgement
+names the refusal (`GraphRefusal`). Whether a new graph would help weighs its own modelled
+bytes against the org's share of the memory budget; the budget's refusal, which also
+counts the graphs already held, is the watch's to name.
+
+Pure: no I/O.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Final, Literal
+
+from server.core.capacity_class import CONFLICT_P95_MS, TARGETS
+from server.core.vectors.index.classes import Method, VectorClass
+
+ReportState = Literal["clear", "report", "over"]
+Binding = Literal[
+    "vector_rows",
+    "conflict_scan",
+    "graph_memory",
+    "graph_parts",
+    "graph_rebuild",
+    "filtered_share",
+    "below_minimum",
+]
+Flag = Literal["method_threshold_passed", "method_not_helping"]
+RateSource = Literal["ledger", "default"]
+# The phase of a graph the scope's own `method` row set while it serves nothing yet: a set
+# of `hnsw` changes nothing then. `failed` is named only for a scope no operation sets: a
+# set of a namespace's documents starts a failed build again, so it is told `hnsw`.
+PendingBuild = Literal["queued", "building", "held", "failed"]
+# Why a graph is refused for a scope now, on the facts `knowledge.vector_search_set`
+# refuses `hnsw` on: every index turned off, a live process below the class's index
+# migration, the oldest ClickHouse replica below Loom's floor or its version unread, fewer
+# live chunks of the serving model than the graph minimum, a chunk retention, or the
+# memory budget or the org's share of it; or because no operation sets the scope's method
+# (only a namespace's documents take one).
+GraphRefusal = Literal[
+    "indexes_off",
+    "fleet_upgrading",
+    "clickhouse_release",
+    "not_settable",
+    "below_minimum",
+    "chunk_retention",
+    "memory_budget",
+]
+ScopeKind = Literal["namespace", "memory", "derived", "mirror"]
+# The words of a scope's threshold and not-helping slots.
+CLEAR: Final = "clear"
+OPEN: Final = "open"
+# The watch writes a scope's slots again at least this often while it judges the scope.
+REWRITE_S: Final = 3600.0
+# Slots older than two rewrites are of a scope the watch no longer judges (its rows are
+# gone, or its org takes no work): they read as never evaluated.
+EXPIRED_S: Final = 2 * REWRITE_S
+
+# The fewest reads in the window that give a scope a measured rate and a filtered share;
+# a scope with fewer is counted at this many, so its rate never falls as its reads grow.
+MIN_READS: Final = 100
+# The longest a graph rebuild may take: 22 hours.
+REBUILD_BOUND_S: Final = 79_200.0
+# The methods whose share `method_share` measures; a scope serving another is not judged,
+# and `recommend` never names one outside it.
+JUDGED: Final[frozenset[Method]] = frozenset({"exact", "codes_first", "hnsw"})
+
+
+@dataclass(frozen=True)
+class ScopeFacts:
+    """What the watch read of one scope in one pass."""
+
+    org: str
+    # The namespace whose control sets the scope: a mirror's owner, a shadow's target.
+    namespace: str
+    cls: VectorClass
+    scope: str
+    kind: ScopeKind
+    configured: Method
+    serving: Method
+    # The class's scan, which a set of `brute_force` serves: `codes_first` where its base
+    # column carries a Quantized codec, else `exact`.
+    scan: Method
+    # A graph can serve the scope: its class serves `hnsw` and a graph table holds its
+    # rows (memory's `chunks` scope has none).
+    graphed: bool
+    # Why a graph is refused for the scope now; None when it is not.
+    graph_refused: GraphRefusal | None
+    # Physical rows the serving method scans or its graph holds.
+    rows: int
+    # The scope holds a built graph: a graph serves it, or keeps serving while a rebuild
+    # or a method change runs.
+    graph_built: bool
+    # The phase of the graph the scope's own `method` row set, while it serves nothing
+    # yet; None otherwise, and on a failed build of a scope a set starts again.
+    pending_build: PendingBuild | None = None
+    # Vector legs over the scope in the window, and those that were filtered, key-range
+    # or version-resolved.
+    reads: int = 0
+    filtered: int = 0
+    conflict_p95_ms: float | None = None
+    # The graph's loaded bytes, its active parts and the time a rebuild of it takes.
+    loaded_bytes: int = 0
+    parts: int = 0
+    rebuild_s: float = 0.0
+    # The loaded bytes a graph of the scope's rows would take, as the budget models it.
+    model_bytes: int = 0
+    rate_source: RateSource = "default"
+
+
+@dataclass(frozen=True)
+class Thresholds:
+    """The settings a pass judges by, read once per pass."""
+
+    scan_rows: Mapping[VectorClass, int]
+    exact_rows: Mapping[VectorClass, int]
+    report: float
+    check: float
+    clear: float
+    not_helping: float
+    # `knowledge_vector_index_min_chunks`: the rows below which no graph is offered.
+    min_rows: int
+    # Bytes one org's graphs may take: the budget times the org's share; 0 when every
+    # index is turned off, which leaves the memory term unjudged.
+    graph_memory: int
+    part_budget: int
+
+
+@dataclass(frozen=True)
+class Prev:
+    """What the scope's slots said before this pass."""
+
+    state: ReportState = "clear"
+    not_helping: bool = False
+
+
+@dataclass(frozen=True)
+class Judgement:
+    """One scope's report for one pass."""
+
+    state: ReportState
+    not_helping: bool
+    # The share of the binding's bound, which `binding` names.
+    share: float
+    binding: Binding | None
+    projected_p95_ms: float
+    cpu_ms_per_search: float
+    filtered_share: float | None
+    recommended: tuple[Method, ...]
+    # The refusal that kept a graph that would help out of `recommended`; None when none
+    # was kept out.
+    graph_refused: GraphRefusal | None
+
+    @property
+    def listed(self) -> bool:
+        """Whether the report lists the scope."""
+        return self.state != "clear" or self.not_helping
+
+
+def flags(state: str, not_helping: bool) -> list[Flag]:
+    """The flags of a scope in `state`, whose graph is or is not helping."""
+    out: list[Flag] = []
+    if state != "clear":
+        out.append("method_threshold_passed")
+    if not_helping:
+        out.append("method_not_helping")
+    return out
+
+
+def filtered_share(f: ScopeFacts) -> float | None:
+    """The share of the scope's reads that were filtered; None under `MIN_READS`."""
+    return f.filtered / f.reads if f.reads >= MIN_READS else None
+
+
+def _graph_share(f: ScopeFacts, t: Thresholds) -> tuple[float, Binding]:
+    terms: list[tuple[float, Binding]] = [
+        (f.loaded_bytes / t.graph_memory if t.graph_memory > 0 else 0.0, "graph_memory"),
+        (f.parts / t.part_budget, "graph_parts"),
+        (f.rebuild_s / REBUILD_BOUND_S, "graph_rebuild"),
+    ]
+    return max(terms, key=lambda term: term[0])
+
+
+def rows_share(cls: VectorClass, method: Method, rows: int, t: Thresholds) -> float:
+    """The share of a scan method's threshold that `rows` reach."""
+    bound = t.exact_rows[cls] if method == "exact" else t.scan_rows[cls]
+    return rows / bound
+
+
+def method_share(f: ScopeFacts, t: Thresholds) -> tuple[float, Binding]:
+    """The serving method's share of its threshold, with the term that binds it; the
+    serving method is one of `JUDGED`."""
+    if f.serving == "hnsw":
+        return _graph_share(f, t)
+    return rows_share(f.cls, f.serving, f.rows, t), "vector_rows"
+
+
+def threshold_share(f: ScopeFacts, t: Thresholds) -> tuple[float, Binding]:
+    """`method_share`, or for a memory scope under the report share its conflict check's
+    share of its bound where that is larger."""
+    share, binding = method_share(f, t)
+    if f.cls != "memory" or share >= t.report or f.conflict_p95_ms is None:
+        return share, binding
+    conflict = f.conflict_p95_ms / CONFLICT_P95_MS
+    return (conflict, "conflict_scan") if conflict > share else (share, binding)
+
+
+def next_state(prev: ReportState, share: float, t: Thresholds) -> ReportState:
+    """The threshold state after `prev` at `share`."""
+    if share >= t.check:
+        return "over"
+    if prev == "clear":
+        return "report" if share >= t.report else "clear"
+    if prev == "over":
+        return "report"
+    return "clear" if share < t.clear else "report"
+
+
+def not_helping_next(prev_open: bool, f: ScopeFacts, t: Thresholds) -> bool:
+    """Whether the scope's graph is not helping after this pass."""
+    if not f.graph_built:
+        return False
+    if not prev_open:
+        return _graph_would_open(f, t)
+    share = filtered_share(f)
+    return f.rows < t.min_rows or (share is not None and share >= 0.5 * t.not_helping)
+
+
+def _not_helping_binding(prev_open: bool, f: ScopeFacts, t: Thresholds) -> Binding:
+    """The term that opens or holds the scope's not-helping: its filtered share where it
+    reaches the cut the rule applies (the not-helping share to open, half of it to stay
+    open), else its rows, below the graph minimum."""
+    share = filtered_share(f)
+    cut = 0.5 * t.not_helping if prev_open else t.not_helping
+    return "filtered_share" if share is not None and share >= cut else "below_minimum"
+
+
+def graph_share_at(f: ScopeFacts, t: Thresholds) -> float:
+    """The share of its bounds a new graph of the scope's rows would take: its modelled
+    loaded bytes over the org's share of the memory budget, or its rebuild time over 22
+    hours. With every index turned off no budget weighs the bytes: the rebuild alone
+    decides, and the watch names the refusal (`indexes_off`)."""
+    memory = f.model_bytes / t.graph_memory if t.graph_memory > 0 else 0.0
+    return max(memory, f.rebuild_s / REBUILD_BOUND_S)
+
+
+def _graph_would_open(f: ScopeFacts, t: Thresholds) -> bool:
+    """Whether a graph of the scope would read as not helping at once."""
+    share = filtered_share(f)
+    return (share is not None and share >= t.not_helping) or f.rows < 0.5 * t.min_rows
+
+
+def recommend(f: ScopeFacts, t: Thresholds, state: ReportState, not_helping: bool) -> list[Method]:
+    """The methods that would change the scope and bring it back under the report share,
+    cheapest first: the class's scan (`ScopeFacts.scan`) where its share at the scope's
+    rows is below the report share, then `hnsw` where a new graph would help
+    (`_graph_helps`), refused or not: `judge` withholds a refused one. A not-helping scope
+    whose threshold is clear lists the scan whatever its share, since most of its reads
+    scan already, and a clear scope lists nothing otherwise. The serving method changes
+    nothing. A mirror's method is fixed: it lists none."""
+    if f.kind == "mirror":
+        return []
+    scan = [f.scan] if f.scan != f.serving else []
+    if state == "clear":
+        return scan if not_helping else []
+    out = [m for m in scan if rows_share(f.cls, m, f.rows, t) < t.report]
+    if _graph_helps(f, t, not_helping):
+        out.append("hnsw")
+    return out
+
+
+def _graph_helps(f: ScopeFacts, t: Thresholds, not_helping: bool) -> bool:
+    """Whether a new graph would change the scope and help it: a graph can serve the
+    scope, none serves it now nor waits to after the scope's own row set one
+    (`pending_build`), the scope is no shadow, the graph would not read as not helping at
+    once, and its share of its bounds is below the report share. A configured `hnsw` that
+    serves the scan by the class default stays a candidate: no graph is built until
+    `hnsw` is set."""
+    return (
+        f.graphed
+        and f.serving != "hnsw"
+        and f.pending_build is None
+        and f.kind != "derived"
+        and not not_helping
+        and not _graph_would_open(f, t)
+        and graph_share_at(f, t) < t.report
+    )
+
+
+def judge(f: ScopeFacts, t: Thresholds, prev: Prev) -> Judgement:
+    """The scope's report for this pass after `prev`."""
+    share, binding = threshold_share(f, t)
+    state = next_state(prev.state, share, t)
+    not_helping = not_helping_next(prev.not_helping, f, t)
+    shown: Binding | None = binding
+    if state == "clear":
+        shown = _not_helping_binding(prev.not_helping, f, t) if not_helping else None
+    target = TARGETS[f.cls]
+    would = recommend(f, t, state, not_helping)
+    refused = f.graph_refused if "hnsw" in would else None
+    return Judgement(
+        state=state,
+        not_helping=not_helping,
+        share=round(share, 4),
+        binding=shown,
+        projected_p95_ms=round(share * target.p95_ms, 1),
+        cpu_ms_per_search=round(share * target.cpu_s * 1000.0, 1),
+        filtered_share=None if (fs := filtered_share(f)) is None else round(fs, 4),
+        recommended=tuple(m for m in would if m != "hnsw" or refused is None),
+        graph_refused=refused,
+    )
+
+
+def reads_per_hour(f: ScopeFacts, window_s: float) -> float:
+    """The scope's vector reads an hour over the window, counting at least `MIN_READS`."""
+    return max(f.reads, MIN_READS) * 3600.0 / window_s
+
+
+def scan_cpu_shares[K](cost: Mapping[K, float]) -> dict[K, float]:
+    """Each scope's share of the deployment's scan CPU, from its CPU an hour, rounded down
+    to four places, so the shares sum to at most 1; all 0 when nothing costs anything."""
+    total = sum(cost.values())
+    if total <= 0:
+        return dict.fromkeys(cost, 0.0)
+    return {key: math.floor(value / total * 10_000) / 10_000 for key, value in cost.items()}

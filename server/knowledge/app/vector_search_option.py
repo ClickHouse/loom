@@ -52,7 +52,9 @@ phase `queued`, reason `default_not_built`, and no build time, verification, rec
 clusters. A whole-namespace scope the upgrade kept on its scan (source `upgrade`,
 `vector_index_upgrade`) that holds the graph minimum's chunks warns `kept_by_upgrade`
 while its class default is a graph or clusters. The class also carries its coded copy
-(`vector_copy`).
+(`vector_copy`), and the scope what the vector method threshold watch last found of it
+(`threshold`, from the watch's slots), null while the watch has not judged it and, with
+`degraded` naming `threshold_unread`, when its slots cannot be read.
 
 A namespace admin's status carries the org's use of the memory budget (`org_budget`)
 and each scope's refusals. A viewer's (`rules.redact`) holds the sizes of the documents
@@ -95,6 +97,7 @@ from server.knowledge.api.models_vector_search import (
     OrgBudget,
     ReplicaWarmth,
     ScopeStatus,
+    ScopeThreshold,
     ScopeWarning,
     VectorCopyStatus,
     VectorIvfStatus,
@@ -103,7 +106,7 @@ from server.knowledge.api.models_vector_search import (
     VectorSearchStatusInput,
     VectorSearchStatusOutput,
 )
-from server.knowledge.app import vector_index_read, vector_ivf_build
+from server.knowledge.app import vector_index_read, vector_ivf_build, vector_search_report
 from server.knowledge.app.vector_ivf_maintenance import COUNTED_AT, FRESH_ROWS, OVERSIZED
 from server.knowledge.domain import vector_copy
 from server.knowledge.domain import vector_index as document_index
@@ -112,6 +115,7 @@ from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_centroids
 from server.knowledge.store import vector_index as repo
+from server.knowledge.store import vector_method_watch as watch_store
 from server.memory.app import vector_index_build as memory_vector_index_build
 from server.memory.app.provenance import writer_actor
 from server.memory.domain import vector_index as memory_index
@@ -156,6 +160,18 @@ async def _read[T](what: str, reading: Awaitable[T]) -> T | None:
     except Exception as e:  # noqa: BLE001 — an unreadable fact refuses the index, never fails the status
         log.warning("vector search option: %s unreadable: %s", what, error_summary(e))
         return None
+
+
+async def _threshold(org: str, namespace: str) -> ScopeThreshold | None:
+    """What the threshold watch last found of the namespace's whole document scope, from
+    its slots; None, and `degraded` names `threshold_unread`, when they cannot be read."""
+    try:
+        slots = await watch_store.scope_slots(org, namespace, "documents", "")
+    except Exception as e:  # noqa: BLE001 — unread slots leave the field null, never fail the status
+        log.warning("vector search option: threshold slots unreadable: %s", error_summary(e))
+        degradations.partial("knowledge", "threshold_unread")
+        return None
+    return vector_search_report.scope_threshold({r.slot.partition("/")[0]: r for r in slots})
 
 
 def _platform() -> bool:
@@ -527,6 +543,7 @@ async def _scope(
         if state.configured == vi.HNSW:
             fields.update(await _graph(org, namespace, docs, state))
         facts = fields.pop("detail_facts", {})
+        fields["threshold"] = await _threshold(org, namespace)
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)
     reason = fields["reason"]

@@ -1550,6 +1550,25 @@
    "sharded": false
   },
   {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 200.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 300,
+   "max_pass_live": null,
+   "max_pass_seconds": 200.0,
+   "name": "knowledge_vector_method_watch",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.vector_method_watch:run_pass"
+   },
+   "sharded": false
+  },
+  {
    "behind_interval_seconds": 10,
    "deadline_seconds()": 420.0,
    "due_scope": null,
@@ -3129,6 +3148,25 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.chunk_vector_clear:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 200.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 300,
+   "max_pass_live": null,
+   "max_pass_seconds": 200.0,
+   "name": "knowledge_vector_method_watch",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.vector_method_watch:run_pass"
    },
    "sharded": false
   },
@@ -5286,6 +5324,25 @@
    "sharded": false
   },
   {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 200.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 300,
+   "max_pass_live": null,
+   "max_pass_seconds": 200.0,
+   "name": "knowledge_vector_method_watch",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.vector_method_watch:run_pass"
+   },
+   "sharded": false
+  },
+  {
    "behind_interval_seconds": 10,
    "deadline_seconds()": 420.0,
    "due_scope": null,
@@ -6979,6 +7036,25 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.knowledge.workers.chunk_vector_clear:run_pass"
+   },
+   "sharded": false
+  },
+  {
+   "behind_interval_seconds": null,
+   "deadline_seconds()": 200.0,
+   "due_scope": null,
+   "first_pass_due": null,
+   "git_fetch_budgets": 0,
+   "has_first_pass_hook": false,
+   "idle_interval_seconds": null,
+   "interval_seconds": 300,
+   "max_pass_live": null,
+   "max_pass_seconds": 200.0,
+   "name": "knowledge_vector_method_watch",
+   "needs_llm": false,
+   "owned_tables": [],
+   "pass_callable": {
+    "id": "server.knowledge.workers.vector_method_watch:run_pass"
    },
    "sharded": false
   },

@@ -147,7 +147,7 @@ from server.core.ttl_cache import TtlCache
 from server.core.vectors.index import budget, ivf, methods, thresholds, warm
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
-from server.core.vectors.index.classes import Method
+from server.core.vectors.index.classes import Method, VectorClass
 from server.core.vectors.search_settings import codes_first_applies
 from server.knowledge.app import copy_freshness, ivf_routers, search
 from server.knowledge.domain import vector_copy
@@ -304,6 +304,13 @@ class LegPlan:
     rows: int = 0
     # The rows a read of `CANDIDATE_COUNT` candidates rescores, as the build recorded them.
     rescored: int = 0
+    # Why a graph could not serve this read whatever the namespace's method: its filters
+    # or label removals (`filtered`, `permission`) or a past record time
+    # (`version_resolved`). None on a read its graph serves, post-filtered or not, on one
+    # the plan took from a serving graph for any other reason, and when nothing would
+    # keep the read from a graph. A scan runs no share count, so on a namespace a scan
+    # serves any filter or removal counts.
+    would_skip: str | None = None
 
 
 @dataclass(frozen=True)
@@ -392,10 +399,32 @@ def _scan_method() -> Method:
     return "exact"
 
 
+# The skips that say a filter, label removals or a past record time keep the read from a
+# graph, whatever the namespace's method.
+FILTER_SKIPS: Final = frozenset({vi.SKIP_FILTERED, vi.SKIP_PERMISSION, vi.SKIP_VERSION_RESOLVED})
+
+
 def _scanned(leg: LegPlan, reason: str | None) -> LegPlan:
     """`leg` sent to its scan for `reason`: a copy leg's namespace by its own scan, a
-    graph or clustered leg's by the class's."""
-    return LegPlan(leg.namespace, leg.own_scan or _scan_method(), reason)
+    graph or clustered leg's by the class's. A graph leg's page its filters left short is
+    a read the graph does not serve, a failed read one it would; any other leg keeps why
+    a graph could not serve it (`with_would_skip`)."""
+    would = leg.would_skip
+    if leg.method == "hnsw":
+        would = reason if reason in FILTER_SKIPS else None
+    return LegPlan(leg.namespace, leg.own_scan or _scan_method(), reason, would_skip=would)
+
+
+def with_would_skip(leg: LegPlan, would: str) -> LegPlan:
+    """`leg` with why a graph could not serve it: nothing on a leg its graph reads; on a
+    scan, the filter that sent it there, else `would`. A caller passes the request's own
+    reason as `would` for a namespace that serves a scan, and '' for one whose graph
+    serves: a graph read the plan took to the scan for another reason (a failed or
+    unverified graph, a page past the ceiling) is one the graph would serve."""
+    why = None
+    if leg.method != "hnsw":
+        why = (leg.skipped if leg.skipped in FILTER_SKIPS else None) or would or None
+    return leg if why == leg.would_skip else dataclasses.replace(leg, would_skip=why)
 
 
 # The namespaces whose index this process does not read for `INDEX_SKIP_SECONDS`, each
@@ -530,12 +559,12 @@ async def plan(
     removals: bool = True,
     copies: bool = True,
 ) -> Plan:
-    """How the vector leg ranks each of the request's namespaces, and why a namespace
-    whose method is `hnsw` or `ivf` is not read through its graph or clusters. An
-    unreadable state serves every namespace its scan. `removals=False` plans for a caller
-    who holds every label entry: what a namespace serves whoever asks. A caller that
-    reads no copy (`copies` off) has none planned: its scan ranks the copy rows a copy
-    read would."""
+    """How the vector leg ranks each of the request's namespaces, why a namespace whose
+    method is `hnsw` or `ivf` is not read through its graph or clusters, and why a graph
+    could not serve each read (`LegPlan.would_skip`). An unreadable state serves every
+    namespace its scan. `removals=False` plans for a caller who holds every label entry:
+    what a namespace serves whoever asks. A caller that reads no copy (`copies` off) has
+    none planned: its scan ranks the copy rows a copy read would."""
     names = tuple(dict.fromkeys(q.namespaces))
     reason = _request_reason(q)
     off = budget.switched_off()
@@ -550,9 +579,12 @@ async def plan(
     # The namespaces served by a scan, each with whether that scan reads full precision:
     # those whose copy read may serve in place of their scan.
     exact_scan: dict[str, bool] = {}
+    scans: list[str] = []  # the namespaces a scan serves, whatever the request
     for ns in names:
         state = methods.method_from(values, ns, "documents")
         full = state.serving == "exact" or class_exact
+        if off or state.serving != "hnsw":
+            scans.append(ns)
         if q.brute_force:
             legs[ns] = LegPlan(ns, "exact", vi.SKIP_REQUESTED)
         elif state.serving == "ivf" and state.source != "default":
@@ -578,6 +610,7 @@ async def plan(
         if copies and exact_scan and values and not _copy_refused(q)
         else {}
     )
+    scope: label_scope.LabelScope | None = None
     if graph or clusters or copied:
         withheld = copy_freshness.withheld(q.org, q.namespaces, ch=ch)
         reps: tuple[warm.ReplicaStart, ...] | None = None
@@ -588,11 +621,8 @@ async def plan(
         else:
             found = await withheld
         held = found.namespaces
-        scope = (
-            await label_scope.scope(q.org, q.namespaces)
-            if removals and (graph or clusters)
-            else None
-        )
+        if removals and (graph or clusters):
+            scope = await label_scope.scope(q.org, q.namespaces)
         if graph:
             served = await _graph_legs(q, graph, ch, held, reps, scope, scan=scan)
             legs.update((leg.namespace, leg) for leg in served)
@@ -604,7 +634,33 @@ async def plan(
         if copied:
             ready = {ns: rows for ns, rows in copied.items() if ns not in held}
             legs.update((leg.namespace, leg) for leg in _through_copy(q, legs, ready, exact_scan))
-    return Plan(tuple(legs[ns] for ns in names))
+    would = await _scan_would_skips(q, scans, removals=removals, scope=scope)
+    return Plan(tuple(with_would_skip(legs[ns], would.get(ns, "")) for ns in names))
+
+
+async def _scan_would_skips(
+    q: search.HybridSearchQuery,
+    scans: Sequence[str],
+    *,
+    removals: bool,
+    scope: label_scope.LabelScope | None,
+) -> dict[str, str]:
+    """Why a graph could not serve the request's read of each namespace a scan serves: a
+    past record time, hidden chunks or its filters, else the label removals of the
+    namespace it does not hold; none when nothing would. A scan runs no share count, so
+    any filter or removal counts. The label scope is the request's over its namespaces,
+    the one the plan read (`scope`) when it read one."""
+    if not scans:
+        return {}
+    if q.record_ns is not None:
+        return dict.fromkeys(scans, vi.SKIP_VERSION_RESOLVED)
+    if q.include_hidden or search.filtered(q):
+        return dict.fromkeys(scans, vi.SKIP_FILTERED)
+    if not removals:
+        return {}
+    if scope is None:
+        scope = await label_scope.scope(q.org, q.namespaces)
+    return {ns: vi.SKIP_PERMISSION for ns in scans if scope.unheld.get(ns)}
 
 
 async def _graph_legs(
@@ -881,7 +937,12 @@ def record_leg(work: leg_work.LegWork) -> None:
 
 
 def record(
-    plan: Plan, clamped: Mapping[str, tuple[int, int]] | None = None, *, op: str = "knowledge"
+    plan: Plan,
+    clamped: Mapping[str, tuple[int, int]] | None = None,
+    *,
+    op: str = "knowledge",
+    cls: VectorClass = "documents",
+    scope: str = "",
 ) -> None:
     """Record how a vector leg was ranked, in the request's report: the path of each
     namespace, the reason of each ranked otherwise than by its method, the over-fetch of
@@ -890,8 +951,14 @@ def record(
     of how the method works is named in `degraded` under `op`, without counting against
     a provider: one namespace's index does not mark the deployment. A namespace that read
     cold is noted for the request's ledger row. Nothing outside `reporting()`. Memory
-    search's fact leg records here too (`memory_vector_leg.record`): no request runs a
-    document leg and a memory leg under one report."""
+    search's fact leg records here too, as the memory class's `scope`
+    (`memory_vector_leg.record`): no request runs a document leg and a memory leg under
+    one report. Each leg is also noted for the ledger (`request_work.note_vector_leg`),
+    which the threshold watch counts reads from."""
+    for leg in plan.legs:
+        request_work.note_vector_leg(
+            leg.namespace, cls, scope, leg.method, leg.skipped, leg.would_skip
+        )
     if any(leg.skipped == vi.SKIP_COLD for leg in plan.legs):
         request_work.note_vector_fallback(vi.SKIP_COLD)
     report = _report.get()

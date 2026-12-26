@@ -7,7 +7,9 @@
 # reads. The budget levels and the waiting builds are reported by the process that ran
 # the build's last pass, for 15 minutes after it; the document reads are read on the
 # lease holder, one series per ClickHouse replica. The cold indexes are counted per
-# replica by the same process as the budget levels.
+# replica by the same process as the budget levels. The vector method threshold watch's
+# lease holder reports each class's shares of its methods' thresholds and its graphs not
+# helping their searches.
 groups:
   - name: loom-vector-index
     rules:
@@ -93,3 +95,32 @@ groups:
           summary: 'ClickHouse replica {{ $labels.replica }} has not loaded {{ printf "%.0f" $value }} vector indexes for 15 minutes'
           description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there, or its read of the graphs failed; the replica unread is a replica list the index worker could not read."
           runbook_url: __RUNBOOK_URL__#loomvectorindexcold
+      # The threshold watch's lease holder reports each class and serving method's largest
+      # share of its method's threshold. 0.8 is vector_method_report_share's default: a
+      # deployment that changes the setting reads the scopes it lists with
+      # `loom knowledge vector-search report`.
+      - alert: LoomVectorMethodThreshold
+        expr: |
+          max by (class, method) (loom_vector_threshold_share_ratio{job="__JOB__"}) >= 0.8
+        for: 15m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "A {{ $labels.class }} scope on {{ $labels.method }} is at {{ $value | humanizePercentage }} of its method threshold"
+          description: "A vector scope's serving method is near or past the size its searches keep their latency target at. The method stays as it is: an admin changes it, from the report's recommended methods."
+          runbook_url: __RUNBOOK_URL__#loomvectormethodthreshold
+      # A built graph whose reads are mostly filtered, key-range or version-resolved, or
+      # whose rows fell below half the graph minimum, costs memory and builds for reads a
+      # scan serves.
+      - alert: LoomVectorMethodNotHelping
+        expr: |
+          max by (class) (loom_vector_not_helping_scopes{job="__JOB__"}) > 0
+        for: 1h
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "A {{ $labels.class }} graph scope is not helping its searches"
+          description: "A scope's graph serves few of its reads, or holds fewer rows than half the graph minimum. Its reads scan either way; the class's scan serves them without the graph's memory and builds."
+          runbook_url: __RUNBOOK_URL__#loomvectormethodnothelping

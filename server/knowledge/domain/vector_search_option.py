@@ -22,8 +22,9 @@ Pure: no I/O.
 from __future__ import annotations
 
 import hashlib
+import math
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final, Literal, NamedTuple
 
 from server.core.vectors.index import domain as vi
@@ -226,6 +227,121 @@ IVF_FAILED: Final[Mapping[str, str]] = {
 QUEUED_FOR_PASS: Final = (
     "The build is queued for the index worker's next pass; {serving} serves until it is ready."
 )
+
+
+# What a threshold report's `share` is a share of, by its binding: every surface that
+# words a report (the incident, the CLI, the dashboard) reads these templates. `{share}`
+# and `{filtered}` are whole percents, `{method}` the serving method.
+# frontend/src/lib/vectorMethods.ts holds the same map, and both are tested against
+# frontend/src/lib/vectorBindingText.fixture.json.
+BINDING_TEXT: Final[dict[str, str]] = {
+    "vector_rows": "{share}% of the {method} row threshold",
+    "conflict_scan": "write-time conflict check p95 at {share}% of its 200 ms target",
+    "graph_memory": "{share}% of the organization's share of index memory",
+    "graph_parts": "{share}% of the index part budget",
+    "graph_rebuild": "graph rebuild at {share}% of its 22-hour bound",
+    "filtered_share": (
+        "{filtered}% of reads filtered, key-range or version-resolved, which the graph does "
+        "not serve"
+    ),
+    "below_minimum": "fewer rows than the graph minimum",
+}
+# What a report with no recommended method says in its place: a mirror's, else the phase
+# of the graph set for the scope that serves nothing yet, else why a graph that would help
+# is refused now, else the last.
+NO_RECOMMENDATION: Final[dict[str, str]] = {
+    "mirror": "No method to change: mirrored sources keep compressed scan in this release.",
+    "queued": (
+        "No method to change: the graph set for this scope waits to be built, and searches "
+        "scan until it is ready."
+    ),
+    "building": (
+        "No method to change: the graph set for this scope is building, and searches scan "
+        "until it is ready."
+    ),
+    "held": (
+        "No method to change: the build of the graph set for this scope is held, and "
+        "searches scan until it is ready."
+    ),
+    "failed": (
+        "No method to change: the build of the graph set for this scope failed, and "
+        "searches scan until it is built again."
+    ),
+    "indexes_off": (
+        "No method to change: a graph would bring this scope below its threshold, but "
+        "vector indexes are turned off for this deployment while "
+        "vector_index_memory_budget_bytes is 0."
+    ),
+    "fleet_upgrading": (
+        "No method to change now: a graph would bring this scope below its threshold, but "
+        "graphs are refused until every server runs this release."
+    ),
+    "clickhouse_release": (
+        "No method to change now: a graph would bring this scope below its threshold, but "
+        "graphs are refused while a ClickHouse replica is below Loom's floor or its "
+        "version cannot be read."
+    ),
+    "not_settable": (
+        "No method to change: a graph would bring this scope below its threshold, but no "
+        "operation sets a memory scope's method. A memory graph is built only for a "
+        "namespace whose memory method row says hnsw."
+    ),
+    "below_minimum": (
+        "No method to change now: a graph would bring this scope below its threshold, but "
+        "one is refused while the namespace has fewer live chunks than the graph minimum."
+    ),
+    "chunk_retention": (
+        "No method to change: a graph would bring this scope below its threshold, but one "
+        "is refused under a chunk retention, since the index table has no expiry."
+    ),
+    "memory_budget": (
+        "No method to change now: a graph would bring this scope below its threshold, but "
+        "it would pass the vector index memory budget or the organization's share of it."
+    ),
+    "other": "No method this release serves would bring this scope below its threshold.",
+}
+
+
+def percent(share: float) -> int:
+    """A share as a whole percent, halves rounded up as the dashboard rounds them."""
+    return math.floor(share * 100 + 0.5)
+
+
+def binding_text(binding: str, share: float, method: str, filtered: float | None) -> str:
+    """What `share` is a share of, in `BINDING_TEXT`'s words."""
+    return BINDING_TEXT[binding].format(
+        share=percent(share), method=method, filtered=percent(filtered or 0.0)
+    )
+
+
+def no_recommendation(scope: str, pending_build: str | None, graph_refused: str | None) -> str:
+    """The sentence a report of `scope` with no recommended method ends with, whose graph
+    set and still to serve is in phase `pending_build`, and whose graph that would help is
+    refused for `graph_refused` (None for none)."""
+    if scope == "mirror":
+        return NO_RECOMMENDATION["mirror"]
+    key = pending_build or graph_refused or "other"
+    return NO_RECOMMENDATION.get(key, NO_RECOMMENDATION["other"])
+
+
+def report_detail(
+    binding: str,
+    share: float,
+    method: str,
+    filtered: float | None,
+    recommended: Sequence[str],
+    scope: str,
+    pending_build: str | None,
+    graph_refused: str | None,
+) -> str:
+    """One report as a line: its binding text, then the methods recommended, or the
+    sentence that says why there are none."""
+    text = binding_text(binding, share, method, filtered)
+    if recommended:
+        return f"{text}; recommended: {', '.join(recommended)}"
+    return f"{text}. {no_recommendation(scope, pending_build, graph_refused)}"
+
+
 # A held build whose row names no setting: one the release before this one wrote as
 # failed for the index cache.
 HELD_UNNAMED: Final = (
@@ -489,8 +605,9 @@ VIEWER_FIELDS: Final = frozenset(
     }
 )
 # The sizes a viewer reads besides on documents' whole-namespace scope alone: the
-# namespace's own document vectors, which its readers already count, and whether each
-# replica holds its graph, by the replica's place (`ReplicaWarmth.replica`).
+# namespace's own document vectors, which its readers already count, whether each
+# replica holds its graph, by the replica's place (`ReplicaWarmth.replica`), and what the
+# threshold watch last found of the scope.
 WHOLE_DOCUMENTS_FIELDS: Final = frozenset(
     {
         "rows",
@@ -502,6 +619,7 @@ WHOLE_DOCUMENTS_FIELDS: Final = frozenset(
         "clusters",
         "ivf",
         "replicas",
+        "threshold",
     }
 )
 # The `ivf` block's fields a viewer never reads, at the value it reads in their place.

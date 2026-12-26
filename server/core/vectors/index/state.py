@@ -84,6 +84,7 @@ from server.core.vectors.index.domain import (
     PURGE_WINDOW_SECONDS,
     READY,
     READY_AT,
+    REPORT_KINDS,
     RESET,
     RESET_ERASURE,
     RESET_RESTORE,
@@ -92,6 +93,7 @@ from server.core.vectors.index.domain import (
     HeldBytes,
     IndexSpec,
     IndexState,
+    ReportSlot,
     build_targets,
     by_upgrade,
     index_state,
@@ -735,6 +737,40 @@ async def clear_slots(
                 actor=actor,
                 ch=ch,
             )
+
+
+async def write_report_slots(
+    spec: IndexSpec, rows: Sequence[ReportSlot], *, actor: str, ch: _CHClient | None = None
+) -> None:
+    """The threshold watch's rows (`REPORT_KINDS`), a plain insert each: one writer under
+    its lease, so the insert's time orders them. ValueError for a slot of another kind,
+    which only the writers above write."""
+    if not rows:
+        return
+    if any(r.slot.split("/", 1)[0] not in REPORT_KINDS for r in rows):
+        raise ValueError("the threshold watch writes only its own slots")
+    if in_postgres(spec):
+        await pg_state.write_report_slots(rows, actor=actor)
+        return
+    now = utc_now()
+    # The document state table holds every class but memory's, so its rows name theirs.
+    classed = spec.state_table == "loom.chunk_vector_state"
+    await (ch or _default_client()).insert(
+        spec.state_table,
+        [
+            {
+                "org": r.org,
+                "namespace": r.namespace,
+                "slot": r.slot,
+                "value": r.value,
+                "detail": r.detail,
+                "actor": actor,
+                "written_at": now,
+            }
+            | ({"vector_class": r.vector_class} if classed else {})
+            for r in rows
+        ],
+    )
 
 
 def _refuse_shadow(namespace: str) -> None:
