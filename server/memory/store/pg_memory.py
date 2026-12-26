@@ -3372,18 +3372,22 @@ async def heads_by_keys(
 
 
 async def served_key_heads(
-    org: str, ids: Sequence[KeyInNamespace], *, label: LabelScope, scope: ReadFilters
+    org: str,
+    ids: Sequence[KeyInNamespace],
+    *,
+    label: LabelScope,
+    scope: ReadFilters,
+    include_tombstoned: bool,
 ) -> dict[KeyInNamespace, dict[str, Any]]:
-    """The head a read by key judges of each of `ids`, an exact `(agent, user_id,
-    session_id, memory_key)`: of its heads in the namespaces `label` reads (the targets and
-    the shadows it reads, `label_scope.pg_namespaces`) inside `scope`, a deleted one too,
-    the first in `WILDCARD_KEY_ORDER`, as `head_by_key` picks among them. A key with none
-    is absent."""
+    """The first head of each exact key in the readable namespaces and shadows
+    inside `scope`, in `WILDCARD_KEY_ORDER`. History includes deleted heads.
+    A live read excludes them before choosing a head, as `head_by_key` does."""
     ids = [i for i in ids if not pg.unstorable(i)]
     if not ids:
         return {}
     args: list[Any] = [org, *([i[n] for i in ids] for n in range(4))]
     where = "c.org = $1 AND " + label_scope.pg_namespaces(label, label_scope.binder(args))
+    where += _live_sql(include_tombstoned, include_expired=True)
     pick = (
         "SELECT DISTINCT ON (agent, user_id, session_id, memory_key) c.* "
         "FROM loom.memory_current c "

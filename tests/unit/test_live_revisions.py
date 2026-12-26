@@ -203,7 +203,7 @@ async def test_a_key_with_two_live_copies_cites_the_served_one(
         return scope
 
     async def heads(org: str, ids: list[RowKey], **kw: Any) -> dict[RowKey, Any]:
-        assert kw == {"label": scope, "scope": OWN_U1}
+        assert kw == {"label": scope, "scope": OWN_U1, "include_tombstoned": False}
         return {
             keys[0]: {
                 "org": org,

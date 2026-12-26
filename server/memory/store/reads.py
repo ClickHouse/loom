@@ -3460,7 +3460,11 @@ async def live_revisions(
     heads = None
     if pg.enabled() and rows:
         heads = await pg_memory.served_key_heads(
-            org, list(dict.fromkeys(_row_key(r) for r in rows)), label=label, scope=scope
+            org,
+            list(dict.fromkeys(_row_key(r) for r in rows)),
+            label=label,
+            scope=scope,
+            include_tombstoned=False,
         )
         rows = [r for r in rows if _served(r, heads.get(_row_key(r)))]
     # 0 cites no hash; otherwise every row but a high one or one over the bound.

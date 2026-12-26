@@ -64,7 +64,8 @@ async def _write(conn: Any, org: str, rows: list[dict[str, Any]]) -> None:
             agent="a",
             user_id=r.get("user_id", "-"),
             memory_key=r["key"],
-            memory_id=str(uuid.uuid4()),
+            memory_id=r.get("memory_id") or str(uuid.uuid4()),
+            status=r.get("status", "active"),
             memory_type="semantic",
             value=f"v{r['version']}",
             version=r["version"],
@@ -126,3 +127,59 @@ async def test_the_authoritys_head_of_a_key_is_the_one_a_read_by_key_serves(head
     }
     own = ReadFilters(scope="own_user", user_id="-", session_id=None)
     assert "theirs" not in judged(await past_time._authority_heads(org, NS, ids, own))
+
+
+@pytest.mark.parametrize("deleted_shadow", [False, True])
+async def test_a_newer_deletion_does_not_hide_a_published_duplicate_from_review(
+    heads: Any, monkeypatch: pytest.MonkeyPatch, deleted_shadow: bool
+) -> None:
+    """History includes the deletion. The review has no live, reviewable row."""
+    from server.memory.app import stewardship
+    from server.memory.app.search import pg_validation
+    from server.memory.domain.stewardship import ABSENT
+    from server.memory.store import reads
+    from tests.unit.ch_fake import RecordingCH
+
+    org = unique_org("review-heads-pg")
+    names = [{"namespace": NS}, {"namespace": SHADOW, "label_set": READ_SET}]
+    live, deleted = names if deleted_shadow else names[::-1]
+    mid = str(uuid.uuid4())
+    await _write(
+        heads,
+        org,
+        [
+            dict(live, key="limit", memory_id=mid, version=8, status="duplicate"),
+            dict(deleted, key="limit", version=9, deleted=True),
+        ],
+    )
+    key = ("a", "-", "-", "limit")
+    history = await past_time._authority_heads(org, NS, [key], WHOLE_NAMESPACE)
+    assert history[key].version == 9 and history[key].tombstoned_at is not None
+
+    # The projection has published both writes. Its live read omits the deletion.
+    def published(_sql: str, _params: Any) -> list[dict[str, Any]]:
+        return [
+            dict(
+                id=mid,
+                memory_key="limit",
+                version=8,
+                status="duplicate",
+                sensitivity="low",
+                value_len=2,
+                redacted=0,
+                agent="a",
+                user_id="-",
+                session_id="-",
+            )
+        ]
+
+    async def caught_up(*args: Any, **kwargs: Any) -> bool:
+        return False
+
+    ch = RecordingCH().on("FROM loom.memory FINAL", published)
+    monkeypatch.setattr(reads, "_default_client", lambda: ch)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_validation, "admit", caught_up)
+    target = ("a", "limit")
+    current, hidden = await stewardship._memory_heads(org, NS, [target])
+    assert current == {target: ABSENT} and not hidden
