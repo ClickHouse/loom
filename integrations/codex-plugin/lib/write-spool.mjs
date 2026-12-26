@@ -221,17 +221,12 @@ function distinct(list) {
   return list.filter((l) => !seen.has(idOf(l)) && seen.add(idOf(l)));
 }
 
-/** Drop what is no line, a second copy or expired; then, only when what is left is past
+/** Of `lines` (parsed), drop a second copy and what is expired; then, only when what is left is past
  *  MAX_EVENTS or MAX_BYTES, its oldest lines down to TRIM_TO of both: {keep, expired,
  *  evicted}, `keep` oldest first. The newest line stays when it fits MAX_BYTES alone. */
 function settle(lines, now) {
   let expired = 0;
-  const keep = distinct(
-    lines
-      .map(parsed)
-      .filter(Boolean)
-      .sort((a, b) => a.ts - b.ts),
-  ).filter((l) => {
+  const keep = distinct([...lines].sort((a, b) => a.ts - b.ts)).filter((l) => {
     if (now - l.ts > MAX_AGE_MS) expired += 1;
     return now - l.ts <= MAX_AGE_MS;
   });
@@ -292,25 +287,25 @@ function trim(srv, tid, { tmp, now }) {
   if (!taken) return;
   const read = claimLines(taken);
   if (!read) return; // the claim stays whole: a later replay or sweep takes it over
-  const { keep, expired, evicted } = settle(read, now);
-  mergeBack(file, keep, { tmp });
+  const dropped = mergeBack(file, read.map(parsed).filter(Boolean), { tmp, now });
   removeFile(taken);
-  addDrops(srv, tid, { expired, evicted }, { tmp, now });
+  addDrops(srv, tid, dropped, { tmp, now });
 }
 
 /** Write `lines` (parsed, taken from a spool or a claim, so possibly older
  *  than what was appended since) back into the spool at `file`, oldest first,
  *  as one temporary file linked into place: a reader never sees half of it, and
  *  a failure leaves the spool as it was. What was appended meanwhile is claimed
- *  and merged in.
+ *  and merged in, and settle runs on the whole, every time from the full set, so
+ *  the file is within the caps whatever was appended. Returns the {expired,
+ *  evicted} of the merge that was linked, for the caller to count.
  *  A writer whose append lands in a claim, or in a file claimed since, is
  *  appended again by appendLine (writePrivateFile's `whole`); one that creates a
  *  fresh spool before the link makes the link fail (EEXIST), and that spool is
  *  claimed and merged too, a few times over. Throws, leaving every claim it
  *  took for a later replay to take over once stale, when it cannot read one or
  *  write the result; the caller keeps its own claims. */
-function mergeBack(file, lines, { tmp }) {
-  if (!lines.length) return;
+function mergeBack(file, lines, { tmp, now }) {
   const claims = [];
   let all = lines;
   for (let tries = 0; tries < 4; tries += 1) {
@@ -321,36 +316,43 @@ function mergeBack(file, lines, { tmp }) {
       if (!read) throw new Error(`${taken} cannot be read`);
       all = [...all, ...read.map(parsed).filter(Boolean)];
     }
-    const merged = distinct([...all].sort((a, b) => a.ts - b.ts));
+    const { keep, ...dropped } = settle(all, now);
     const part = `${file}.${process.pid}.${crypto.randomBytes(3).toString("hex")}.tmp`;
-    let linked = false;
+    let done = !keep.length; // nothing to link
     try {
-      writePrivateFile(part, merged.map((l) => `${l.raw}\n`).join(""));
-      fs.linkSync(part, file);
-      linked = true;
+      if (!done) {
+        writePrivateFile(part, keep.map((l) => `${l.raw}\n`).join(""));
+        fs.linkSync(part, file);
+        done = true;
+      }
     } catch (e) {
       if (e?.code !== "EEXIST") throw e;
     } finally {
       removeFile(part);
     }
-    if (linked) {
+    if (done) {
       for (const c of claims) removeFile(c);
-      return;
+      return dropped;
     }
   }
   throw new Error(`${file} was created again and again while written back`);
 }
 
 /** Write `lines` (parsed) back into the spools their identities name, in
- *  order, then trim each of those. */
+ *  order, and count what that dropped once every one is back: when one throws,
+ *  the caller's claims stay, and a later pass drops and counts their lines. */
 function restore(lines, { tmp, now }) {
   const ids = new Map();
   for (const l of lines) {
     const id = `${l.line.srv}|${l.line.tid}`;
     ids.set(id, { srv: l.line.srv, tid: l.line.tid, lines: [...(ids.get(id)?.lines ?? []), l] });
   }
-  for (const { srv, tid, lines: group } of ids.values()) mergeBack(spoolPath(srv, tid, tmp), group, { tmp });
-  for (const { srv, tid } of ids.values()) trim(srv, tid, { tmp, now });
+  const back = [...ids.values()].map(({ srv, tid, lines: group }) => ({
+    srv,
+    tid,
+    dropped: mergeBack(spoolPath(srv, tid, tmp), group, { tmp, now }),
+  }));
+  for (const { srv, tid, dropped } of back) addDrops(srv, tid, dropped, { tmp, now });
 }
 
 /** Count a write the spool could not keep as an `evicted` drop; never throws. */
@@ -369,7 +371,7 @@ function countLost(srv, tid, { tmp, now }) {
  * `authorization` and any cookie dropped from `headers`. Nothing is written for
  * a line with no `tid` (a token with no jti), one that holds `bearer`, the
  * token the request was sent with (given, never read or written here), one
- * whose server URL holds a user or password, or one
+ * whose server URL holds an `@`, as one with a user or password does, or one
  * over MAX_BYTES (counted as evicted). Returns whether the line was written;
  * never throws, and never reads the network or renews a token, so it may run
  * in a process's exit.
@@ -394,8 +396,8 @@ export function appendWrite(line, { tmp = os.tmpdir(), now = Date.now(), bearer 
       body: line.body,
     });
     if (bearer && raw.includes(bearer)) return false;
-    const { username, password } = new URL(line.srv);
-    if (username || password) return false;
+    // Not by the URL parser: it ends the host at a `#` or `?` in a password and then reports no user or password.
+    if (line.srv.includes("@")) return false;
     if (Buffer.byteLength(raw) + 2 > MAX_BYTES) {
       countLost(line.srv, line.tid, { tmp, now });
       return false;
@@ -728,7 +730,7 @@ export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {})
       if (now - st.mtimeMs >= TMP_STALE_MS) removeFile(file);
     }
     // Across files: a spool and a claim can hold one write, which is one drop. Spools go
-    // first: trim would count a spool's expired lines when a claim's fresh ones are restored.
+    // first: restore would count a spool's expired lines when it puts a claim's fresh ones back.
     const counted = new Set();
     for (const { name, file, st } of [...ownFiles(tmp, SPOOL_RE), ...ownFiles(tmp, CLAIM_RE)]) {
       // A young claim (ctime, the rename's) is a live replayer's or trim's: taking it counts its lines twice.

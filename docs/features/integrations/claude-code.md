@@ -335,7 +335,7 @@ whose cited run the server does not know is posted once more, without the citati
 session off the record writes none, and a line that waits from before the switch is
 dropped at the next replay. A line waits for the token that sent it: when a renewed token
 has another `jti`, the line expires unsent. A token with no `jti` has no file, and neither
-has a server URL that holds a user or password.
+has a server URL with an `@` in it, as one with a user or password has.
 `loom-write-spool-<hash>.drops.json` holds only counts of the writes dropped, by reason.
 `loom doctor --client` shows both.
 

@@ -386,6 +386,85 @@ test("a put-back that meets an expired line among newer appends evicts no live w
     assert.deepEqual([drops.expired, drops.evicted], [1, 0]);
   }));
 
+/** Before the `at`-th links into the spool (1 is the first), run `append(at)`; returns the calls so far. */
+const beforeLinks = (t, tmp, at, append) => {
+  const real = fs.linkSync;
+  let links = 0;
+  const ran = [];
+  t.mock.method(fs, "linkSync", (from, to) => {
+    if (to === spoolFile(tmp) && at.includes((links += 1))) {
+      ran.push(links);
+      append(links);
+    }
+    return real(from, to);
+  });
+  return ran;
+};
+
+// A second writer makes the second link fail too: the caps apply to the full set again, not to what the first try kept.
+for (const [what, count, size, writers] of [
+  ["one write appended while a trim puts the spool back does not take it past 2,000 lines", MAX_EVENTS, 0, [1]],
+  ["one write appended while a trim puts the spool back does not take it past 8 MiB", 1600, 5242, [1]],
+  ["two writes appended while a trim puts the spool back are one eviction, counted once", MAX_EVENTS, 0, [1, 2]],
+]) {
+  test(what, (t) =>
+    inTmp(({ tmp }) => {
+      const now = Date.now();
+      // Padded to `size` bytes, newline included, when the case is about bytes.
+      const sized = (key, ts_ms) => {
+        const line = (pad) => write({ key, ts_ms, headers: {}, body: { pad } });
+        const base = Buffer.byteLength(JSON.stringify({ v: 1, ...line("") })) + 1;
+        return line("x".repeat(Math.max(0, size - base)));
+      };
+      const append = (key, ts_ms) => assert.equal(appendWrite(sized(key, ts_ms), { tmp, now }), true);
+      seed(tmp, [
+        sized("stale", now - 25 * HOUR),
+        ...Array.from({ length: count - 1 }, (_, i) => sized(`live-${i}`, now - HOUR + i)),
+      ]);
+      if (size) assert.equal(fs.statSync(spoolFile(tmp)).size, count * size);
+      const ran = beforeLinks(t, tmp, writers, (i) => append(`during-${i}`, now + i));
+      append("first", now);
+      t.mock.restoreAll();
+      assert.deepEqual(ran, writers);
+      // Past a cap, cut to 90% of it.
+      const keep = size ? Math.floor((MAX_BYTES * 0.9) / size) : MAX_EVENTS * 0.9;
+      assert.equal(lines(tmp).length, keep);
+      assert.ok(fs.statSync(spoolFile(tmp)).size <= MAX_BYTES);
+      assert.deepEqual(keys(tmp).slice(-1 - writers.length), ["first", ...writers.map((i) => `during-${i}`)]);
+      const { drops } = spoolBacklog({ tmp, now });
+      assert.deepEqual([drops.expired, drops.evicted], [1, count + writers.length - keep]);
+      assert.deepEqual(named(tmp, CLAIM_RE), []);
+    }),
+  );
+}
+
+test("a replay's put-back is within the caps when it is linked, and counts what it dropped once", (t) =>
+  inTmp(async ({ tmp }) => {
+    const now = Date.now();
+    seed(tmp, many(MAX_EVENTS - 1, now - HOUR));
+    const post = async () => {
+      seed(tmp, [{ key: "stale", ts_ms: now - 25 * HOUR }]);
+      return DOWN;
+    };
+    // The first write fills the spool. One before a third link would find it published and being trimmed.
+    const ran = beforeLinks(t, tmp, [1, 3], (i) => seed(tmp, [{ key: `during-${i}`, ts_ms: now + i }]));
+    await replayWrites({ tmp, now, post, isOff: () => false });
+    t.mock.restoreAll();
+    assert.equal(lines(tmp).length, MAX_EVENTS);
+    assert.deepEqual(ran, [1], "one link failed, and the next one ended the put-back");
+    const { drops } = spoolBacklog({ tmp, now });
+    assert.deepEqual([drops.expired, drops.evicted], [1, 0]);
+    assert.deepEqual(named(tmp, CLAIM_RE), []);
+  }));
+
+test("a trim that keeps nothing leaves no spool and no claim, and counts the drop", () =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    assert.equal(appendWrite(write({ ts_ms: now - 25 * HOUR }), { tmp, now }), true);
+    assert.deepEqual([...named(tmp, SPOOL_RE), ...named(tmp, CLAIM_RE)], []);
+    assert.equal(spoolBacklog({ tmp, now }).drops.expired, 1);
+  }));
+
 test("a line older than 24 h is not counted as waiting, and a trim drops it as expired", () =>
   inTmp(({ tmp }) => {
     const now = Date.now();
@@ -1133,7 +1212,10 @@ test("a replayed line whose cited run the server does not know goes once more wi
 test("a write to a server URL that holds a password never reaches the disk", () =>
   inTmp(({ tmp }) => {
     for (const at of ["https://", "https:/", "https:///", "https:\\\\"]) {
-      assert.equal(appendWrite(write({ srv: `${at}user:pw@loom.example` }), { tmp }), false, at);
+      // The URL parser ends the host at the # and the ?, and then finds no password.
+      for (const user of ["user:pw", "admin:2024#secret", "admin:2024?secret"]) {
+        assert.equal(appendWrite(write({ srv: `${at}${user}@loom.example` }), { tmp }), false, `${at}${user}`);
+      }
     }
     assert.deepEqual(named(tmp, SPOOL_RE), []);
   }));
