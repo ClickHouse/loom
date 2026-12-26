@@ -561,10 +561,12 @@ def _layered(
     input: NamespaceRegisterOntologyInput, stored: Mapping[str, Any] | None
 ) -> tuple[NamespaceRegisterOntologyInput, str | Refused]:
     """The register as it applies to the term, and the status its row stores. An own
-    term's as sent. A seed relation's status is `ontology_layers.register_status`, which
-    keeps whether it applies and whether memory facts use it (a status sent that would
-    change it is Refused, which `_inherited_term` words), and the input then carries the
-    status the list serves, as every check reads it; its description and cardinality, when
+    term's as sent. A seed relation's status is `ontology_layers.register_status`: a stored
+    row keeps its status, and a status sent that differs from the one the list serves is
+    Refused, which `_inherited_term` words. The one change a register makes is accepting a
+    pending copy; a first register sent `pending` stores one, and the seed relation does
+    not apply while it is stored. The input then carries the status the list serves, as
+    every check reads it; its description and cardinality, when
     not sent, are the stored row's, so a save of other fields never clears them. The row
     stores only what the namespace sets: the seed's description sent back, as every client
     re-sends the one the list serves, is stored empty, so the row keeps following the
