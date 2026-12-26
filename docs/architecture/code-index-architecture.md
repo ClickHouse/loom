@@ -715,14 +715,14 @@ A reconciliation that re-ingests, backfills or tombstones files at the branch he
 the name table the same way, so it runs the same step over the files it changed, under the
 same caps. Before each write, a commit's round of files and a reconciliation's batch record
 those files' symbols in their own `code_index_state` row (`dependents_owed`), which no queue
-writer rewrites, adding to any record already there. A backfill of files the index has no
-row for records, once a round's files are read, the files ingest may index: it leaves out a
-file the denylist refuses other than as generated and, when the round is parsed ahead, a
-file its parse reads as no language. Neither writes a symbol, so no dependent's answer
-changes. The step reads the change from the rows against that record, then drops the files
-it ran over from it. A worker that dies between the writes and the step, a commit sliced
-across passes, or a step that fails leaves them for the next commit's step or the next
-reconciliation. The watermark moves with the commit's last file whether or not its step ran.
+writer rewrites, adding to any record already there. A backfill writes files the index has
+no row for. Once a round's files are read, it records only those that ingest may index: it
+leaves out a file the denylist refuses other than as generated and, when the round is parsed
+ahead, one its parse reads as no language, as neither writes a symbol. The step reads the
+change from the rows against that record, then drops the files it ran over from it. A worker
+that dies between the writes and the step, a commit sliced across passes, or a step that
+fails leaves them for the next commit's step or the next reconciliation. The watermark moves
+with the commit's last file whether or not its step ran.
 
 The commit walk, retirement scan, scheduled reconciliation and `loom code reconcile --heal`
 finish an earlier record before writing new files. Each retries at the recorded revision,

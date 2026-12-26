@@ -661,7 +661,7 @@ async def _owe_round(
     denylist: Denylist,
     reads: Any,
 ) -> None:
-    """Hand `before_write` the round's paths ingest may index symbols for, if any."""
+    """Hand `before_write` the round's paths that ingest may index symbols for, if any."""
     if before_write is None:
         return
     indexed = [p for p in batch if p in sources and _indexes(p, sources[p], denylist, reads)]
