@@ -48,6 +48,7 @@ from server.memory.app.type_filter import (
     OntologyUnread,
     TypeFilter,
     entity_set,
+    filter_snapshot,
     resolve,
     too_broad,
 )
@@ -91,22 +92,11 @@ async def _snapshot_for_read(org: str, namespace: str, op: str) -> OntologySnaps
     """The namespace's ontology snapshot (a cache hit, mostly), for the registered names a
     read serves; None when it cannot be read, and the read serves the verbs as stored."""
     try:
-        return await _filter_snapshot(org, namespace)
+        return await filter_snapshot(org, namespace)
     except OntologyUnread as e:
         degradations.partial(op, "ontology_unread", e.__cause__)
         log.warning("%s: ontology unread (%s); serving the verbs as stored", op, e.__cause__)
         return None
-
-
-async def _filter_snapshot(org: str, namespace: str) -> OntologySnapshot:
-    """The namespace's ontology snapshot for a read with a type filter, which never answers
-    unfiltered: one that cannot be read refuses the read (503 `ontology_unread`)."""
-    from server.identity.app.namespace_ontology import load_snapshot
-
-    try:
-        return await load_snapshot(org, namespace)
-    except Exception as e:
-        raise OntologyUnread() from e
 
 
 async def _relation_map_for_read(org: str, namespace: str, op: str) -> RelationMap:
@@ -388,7 +378,7 @@ class _TypedList:
 async def _typed_list(input: FactsListInput, ch: Any) -> _TypedList:
     """The type filters of a `facts.list`, resolved in the namespace's snapshot, which must
     be read (503 `ontology_unread`); refuses a spelling that names no accepted type."""
-    snap = await _filter_snapshot(input.org, input.namespace)
+    snap = await filter_snapshot(input.org, input.namespace)
 
     def pick(spelling: str | None) -> TypeFilter | None:
         return resolve(snap.types, input.namespace, spelling) if spelling is not None else None
@@ -925,7 +915,7 @@ async def _typed_neighbours(input: FactsRelatedInput, ch: Any) -> _TypedNeighbou
     """`neighbor_type` resolved in the namespace's snapshot, which must be read (503
     `ontology_unread`); refuses a spelling that names no accepted type."""
     assert input.neighbor_type is not None
-    snap = await _filter_snapshot(input.org, input.namespace)
+    snap = await filter_snapshot(input.org, input.namespace)
     metrics.record_type_filter(kind="anchored")
     return _TypedNeighbours(
         resolve(snap.types, input.namespace, input.neighbor_type),
@@ -1241,7 +1231,7 @@ async def handle_facts_traverse(input: FactsTraverseInput) -> FactsTraverseOutpu
     snap: OntologySnapshot | None = None
     if input.node_types:
         # Resolved, or refused, before the walk: an unread snapshot refuses it.
-        snap = await _filter_snapshot(input.org, input.namespace)
+        snap = await filter_snapshot(input.org, input.namespace)
         types = NodeTypes.of(snap, input.namespace, input.node_types)
         metrics.record_type_filter(kind="anchored")
     if input.closure:

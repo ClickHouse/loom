@@ -300,6 +300,10 @@ export interface MemoryListEntry extends FactScopeFields {
   tombstoned_at?: string | null;
   /** Its expiry has passed and its deletion is not written yet: no read serves it. */
   expired?: boolean;
+  /** A deleted row whose text is refused, so no restore brings it back: only on a list of
+   *  deleted rows, for someone with the role a restore needs. Absent says nothing: a server
+   *  a release behind sends none, and neither does a row the list did not check. */
+  restore_refused?: boolean;
   pinned: boolean;
   tags: string[];
   // Writer identity, so cross-agent list views can re-issue memory.get

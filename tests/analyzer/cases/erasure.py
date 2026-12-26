@@ -860,9 +860,10 @@ async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
     preview record a confirmation reads (its marker, then its documents by address, and
     the person hashes it found by a participant's stored identity), what
     its rollout gate reads (a per-item derived row, a copy of the person's), and what a
-    person export reads of it (the markers of its namespaces, the namespaces that hold a
-    derived row, the keys it holds as a row that covers, in a covering state and not built
-    only from copies, or with the per-item mark)."""
+    person export reads of it (the markers of its namespaces, a page of its rows in the
+    namespaces exported, the namespaces that hold a derived row, the keys it holds as a row
+    that covers, in a covering state and with no basis that rests on copies, or with the
+    per-item mark)."""
     from server.erasure.store import speaker_items as store
 
     at = datetime(2026, 12, 3, 10, 12)
@@ -875,6 +876,9 @@ async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.preview_page(ORG, _ID, store.PREVIEW_DOC, "n", "doc://a", 1000, ch=ch)
     await store.preview_values(ORG, _ID, store.PREVIEW_RUNS, "n", ["doc://a", "doc://b"], ch=ch)
     await store.preview_markers(ORG, _ID, ["n", "n2"], younger_than=timedelta(days=1), ch=ch)
+    await store.items_page(
+        ORG, _ID, store.PREVIEW_DOC, ("n", "doc://a"), 3, namespaces=["n"], ch=ch
+    )
     await store.preview_holders(ORG, _ID, store.PREVIEW_DERIVED, ["k"], ch=ch)
     derived = store.PREVIEW_DERIVED
     await store.preview_holds(ORG, _ID, derived, ["n"], ("document",), flag="per_item", ch=ch)

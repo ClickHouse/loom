@@ -47,7 +47,9 @@ class World:
         async def read_state(org: str, ns: str, key: str, **_: Any) -> CatalogState | None:
             return self.rows.get((org, ns, key))
 
-        async def write_state(org: str, ns: str, key: str, state: CatalogState, **_: Any) -> None:
+        async def write_catalog_state(
+            org: str, ns: str, key: str, state: CatalogState, **_: Any
+        ) -> None:
             self.order.append("state")
             self.rows[(org, ns, key)] = state
 
@@ -63,7 +65,7 @@ class World:
             return "a1"
 
         monkeypatch.setattr(app.store, "read_state", read_state)
-        monkeypatch.setattr(app.store, "write_state", write_state)
+        monkeypatch.setattr(app.store, "write_catalog_state", write_catalog_state)
         monkeypatch.setattr(app.leases, "holding", holding)
         monkeypatch.setattr(app.audit, "emit_strict", emit_strict)
 

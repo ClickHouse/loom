@@ -75,7 +75,7 @@ from server.code.api.models_repos import CodeRepoAddBranchInput
 from server.code.app import person_rows, repo_admin
 from server.code.app.index import mirrors, repo_registry, retire
 from server.code.app.index import registry as code_registry
-from server.code.store.index import code_repo_audience
+from server.code.store.index import CodeRepo, code_repo_audience
 from server.core import (
     absorbs_here,
     backup_points,
@@ -170,6 +170,7 @@ from server.knowledge.app import (
     source_access,
     source_locate,
     source_search,
+    source_worker_turns,
     vector_ivf_maintenance,
 )
 from server.knowledge.app import document_removals as removals_app
@@ -266,6 +267,7 @@ from server.memory.store import (
     decision_sources,
     entity_records,
     history,
+    label_heads_by_identity_keys,
     label_heads_by_keys,
     label_item_sets,
     label_sets,
@@ -2839,6 +2841,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         ["kb://acme/notes.md"],
         ch=c,  # type: ignore[arg-type]
     ),
+    # Whether a put's document is held, which decides whether the first-run window keeps
+    # it out.
+    "copy a put's window reads": lambda c: source_worker_turns.holds_copy(
+        _ASSIGNED, "docs", "kb://acme/notes.md", "page-1"
+    ),
     "source revalidation page": lambda c: source_store.revalidation_page(
         "acme",
         "docs",
@@ -3129,6 +3136,9 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "repository audience change audited": lambda c: code_repo_audience.change_audited(
         "acme", "code-app", "code.repo.audience_grants", "c" * 64
     ),
+    "fuzzy symbol vote": lambda c: CodeRepo().symbols_fuzzy(
+        "acme", "code-app", "quota", vote_only=True
+    ),
     # The oldest replay start of a restorable backup decides which journal keys go.
     "journal keys a backup still needs": lambda c: backup_points.oldest_replay_start(
         730,
@@ -3323,6 +3333,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         scope=WHOLE_NAMESPACE,
         ch=c,  # type: ignore[arg-type]
     ),
+    # The heads a write revises pick the version it keeps the label of.
+    "label heads of revised keys": lambda c: label_heads_by_identity_keys(
+        [("acme", "team", "a", "-", "-", "k1")],
+        ch=c,  # type: ignore[arg-type]
+    ),
     "label heads of cited documents": lambda c: documents.head_reach(
         "acme",
         "team",
@@ -3410,6 +3425,13 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "rows whose label carries an item set": lambda c: derived_rows.labelled_keys(
         "acme",
         [("docs~derived", 7)],
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # Whether a document linked into a mirror a search read up to its bound is hidden.
+    "links into a mirror a search cut": lambda c: derived_rows.links_into(
+        "acme",
+        [("docs", "wiki://acme/notes")],
+        ["acl-0123456789abcdef01234567"],
         ch=c,  # type: ignore[arg-type]
     ),
     # Whether a purge retired a set, which decides the id a write stores its items under.

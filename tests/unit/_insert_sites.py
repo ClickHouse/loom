@@ -49,6 +49,18 @@ _MIRRORS = frozenset({"loom.code_repos", "loom.namespaces"})
 # Each ClickHouse client insert whose table is not named where it is written: the tables
 # it may write (none a census lists, when empty), and why.
 UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
+    ("server/cli/deployment_move.py", "_release_source"): (
+        frozenset({"loom.deployment_moves"}),
+        "a move's record in the database of the deployment it releases",
+    ),
+    ("server/cli/deployment_move.py", "_write_move"): (
+        frozenset({"loom.deployment_moves"}),
+        "a move's record in the source's or the target's database",
+    ),
+    ("server/cli/instance_absorb.py", "_record_move"): (
+        frozenset({"loom.deployment_moves"}),
+        "an absorb's record in the source's or the target's database",
+    ),
     ("server/cli/instance_import.py", "_carry"): (
         frozenset(
             {
@@ -59,6 +71,10 @@ UNRESOLVED: dict[Site, tuple[frozenset[str], str]] = {
             }
         ),
         "an imported namespace's types, policies, guide revisions and identity decisions",
+    ),
+    ("server/cli/move_ch.py", "_record"): (
+        frozenset({"loom.move_partitions"}),
+        "a copied partition's record in the database a move keeps its records in",
     ),
     ("server/cli/secrets.py", "_reseal_clickhouse"): (
         _SECRETS,

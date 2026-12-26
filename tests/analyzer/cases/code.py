@@ -466,6 +466,7 @@ async def _point_readers(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.members_of(ORG, NS, ["m::A"])
     await repo.parser_definitions(ORG, NS, qualified_names=["m::A.run", "m::A::run"])
     await repo.symbols_fuzzy(ORG, NS, "quo")
+    await repo.symbols_fuzzy(ORG, NS, "quo", vote_only=True)
     await repo.symbols_by_ids(ORG, NS, ["s1"])
     # The commit refresh's reached set, path-only
     await repo.symbol_paths_by_ids(ORG, NS, ["s1"])

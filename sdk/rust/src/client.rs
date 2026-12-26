@@ -1132,10 +1132,11 @@ impl ClientBuilder {
     }
 
     /// Send an operation that stores content (`memory.set`, `memory.pin`,
-    /// `knowledge.upsert`) only once `ops.capabilities` reads `write_labels` `enforced`
-    /// (default: false). Until then such a call fails with [`Error::NotApplied`] naming
-    /// `write_labels`, with `stored` false, and sends nothing. `enforced` is kept for the
-    /// client's life and `pending` for [`WRITE_LABELS_PENDING_FOR`].
+    /// `knowledge.upsert`, the `working_memory` writes and the bulk writes) only once
+    /// `ops.capabilities` reads `write_labels` `enforced` (default: false). Until then
+    /// such a call fails with [`Error::NotApplied`] naming `write_labels`, with `stored`
+    /// false, and sends nothing. `enforced` is kept for the client's life and `pending`
+    /// for [`WRITE_LABELS_PENDING_FOR`].
     pub fn require_write_labels(mut self, require: bool) -> Self {
         self.require_write_labels = require;
         self

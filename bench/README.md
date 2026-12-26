@@ -162,7 +162,12 @@ built from it is right.
   token, judged against fixed thresholds (exit 1 on a failing gate). Reads
   only, with no ClickHouse access and no model call, except that under
   `--op search.query` the server's default reranker ranks each search, which
-  may call a model ([running](../docs/benchmarks/running.md#parity-replay)).
+  may call a model, and that `--judge` asks for the judged phase
+  (`baseline_judged.py`, paid): a judge grades the pooled results of both
+  systems, people grade a seeded sample of its grades, and graded nDCG@k and
+  recall@k per class go through the bench gate, with an order-swapped pairwise
+  comparison under `--pairwise`
+  ([running](../docs/benchmarks/running.md#parity-replay)).
 - **`bot_parity_replay.py`** — a headless bot's parity: a recorded question set
   asked through `assistant.ask` as a person, as a bot on its own token and as the bot's
   delegation token for that person, with the mean overlap of the documents each pair's
@@ -212,13 +217,16 @@ built from it is right.
   (`bench/rubrics/entailment.md`); consistency by turn index.
 - **`retrieval_recall.py`** — ranking regression gate over a corpus that
   **already exists**; seeds nothing. Recall@k, MRR, rank@1 and
-  `best_cos_rank`; `--min-recall` / `--min-mrr` gate; `--param KEY=VALUE`
-  overrides any `memory.search` field. Request failures are excluded from the
-  ratios, never counted as misses. `served_status_fixture.py` seeds the committed
+  `best_cos_rank`, overall and per query kind; `--min-recall` / `--min-mrr` /
+  `--min-recall-kind` gate; `--param KEY=VALUE` overrides any `memory.search`
+  field, and `--op search.query` scores `search.query`. Request failures are
+  excluded from the ratios, never counted as misses. `served_status_fixture.py` seeds the committed
   corpus it replays a ranking-neutral change over (`bench/fixtures/served_status/`).
 - **`relied_on_set.py`** / **`relied_on_sweep.py`** — a relevance set labelled
   by what agents actually relied on (search traces joined to usage events),
-  and every ranking arm swept against it on the paired bootstrap bound.
+  and every ranking arm swept against it on the paired bootstrap bound, overall
+  and per query kind; `--compare-runs` gates two saved sweeps, before and after
+  a setting change.
 - **`hard_distractors.py`** — near-copies of the gold that differ in the one
   fact that matters: recall, MRR, intrusion and cite score before and after.
 - **`memory_degradation.py`** — recall under noise: 60 facts of one repository while
@@ -703,14 +711,17 @@ Latency, throughput and storage at scale.
   behind, the spend cap or a server with auth off withholds the run. Spends: replayed
   assistant answers call the server's model, so `--spend-cap-usd` is required
   ([results](../docs/benchmarks/results.md#load-mix)).
-- **`graph_read_cost.py`** — what the graph reads cost: writes four namespaces
+- **`graph_read_cost.py`** — what the graph reads cost: writes five namespaces
   straight into ClickHouse with the row builders the write path uses (a hub entity in
   100,000 of 1,000,000 co-occurrence pairs; 10,000,000 relations; both at a tenth of
   the size; a tenth of the rows tombstoned and a tenth revised, every fact linked to
-  the row that states it), then sends `facts.list`, `facts.related`, `facts.traverse`,
-  `facts.path` and a graph-mode `memory.search` 50 times each through a server and
-  reports `read_rows` and `read_bytes` a call (`system.query_log`) and the request's
-  p50 and p95. `python -m bench.graph_read_cost --base-url <url> --org <org>` with
+  the row that states it; 2,000,000 type rows over 500,000 entities of 40 accepted
+  types in three levels), then sends `facts.list`, `facts.related`, `facts.traverse`,
+  `facts.path` and a graph-mode `memory.search` 50 times each through a server, and on
+  the typed fixture `memory.search` with no type, by a type whose names the legs bind
+  and by one checked on the ranked hits, and reports `read_rows` and `read_bytes` a call
+  (`system.query_log`) and the request's p50 and p95, with a line for each statement
+  the type adds. `python -m bench.graph_read_cost --base-url <url> --org <org>` with
   `--build`, `--run` or `--erase`; `--fixture` keeps a command to the named fixtures,
   and with `--baseline` a read over its bar exits 1. Free: the server runs the fake
   providers, and `--build` refuses a ClickHouse that holds another organization's
@@ -1088,6 +1099,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
 | Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (viewer tokens; only `--op search.query` may spend)      |
+| Are Loom's results as relevant as a baseline search system's, by a judge?      | `baseline_replay.py --judge` (paid; a human audit sample for a gate)          |
 | Which window size should each content class default to?                        | `window_classes.py` (two servers; each class's documents embedded per arm)    |
 | Is a changed function that a memory's code calls worth a second look?          | `dependency_marks.py` (no model; a labelled sample of 50)                     |
 | Did the code plane regress?                                                    | `code_intel_qa.py` (`make bench-code-intel`)                                  |

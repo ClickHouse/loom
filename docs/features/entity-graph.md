@@ -545,6 +545,10 @@ type always lies in the filter. An entity with no type passes no filter.
   `entity_type_unknown`, and a pending type with `entity_type_pending`; each refusal lists up to 20 accepted types. A
   filtered read whose vocabulary or entity types cannot be read is refused with a 503 (`ontology_unread`,
   `entity_types_unread`, `retry_after_s: 10`): a filtered read never answers unfiltered.
+- **Searches.** `memory.search` and `search.query` take `entity_type` and keep the memory rows naming an entity of the
+  type ([memories of one entity type](memory/search-and-ask.md#memories-of-one-entity-type)). They match the names a
+  row stores, so an entity typed only under another name of its identity cluster is missed by a search and found by
+  a read above that names it.
 - **Counts.** `namespace.list_ontology` with `counts: true` adds `type_counts`, the entities of each accepted type,
   whatever the list's filters, each entity under the type most of its rows give it by their latest typing, as the vote
   counts them, so a re-type or a clear counts as it is served; the count is approximate, as it does not check that each
@@ -552,8 +556,10 @@ type always lies in the filter. An entity with no type passes no filter.
   `typed_at`) counts it under either. A failed count answers `type_counts: null` and lists
   `namespace.list_ontology: type_counts_unread` in `degraded`. `loom ontology list --counts` prints them.
 
-Each filtered read is counted in `loom.ontology.type_filter_reads` by `kind`: `anchored`, or `set` for a list with no
-anchor ([telemetry](observability/telemetry.md#retrieval-quality)).
+Each filtered facts read is counted in `loom.ontology.type_filter_reads` by `kind`: `anchored`, or `set` for a list with no
+anchor. A search counts each namespace it reads as `set` when its legs bind the type's entities or `ranked` when only its
+ranked hits are checked, and a type check past its row cap as `capped`
+([telemetry](observability/telemetry.md#retrieval-quality)).
 
 ### `facts.list`
 

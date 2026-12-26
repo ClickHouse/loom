@@ -40,7 +40,7 @@ import re
 from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Final, Literal, NamedTuple, cast, get_args
@@ -571,13 +571,10 @@ def grant_facts(target: str, names: Iterable[str], p: Primitives) -> GrantFacts:
     `target_grants`, and each one's incarnation."""
     wanted = set(names)
     g = target_grants(target, wanted, p)
+    # Every field `TargetGrants` declares, so the lapse rule reads what a write reads.
+    shared = {f.name: getattr(g, f.name) for f in fields(TargetGrants)}
     return GrantFacts(
-        target=g.target,
-        default_label=g.default_label,
-        public_reachable=g.public_reachable,
-        granted_public=g.granted_public,
-        granted_everyone=g.granted_everyone,
-        org_readable=g.org_readable,
+        **shared,
         incarnations=MappingProxyType({n: p.incarnations.get(n, 0) for n in sorted(wanted)}),
     )
 

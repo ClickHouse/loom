@@ -17,6 +17,7 @@
       "files": [],
       "entities": ["mypy"],
       "source_class": "external",
+      "labels": [],
       "if_match_sha256": "absent"
     }
   },
