@@ -2,7 +2,7 @@
 // one, its accessible name and data table, the colours and markers that tell series apart,
 // and every spec outside the server's shape refused before anything is drawn.
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Chart, ChartMark } from "../../api/assistantChat";
 import { axeViolations } from "../../test/axe";
 import { cleanup, render, screen, within } from "../../test/rtl";
@@ -69,8 +69,14 @@ const marks = (selector: string) => plot().querySelectorAll(selector);
 
 /** The x positions a path's M and L commands visit, in order. */
 const pathXs = (d: string) => [...d.matchAll(/[ML](-?[\d.]+),/g)].map((m) => Number(m[1]));
+/** The labels of one axis's ticks, in drawing order. */
+const tickTexts = (axis: "x" | "y") => [...marks(`[data-tick="${axis}"]`)].map((t) => t.textContent);
+const SHOW_DATA = "Show data, Escalations by month";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe("each mark", () => {
   it("draws one bar per value, and one per series in each band with a colour", () => {
@@ -97,6 +103,27 @@ describe("each mark", () => {
     expect(xs).toEqual([...xs].sort((a, b) => a - b));
     for (const month of ["Jan 2026", "Feb 2026", "Mar 2026"])
       expect(within(plot()).getByText(month)).toBeInTheDocument();
+  });
+
+  it("labels a line over days by day, as the dashboard writes a UTC date", () => {
+    draw(
+      specOf(
+        "line",
+        [
+          { x: "2026-01-03", y: 1 },
+          { x: "2026-01-10 00:00:00", y: 2 },
+          { x: "2026-01-17T12:00:00Z", y: 3 },
+        ],
+        { xType: "temporal" },
+      ),
+    );
+    expect(tickTexts("x")).toEqual(["Jan 3, 2026", "Jan 10, 2026", "Jan 17, 2026"]);
+  });
+
+  it("steps a line over years by whole years, written as years", () => {
+    const years = [2020, 2021, 2022, 2023].map((x, i) => ({ x, y: i + 1 }));
+    draw(specOf("line", years, { xType: "quantitative", x: "year" }));
+    expect(tickTexts("x")).toEqual(["2020", "2021", "2022", "2023"]);
   });
 
   it("keeps the data order of an ordinal line and breaks it at a gap", () => {
@@ -147,6 +174,25 @@ describe("each mark", () => {
     ).toEqual(["eu: 3 (75%)", "us: 0 (0%)", "apac: 1 (25%)"]);
   });
 
+  it("lists a pie's small values to their significant digits", () => {
+    draw(
+      specOf(
+        "arc",
+        [
+          { x: "eu", y: 0.006 },
+          { x: "us", y: 0.004 },
+        ],
+        { x: "region" },
+      ),
+    );
+    const legend = screen.getByRole("list", { name: "region" });
+    expect(
+      within(legend)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(["eu: 0.006 (60%)", "us: 0.004 (40%)"]);
+  });
+
   it("parses y written as text under the spec's parse rule", () => {
     const model = chartModel(
       specOf("bar", [
@@ -157,6 +203,47 @@ describe("each mark", () => {
     );
     expect(model?.rows.map((r) => r.y)).toEqual([12.5, -3, null]);
     expect(model?.rows.map((r) => r.yText)).toEqual(["12.50", "-3", ""]);
+  });
+});
+
+describe("its axes", () => {
+  it("draws at its figure's width in CSS pixels, so its text keeps its size in the panel", () => {
+    for (const width of [380, 880]) {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width } as DOMRect);
+      draw(specOf("bar", MONTHS));
+      expect(plot()).toHaveAttribute("viewBox", `0 0 ${width} 240`);
+      expect(plot()).toHaveAttribute("width", "100%");
+      expect(plot().querySelector("g[font-size]")).toHaveAttribute("font-size", "11");
+      cleanup();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("labels small values' ticks to the digits their step needs, each at its own gridline", () => {
+    draw(
+      specOf("bar", [
+        { x: "a", y: 0.012 },
+        { x: "b", y: 0.034 },
+        { x: "c", y: 0.021 },
+      ]),
+    );
+    expect(tickTexts("y")).toEqual(["0", "0.005", "0.01", "0.015", "0.02", "0.025", "0.03", "0.035"]);
+    const at = (label: string) =>
+      Number([...marks('[data-tick="y"]')].find((t) => t.textContent === label)?.getAttribute("y"));
+    // The 0.034 bar tops out between the 0.03 and 0.035 gridlines.
+    const top = Number(marks('[data-mark="bar"]')[1].getAttribute("y"));
+    expect(top).toBeLessThan(at("0.03"));
+    expect(top).toBeGreaterThan(at("0.035"));
+  });
+
+  it("draws values too close together to step through, without throwing", () => {
+    draw(
+      specOf("bar", [
+        { x: "a", y: -5e-324 },
+        { x: "b", y: 5e-324 },
+      ]),
+    );
+    expect(marks('[data-mark="bar"]')).toHaveLength(2);
   });
 });
 
@@ -189,7 +276,7 @@ describe("its name and data", () => {
 
   it("opens its values in a table, one row each in data order, and closes it", async () => {
     draw(specOf("bar", byRegion(2), { color: "region" }));
-    const toggle = screen.getByRole("button", { name: "Show data" });
+    const toggle = screen.getByRole("button", { name: SHOW_DATA });
     expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByRole("table")).toBeNull();
     await userEvent.click(toggle);
@@ -209,7 +296,7 @@ describe("its name and data", () => {
   it("draws a string that looks like a link as text, and renders no link, image or href", async () => {
     const { container } = draw(specOf("bar", [{ x: "https://example.invalid/a", y: 1 }]));
     expect(within(plot()).getByText("https://example.invalid/a")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Show data" }));
+    await userEvent.click(screen.getByRole("button", { name: SHOW_DATA }));
     expect(within(screen.getByRole("table")).getByText("https://example.invalid/a")).toBeInTheDocument();
     expect(container.querySelector("a, image, img, [href], [xlink\\:href], foreignObject")).toBeNull();
   });
@@ -285,6 +372,23 @@ describe("colours and markers", () => {
       }
   });
 
+  it("paints bars past the seventh series pale in an outline, then as an outline, in the plot and the legend", () => {
+    draw(specOf("bar", byRegion(15, ["2026-01"]), { color: "region" }));
+    const bars = [...marks('[data-mark="bar"]')];
+    const color = bars[0].getAttribute("fill");
+    expect(bars[0].getAttribute("stroke")).toBeNull();
+    expect(bars[7]).toHaveAttribute("fill", color);
+    expect(bars[7]).toHaveAttribute("fill-opacity", "0.3");
+    expect(bars[7]).toHaveAttribute("stroke", color);
+    expect(bars[14]).toHaveAttribute("fill", "none");
+    expect(bars[14]).toHaveAttribute("stroke", color);
+    const swatches = within(screen.getByRole("list", { name: "region" }))
+      .getAllByRole("listitem")
+      .map((li) => li.querySelector("rect"));
+    expect(swatches[7]).toHaveAttribute("fill-opacity", "0.3");
+    expect(swatches[14]).toHaveAttribute("fill", "none");
+  });
+
   it("draws the fourth line's markers as squares, and shows the square in its legend", () => {
     draw(specOf("line", byRegion(4), { color: "region" }));
     const fourth = plot().querySelector('[data-series="4"]');
@@ -339,7 +443,7 @@ describe("accessibility", () => {
   it.each(specs)("leaves a %s chart with no axe violation, its table open or closed", async (_mark, spec) => {
     const { container } = draw(spec, 4);
     expect(await axeViolations(container)).toEqual([]);
-    await userEvent.click(screen.getByRole("button", { name: "Show data" }));
+    await userEvent.click(screen.getByRole("button", { name: SHOW_DATA }));
     expect(await axeViolations(container)).toEqual([]);
   });
 });

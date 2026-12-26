@@ -271,10 +271,10 @@ export interface ChatHandlers {
   onChartsDropped?: (dropped: ChartDropped[]) => void;
 }
 
-/** A chart's mark (server/assistant/api/models.py). */
-export type ChartMark = "bar" | "line" | "point" | "arc";
-
-export const CHART_MARKS: readonly string[] = ["bar", "line", "point", "arc"];
+/** The marks a chart may take (server/assistant/api/models.py). */
+export const CHART_MARKS = ["bar", "line", "point", "arc"] as const;
+export type ChartMark = (typeof CHART_MARKS)[number];
+export const isChartMark = (v: unknown): v is ChartMark => (CHART_MARKS as readonly unknown[]).includes(v);
 
 /** One chart an answer declared over the rows of its own query result: its title, its mark,
  *  the result columns it plots on x and y and splits into series by (`color`), the digest of
@@ -303,14 +303,14 @@ export interface ChartDropped {
 export function chartOf(raw: unknown): Chart | null {
   if (!isRecord(raw)) return null;
   const { title, mark, x, y, color, receipt, points, lower_bound } = raw;
-  if (typeof title !== "string" || typeof mark !== "string" || !CHART_MARKS.includes(mark)) return null;
+  if (typeof title !== "string" || !isChartMark(mark)) return null;
   if (typeof x !== "string" || typeof y !== "string" || typeof receipt !== "string") return null;
   if (!(color === undefined || color === null || typeof color === "string")) return null;
   if (typeof points !== "number" || !Number.isInteger(points) || points < 0 || typeof lower_bound !== "boolean")
     return null;
   return {
     title,
-    mark: mark as ChartMark,
+    mark,
     x,
     y,
     color: color ?? null,

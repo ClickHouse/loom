@@ -766,9 +766,11 @@ outside the shape above (a key the host does not write, a data URL, a named data
 transform, another schema, more than 10,000 values, a value that is no scalar, or a `y`
 that is no number) reads "This chart could not be shown." and draws nothing, and a value
 is only ever drawn as text. Bars keep the result's order, a line over dates or numbers
-runs in `x` order, and a pie starts at 12 o'clock. One series takes the accent; several
-take the dashboard's chart colours, and from the fourth series a line's or point's
-markers change shape, so colour is never the only cue. A chart is named for a screen
+runs in `x` order, and a pie starts at 12 o'clock. The chart is drawn in CSS pixels at the
+panel's width, so its labels keep the dashboard's type size. One series takes the accent;
+several take the dashboard's chart colours, and from the fourth series a line's or point's
+markers change shape, and from the eighth a bar or slice is drawn pale inside an outline,
+so colour is never the only cue. A chart is named for a screen
 reader as "Bar chart of escalations by month, by region, 6 points.", and **Show data**
 opens its values as a table. Each `charts_dropped` entry reads "A chart was left out:"
 and its reason in words. When a stored conversation is over its size, the oldest

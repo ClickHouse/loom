@@ -186,25 +186,22 @@ describe("stored conversations", () => {
     expect(back[1]).not.toHaveProperty("steps");
   });
 
+  /** A chart whose spec holds `kb` KB. */
+  const chartOf = (title: string, kb: number) => ({
+    title,
+    mark: "bar" as const,
+    x: "month",
+    y: "count",
+    color: null,
+    receipt: "sha256:ab12/40",
+    points: 3,
+    lowerBound: false,
+    spec: { values: "x".repeat(kb * 1024) },
+  });
+
   it("drops the oldest answers' charts before any turn when it is over its size, and counts them", () => {
     // Six answers, each with one chart of about 60 KB: over the stored size with every chart kept.
-    const spec = { values: "x".repeat(60 * 1024) };
-    const charted: Turn[] = Array.from({ length: 6 }, (_, i) => ({
-      ...turn(i),
-      charts: [
-        {
-          title: `chart ${i}`,
-          mark: "bar",
-          x: "month",
-          y: "count",
-          color: null,
-          receipt: "sha256:ab12/40",
-          points: 3,
-          lowerBound: false,
-          spec,
-        },
-      ],
-    }));
+    const charted: Turn[] = Array.from({ length: 6 }, (_, i) => ({ ...turn(i), charts: [chartOf(`chart ${i}`, 60)] }));
     saveConversation(conv("big", charted));
     const back = readConversation("big", alice)?.turns ?? [];
     // Every turn is kept; the two oldest answers' charts went, counted, and the rest stayed.
@@ -212,6 +209,15 @@ describe("stored conversations", () => {
     expect(back.map((t) => t.chartsNotKept)).toEqual([1, 1, undefined, undefined, undefined, undefined]);
     expect(back.map((t) => t.charts?.length)).toEqual([undefined, undefined, 1, 1, 1, 1]);
     expect(back.at(-1)?.charts?.[0]).toEqual(charted.at(-1)?.charts?.[0]);
+  });
+
+  it("drops the charts of a conversation's one answer when they alone are over its size", () => {
+    saveConversation(conv("one", [{ ...turn(0), charts: [chartOf("big", 300)] }]));
+    const back = readConversation("one", alice)?.turns ?? [];
+    expect(back.map((t) => t.id)).toEqual(["t0"]);
+    expect(back[0].chartsNotKept).toBe(1);
+    expect(back[0]).not.toHaveProperty("charts");
+    expect(back[0].answer).toBe("a0");
   });
 
   it("reads a turn's stored charts only as lists of charts, and its count not kept only as one", () => {

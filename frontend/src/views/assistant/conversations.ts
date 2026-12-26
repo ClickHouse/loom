@@ -339,14 +339,14 @@ export function readConversation(
 
 /** The stored copy: the newest KEPT_TURNS turns; until it fits, the oldest card's snapshot
  *  goes first (the card says to read it again), then the oldest answer's charts (the turn
- *  counts them as not kept), then the oldest turns. */
+ *  counts them as not kept), then the oldest turns, never the last. */
 function storedCopy(c: Conversation): { text: string; copy: Conversation } {
   let turns = c.turns.slice(-KEPT_TURNS).map((t) => (t.card ? { ...t, card: storedCard(t.card) } : t));
   let trimmed = c.trimmed || turns.length < c.turns.length;
   for (;;) {
     const copy = { ...c, turns, trimmed };
     const text = JSON.stringify(copy);
-    if (text.length <= MAX_CONVERSATION || turns.length <= 1) return { text, copy };
+    if (text.length <= MAX_CONVERSATION) return { text, copy };
     const snapshot = turns.findIndex((t) => t.card?.data !== undefined);
     if (snapshot >= 0) {
       turns = turns.map((t, i) => {
@@ -365,6 +365,7 @@ function storedCopy(c: Conversation): { text: string; copy: Conversation } {
       });
       continue;
     }
+    if (turns.length <= 1) return { text, copy };
     turns = turns.slice(1);
     trimmed = true;
   }

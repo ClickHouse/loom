@@ -3,14 +3,12 @@
 // points or a pie drawn as SVG, each with its data in a table a person opens. The spec is
 // untrusted, a stored turn's included, so it is checked where it is drawn: anything outside
 // the shape the server writes draws nothing, and every value is drawn as text.
-import { memo, useId, useMemo, useState } from "react";
+import { type ReactNode, memo, useId, useLayoutEffect, useMemo, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
-import dayjs from "dayjs";
-import utc from "dayjs/plugin/utc";
-import { CHART_MARKS, type Chart, type ChartDropped, type ChartMark } from "../../api/assistantChat";
+import { type Chart, type ChartDropped, type ChartMark, isChartMark } from "../../api/assistantChat";
+import { parseChTime } from "../../lib/chTime";
+import { monthYear, utcDate } from "../../lib/format";
 import { isRecord } from "../../lib/guards";
-
-dayjs.extend(utc);
 
 export const VEGA_LITE_V5 = "https://vega.github.io/schema/vega-lite/v5.json";
 // The most values one spec may hold, and the longest title or axis title it may carry.
@@ -20,7 +18,8 @@ const MAX_TITLE = 200;
 const NUMERIC = /^[-+]?(\d+(\.\d*)?|\.\d+)([eE][-+]?\d+)?$/;
 
 type Scalar = string | number | boolean | null;
-type XType = "ordinal" | "temporal" | "quantitative";
+const X_TYPES = ["ordinal", "temporal", "quantitative"] as const;
+type XType = (typeof X_TYPES)[number];
 
 export interface ChartRow {
   x: Scalar;
@@ -59,13 +58,16 @@ const isTitle = (v: unknown): v is string => typeof v === "string" && v.length <
 
 const text = (v: Scalar) => (v === null ? "" : String(v));
 
+const oneOf = <T extends string>(v: unknown, options: readonly T[]): v is T =>
+  (options as readonly unknown[]).includes(v);
+
 /** An encoding channel as the server writes one: on `field`, of one of `types`, titled and
  *  unsorted; null when it holds anything else. */
-function channel(v: unknown, field: string, types: readonly string[]): { type: string; title: string } | null {
+function channel<T extends string>(v: unknown, field: string, types: readonly T[]): { type: T; title: string } | null {
   const ch = only(v, ["field", "type", "title", "sort"]);
   if (!ch || ch.field !== field || (ch.sort !== undefined && ch.sort !== null)) return null;
   const { type, title } = ch;
-  return typeof type === "string" && types.includes(type) && isTitle(title) ? { type, title } : null;
+  return oneOf(type, types) && isTitle(title) ? { type, title } : null;
 }
 
 type Axes = Pick<ChartModel, "xTitle" | "yTitle" | "colorTitle" | "xType">;
@@ -82,13 +84,13 @@ function pieAxes(e: Plain): Axes | null {
  *  the rows into series, a bar's standing side by side (`xOffset`). */
 function xyAxes(e: Plain, mark: ChartMark): Axes | null {
   if (e.theta !== undefined) return null;
-  const x = channel(e.x, "x", mark === "bar" ? ["ordinal"] : ["ordinal", "temporal", "quantitative"]);
+  const x = channel(e.x, "x", mark === "bar" ? ["ordinal"] : X_TYPES);
   const y = channel(e.y, "y", ["quantitative"]);
   const color = e.color === undefined ? undefined : channel(e.color, "color", ["nominal"]);
   if (!x || !y || color === null) return null;
   if (e.xOffset !== undefined && !(mark === "bar" && color && only(e.xOffset, ["field"])?.field === "color"))
     return null;
-  return { xTitle: x.title, yTitle: y.title, colorTitle: color?.title ?? null, xType: x.type as XType };
+  return { xTitle: x.title, yTitle: y.title, colorTitle: color?.title ?? null, xType: x.type };
 }
 
 /** The one format a spec may name: y parsed as a number. */
@@ -113,13 +115,13 @@ export function chartModel(spec: unknown): ChartModel | null {
   const s = only(spec, ["$schema", "title", "data", "mark", "encoding"]);
   if (!s || s.$schema !== VEGA_LITE_V5 || !isTitle(s.title)) return null;
   const mark = only(s.mark, ["type"])?.type;
-  if (typeof mark !== "string" || !CHART_MARKS.includes(mark)) return null;
+  if (!isChartMark(mark)) return null;
   const data = only(s.data, ["values", "format"]);
   if (!data || !Array.isArray(data.values) || data.values.length > MAX_VALUES) return null;
   const parse = data.format !== undefined;
   if (parse && !parsesY(data.format)) return null;
   const encoding = only(s.encoding, ["x", "y", "color", "xOffset", "theta"]);
-  const axes = encoding && (mark === "arc" ? pieAxes(encoding) : xyAxes(encoding, mark as ChartMark));
+  const axes = encoding && (mark === "arc" ? pieAxes(encoding) : xyAxes(encoding, mark));
   if (!axes) return null;
   const rows: ChartRow[] = [];
   const series = new Set<string>();
@@ -135,7 +137,7 @@ export function chartModel(spec: unknown): ChartModel | null {
     series.add(name);
     rows.push({ x, y, yText: text(written), series: name });
   }
-  return { title: s.title, mark: mark as ChartMark, ...axes, rows, series: series.size > 0 ? [...series] : [""] };
+  return { title: s.title, mark, ...axes, rows, series: series.size > 0 ? [...series] : [""] };
 }
 
 const MARK_WORDS: Record<ChartMark, string> = { bar: "Bar", line: "Line", point: "Point", arc: "Pie" };
@@ -148,26 +150,30 @@ export function chartLabel(model: ChartModel, points: number): string {
   return `${MARK_WORDS[model.mark]} chart of ${model.yTitle} by ${model.xTitle}${by}, ${n} ${n === 1 ? "point" : "points"}.`;
 }
 
-// The drawing, in the SVG's own units, and its plot area inside the margins.
-const W = 640;
-const H = 320;
+// The drawing, in CSS pixels: as wide as its figure, so its text is FONT px at every panel
+// width, and H tall, its plot area inside the margins.
+const H = 240;
 const LEFT = 56;
 const RIGHT = 16;
-const TOP = 16;
+const TOP = 24;
 const BOTTOM = 48;
-const PLOT_W = W - LEFT - RIGHT;
 const PLOT_H = H - TOP - BOTTOM;
-const PIE_R = 120;
 const FONT = 11;
+// The width drawn at before the figure is measured, and where nothing has a size: the Ask AI
+// panel's content at its default width. A figure narrower than MIN_W scales the drawing down.
+const DEFAULT_W = 380;
+const MIN_W = 240;
 // At most this many x labels show, each cut to LABEL_CHARS, and fewer when they would not
 // fit side by side at about CHAR_W a character.
 const MAX_X_LABELS = 12;
 const LABEL_CHARS = 16;
 const CHAR_W = 6.5;
+const DAY_MS = 86_400_000;
 
 // One series is drawn in the accent, as the dashboard draws a single series. Several, and a
 // pie's slices, take these chart colours in turn: red, orange, yellow and sunrise stay out,
-// since they carry state and the accent in the dashboard.
+// since they carry state and the accent in the dashboard. Past the seventh, a series takes
+// the colours again with a second cue: a line's or point's marker, a bar's or slice's paint.
 const ACCENT = "var(--color-accent)";
 const SERIES_COLORS = [
   "var(--click-chart-color-default-blue)",
@@ -186,20 +192,79 @@ type Shape = "circle" | "square" | "triangle" | "diamond" | "cross" | "ring";
 export const MARKERS: readonly Shape[] = ["square", "triangle", "diamond", "cross", "ring"];
 
 const shapeOf = (k: number): Shape => (k < 3 ? "circle" : MARKERS[(k - 3) % MARKERS.length]);
-const colorOf = (k: number, count: number) => (count === 1 ? ACCENT : SERIES_COLORS[k % SERIES_COLORS.length]);
+const seriesColor = (k: number) => SERIES_COLORS[k % SERIES_COLORS.length];
+const colorOf = (k: number, count: number) => (count === 1 ? ACCENT : seriesColor(k));
 const round = (v: number) => Math.round(v * 100) / 100;
 
+interface Paint {
+  fill: string;
+  fillOpacity?: number;
+  stroke?: string;
+  strokeWidth?: number;
+}
+
+/** A bar's or a slice's paint for series `k`: its colour solid for the first seven, then, as
+ *  the colours come round again, pale inside an outline, then an outline alone, so no two of
+ *  up to 21 differ by colour alone. */
+function areaPaint(k: number, color: string): Paint {
+  switch (Math.floor(k / SERIES_COLORS.length) % 3) {
+    case 0:
+      return { fill: color };
+    case 1:
+      return { fill: color, fillOpacity: 0.3, stroke: color, strokeWidth: 1.5 };
+    default:
+      return { fill: "none", stroke: color, strokeWidth: 1.5 };
+  }
+}
+
 const plainNumber = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const smallNumber = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 });
 const compactNumber = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 2 });
 const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 1 });
-const numberLabel = (v: number) => (Math.abs(v) >= 1e6 ? compactNumber : plainNumber).format(v);
 
-/** About five ticks spanning [lo, hi], on a step of 1, 2 or 5 × 10^k. */
-function niceTicks(lo: number, hi: number): number[] {
+/** A value as a pie's legend lists it: to two fraction digits, to three significant digits
+ *  under 1 (0.004 stays 0.004), and compact from a million. */
+function valueLabel(v: number): string {
+  const size = Math.abs(v);
+  return (size >= 1e6 ? compactNumber : size >= 1 ? plainNumber : smallNumber).format(v);
+}
+
+const tickFormats = new Map<string, Intl.NumberFormat>();
+
+/** The labels of `ticks`, each to as many significant digits as the step between them needs,
+ *  so no two read alike (0.005 apart: "0.005", "0.01", "0.015"); compact from a million, and
+ *  ungrouped when `grouping` is false (a year reads "2026"). */
+function tickLabels(ticks: number[], grouping = true): string[] {
+  const step = ticks[1] - ticks[0];
+  const top = Math.max(Math.abs(ticks[0]), Math.abs(ticks[ticks.length - 1]));
+  const needed = Math.floor(Math.log10(top)) - Math.floor(Math.log10(step)) + 1;
+  // Intl takes 1 to 21; a span with no usable step takes the most.
+  const digits = Number.isNaN(needed) ? 21 : Math.min(21, Math.max(1, needed));
+  return ticks.map((t) => {
+    const compact = Math.abs(t) >= 1e6;
+    const key = `${digits}:${compact}:${grouping}`;
+    let f = tickFormats.get(key);
+    if (!f) {
+      f = new Intl.NumberFormat(undefined, {
+        maximumSignificantDigits: digits,
+        notation: compact ? "compact" : "standard",
+        useGrouping: grouping,
+      });
+      tickFormats.set(key, f);
+    }
+    return f.format(t);
+  });
+}
+
+/** About five ticks spanning [lo, hi], on a step of 1, 2 or 5 × 10^k, at least 1 when
+ *  `whole`; [lo, hi] when the span is too small or too large to step through. */
+function niceTicks(lo: number, hi: number, whole: boolean): number[] {
   const rough = (hi - lo) / 5;
   const unit = 10 ** Math.floor(Math.log10(rough));
   const ratio = rough / unit;
-  const step = unit * (ratio >= Math.sqrt(50) ? 10 : ratio >= Math.sqrt(10) ? 5 : ratio >= Math.SQRT2 ? 2 : 1);
+  const nice = unit * (ratio >= Math.sqrt(50) ? 10 : ratio >= Math.sqrt(10) ? 5 : ratio >= Math.SQRT2 ? 2 : 1);
+  const step = whole ? Math.max(1, nice) : nice;
+  if (!(step > 0 && Number.isFinite(step))) return [lo, hi];
   const first = Math.floor(lo / step);
   return Array.from({ length: Math.ceil(hi / step) - first + 1 }, (_, i) =>
     Number(((first + i) * step).toPrecision(12)),
@@ -214,7 +279,8 @@ function linear(ticks: number[], from: number, to: number): (v: number) => numbe
 }
 
 /** The ticks of a span, widened to one unit when it is a single value. */
-const spanTicks = (lo: number, hi: number) => (lo === hi ? niceTicks(lo - 1, hi + 1) : niceTicks(lo, hi));
+const spanTicks = (lo: number, hi: number, whole = false) =>
+  lo === hi ? niceTicks(lo - 1, hi + 1, whole) : niceTicks(lo, hi, whole);
 
 interface Label {
   at: number;
@@ -229,24 +295,22 @@ interface XAxis {
   band: number;
 }
 
-/** Every k-th label, so at most MAX_X_LABELS show and they fit side by side. */
-function thinned(labels: Label[]): Label[] {
+/** Every k-th label, so at most MAX_X_LABELS show and they fit side by side in `plotW`. */
+function thinned(labels: Label[], plotW: number): Label[] {
   const longest = labels.reduce((n, l) => Math.max(n, Math.min(l.text.length, LABEL_CHARS)), 1);
-  const fit = Math.max(1, Math.floor(PLOT_W / (longest * CHAR_W + 8)));
+  const fit = Math.max(1, Math.floor(plotW / (longest * CHAR_W + 8)));
   const k = Math.ceil(labels.length / Math.min(MAX_X_LABELS, fit));
   return labels.filter((_, i) => i % k === 0);
 }
 
-const timeOf = (x: Scalar): number | null => {
-  if (typeof x !== "string" && typeof x !== "number") return null;
-  const t = dayjs.utc(x);
-  return t.isValid() ? t.valueOf() : null;
-};
+/** A time as the dashboard reads a server's (UTC unless it names a zone), in ms. */
+const timeOf = (x: Scalar): number | null => (typeof x === "string" ? (parseChTime(x)?.getTime() ?? null) : null);
 
 const numberOf = (x: Scalar): number | null =>
   typeof x === "number" ? x : typeof x === "string" && NUMERIC.test(x) ? Number(x) : null;
 
-function xAxis(model: ChartModel): XAxis {
+/** The x axis across a plot `plotW` wide. */
+function xAxis(model: ChartModel, plotW: number): XAxis {
   if (model.xType === "ordinal") {
     // Bands in first-seen order: the query's order, never sorted.
     const index = new Map<string, number>();
@@ -258,11 +322,14 @@ function xAxis(model: ChartModel): XAxis {
         names.push(text(r.x));
       }
     }
-    const band = PLOT_W / Math.max(1, names.length);
+    const band = plotW / Math.max(1, names.length);
     const centre = (i: number) => LEFT + band * (i + 0.5);
     return {
       at: (r) => centre(index.get(JSON.stringify(r.x)) ?? 0),
-      labels: thinned(names.map((name, i) => ({ at: centre(i), text: name }))),
+      labels: thinned(
+        names.map((name, i) => ({ at: centre(i), text: name })),
+        plotW,
+      ),
       band,
     };
   }
@@ -275,25 +342,39 @@ function xAxis(model: ChartModel): XAxis {
     return v === null ? null : scale(v);
   };
   if (model.xType === "quantitative") {
-    const ticks = values.length > 0 ? spanTicks(values[0], values[values.length - 1]) : [0, 1];
-    const scale = linear(ticks, LEFT, LEFT + PLOT_W);
-    return { at: placed(scale), labels: ticks.map((t) => ({ at: scale(t), text: numberLabel(t) })), band: 0 };
+    // Whole numbers step by whole numbers, and under 10,000 (a year) read ungrouped.
+    const whole = values.every(Number.isInteger);
+    const ticks = values.length > 0 ? spanTicks(values[0], values[values.length - 1], whole) : [0, 1];
+    const scale = linear(ticks, LEFT, LEFT + plotW);
+    const words = tickLabels(ticks, !(whole && values.every((v) => Math.abs(v) < 10_000)));
+    return {
+      at: placed(scale),
+      labels: thinned(
+        ticks.map((t, i) => ({ at: scale(t), text: words[i] })),
+        plotW,
+      ),
+      band: 0,
+    };
   }
-  // Labelled at the times the data holds: by month when each is the first of one, else by day.
+  // Labelled at the times the data holds, as the dashboard writes a UTC date: by month when
+  // each is the first of one, else by day.
   const lo = values[0];
   const hi = values[values.length - 1];
-  const scale = (t: number) => (lo === hi ? LEFT + PLOT_W / 2 : LEFT + ((t - lo) / (hi - lo)) * PLOT_W);
-  const times = values.map((t) => dayjs.utc(t));
-  const format = times.every((t) => t.isSame(t.startOf("month"))) ? "MMM YYYY" : "D MMM YYYY";
+  const scale = (t: number) => (lo === hi ? LEFT + plotW / 2 : LEFT + ((t - lo) / (hi - lo)) * plotW);
+  const byMonth = values.every((t) => t % DAY_MS === 0 && new Date(t).getUTCDate() === 1);
+  const written = byMonth ? monthYear : utcDate;
   return {
     at: placed(scale),
-    labels: thinned(times.map((t) => ({ at: scale(t.valueOf()), text: t.format(format) }))),
+    labels: thinned(
+      values.map((t) => ({ at: scale(t), text: written(new Date(t).toISOString()) })),
+      plotW,
+    ),
     band: 0,
   };
 }
 
 /** The y scale: a domain from the lowest value or 0 to the highest or 0, on nice ticks. */
-function yAxis(rows: ChartRow[]): { ticks: number[]; at: (v: number) => number } {
+function yAxis(rows: ChartRow[]): { ticks: number[]; labels: string[]; at: (v: number) => number } {
   let lo = 0;
   let hi = 0;
   for (const r of rows) {
@@ -302,7 +383,26 @@ function yAxis(rows: ChartRow[]): { ticks: number[]; at: (v: number) => number }
     hi = Math.max(hi, r.y);
   }
   const ticks = spanTicks(lo, hi);
-  return { ticks, at: linear(ticks, TOP + PLOT_H, TOP) };
+  return { ticks, labels: tickLabels(ticks), at: linear(ticks, TOP + PLOT_H, TOP) };
+}
+
+/** The width `el` lays out at, in whole CSS pixels and at least MIN_W, kept current as it
+ *  resizes; DEFAULT_W until it is measured. */
+function useWidth(el: HTMLElement | null): number {
+  const [width, setWidth] = useState(DEFAULT_W);
+  // Before the first paint, so the drawing never shows at another width.
+  useLayoutEffect(() => {
+    if (!el) return;
+    const measure = () => {
+      const w = Math.floor(el.getBoundingClientRect().width);
+      if (w > 0) setWidth(Math.max(MIN_W, w));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el]);
+  return width;
 }
 
 /** One series' marker at (x, y), filled in its colour (a cross and a ring are stroked). */
@@ -344,21 +444,28 @@ function Marker({ shape, x, y, r, color }: { shape: Shape; x: number; y: number;
   }
 }
 
-/** A legend swatch: the series' marker, or a square for bars and slices. */
-function Swatch({ shape, color }: { shape: Shape; color: string }) {
+/** A legend swatch, 10 px square; the list item's text names what it stands for. */
+function Swatch({ children }: { children: ReactNode }) {
   return (
     <svg viewBox="-5 -5 10 10" width={10} height={10} aria-hidden="true" className="shrink-0">
-      <Marker shape={shape} x={0} y={0} r={4} color={color} />
+      {children}
     </svg>
   );
 }
+
+/** A bar's or a slice's swatch: a square in its paint. */
+const AreaSwatch = ({ paint }: { paint: Paint }) => (
+  <Swatch>
+    <rect x={-4} y={-4} width={8} height={8} {...paint} />
+  </Swatch>
+);
 
 /** An x label cut to LABEL_CHARS characters, its whole text in its tooltip. */
 function XLabel({ label }: { label: Label }) {
   const chars = [...label.text];
   const cut = chars.length > LABEL_CHARS;
   return (
-    <text x={round(label.at)} y={TOP + PLOT_H + 16} textAnchor="middle">
+    <text data-tick="x" x={round(label.at)} y={TOP + PLOT_H + 16} textAnchor="middle">
       {cut ? `${chars.slice(0, LABEL_CHARS - 1).join("")}…` : label.text}
       {cut && <title>{label.text}</title>}
     </text>
@@ -386,7 +493,7 @@ function Marks({ model, x, y }: { model: ChartModel; x: XAxis; y: (v: number) =>
           y={round(Math.min(top, base))}
           width={round(Math.max(width - (count > 1 ? 1 : 0), 0.5))}
           height={round(Math.abs(base - top))}
-          fill={colorOf(k, count)}
+          {...areaPaint(k, colorOf(k, count))}
         />
       );
     });
@@ -432,70 +539,89 @@ function Marks({ model, x, y }: { model: ChartModel; x: XAxis; y: (v: number) =>
   });
 }
 
-/** Bars, lines or points, with the y ticks and grid, the x labels and both axis titles. */
-const XYPlot = memo(function XYPlot({ model, label }: { model: ChartModel; label: string }) {
-  const y = yAxis(model.rows);
-  const x = xAxis(model);
+interface PlotProps {
+  model: ChartModel;
+  label: string;
+  /** The figure's width in CSS pixels, which the drawing takes one to one. */
+  width: number;
+}
+
+/** The drawing's frame: as wide as its figure and H tall, in CSS pixels, named for a screen
+ *  reader. */
+function Frame({ label, width, children }: { label: string; width: number; children: ReactNode }) {
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={label} className="block h-auto w-full">
+    <svg width="100%" height={H} viewBox={`0 0 ${width} ${H}`} role="img" aria-label={label} className="block">
+      {children}
+    </svg>
+  );
+}
+
+/** Bars, lines or points, with the y ticks and grid, the x labels and both axis titles. */
+const XYPlot = memo(function XYPlot({ model, label, width }: PlotProps) {
+  const plotW = width - LEFT - RIGHT;
+  const y = yAxis(model.rows);
+  const x = xAxis(model, plotW);
+  return (
+    <Frame label={label} width={width}>
       <g fontSize={FONT} fill={MUTED}>
-        {y.ticks.map((t) => (
+        {y.ticks.map((t, i) => (
           <g key={t}>
-            <line x1={LEFT} x2={W - RIGHT} y1={round(y.at(t))} y2={round(y.at(t))} stroke="var(--color-border)" />
-            <text x={LEFT - 6} y={round(y.at(t))} textAnchor="end" dominantBaseline="middle">
-              {numberLabel(t)}
+            <line x1={LEFT} x2={width - RIGHT} y1={round(y.at(t))} y2={round(y.at(t))} stroke="var(--color-border)" />
+            <text data-tick="y" x={LEFT - 6} y={round(y.at(t))} textAnchor="end" dominantBaseline="middle">
+              {y.labels[i]}
             </text>
           </g>
         ))}
         {x.labels.map((l, i) => (
           <XLabel key={i} label={l} />
         ))}
-        <text x={4} y={10}>
+        <text x={4} y={12}>
           {model.yTitle}
         </text>
-        <text x={LEFT + PLOT_W / 2} y={H - 6} textAnchor="middle">
+        <text x={LEFT + plotW / 2} y={H - 6} textAnchor="middle">
           {model.xTitle}
         </text>
       </g>
       <Marks model={model} x={x} y={y.at} />
-    </svg>
+    </Frame>
   );
 });
 
-/** A pie slice from `from` to `to`, as shares of a turn clockwise from 12 o'clock. */
-function slicePath(from: number, to: number): string {
-  const cx = W / 2;
-  const cy = H / 2;
-  if (to - from >= 1 - 1e-9)
-    return `M${cx},${cy - PIE_R}A${PIE_R},${PIE_R} 0 1 1 ${cx},${cy + PIE_R}A${PIE_R},${PIE_R} 0 1 1 ${cx},${cy - PIE_R}Z`;
+/** A slice of the pie at (cx, cy) of radius r from `from` to `to`, as shares of a turn
+ *  clockwise from 12 o'clock. */
+function slicePath(cx: number, cy: number, r: number, from: number, to: number): string {
+  if (to - from >= 1 - 1e-9) return `M${cx},${cy - r}A${r},${r} 0 1 1 ${cx},${cy + r}A${r},${r} 0 1 1 ${cx},${cy - r}Z`;
   const edge = (f: number) =>
-    `${round(cx + PIE_R * Math.sin(f * 2 * Math.PI))},${round(cy - PIE_R * Math.cos(f * 2 * Math.PI))}`;
-  return `M${cx},${cy}L${edge(from)}A${PIE_R},${PIE_R} 0 ${to - from > 0.5 ? 1 : 0} 1 ${edge(to)}Z`;
+    `${round(cx + r * Math.sin(f * 2 * Math.PI))},${round(cy - r * Math.cos(f * 2 * Math.PI))}`;
+  return `M${cx},${cy}L${edge(from)}A${r},${r} 0 ${to - from > 0.5 ? 1 : 0} 1 ${edge(to)}Z`;
 }
 
 const pieTotal = (rows: ChartRow[]) => rows.reduce((n, r) => n + (r.y ?? 0), 0);
 
-/** A pie of the rows in data order; a slice of no value or 0 is listed, not drawn. */
-const Pie = memo(function Pie({ model, label }: { model: ChartModel; label: string }) {
+/** A pie of the rows in data order, centred; a slice of no value or 0 is listed, not drawn. */
+const Pie = memo(function Pie({ model, label, width }: PlotProps) {
   const total = pieTotal(model.rows);
+  const cx = width / 2;
+  const cy = H / 2;
+  const r = Math.min(cx, cy) - 8;
   let turned = 0;
   return (
-    <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={label} className="block h-auto w-full">
-      {model.rows.map((r, i) => {
-        if (!r.y || total <= 0) return null;
+    <Frame label={label} width={width}>
+      {model.rows.map((row, i) => {
+        if (!row.y || total <= 0) return null;
         const from = turned;
-        turned += r.y / total;
+        turned += row.y / total;
         return (
           <path
             key={i}
             data-mark="slice"
-            d={slicePath(from, turned)}
-            fill={SERIES_COLORS[i % SERIES_COLORS.length]}
+            d={slicePath(cx, cy, r, from, turned)}
             stroke="var(--color-surface)"
+            {...areaPaint(i, seriesColor(i))}
           />
         );
       })}
-    </svg>
+    </Frame>
   );
 });
 
@@ -509,8 +635,8 @@ function Legend({ model }: { model: ChartModel }) {
       <ul aria-label={model.xTitle} className={list}>
         {model.rows.map((r, i) => (
           <li key={i} className={item}>
-            <Swatch shape="square" color={SERIES_COLORS[i % SERIES_COLORS.length]} />
-            {`${text(r.x)}: ${r.y === null ? "no value" : `${numberLabel(r.y)} (${percent.format(total > 0 ? r.y / total : 0)})`}`}
+            <AreaSwatch paint={areaPaint(i, seriesColor(i))} />
+            {`${text(r.x)}: ${r.y === null ? "no value" : `${valueLabel(r.y)} (${percent.format(total > 0 ? r.y / total : 0)})`}`}
           </li>
         ))}
       </ul>
@@ -522,7 +648,13 @@ function Legend({ model }: { model: ChartModel }) {
     <ul aria-label={model.colorTitle ?? undefined} className={list}>
       {model.series.map((name, k) => (
         <li key={name} className={item}>
-          <Swatch shape={model.mark === "bar" ? "square" : shapeOf(k)} color={colorOf(k, count)} />
+          {model.mark === "bar" ? (
+            <AreaSwatch paint={areaPaint(k, colorOf(k, count))} />
+          ) : (
+            <Swatch>
+              <Marker shape={shapeOf(k)} x={0} y={0} r={4} color={colorOf(k, count)} />
+            </Swatch>
+          )}
           {name}
         </li>
       ))}
@@ -571,17 +703,22 @@ function DataTable({ model }: { model: ChartModel }) {
 export function AnswerChart({ chart }: { chart: Chart }) {
   const model = useMemo(() => chartModel(chart.spec), [chart.spec]);
   const [table, setTable] = useState(false);
+  const [figure, setFigure] = useState<HTMLElement | null>(null);
+  const width = useWidth(figure);
   const tableId = useId();
   if (!model) return <p className="mt-2 text-xs text-text-muted">This chart could not be shown.</p>;
   const label = chartLabel(model, chart.points);
+  const Plot = model.mark === "arc" ? Pie : XYPlot;
   return (
-    <figure className="mt-3 space-y-1">
+    <figure ref={setFigure} className="mt-3 space-y-1">
       <figcaption className="text-sm text-text">{model.title}</figcaption>
-      {model.mark === "arc" ? <Pie model={model} label={label} /> : <XYPlot model={model} label={label} />}
+      <Plot model={model} label={label} width={width} />
       <Legend model={model} />
+      {/* Named with its chart's title: an answer holds several charts, a transcript many. */}
       <Button
         type="empty"
         htmlType="button"
+        aria-label={model.title ? `Show data, ${model.title}` : undefined}
         aria-expanded={table}
         aria-controls={tableId}
         onClick={() => setTable((v) => !v)}
