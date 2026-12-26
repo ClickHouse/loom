@@ -5846,19 +5846,20 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   a memory row or a decision record (a point write's value and `relations`, an update's, a
   lock's, an expiry's or an apply's reason, a link's label, explanation and evidence, a
   promotion's rationale, an observation's tool input and output, a profile section, a
-  procedure, a run's report and grade, a curated import, a reviewer's rewrite, an answer
-  to a question, the text of a decision, hypothesis, requirement or experiment record, and
-  a review's reason and note), but an amend's reason, which its audit row keeps as sent
-  and no row holds, and a redaction's reason and redactor, which `memory.history` serves
-  as written; a revision's, a batch's, a merge's or a restore's value; a run's
-  requirements, what its progress reports it doing, its last action, checks and commits,
-  and a declared intent's summary, which the run stores masked; a question's texts, which
-  its inbox stores masked; and the text and reason of a change an agent asks a person for,
-  which a request refuses for a `high` memory, are withheld always: the screen reads the
-  source's settings, the blacklist that empties a run's text the namespace's patterns, a
-  write that restates a held row (a refused one included) and a revision keep the stored
-  row's tier, a change request reads the memory's, and a record's tier reads a statement
-  the server composes, none of which the call tells.
+  procedure, a run's report and grade, a curated import, a reviewer's rewrite, an answer to
+  a question, the text of a decision, hypothesis, requirement or experiment record, a
+  review's reason and note, and an assistant question and its history, whose answer can
+  keep the ad hoc statements it cited as proven queries), but an amend's reason, which its
+  audit row keeps as sent and no row holds, and a redaction's reason and redactor, which
+  `memory.history` serves as written; a revision's, a batch's, a merge's or a restore's
+  value; a run's requirements, what its progress reports it doing, its last action, checks
+  and commits, and a declared intent's summary, which the run stores masked; a question's
+  texts, which its inbox stores masked; and the text and reason of a change an agent asks a
+  person for, which a request refuses for a `high` memory, are withheld always: the screen
+  reads the source's settings, the blacklist that empties a run's text the namespace's
+  patterns, a write that restates a held row (a refused one included) and a revision keep
+  the stored row's tier, a change request reads the memory's, and a record's tier reads a
+  statement the server composes, none of which the call tells.
   `tests/unit/test_ledger_withheld_text.py` holds each place of the input, a field of a
   record the input holds included, of an op whose handler reaches `handle_memory_set`,
   `handle_decision_record`, a memory row's builder or insert, a redaction that rewrites a
