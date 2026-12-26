@@ -9,18 +9,20 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, field_access, gateway, reach, sharing
+from server.auth import authz, field_access, gateway, reach, service_accounts, sharing
 from server.auth.bot_flags import BotFlags
 from server.auth.jwt import AuthInfo
 from server.core import grant_cache
 from server.core.field_classes import EVERY, Held
 from server.core.principals import bot_of
-from server.operations.base import Role
+from server.operations.base import Role, grant_rank, rank_role
 from server.settings import settings
 from tests.unit.audience_forms import FORMS, gate_reach
 from tests.unit.principals import acting_as, principal
 
 ORG, NS = "acme", "support"
+# The tree's two reads the `world` fixture stands in for.
+_ROW_REACH, _SUBJECT_GRANT_ROLE = authz.row_reach, authz.subject_grant_role
 # A person reading for themselves: the audience is the person the request reads as.
 PERSON = reach.Reach(
     org=ORG, person="u1", audience=reach.Audience("user", name="u1", sent="user:u1")
@@ -498,3 +500,96 @@ async def test_an_admins_narrowed_read_refuses_when_a_grant_cannot_be_read(
         pytest.raises(ConnectionError),
     ):
         await field_access.held(ORG, NS)
+
+
+# ── A role that cannot be read ───────────────────────────────────────────────
+
+
+def _roles_read(world: _World, monkeypatch: pytest.MonkeyPatch, *, gate: bool = False) -> set[str]:
+    """Bind the tree's `subject_grant_role` back, and with `gate` its `row_reach` too, over
+    stand-ins one read down: a subject's role is its grant's rank in the world, its
+    spellings are the subject alone and its creator is the world's. The role statement
+    fails for each subject the returned set names."""
+    unread: set[str] = set()
+
+    async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Role | None:
+        if unread.intersection(spellings):
+            raise ConnectionError("down")
+        held = world.grants.get(spellings[0], {})
+        return rank_role(held.get(namespace, (0, frozenset()))[0])
+
+    async def gate_spellings(org: str, subject: str, grants: grant_cache.GrantMap) -> list[str]:
+        return [subject]
+
+    async def inheriting_creator(org: str, subject: str) -> str | None:
+        return world.creators.get(subject)
+
+    if gate:
+        monkeypatch.setattr(authz, "row_reach", _ROW_REACH)
+    monkeypatch.setattr(authz, "subject_grant_role", _SUBJECT_GRANT_ROLE)
+    monkeypatch.setattr(authz, "read_grant_role", read_grant_role)
+    monkeypatch.setattr(authz, "gate_spellings", gate_spellings)
+    monkeypatch.setattr(service_accounts, "inheriting_creator", inheriting_creator)
+    return unread
+
+
+def _account_under_an_admin(world: _World) -> None:
+    """`sa:ci` holds a viewer grant of its own that lists `contact`, and inherits from
+    `u2`, an admin by grants; `u1`'s grant lists `contact` and `customer_id`."""
+    world.grant("u1", "contact", "customer_id")
+    world.grant("sa:ci", "contact")
+    world.grant("u2", rank=grant_rank("admin"))
+    world.creators["sa:ci"] = "u2"
+
+
+@pytest.mark.parametrize(
+    ("auth", "reach_bound"),
+    [
+        (_carried("u1", "sa:ci"), True),
+        (_carried("u1", "sa:ci"), False),
+        (principal("viewer", subject="u1", act="sa:ci"), True),
+    ],
+    ids=["carried", "carried-no-reach", "delegation"],
+)
+async def test_a_read_through_an_account_whose_own_grant_cannot_be_read_shows_what_its_grant_lists(
+    world: _World, monkeypatch: pytest.MonkeyPatch, auth: AuthInfo, reach_bound: bool
+) -> None:
+    """A read that runs through a service account whose own grant could not be read (a
+    trusted caller, with a reach bound or none, or the bot of a delegation) shows the
+    classes the caller reads and the account's grant lists, for a member and for an admin."""
+    _account_under_an_admin(world)
+    _roles_read(world, monkeypatch).add("sa:ci")
+    world.bound = reach.for_token(auth, ORG) if reach_bound else None
+    with acting_as(auth):
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+        world.admin = True
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+
+
+async def test_the_token_of_an_account_whose_own_grant_cannot_be_read_reads_what_its_grant_lists(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token of a service account whose claim does not decide the gate's admin check
+    reads the classes its own grant lists, whether or not that grant's role could be read."""
+    _account_under_an_admin(world)
+    unread = _roles_read(world, monkeypatch, gate=True)
+    with acting_as(principal("viewer", org=ORG, namespaces=("b",), subject="sa:ci")):
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+        unread.add("sa:ci")
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))
+
+
+async def test_a_party_whose_role_cannot_be_read_is_no_admin(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An admin's read for a person who is an admin by grants shows every class when that
+    person's role is read, and the classes the person's grant lists when it could not be,
+    without refusing."""
+    world.admin = True
+    world.grant("u2", "contact", rank=grant_rank("admin"))
+    unread = _roles_read(world, monkeypatch)
+    world.bound = reach.Reach(ORG, person="u1", audience=reach.Audience("user", "u2", "user:u2"))
+    with acting_as(principal("viewer", subject="u1", service_account=False)):
+        assert await field_access.held(ORG, NS) == EVERY
+        unread.add("u2")
+        assert await field_access.held(ORG, NS) == Held(False, frozenset({"contact"}))

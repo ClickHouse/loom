@@ -662,9 +662,13 @@ target's. Each process keeps an org's declarations as it keeps a grant map, unti
 profile apply that changes them moves the org's `field_classes` watermark, and a mirror's
 owner once read; the classes a grant lists come with the grant map. A read whose
 declarations, mirror owners, grants or item values cannot be read answers 503
-`field_classes_unavailable` (retry 5 s) and serves nothing. The answer of a write that is
-stored (a metadata update, a dataset approval, a draft decision, each corrections op but
-`knowledge.corrections.get`) is served instead with each text it would mask reading
+`field_classes_unavailable` (retry 5 s) and serves nothing. Off a collection a role that
+cannot be read is no admin's: a caller whose check as an admin of the namespace cannot be
+verified, and a bot, a trusted caller or a person audience whose role by its grants cannot
+be read, read the classes the grant maps list and never every class, and a service account
+whose own grant cannot be read takes no role from its creator. The answer of a write that
+is stored (a metadata update, a dataset approval, a draft decision, each corrections op
+but `knowledge.corrections.get`) is served instead with each text it would mask reading
 `masked` whole, and `degraded` names `field_classes_unread`, as a 503 would say the write
 failed. A live leg whose rows cannot be masked reads `unavailable: reach_unverified`. No
 class is written until every live replica masks ([rolling upgrades](rolling-upgrades.md),
