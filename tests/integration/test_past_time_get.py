@@ -23,7 +23,8 @@ import pytest
 from tests.integration._resources import minted_identity
 
 AGENT = "writer"
-# Only an answer for another time carries these.
+# What an answer for another time carries: an entry of a bulk read or of a list of the
+# present carries none of these.
 PAST_FIELDS = {
     "verdict",
     "coverage",
@@ -37,6 +38,24 @@ PAST_FIELDS = {
     "redaction_reason",
     "withheld",
 }
+# A read of the present by key or by id carries none of them but `coverage`, which holds
+# the block of the present (`_present_coverage`).
+PAST_ITEM_FIELDS = PAST_FIELDS - {"coverage"}
+
+
+def _present_coverage(hits: int) -> dict[str, Any]:
+    """The coverage block of a read of the present that served `hits` rows and withheld
+    nothing: its one `memory` leg searched, no key of a past-time block such as `clock`,
+    and the sentence on absence when it served none."""
+    absence = "" if hits else " An empty result is not evidence of absence."
+    return {
+        "complete": True,
+        "legs": [{"leg": "memory", "state": "searched", "hits": hits}],
+        "sources": [],
+        "withheld": {},
+        "trimmed": {},
+        "summary": f"Searched memory.{absence}",
+    }
 
 
 def _now() -> datetime:
@@ -805,9 +824,12 @@ async def test_refused_value_withheld(client, me, ch_client) -> None:
 
     # A field whitelist still says why the answer has no text, and that the key whose
     # text it serves was deleted since: on memory.get and on a memory.bulk_get entry.
+    # Both name the class the version stores: `asserted`, as `memory.set` wrote it.
     cut = await _get(client, me, "copy", version=copy_version, fields=["value"])
-    assert set(cut) == {"found", "unchanged", "verdict", "coverage", "value", "withheld", "since"}
+    always = {"found", "unchanged", "source_class", "verdict", "coverage", "withheld", "since"}
+    assert set(cut) == always | {"value"}
     assert (cut["verdict"], cut["value"], cut["withheld"]) == ("value", None, "refused"), cut
+    assert cut["source_class"] == "asserted", cut
     own = await _get(client, me, "original", version=original_version, fields=["value"])
     assert (own["value"], own["since"], own["withheld"]) == (secret, "deleted", None), own
     entries: dict[str, dict[str, Any]] = {}
@@ -821,7 +843,7 @@ async def test_refused_value_withheld(client, me, ch_client) -> None:
         )
         assert r.status_code == 200, r.text
         entries[key] = r.json()["results"][key]
-    shape = {"found": True, "unchanged": False, "verdict": "value"}
+    shape = {"found": True, "unchanged": False, "source_class": "asserted", "verdict": "value"}
     assert entries["copy"] == {**shape, "value": None, "withheld": "refused", "since": "changed"}
     assert entries["original"] == {**shape, "value": secret, "withheld": None, "since": "deleted"}
 
@@ -1103,7 +1125,8 @@ async def test_get_by_id_of_a_deleted_key(client, me, ch_client) -> None:
     _put(ch_client, me, "k", "before the delete", t1)
     _put(ch_client, me, "k", "before the delete", t2, created_at=t1, tombstoned_at=t2)
     today = await _by_id(client, me, _memory_id(me, "k"))
-    assert today == {**today, "found": False} and not PAST_FIELDS & set(today)
+    assert today == {**today, "found": False} and not PAST_ITEM_FIELDS & set(today)
+    assert today["coverage"] == _present_coverage(0)
     out = await _by_id(client, me, _memory_id(me, "k"), known_as_of=t1 + timedelta(minutes=30))
     assert (out["verdict"], out["value"], out["since"]) == ("value", "before the delete", "deleted")
     assert out["memory_key"] == "k" and out["namespace"] == me["namespace"]
@@ -1137,15 +1160,18 @@ async def test_get_by_id_other_id_of_same_key(client, me, ch_client) -> None:
 
 
 async def test_get_without_time_field_shape_unchanged(client, me, ch_client) -> None:
-    """A request with no time field is today's read: none of the new fields is served."""
+    """A request with no time field is today's read: it serves the coverage block of the
+    present and no item field of an answer for another time."""
     _put(ch_client, me, "k", "today", _now() - timedelta(hours=1))
     out = await _get(client, me, "k")
     assert out["found"] is True and out["value"] == "today"
-    assert not PAST_FIELDS & set(out)
+    assert not PAST_ITEM_FIELDS & set(out) and out["coverage"] == _present_coverage(1)
     missing = await _get(client, me, "absent")
-    assert missing["found"] is False and not PAST_FIELDS & set(missing)
+    assert missing["found"] is False and not PAST_ITEM_FIELDS & set(missing)
+    assert missing["coverage"] == _present_coverage(0)
     by_id = await _by_id(client, me, _memory_id(me, "k"))
-    assert by_id["found"] is True and not (PAST_FIELDS | {"status"}) & set(by_id)
+    assert by_id["found"] is True and not (PAST_ITEM_FIELDS | {"status"}) & set(by_id)
+    assert by_id["coverage"] == _present_coverage(1)
 
 
 async def test_two_servers_same_answer(client, me, ch_client) -> None:

@@ -26,6 +26,7 @@ from tests.integration.test_past_time_get import (
     _ledger_version,
     _now,
     _post,
+    _present_coverage,
     _put,
     _put_history_only,
     _register,
@@ -808,12 +809,12 @@ async def test_list_writes_nothing(client, me, ch_client) -> None:
 
 
 async def test_list_without_time_field_shape_unchanged(client, me, ch_client) -> None:
-    """A list with no time field carries no coverage, no cursor and no item field: its
-    answer and its entries keep the fields they had."""
+    """A list with no time field carries the coverage block of the present and no
+    cursor, and its entries carry no item field of a list at another time."""
     now = _now()
     _put(ch_client, me, "k", "text", now - timedelta(hours=1))
     out = await _list(client, me)
-    assert not {"coverage", "next_cursor"} & set(out)
+    assert "next_cursor" not in out and out["coverage"] == _present_coverage(1)
     entry = out["entries"][0]
     assert not (PAST_FIELDS | {"actor", "source_class", "valid_to"}) & set(entry), entry
     assert entry["value"] == "text" and out["total"] == 1
