@@ -24,7 +24,7 @@ import asyncio
 import json
 import math
 import time
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
@@ -47,8 +47,9 @@ from loom_chat_app.ttl_cache import TtlCache
 # Persons per `identity.members_in` call, within its bound.
 MEMBERS_IN_CHUNK: Final = 500
 # Loom answers one boolean per call, so the group count halves a list with someone
-# outside until each such person stands alone: about 2 * log2(500), 18 calls, per
-# outside person. The count stops at this many of them.
+# outside until each such person stands alone. It asks about the first half, and about
+# the second only when the first holds someone too: from log2(500) to 2 * log2(500), 9
+# to 18 calls, per outside person. The count stops at this many of them.
 OUTSIDE_CAP: Final = 50
 # After its first `BURST` calls, a periodic check makes one every `PACE_S`, 20 a minute:
 # a third of Loom's default limit of membership checks per caller for the group count,
@@ -69,6 +70,10 @@ DIRECTORY_WAIT_S: Final = 30.0
 LOOKUPS_WITHOUT_DIRECTORY: Final = 4 * LOOKUPS_AT_ONCE
 # The code a read of more members than that fails with.
 DIRECTORY_UNREAD: Final = "directory_unread"
+# The codes of a platform answer that lists no reader of a conversation, or no person of
+# the workspace: the asker is both, so such an answer cannot be right.
+NO_READERS: Final = "no_readers"
+NO_PEOPLE: Final = "no_people"
 _CACHE_MAX: Final = 10_000
 
 Rule = Literal["direct", "guests", "workspace", "map", "private", "asker", "group_incomplete"]
@@ -177,7 +182,8 @@ def echo_ok(answer: AnswerResult, res: Resolution, loom: LoomConfig) -> bool:
 def withheld_note_due(answer: AnswerResult, res: Resolution) -> bool:
     """Whether Loom left out something the asker may read and the audience may not: its
     coverage counts items withheld for the audience or a label, or a source it skipped
-    for the audience. The coverage counts only what the asker may read, so an asker with
+    or partly searched for the audience, as Loom marks a source fed by a namespace the
+    audience cut. The coverage counts only what the asker may read, so an asker with
     nothing more never gets the note; and a direct conversation has no other reader."""
     if res.rule == "direct":
         return False
@@ -189,14 +195,20 @@ def withheld_note_due(answer: AnswerResult, res: Resolution) -> bool:
     legs = coverage.get("legs")
     return any(
         isinstance(leg, Mapping)
-        and leg.get("state") == "skipped"
         and leg.get("reason") == "audience"
+        and leg.get("state") in ("partial", "skipped")
         for leg in (legs if isinstance(legs, list) else ())
     )
 
 
 def _as_count(value: object) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def readers(members: Iterable[Person]) -> list[Person]:
+    """The members who read what is posted in their conversation: neither bots nor
+    deactivated accounts."""
+    return [p for p in members if not (p.is_bot or p.deactivated)]
 
 
 class Directory:
@@ -211,9 +223,9 @@ class Directory:
     directory was never read, or is two periods old, first waits up to `DIRECTORY_WAIT_S`
     for the read in flight, and a read that lands between lookups serves the rest. With
     none landed, a turn with more than `LOOKUPS_WITHOUT_DIRECTORY` to look up fails
-    `DIRECTORY_UNREAD`. A read that fails is tried again `DIRECTORY_RETRY_S` later, or a
-    period later when the directory is past the adapter's bound (`TOO_MANY_PEOPLE`). A
-    conversation's members are kept `membership_cache_s`."""
+    `DIRECTORY_UNREAD`. A read that fails, or lists no one (`NO_PEOPLE`), is tried again
+    `DIRECTORY_RETRY_S` later, or a period later when the directory is past the adapter's
+    bound (`TOO_MANY_PEOPLE`). A conversation's members are kept `membership_cache_s`."""
 
     def __init__(
         self,
@@ -324,6 +336,8 @@ class Directory:
             if e.code == TOO_MANY_PEOPLE:  # it fails the same way until the workspace shrinks
                 self._next_at = self._clock() + self._refresh_s
             raise
+        if not people:
+            raise PlatformError(NO_PEOPLE, retryable=True)
         self._people = {p.user_id: p for p in people}
         self._read_at = self._clock()
 
@@ -373,8 +387,9 @@ class MembershipCheck:
         guest of the workspace is a member, whose answer goes to the asker alone whatever
         Loom says; `unmapped_member` when a person has no verified email; `outside_member`
         when Loom finds one outside the group or names none; `platform_failed` when the
-        platform did not answer, and `lookup_failed` when Loom did not. The members a
-        check reads are kept as `Directory.members` keeps them."""
+        platform did not answer or listed no reader (`NO_READERS`), and `lookup_failed`
+        when Loom did not. The members a check reads are kept as `Directory.members`
+        keeps them."""
         if (kept := self._results.get((ref, group))) is not None:
             return kept
         try:
@@ -388,8 +403,9 @@ class MembershipCheck:
     async def _check(self, ref: ConversationRef, group: str, request_id: str) -> MemberResult:
         if (await self._adapter.conversation(ref)).kind == "public":
             return MemberResult(False, "became_public")
-        members = await self._directory.members(ref, fresh=True)
-        people = [p for p in members if not (p.is_bot or p.deactivated)]
+        people = readers(await self._directory.members(ref, fresh=True))
+        if not people:
+            raise PlatformError(NO_READERS, retryable=True)
         if any(p.is_guest for p in people):
             return MemberResult(False, "guest_member")
         emails = [_verified(p) for p in people]
@@ -424,6 +440,21 @@ def _epoch(value: object) -> float:
         return datetime.fromisoformat(value).timestamp() if isinstance(value, str) else -math.inf
     except ValueError:
         return -math.inf
+
+
+def _now_iso(clock: Callable[[], float]) -> str:
+    """The time `clock` reads, as it is stored."""
+    return datetime.fromtimestamp(clock(), UTC).isoformat()
+
+
+async def _meta_row(store: Store, key: str) -> dict[str, Any]:
+    """The JSON object stored under `key`; {} when none is, or it cannot be read."""
+    stored = await store.meta_get(key)
+    try:
+        row = json.loads(stored) if stored is not None else None
+    except ValueError:
+        row = None
+    return row if isinstance(row, dict) else {}
 
 
 class _Paced:
@@ -499,7 +530,7 @@ class GroupCheck:
             return
         if state is None:
             return
-        checked_at = datetime.fromtimestamp(self._clock(), UTC).isoformat()
+        checked_at = _now_iso(self._clock)
         row = {"outside": state.outside, "capped": state.capped, "checked_at": checked_at}
         await self._store.meta_put(_result_key(group), json.dumps(row))
 
@@ -509,7 +540,7 @@ class GroupCheck:
         return {group: await self._state(group) for group in self._cfg.groups()}
 
     async def _state(self, group: str) -> GroupState:
-        row = await self._row(group)
+        row = await _meta_row(self._store, _result_key(group))
         failed = row.get("failed")
         failed = failed if isinstance(failed, str) else ""
         outside = row.get("outside")
@@ -521,19 +552,12 @@ class GroupCheck:
             return replace(UNCHECKED, failed=failed or OVERDUE)
         return GroupState(outside, row.get("capped") is True, failed=failed)
 
-    async def _row(self, group: str) -> dict[str, Any]:
-        stored = await self._store.meta_get(_result_key(group))
-        try:
-            row = json.loads(stored) if stored is not None else None
-        except ValueError:
-            row = None
-        return row if isinstance(row, dict) else {}
-
     async def _failed(self, group: str, why: str) -> None:
         """Store why the latest count failed beside the last count, which stands until
         it is two periods old."""
-        row = {**await self._row(group), "failed": why}
-        await self._store.meta_put(_result_key(group), json.dumps(row))
+        key = _result_key(group)
+        row = {**await _meta_row(self._store, key), "failed": why}
+        await self._store.meta_put(key, json.dumps(row))
 
     async def _count(self, group: str, lease: str, request_id: str) -> GroupState | None:
         """The group's count; None when another replica took the period's lease, which
@@ -544,19 +568,35 @@ class GroupCheck:
         full = [p for p in people if not (p.is_guest or p.is_bot or p.deactivated or p.external)]
         emails = [_verified(p) for p in full]
         outside = emails.count("")
-        pending = _chunks([email for email in emails if email])
         paced = _Paced(self._store, lease, self._holder, self._sleep)
-        while pending and outside < OUTSIDE_CAP:
+
+        async def in_group(chunk: Sequence[str]) -> bool | None:
+            """Whether every one of `chunk` is in the group; None once the lease is lost."""
             if not await paced.turn():
                 return None
+            return await self._loom.members_in(group, chunk, request_id=request_id)
+
+        pending = _chunks([email for email in emails if email])
+        while pending and outside < OUTSIDE_CAP:
             chunk = pending.pop()
-            if await self._loom.members_in(group, chunk, request_id=request_id):
-                continue
-            if len(chunk) == 1:
+            held = await in_group(chunk)
+            # Narrow a list with someone outside to one such person. A first half with
+            # no one outside leaves them in the second, which is split with no call of
+            # its own; a person it leaves alone is asked about before being counted.
+            while held is False and len(chunk) > 1:
+                half = len(chunk) // 2
+                first, second = chunk[:half], chunk[half:]
+                held = await in_group(first)
+                if held is False:
+                    pending.append(second)  # asked about once `first` is narrowed
+                    chunk = first
+                elif held:
+                    chunk = second
+                    held = await in_group(second) if len(second) == 1 else False
+            if held is None:
+                return None
+            if not held:
                 outside += 1
-                continue
-            half = len(chunk) // 2
-            pending += [chunk[half:], chunk[:half]]
         return GroupState(min(outside, OUTSIDE_CAP), capped=outside >= OUTSIDE_CAP)
 
 
@@ -626,7 +666,7 @@ class MapCheck:
                 listed.append(conversation)
             else:
                 found.pop(conversation, None)
-        now = datetime.fromtimestamp(self._clock(), UTC).isoformat()
+        now = _now_iso(self._clock)
         await self._put(now, found | dict.fromkeys(listed, now))
 
     async def public(self) -> list[str]:
@@ -648,12 +688,7 @@ class MapCheck:
     async def _stored(self) -> tuple[str, dict[str, str]]:
         """When the latest read ended, and every conversation stored as public, whichever
         map listed it, with when a read last listed it."""
-        stored = await self._store.meta_get(_MAP_KEY)
-        try:
-            row = json.loads(stored) if stored is not None else None
-        except ValueError:
-            row = None
-        row = row if isinstance(row, dict) else {}
+        row = await _meta_row(self._store, _MAP_KEY)
         read_at, public = row.get("read_at"), row.get("public")
         public = public if isinstance(public, dict) else {}
         return (

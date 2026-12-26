@@ -18,6 +18,7 @@ import asyncpg
 
 from loom_chat_app.store import migration_files
 from loom_chat_app.store.base import (
+    DAILY_LEASE_S,
     POSTED_MAX,
     PROMPT_KEEP,
     REPLAYED,
@@ -247,13 +248,6 @@ UPDATE chat_turns SET state = 'stored', attempts = 0, reason = $2, outcome = '',
     updated_at = now()
 WHERE turn_id = $1 AND state = 'dead'
 RETURNING turn_id
-"""
-
-_CLAIM_DAILY = """
-INSERT INTO chat_app_meta (key, value, updated_at) VALUES ($1, $2, now())
-ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
-WHERE chat_app_meta.updated_at < now() - interval '23 hours'
-RETURNING key
 """
 
 # A key exactly one of any claims made at once writes.
@@ -631,8 +625,7 @@ class PostgresStore:
         return turns, feedback, grants, prompts
 
     async def claim_daily(self, name: str, holder: str) -> bool:
-        async with self._conn() as conn:
-            return await conn.fetchval(_CLAIM_DAILY, name, holder) is not None
+        return await self.meta_lease(name, holder, DAILY_LEASE_S)
 
     async def meta_claim(self, key: str) -> bool:
         async with self._conn() as conn:

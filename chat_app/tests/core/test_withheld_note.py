@@ -24,6 +24,8 @@ pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 THREAD = Target("channel-1", "m1")
 DM = Target.dm("member-1")
 SKIPPED = {"leg": "live:payroll", "state": "skipped", "reason": "audience"}
+# A source fed by a namespace the audience cut, searched only in part.
+PARTIAL = {"leg": "knowledge", "state": "partial", "reason": "audience", "hits": 3}
 
 
 @pytest.mark.parametrize(
@@ -32,8 +34,9 @@ SKIPPED = {"leg": "live:payroll", "state": "skipped", "reason": "audience"}
         {"complete": True, "legs": [], "withheld": {"audience": 2}},
         {"withheld": {"label": 1}},
         {"legs": [SKIPPED]},
+        {"complete": False, "legs": [PARTIAL]},
     ],
-    ids=["audience", "label", "skipped_source"],
+    ids=["audience", "label", "skipped_source", "partly_searched_source"],
 )
 async def test_what_the_audience_left_out_is_told_to_the_asker_beside_the_answer(
     store: Store,

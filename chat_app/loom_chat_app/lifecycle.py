@@ -307,7 +307,8 @@ class Runner:
             except PlatformError as e:
                 logs.warning("members_lookup_failed", turn_id=turn.turn_id, error=e.code)
                 return admission.LOOKUP_FAILED
-            facts = dataclasses.replace(facts, has_guests=any(p.is_guest for p in members))
+            guests = any(p.is_guest for p in audience.readers(members))
+            facts = dataclasses.replace(facts, has_guests=guests)
         res = audience.resolve(
             facts, turn.conversation, cfg=self.cfg.audience, member=member, groups=state.groups
         )
@@ -440,17 +441,17 @@ class Runner:
             vars["omitted"] = inventory.OMITTED
         withheld = audience.withheld_note_due(answer, res)
         if turn.delivery == "asker":
-            await self._deliver(turn, vars, run_id=answer.run_id, withheld=withheld, kind=ctx.kind)
+            noted = await self._deliver(
+                turn, vars, run_id=answer.run_id, withheld=withheld, kind=ctx.kind
+            )
         else:
             target = self.answer_target(turn)
             await self.post(turn, target, "answer", vars, part="answer", run_id=answer.run_id)
-            if withheld:
-                note = "withheld_for_audience"
-                await self.post(turn, target, note, {}, part="note", kind=ctx.kind)
+            noted = withheld and await self._withheld_note(turn, target, kind=ctx.kind)
         if await self.finish(turn, "posted", answer.outcome or "ok", "", run_id=answer.run_id):
             if res.fallback:
                 metrics.AUDIENCE_MAP_FALLBACK.add(1)
-            if withheld:
+            if noted:
                 metrics.WITHHELD_NOTES.add(1)
         # An answer got through: the next misconfiguration alerts the owner again.
         await alerts.release(self.store, "loom_misconfigured")
@@ -463,20 +464,35 @@ class Runner:
         run_id: str,
         withheld: bool,
         kind: ConversationKind,
-    ) -> None:
+    ) -> bool:
         """The answer in the asker's direct conversation, recorded where it landed so a
         resumed turn finds it, the note beside it when due, and the pointer only the
-        asker sees in the conversation."""
+        asker sees in the conversation; whether the note was posted."""
         dm = self.answer_target(turn)
         posted = await self.post(turn, dm, "answer", vars, part="answer", run_id=run_id, place="dm")
+        noted = False
         if posted is not None:
             await self._record_delivery(
                 turn, "asker", dm_conversation=posted.conversation, dm_message_key=posted.key
             )
             if withheld:
                 beside = Target(posted.conversation, posted.key)
-                await self.post(turn, beside, "withheld_for_audience", {}, part="note", place="dm")
+                noted = await self._withheld_note(turn, beside, place="dm")
         await self._pointer(turn, kind)
+        return noted
+
+    async def _withheld_note(
+        self,
+        turn: Turn,
+        target: Target,
+        *,
+        kind: ConversationKind | None = None,
+        place: ir.Place | None = None,
+    ) -> bool:
+        """Tell the asker beside their answer that the audience left out sources they may
+        read (`_aside`); whether it was posted."""
+        entry, failed = "withheld_for_audience", "withheld_note_failed"
+        return await self._aside(turn, target, entry, "note", failed, kind=kind, place=place)
 
     async def _record_delivery(
         self, turn: Turn, delivery: Delivery, *, dm_conversation: str = "", dm_message_key: str = ""
@@ -522,7 +538,32 @@ class Runner:
         await self._pointer(turn, kind)
 
     async def _pointer(self, turn: Turn, kind: ConversationKind | None) -> None:
-        await self.post(turn, _thread(turn), "delivered_pointer", {}, part="pointer", kind=kind)
+        """Point the asker alone at what was posted in their direct conversation
+        (`_aside`)."""
+        target = _thread(turn)
+        await self._aside(turn, target, "delivered_pointer", "pointer", "pointer_failed", kind=kind)
+
+    async def _aside(
+        self,
+        turn: Turn,
+        target: Target,
+        entry: str,
+        part: Part,
+        failed: str,
+        *,
+        kind: ConversationKind | None = None,
+        place: ir.Place | None = None,
+    ) -> bool:
+        """A post that follows the one the asker reads, the answer or a note: the
+        platform refusing it, as when the asker left the conversation meanwhile, is
+        logged as `failed`, and the turn settles from what was posted; whether it was
+        posted."""
+        try:
+            await self.post(turn, target, entry, {}, part=part, kind=kind, place=place)
+        except PlatformError as e:
+            logs.warning(failed, turn_id=turn.turn_id, error=e.code)
+            return False
+        return True
 
     async def _whole_answer(self, req: AskRequest) -> AnswerResult:
         """Loom's answer once its stream ended; nothing before that is posted."""

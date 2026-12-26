@@ -26,6 +26,7 @@ from typing import Any, Literal, TypeVar, cast
 
 from loom_chat_app.store import migration_files
 from loom_chat_app.store.base import (
+    DAILY_LEASE_S,
     POSTED_MAX,
     PROMPT_KEEP,
     REPLAYED,
@@ -232,13 +233,6 @@ UPDATE chat_turns SET state = 'stored', attempts = 0, reason = :reason, outcome 
     updated_at = :now
 WHERE turn_id = :turn_id AND state = 'dead'
 RETURNING turn_id
-"""
-
-_CLAIM_DAILY = """
-INSERT INTO chat_app_meta (key, value, updated_at) VALUES (:name, :holder, :now)
-ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
-WHERE chat_app_meta.updated_at < :cutoff
-RETURNING key
 """
 
 _META_CLAIM = """
@@ -800,16 +794,7 @@ class EmbeddedStore:
         return await self._run(forget)
 
     async def claim_daily(self, name: str, holder: str) -> bool:
-        def claim(db: sqlite3.Connection, now: datetime) -> bool:
-            args = {
-                "name": name,
-                "holder": holder,
-                "now": iso(now),
-                "cutoff": iso(now - timedelta(hours=23)),
-            }
-            return bool(db.execute(_CLAIM_DAILY, args).fetchall())
-
-        return await self._run(claim)
+        return await self.meta_lease(name, holder, DAILY_LEASE_S)
 
     async def meta_claim(self, key: str) -> bool:
         return bool(await self._rows(_META_CLAIM, {"key": key}))

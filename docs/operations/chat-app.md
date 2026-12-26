@@ -289,7 +289,7 @@ audience:
   failed since, a private channel answers the asker alone and a public one reads under
   `everyone`. `audience.public_while_incomplete: keep` reads a public channel under the
   group even then, which widens what its answers may cite to the group's reach. A count
-  makes one membership check every 3 seconds after its first 20, about 18 for each
+  makes one membership check every 3 seconds after its first 20, 9 to 18 for each
   person outside, so a large workspace takes minutes to count and leaves the turns most
   of the bot's checks.
 - `identity.owner_contact`, the platform user id of the app's owner, is required once an
@@ -308,7 +308,8 @@ email flags come from the workspace's directory, which each replica reads every
 `audience.group_check_s` and serves for up to two periods. It reads a directory of at
 most 200,000 people: past that the read logs `directory_read_failed` with
 `too_many_people` and is tried again a period later, no group is ever counted, and the
-groups' answers narrow as for a group with someone outside. The `slack` adapter reads
+groups' answers narrow as for a group with someone outside; a read that lists no one
+logs it with `no_people` and is tried again a minute later. The `slack` adapter reads
 1,000 people a call, and the platform allows that call about 20 times a minute for the
 app in a workspace, shared by every replica: 200,000 people take one replica's read 10
 minutes, so keep `audience.group_check_s` above that times the replicas. While no directory

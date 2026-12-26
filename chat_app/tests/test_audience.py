@@ -206,7 +206,10 @@ def test_the_echo_must_name_the_audience_and_no_namespace_outside_the_set(
         ({"withheld": {"trimmed": 4, "audience": 0}}, False),
         ({"withheld": {"audience": True}}, False),
         ({"legs": [{"leg": "knowledge", "state": "skipped", "reason": "audience"}]}, True),
+        # A source fed by a namespace the audience cut reads partly searched.
+        ({"legs": [{"leg": "knowledge", "state": "partial", "reason": "audience"}]}, True),
         ({"legs": [{"leg": "knowledge", "state": "skipped", "reason": "budget"}]}, False),
+        ({"legs": [{"leg": "knowledge", "state": "partial", "reason": "timeout"}]}, False),
     ],
 )
 def test_the_withheld_note_is_due_when_the_audience_left_out_what_the_asker_may_read(
@@ -316,6 +319,25 @@ async def test_a_failed_lookup_fails_the_check_and_is_never_kept(
     assert await check.check(REF, "group:eng", request_id="chat-3") == OK
 
 
+@pytest.mark.parametrize("listed", [[], ["app-bot", "gone"]], ids=["no_one", "no_reader"])
+async def test_a_conversation_listed_with_no_reader_fails_the_check_and_is_never_kept(
+    private_channel: MemoryPlatform,
+    fake_loom: FakeLoom,
+    loom_client: LoomClient,
+    listed: list[str],
+) -> None:
+    fake_loom.members["group:eng"] = {"ana@example.com", "bo@example.com"}
+    members = private_channel.members_of["channel-1"]
+    private_channel.members_of["channel-1"] = listed
+    check = checker(private_channel, loom_client, Clock())
+    # The asker is a member: a list with no reader is no answer, never a group all in.
+    unread = MemberResult(False, "platform_failed")
+    assert await check.check(REF, "group:eng", request_id="chat-1") == unread
+    assert fake_loom.members_asked == []
+    private_channel.members_of["channel-1"] = members
+    assert await check.check(REF, "group:eng", request_id="chat-2") == OK
+
+
 async def test_a_check_reads_the_members_afresh_so_a_joiner_counts_within_the_cache_time(
     private_channel: MemoryPlatform, fake_loom: FakeLoom, loom_client: LoomClient
 ) -> None:
@@ -344,6 +366,7 @@ async def test_a_large_conversation_is_checked_in_bounded_lists(
     platform.conversations["channel-1"] = ConversationInfo("private", external=False)
     ids = [f"p{i}" for i in range(audience.MEMBERS_IN_CHUNK + 1)]
     platform.members_of["channel-1"] = ids
+    platform.people = {i: member(i) for i in ids}
     fake_loom.members["group:eng"] = {f"{i}@example.com" for i in ids}
     check = checker(platform, loom_client, Clock())
     assert await check.check(REF, "group:eng", request_id="chat-1") == OK
@@ -378,6 +401,7 @@ async def test_the_directory_is_read_once_per_period_and_serves_its_people(
 async def test_a_failed_directory_read_is_tried_again_after_a_wait(
     platform: MemoryPlatform,
 ) -> None:
+    platform.people = {"cy": member("cy")}
     platform.people_error = PlatformError("internal_error", retryable=True)
     clock = Clock()
     directory = audience.Directory(platform, AudienceConfig(), clock=clock)
@@ -396,6 +420,7 @@ async def test_a_failed_directory_read_is_tried_again_after_a_wait(
 async def test_a_directory_read_refused_for_a_fixable_reason_is_tried_again_after_a_wait(
     platform: MemoryPlatform,
 ) -> None:
+    platform.people = {"ana": member("ana")}
     platform.people_error = PlatformError("missing_scope", retryable=False)
     clock = Clock()
     directory = audience.Directory(platform, AudienceConfig(), clock=clock)
@@ -625,6 +650,58 @@ async def test_the_group_count_stops_at_its_cap(
         True,
         f"{audience.OUTSIDE_CAP} or more",
     )
+
+
+@pytest_backend
+async def test_the_count_asks_about_a_second_half_only_when_the_first_holds_someone(
+    platform: MemoryPlatform, fake_loom: FakeLoom, loom_client: LoomClient, store: Store
+) -> None:
+    platform.people = {f"p{i}": member(f"p{i}") for i in range(4)}
+    fake_loom.members["group:staff"] = {"p0@example.com", "p1@example.com", "p2@example.com"}
+    check = group_check(platform, loom_client, store)
+    await check.run(GROUP, request_id="chat-1")
+    # The first half holds no one outside, so the second does: it is split with no call,
+    # and the person it leaves alone is asked about before being counted.
+    asked = [body["persons"] for body in fake_loom.members_asked]
+    emails = [f"p{i}@example.com" for i in range(4)]
+    assert asked == [emails, emails[:2], emails[2:3], emails[3:]]
+    assert await check.states() == {"group:staff": GroupState(1)}
+
+
+@pytest_backend
+async def test_a_person_who_joined_while_the_count_narrowed_to_them_is_not_counted(
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    loom_client: LoomClient,
+    store: Store,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    platform.people = {f"p{i}": member(f"p{i}") for i in range(4)}
+    fake_loom.members["group:staff"] = {"p0@example.com", "p1@example.com", "p2@example.com"}
+    members_in = loom_client.members_in
+
+    async def joined(group: str, persons: list[str], *, request_id: str) -> bool:
+        held = await members_in(group, persons, request_id=request_id)
+        fake_loom.members["group:staff"].add("p3@example.com")  # after the first call
+        return held
+
+    monkeypatch.setattr(loom_client, "members_in", joined)
+    check = group_check(platform, loom_client, store)
+    await check.run(GROUP, request_id="chat-1")
+    assert len(fake_loom.members_asked) == 4
+    assert await check.states() == {"group:staff": GroupState(0)}
+
+
+@pytest_backend
+async def test_a_directory_that_lists_no_one_fails_the_count(
+    platform: MemoryPlatform, fake_loom: FakeLoom, loom_client: LoomClient, store: Store
+) -> None:
+    check = group_check(platform, loom_client, store)
+    await check.run(GROUP, request_id="chat-1")
+    # The asker is a person of the workspace: never an empty directory taken for a
+    # complete group.
+    assert await check.states() == {"group:staff": failed(audience.NO_PEOPLE)}
+    assert fake_loom.members_asked == []
 
 
 @pytest_backend

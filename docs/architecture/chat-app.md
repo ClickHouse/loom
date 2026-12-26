@@ -215,33 +215,36 @@ and that person both read, while every member of the conversation reads it.
 
 **Membership.** For a private channel the map lists, `MembershipCheck` reads who the
 conversation's members are afresh, leaves out bots and deactivated accounts as the
-directory serves them, and asks Loom with the bot's own token whether every one, by
-verified email, is in the group (`identity.members_in`, at most 500 a call). The result
-is kept `audience.membership_cache_s`, so a member who joins or leaves counts within that
-time; a member's flags may be as old as the directory (see below). The members it reads
-are kept as the turn's read of them for guests finds them, so a check reads them once.
-The bot must be registered for the group (`loom bot create --audience-groups`). A guest
+directory serves them (`audience.readers`, which the guest rule reads too: neither reads
+an answer), and asks Loom with the bot's own token whether every one, by verified email,
+is in the group (`identity.members_in`, at most 500 a call). The result is kept
+`audience.membership_cache_s`, so a member who joins or leaves counts within that time;
+a member's flags may be as old as the directory (see below). The members it reads are
+kept as the turn's read of them for guests finds them, so a check reads them once. The
+bot must be registered for the group (`loom bot create --audience-groups`). A guest
 among the members, a member with no verified email, one outside the group, a
 conversation found public, or a check Loom did not answer sends the conversation to the
-next rule; a check the platform did not answer refuses the turn, as a failed read of the
-members does, and a failed check is never kept. Before it posts an answer read under
-the group, the answering pass checks the members again (as kept), and settles `failed`
-with the reason `audience_changed` when they no longer hold. A map entry for a public
+next rule; a check the platform did not answer, or answered with no reader
+(`no_readers`; the asker is one), refuses the turn, as a failed read of the members
+does, and a failed check is never kept. Before it posts an answer read under the group,
+the answering pass checks the members again (as kept), and settles `failed` with the
+reason `audience_changed` when they no longer hold. A map entry for a public
 conversation is never used: anyone may join it. The turn counts `audience_map_fallback`
 when a listed conversation is answered under another rule.
 
 **Groups.** A group `audience.workspace` or `audience.private` names should hold every
 full member of the workspace. Every `audience.group_check_s`, one replica, the holder of
-the period's lease in `chat_app_meta`, reads the platform's directory and counts the full
-members (no guest, bot, deactivated or external account) outside the group, halving each
-list Loom finds someone outside, up to 50; a member with no verified email counts as
-outside. Each outside person costs about 18 calls. After its first 20 calls the count
-makes one every 3 seconds, a third of Loom's default limit of 60 membership checks a
-minute per caller, so the turns' membership checks keep the rest. It renews its lease
-once the directory is read and at each paced call; a count whose lease another replica
-took meanwhile stores nothing, its failure included. A count that fails, the directory's
-read included, stores its reason beside the last count and drops its lease, so the next
-pass of any replica counts again; a directory past the adapter's bound
+the period's lease in `chat_app_meta`, reads the platform's directory and counts the
+full members (no guest, bot, deactivated or external account) outside the group, halving
+each list Loom finds someone outside, up to 50; a member with no verified email counts
+as outside. It asks about a list's first half, and about the second only when the first
+holds someone too, so each outside person costs 9 to 18 calls. After its first 20 calls
+the count makes one every 3 seconds, a third of Loom's default limit of 60 membership
+checks a minute per caller, so the turns' membership checks keep the rest. It renews its
+lease once the directory is read and at each paced call; a count whose lease another
+replica took meanwhile stores nothing, its failure included. A count that fails, the
+directory's read included, stores its reason beside the last count and drops its lease,
+so the next pass of any replica counts again; a directory past the adapter's bound
 (`too_many_people`) keeps the lease, so it is read again a period later. Each group's
 count runs apart from the map's read and from the other groups', so a long map read
 never delays a count. Every replica reads the stored count at each readiness pass. A
@@ -255,22 +258,25 @@ the asker alone.
 **The directory** (`Directory`) holds the workspace's people for a replica's turns and
 its counts. Each readiness pass starts its read once it is `audience.group_check_s` old,
 the first before the replica serves, and a count that finds it that old waits for the
-read and fails when it fails. A read that fails is tried again a minute later, or a
-period later past the adapter's bound (`too_many_people`). A person is served as the last
-read found them while it is under two periods old, so a person's guest, deactivated and
-email flags may be that old. A person it does not hold is looked up alone, eight at a
-time, as the adapter keeps them (600 seconds). A turn with more than eight to look up
-because the directory was never read, or is two periods old, first waits up to 30
-seconds for the read in flight, and a read that lands between its lookups serves the
-rest. With no read landed, a turn with more than 32 to look up fails
-`directory_unread` and refuses with `check_failed`: each lookup spends the platform
-budget every turn's check of its asker needs.
+read and fails when it fails. A read that fails, or lists no one (`no_people`), is tried
+again a minute later, or a period later past the adapter's bound (`too_many_people`). A
+person is served as the last read found them while it is under two periods old, so a
+person's guest, deactivated and email flags may be that old. A person it does not hold
+is looked up alone, eight at a time, as the adapter keeps them (600 seconds). A turn
+with more than eight to look up because the directory was never read, or is two periods
+old, first waits up to 30 seconds for the read in flight, and a read that lands between
+its lookups serves the rest. With no read landed, a turn with more than 32 to look up
+fails `directory_unread` and refuses with `check_failed`: each lookup spends the
+platform budget every turn's check of its asker needs.
 
 **Delivery to the asker.** The answer goes to the asker's direct conversation with the
 app (`Target.dm`), and the turn records where it landed (`dm_conversation`,
 `dm_message_key`) so a resumed turn finds it there. The asker alone sees
 `delivered_pointer` in the question's thread. A note that takes the answer's place, such
-as `unavailable`, goes the same way.
+as `unavailable`, goes the same way. The pointer, and the withheld note beside an
+answer, follow a post that landed: one the platform refuses, as when the asker left the
+conversation meanwhile, is logged (`pointer_failed`, `withheld_note_failed`), and the
+turn settles from what landed.
 
 **What Loom echoes.** The question carries `loom.namespaces` when `loom.namespaces` is
 set. The answer's last event echoes the audience it was read for and the namespaces it
@@ -288,7 +294,8 @@ personal collection and echoes that collection's own name, so no answer that rea
 would be posted.
 
 **What the audience left out.** When the answer's coverage counts items withheld for the
-audience or for a label, or a source skipped for the audience, the asker alone reads
+audience or for a label, or a source skipped or partly searched for the audience, as
+Loom marks a source fed by a namespace the audience cut, the asker alone reads
 `withheld_for_audience` beside the answer: they may read more in a direct message. The
 coverage counts only what the asker may read, so it never tells them of anything they
 could not read.

@@ -130,6 +130,24 @@ async def test_a_guest_in_the_conversation_sends_the_answer_to_the_asker_alone(
     assert "audience" not in fake_loom.options[-1]
 
 
+@pytest.mark.parametrize("gone", [{"deactivated": True}, {"is_bot": True}])
+async def test_a_guest_who_reads_nothing_leaves_the_answer_in_the_conversation(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    gone: dict[str, bool],
+) -> None:
+    # A deactivated account, or a bot, still listed as a member reads no answer: the
+    # rule for guests reads the members the membership check reads.
+    in_channel(platform, "public", "guest-1")
+    platform.people["guest-1"] = member("guest-1", is_guest=True, **gone)
+    done = await mention(store, platform, make_runner())
+    assert (done.state, done.delivery) == ("posted", "thread")
+    assert placed(platform) == [("answer", THREAD, "")]
+    assert fake_loom.options[-1]["audience"] == "everyone"
+
+
 @pytest.mark.parametrize(("kind", "cfg"), [("public", {}), ("private", MAPPED)])
 async def test_a_conversation_whose_members_cannot_be_read_is_refused_before_loom(
     store: Store,

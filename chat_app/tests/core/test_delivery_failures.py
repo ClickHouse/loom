@@ -1,22 +1,26 @@
 """A turn whose answer goes to the asker alone fails there too: every note goes to the
 asker's direct conversation with a pointer only they see, a replica whose lease another
 one took posts nothing, and an answer lost on the way is said lost in the direct
-conversation, never in the conversation asked in."""
+conversation, never in the conversation asked in. A pointer or note the platform refuses
+once the answer landed leaves the turn settled from the answer."""
 
 from __future__ import annotations
 
+import json
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 from conftest import Backend
 from fake_loom import FakeLoom
-from loom_chat_app.adapters.base import ConversationInfo, Target
+from loom_chat_app.adapters.base import ConversationInfo, PlatformError, Target
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
+from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import Store
 
-from core.turns import QUESTION, TTL, both_passes, put, turn
+from core.turns import QUESTION, TTL, both_passes, in_channel, mention, put, turn
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
@@ -102,3 +106,65 @@ async def test_an_answer_lost_on_the_way_is_said_lost_in_the_direct_conversation
     assert (note.payload.entry, note.target, note.metadata["part"]) == ("lost_answer", DM, "note")
     assert (pointer.payload.entry, pointer.private_to) == ("delivered_pointer", "member-1")
     assert in_conversation(platform) == []
+
+
+def refuse_private(
+    platform: MemoryPlatform, monkeypatch: pytest.MonkeyPatch, *, retryable: bool
+) -> None:
+    """Make the platform refuse every message only one person sees, as it does once the
+    asker left the conversation."""
+
+    async def refused(target: Target, user_id: str, payload: ir.Rendered) -> None:
+        raise PlatformError("user_not_in_channel", retryable=retryable)
+
+    monkeypatch.setattr(platform, "post_private", refused)
+
+
+def warned(capsys: pytest.CaptureFixture[str]) -> list[tuple[str, str]]:
+    lines = [json.loads(line) for line in capsys.readouterr().err.splitlines()]
+    return [(line["event"], line.get("error", "")) for line in lines if line["level"] == "warning"]
+
+
+@pytest.mark.parametrize("retryable", [False, True])
+async def test_a_refused_pointer_leaves_the_answer_sent_to_the_asker_posted(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    counted: Counter[str],
+    retryable: bool,
+) -> None:
+    fake_loom.coverage = {"withheld": {"audience": 1}}
+    tid = await asked_in_private(store, platform)
+    refuse_private(platform, monkeypatch, retryable=retryable)
+    await both_passes(store, make_runner())
+    done = await turn(store, tid)
+    assert (done.state, done.outcome, done.reason) == ("posted", "ok", "")
+    answer, note = platform.posts
+    assert (answer.payload.entry, answer.target) == ("answer", DM)
+    assert note.payload.entry == "withheld_for_audience"
+    assert ("pointer_failed", "user_not_in_channel") in warned(capsys)
+    assert counted["WITHHELD_NOTES"] == 1
+    assert len(fake_loom.requests) == 1
+
+
+async def test_a_refused_note_leaves_the_threaded_answer_posted(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    counted: Counter[str],
+) -> None:
+    in_channel(platform, "public")
+    fake_loom.coverage = {"withheld": {"audience": 1}}
+    refuse_private(platform, monkeypatch, retryable=False)
+    done = await mention(store, platform, make_runner())
+    assert (done.state, done.outcome, done.reason) == ("posted", "ok", "")
+    assert [p.payload.entry for p in platform.posts] == ["answer"]
+    assert ("withheld_note_failed", "user_not_in_channel") in warned(capsys)
+    # Counted only when sent.
+    assert counted["WITHHELD_NOTES"] == 0

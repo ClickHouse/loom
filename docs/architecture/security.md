@@ -3796,7 +3796,9 @@ an answer whose echo differs from what the app sent is never posted.
   outside the group, a guest in the conversation, or a group that full members of the
   workspace are outside sends the answer to the asker alone in a direct message, or
   reads it under `everyone`, which admits only what everyone may read: never under the
-  group asked for. A lookup of the conversation's members that fails refuses the turn.
+  group asked for. A lookup of the conversation's members that fails refuses the turn,
+  as does a membership check that finds no reader among them, and a directory read that
+  lists no one fails the group's count: the asker is in both, so neither can be right.
   A group's count is used for two periods of `audience.group_check_s`, as long as the
   directory serves a person for, and past them only while the next count runs and none
   failed since: while counts keep failing, the group falls back as one with someone

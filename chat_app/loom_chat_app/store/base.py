@@ -33,6 +33,9 @@ REPLAYED = "replayed"
 # verifier for a day after a consent link last used it: a link lives an hour at most.
 PROMPT_KEEP = timedelta(days=90)
 VERIFIER_KEEP = timedelta(days=1)
+# The period of a daily job's lease (`claim_daily`): an hour under a day, so each day's
+# run starts no later than the last day's did.
+DAILY_LEASE_S = 23 * 3600
 
 
 def turn_id(platform: str, workspace: str, conversation: str, message_key: str) -> str:
