@@ -27,8 +27,8 @@ from server.erasure.domain.person_hash import hash_prefix
 from server.erasure.domain.scopes import ERASED, SESSION_NAMESPACE_COLUMNS
 from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import removal_markers
-from server.erasure.store.census import _count_deadline
 from server.erasure.store.mutations import (
+    count_deadline,
     count_then_mutate,
     delete_scoped,
     namespaces_of,
@@ -694,7 +694,7 @@ async def count_late_read_receipts(
     else:
         where, params = _reader_receipts(spellings, up_to_recorded=True)
     total = 0
-    with _count_deadline(scope_type):
+    with count_deadline(scope_type):
         for table in RECEIPT_TABLES:
             row = await (ch or _default_client()).query_one(
                 f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {where}",

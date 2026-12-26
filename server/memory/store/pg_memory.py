@@ -516,6 +516,12 @@ class AdmissionContendedError(LoomServerError):
         super().__init__(message, retry_after_s=1)
 
 
+class SourceDeletedError(AdmissionContendedError):
+    """503 — on ClickHouse, a copy of a memory deleted since the copy read it (a status mark,
+    a touch, an unpin). Nothing was written; one that reads its heads again finds none
+    there."""
+
+
 class ContendedBeforeCommitError(AdmissionContendedError):
     """503 — a write that stored no version: a `memory.set` that gave up before its
     commit, at its rounds or its verdict deadline, a `memory.set` or `memory.bulk_set`

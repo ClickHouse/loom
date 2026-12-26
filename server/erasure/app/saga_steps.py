@@ -24,7 +24,7 @@ from collections.abc import (
 )
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, Final
 
 from server.auth import alias_rows, namespace_labels, namespace_rows
 from server.auth.grant_claims import account_change, collections_change, group_change
@@ -82,15 +82,19 @@ from server.erasure.store import steps_living_documents as living_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
+from server.erasure.store import steps_proven as proven_steps
 from server.erasure.store.mutations import (
+    MutationsAhead,
     completed,
     current_doc_filter,
     current_saga,
     doc_filter_scope,
+    find_pending_mutation,
     namespaces_of,
     recorded,
     recorded_at,
     step_scope,
+    step_tag,
     wait_for_saga_mutations,
 )
 from server.erasure.store.predicates import CONSENT_NS, CONSENT_PERSON
@@ -113,6 +117,7 @@ from server.knowledge.domain.attribution_optout import forget_adder
 from server.knowledge.domain.legal_holds import HoldsUnreadable
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.app import (
+    decision_purge,
     entity_key,
     entity_person_erasure,
     graph_write_marks,
@@ -120,6 +125,7 @@ from server.memory.app import (
     run_feedback,
 )
 from server.memory.app.code_links import queue_lease
+from server.memory.domain.lineage import ERASURE_CAUSE
 from server.memory.domain.run_reads import ERASED_KIND
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.observability import budget
@@ -661,6 +667,69 @@ async def _step_scrub_decision_reviews_by_user(org: str, user_id: str) -> int:
     return await ledger_steps.scrub_decision_reviews_by_user(
         org, await folded_spellings(org, user_id)
     )
+
+
+# The identity of a shared proven-query record: agent, user and session `-`.
+_PROVEN_IDENTITY: Final = ("-", "-", "-")
+
+
+async def _step_purge_proven_queries_by_user(org: str, user_id: str) -> int:
+    """The shared proven-query records the user alone wrote, found by the principal their
+    actor names under every spelling the directory ties to them, in ClickHouse's rows and
+    history and in the Postgres authority, as the census counts them
+    (`steps_proven.proven_records`), purged with every version, copy and search row
+    (`decision_purge.purge_keys`, with no lineage). A key another writer also wrote a
+    version at, in either store, stays. A key a purge leaves unconfirmed is purged again
+    once the purge's own mutations, which carry the step's tag, finish, each waited for up
+    to `erasure_mutation_wait_s` (`_own_mutations_waited`). With none of them left, a
+    mutation another writer runs on a purge table holds the rest back (`MutationsAhead`,
+    whose attempt the saga gives back); with none of those either, the step purges once
+    more, then fails, and the saga runs it again, which finds the key by its history."""
+    own = (await proven_steps.proven_records(org, await folded_spellings(org, user_id))).own()
+    every = [(ns, *_PROVEN_IDENTITY, k) for ns, k in sorted(own)]
+    if not every:
+        return 0
+    saga, _ = current_saga()
+    tag = step_tag()
+    left, idle = every, False
+    while True:
+        done = await decision_purge.purge_keys(
+            org,
+            left,
+            identity=_PROVEN_IDENTITY,
+            lineage=False,
+            cause=ERASURE_CAUSE,
+            pass_id=saga,
+            vectors="now",
+            saga=saga,
+            tag=tag,
+        )
+        left = sorted(set(left) - set(done))
+        if not left:
+            return len(every)
+        if await _own_mutations_waited(tag):
+            idle = False
+            continue
+        unconfirmed = f"{len(left)} of {len(every)} proven-query records are not confirmed purged"
+        if await decision_purge.mutations_running():
+            raise MutationsAhead(f"{unconfirmed}: another writer's mutation runs first")
+        if idle:
+            raise RuntimeError(unconfirmed)
+        idle = True
+
+
+async def _own_mutations_waited(tag: str) -> bool:
+    """Whether a mutation carrying the step's `tag` was pending on a purge table; each
+    such table's is waited out (`wait_for_saga_mutations`). Outside a saga a mutation
+    carries no tag, so none is the step's."""
+    if not tag:
+        return False
+    waited = False
+    for table in decision_purge.MUTATION_TABLES:
+        if await find_pending_mutation(table, tag) is not None:
+            await wait_for_saga_mutations(table)
+            waited = True
+    return waited
 
 
 async def _step_scrub_pg_principals_by_user(org: str, user_id: str) -> int:
@@ -2500,6 +2569,10 @@ USER_STEPS: tuple[UserStep, ...] = (
     # deletes ClickHouse's.
     ("pg_tasks.delete", _step_delete_pg_tasks_by_user),
     ("pg_working_memory.delete", pg_steps.delete_pg_working_memory_by_user),
+    # The shared proven-query records the user wrote (agent, user and session `-`), found
+    # by their actor: no step below matches them by user id, and `memory_principals.scrub`
+    # rewrites the actor the step finds them by.
+    ("memory.proven_query_by_actor", _step_purge_proven_queries_by_user),
     ("memory.tombstone", memory_steps.tombstone_memory_by_user),
     # The summaries built from the user's memories, under another identity: retired
     # with the user's rows, before the steps that remove what was derived from either.
