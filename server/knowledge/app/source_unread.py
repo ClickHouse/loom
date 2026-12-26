@@ -137,13 +137,14 @@ def note_kept_out(entry_id: str, address: str) -> None:
 
 
 async def flush(col: Collector, *, listing_id: str, mirror: str) -> Summary:
-    """Record `col`'s complete full listing `listing_id`, `mirror` being where a private
-    entry's copies would be ('' when the source's namespace has none, so no private entry's
-    rows are stored): a sample of the addresses inserted once every live replica runs
-    the table's migration, and each keep-out entry's line dated. A part is truncated when
-    an address it noted is not stored, and leaves out the count of a reason the listing
-    could not note whole (`note_uncounted`). A failed read of the dates is logged and
-    leaves them ''; a failed insert raises, and the caller keeps the summary it had."""
+    """Record `col`'s complete full listing `listing_id`, `mirror` being the mirror the turn
+    wrote the source into ('' for a source the sync does not write into a mirror, whose
+    private part's rows are then not stored): a sample of the addresses inserted once every
+    live replica runs the table's migration, and each keep-out entry's line dated. A part is
+    truncated when an address it noted is not stored, and leaves out the count of a reason
+    the listing could not note whole (`note_uncounted`). A failed read of the dates is
+    logged and leaves them ''; a failed insert raises, and the caller keeps the summary it
+    had."""
     src, now = col.src, utc_now()
     with query_tag(QUERY_TAG):
         shared_rows, private_rows = await _insert(col, listing_id, mirror, now)

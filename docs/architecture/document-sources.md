@@ -369,28 +369,28 @@ robin across the reasons so none crowds out another, goes into
 private part's under its mirror; the rows expire after 30 days. A part is `truncated` when
 an address it noted is not stored: past the sample's bound, in the private part of a source
 with no mirror, or while the rows are not inserted yet (below). The part keeps how many rows
-it stored, and an inspect that reads fewer, once they expired, answers `truncated` too. Each keep-out entry that
-held a document gets one line in its part, at most 200 a part: the entry's id, its date and
-how many documents it held, never an address, a title or the person. The entries are those
-of the source's namespace, whose entries every write of the source applies, also where its
-copies live in the mirror, and the lines are dated from that namespace's entries. A held
-document the turn did not fetch, past the source's or the org's document bound, is not in
-the count.
+it stored, and an inspect that reads fewer, once they expired, answers `truncated` too. Each
+keep-out entry that held a document gets one line in its part, at most 200 a part: the
+entry's id, its date and how many documents it held, never an address, a title or the
+person. The entries are those of the source's namespace, whose entries every write of the
+source applies, also where its copies live in the mirror, and the lines are dated from that
+namespace's entries. A held document the turn did not fetch, past the source's or the org's
+document bound, is not in the count.
 
 An entry is private when every item of its source is a private entry (a source whose copies
 are not shown to every reader of its namespace, live in the mirror, or that reads private
-chat channels: `all_private`); only such a source lists private items. `knowledge.source.list` and
-`knowledge.source.inspect` answer `unread` to a namespace admin alone (`answers`): a
-platform admin sees both parts summed, and any other admin the shared part alone,
-byte-identical whether or not the listing noted private entries, so nothing such an admin
-receives is computed from one. For a source whose every item is private that admin gets
-`private_only: true` with no counts, from the source's configuration and with no read, so
-it is never told that the listing read everything. List and inspect both carry the keep-out
-lines in `items`, and inspect adds the sampled rows, the mirror's rows only to a platform
-admin; no row of a private entry is stored in the source's namespace. Only a platform
-admin's request reads the mirror, once for the progress and the record of every source
-whose sync state lives there (`source_passes.mirror_side`). A failed read answers
-`unread: null` and names `unread_failed` in `degraded`.
+chat channels: `all_private`); only such a source lists private items.
+`knowledge.source.list` and `knowledge.source.inspect` answer `unread` to a namespace admin
+alone (`answers`): a platform admin sees both parts summed, and any other admin the shared
+part alone, byte-identical whether or not the listing noted private entries, so nothing such
+an admin receives is computed from one. For a source whose every item is private that admin
+gets `private_only: true` with no counts, from the source's configuration and with no read,
+so it is never told that the listing read everything. List and inspect both carry the
+keep-out lines in `items`, and inspect adds the sampled rows, the mirror's rows only to a
+platform admin; the source's namespace holds the shared part's rows alone. Only a platform
+admin's request reads the mirror, once for the progress and the record of every source whose
+sync state lives there (`source_passes.mirror_side`). A failed read answers `unread: null`
+and names `unread_failed` in `degraded`.
 
 A native listing counts no copy under `acl_stale`: the access lists its sync reads carry no
 read time of their own, their evidence being the source's listing time, and a recorded
