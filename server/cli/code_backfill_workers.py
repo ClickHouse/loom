@@ -58,8 +58,8 @@ Done = tuple[int, list[str], dict[str, int], str]
 # The batch group whose edge batches a worker reads sequentially: the backfill's second
 # resolution of subclasses, right after the pass's writes from other connections
 SEQUENTIAL_EDGES = "edges-sequential"
-# How a worker ends when the Ctrl-C or SIGTERM that stops the run reaches its process
-# group: `_worker_main`'s 130, the command's own 143, or killed by SIGTERM outside it
+# A worker's exit when a Ctrl-C or SIGTERM stopped it: `_worker_main`'s 130, the
+# command's own 143, or killed by a SIGTERM that landed outside the command
 _INTERRUPTED = (130, TERMINATED_EXIT, -signal.SIGTERM)
 
 
@@ -236,10 +236,12 @@ async def opened(n: int, args: argparse.Namespace, head: str) -> AsyncIterator[W
     On a normal exit their pipes close and each one retires; a worker that exits
     non-zero then (its drain or retirement failed) fails the run, so the caller keeps
     its own durable end inside the block. A cancellation while they retire (a lost
-    lease, or a Ctrl-C or SIGTERM that stops the workers too) still waits for their
-    exits: a worker that failed for its own reason fails the run there too, otherwise
-    the cancellation stands. On an exception or a cancellation in the block the pipes
-    close too, and each worker leaves its batch at once."""
+    lease, or a Ctrl-C or SIGTERM to the process group) still waits for their exits, and
+    stands when each one exited 0 or was interrupted (`_INTERRUPTED`); any other exit
+    fails the run. An interrupted worker may not have drained its writes: one signalled
+    on its own as the lease is lost leaves the run's exit standing all the same, an
+    accepted edge. On an exception or a cancellation in the block the pipes close too,
+    and each worker leaves its batch at once."""
     workers = [_start(i, n, args, head) for i in range(1, n + 1)]
     try:
         for worker in workers:
@@ -256,9 +258,6 @@ async def opened(n: int, args: argparse.Namespace, head: str) -> AsyncIterator[W
     try:
         codes = await _close(workers)
     except asyncio.CancelledError:
-        # Their writes drain as they retire: after a lost lease the run's end stands only if
-        # they all exit 0. A worker an interrupt stopped fails nothing: the Ctrl-C or
-        # SIGTERM reached the run too, which stays interrupted (130 or 143).
         codes = await _close(workers)
         if all(code == 0 or code in _INTERRUPTED for code in codes):
             raise

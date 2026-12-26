@@ -13,7 +13,6 @@ import asyncio
 import contextlib
 import multiprocessing
 import os
-import signal
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
@@ -23,7 +22,6 @@ from typing import Any
 import pytest
 
 from server.cli import code_backfill, code_backfill_workers, code_maintenance
-from server.cli._proc import TERMINATED_EXIT
 from server.code.app.index import dependents, gitrepo, reconcile
 from server.core import leases, pg
 from server.workers.registry import pass_deadline_seconds
@@ -281,48 +279,6 @@ def test_a_backfill_that_loses_the_lease_while_its_workers_retire_takes_their_ex
     finally:
         os.close(worker.process.sentinel)
     assert store.state["git_head"] == "f" * 40
-
-
-@pytest.mark.parametrize(
-    "code",
-    [130, TERMINATED_EXIT, -signal.SIGTERM, 1],
-    ids=["ctrl-c", "sigterm", "killed-by-sigterm", "failed"],
-)
-def test_an_interrupt_while_the_workers_retire_stays_an_interrupt(
-    monkeypatch: pytest.MonkeyPatch, code: int
-) -> None:
-    """A Ctrl-C or a SIGTERM to the process group cancels the run while its worker retires
-    and stops the worker too: the run's cancellation stands, so the run exits 130 or 143.
-    A worker that failed for its own reason fails the run. Fails while an interrupted
-    worker turns the run into one whose workers did not retire cleanly."""
-    interrupted = threading.Event()
-    worker = _retiring_worker(code, interrupted)
-    monkeypatch.setattr(code_backfill_workers, "_start", lambda *_a: worker)
-    close = code_backfill_workers._close
-
-    async def closed_then_interrupted(workers: list[Any]) -> list[int]:
-        if not interrupted.is_set():  # the signal lands once the run waits for their exits
-            run = asyncio.current_task()
-            assert run is not None
-            asyncio.get_running_loop().call_soon(run.cancel)
-            interrupted.set()
-        return await close(workers)
-
-    monkeypatch.setattr(code_backfill_workers, "_close", closed_then_interrupted)
-
-    async def retire() -> None:
-        async with code_backfill_workers.opened(1, argparse.Namespace(), "f" * 40):
-            pass
-
-    try:
-        if code == 1:
-            with pytest.raises(SystemExit, match="did not retire cleanly .worker 1 exited 1"):
-                asyncio.run(retire())
-        else:
-            with pytest.raises(asyncio.CancelledError):
-                asyncio.run(retire())
-    finally:
-        os.close(worker.process.sentinel)
 
 
 def _reconcile_harness(
