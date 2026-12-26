@@ -178,11 +178,13 @@ def _variants(modules: tuple[Topic, ...], terms: set[str]) -> dict[str, set[tupl
     return groups
 
 
-def _rival(module: Topic, subjects: set[tuple[str, str]], phrases: list[tuple[str, str]]) -> bool:
+def _rival(
+    module: Topic, subjects: set[tuple[str, str]], terms: set[str], phrases: list[tuple[str, str]]
+) -> bool:
     """Check the same two words in either order and accept longer names as rivals."""
     if any(left in name and right in name for name in module.rivals for left, right in subjects):
         return True
-    return _declared(module, set(), phrases, set())
+    return _declared(module, terms, phrases, set())
 
 
 def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
@@ -228,7 +230,7 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
         if pair:
             subject = {(_root(words[0]), _root(words[1]))}
             if _variants(modules, terms).keys() - {winner} or any(
-                m.path != winner and _rival(m, subject, phrases) for m in modules
+                m.path != winner and _rival(m, subject, terms, phrases) for m in modules
             ):
                 return ()
         return (winner,)
@@ -247,7 +249,7 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
         owners = {owner for owner, _ in pairs_found}
         for module in modules:
             if module.path != path and (
-                owners & module.owners or _rival(module, pairs_found, phrases)
+                owners & module.owners or _rival(module, pairs_found, terms, phrases)
             ):
                 return ()
         return (path,)

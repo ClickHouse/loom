@@ -509,3 +509,13 @@ def test_a_method_on_a_different_type_is_not_a_compound_name():
     assert _catalog(parser, other).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
     rival = _file("lib/imports.py", _symbol("PacketReaderValid"))
     assert not _catalog(parser, rival).shortlist(query, expected_commit=_HEAD)
+
+
+def test_a_group_of_methods_does_not_hide_a_full_match_in_two_declarations():
+    query = "How does packet validation work over streams?"
+    parser = _packet_methods("lib/decode.py", "validHeader", "validLength", "validChecksum")
+    rival = _file("lib/rpc.py", _symbol("read_packet_stream"), _symbol("write_validation_stream"))
+    assert _catalog(rival).shortlist(query, expected_commit=_HEAD) == ("lib/rpc.py",)
+    assert _catalog(parser).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
+    for rows in ((parser, rival), (rival, parser)):
+        assert not _catalog(*rows).shortlist(query, expected_commit=_HEAD)
