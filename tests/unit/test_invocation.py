@@ -496,7 +496,7 @@ def test_private_work_inside_a_call_drops_only_the_private_spans(monkeypatch):
     provider = TracerProvider()
     monkeypatch.setattr(otel_langfuse.settings, "langfuse_sample_rate", 1.0)
     provider.add_span_processor(
-        otel_langfuse._langfuse_processor_class()(
+        otel_langfuse._LangfuseSpanProcessor(
             SimpleSpanProcessor(exporter), otel_langfuse._LangfuseSpanFilter()
         )
     )

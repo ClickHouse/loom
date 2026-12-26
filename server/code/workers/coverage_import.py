@@ -26,34 +26,30 @@ class CoverageImportPass:
 
 
 async def run_pass() -> CoverageImportPass:
-    # Recorded as every worker pass is: its fetches from the coverage source are spans of
-    # the pass's own trace root.
-    with record_pass("code_coverage_import"):
-        return await _import()
-
-
-async def _import() -> CoverageImportPass:
     from server.code.domain.index.repos import configured_repos
     from server.settings import settings
 
-    wanted = settings.code_coverage_namespace_set()
-    out = CoverageImportPass()
-    # An org that is not active on this cell waits; a shut cell gate takes no entry.
-    refused = await org_registry.work_refused()
-    repos = [
-        cfg
-        for cfg in configured_repos()
-        if cfg.namespace in wanted and org_registry.takes_work(cfg.org, refused)
-    ]
-    if not repos:
-        pass_context.mark_idle()
+    # Recorded as every worker pass is: its fetches from the coverage source are spans of
+    # the pass's own trace root.
+    with record_pass("code_coverage_import"):
+        wanted = settings.code_coverage_namespace_set()
+        out = CoverageImportPass()
+        # An org that is not active on this cell waits; a shut cell gate takes no entry.
+        refused = await org_registry.work_refused()
+        repos = [
+            cfg
+            for cfg in configured_repos()
+            if cfg.namespace in wanted and org_registry.takes_work(cfg.org, refused)
+        ]
+        if not repos:
+            pass_context.mark_idle()
+            return out
+        for cfg in repos:
+            try:
+                if await erasing.being_erased(cfg.org, cfg.namespace):
+                    continue
+                out.results.append(await import_from_settings(cfg.org, cfg.namespace))
+            except Exception as e:  # one namespace's import must not stop the next
+                out.errors.append(f"{cfg.namespace}: {type(e).__name__}: {e}")
+                log.exception("code_coverage_import: %s failed", cfg.namespace)
         return out
-    for cfg in repos:
-        try:
-            if await erasing.being_erased(cfg.org, cfg.namespace):
-                continue
-            out.results.append(await import_from_settings(cfg.org, cfg.namespace))
-        except Exception as e:  # one namespace's import must not stop the next
-            out.errors.append(f"{cfg.namespace}: {type(e).__name__}: {e}")
-            log.exception("code_coverage_import: %s failed", cfg.namespace)
-    return out

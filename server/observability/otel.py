@@ -727,7 +727,7 @@ def set_loom_attributes(
                 # triple: otherwise every conversation would read as one session per
                 # agent, and per-conversation drill-down would be impossible.
                 span.set_attribute("langfuse.session.id", session_id)
-            span.set_attribute("langfuse.trace.tags", [f"org:{org}", f"namespace:{namespace}"])
+            span.set_attribute("langfuse.trace.tags", invocation.trace_tags(org, namespace))
             # Name the trace explicitly: left implicit, a trace whose children
             # arrive before its root gets an empty name.
             span.set_attribute("langfuse.trace.name", op_name)

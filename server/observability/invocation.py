@@ -154,6 +154,12 @@ def enclosing_span() -> Any:
     return _active.get().enclosing
 
 
+def trace_tags(org: str, namespace: str) -> list[str]:
+    """A call's Langfuse trace tags: erasure (`server/erasure/app/backends.py`) finds a
+    tenant's traces by these two `key:value` shapes."""
+    return [f"org:{org}", f"namespace:{namespace}"]
+
+
 def mark_batch_request(auth: Any) -> None:
     """Mark the current span as an MCP batch's request span: Langfuse drops it,
     and it carries the token's org and subject. Its calls may name different
@@ -274,7 +280,7 @@ class OpenCall:
         for span in (self.span, self.outer):
             if span is not None and span.is_recording():
                 span.set_attribute("loom.namespace", namespace)
-                span.set_attribute("langfuse.trace.tags", [f"org:{org}", f"namespace:{namespace}"])
+                span.set_attribute("langfuse.trace.tags", trace_tags(org, namespace))
 
     def end(self, error: BaseException | None) -> None:
         """End the span with the call's outcome; a client that left has none to count."""

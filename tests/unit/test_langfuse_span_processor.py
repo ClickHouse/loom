@@ -73,9 +73,7 @@ def _proc(monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> Any:
     for k, v in defaults.items():
         monkeypatch.setattr(otel_langfuse.settings, k, v, raising=False)
     inner = _RecordingInner()
-    return otel_langfuse._langfuse_processor_class()(
-        inner, otel_langfuse._LangfuseSpanFilter()
-    ), inner
+    return otel_langfuse._LangfuseSpanProcessor(inner, otel_langfuse._LangfuseSpanFilter()), inner
 
 
 def test_infrastructure_spans_are_dropped(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -328,8 +326,7 @@ def test_processor_is_a_real_span_processor_subclass(
     """
     from opentelemetry.sdk.trace import SpanProcessor
 
-    cls = otel_langfuse._langfuse_processor_class()
-    assert issubclass(cls, SpanProcessor)
+    assert issubclass(otel_langfuse._LangfuseSpanProcessor, SpanProcessor)
 
     proc, inner = _proc(monkeypatch)
     # Every hook the SDK may call must resolve, not just the four we wrote.
@@ -454,9 +451,7 @@ def test_no_processor_method_can_fail_a_request(
     }.items():
         monkeypatch.setattr(otel_langfuse.settings, k, v, raising=False)
 
-    proc = otel_langfuse._langfuse_processor_class()(
-        _Hostile(), otel_langfuse._LangfuseSpanFilter()
-    )
+    proc = otel_langfuse._LangfuseSpanProcessor(_Hostile(), otel_langfuse._LangfuseSpanFilter())
     span = _FakeSpan("memory.search")
 
     # Not one of these may raise.
@@ -552,7 +547,7 @@ def test_a_prompt_linked_generation_keeps_its_prompt_tag_after_the_start_stamp(
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(
-        otel_langfuse._langfuse_processor_class()(
+        otel_langfuse._LangfuseSpanProcessor(
             SimpleSpanProcessor(exporter), otel_langfuse._LangfuseSpanFilter()
         )
     )

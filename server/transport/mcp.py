@@ -223,10 +223,15 @@ def _connection_listing(request: Any) -> tuple[dict[str, str | None], str]:
     return listing, resolve_toolset(listing["toolset"], settings.mcp_toolset)
 
 
+# The tools no `Operation` backs whose name a call's span carries. A tuple, not a set: a
+# client's tool name can be any JSON value, an unhashable one included.
+_META_TOOLS = (_LOOM_ACTIVATE_TOOL_NAME, LOOM_OP_TOOL_NAME)
+
+
 def _call_label(params: dict[str, Any]) -> str:
     """A `tools/call` span's label until the call resolves its op (`invocation.name_call`)."""
     name = params.get("name")
-    return name if name in (_LOOM_ACTIVATE_TOOL_NAME, LOOM_OP_TOOL_NAME) else "tools/call"
+    return name if name in _META_TOOLS else "tools/call"
 
 
 def _called_tool(params: dict[str, Any]) -> str:
@@ -235,8 +240,7 @@ def _called_tool(params: dict[str, Any]) -> str:
     name = params.get("name")
     if not isinstance(name, str):
         return ""
-    known = name in TOOLS_BY_NAME or name in (_LOOM_ACTIVATE_TOOL_NAME, LOOM_OP_TOOL_NAME)
-    return name if known else ""
+    return name if name in TOOLS_BY_NAME or name in _META_TOOLS else ""
 
 
 # JSON-RPC errors that refuse a malformed or unsupported request.

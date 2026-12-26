@@ -42,6 +42,15 @@ from tests.unit.test_invocation import grant_consent as grant_consent
 from tests.unit.test_shared_calibration import env as env
 
 _SAMPLED = TraceFlags(TraceFlags.SAMPLED)
+# What an MCP call's root names: its origin and the MCP semantic conventions' attributes.
+_MCP_KEYS = (
+    "loom.root",
+    "mcp.method.name",
+    "gen_ai.operation.name",
+    "gen_ai.tool.name",
+    "jsonrpc.request.id",
+    "mcp.session.id",
+)
 
 
 def _mcp_app(monkeypatch: pytest.MonkeyPatch) -> FastAPI:
@@ -104,16 +113,6 @@ def test_an_mcp_call_carries_the_conventions_mcp_attributes(
         "mcp.session.id": "session-1",
     }
     assert cap.orphans() == []
-
-
-_MCP_KEYS = (
-    "loom.root",
-    "mcp.method.name",
-    "gen_ai.operation.name",
-    "gen_ai.tool.name",
-    "jsonrpc.request.id",
-    "mcp.session.id",
-)
 
 
 def test_an_id_or_session_that_could_carry_text_stays_off_the_root(
@@ -398,13 +397,20 @@ async def test_the_shared_conventions_read_is_one_background_root(
 async def test_a_coverage_import_pass_is_one_worker_root_over_its_fetches(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from server.code.app.index.coverage_import import CoverageImportResult
+    from server.code.domain.index import repos
     from server.code.workers import coverage_import
+    from server.settings import settings
 
-    async def fetched() -> Any:
+    async def fetched(org: str, namespace: str) -> CoverageImportResult:
         await _traced()
-        return coverage_import.CoverageImportPass()
+        return CoverageImportResult(namespace=namespace)
 
-    monkeypatch.setattr(coverage_import, "_import", fetched)
+    monkeypatch.setattr(settings, "code_coverage_namespaces", "code-x")
+    monkeypatch.setattr(
+        repos, "configured_repos", lambda: [SimpleNamespace(org="acme", namespace="code-x")]
+    )
+    monkeypatch.setattr(coverage_import, "import_from_settings", fetched)
     with capture(monkeypatch) as cap:
         await coverage_import.run_pass()
     (root,) = cap.roots()
