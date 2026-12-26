@@ -431,9 +431,8 @@ export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
         if (!l || now - l.ts > MAX_AGE_MS) continue;
         out.oldestMs = out.oldestMs ? Math.min(out.oldestMs, l.ts) : l.ts;
         // A key appended twice (appendLine after a claim moved the file) is one write.
-        const id = `${l.line.srv}|${l.line.tid}|${l.line.key}`;
-        if (seen.has(id)) continue;
-        seen.add(id);
+        if (seen.has(idOf(l))) continue;
+        seen.add(idOf(l));
         out.events += 1;
         out.bytes += l.bytes;
       }
@@ -717,9 +716,10 @@ export function sweepExpiredSpools({ tmp = os.tmpdir(), now = Date.now() } = {})
     for (const { file, st } of ownFilesAnyLinks(tmp, SPOOL_TMP_RE)) {
       if (now - st.mtimeMs >= TMP_STALE_MS) removeFile(file);
     }
-    // Across files: a spool and a claim can hold one write, which is one drop.
+    // Across files: a spool and a claim can hold one write, which is one drop. Spools go
+    // first, so restoring a claim's fresh lines never has trim count a spool's expired ones.
     const counted = new Set();
-    for (const { name, file, st } of ownFiles(tmp, SPOOL_RE, CLAIM_RE)) {
+    for (const { name, file, st } of [...ownFiles(tmp, SPOOL_RE), ...ownFiles(tmp, CLAIM_RE)]) {
       // A young claim (ctime, the rename's) is a live replayer's or trim's: taking it counts its lines twice.
       if (CLAIM_RE.test(name) && !claimStale(st, now)) continue;
       // A file written today can still hold a line a day old.

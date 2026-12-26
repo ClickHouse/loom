@@ -1626,6 +1626,28 @@ test("the sweep counts an expired write that the spool and a stale claim both ho
     assert.equal(spoolBacklog({ tmp, now: later }).drops.expired, 1);
   }));
 
+test("the sweep counts that write once beside a fresh line, also when the claim's name sorts first", () =>
+  inTmp(({ tmp }) => {
+    const now = Date.now();
+    const both = [
+      { key: "old", ts_ms: now - 25 * HOUR },
+      { key: "fresh", ts_ms: now - HOUR },
+    ];
+    const tid = Array.from({ length: 200 }, (_, i) => `t${i}`).find((t) =>
+      /^loom-write-spool-[d-f]/.test(path.basename(spoolFile(tmp, t))),
+    );
+    seed(tmp, both, tid);
+    claimFile(spoolFile(tmp, tid), { kind: "write-spool-claim", ext: ".writes.jsonl", tmp });
+    seed(tmp, both, tid);
+    const later = now + 11 * 60 * 1000;
+    sweepExpiredSpools({ tmp, now: later });
+    assert.equal(spoolBacklog({ tmp, now: later }).drops.expired, 1);
+    assert.deepEqual(
+      lines(tmp, tid).map((l) => l.key),
+      ["fresh"],
+    );
+  }));
+
 test("an append after a failed one that left a fragment starts a new line, and a replay posts it", (t) =>
   inTmp(async ({ tmp }) => {
     const now = Date.now();
