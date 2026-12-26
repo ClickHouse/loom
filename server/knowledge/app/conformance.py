@@ -619,15 +619,27 @@ def qualified(
     digest = spec_digest(src) if digest is None else digest
     if not is_worker_source(src):
         return _native(src.kind, digest), None
+    caps, report, _ = _worker_read(detail, digest)
+    return caps, report
+
+
+def _worker_read(
+    detail: Mapping[str, Any], digest: str
+) -> tuple[Capabilities, QualificationReport | None, str]:
+    """A worker source's words and report for the spec `digest`, as `qualified` answers
+    them, and '' or why no report was read: `no_report` when its sync state holds none,
+    `unreadable` when it holds one this build cannot parse. The one read of the report,
+    for the card and for the proof of `person_listing` alike."""
     raw = detail.get(REPORT_KEY)
     report = parse_report(raw)
     if report is None:
-        return capabilities_from((), None, digest, unreadable=raw is not None), None
+        unread = "no_report" if raw is None else "unreadable"
+        return capabilities_from((), None, digest, unreadable=raw is not None), None, unread
     claimed = [r.word for r in report.results if r.outcome != "not_claimed"]
     caps = capabilities_from(claimed, report, digest)
     if not digest or report.spec_digest != digest:
-        return caps, None
-    return (caps if report.stage == "live" else _pending(caps, claimed)), report
+        return caps, None, ""
+    return (caps if report.stage == "live" else _pending(caps, claimed)), report, ""
 
 
 def kind_person_listing(kind: str) -> PersonListingProof:
@@ -644,15 +656,13 @@ def person_listing_proof(src: KnowledgeSource, detail: Mapping[str, Any]) -> Per
     """Whether `src` proves `person_listing`, with the reason and probe for an admin's
     refusal. A native source answers for its kind (`kind_person_listing`), so a failed
     verdict, which leaves the word undeclared, still names its probe; a worker source
-    answers from the report its sync state holds, read as its card reads it, with
-    `no_report` when it holds none and `unreadable` when it holds one this build cannot
+    answers from the words its card reads (`_worker_read`), with `no_report` when
+    its sync state holds no report and `unreadable` when it holds one this build cannot
     parse, since only a report says which words the spec declares."""
     if not is_worker_source(src):
         return kind_person_listing(src.kind)
-    raw = detail.get(REPORT_KEY)
-    if parse_report(raw) is None:
-        return person_listing_from(False, "no_report" if raw is None else "unreadable", None)
-    return person_listing_of(qualified(src, detail)[0])
+    caps, _, unread = _worker_read(detail, spec_digest(src))
+    return person_listing_from(False, unread, None) if unread else person_listing_of(caps)
 
 
 def contract_recorded(

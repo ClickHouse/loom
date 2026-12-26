@@ -124,7 +124,8 @@ class Mode:
     terms_ceiling: Rung
     admin_choice: Rung | None
     # The unproven words of the cheapest way one rung above the capability ceiling;
-    # () at `index`.
+    # () at `index`, or when the rung above has no set (a copy rung over an unknown
+    # `access`).
     missing: tuple[Word, ...]
 
 
@@ -217,19 +218,23 @@ def check_choice(
     access: str,
 ) -> None:
     """ModeNotBuilt for `delegated`; RungUnproven naming the cheapest alternative's
-    unproven words; RungAboveCeiling when the choice is above `ceiling` (the lower of the
-    capability and terms ceilings) in the order `mode_for` uses: on the ceiling's rung, a
-    longer rolling window or cache TTL than the ceiling's, or none, is above it. A copy
-    rung over an `access` this build does not know names nothing missing, and is above a
-    ceiling that is at most `live`. A kept choice is therefore always provable and
-    computes as itself. With no `ceiling` the words alone are checked."""
+    unproven words; RungAboveCeiling, naming the lower of the two, when the choice is
+    above `ceiling` (the terms ceiling, or the lower of it and the capability ceiling) or
+    above the capability ceiling of `caps` whatever `ceiling` says, in the order
+    `mode_for` uses: on the ceiling's rung, a longer rolling window or cache TTL than the
+    ceiling's, or none, is above it. A copy rung over an `access` this build does not know
+    names nothing missing and is above the capability ceiling, which is at most `live`. A
+    kept choice is therefore always provable and computes as itself. With no `ceiling`
+    the capability ceiling alone bounds the choice."""
     if choice.name not in _RANK:  # a reserved rung on no step of the ladder
         raise ModeNotBuilt(f"{choice.name} is not built")
     missing = _missing(choice.name, held(caps, data_set), team_namespace=team_namespace, access=access)
     if missing:
         raise RungUnproven(choice.name, missing)
-    if ceiling is not None and rung_key(choice) > rung_key(ceiling):
-        raise RungAboveCeiling(choice, ceiling)
+    capability = capability_ceiling(caps, data_set, team_namespace=team_namespace, access=access)
+    bound = capability if ceiling is None else min(ceiling, capability, key=rung_key)
+    if rung_key(choice) > rung_key(bound):
+        raise RungAboveCeiling(choice, bound)
 
 
 QualityTier = Literal[
