@@ -21212,7 +21212,7 @@ in ClickHouse as before.
      `tests/unit/test_bot_flags.py` and `tests/unit/test_doctor_rollback.py` check N's
      side; the mixed-version gate does not check this rule.
 
-872. **An entity address reads its entity record** (no migration; no stored form
+874. **An entity address reads its entity record** (no migration; no stored form
      changes). N answers `knowledge.get` of an `entity:<kind>/<key>` address, alone or
      as an item, with the entity record the reader may read there in `entity_record`
      and the items that mention it in `graph`, and as `found: false` where no record
@@ -21269,7 +21269,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   card the namespace does not hold as `found: false` (`catalog_section_across`, rule 612);
 - each build answers `knowledge.get` of an `entity:` address no record answers as
   `found: false`: this build as an unreadable record, a base build without entity
-  addresses as a missing document (`entity_address_across`, rule 872);
+  addresses as a missing document (`entity_address_across`, rule 874);
 - this build answers a `knowledge.get` whose `items` name two documents with both, in
   the order named, and a base build without `items` refuses it with 422 because it
   needs `source_uri` (`fetch_items_across`, rule 650; a base build with `items` answers
