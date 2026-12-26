@@ -96,6 +96,7 @@ from server.core.label_scope import ItemRef as LabelItem
 from server.core.store import governance_outbox
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.core.vectors.index.classes import CLASS_INDEXES
 from server.erasure.app import (
     label_reach,
     org_delete,
@@ -120,6 +121,7 @@ from server.erasure.store import (
     speaker_items,
     speaker_suppressions,
     steps_held,
+    steps_index_vectors,
     steps_living_documents,
     steps_memory,
     steps_pg,
@@ -601,6 +603,23 @@ async def _link_check(client: _SettingsRecorder) -> None:
         await source_locate.handle_knowledge_source_locate(body)
     assert any("AS whole_hits" in sql for sql, _ in client.sent)
     assert any("DISTINCT source_uri, source_link" in sql for sql, _ in client.sent)
+
+
+async def _conversation_marks(client: _SettingsRecorder) -> None:
+    """A user erasure's mark of the conversation indexes it drops: the namespaces of the
+    user's copies, and the state of a namespace where the user saved a message."""
+    conversations = CLASS_INDEXES["conversations"]
+
+    async def erased_messages(org: str) -> steps_pg.ErasedMessages:
+        return steps_pg.ErasedMessages(saved=[("team", "t-1", "agent", "m-1")], released=[])
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(steps_pg, "erased_messages", erased_messages)
+        await saga_steps._step_mark_conversation_class_vectors_by_user("acme", "ada")
+    index_state.forget(conversations, "acme")  # the fresh read is kept as the org's state
+    # The recorder keeps a statement's first 120 characters, which end before the state
+    # read's table: it is the one statement that selects a slot.
+    assert any(sql.startswith("SELECT namespace, slot, value") for sql, _ in client.sent)
 
 
 async def _speaker_census(client: _SettingsRecorder) -> None:
@@ -2559,6 +2578,33 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", "helpdesk", ["ada", "user:ada"]
     ),
     "group consent listing": lambda c: consent.admin_listing("acme", view=None, limit=10),
+    # The namespaces whose vector index an erasure drops: those holding a row of the
+    # user, and the namespace of an erased session when its conversation graph holds a turn.
+    # Then the partitions of those namespaces it drops.
+    "erased user's index namespaces": lambda c: steps_index_vectors.namespaces_of_user(
+        "acme",
+        "ada",
+        table="loom.conversations_hnsw",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "erased namespaces' index partitions": lambda c: steps_index_vectors.drop_index_by_namespace(
+        "acme",
+        ["team"],
+        table="loom.conversations_hnsw",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "erased session's graph turns": lambda c: steps_index_vectors.holds_session_turns(
+        "acme",
+        "team",
+        "s-1",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The namespaces an erasure that stopped before its drop asked to drop, which a user
+    # or session erasure drops too, and the class state a user erasure marks them by.
+    "erasure's pending index drops": lambda c: index_state.pending_drops(
+        CLASS_INDEXES["conversations"], "acme"
+    ),
+    "erased user's conversation index marks": _conversation_marks,
     "revocation refresh": lambda c: revocation.refresh(),
     "revocation keyed read": lambda c: revocation._read_revocations(["ada-token"]),
     "revocation outright read": lambda c: revocation.revoked_outright("ada-token"),

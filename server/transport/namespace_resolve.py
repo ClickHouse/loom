@@ -10,8 +10,9 @@ elsewhere, so:
   repository's code namespace. The call runs there, and the result says so
   (`namespace_resolved`).
 - `<repository or namespace>@<branch>` names the namespace that indexes that branch of
-  the repository (`resolve_branch`), on HTTP as on MCP. A branch the repository does
-  not index answers UNKNOWN_BRANCH with the branches the caller reads.
+  the repository (`resolve_branch`), on HTTP as on MCP, for a code op and for the ops
+  of `BRANCH_NAMED_OPS`. A branch the repository does not index answers UNKNOWN_BRANCH
+  with the branches the caller reads.
 - A code namespace named with a longer or shorter commit hash than the
   indexed one resolves the same way, when the caller reads exactly one such
   namespace (`revision_matches`).
@@ -35,7 +36,7 @@ import difflib
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from contextvars import ContextVar
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 from server.core.listed_names import quoted_name, shown_name
 
@@ -44,6 +45,20 @@ if TYPE_CHECKING:  # the registry reads are lazy: no import cycle at runtime
     from server.tracker.domain.namespaces import TrackerNamespace
 
 UNKNOWN_NAMESPACE = "UNKNOWN_NAMESPACE"
+
+# The ops besides `code.*` whose `namespace` may name a repository's branch: the vector
+# search method of a code branch is set and read on the namespace that indexes it, which
+# the status labels `<repository>@<branch>`.
+BRANCH_NAMED_OPS: Final = frozenset(
+    {"knowledge.vector_search_set", "knowledge.vector_search_status"}
+)
+
+
+def names_branch(op_name: str) -> bool:
+    """Whether a call of `op_name` may spell its `namespace` `<repository>@<branch>`
+    (`resolve_branch`): a code op, or one of `BRANCH_NAMED_OPS`."""
+    return op_name.startswith("code.") or op_name in BRANCH_NAMED_OPS
+
 
 # the {from, to} of this request's resolution, attached to its result
 RESOLVED: ContextVar[dict[str, str] | None] = ContextVar("loom_namespace_resolved", default=None)
@@ -131,13 +146,13 @@ async def resolve_branch(
     may_read: Callable[[str], Awaitable[tuple[bool, bool]]],
     hidden: Callable[[str], Awaitable[tuple[bool, bool]]],
 ) -> str | None:
-    """The namespace `<repository or namespace>@<branch>` names, for a code call on
-    any transport. None when `name` is not that form, names no configured repository,
-    or the caller reads none of the repository's branches: the gate then refuses it
-    as the namespace it literally is. `@` is not a namespace character
-    (`server.core.naming`), so the form never collides with a name; a configured
-    namespace that does hold one (an operator entry is not checked against the rule)
-    is the name it spells, never a branch.
+    """The namespace `<repository or namespace>@<branch>` names, for a call that may name
+    a branch (`names_branch`) on any transport. None when `name` is not that form, names
+    no configured repository, or the caller reads none of the repository's branches: the
+    gate then refuses it as the namespace it literally is. `@` is not a namespace
+    character (`server.core.naming`), so the form never collides with a name; a
+    configured namespace that does hold one (an operator entry is not checked against the
+    rule) is the name it spells, never a branch.
 
     `may_read(namespace)` is the gate's read check, `(allowed, unverified)`. A branch
     the repository does not index, or that the caller may not read, raises
