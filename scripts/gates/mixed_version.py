@@ -401,11 +401,13 @@ Then it writes from each build and reads from the other, and checks:
   settings, N's in the embedder's tokens), and a lexical `knowledge.search` on either
   build finds the passage near the end of both;
 - a namespace whose `method` row says `ivf`, and that holds an `ivf` row of another
-  class's slot, as a later build that serves `ivf` writes them, is searched by each
-  build as a search that asks for brute force is; each build answers its status, N
-  with a default method for every vector class; and a `brute_force` set through N
-  writes its row over the `ivf` one, after which N-1 still searches by the scan (the
-  base build's checks skipped where it has no vector search method);
+  class's slot, is searched by each build through its clusters, or by the scan on a
+  base build before the migration that stores chunk vectors in the copy alone, with
+  the rows a search that asks for brute force returns; each build answers its status,
+  N with a default method for every vector class; and a `brute_force` set through N
+  writes its row over the `ivf` one, after which N-1 searches by the scan within one
+  method state cache period (the base build's checks skipped where it has no vector
+  search method);
 - a row link of a pair of entities that N-1 inserts, and then deletes by
   making its row `high` over one of them, enters and leaves the `by_fact`
   projection N's migration put on `loom.entity_edge_rows`;
@@ -6979,20 +6981,28 @@ class Scenario:
             )
 
     def vector_methods_across(self) -> None:
-        """A namespace's `method` row of `ivf`, and an `ivf` row of a code slot in it, as
-        a later build that serves `ivf` writes them, in an org of its own so that no
-        build holds its state from before the rows. Each build reads a method it does
-        not serve as the scan: a search returns what one that asks for brute force
-        returns. Each answers the namespace's status: N one block per vector class with
-        its default, and the documents namespace-wide scope configured `ivf` by its
-        override, in a phase of an `ivf` build; a base build that predates the blocks
-        its flat `brute_force` method. A `brute_force` set through N writes the class's
-        scan over `ivf`, which a base build that compares the request with `hnsw` alone
-        would answer as no change, and the base build then searches by the scan. A search
-        that sends `brute_force` names `brute_force` in `vector_methods` on either build,
-        whatever scan ranked it. A base build with no vector search method is checked for
-        nothing here."""
+        """A namespace's `method` row of `ivf`, and an `ivf` row of a code slot in it,
+        which no build serves for code, in an org of its own so that no build holds its
+        state from before the rows. A build whose tree carries the migration that stores
+        chunk vectors in the coded copy alone (`vector_copy.VECTORS_IN_COPY_MIGRATION`)
+        reads the namespace through its clusters, the whole copy as one cluster while no
+        `ivf` build has run, and names `ivf` in `vector_methods`. An earlier base build
+        scans it: one without the centroids' migration serves no `ivf`, and one with it
+        reads the clusters only once an index worker pass has filled the copy and
+        written its `ready` row, and the builds run no workers before `one_leader`.
+        Either way a search returns what one that asks for brute force returns. Each
+        answers the namespace's status: N one block per vector class with its default,
+        and the documents namespace-wide scope configured `ivf` by its override, in a
+        phase of an `ivf` build; a base build that predates the blocks its flat
+        `brute_force` method. A `brute_force` set through N writes the class's scan over
+        `ivf`, which a base build that compares the request with `hnsw` alone would
+        answer as no change, and the base build searches by the scan once the method
+        state it read before the set has aged out of its cache (`STATE_CACHE_SECONDS`).
+        A search that sends `brute_force` names `brute_force` in `vector_methods` on
+        either build, whatever scan ranked it. A base build with no vector search method
+        is checked for nothing here."""
         from server.core.vectors.index.classes import VECTOR_CLASSES
+        from server.core.vectors.index.domain import STATE_CACHE_SECONDS
 
         org = f"mixed-methods-{uuid.uuid4().hex[:8]}"
         scope = {"org": org, "namespace": "mixed-methods"}
@@ -7055,12 +7065,18 @@ class Scenario:
             )
             served = answered(label, "knowledge.search", search)
             exact = answered(label, "knowledge.search", {**search, "brute_force": True})
+            # A tree with the migration that stores chunk vectors in the copy alone reads
+            # a new `ivf` namespace through its clusters.
+            migrations = self.builds[label].tree / "schemas" / "migrations"
+            clustered = any(migrations.glob("*_chunk_vectors_in_copy.sql"))
+            method = "ivf" if clustered else "brute_force"
             self.check(
                 bool(hits(served))
                 and hits(served) == hits(exact)
-                and (served or {}).get("vector_methods") == ["brute_force"]
+                and (served or {}).get("vector_methods") == [method]
                 and (exact or {}).get("vector_methods") == ["brute_force"],
-                f"{label} searches a namespace whose stored method is ivf by the scan",
+                f"{label} searches a namespace whose stored method is ivf "
+                + ("through its clusters" if clustered else "by the scan"),
             )
             scans[label] = hits(exact)
         changed = answered("N", "knowledge.vector_search_set", {**scope, "method": "brute_force"})
@@ -7075,7 +7091,13 @@ class Scenario:
             "N writes a brute_force set over a stored ivf as the class's scan",
         )
         if "N-1" in scans:
+            # N-1 serves the method state it read before the set until its cache ages out;
+            # 5 s more for the search that reads the state again.
+            deadline = time.monotonic() + STATE_CACHE_SECONDS + 5
             after = answered("N-1", "knowledge.search", search)
+            while (after or {}).get("vector_methods") == ["ivf"] and time.monotonic() < deadline:
+                time.sleep(2)
+                after = answered("N-1", "knowledge.search", search)
             self.check(
                 bool(hits(after))
                 and hits(after) == scans["N-1"]

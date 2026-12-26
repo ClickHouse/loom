@@ -5931,3 +5931,135 @@ def test_a_default_answer_set_waits_for_the_fleet(
     sent.clear()
     scenario.answer_defaults_across()
     assert sent == []
+
+
+_METHOD_HITS: Final = [{"source_uri": "gate://methods/3", "distance": 0.56}]
+_STRAY_HITS: Final = [{"source_uri": "gate://methods/1", "distance": 0.61}]
+
+
+class _MethodBuild:
+    """A build of the vector methods case. Its tree carries the migration that stores
+    chunk vectors in the copy alone when `carries`; it reads the stored `ivf` row through
+    the clusters when `clusters`, else by the scan, and by the scan `lag` seconds after
+    N's `brute_force` set, as its cached method state ages out (never when `lag` is
+    None). Its clustered read returns a row brute force does not when `stray`. Its status
+    holds a block per vector class when `blocks`, else a base build's flat method."""
+
+    def __init__(
+        self,
+        tree: Path,
+        clock: ManualClock,
+        sets: list[float],
+        *,
+        carries: bool,
+        clusters: bool,
+        lag: float | None = 0.0,
+        blocks: bool = True,
+        stray: bool = False,
+    ) -> None:
+        (tree / "schemas" / "migrations").mkdir(parents=True)
+        if carries:
+            (tree / "schemas" / "migrations" / _VECTORS_IN_COPY).write_text("SELECT 1;\n")
+        self.tree, self.clock, self.sets = tree, clock, sets
+        self.clusters, self.lag, self.blocks, self.stray = clusters, lag, blocks, stray
+        self.searched_at: list[float] = []
+
+    def _status(self) -> dict[str, Any]:
+        from server.core.vectors.index.classes import VECTOR_CLASSES
+
+        if not self.blocks:
+            return {"method": "brute_force"}
+        whole = {"scope": "", "configured": "ivf", "source": "override", "phase": "queued"}
+        return {
+            "classes": [
+                {"vector_class": c, "scopes": [whole] if c == "documents" else []}
+                for c in VECTOR_CLASSES
+            ]
+        }
+
+    def _method(self) -> str:
+        if self.sets and self.lag is not None and self.clock.t >= self.sets[0] + self.lag:
+            return "brute_force"
+        return "ivf" if self.clusters else "brute_force"
+
+    def call(self, _token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        assert body["namespace"] == "mixed-methods"
+        if op == "knowledge.bulk_add":
+            return {"written": [e["source_uri"] for e in body["entries"]]}
+        if op == "knowledge.vector_search_status":
+            return self._status()
+        if op == "knowledge.vector_search_set":
+            self.sets.append(self.clock.t)
+            return {"changed": True}
+        assert op == "knowledge.search"
+        self.searched_at.append(self.clock.t)
+        method = "brute_force" if body.get("brute_force") else self._method()
+        hits = _STRAY_HITS if self.stray and method == "ivf" else _METHOD_HITS
+        return {"results": hits, "vector_methods": [method]}
+
+
+_N_1_CLUSTERS: Final = "N-1 searches a namespace whose stored method is ivf through its clusters"
+_N_1_SCAN: Final = "N-1 searches a namespace whose stored method is ivf by the scan"
+_N_CLUSTERS: Final = "N searches a namespace whose stored method is ivf through its clusters"
+_N_1_AFTER: Final = "N-1 searches by the scan after N's brute_force set"
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "failures"),
+    [
+        # Both builds serve `ivf`: clusters before the set, the scan once N-1's cache ages.
+        pytest.param({"carries": True, "clusters": True, "lag": 30.0}, {}, [], id="both-ivf"),
+        pytest.param(
+            {"carries": False, "clusters": False, "blocks": False}, {}, [], id="base-scans"
+        ),
+        pytest.param({"carries": False, "clusters": False}, {}, [], id="base-blocks-scans"),
+        pytest.param(
+            {"carries": True, "clusters": False}, {}, [_N_1_CLUSTERS], id="base-scans-ivf"
+        ),
+        pytest.param({"carries": False, "clusters": True}, {}, [_N_1_SCAN], id="base-ivf-unserved"),
+        pytest.param(
+            {"carries": True, "clusters": True}, {"clusters": False}, [_N_CLUSTERS], id="n-scans"
+        ),
+        pytest.param(
+            {"carries": True, "clusters": True}, {"stray": True}, [_N_CLUSTERS], id="n-other-rows"
+        ),
+        pytest.param(
+            {"carries": True, "clusters": True, "lag": None}, {}, [_N_1_AFTER], id="base-stays"
+        ),
+    ],
+)
+def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    base: dict[str, Any],
+    head: dict[str, Any],
+    failures: list[str],
+) -> None:
+    """Fails when a build whose tree carries the migration that stores chunk vectors in
+    the copy alone searches a stored `ivf` namespace other than through its clusters,
+    when an earlier build does not scan it, when either ranks other rows than a brute
+    force search, or when N-1 still reads the clusters one state cache period after N's
+    `brute_force` set. N-1 is searched again until its cache ages out."""
+    from server.core.vectors.index.domain import STATE_CACHE_SECONDS
+
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_k: "token")
+    monkeypatch.setattr(
+        mixed_version,
+        "sql",
+        lambda _port, query, _params: "codes_first" if "argMax" in query else "",
+    )
+    sets: list[float] = []
+    old = _MethodBuild(tmp_path / "base", clock, sets, **base)
+    new = _MethodBuild(
+        tmp_path / "head", clock, sets, **{"carries": True, "clusters": True, **head}
+    )
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.vector_methods_across()
+    assert scenario.failures == failures
+    # The poll sleeps 2 s after a deadline check that passed.
+    assert clock.t <= STATE_CACHE_SECONDS + 5 + 2
+    if base.get("lag"):
+        # N-1 is searched again until it names the scan, and no more.
+        assert old.searched_at[-1] == sets[0] + base["lag"]
