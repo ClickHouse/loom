@@ -133,6 +133,8 @@ class SearchContext:
     stale_dropped: int = 0
     # A full page can lose its last name with no replacement in the tail.
     name_rejected: bool = False
+    # The relevance order changed on the head read.
+    name_demoted: bool = False
     # Rows replacing a stale name or losing their own priority after a tag
     # change. They can still fill a vacancy as ordinary results.
     named_replacements: set[int] = field(default_factory=set)

@@ -494,7 +494,7 @@ async def _parked_slice(
             same_parked_scope=same_scope,
             reviewed_only=reviewed_only,
         )
-        settled_first.demote_names(input, current)
+        current, _ = settled_first.demote_names(input, current)
         current_ids = {id(h) for h in current}
         for (at, _), is_stale, is_withheld, hit in zip(
             window, stale, definitions_withheld, refreshed, strict=True
@@ -660,7 +660,10 @@ async def _current_hits(
     input = ctx.input
     await flag_upstream(input, hits, move=True)
     checked = await attach_search_guidance(input, hits, replacing_name=replacing_name)
-    ctx.named_replacements.update(settled_first.demote_names(input, checked))
+    checked, demoted = settled_first.demote_names(input, checked)
+    if demoted:
+        ctx.name_demoted = True
+        ctx.named_replacements.update(demoted)
     mark_not_current(checked, caller)
     return checked
 

@@ -277,10 +277,7 @@ def _floor_exempt(h: Any, *, chosen: bool = False) -> bool:
     # A row that carries the query's identifier verbatim (a known compound, or the planner's
     # identifier lift) is not semantic noise however low its cosine — the floor is a
     # statement about cosine.
-    return (
-        bool(comps.get("compound_match") or comps.get("named_match"))
-        or float(comps.get("identifier_match") or 0.0) >= 1.0
-    )
+    return bool(comps.get("compound_match")) or float(comps.get("identifier_match") or 0.0) >= 1.0
 
 
 def keep_one_hint(hits: list[Any], actual_work: dict[str, Any]) -> list[Any]:
@@ -350,7 +347,19 @@ def _apply_min_similarity_floor(
         return hits
     # A row the recency re-rank ordered or the backfill added answers "the newest in scope";
     # the floor does not judge it.
-    kept = [h for h in hits if (1.0 - h.distance) >= floor or _floor_exempt(h, chosen=chosen)]
+    kept, weak = [], []
+    for hit in hits:
+        similarity = 1.0 - hit.distance
+        if similarity >= floor or _floor_exempt(hit, chosen=chosen):
+            kept.append(hit)
+        elif not chosen and (getattr(hit, "score_components", None) or {}).get("named_match"):
+            # Only the name clears the floor. The current row can lose
+            # that priority after ranking, even on a saved page.
+            if isinstance(hit, _MemorySearchHit):
+                hit._named_floor = mode if top_k > 0 and similarity > 0 else "drop"
+            kept.append(hit)
+        elif similarity > 0:
+            weak.append(hit)
     dropped = len(hits) - len(kept)
     if top_k <= 0 or dropped == 0:
         if dropped > 0:
@@ -379,18 +388,8 @@ def _apply_min_similarity_floor(
     # pure noise and never filled.
     # Exempt rows already have a slot. Admitting one twice would also erase
     # the original excerpt in ids_only mode.
-    fillers = [
-        h for h in hits if 0.0 < (1.0 - h.distance) < floor and not _floor_exempt(h, chosen=chosen)
-    ][:fill_budget]
-    for h in fillers:
-        comps = getattr(h, "score_components", None)
-        if isinstance(comps, dict):
-            comps["below_floor"] = 1.0
-        if mode == "ids_only":
-            try:
-                h.content_excerpt = ""
-            except Exception:  # noqa: BLE001 — a frozen test double stays as is
-                pass
+    fillers = weak[:fill_budget]
+    mark_below_floor(fillers, mode)
     log.info(
         "memory.search: %d/%d hit(s) below similarity floor %.3f kept as "
         "fill for requested top_k=%d",
@@ -400,3 +399,16 @@ def _apply_min_similarity_floor(
         top_k,
     )
     return kept + fillers
+
+
+def mark_below_floor(hits: list[Any], mode: str) -> None:
+    """Mark weak results and withhold their bodies when only ids were requested."""
+    for h in hits:
+        comps = getattr(h, "score_components", None)
+        if isinstance(comps, dict):
+            comps["below_floor"] = 1.0
+        if mode == "ids_only":
+            try:
+                h.content_excerpt = ""
+            except Exception:  # noqa: BLE001 — a frozen test double stays as is
+                pass

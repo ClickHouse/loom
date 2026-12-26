@@ -149,6 +149,8 @@ def parked_row(hit: Any) -> dict[str, Any]:
             out["score_components"] = marks
     if basis := getattr(hit, "_named_basis", ""):
         out["named_basis"] = basis
+    if floor := getattr(hit, "_named_floor", ""):
+        out["named_floor"] = floor
     if out["code_state"] == UNLINKED:
         out["code_state"] = ""
     if getattr(hit, "_row_identity", None) is not None:
@@ -198,6 +200,7 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
     chunk_typed = bool(r.pop("chunk_typed", False))
     digest = str(r.pop("guidance_content_sha256", "") or "")
     basis = str(r.pop("named_basis", "") or "")
+    floor = str(r.pop("named_floor", "") or "")
     try:
         hit = _MemorySearchHit.model_validate(r)
     except Exception as exc:  # noqa: BLE001 — a row this build cannot read is skipped
@@ -216,6 +219,7 @@ def unparked(row: dict[str, Any]) -> _MemorySearchHit | None:
     hit._chunk_typed = chunk_typed
     hit._guidance_content_sha256 = digest
     hit._named_basis = basis
+    hit._named_floor = floor
     if unlinked(hit):
         hit.code_state = UNLINKED
     return hit

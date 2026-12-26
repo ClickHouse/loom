@@ -829,6 +829,8 @@ class _MemorySearchHit(
     _row_version: int = 0
     # A continuation can have a different query from the one that ranked this row.
     _named_basis: str = ""
+    # How the original floor would treat this row without the name match.
+    _named_floor: str = ""
     # A chunk made into its row's hit shows the chunk's type, not the row's.
     _chunk_typed: bool = False
     # Private: for a hit whose text repeats other rows, whether one of them is an `external`

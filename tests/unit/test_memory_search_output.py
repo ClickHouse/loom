@@ -1766,6 +1766,103 @@ async def test_a_replacement_also_checks_the_current_tags(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("mode", ["drop", "ids_only", "readmit"])
+@pytest.mark.parametrize("cut", [0, 1, 2])
+@pytest.mark.parametrize("explain", [False, True])
+@pytest.mark.parametrize("similarity", [0.10, 0.0])
+async def test_a_demoted_name_loses_its_floor_exemption(
+    world: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    cut: int,
+    explain: bool,
+    similarity: float,
+) -> None:
+    monkeypatch.setattr(settings, "memory_search_min_similarity", 0.25)
+    key = "accounts/review"
+    _hold(world, **{key: (HERE,)})
+    (match,) = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        replace(
+            match,
+            status="active",
+            content_sha256="a" * 64,
+            distance=1 - similarity,
+            rank_score=similarity,
+        )
+    ]
+    world.heads[key] = {"content_sha256": "a" * 64}
+    asked = _asked(query=key, top_k=1, demote_tags=["noise"], floor_mode=mode, explain=explain)
+    for _ in range(cut):
+        before = await handler.handle_memory_search_op(asked)
+        assert _keys(before) == [key]
+        assert before.results[0].content_excerpt == match.content_excerpt
+        assert "named_floor" not in before.results[0].model_dump()
+        park = search_pages.memory_search_parker(before, None, asked)
+        call = await park([before.results[0].model_dump()], 0)
+        assert call is not None
+        asked = _asked(page=str(call.arguments["page"]), top_k=1, query="continue")
+    world.heads[key].update(version=2, tags=[HERE, "noise"])
+    out = await handler.handle_memory_search_op(asked)
+    if mode == "drop" or not similarity:
+        assert _keys(out) == []
+    else:
+        assert _keys(out) == [key]
+        (hit,) = out.results
+        assert not hit.score_components.get("named_match")
+        assert hit.score_components.get("below_floor")
+        assert hit.content_excerpt == ("" if mode == "ids_only" else match.content_excerpt)
+    assert not out.next_page
+
+
+@pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("size", [1, 2])
+@pytest.mark.parametrize("mode", ["drop", "ids_only", "readmit"])
+@pytest.mark.parametrize("similarity", [0.10, 0.26])
+async def test_a_demoted_name_cannot_force_abstention(
+    world: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, size: int, mode: str, similarity: float
+) -> None:
+    monkeypatch.setattr(settings, "memory_search_min_similarity", 0.20)
+    key = "accounts/review"
+    _hold(world, **{key: (HERE,), "guide": (HERE,)})
+    match, guide = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        replace(
+            match,
+            status="active",
+            content_sha256="a" * 64,
+            distance=1 - similarity,
+            rank_score=similarity,
+        ),
+        replace(
+            guide,
+            status="active",
+            content_sha256="b" * 64,
+            content_excerpt="Check the daily receipts.",
+        ),
+    ]
+    world.heads[key] = {"content_sha256": "a" * 64, "version": 2, "tags": [HERE, "noise"]}
+    world.heads["guide"] = {"content_sha256": "b" * 64}
+    asked = _asked(query=key, top_k=size, demote_tags=["noise"], floor_mode=mode, paging=True)
+    out = await handler.handle_memory_search_op(asked)
+    rejected = similarity < 0.2 and mode == "drop"
+    expected = ["guide"] if rejected else ["guide", key]
+    assert _keys(out) == expected[:size]
+    assert not out.abstain, out.abstain_reason
+    assert not out.abstain_code
+    assert out.retrieval_risk == "low"
+    if len(expected) > size:
+        assert out.next_page
+        out = await handler.handle_memory_search_op(_asked(page=out.next_page, top_k=size))
+        assert _keys(out) == [key]
+    assert not out.next_page
+    if not rejected:
+        hit = out.results[-1]
+        assert bool(hit.score_components.get("below_floor")) == (similarity < 0.20)
+        assert bool(hit.content_excerpt) == (similarity >= 0.20 or mode != "ids_only")
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("size", [1, 2])
 @pytest.mark.parametrize("guide", [True, False])
 @pytest.mark.parametrize("similarity", [0.9, 0.62])

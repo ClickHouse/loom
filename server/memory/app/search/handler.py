@@ -581,10 +581,15 @@ async def _verdict(
     if type_check.asked(ctx.input):
         final_hits = type_check.keep_stamped(ctx, final_hits)
     guidance_dropped = guidance_dropped or len(final_hits) < served
-    if guidance_dropped:
-        # A row that only gave its place to a settled one still answers the query.
+    if guidance_dropped or ctx.name_demoted:
+        # A settled row's substitute does not change relevance. A tag
+        # demotion does, so the displaced row no longer leads the verdict.
         calibration, abstain_verdict = await _verdict_after_guidance(
-            ctx, run, verdict_hits, [*final_hits, *cut], evidence_support_count
+            ctx,
+            run,
+            verdict_hits,
+            final_hits if ctx.name_demoted else [*final_hits, *cut],
+            evidence_support_count,
         )
     # Only ranked rows the reader sees earn recall credit. Computed
     # answers and the tiers added after ranking are outside this set.

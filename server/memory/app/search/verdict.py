@@ -256,7 +256,13 @@ async def _verdict_after_guidance(
     # Prefer the original relevance order when it still has a served hit.
     served_ids = {id(hit) for hit in final_hits}
     retained = [hit for hit in verdict_hits if id(hit) in served_ids]
-    if evidence_support_count and len(retained) < len(verdict_hits):
+    if ctx.name_demoted:
+        # Include newly admitted rows, before display preferences move them.
+        ranked = {id(hit) for hit in (*verdict_hits, *ctx.final_hits)} & served_ids
+        retained = [hit for hit in ctx.reader_order or final_hits if id(hit) in ranked]
+    if (evidence_support_count or ctx.name_demoted) and {id(h) for h in retained} != {
+        id(h) for h in verdict_hits
+    }:
         try:
             evidence_support_count = await _evidence_support_count(ctx.input, retained)
         except Exception as e:  # noqa: BLE001 — calibration reads no support: confidence may drop

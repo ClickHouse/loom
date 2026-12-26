@@ -315,7 +315,7 @@ async def test_verdict_describes_survivors_outside_the_original_verdict_pool(gov
         similarity=0.0 if governed else 0.75,
         governed=governed,
     )
-    ctx = SimpleNamespace(input=_input(), actual_work={}, query_triples=[])
+    ctx = SimpleNamespace(input=_input(), actual_work={}, query_triples=[], name_demoted=False)
     run = SimpleNamespace(ns_calibration=None, graph_seeds=0, graph_neighbors=0, triples_matched=0)
     calibration, verdict = await _verdict_after_guidance(ctx, run, [dropped], [survivor], 0)
 
@@ -326,6 +326,45 @@ async def test_verdict_describes_survivors_outside_the_original_verdict_pool(gov
     else:
         assert calibration.confidence > 0.0
         assert "top_similarity=0.75" in calibration.explanation
+
+
+@pytest.mark.parametrize("previous_count", [0, 3])
+async def test_a_demoted_name_gives_the_replacement_its_own_evidence_count(
+    monkeypatch, previous_count
+):
+    from server.memory.api.models_search import _MemorySearchHit
+    from server.memory.app.search import verdict
+
+    weak, guide = (
+        _MemorySearchHit(
+            memory_key=key,
+            memory_type="semantic",
+            content_excerpt=key,
+            distance=1 - similarity,
+            similarity=similarity,
+        )
+        for key, similarity in (("name", 0.2), ("guide", 0.9))
+    )
+    ctx = SimpleNamespace(
+        input=_input(),
+        actual_work={},
+        name_demoted=True,
+        final_hits=[guide],
+        reader_order=[guide],
+    )
+
+    async def count(input, hits):
+        assert hits == [guide]
+        return 2
+
+    def calibrate(ctx, run, retained, support):
+        assert retained == [guide]
+        assert support == 2
+        return "calibration", (False, "", "")
+
+    monkeypatch.setattr(verdict, "_evidence_support_count", count)
+    monkeypatch.setattr(verdict, "_calibrate_final_hits", calibrate)
+    await verdict._verdict_after_guidance(ctx, SimpleNamespace(), [weak], [guide], previous_count)
 
 
 async def test_a_support_recount_that_fails_after_guidance_dropped_a_hit_is_named(monkeypatch):
@@ -356,7 +395,7 @@ async def test_a_support_recount_that_fails_after_guidance_dropped_a_hit_is_name
         )
         for key in ("dropped", "kept")
     )
-    ctx = SimpleNamespace(input=_input(), actual_work={}, query_triples=[])
+    ctx = SimpleNamespace(input=_input(), actual_work={}, query_triples=[], name_demoted=False)
     degradations.begin()
     await verdict._verdict_after_guidance(ctx, SimpleNamespace(), [dropped, kept], [kept], 3)
     assert counted == [0]

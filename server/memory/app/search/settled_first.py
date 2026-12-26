@@ -23,7 +23,7 @@ from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.embedder_calibration import effective_abstain_threshold
 from server.memory.app.search import pg_validation
 from server.memory.app.search.assemble import _diversify_session_cap
-from server.memory.app.search.evidence import _decorate_hits
+from server.memory.app.search.evidence import _decorate_hits, mark_below_floor
 from server.memory.app.search.knobs import _noise_floor, can_promote, fill_places, tag_demoted
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.search.tiers import _apply_min_body_chars
@@ -181,14 +181,24 @@ async def rising(
     return rows
 
 
-def demote_names(input: MemorySearchInput, hits: list[_MemorySearchHit]) -> set[int]:
+def demote_names(
+    input: MemorySearchInput, hits: list[_MemorySearchHit]
+) -> tuple[list[_MemorySearchHit], set[int]]:
     """A tag added after ranking removes a name's lift, but the row
     can still fill a place after the rows without that tag."""
     demoted = []
+    dropped = set()
     for hit in hits:
         scores = hit.score_components
         if not scores.get("named_match") or not tag_demoted(input, hit):
             continue
+        if hit._named_floor == "drop":
+            # Keep the mark on the rejected row so its place can be refilled.
+            dropped.add(id(hit))
+            continue
+        if hit._named_floor:
+            mark_below_floor([hit], hit._named_floor)
+            hit._named_floor = ""
         del scores["named_match"]
         hit._named_basis = ""
         if lift := scores.pop("identifier_lift", 0.0):
@@ -197,7 +207,9 @@ def demote_names(input: MemorySearchInput, hits: list[_MemorySearchHit]) -> set[
             hit.explanation = ""
         demoted.append(hit)
     _decorate_hits(demoted, input=input)
-    return {id(h) for h in demoted}
+    if dropped:
+        hits = [h for h in hits if id(h) not in dropped]
+    return hits, {id(h) for h in demoted}
 
 
 def beside(window: list[_MemorySearchHit], rows: list[_MemorySearchHit]) -> list[_MemorySearchHit]:
