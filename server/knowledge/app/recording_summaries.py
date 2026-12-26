@@ -87,7 +87,7 @@ Withheld = Literal["", "erased", "opted_out", "unread"]
 People = Callable[[], Awaitable[Sequence[Participant]]]
 # What judging a meeting's summary came to: `written`; `settled`, nothing to write (the
 # meeting withheld for a person, the summary gone at the store, refused by the gate, the
-# exclusion list or the write, or unchanged); `held`, a new summary waiting for room,
+# exclusion list or the secret policy, or unchanged); `held`, a new summary waiting for room,
 # with nothing read; '' when it is to be judged again (no live transcript copy, a list
 # or map that cannot be read).
 Judged = Literal["written", "settled", "held", ""]

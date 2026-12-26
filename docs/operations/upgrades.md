@@ -3658,8 +3658,8 @@ such erasure again once the newer build serves alone
 Do not roll back past the build that adds the label columns (migration 350) while a row
 carries a label or a `reach_removed` entry, or a namespace's label settings name a default
 label: an older build rewrites such rows without the columns and serves the namespace
-([labels](../architecture/labels.md#rolling-upgrades)). `namespace.set` and
-`collection.set` store a default label;
+([labels](../architecture/labels.md#rolling-upgrades)). A default label is set with
+`namespace.set` or `collection.set`;
 `SELECT count() FROM loom.namespace_label_settings FINAL WHERE notEmpty(default_label)`
 answers 0 while no setting names one.
 While any row carries a `reach_removed` entry, do not roll back past the build whose every
