@@ -208,6 +208,16 @@ def _refuse(message: str) -> HTTPException:
     return HTTPException(status_code=403, detail={"code": "AUTH_INSUFFICIENT", "message": message})
 
 
+class NothingToDelegate(HTTPException):
+    """403 AUTH_INSUFFICIENT: no requested namespace is left to delegate. A type of its
+    own, so a caller that leaves refused names out (`skip_refused`) can tell it from a
+    refusal of the parent."""
+
+    def __init__(self) -> None:
+        refusal = _refuse("cannot delegate access to any of the requested namespaces")
+        super().__init__(refusal.status_code, refusal.detail)
+
+
 async def _refuse_a_revoked_parent(parent: AuthInfo, issued_at: int, tokens: list[str]) -> None:
     """401 when ClickHouse says `parent` is revoked, judged as the gate judges it
     (`jwt._check_revoked`): this replica's snapshot may not have the revocation
@@ -264,8 +274,8 @@ async def delegate(
     `credential_kind`: the kind of credential the child is (the `ck` claim).
     `skip_refused` leaves out a requested namespace the parent or the creator may not
     delegate instead of refusing it (the assistant's answer set, which counts what is
-    left out). Raises 403 AUTH_INSUFFICIENT naming what was refused, and when nothing is
-    left to delegate."""
+    left out). Raises 403 AUTH_INSUFFICIENT naming what was refused, and
+    `NothingToDelegate` when nothing is left to delegate."""
     child_org = _child_org(parent, org)
     if parent.is_service_account and not is_service_account:
         raise _refuse("a service-account token can only mint service-account tokens")
@@ -418,7 +428,7 @@ async def _allowed_roles(
             allowed = min(allowed, Role.VIEWER)
         out[ns] = want or allowed
     if not out:
-        raise _refuse("cannot delegate access to any of the requested namespaces")
+        raise NothingToDelegate()
     return out
 
 
@@ -664,6 +674,7 @@ def _account_from_row(row: dict[str, Any]) -> _Account:
 __all__ = [
     "DEFAULT_TTL_DAYS",
     "Delegated",
+    "NothingToDelegate",
     "ceiling_role",
     "creator_account_active",
     "creator_best_grant",

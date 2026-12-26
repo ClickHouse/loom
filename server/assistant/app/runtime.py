@@ -22,7 +22,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any
+from typing import Any, TypeGuard
 
 import httpx
 import pydantic
@@ -64,7 +64,7 @@ from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
 from server.auth.context import principal_of
 from server.auth.default_namespace import auth_off_subject
-from server.auth.delegation import delegate
+from server.auth.delegation import NothingToDelegate, delegate
 from server.auth.directory import directory
 from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.session_protection import protected_for
@@ -159,6 +159,12 @@ class Ticket:
     def members(self) -> tuple[str, ...]:
         """The namespaces the answer reads, its home namespace first."""
         return self.answer_set.namespaces
+
+    @property
+    def audience_kind(self) -> reach.AudienceKind:
+        """The kind of audience the answer reads for: the request's where it narrows what
+        the asker reads (`_narrowed`), else `self`, the asker alone."""
+        return self.answer_reach.audience.kind if _narrowed(self.answer_reach) else "self"
 
     def release(self) -> None:
         """Give the answer's slot back unless its response holds it
@@ -486,6 +492,12 @@ async def _afford(org: str, namespace: str) -> None:
         )
 
 
+def _narrowed(answer_reach: reach.Reach | None) -> TypeGuard[reach.Reach]:
+    """Whether the request's audience cuts what the asker reads (`Reach.narrowed`): the
+    answer then reads for that audience, under a token bound to it, and reads no mirror."""
+    return answer_reach is not None and answer_reach.narrowed
+
+
 async def answer_token(
     auth: AuthInfo,
     org: str,
@@ -509,7 +521,7 @@ async def answer_token(
     (`reads_as_creator`), or, for a bot's own token, through the labels the bot's row
     declares (`reads_as_bot`). It reads its creator's live accounts (`live_accounts`) only
     where the caller's token does and the answer reads as that token's person."""
-    audience = answer_reach.audience.wire() if answer_reach and answer_reach.narrowed else ""
+    audience = answer_reach.audience.wire() if _narrowed(answer_reach) else ""
     jti = f"{ANSWER_JTI_PREFIX}{new_jti()}"
     claimed = current_traffic_class() or None
     # The asking credential's kind: an answer's writes follow its asker's label rules.
@@ -533,20 +545,22 @@ async def answer_token(
             aud_principal=audience,
         )
         return token, answer_set
-    delegated = await delegate(
-        auth,
-        org=org,
-        requested=dict.fromkeys(readable, "viewer"),
-        scoped=True,
-        ttl_seconds=int(settings.assistant_answer_ttl_s),
-        is_service_account=auth.is_service_account,
-        credential_kind=kind,
-        ends_with_session=True,
-        skip_refused=True,
-    )
     try:
+        delegated = await delegate(
+            auth,
+            org=org,
+            requested=dict.fromkeys(readable, "viewer"),
+            scoped=True,
+            ttl_seconds=int(settings.assistant_answer_ttl_s),
+            is_service_account=auth.is_service_account,
+            credential_kind=kind,
+            ends_with_session=True,
+            skip_refused=True,
+        )
         answer_set = assemble(candidates, delegated.namespaces, audience=audience)
-    except HomeLeftOut:
+    except (NothingToDelegate, HomeLeftOut):
+        # `readable` asks for the home namespace first, so a delegation that carries
+        # nothing left it out too: one refusal, whatever else it could carry.
         raise AuthInsufficientError(
             f"the caller cannot read {quoted_name(candidates[0])} in {quoted_name(org)}",
             reason="no_read",
@@ -645,8 +659,7 @@ async def _admitted(
     # before any spend, never partway through the answer.
     tenant_slots.admit_vector_scans(org)
     # A narrowed audience reads no mirror (`reach`), so there is no mirrored answer to fix.
-    narrowed = bool(answer_reach and answer_reach.narrowed)
-    mirrored = False if narrowed else await _mirror_admission(org, readable)
+    mirrored = False if _narrowed(answer_reach) else await _mirror_admission(org, readable)
     # Whether the answer's token reads the mirrors: minted from this, the token never
     # reads more than the ticket says.
     reads_mirrors = mirrored and protected_for(auth)
@@ -821,7 +834,7 @@ async def _stream(
         reader_digest=ticket.reader_digest,
         options=options,
         members=ticket.members,
-        narrowed=bool(ticket.answer_set.audience),
+        narrowed=_narrowed(ticket.answer_reach),
     )
     progress = _Progress(ticket, answer)
     try:
@@ -880,6 +893,8 @@ async def _stream(
             completion=answer.completion,
             turn_key_checked=ticket.turn.checked,
             turn_key_state=ticket.turn.state,
+            answer_set=ticket.answer_set,
+            audience=ticket.audience_kind,
         )
 
 

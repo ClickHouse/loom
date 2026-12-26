@@ -927,15 +927,16 @@ its size, the limit and how long it ran.
 
 ### Corpus mode
 
-Before it plans, an answer reads its namespace's catalogue: `knowledge.catalog`, posted
+Before it plans, an answer reads the catalogue of its [set](answer-sets.md), its
+home namespace first: `knowledge.catalog`, posted
 to `/v1/knowledge.catalog` under the answer's token with the `items` part alone
 (`server/assistant/app/catalogue.py`), the least that lists a repository's document
 sets beside the sources and each source's items, which a corpus answer's catalogue
 names ([corpus context](#corpus-context)). The read is the host's own: the model is not offered it, and it leaves no receipt and no step. A
 request names at most 21 namespaces, the first as `namespace` and the rest as
 `namespaces`. The answer runs in corpus mode when the catalogue holds a `source` card or
-a `repository_set` card: a document source registered on the namespace, or a
-repository whose document set targets it (`server/assistant/domain/corpus.py`). A
+a `repository_set` card: a document source registered on a namespace of the set, or a
+repository whose document set targets one (`server/assistant/domain/corpus.py`). A
 `registration` card alone is no document corpus; it stays among the cards read. When the
 read fails, is refused, answers over 2 MB or answers no object, the failure is logged,
 the answer's ledger row says `out_catalogue_read` `failed`, and the answer plans and is
@@ -1774,7 +1775,7 @@ reaches the ceiling. A zero cost ceiling refuses calls.
 
 ### Prompt caching
 
-Every answer sends one of two prefixes, as its namespace's catalogue decides: outside
+Every answer sends one of two prefixes, as the catalogue of its set decides: outside
 corpus mode the default tool roster in registry order, then a system block of the
 instructions alone, followed by a line saying the catalogue could not be read when it
 could not; in [corpus mode](#corpus-mode) the corpus roster, then a system block of the

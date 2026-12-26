@@ -713,16 +713,17 @@ async def _mode(
     reader_digest: str,
     mirrored: bool,
 ) -> tuple[context.Plan, frozenset[str], str]:
-    """The answer's host plan, the ops it is offered and its system block, as its
-    namespace's catalogue decides: in corpus mode the plan of the newest question alone
+    """The answer's host plan, the ops it is offered and its system block, as the
+    catalogue of its set decides: in corpus mode the plan of the newest question alone
     (`corpus.plan`), then the corpus roster and system block (`_corpus_system`);
     otherwise `context`'s plan from the asker's questions, its roster, and the
     instructions alone, followed by a line saying the catalogue could not be read when it
-    could not. The catalogue is read as `reader_digest` names the reader, under a token
-    that reads mirrored documents when `mirrored` (`catalogue.read`). Records the
-    catalogue, the mode and the plan's ops on `state`."""
+    could not. The catalogue is read over every namespace of the set, home first, as
+    `reader_digest` names the reader, under a token that reads mirrored documents when
+    `mirrored` (`catalogue.read`). Records the catalogue, the mode and the plan's ops on
+    `state`."""
     state.catalogue = await catalogue.read(
-        tools, [tools.namespace], reader_digest=reader_digest, mirrored=mirrored
+        tools, tools.members, reader_digest=reader_digest, mirrored=mirrored
     )
     state.corpus = catalogue.corpus_of(state.catalogue)
     # The asker's questions, the question last: a person's or a bot's message (an alert,

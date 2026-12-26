@@ -20,7 +20,7 @@ import pytest
 from fastapi import HTTPException
 
 from server.auth import authz, context, delegation, fail_closed, revocation, sharing
-from server.auth.delegation import DEFAULT_TTL_DAYS, delegate
+from server.auth.delegation import DEFAULT_TTL_DAYS, NothingToDelegate, delegate
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError, mint_token, verify_token
 from server.core import grant_cache
@@ -135,7 +135,8 @@ async def test_skip_refused_leaves_a_refused_name_out_and_refuses_when_none_is_l
     world,
 ) -> None:
     """A name the creator holds nothing on is refused by default and left out under
-    `skip_refused`; with nothing left to delegate, the refusal stands."""
+    `skip_refused`; with nothing left to delegate, the refusal stands, typed so the
+    caller can tell it from a refusal of the parent."""
     asked: dict[str, str | None] = {"a": "viewer", "c": "viewer", "b": "viewer"}
     with pytest.raises(HTTPException) as refused:
         await delegate(
@@ -158,7 +159,7 @@ async def test_skip_refused_leaves_a_refused_name_out_and_refuses_when_none_is_l
     )
     assert kept.namespaces == ["a", "b"]
     assert kept.ns_roles == {"a": "viewer", "b": "viewer"}
-    with pytest.raises(HTTPException) as nothing:
+    with pytest.raises(NothingToDelegate) as nothing:
         await delegate(
             _login(),
             org=ORG,
@@ -168,7 +169,11 @@ async def test_skip_refused_leaves_a_refused_name_out_and_refuses_when_none_is_l
             is_service_account=False,
             skip_refused=True,
         )
-    assert "any of the requested namespaces" in nothing.value.detail["message"]
+    assert nothing.value.status_code == 403
+    assert nothing.value.detail == {
+        "code": "AUTH_INSUFFICIENT",
+        "message": "cannot delegate access to any of the requested namespaces",
+    }
 
 
 @pytest.mark.asyncio

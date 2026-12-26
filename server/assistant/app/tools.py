@@ -320,8 +320,12 @@ class Tools:
                 continue
             schema = op.input_model.model_json_schema()
             schema["properties"] = self._offered(op, schema)
+            # A member read that names no `namespace` reads home (`prepare`), so the
+            # model may leave it out.
             schema["required"] = [
-                k for k in schema.get("required", []) if k in schema["properties"]
+                k
+                for k in schema.get("required", [])
+                if k in schema["properties"] and k != "namespace"
             ]
             if "$defs" in schema:
                 schema["$defs"] = _unmarked(schema["$defs"])

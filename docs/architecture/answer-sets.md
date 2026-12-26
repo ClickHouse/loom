@@ -107,6 +107,15 @@ one user's rows under an audience, so such a call naming it is refused before it
 several namespaces in one call (`ASSISTANT_SET_SEARCH_OPS`), so each search reads the
 whole set; a search op added to the connection later that does the same joins them.
 
+The catalogue an answer reads before it plans covers the whole set too: each
+`knowledge.catalog` request reads up to 21 namespaces of it in set order, the first as
+`namespace` and the rest as `namespaces`, under the answer's token, so its cards are
+what the answer may read. A document source or a repository document set in any
+namespace of the set puts the answer in corpus mode, and the catalogue in its prompt
+names each source's namespace when they span more than one. The process keeps a catalogue per set and per reader,
+audience included, so two sets or two audiences never share one
+(`server.assistant.app.catalogue.read`).
+
 A call naming a namespace outside what its op reads is refused before it is sent,
 `ASSISTANT_UPSTREAM_FAILED`, reason `namespace_not_in_set`; the message names only the
 namespaces the tool may read. A tool of an answer over its home namespace alone takes
@@ -124,6 +133,11 @@ only within the set.
 | `assistant.ask`          | `namespaces_read` (the home namespace first), `namespaces_unread_count`, `audience` when one was sent |
 | Chat route, whole answer | The same fields on the response                                                                       |
 | Chat route, stream       | The same fields on the `loom.citations` event                                                         |
+
+The answer's ledger row, on either surface, records `out_namespaces_read`, the size of
+the set, `out_namespaces_skipped`, the count left out, and `out_audience`, the kind of
+audience it read for (`self` when none narrowed it): counts and a kind, never a name
+([telemetry](../features/observability/telemetry.md)).
 
 An answer of `assistant.ask` records its whole set as its run's reads
 ([runs](../features/runs.md)): its tool calls note what they serve in requests of their
@@ -154,6 +168,8 @@ alone to a host that asked for an audience. Rule 879 of
 - `server/assistant/app/runtime.py` (`open_answer`, `answer_token`, `read_echo`).
 - `server/assistant/app/tools.py` (`Tools`, `Tools.allowed`, `Tools.forced`) and
   `server/operations/toolsets.py` (`ASSISTANT_SET_MEMBER_OPS`, `ASSISTANT_SET_SEARCH_OPS`).
+- `server/assistant/app/agent.py` (`_mode`): the catalogue read over the set;
+  `server/assistant/app/ledger_facts.py`: the ledger row's counts.
 - `server/assistant/app/routes.py` (`ask_options`, `_reach`, `_Row`): the chat route's `loom`
   object, and the reach its ledger row records.
 - `server/assistant/app/ask.py`: the run's reads of an `assistant.ask` answer.

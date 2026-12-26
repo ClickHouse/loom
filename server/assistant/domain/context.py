@@ -97,13 +97,34 @@ def initial(questions: list[str]) -> Plan:
     ]
 
 
+# The clauses a tool's sentence shares with its sentence over a set (`_OVER_A_SET`), each
+# written once so the two cannot drift apart.
+_DOCUMENT_CITED = "the `source_uri`, `section` and `revision` a document citation names"
+_MEMORY_CITED = "the `memory_key` and `version` a memory citation names"
+_SOURCES = (
+    "`sources` takes only a name a hit's `synced_from.name` gave: the search refuses any "
+    "other and names the readable sources nearest to it"
+)
+_REPO_FILE = (
+    "a `repo_file` hit (`repo:<id>`) names no source and no kind, so narrow to its "
+    "repository with `uri_prefix` `repo-doc:<id>:`"
+)
+_DOCUMENT_READ = (
+    "with the `revision` a document citation names; `links` also lists the items linked to "
+    "it in `graph`, each cited only once it is read."
+)
+_SQL_READ = "Run one read-only SQL SELECT over the cataloged tables and any named document sets"
+_SQL_CITED = (
+    "show the statement its result returns, comment lines included, else the SQL as sent, "
+    "in a fenced sql block, which is its citation."
+)
 # What the model reads about each tool it is offered, by op: one sentence that names no
 # other tool, since that tool may not be offered (a deployment without a database user per
 # statement is not offered the SQL tool, and `agent._arguments` refuses a call to it).
 DESCRIPTIONS = {
     "memory.search": (
-        "Search this namespace's memories by meaning and keywords; each hit carries the "
-        "`memory_key` and `version` a memory citation names."
+        "Search this namespace's memories by meaning and keywords; each hit carries "
+        f"{_MEMORY_CITED}."
     ),
     "memory.get": (
         "Read one memory by its exact `memory_key`: its value, version, identity, "
@@ -122,23 +143,13 @@ DESCRIPTIONS = {
         "when `kinds` is empty, and up to five rows of the one kind `kinds` names."
     ),
     "knowledge.search": (
-        "Search this namespace's documents; each hit carries the `source_uri`, `section` "
-        "and `revision` a document citation names; `sources` takes only a name a hit's "
-        "`synced_from.name` gave: the search refuses any other and names the readable "
-        "sources nearest to it; a `repo_file` hit (`repo:<id>`) names no source and no "
-        "kind, so narrow to its repository with `uri_prefix` `repo-doc:<id>:`."
+        f"Search this namespace's documents; each hit carries {_DOCUMENT_CITED}; {_SOURCES}; "
+        f"{_REPO_FILE}."
     ),
-    "knowledge.get": (
-        "Read one document by its `source_uri`, with the `revision` a document citation "
-        "names; `links` also lists the items linked to it in `graph`, each cited only once "
-        "it is read."
-    ),
+    "knowledge.get": f"Read one document by its `source_uri`, {_DOCUMENT_READ}",
     "search.query": (
         "Search this namespace's documents and memories in one call; each `knowledge` hit "
-        "carries the `source_uri`, `section` and `revision` a document citation names, and "
-        "each `memory` hit the `memory_key` and `version` a memory citation names; `sources` "
-        "takes only a name a hit's `synced_from.name` gave: the search refuses any other and "
-        "names the readable sources nearest to it."
+        f"carries {_DOCUMENT_CITED}, and each `memory` hit {_MEMORY_CITED}; {_SOURCES}."
     ),
     "help.search": (
         "Search this build's Loom documentation; each hit names its page `path`, its "
@@ -160,11 +171,7 @@ DESCRIPTIONS = {
         "List the tables a read-only SQL statement over this namespace may read, each "
         "column's type and meaning, and the caps a statement runs under."
     ),
-    "insights.query": (
-        "Run one read-only SQL SELECT over the cataloged tables and any named document "
-        "sets, held to this namespace; show the statement its result returns, comment "
-        "lines included, else the SQL as sent, in a fenced sql block, which is its citation."
-    ),
+    "insights.query": f"{_SQL_READ}, held to this namespace; {_SQL_CITED}",
     "knowledge.query": (
         "Count or summarise documents by their facets with a typed plan, no SQL: "
         "`datasets` holding a facets dataset, then `group_by` and `aggregates`; show the "
@@ -207,30 +214,19 @@ ROSTER: Final[frozenset[str]] = frozenset(DESCRIPTIONS) - {"search.query", "know
 _OVER_A_SET = {
     "knowledge.search": (
         "Search the documents of every namespace this answer reads; each hit carries its "
-        "`namespace` and the `source_uri`, `section` and `revision` a document citation "
-        "names; `sources` takes only a name a hit's `synced_from.name` gave: the search "
-        "refuses any other and names the readable sources nearest to it; a `repo_file` hit "
-        "(`repo:<id>`) names no source and no kind, so narrow to its repository with "
-        "`uri_prefix` `repo-doc:<id>:`."
+        f"`namespace` and {_DOCUMENT_CITED}; {_SOURCES}; {_REPO_FILE}."
     ),
     "search.query": (
         "Search the documents and memories of every namespace this answer reads in one "
-        "call; each hit carries its `namespace`, each `knowledge` hit the `source_uri`, "
-        "`section` and `revision` a document citation names, and each `memory` hit the "
-        "`memory_key` and `version` a memory citation names; `sources` takes only a name a "
-        "hit's `synced_from.name` gave: the search refuses any other and names the readable "
-        "sources nearest to it."
+        f"call; each hit carries its `namespace`, each `knowledge` hit {_DOCUMENT_CITED}, "
+        f"and each `memory` hit {_MEMORY_CITED}; {_SOURCES}."
     ),
     "knowledge.get": (
-        "Read one document by its `source_uri` in the `namespace` its hit names, with the "
-        "`revision` a document citation names; `links` also lists the items linked to it in "
-        "`graph`, each cited only once it is read."
+        f"Read one document by its `source_uri` in the `namespace` its hit names, {_DOCUMENT_READ}"
     ),
     "insights.query": (
-        "Run one read-only SQL SELECT over the cataloged tables and any named document "
-        "sets, held to the namespace of this answer's set that `namespace` names; show the "
-        "statement its result returns, comment lines included, else the SQL as sent, in a "
-        "fenced sql block, which is its citation."
+        f"{_SQL_READ}, held to the namespace of this answer's set that `namespace` names; "
+        f"{_SQL_CITED}"
     ),
 }
 

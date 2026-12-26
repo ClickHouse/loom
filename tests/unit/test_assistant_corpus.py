@@ -409,6 +409,55 @@ def test_a_failed_request_fails_the_whole_catalogue_read(monkeypatch: pytest.Mon
     assert not catalogue.corpus_of(read)
 
 
+# One document source in each namespace of an answer's set.
+SET_SOURCES = {
+    ns: {"type": "source", "namespace": ns, "name": f"{ns}-wiki", "kind": "web"}
+    for ns in ("handbook", "docs-public", "docs-guides")
+}
+
+
+def test_an_answer_over_a_set_reads_the_catalogue_of_every_namespace_of_it(
+    offline: Seam, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One request names the set, home first, and the answer's catalogue lists a source
+    of each namespace: a namespace of the set alone that holds a corpus puts the answer
+    in corpus mode."""
+    members = tuple(SET_SOURCES)
+    offline.catalogue = {"sources": list(SET_SOURCES.values()), "truncated": False}
+    replay = Replay()
+    state = _run(monkeypatch, QUESTION, replay, members=members, reader_digest="reader-set")
+    ((op, body),) = offline.reads
+    assert (op, body["namespace"], body["namespaces"]) == (
+        "knowledge.catalog",
+        "handbook",
+        ["docs-public", "docs-guides"],
+    )
+    assert state.corpus
+    assert all(card["name"] in replay.system[0] for card in SET_SOURCES.values())
+
+
+def test_two_sets_of_one_reader_never_share_a_kept_catalogue(
+    offline: Seam, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same reader over its home namespace, then over a set that adds a namespace,
+    reads the catalogue twice, the second time with the added namespace's source; the
+    same set again is served from the kept one."""
+    home, public = SET_SOURCES["handbook"], SET_SOURCES["docs-public"]
+    systems = []
+    for members, cards in (
+        (("handbook",), [home]),
+        (("handbook", "docs-public"), [home, public]),
+        (("handbook", "docs-public"), [home, public]),
+    ):
+        offline.catalogue = {"sources": cards, "truncated": False}
+        replay = Replay()
+        _run(monkeypatch, QUESTION, replay, members=members, reader_digest="reader-sets")
+        systems.append(replay.system[0])
+    assert [body["namespaces"] for _, body in offline.reads] == [[], ["docs-public"]]
+    assert public["name"] not in systems[0] and public["name"] in systems[1]
+    assert systems[2] == systems[1]
+
+
 def test_the_host_search_is_the_listed_tool_in_the_answers_namespace(
     offline: Seam, monkeypatch: pytest.MonkeyPatch
 ) -> None:

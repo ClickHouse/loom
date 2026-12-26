@@ -25,6 +25,7 @@ from starlette.routing import Route
 from server.assistant.api.models import NO_OPTIONS, AskOptions, AssistantMessage
 from server.assistant.app import routes, runtime, tools
 from server.assistant.domain.answer_set import AnswerSet
+from server.auth import reach
 from server.core.errors import LoomServerError
 from server.llm import agent as model
 from server.llm import agent_http
@@ -152,6 +153,7 @@ def run_answer(
     options: AskOptions = NO_OPTIONS,
     ticket: runtime.Ticket | None = None,
     answer_set: AnswerSet | None = None,
+    answer_reach: reach.Reach | None = None,
     history: Sequence[Mapping[str, Any]] = (),
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
@@ -164,7 +166,8 @@ def run_answer(
     the scripted route sends document reads as search results, as a route of
     `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, `ticket` the admitted
     answer's (by default one of its own over `answer_set`, its home namespace first, or
-    `acme-handbook` alone), and `history` the messages sent before the question. Returns
+    `acme-handbook` alone, under the request's reach `answer_reach`), and `history` the
+    messages sent before the question. Returns
     the answer and the events a client reads, decoded, a failure ending them as the
     route's error event."""
     if (turns is None) == (agent_model is None):
@@ -199,7 +202,14 @@ def run_answer(
 
     async def answer() -> tuple[runtime.Answer, list[Any]]:
         admitted = ticket or runtime.Ticket(
-            ORG, read.home, "answer-token", 1, "viewer", read, reader_digest="reader"
+            ORG,
+            read.home,
+            "answer-token",
+            1,
+            "viewer",
+            read,
+            reader_digest="reader",
+            answer_reach=answer_reach,
         )
         answered = runtime.Answer(admitted.answer_set)
         events: list[Any] = []

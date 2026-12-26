@@ -8,18 +8,19 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import inspect
+import json
 import time
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.assistant.app import answer_set, routes, runtime
+from server.assistant.app import answer_set, ledger_facts, routes, runtime
 from server.assistant.domain.answer_set import AnswerSet, assemble
 from server.auth import authz, machines, reach
 from server.auth.context import set_current_auth
 from server.core import request_work
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
 from server.knowledge.app.readable import readable_subset
 from server.memory.app import run_reads
 from server.settings import settings
@@ -437,6 +438,49 @@ def test_an_answer_token_from_a_consented_delegation_keeps_its_bot_consent_and_a
         1,
         "group:g",
     )
+
+
+@pytest.mark.parametrize("carried", [(), ("a",)], ids=["nothing", "another"])
+def test_a_home_the_delegation_cannot_carry_refuses_alike_whatever_else_it_carries(
+    grants: dict[tuple[str, str, str], Any], carried: tuple[str, ...]
+) -> None:
+    """The creator holds no grant on the home namespace: the refusal is the same whether
+    the delegation could carry another namespace of the set or nothing at all, so it
+    tells the asker nothing of the others."""
+    parent = _login(
+        namespaces=("a", "secret"),
+        creator="alice",
+        reads_as_creator=True,
+        ceiling_bound=True,
+        parents=("p" * 32,),
+        parent_subjects=("alice",),
+        parent_iats=(int(time.time()),),
+    )
+    names = ("secret", *carried)
+    with pytest.raises(AuthInsufficientError) as refused:
+        asyncio.run(runtime.answer_token(parent, "o", names, list(names)))
+    assert refused.value.extra["reason"] == "no_read"
+    assert refused.value.message == "the caller cannot read 'secret' in 'o'"
+
+
+def test_an_answers_ledger_facts_count_its_set_and_name_only_its_audience_kind() -> None:
+    read = AnswerSet(NS, (NS, "docs-public"), unread_count=2, audience="group:g")
+    ticket = runtime.Ticket(
+        ORG, NS, "t", 1, "viewer", read, reader_digest="reader", answer_reach=GROUP
+    )
+    facts = ledger_facts.facts(None, answer_set=read, audience=ticket.audience_kind)
+    assert (facts["namespaces_read"], facts["namespaces_skipped"], facts["audience"]) == (
+        "2",
+        "2",
+        "group",
+    )
+    assert "docs-public" not in json.dumps(facts) and "group:g" not in json.dumps(facts)
+    # An audience that names the asker, or none, reads as the asker alone.
+    own = reach.Reach(
+        org=ORG, person="alice", audience=reach.Audience("user", name="alice", sent="user:alice")
+    )
+    for unnarrowed in (own, None):
+        assert dataclasses.replace(ticket, answer_reach=unnarrowed).audience_kind == "self"
 
 
 def test_a_refusal_after_the_reach_resolved_records_its_bot_and_audience(

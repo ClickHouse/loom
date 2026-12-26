@@ -90,17 +90,20 @@ def test_only_a_member_read_of_a_set_offers_the_namespace(
 
     def offered(*members: str) -> dict[str, dict[str, Any]]:
         listed = tools.Tools("acme", HOME, "t", "r", members).descriptors(names)
-        return {t["function"]["name"]: t["function"]["parameters"]["properties"] for t in listed}
+        return {t["function"]["name"]: t["function"]["parameters"] for t in listed}
 
     over_set = offered(*MEMBERS)
     for member_read in ("loom_fetch", "loom_insights_query"):
-        assert over_set[member_read]["namespace"]["enum"] == list(MEMBERS)
-        assert over_set[member_read]["namespace"]["default"] == HOME
+        assert over_set[member_read]["properties"]["namespace"]["enum"] == list(MEMBERS)
+        assert over_set[member_read]["properties"]["namespace"]["default"] == HOME
+        # The op's input requires it, but a call that names none reads home.
+        assert "namespace" not in over_set[member_read]["required"]
+    assert over_set["loom_insights_query"]["required"] == ["sql"]
     for home_read in ("loom_knowledge_search", "loom_memory_search"):
-        assert not {"namespace", "namespaces"} & set(over_set[home_read])
+        assert not {"namespace", "namespaces"} & set(over_set[home_read]["properties"])
     # An answer over its home namespace alone: the same schemas, none taking a namespace.
     assert offered(HOME) == offered()
-    assert all("namespace" not in props for props in offered(HOME).values())
+    assert all("namespace" not in schema["properties"] for schema in offered(HOME).values())
 
 
 def test_the_set_s_search_and_member_reads_tell_the_model_what_they_reach(
@@ -244,6 +247,7 @@ def test_an_answer_for_an_audience_plans_no_read_its_gate_refuses(
         turns=["Nothing waits for a decision."],
         tools_answer=tools_answer,
         answer_set=AnswerSet(HOME, (HOME,), audience=audience),
+        answer_reach=GROUP if audience else None,
     )
     assert called == planned
     assert "".join(answer.text) == "Nothing waits for a decision.", events
