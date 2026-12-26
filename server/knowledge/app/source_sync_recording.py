@@ -64,8 +64,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 from urllib.parse import unquote, urlsplit
 
-from server.auth import machines
 from server.clients import recording
+from server.core import instances
 from server.core.ch import own_write_reads, sequential_reads
 from server.core.errors import (
     ChecksRequiredError,
@@ -110,6 +110,7 @@ from server.knowledge.domain.sources import (
     json_object,
     mirror_uri_suffix,
     recording_mirrored,
+    source_key,
     source_tag,
     stored_uri,
 )
@@ -139,6 +140,8 @@ LINK_FETCHES_PER_TURN = 20  # not a setting: the store's request quota one turn 
 _STORE_STOPPED = ("rate_limited", "credential_invalid")
 # The sync-state key naming the full listing `store_deleted` counts from (`_store_deleted`).
 _STORE_DELETED_IN = "store_deleted_in"
+# What `gone` answers for each `recording.recording_state`; None for any other.
+_GONE = {"deleted": True, "not_found": True, "present": False, "no_transcript": False}
 # The statuses after which a mirrored turn records no listing: each stops the source until
 # an admin acts (its credential, the account's user bound), and its copies lapse with it.
 _NO_VOUCH = ("credential_invalid", "too_many_users")
@@ -700,16 +703,19 @@ class ZoomDiscussionSource:
         return self.render(described, rec, await self.download(rec), new=new)
 
     async def gone(self, address: str) -> bool | None:
-        """True when the store answers that the stored instance is gone (404, code
-        3301); False when it answers with the recording; None when it cannot tell."""
+        """True when the store answers that the stored instance's recording is deleted or
+        in the trash (`recording.recording_answer`: a 404 with code 3301, or its files
+        marked deleted); False when it answers with the recording; None when it cannot
+        tell."""
         uuid = _uuid_of(address)
         if uuid is None:
             return None
+        source = source_key(self.src.org, self.src.namespace, self.src.name)
         try:
-            found = await recording.zoom_recording(self.session.token, uuid)
+            answer = await recording.recording_state(self.session.token, uuid, source=source)
         except recording.VendorError:
             return None
-        return found is None
+        return _GONE.get(answer)
 
 
 async def turn(src: KnowledgeSource, state: dict[str, str], run: sync.Pass) -> sync.TurnResult:
@@ -843,7 +849,7 @@ async def _turn(
         src,
         session,
         recording_links=links,
-        fleet_reads_options=await machines.fleet_at_cached(
+        fleet_reads_options=await instances.fleet_at_cached(
             recording_scope.RECORDING_CONTENT_MIGRATION
         ),
         follows_store=follows_store,

@@ -368,6 +368,10 @@
               "body",
               "options"
             ],
+            "feedback_close": [
+              "body",
+              "options"
+            ],
             "feedback_list": [
               "body",
               "options"
@@ -1704,6 +1708,14 @@
               "options"
             ],
             "suites_add_draft": [
+              "body",
+              "options"
+            ],
+            "suites_decision_label": [
+              "body",
+              "options"
+            ],
+            "suites_decision_sample": [
               "body",
               "options"
             ],
@@ -3376,6 +3388,7 @@
           "include_body",
           "source_mode",
           "include_history",
+          "include_relationships",
           "include_examples",
           "example_context_lines",
           "include_lessons",
@@ -3647,7 +3660,10 @@
           "files",
           "source_resource_id",
           "source_class",
-          "answered_via"
+          "answered_via",
+          "owner",
+          "due",
+          "evidence"
         ],
         "review": [
           "memory_id",

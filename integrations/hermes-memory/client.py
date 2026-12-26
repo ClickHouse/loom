@@ -30,11 +30,21 @@ ENV_FIELDS = {
 class LoomError(Exception):
     """A refusal or an uncertain HTTP outcome, without credential-bearing text."""
 
-    def __init__(self, code: str, *, status: int | None = None, uncertain: bool = False):
+    def __init__(
+        self,
+        code: str,
+        *,
+        status: int | None = None,
+        uncertain: bool = False,
+        undeclared: bool = False,
+    ):
         super().__init__(code)
         self.code = code
         self.status = status
         self.uncertain = uncertain
+        # A write refused because its token read nothing in Loom and it declares nothing:
+        # 422 `derivation_required` naming no namespace and no setting.
+        self.undeclared = undeclared
 
     def result(self) -> dict[str, Any]:
         result: dict[str, Any] = {"error": self.code, "retryable": False}
@@ -167,7 +177,7 @@ class Client:
 
     @staticmethod
     def _http_error(status: int, raw: bytes, *, writing: bool) -> LoomError:
-        code = f"HTTP_{status}"
+        code, undeclared = f"HTTP_{status}", False
         if len(raw) <= MAX_RESPONSE_BYTES:
             try:
                 body = json.loads(raw)
@@ -175,6 +185,14 @@ class Client:
                 candidate = detail.get("code", "") if isinstance(detail, dict) else detail
                 if isinstance(candidate, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,79}", candidate):
                     code = candidate
+                undeclared = (
+                    status == 422
+                    and detail.get("reason") == "derivation_required"
+                    and not detail.get("namespaces")
+                    and not detail.get("setting")
+                )
             except (ValueError, UnicodeError, AttributeError, RecursionError):
                 pass  # Error bodies are optional; never reflect server messages or credentials.
-        return LoomError(code, status=status, uncertain=writing and status >= 500)
+        return LoomError(
+            code, status=status, uncertain=writing and status >= 500, undeclared=undeclared
+        )

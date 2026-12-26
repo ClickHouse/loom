@@ -14,11 +14,11 @@ import pytest
 from loom.erasure import speaker_request_from_preview
 from pydantic import ValidationError as PydanticValidationError
 
-from server.auth import authz, machines, sharing
+from server.auth import authz, sharing
 from server.auth import context as auth_context
 from server.auth.jwt import AuthInfo
 from server.code.app import person_rows
-from server.core import keyed_hash
+from server.core import instances, keyed_hash
 from server.core.errors import AuthInsufficientError, HoldsUnreadableError, ValidationError
 from server.core.label_scope import ItemRef
 from server.core.principals import COLLECTION_PREFIX
@@ -537,7 +537,7 @@ def install_world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.fleet_asked.append(migration)
         return w.fleet_ready
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
 
     async def outside_counts(org: str, nss: Any, person: Any, **_: Any) -> dict[str, int]:
         w.outside_asked.append((None if nss is None else list(nss), sorted(person)))

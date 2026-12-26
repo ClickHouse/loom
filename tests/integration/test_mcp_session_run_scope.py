@@ -76,8 +76,13 @@ def _headers(token: str, session: str) -> dict[str, str]:
     }
 
 
-async def _memory_set(c: httpx.AsyncClient, token: str, session: str, ns: str, key: str) -> None:
+async def _memory_set(
+    c: httpx.AsyncClient, token: str, session: str, ns: str, key: str, **more: Any
+) -> None:
+    """`loom_memory_set` of `key` in the MCP session, with `more` among its arguments: a
+    bot's write that read nothing names `labels=[]`, content from outside Loom."""
     arguments = {"namespace": ns, "session_id": APP_SESSION, "memory_key": key, "value": key}
+    arguments |= more
     body = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -117,7 +122,7 @@ async def test_a_session_scoped_tokens_run_is_filed_under_its_session(
         token = _mint(org, ns, read_scope="own_session", read_user_id=USER)
         session = uuid.uuid4().hex
         for i in range(3):
-            await _memory_set(c, token, session, ns, f"rv/fact/{i}")
+            await _memory_set(c, token, session, ns, f"rv/fact/{i}", labels=[])
         r = await c.delete("/mcp", headers=_headers(token, session))
         assert r.status_code == 200 and r.json()["run_closed"] is True, r.text[:400]
 
@@ -147,7 +152,7 @@ async def test_two_tokens_sending_one_session_id_hold_two_runs(
         await _require_auth(c)
         for ns, token in tokens.items():
             for i in range(2):
-                await _memory_set(c, token, session, ns, f"rv/fact/{ns}/{i}")
+                await _memory_set(c, token, session, ns, f"rv/fact/{ns}/{i}", labels=[])
         r = await c.delete("/mcp", headers=_headers(tokens["ns-b"], session))
         assert r.json()["run_closed"] is True, r.text[:400]
 
@@ -176,7 +181,7 @@ async def test_a_delete_right_after_a_call_keeps_every_call_in_the_ledger(
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
         await _require_auth(c)
         for i in range(3):
-            await _memory_set(c, token, session, ns, f"rv/fact/{i}")
+            await _memory_set(c, token, session, ns, f"rv/fact/{i}", labels=[])
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
         r = await c.delete("/mcp", headers=_headers(token, session))
         assert r.status_code == 200 and r.json()["run_closed"] is True, r.text[:400]
@@ -229,7 +234,8 @@ async def test_a_runs_goal_never_shows_what_a_call_sent(
     sessions = [uuid.uuid4().hex for _ in range(3)]
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
         await _require_auth(c)
-        await _memory_set(c, token, sessions[0], "ns-b", "SECRET-ns-b-only")
+        await _memory_set(c, token, sessions[0], "ns-b", "SECRET-ns-b-only", labels=[])
+        # Labelled from the token's read of ns-b: the first write's reply told what it holds.
         await _memory_set(c, token, sessions[1], "ns-a", "SECRET-ns-a-key")
         r = await c.post("/mcp", json=search, headers=_headers(token, sessions[2]))
         assert r.status_code == 200 and "error" not in r.json(), r.text[:400]
@@ -279,8 +285,9 @@ async def _stored_fact(c: httpx.AsyncClient, token: str, org: str, ns: str) -> s
     """A memory row anchored to a file and a document, written over HTTP outside any
     session, once the reads a session makes serve them. Returns the row's id."""
     identity = {"org": org, "namespace": ns, "agent": "w"}
+    # `labels: []`: the token has read nothing, and the fact is from outside Loom.
     written = await _http(
-        c, token, "memory.set", **identity, memory_key=KEY, value=FACT, files=[PATH]
+        c, token, "memory.set", **identity, memory_key=KEY, value=FACT, files=[PATH], labels=[]
     )
     memory_id = str(written["memory_id"])
     await _http(c, token, "knowledge.add", **identity, source_uri=URI, content=FACT)
@@ -633,7 +640,7 @@ async def test_a_report_in_another_namespace_is_filed_without_the_sessions_run(
     label = session_run_id(org, subject, session)
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as c:
         await _require_auth(c)
-        await _memory_set(c, token, session, "team", "rv/fact/team")
+        await _memory_set(c, token, session, "team", "rv/fact/team", labels=[])
         away = await _report(c, token, session, "team", "the team has no backup runbook")
         assert away["isError"] is False, away
         unknown = await _report(

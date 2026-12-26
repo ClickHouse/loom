@@ -135,6 +135,7 @@ from server.transport.mcp_op import (
 from server.transport.mcp_runs import CallerSession
 from server.transport.mcp_schemas import (
     _strip_blob_fields_from_knowledge,
+    _without_unused_defs,
     apply_schema_profile,
     compact_shapes,
     loads_on_demand,
@@ -360,12 +361,13 @@ _ENTITY_TYPE_OPTION: dict[str, Any] = {
 # ceiling; a call that sends one is still served. The coding and tasks tiers both leave
 # out loom_search's tag, section, shaping and facet options, its live deadline and its
 # linked items, and the coding tier its date window, its entity type and the `labels` of
-# memory.set and working_memory.set too: there a bot's write that declares nothing after
-# reading nothing is stored unchecked, and the one refusal that names `labels` answers a
-# call that sent it. The atomic tier leaves out the entity type alone. `context` alone
-# lists its fixed set (`CONTEXT_FIXED_SETS`). Its entry here also keeps
-# `include_superseded` off each listing that joins `context` to another tier, since
-# `core+context` has no room for it.
+# memory.set and working_memory.set too: the refusal of a bot's write that declares nothing
+# after reading nothing names `labels`, which the next call sends unlisted. The coding tier
+# leaves out decision.record's `owner`, `due` and `evidence` too: a coding session records
+# its own choice, and a client with an owner, a date or a turn to name still sends them. The
+# atomic tier leaves out the entity type alone. `context` alone lists its fixed set
+# (`CONTEXT_FIXED_SETS`). Its entry here also keeps `include_superseded` off each listing
+# that joins `context` to another tier, since `core+context` has no room for it.
 _UNLISTED_BY_BOTH_TIERS = frozenset(
     {
         *_TAG_OPTIONS,
@@ -381,6 +383,7 @@ _UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
         _LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS | {"since", "until", *_ENTITY_TYPE_OPTION},
         "memory.set": frozenset({"labels"}),
         "working_memory.set": frozenset({"labels"}),
+        "decision.record": frozenset({"owner", "due", "evidence"}),
     },
     "tasks": {_LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS},
     "context": {_LOOM_SEARCH_TOOL_NAME: frozenset({"include_superseded"})},
@@ -687,14 +690,13 @@ def _with_identity(
 
 
 def _without(schema: dict[str, Any], names: Set[str]) -> dict[str, Any]:
-    """Omit optional properties from a tool listing."""
+    """Omit optional properties from a tool listing, and the `$defs` only they reach."""
     if not isinstance(schema.get("properties"), dict):
         return schema
     # Each has a default, so it is never in `required`.
-    return {
-        **schema,
-        "properties": {k: v for k, v in schema["properties"].items() if k not in names},
-    }
+    return _without_unused_defs(
+        {**schema, "properties": {k: v for k, v in schema["properties"].items() if k not in names}}
+    )
 
 
 def without_private(tool: dict[str, Any]) -> dict[str, Any]:
@@ -1693,17 +1695,19 @@ def _not_searched(
 def _type_check_lines(memory: dict[str, Any], arguments: dict[str, Any]) -> list[str]:
     """The lines of the memory section's `type_check`, so a short typed answer never reads
     as complete: each namespace checked on its ranked results, each not searched, and the
-    hits left out unchecked."""
+    hits left out unchecked. A call that sent no type, such as a page call, reads the
+    lines without it."""
     checked = memory.get("type_check")
     if not checked:
         return []
     asked = arguments.get("entity_type")
+    typed = f"entity_type {asked}" if asked else "The search's entity_type"
     lines = [
-        f"entity_type {asked} checked on ranked results alone in {ns}, so fewer results may show."
+        f"{typed} checked on ranked results alone in {ns}, so fewer results may show."
         for ns in checked.get("ranked_only") or ()
     ]
     lines += [
-        f"entity_type {asked} is not an accepted entity type in {ns}; {ns} not searched."
+        f"{typed} is not an accepted entity type in {ns}; {ns} not searched."
         for ns in checked.get("skipped") or ()
     ]
     if checked.get("partial"):
@@ -1854,11 +1858,12 @@ def _fence_note(
     notes: list[dict[str, Any]],
 ) -> list[str]:
     """The line that says what the fence markers mean, when the text fenced what it prints:
-    a live hit or row or a facet count's values (`fenced_lines`), a memory or knowledge hit
-    or private note (`notes`) it fences (`_copied`), a check line under a plain memory
-    line or private note (`_fenced_checks`), or the reader block (`memory`'s) when it
-    fences any text; check lines fence on a hit of any class. None otherwise. The reader
-    block prints every memory hit, the plain lines the first `top_k`."""
+    a live hit or row or a facet count's listed values (`fenced_lines`: the live lines,
+    and of the facet lines those that fence a value), a memory or knowledge hit or
+    private note (`notes`) it fences (`_copied`), a check line under a plain memory line
+    or private note (`_fenced_checks`), or the reader block (`memory`'s) when it fences
+    any text; check lines fence on a hit of any class. None otherwise. The reader block
+    prints every memory hit, the plain lines the first `top_k`."""
     block = str(memory.get("reader_block") or "").strip()
     printed = [*(mem_hits if block else mem_hits[:top_k]), *know_hits[:top_k], *notes]
     plain = [*([] if block else mem_hits[:top_k]), *notes]
@@ -2099,7 +2104,12 @@ def search_answer(
     text = (
         ([payload["searched"]] if payload.get("searched") else [])
         + _fence_note(
-            payload["memory"], mem_hits, know_hits, [*live_lines, *facet_lines], top_k, notes
+            payload["memory"],
+            mem_hits,
+            know_hits,
+            [*live_lines, *(line for line in facet_lines if prompt_fence.has_fence(line))],
+            top_k,
+            notes,
         )
         + _covered(payload)
         + lines

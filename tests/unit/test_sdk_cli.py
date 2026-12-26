@@ -1906,7 +1906,7 @@ def test_op_help_falls_back_to_the_installed_table(
     lines = printed.out.splitlines()
     assert lines[:3] == [
         "memory.set",
-        "POST /v1/memory.set (role writer, idempotent, contract 1 (stable))",
+        "POST /v1/memory.set (role writer, idempotent, contract 2 (stable))",
         "",
     ]
     fields = {line.split()[0]: line for line in lines[3:]}

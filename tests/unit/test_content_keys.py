@@ -134,10 +134,15 @@ _SQL_READ = re.compile(
 # A read of a stored row's field whose name a Python expression makes, the expression.
 _GENERATED_READ = re.compile(r"(?:\brow'?|\)|\})\s*(?:->>?|#>>?)\s*'\{([^}']+)\}")
 # How many generated reads each module makes with each expression, every one of which names
-# plain fields only: the column constants they iterate are checked below. A new read changes
-# a count; a reformat or a moved line does not.
+# plain fields only. The column constants most of them read are checked below; two build
+# their list at run time without the sealed fields: `sealed_memory.fields_sql` leaves out
+# `CONTENT_FIELDS`, and `source_documents.list_projection` its text fields. A new read
+# changes a count; a reformat or a moved line does not.
 _PLAIN_GENERATED_READS = {
     ("server/core/label_scope.py", "name"): 1,
+    ("server/erasure/store/pg_spellings.py", "WRITER"): 1,
+    ("server/erasure/store/pg_spellings.py", "c"): 2,
+    ("server/erasure/store/pg_spellings.py", "k"): 1,
     ("server/erasure/store/steps_pg.py", "MEMORY_ACTS[column]"): 1,
     ("server/erasure/store/steps_pg.py", "RESOLVER"): 1,
     ("server/erasure/store/steps_pg.py", "c"): 1,

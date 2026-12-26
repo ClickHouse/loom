@@ -22,6 +22,7 @@ from autogen_core.memory import Memory, MemoryContent, MemoryMimeType
 from autogen_core.model_context import BufferedChatCompletionContext
 from autogen_core.models import AssistantMessage, SystemMessage, UserMessage
 from loom import Agent, SyncAgent
+from loom.errors import from_response
 from loom.integrations.autogen import LoomMemory
 from loom.memory import MemorySearchHit, MemorySearchResult
 from loom.session_protection import (
@@ -91,6 +92,29 @@ def test_add_writes_one_content_keyed_memory() -> None:
     assert first[1][0] == again[1][0] and first[1][0].startswith("autogen/")
     assert first[2] == {"tags": ["travel"], "user_id": "alice", "wait_for_verdict": True}
     assert as_json[1][1] == '{"seat": "aisle"}'
+
+
+# A bot's write refused for declaring nothing when its run read nothing.
+UNDECLARED = {"code": "VALIDATION_FAILED", "reason": "derivation_required", "namespaces": []}
+
+
+class _RefusingMemory(_FakeMemory):
+    """Refuses each set that declares no `labels` with `UNDECLARED`."""
+
+    async def set(self, key: str, value: str, **kw: Any) -> dict[str, Any]:
+        if "labels" not in kw:
+            self.calls.append(("refused", (key, value), kw))
+            raise from_response({"detail": UNDECLARED}, 422)
+        return await super().set(key, value, **kw)
+
+
+def test_add_refused_for_declaring_nothing_goes_once_more_declaring_outside_content() -> None:
+    fake = _RefusingMemory()
+    memory = LoomMemory(_Agent(fake), user_id="alice")  # type: ignore[arg-type]
+    asyncio.run(memory.add(_text("Alice prefers aisle seats")))
+    (refused, stored) = fake.calls
+    assert refused[0] == "refused" and stored[0] == "set" and stored[1] == refused[1]
+    assert stored[2] == {**refused[2], "labels": []}
 
 
 def test_add_refuses_binary_content() -> None:

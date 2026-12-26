@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from itertools import islice
 from typing import TYPE_CHECKING, Any, Final, Literal, NamedTuple
 
-from server.auth.machines import fleet_at_cached, is_machine_subject
+from server.auth.machines import is_machine_subject
 from server.core import audit_label, governance_journal, ifc, label_scope, naming, org_quota, pg
 from server.core.background import bounded_gather
 from server.core.ch import own_write_reads
@@ -44,6 +44,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_document_text as _content_sha256
+from server.core.instances import fleet_at_cached
 from server.core.label_scope import LabelScope
 from server.core.pg_lease import PublicationPending
 from server.core.token_counter import TokenCounter
@@ -3851,10 +3852,11 @@ async def _retire_overtaken(
 
 @dataclass
 class _Bulk:
-    """One `knowledge.bulk_add` call as it stands before its sources' claims. Under them
-    `_store_bulk_under_claim` updates its dicts: a moved source's plan in `plans`, and in
-    `outcomes` each entry it settles, `unchanged` or `conflict`. The answer is built from
-    `outcomes`."""
+    """One bulk write, a `knowledge.bulk_add` call or a source worker's batch
+    (`store_source_batch`, which sets `source`), as it stands before its sources' claims.
+    Under them `_store_bulk_under_claim` updates its dicts: a moved source's plan in
+    `plans`, and in `outcomes` each entry it settles, `unchanged` or `conflict`. The
+    answer is built from `outcomes`."""
 
     input: KnowledgeBulkAddInput
     stamp: dict[str, str]
@@ -4278,7 +4280,8 @@ async def _embed_entries(
     (`_bulk_version`). The screen's hidden spans join each entry's marks (`b.screens`, by
     source_uri), and a chunk that holds a held value's placeholder is not embedded. An
     entry whose row keeps the sync as its author (`b.plans`) takes its source profile's
-    key outputs (`_keyed`).
+    key outputs (`_keyed`), each source's profile read once for the batch
+    (`key_outputs.profiles_kept`).
 
     A source worker's batch (`b.source`) sends the `windows` it cut each entry into,
     entry by entry (`_entry_windows`), and embeds as its own write path: its embedding
@@ -4286,21 +4289,24 @@ async def _embed_entries(
     EmbedderInputTooLarge, whichever window it was, the one place the batch reads one."""
     org, namespace, embedder, priors = b.input.org, b.input.namespace, b.embedder, b.priors
     if windows is None:
-        windows = [
-            await _entry_windows(
-                org,
-                namespace,
-                i,
-                entry,
-                embedder,
-                priors.get(entry.source_uri),
-                b.plans[entry.source_uri],
-                b.carried.get(entry.source_uri),
-                b.screens.get(entry.source_uri),
-                unfurled=b.unfurled(entry.source_uri, priors.get(entry.source_uri), entry.content),
-            )
-            for i, entry in enumerate(entries)
-        ]
+        with key_outputs.profiles_kept():
+            windows = [
+                await _entry_windows(
+                    org,
+                    namespace,
+                    i,
+                    entry,
+                    embedder,
+                    priors.get(entry.source_uri),
+                    b.plans[entry.source_uri],
+                    b.carried.get(entry.source_uri),
+                    b.screens.get(entry.source_uri),
+                    unfurled=b.unfurled(
+                        entry.source_uri, priors.get(entry.source_uri), entry.content
+                    ),
+                )
+                for i, entry in enumerate(entries)
+            ]
     cut = [w.chunks for w in windows]
     held = [w.held for w in windows]
     keys = [w.keys_digest for w in windows]
@@ -4938,6 +4944,9 @@ async def _source_checks(
     windows of each entry to write, aligned."""
     input, priors, stamp = b.input, b.priors, b.stamp
     org, ns = input.org, input.namespace
+    # Each check cuts the batch at an entry and drops every entry after it, so `kept` is
+    # always the call's first entries: `cut` and the windows' cut index it by an entry's
+    # place in the call, which a check that dropped one entry alone would break.
     kept = list(input.entries)
     place = {e.source_uri: i for i, e in enumerate(kept)}  # the call's order
 

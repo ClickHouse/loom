@@ -503,6 +503,7 @@ def test_a_memo_answers_from_no_entry_past_the_entry_life_bound(clock: list[floa
 # code tokens are the code index's stamp (`stamped:`), where a change re-runs extraction
 # in every repository; the erasure docs name it.
 UNTIMED_MEMOS: dict[str, str] = {
+    "server/assistant/app/answer_judge.py::_snapshot": "none: the calibration a setting holds",
     "server/auth/keyring.py::_hmac_usable": "none: the signing secret a setting holds",
     "server/auth/keyring.py::_key_id": "none: a signing key's public PEM",
     "server/auth/keyring.py::_pem_root": "none: the signing secret a setting holds",

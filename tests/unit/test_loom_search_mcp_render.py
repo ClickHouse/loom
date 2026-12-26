@@ -729,6 +729,31 @@ def test_the_text_carries_the_facet_counts_the_structured_result_holds() -> None
     assert "Facet counts" not in plain["content"][0]["text"]
 
 
+def test_facet_counts_that_list_no_value_print_no_fence_note() -> None:
+    """Fails when the note on the fence markers is printed for a counts block that fenced
+    nothing: each field `none`, or only its other and no-value counts."""
+    from server.memory.domain import prompt_fence
+    from server.transport.mcp_tools import search_answer
+
+    counted = {
+        "owner": {"values": [], "other_count": 0, "distinct_values": 0, "missing": 0},
+        "team": {"values": [], "other_count": 4, "distinct_values": 3, "missing": 1},
+    }
+    payload = {
+        **{name: {"results": []} for name in ("memory", "knowledge", "profile", "conversations")},
+        "facet_counts": counted,
+    }
+    text = str(search_answer(payload, {"query": "q"}, "team")["content"][0]["text"])
+    assert "Facet counts" in text and prompt_fence.UNTRUSTED_NOTE not in text
+    listed = {**counted, "team": {**counted["team"], "values": [{"value": "ops", "count": 2}]}}
+    text = str(
+        search_answer({**payload, "facet_counts": listed}, {"query": "q"}, "team")["content"][0][
+            "text"
+        ]
+    )
+    assert prompt_fence.UNTRUSTED_NOTE in text
+
+
 @pytest.mark.parametrize("writer", ["pr-bot", "claude-code"])
 @pytest.mark.parametrize(
     "toolset", ["core", "coding", "atomic", "all", "readonly", "coding+tracker", "assistant"]
@@ -1149,6 +1174,21 @@ def test_the_text_of_a_typed_search_names_what_it_did_not_search() -> None:
         "loom_search 'q': 2 memory hits verified by another person.",
         "Not searched (reviewed_only): knowledge, profile, conversations, tracker",
     ]
+
+
+def test_a_later_page_names_its_check_without_a_type_its_call_did_not_send() -> None:
+    """A page call answers the `type_check` its search parked, and may send no
+    `entity_type`: the page is read as parked. Fails when its text names a type the call
+    did not send, such as `None`, or leaves a line of the check out."""
+    check = {"ranked_only": ["team"], "skipped": ["ops"], "partial": False}
+    page = _rendered(_typed_payload(check), page="page/abc@2", sections=["memory"])
+    lines = str(page["content"][0]["text"]).splitlines()
+    assert lines[1:3] == [
+        "The search's entity_type checked on ranked results alone in team, so fewer results "
+        "may show.",
+        "The search's entity_type is not an accepted entity type in ops; ops not searched.",
+    ]
+    assert not any("None" in line for line in lines)
 
 
 @pytest.mark.parametrize(

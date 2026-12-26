@@ -13,7 +13,7 @@ from typing import Any, cast
 import pytest
 
 from server.auth.jwt import AuthInfo
-from server.core.errors import PreconditionFailedError, ValidationError
+from server.core.errors import AuthInsufficientError, PreconditionFailedError, ValidationError
 from server.erasure.app import person_export as pe
 from server.erasure.app import speaker_added
 from server.erasure.domain import added_rows as ar
@@ -348,6 +348,30 @@ async def test_a_page_that_fills_before_rows_that_serve_nothing_is_the_last(
     assert [r["key"] for r in rows] == ["a", "b"] and after == {"ns": "sales", "key": "b"}
     rows, after = await pe._walk(read, serve, ("sales", "b"), 2, look_ahead=True)
     assert [r["key"] for r in rows] == ["e"] and after is None
+
+
+@pytest.mark.parametrize("look_ahead", [False, True])
+async def test_rows_that_serve_nothing_are_read_a_batch_at_a_time(look_ahead: bool) -> None:
+    """A page with room for one row reads one, and once a read served nothing the rows
+    after it are read a batch at a time: rows that serve nothing load no text, and one
+    statement each would make a section with many of them cost a read per row. Fails when
+    every read is sized by the room the page has left."""
+    recorded: list[pe.Recorded] = [("sales", f"k{n:02d}", {"left_out": True}) for n in range(30)]
+    recorded.append(("sales", "z", {}))
+    asked: list[int] = []
+
+    async def read(after: pe.Position, want: int) -> list[pe.Recorded]:
+        asked.append(want)
+        return [r for r in recorded if after is None or (r[0], r[1]) > after][:want]
+
+    async def serve(rows: Any) -> pe.Served:
+        for i, (_ns, key, v) in enumerate(rows):
+            if not v.get("left_out"):
+                yield i, {"key": key, "text": ""}
+
+    rows, after = await pe._walk(read, serve, None, 1, look_ahead=look_ahead)
+    assert [r["key"] for r in rows] == ["z"] and after is None
+    assert asked == [2, pe._BATCH + 1]
 
 
 async def test_a_derived_row_found_in_two_namespaces_is_served_once(
@@ -916,6 +940,11 @@ async def test_a_continuation_reads_the_loom_user_ids_its_cursor_carries(
         page = await h.handle_erasure_export(ErasureExportInput(**first.memory.next.arguments))
         assert asked == ["Ana@example.com"] and page.memory is not None
         assert positions[-1] == ((("user_id", "ana"),), {"u": "ana", "k": ["x"]})
+        # A requester who lost the org-wide role is refused 403, not told the cursor of a
+        # per-user section was never issued.
+        set_current_auth(_auth(Role.ADMIN, namespaces=("sales", "support")))
+        with pytest.raises(AuthInsufficientError, match="section 'memory' of a person"):
+            await h.handle_erasure_export(ErasureExportInput(**first.memory.next.arguments))
     finally:
         set_current_auth(None)
 

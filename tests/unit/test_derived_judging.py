@@ -19,11 +19,13 @@ person."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
 
 from server.erasure.app import speaker_derived, speaker_saga
+from server.knowledge.app import speaker_documents
 from tests.unit import derived_world as dw
 from tests.unit import speaker_world as sw
 from tests.unit.derived_world import WIKI, DerivedWorld
@@ -194,6 +196,33 @@ async def test_a_document_revised_to_quote_none_loses_its_quoting_revisions(
     assert run.counts["derived_scrubbed_document"] == 1
     assert run.counts["derived_erased_document"] == 0
     assert await speaker_derived.residue(run) == {}
+
+
+async def test_the_heads_of_a_page_of_documents_are_read_and_judged_a_page_at_a_time(
+    d: DerivedWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the heads of every document of a page of the record are read in one
+    call, so the judgement holds more bodies than a page at once."""
+    run = _run(d)
+    uris = [f"wiki://acme/p{i:02}" for i in range(speaker_saga.PAGE + 1)]
+    for uri in uris[:-2]:
+        d.page(uri, f"Summary: {SHIP}")
+    d.page(uris[-2], f"Summary: {SHIP}", "Summary: tidy")
+    d.page(uris[-1], f"Summary: {SHIP}", "Summary: the export ships soon", deleted=True)
+    for uri in uris:
+        d.preview_row(dw.doc_key(uri), "document", WIKI, [PLANNING])
+    heads, asked = speaker_documents.derived_heads, []
+
+    async def derived_heads(org: str, ns: str, uris: Sequence[str]) -> dict[str, Any]:
+        asked.append(len(uris))
+        return await heads(org, ns, uris)
+
+    monkeypatch.setattr(speaker_documents, "derived_heads", derived_heads)
+    await speaker_derived.step(run)
+    assert sorted(asked) == [1, speaker_saga.PAGE]
+    actions = [_action(d, dw.doc_key(uri)) for uri in uris]
+    assert actions == ["erase"] * (speaker_saga.PAGE - 1) + ["scrub", "erase"]
+    assert d.items()[dw.doc_key(uris[-2])]["revisions"] == [1]
 
 
 async def test_a_quoting_version_past_the_first_page_of_a_history_is_scrubbed(

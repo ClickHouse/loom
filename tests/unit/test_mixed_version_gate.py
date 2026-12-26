@@ -1398,6 +1398,130 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
     assert clock.t <= mixed_version.BEAT_READ_S + mixed_version.REOPEN_WAIT_S + 2
 
 
+_PEOPLE_GATE = "445_person_decision_versions_gate.sql"
+_OWNED = {"owner": "Ana Ruiz", "owner_basis": "asserted"}
+_IGNORED = {"memory_key": "k0", "ignored_args": ["owner"]}
+_KEPT = {"seed_decision": {"realized_outcome": "shipped", **_OWNED}}
+
+
+@pytest.mark.parametrize(
+    ("carried", "known", "old", "refused", "stored", "seed", "failures"),
+    [
+        pytest.param(False, False, _IGNORED, _ROLLOUT, {}, {}, 0, id="refused-beside-n-1"),
+        pytest.param(False, False, _IGNORED, (200, {}), {}, {}, 1, id="served-beside-n-1"),
+        pytest.param(
+            False, False, _IGNORED, (503, {**_ROLLOUT[1], "reason": "busy"}), {}, {}, 1, id="busy"
+        ),
+        pytest.param(
+            False,
+            False,
+            {"memory_key": "k0", "people": {"owner": "Ana Ruiz"}},
+            _ROLLOUT,
+            {},
+            {},
+            1,
+            id="n-1-stores-the-owner",
+        ),
+        pytest.param(
+            False,
+            False,
+            AssertionError("decision.record: 422"),
+            _ROLLOUT,
+            {},
+            {},
+            1,
+            id="n-1-refuses-the-owner",
+        ),
+        pytest.param(True, False, _IGNORED, _ROLLOUT, _OWNED, _KEPT, 0, id="base-carries-the-gate"),
+        pytest.param(True, True, {}, _ROLLOUT, _OWNED, _KEPT, 0, id="base-knows-the-fields"),
+        pytest.param(
+            True,
+            False,
+            _IGNORED,
+            _ROLLOUT,
+            {**_OWNED, "owner_basis": "reviewed"},
+            _KEPT,
+            1,
+            id="another-basis",
+        ),
+        pytest.param(
+            True,
+            False,
+            _IGNORED,
+            _ROLLOUT,
+            _OWNED,
+            {"seed_decision": {"realized_outcome": "shipped"}},
+            1,
+            id="outcome-drops-the-owner",
+        ),
+    ],
+)
+def test_n_stores_an_owner_only_beside_a_base_build_that_judges_it_in_an_erasure(
+    tmp_path,
+    carried: bool,
+    known: bool,
+    old: dict[str, object] | AssertionError,
+    refused: tuple[int, dict[str, object]],
+    stored: dict[str, object],
+    seed: dict[str, object],
+    failures: int,
+) -> None:
+    """Fails when a base build without the people fields stores an owner or does not name
+    it in `ignored_args`, when N answers an owner beside a base build without the person
+    erasure's decision migration other than 503 `OVERLOADED` `rollout_incomplete` with a
+    30-second retry, or, beside one that carries it, when N does not store the owner
+    `asserted` or the base build's outcome of N's record drops it. A base build that has
+    the people fields is not asked to ignore an owner."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "298_decision_lineage.sql").write_text("SELECT 1;\n")
+    if carried:
+        (migrations / _PEOPLE_GATE).write_text("SELECT 1;\n")
+    if known:
+        models = tmp_path / "server" / "memory" / "api" / "models_decision.py"
+        models.parent.mkdir(parents=True)
+        models.write_text("class EvidenceRef:\n    pass\n")
+    sent: list[tuple[str, str, dict[str, object]]] = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        sent.append((build, op, body))
+        assert (body["org"], body["namespace"]) == ("org", "mixed")
+        if (build, op) == ("N-1", "decision.record"):
+            if isinstance(old, AssertionError):
+                raise old
+            return old
+        if op == "decision.record":
+            return {"memory_key": "k1", "people": stored if "owner" in body else {}}
+        if op == "memory.chain":
+            assert (body["memory_key"], body["direction"]) == ("k1", "why")
+            return seed
+        assert (build, op, body["memory_key"]) == ("N-1", "decision.outcome", "k1")
+        return {"updated": True}
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (build, op, body["owner"]) == ("N", "decision.record", "Ana Ruiz")
+        return refused
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.decision_people_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    asked = [(build, op) for build, op, _ in sent]
+    assert (("N-1", "decision.record") in asked) is not known
+    if carried:
+        assert asked[-3:] == [
+            ("N", "decision.record"),
+            ("N-1", "decision.outcome"),
+            ("N", "memory.chain"),
+        ]
+    else:
+        assert asked[-1] == ("N", "decision.record") and "owner" not in sent[-1][2]
+
+
 @pytest.mark.parametrize(
     ("known", "old_serves", "old_status", "failures"),
     [
@@ -4221,7 +4345,7 @@ def test_each_build_applies_a_recheck_or_names_it_in_ignored_args(
     assert sdk == [(op, 3) for op in asked]
 
 
-_CHECKED = {"label_checked": True, "label_unchecked_reason": ""}
+_CHECKED = {"label_checked": True}
 
 
 @pytest.mark.parametrize(
@@ -5931,3 +6055,135 @@ def test_a_default_answer_set_waits_for_the_fleet(
     sent.clear()
     scenario.answer_defaults_across()
     assert sent == []
+
+
+_METHOD_HITS: Final = [{"source_uri": "gate://methods/3", "distance": 0.56}]
+_STRAY_HITS: Final = [{"source_uri": "gate://methods/1", "distance": 0.61}]
+
+
+class _MethodBuild:
+    """A build of the vector methods case. Its tree carries the migration that stores
+    chunk vectors in the copy alone when `carries`; it reads the stored `ivf` row through
+    the clusters when `clusters`, else by the scan, and by the scan `lag` seconds after
+    N's `brute_force` set, as its cached method state ages out (never when `lag` is
+    None). Its clustered read returns a row brute force does not when `stray`. Its status
+    holds a block per vector class when `blocks`, else a base build's flat method."""
+
+    def __init__(
+        self,
+        tree: Path,
+        clock: ManualClock,
+        sets: list[float],
+        *,
+        carries: bool,
+        clusters: bool,
+        lag: float | None = 0.0,
+        blocks: bool = True,
+        stray: bool = False,
+    ) -> None:
+        (tree / "schemas" / "migrations").mkdir(parents=True)
+        if carries:
+            (tree / "schemas" / "migrations" / _VECTORS_IN_COPY).write_text("SELECT 1;\n")
+        self.tree, self.clock, self.sets = tree, clock, sets
+        self.clusters, self.lag, self.blocks, self.stray = clusters, lag, blocks, stray
+        self.searched_at: list[float] = []
+
+    def _status(self) -> dict[str, Any]:
+        from server.core.vectors.index.classes import VECTOR_CLASSES
+
+        if not self.blocks:
+            return {"method": "brute_force"}
+        whole = {"scope": "", "configured": "ivf", "source": "override", "phase": "queued"}
+        return {
+            "classes": [
+                {"vector_class": c, "scopes": [whole] if c == "documents" else []}
+                for c in VECTOR_CLASSES
+            ]
+        }
+
+    def _method(self) -> str:
+        if self.sets and self.lag is not None and self.clock.t >= self.sets[0] + self.lag:
+            return "brute_force"
+        return "ivf" if self.clusters else "brute_force"
+
+    def call(self, _token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        assert body["namespace"] == "mixed-methods"
+        if op == "knowledge.bulk_add":
+            return {"written": [e["source_uri"] for e in body["entries"]]}
+        if op == "knowledge.vector_search_status":
+            return self._status()
+        if op == "knowledge.vector_search_set":
+            self.sets.append(self.clock.t)
+            return {"changed": True}
+        assert op == "knowledge.search"
+        self.searched_at.append(self.clock.t)
+        method = "brute_force" if body.get("brute_force") else self._method()
+        hits = _STRAY_HITS if self.stray and method == "ivf" else _METHOD_HITS
+        return {"results": hits, "vector_methods": [method]}
+
+
+_N_1_CLUSTERS: Final = "N-1 searches a namespace whose stored method is ivf through its clusters"
+_N_1_SCAN: Final = "N-1 searches a namespace whose stored method is ivf by the scan"
+_N_CLUSTERS: Final = "N searches a namespace whose stored method is ivf through its clusters"
+_N_1_AFTER: Final = "N-1 searches by the scan after N's brute_force set"
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "failures"),
+    [
+        # Both builds serve `ivf`: clusters before the set, the scan once N-1's cache ages.
+        pytest.param({"carries": True, "clusters": True, "lag": 30.0}, {}, [], id="both-ivf"),
+        pytest.param(
+            {"carries": False, "clusters": False, "blocks": False}, {}, [], id="base-scans"
+        ),
+        pytest.param({"carries": False, "clusters": False}, {}, [], id="base-blocks-scans"),
+        pytest.param(
+            {"carries": True, "clusters": False}, {}, [_N_1_CLUSTERS], id="base-scans-ivf"
+        ),
+        pytest.param({"carries": False, "clusters": True}, {}, [_N_1_SCAN], id="base-ivf-unserved"),
+        pytest.param(
+            {"carries": True, "clusters": True}, {"clusters": False}, [_N_CLUSTERS], id="n-scans"
+        ),
+        pytest.param(
+            {"carries": True, "clusters": True}, {"stray": True}, [_N_CLUSTERS], id="n-other-rows"
+        ),
+        pytest.param(
+            {"carries": True, "clusters": True, "lag": None}, {}, [_N_1_AFTER], id="base-stays"
+        ),
+    ],
+)
+def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    base: dict[str, Any],
+    head: dict[str, Any],
+    failures: list[str],
+) -> None:
+    """Fails when a build whose tree carries the migration that stores chunk vectors in
+    the copy alone searches a stored `ivf` namespace other than through its clusters,
+    when an earlier build does not scan it, when either ranks other rows than a brute
+    force search, or when N-1 still reads the clusters one state cache period after N's
+    `brute_force` set. N-1 is searched again until its cache ages out."""
+    from server.core.vectors.index.domain import STATE_CACHE_SECONDS
+
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_k: "token")
+    monkeypatch.setattr(
+        mixed_version,
+        "sql",
+        lambda _port, query, _params: "codes_first" if "argMax" in query else "",
+    )
+    sets: list[float] = []
+    old = _MethodBuild(tmp_path / "base", clock, sets, **base)
+    new = _MethodBuild(
+        tmp_path / "head", clock, sets, **{"carries": True, "clusters": True, **head}
+    )
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.vector_methods_across()
+    assert scenario.failures == failures
+    # The poll sleeps 2 s after a deadline check that passed.
+    assert clock.t <= STATE_CACHE_SECONDS + 5 + 2
+    if base.get("lag"):
+        # N-1 is searched again until it names the scan, and no more.
+        assert old.searched_at[-1] == sets[0] + base["lag"]

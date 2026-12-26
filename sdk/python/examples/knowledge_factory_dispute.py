@@ -53,7 +53,14 @@ NEEDS: dict[str, list[str]] = {
         "approved_sha256",
         "peer_approved_sha256",
     ],
-    "memory.set": ["memory_key", "value", "memory_type", "if_match_sha256", "sensitivity"],
+    "memory.set": [
+        "memory_key",
+        "value",
+        "memory_type",
+        "if_match_sha256",
+        "sensitivity",
+        "labels",
+    ],
     "memory.get": ["memory_key"],
     "memory.promote": ["memory_key", "approved_sha256", "rationale"],
     "memory.definitions.list": [],
@@ -481,7 +488,9 @@ async def setup(run: Any) -> None:
     case = run.fixture[FIXTURE_FILES[0]]
     published = case["claims"]["published"]
     key = published["key"]
-    row, held = await write(run, CURATOR, published)
+    # The curator, a service account, has read nothing yet: the claim is content from
+    # outside Loom (`labels: []`), which a bot's write that read nothing declares.
+    row, held = await write(run, CURATOR, published, labels=[])
     if not run.check("published_definition_written", held, "" if held else LATE):
         raise run.Stop("failed", "the row does not hold the first definition")
     read = await run.definition_until(REVIEWER, row["content_sha256"], key=key)

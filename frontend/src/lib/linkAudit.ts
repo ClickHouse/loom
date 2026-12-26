@@ -20,6 +20,6 @@ export function auditWords(x: SourceExtractor): string | null {
   const parts = [x.serving === "strong" ? "links are strong" : "links are leads"];
   parts.push(`${fmtInt(x.labels ?? 0)} label${x.labels === 1 ? "" : "s"}`);
   if (x.lower_bound != null) parts.push(`precision at least ${pct(x.lower_bound)}`);
-  if (x.serving === "lead" && x.labels_to_pass != null) parts.push(toPromote(x.labels_to_pass));
+  if (x.serving === "lead" && x.labels_to_promote != null) parts.push(toPromote(x.labels_to_promote));
   return parts.join(", ");
 }

@@ -53,12 +53,22 @@ async def test_one_exact_name_finishes_before_search(query: str) -> None:
             "namespace": "code-lib",
             "name": query,
             "include_body": False,
+            "include_relationships": False,
             "include_examples": False,
             "include_lessons": False,
             "include_history": False,
             "lead": False,
         },
     )
+
+
+async def test_server_ignoring_relationship_option_keeps_the_complete_reply() -> None:
+    reply = _answer(ignored_args=["include_relationships"], documented_in=[{"path": "guide.md"}])
+    agent = _agent(reply)
+    decision = await CodeClient(agent).file_selection("Reader", namespace="code-lib")
+    assert decision.path == "pkg/reader.py"
+    assert decision.definition is reply
+    agent.transport.post.assert_awaited_once()
 
 
 @pytest.mark.parametrize(
@@ -269,3 +279,61 @@ async def test_a_type_stub_can_explain_a_result_but_cannot_supply_an_implementat
     assert result.definition is symbol and result.preview is preview
     scan = await CodeClient(_agent(preview)).file_selection("reader options", namespace="code-lib")
     assert not scan.shortlist and scan.preview is preview
+
+
+@pytest.mark.parametrize("weak", [False, True])
+async def test_bare_function_name_keeps_each_matching_owner(weak: bool) -> None:
+    preview = _preview(
+        ("pkg/store.py", "pkg.store::Store::put"),
+        ("pkg/model.py", "pkg.model::put::validate"),
+        ("pkg/api.py", "pkg.api::put"),
+    )
+    for row in preview["results"]:
+        row["kind"] = "function"
+    if weak:
+        preview["results"][-1]["via"] = "vector"
+    agent = _agent(preview)
+    result = await CodeClient(agent).file_selection("put", namespace="code-lib")
+    assert result.shortlist == (() if weak else ("pkg/store.py", "pkg/api.py"))
+    assert result.path is None and result.preview is preview
+    agent.transport.post.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("query", "kind", "expected"),
+    [
+        ("where does ItemBuffer fill", "class_skeleton", ("src/io.py",)),
+        ("explain Buffer", "class_skeleton", ()),
+        ("where does πItemBuffer fill", "class_skeleton", ()),
+        ("where does a\u0301ItemBuffer fill", "class_skeleton", ()),
+        ("where does 9ItemBuffer fill", "class_skeleton", ()),
+        ("how does ItemBuffer call open_file", "class_skeleton", ()),
+        ("where does ItemBuffer fill", "other", ()),
+    ],
+)
+async def test_one_named_declaration_in_a_single_preview(
+    query: str, kind: str, expected: tuple[str, ...]
+) -> None:
+    preview = _preview(("src/io.py", "src.io::ItemBuffer"))
+    preview["results"][0]["kind"] = kind
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == expected
+    assert result.path is None and result.preview is preview
+
+
+async def test_a_named_declaration_preserves_unicode_components() -> None:
+    preview = _preview(("src/io.py", "src.io::πBuffer"))
+    preview["results"][0]["kind"] = "class"
+    result = await CodeClient(_agent(preview)).file_selection(
+        "explain `io::πBuffer`.", namespace="code-lib"
+    )
+    assert result.shortlist == ("src/io.py",)
+
+
+@pytest.mark.parametrize("other", ["pkg.api::Put", "pkg.api::put_more", "pkg.api::put::x"])
+async def test_a_topic_and_a_near_match_do_not_identify_two_functions(other: str) -> None:
+    preview = _preview(("lib/app.py", "lib.app::put"), ("lib/api.py", other))
+    for row in preview["results"]:
+        row["kind"] = "function"
+    result = await CodeClient(_agent(preview)).file_selection("put", namespace="code-lib")
+    assert not result.shortlist

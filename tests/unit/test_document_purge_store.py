@@ -203,6 +203,7 @@ async def test_the_statements_run_in_their_order(world: _World) -> None:
         "request_purge_within",
         "DELETE FROM loom.document_parses",
         "DELETE FROM loom.discussion_turns",
+        "DELETE FROM loom.decision_strata",
         "DELETE FROM loom.knowledge_held_items",
         "DELETE FROM loom.document_anchors",
         "DELETE FROM loom.dataset_rows",
@@ -219,6 +220,9 @@ async def test_the_statements_run_in_their_order(world: _World) -> None:
     turns = ch.statements("DELETE FROM loom.discussion_turns")[0]
     # a whole purge stops one past the highest revision step 0 read
     assert "revision < transform(source_uri" in turns.sql and turns.params["revs"] == [4, 3]
+    # a stratum's rows are keyed by where the item is stored, below the same floors
+    strata = ch.statements("DELETE FROM loom.decision_strata")[0]
+    assert "item_namespace = {ns:String}" in strata.sql and strata.params["revs"] == [4, 3]
     assert ch.statements("DELETE FROM loom.chunk_supersessions")  # literal keys
     assert ch.statements("DELETE FROM loom.dataset_rows")[0].params["vers"] == [104, 103]
 
@@ -1842,6 +1846,56 @@ async def test_a_whole_purge_at_a_closing_owner_keeps_a_record_written_after_its
     assert await residue() == {owner: {"loom.item_derivations": 2}}
     await purge()
     assert await kept.query_all("SELECT version FROM loom.item_derivations") == []
+    assert await residue() == {}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("source_name", ["", pr_links.CODE_SOURCE_KEY])
+async def test_a_whole_purge_at_a_closing_owner_keeps_a_record_written_where_it_read_none(
+    world: _World, tmp_path: Path, source_name: str
+) -> None:
+    """The closing owner holds no derivation record when the purge reads the records, and
+    one is written before the deletes: the document's, by an earlier build's wave, or the
+    change's, by the closing catch-up. Fails when the purge deletes it, as a bound for an
+    address the read did not name would: it stays. The residue counts the document's,
+    which the next pass deletes, and not the change's, which every pass keeps."""
+    kept = _linked(tmp_path)
+    owner = pr_links.owner_of(pr_links.change_address("o/n", 5))
+    links = item_link_rows
+    await links.insert(kept, "loom.item_links", [links.link(owner, "kb://b.md", ns=NS)])
+    record = links.derivation(owner, ns=NS, revision=107, version=3, source_name=source_name)
+    world.heads = {owner: _head(1, "A", live=False)}
+    removed = _removed({owner: {"A"}})
+    read = document_purge._closing_records
+
+    async def then_written(*args: Any) -> Any:
+        out = await read(*args)
+        assert out == {}  # the owner held no record when read
+        await links.insert(kept, "loom.item_derivations", [record])
+        return out
+
+    def purge() -> Any:
+        return document_purge.purge_documents(
+            ORG, NS, [owner], **removed, vectors="window", ch=_client(world, links=tmp_path)
+        )
+
+    def residue() -> Any:
+        return document_purge.residue_by_uri(
+            ORG, NS, [owner], **removed, ch=_residue_client({}, links=tmp_path)
+        )
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(document_purge, "_closing_records", then_written)
+        await purge()
+    assert await _rows_of(kept, owner) == {
+        **dict.fromkeys(_LINK_TABLES, 0),
+        "loom.item_derivations": 1,
+    }
+    document = source_name == ""
+    assert await residue() == ({owner: {"loom.item_derivations": 1}} if document else {})
+    await purge()
+    left = await kept.query_all("SELECT source_name, version FROM loom.item_derivations")
+    assert left == ([] if document else [{"source_name": source_name, "version": 3}])
     assert await residue() == {}
 
 

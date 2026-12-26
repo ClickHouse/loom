@@ -44,7 +44,7 @@ from server.code.app.spans import set_code_span_attributes
 from server.code.app.stable_head import unread
 from server.code.domain.event_coverage import coverage_cause, coverage_for
 from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_LANG, TEXT_SOURCE_LANGUAGES
-from server.code.domain.index import repo_documents
+from server.code.domain.index import repo_documents, tier_health
 from server.code.domain.index.compiler_tiers import state_value
 from server.code.domain.index.repos import externally_indexed
 from server.code.domain.index.state import (
@@ -463,7 +463,6 @@ def tier_health_rows(state: IndexState, lags: dict[str, int]) -> list[CodeTierHe
     from dataclasses import asdict
 
     from server.code.app.index.tier_health import switched_off_tiers
-    from server.code.domain.index import tier_health
 
     off = switched_off_tiers()
     return [
@@ -721,6 +720,23 @@ def _moved_extractor(state: IndexState) -> list[str]:
     ]
 
 
+def _rechunk_paused(state: IndexState) -> str:
+    """The extractor re-chunk owes this entry files at a moved stamp and waits while a
+    dependents step is owed (`ingest_pass._maybe_rechunk`): say so, with how far the step's
+    checkpoint has got when it has one. '' when the re-chunk is not waiting."""
+    from server.code.app.index.dependents import checkpoint_progress, owed_in
+
+    if not (settings.code_extractor_rechunk_enabled and owed_in(state) and _moved_extractor(state)):
+        return ""
+    progress = checkpoint_progress(state)
+    got = f" ({progress[0]} of {progress[1]} lookups saved)" if progress else ""
+    return (
+        f"The extractor re-chunk is paused behind the owed dependents step{got}: files keep "
+        "the previous extractor's rows until the step completes, and the re-chunk then goes "
+        "on from where it stopped."
+    )
+
+
 async def _index_quality(
     repo: CodeRepo,
     cfg: RepoConfig,
@@ -763,6 +779,15 @@ async def _index_quality(
             "Dependent files still need repair. Caller and impact results can contain "
             "stale links or miss callers."
         )
+    ingest = tier_health.from_state(state).get("ingest")
+    if ingest is not None and ingest.failing and ingest.kind == "dependents_backlog":
+        warnings.append(
+            "The dependents repair queue is full: new commits wait until the drain frees "
+            "room, a first index runs its slice again each pass until then, and the fast "
+            "index falls behind its mirror meanwhile."
+        )
+    if paused := _rechunk_paused(state):
+        warnings.append(paused)
     if not git_head:
         warnings.append("Fast index has not completed its first pass.")
     if fetch_overdue:

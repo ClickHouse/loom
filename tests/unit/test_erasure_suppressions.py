@@ -1,7 +1,7 @@
 """`erasure.suppressions_list` and `erasure.suppressions_remove` over the production
 tables on clickhouse-local: entries newest first with what each kept out (from the
 namespace's `speaker.suppressed` audit rows), Find by email by the email's hash, cursors
-bound to the namespace and the email, the requester only where `saga_visible` admits the
+bound to the namespace and the email, the requester only where `saga_view` admits the
 caller, the documents each entry keeps out whole, a removal that writes the entry's next
 version so the suppressor no longer applies it, and one that lets one document back."""
 
@@ -377,7 +377,7 @@ async def test_a_scope_the_parser_refuses_serves_its_requester_to_an_org_admin_i
 ) -> None:
     """Fails when the requester of an erasure whose stored scope the parser refuses is
     served by the caller's role alone, or decided as one whose namespaces the parser reads:
-    as `saga_visible` serves such an erasure, an org-wide admin reads it through a view
+    as `saga_view` serves such an erasure, an org-wide admin reads it through a view
     that reaches every namespace it holds, or, when they cannot be read, through a view
     that hides nothing. An admin of a namespace it names reads it under no view. A cut view
     serves no requester, a parsable erasure's included, and marks the answer once."""

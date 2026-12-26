@@ -996,6 +996,34 @@ def _next_call(
     )
 
 
+def _export_sections(
+    input: ErasureExportInput,
+    auth: AuthInfo | None,
+    person: person_export.Person | None,
+    per_user: bool,
+    cursor: export_pages.Cursor | None,
+) -> tuple[str, ...]:
+    """The sections a page answers: every one the export holds on its first page, else
+    the cursor's alone. A cursor of a section the export no longer holds is refused: 403
+    for a per-user section of a person's export whose requester lost the org-wide role
+    since it was issued, else as never issued."""
+    sections = export_pages.sections_of(input.scope_type, per_user=per_user)
+    if cursor is None:
+        return sections
+    if person is not None and not person.org_wide and cursor.section in export_pages.USER_SECTIONS:
+        raise AuthInsufficientError(
+            authz.unwielded_note(
+                f"erasure.export section {cursor.section!r} of a person needs an org admin "
+                f"of org {quoted_name(input.org)} signed in itself, or a platform admin",
+                authz.wielding_admits(auth),
+                auth,
+            )
+        )
+    if cursor.section not in sections:
+        raise not_issued()
+    return (cursor.section,)
+
+
 async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutput:
     now = naive_utc_now()
     if names_reserved(input.scope_type, input.scope_value):
@@ -1042,11 +1070,7 @@ async def handle_erasure_export(input: ErasureExportInput) -> ErasureExportOutpu
         subjects = tuple(("user_id", u) for u in person.user_ids)
         if subjects:
             shown = await _export_shown(input, auth, users=person.user_ids)
-    sections = export_pages.sections_of(input.scope_type, per_user=bool(subjects))
-    if cursor is not None:
-        if cursor.section not in sections:
-            raise not_issued()
-        sections = (cursor.section,)
+    sections = _export_sections(input, auth, person, bool(subjects), cursor)
     as_of = to_naive_utc(cursor.as_of) if cursor is not None else now
     export = _Export(input, shown, as_of, subjects, person)
     issued = int(time.time())
@@ -1134,10 +1158,13 @@ async def _reads_unnamed(auth: AuthInfo | None, row_org: str, namespace: str) ->
     return bool(shown)
 
 
-async def _authorize_status_read(row: RequestStatusRow) -> bool | OrgWideView:
+async def _authorize_status_read(
+    row: RequestStatusRow, detail: Mapping[str, Any]
+) -> bool | OrgWideView:
     """Whether the current principal may read this saga's status: for a speaker saga read
     by a principal, the caller's view of the org it was decided on (`_status_view`), which
-    names the namespaces past its scope the receipt shows, or False.
+    names the namespaces past its scope the receipt shows, or False. `detail`: the saga's,
+    decoded (`_detail_of`).
 
     The op is addressed by erasure_id alone — no org in the body for the transport authz to
     scope — so the saga row itself is the authority. Namespace-scoped sagas require the
@@ -1192,7 +1219,8 @@ async def _authorize_status_read(row: RequestStatusRow) -> bool | OrgWideView:
     if auth is None:
         return True
     if scope_type == "speaker":
-        return await _status_view(auth, row, _detail_reached(_detail_of(row))) or False
+        view = await _status_view(auth, row, _detail_reached(detail))
+        return False if view is None else view
     if scope_type == "user_id":
         return auth.org in ("*", row_org) and authz.org_wide_admin(auth, row_org)
     # A namespace list spans namespaces, and a scoped token's authority is its
@@ -1255,17 +1283,17 @@ async def _erasure_status(input: ErasureStatusInput) -> ErasureStatusOutput:
     row = await erasure_ledger.fetch_request_status(input.erasure_id)
     if row is None:
         return ErasureStatusOutput(found=False, erasure_id=input.erasure_id)
-    allowed = await _authorize_status_read(row)
-    if not allowed:
-        return ErasureStatusOutput(found=False, erasure_id=input.erasure_id)
-    # A speaker saga read by a principal names the namespaces past its scope its receipt
-    # shows by the view its read was decided on.
+    # Each read once for the whole answer: a speaker scope can name many addresses.
+    detail = _detail_of(row)
+    allowed = await _authorize_status_read(row, detail)
+    # A speaker saga read by a principal is admitted with the view its read was decided
+    # on, which names the namespaces past its scope its receipt shows.
     view = allowed if isinstance(allowed, OrgWideView) else None
+    if view is None and not allowed:
+        return ErasureStatusOutput(found=False, erasure_id=input.erasure_id)
     await gate_row("erasure.status")
     auth = auth_context.current_auth()
     scope_type, scope_value = str(row["scope_type"]), str(row["scope_value"])
-    # Each read once for the whole answer: a speaker scope can name many addresses.
-    detail = _detail_of(row)
     speaker = read_speaker_scope(scope_value) if scope_type == "speaker" else None
     out = ErasureStatusOutput(
         found=True,
@@ -1710,7 +1738,7 @@ async def _speaker_view(
     held: str,
     shares: list[str] | None = None,
 ) -> str:
-    """The set form of `speaker_authz.saga_visible`'s view test: no speaker saga naming a
+    """The set form of `speaker_authz.saga_view`'s view test: no speaker saga naming a
     namespace `hidden` from the caller, or a collection it may not read, and none whose
     namespaces cannot be read unless the view hides nothing. No speaker saga
     (`_NO_SPEAKER_SAGA`) while a read the view needs failed: `cut`, marking the answer the
@@ -1769,7 +1797,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     Outside the org-wide view a caller sees only its own session sagas
     (`session_owner`), in namespaces it may see. Only a platform admin sees a saga
     whose scope names mirrors and code stores only. A speaker saga is listed exactly when
-    `speaker_authz.saga_visible` serves it: to an org-wide admin, or an admin of one of its
+    `speaker_authz.saga_view` serves it: to an org-wide admin, or an admin of one of its
     namespaces or of one past them where it erased or scrubbed a decision or derived row
     (`detail.reached`), whose view reaches every namespace of its scope. One whose stored
     scope the parser refuses for the parts the list reads (its shape, version, keys,
@@ -1865,7 +1893,7 @@ async def _list_scope(org: str) -> tuple[str, dict[str, Any]] | None:
     if hidden != ["*"]:
         params["admin_ns"] = admin_ns = await _admin_namespaces(org, ns_list)
         if admin_ns:
-            # A speaker saga is listed as `saga_visible` serves it: to an admin of one of
+            # A speaker saga is listed as `saga_view` serves it: to an admin of one of
             # its namespaces or of one it reached past them, through the caller's view,
             # which also leaves out the repositories the gate does not admit it to.
             repositories, repositories_cut = await noting_failures(
