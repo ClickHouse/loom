@@ -360,9 +360,11 @@ ERROR_TEXT: Final[Mapping[str, str]] = {
         "return a disjoint part of the rows, each declared as its own catalogue."
     ),
     "too_many_partitions": (
-        f"The catalogue has more than {PARTITIONS_MAX:,} partitions, counting those earlier "
-        "runs returned, which a refresh keeps; choose a coarser partition column whose "
-        "values stay the same from run to run."
+        f"The catalogue has more than {PARTITIONS_MAX:,} partitions, counting those the "
+        "removal guard holds, every partition of an earlier partition column included. "
+        "Restore the earlier partition column, or remove the catalogue from the spec and "
+        "declare it again once it is removed, with a partition column whose values stay the "
+        "same from run to run."
     ),
     "timeout": "The run did not finish in time; make the operation faster or smaller.",
     "rate_limited": (
@@ -704,7 +706,8 @@ class ConfirmPlan:
     accepted_rows: int
     # The held count the confirmation accepts.
     proposed_rows: int
-    # An estimate of the records the next run retires; that run decides.
+    # An estimate of the partition's records the next run retires, other partitions' not
+    # counted; that run decides.
     would_retire: int
     # What the confirming call sends.
     preview_sha256: str

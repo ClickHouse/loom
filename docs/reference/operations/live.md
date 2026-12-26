@@ -30,7 +30,7 @@ Confirm a held partition of a live source's entity catalogue.
 | `partition` | `str` | The request's partition, echoed. |
 | `accepted_rows` | `int` | The partition's last accepted count, before the confirmation. |
 | `proposed_rows` | `int` | The held count the confirmation accepts. |
-| `would_retire` | `int` | An estimate of the records the next refresh retires; that refresh decides. |
+| `would_retire` | `int` | An estimate of the partition's records the next refresh retires, other partitions' not counted; that refresh decides. |
 | `preview_sha256` | `str` | Send this back as `preview_sha256` to confirm; it changes with the proposal or the accepted count. |
 | `confirmed` | `bool` | False for the dry run, which changed nothing. |
 | `refresh_requested` | `bool` | True once confirmed: the catalogue refreshes at the worker's next check. |

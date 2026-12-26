@@ -118,8 +118,9 @@ async def test_a_partition_that_lost_its_rows_is_held_until_an_admin_confirms_it
     snapshot no longer holds, the dry run changes anything, a confirmation lands without
     its audit row or leaves the partition's records live, or a read stops serving or
     resolving a retired record inside the history window."""
+    from server.knowledge.app import entity_catalog
+    from server.knowledge.store import entity_catalog_state
     from server.memory.app import entity_read
-    from server.observability import otel_probes
 
     stub = live_catalogue_stub
     await stub.approve()
@@ -156,9 +157,9 @@ async def test_a_partition_that_lost_its_rows_is_held_until_an_admin_confirms_it
     assert [incident[k] for k in named] == [NS, NAME, OPERATION, 2, "catalogue_held"]
     assert "partition" not in incident  # a value of the upstream's rows
     assert incident["proposed_rows"] == 0 and incident["held_since"]
-    # The gauge sums the deployment's holds, other tests' among them.
-    [(partitions_held, labels)] = otel_probes._probe_held_catalogues(stub.ch)
-    assert partitions_held >= 1 and labels == {}
+    # The gauge counts the deployment's holds, other tests' among them.
+    assert (await entity_catalog_state.held_counts())[(stub.org, NS)] == 1
+    assert await entity_catalog.held_partitions([]) >= 1
 
     where = {
         "org": stub.org,

@@ -10,10 +10,10 @@ namespace hold one cluster lease from the owners read to the last insert, so of 
 origins writing the same new key, the second reads the first's row and is refused;
 neither interleaves its aliases with the other's.
 
-A catalogue's write names the partitions its snapshot applies: it writes their rows, then
-retires each live record of the origin stored in one of them whose key the whole snapshot
-no longer holds, reading the origin's live records a page at a time. A retired record keeps
-resolving for the history window
+A catalogue's write names the partitions its snapshot holds back: it writes the rows of
+the others, then retires each live record of the origin stored outside the held partitions
+whose key the whole snapshot no longer holds, reading the origin's live records a page at a
+time. A retired record keeps resolving for the history window
 (`knowledge_entity_catalog_history_days`); `remove_expired` then tombstones its aliases and
 deletes every version of it, under the same lease, so no write interleaves.
 """
@@ -63,8 +63,7 @@ FOREIGN_NAMED_MAX: Final = 100  # not a setting: the keys of other origins a res
 _LEASE_TTL_S: Final = 60
 LEASE_WAIT_S: Final = 30  # not a setting: a second write of the kind waits, then answers a retry
 _RECORD_REASONS: Final = frozenset({AliasReason.EXTERNAL_KEY, AliasReason.LOOKUP_FORM})
-# not a setting: the expired records one removal deletes; a larger backlog drains over later
-# runs
+# not a setting: the expired records one removal deletes; a larger backlog drains over later runs
 REMOVE_BATCH: Final = 2_000
 
 
@@ -84,8 +83,8 @@ class PutResult:
     dropped: Mapping[str, int]
     # the positions in the write's rows of the records refused, whatever the reason
     refused_rows: tuple[int, ...] = ()
-    # live records of the origin retired: stored in a partition the write applied, their
-    # key in none of its rows
+    # live records of the origin retired: stored in a partition the write did not hold,
+    # their key in none of its rows
     retired: int = 0
 
 
@@ -96,29 +95,29 @@ async def put_records(
     origin: str,
     rows: Sequence[RecordInput],
     *,
-    partitions: Collection[str] | None = None,
+    held: Collection[str] | None = None,
     actor: str,
     source_class: str,
 ) -> PutResult:
     """Store `origin`'s records of `kind` in `namespace` that are new or changed. With
-    `partitions`, `rows` is the origin's whole snapshot and only the rows of those
-    partitions are written; each live record of the origin stored in one of them whose key
-    no row holds, or only a refused one, is retired (`PutResult.retired`), and the records
-    of other partitions are left as they are. Without, nothing is retired. A record
-    the kind's stored spec does not take is refused, whatever spec built it, and so is one
-    holding a contact in clear or a match or person key that is no keyed hash, and one
-    holding a contact of a person an erasure keeps out of the namespace; a key another
-    origin owns live is refused and named; a retired one is taken over and keeps its first
-    sighting. Raises OverloadedError (`rollout_incomplete`) until every live replica
-    stores entity records and links, and for a person kind until every one erases them,
-    while another write of the kind in the namespace keeps its lease, and while the
-    namespace's keep-out entries cannot be read or when they change during the write;
-    ValidationError for a mirror's or a code store's namespace, a kind with no spec, an
-    origin of another form, an actor that is no pipeline's own
-    (`provenance.is_pipeline_actor`: an erasure finds a record by its person keys, never by
-    its actor, so a principal stored on one would outlive its person's erasure) or more
-    than PUT_ROWS_MAX rows; and EntityKeyUnavailable while the entity hash key cannot
-    load."""
+    `held`, `rows` is the origin's whole snapshot: the rows of a held partition are not
+    written and its records are left as they are, and each live record of the origin
+    stored in any other partition whose key no row holds, or only a refused one, is
+    retired (`PutResult.retired`), a partition no row names included. Without, nothing
+    is retired. A record the kind's stored spec does not take is refused, whatever spec
+    built it, and so is one holding a contact in clear or a match or person key that is
+    no keyed hash, and one holding a contact of a person an erasure keeps out of the
+    namespace; a key another origin owns live is refused and named; a retired one is
+    taken over and keeps its first sighting. Raises OverloadedError
+    (`rollout_incomplete`) until every live replica stores entity records and links, and
+    for a person kind until every one erases them, while another write of the kind in
+    the namespace keeps its lease, and while the namespace's keep-out entries cannot be
+    read or when they change during the write; ValidationError for a mirror's or a code
+    store's namespace, a kind with no spec, an origin of another form, an actor that is
+    no pipeline's own (`provenance.is_pipeline_actor`: an erasure finds a record by its
+    person keys, never by its actor, so a principal stored on one would outlive its
+    person's erasure) or more than PUT_ROWS_MAX rows; and EntityKeyUnavailable while the
+    entity hash key cannot load."""
     if not (
         await instances.fleet_at_cached(ENTITY_RECORDS_MIGRATION)
         and await item_links_write.links_open()
@@ -165,9 +164,9 @@ async def put_records(
     distinct: dict[str, RecordInput] = {}
     position: dict[str, int] = {}
     refused_rows: list[int] = []
-    applied = None if partitions is None else frozenset(partitions)
+    holding = None if held is None else frozenset(held)
     for at, r in enumerate(rows):
-        if applied is not None and r.partition not in applied:
+        if holding is not None and r.partition in holding:
             continue  # a partition this write leaves as it is
         dropped.update(r.dropped)
         if not fits_spec(kind, spec, r):
@@ -194,9 +193,9 @@ async def put_records(
                 applied=None if kept is None else suppression.applied_ids(kept),
             )
             retired = (
-                await _retire_gone(org, namespace, kind, origin, rows, set(distinct), applied)
-                if applied
-                else 0
+                0
+                if holding is None
+                else await _retire_gone(org, namespace, kind, origin, rows, set(distinct), holding)
             )
     except leases.LeaseBusy:
         raise OverloadedError(
@@ -237,18 +236,18 @@ async def _retire_gone(
     origin: str,
     rows: Sequence[RecordInput],
     taken: Collection[str],
-    applied: frozenset[str],
+    held: frozenset[str],
 ) -> int:
-    """Retire the origin's live records stored in an `applied` partition that the snapshot
-    `rows` no longer holds: in no row of another partition, and in none the write `taken`
-    (a refused row counts as absent), so a record that moved to another partition stays.
-    Every live record of the origin is read, a page at a time: a held partition keeps its
-    records live however many another one gains, so they may pass PUT_ROWS_MAX. Answers
-    the records retired."""
-    holds = {r.key for r in rows if r.partition not in applied}.union(taken)
+    """Retire the origin's live records stored outside the `held` partitions, a partition
+    no row names included, that the snapshot `rows` no longer holds: in no row of a held
+    partition, and in none the write `taken` (a refused row counts as absent), so a record
+    that moved to another partition stays. Every live record of the origin is read, a page
+    at a time: a held partition keeps its records live however many another one gains, so
+    they may pass PUT_ROWS_MAX. Answers the records retired."""
+    holds = {r.key for r in rows if r.partition in held}.union(taken)
     at, retired = naive_utc_now_ms(), 0
     async for page in _live_pages(org, namespace, kind, origin):
-        gone = [row.key for row in page if row.partition in applied and row.key not in holds]
+        gone = [row.key for row in page if row.partition not in held and row.key not in holds]
         retired += await store.retire(org, namespace, kind, origin, gone, at)
     return retired
 

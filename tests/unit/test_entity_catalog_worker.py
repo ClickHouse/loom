@@ -4,14 +4,16 @@ run lease is still due and its spec still the approved one; a run that fails at 
 is recorded with a fixed code and changes no record; a commit writes through the records
 write path as the catalogue's pipeline actor under the state lease, applying only the
 partitions the removal guard accepts; a declaration two complete reads missed a refresh
-apart is marked removed once its records are retired, before the pass's runs; and records
-past the history window are removed after a run and for a removed catalogue."""
+apart is marked removed once its records are retired, before the pass's runs; records
+past the history window are removed after a run and for a removed catalogue; and a pass
+publishes the held partitions an admin can act on to their gauge."""
 
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -34,8 +36,11 @@ from server.live.domain.model import Leg, LegResult, Operation, ResultTable, Spe
 from server.memory.app.entity_records import PutResult
 from server.memory.domain import provenance
 from server.memory.domain.entity_kinds import EntitySpec, RecordInput
+from server.observability import metrics_gauges
 from server.settings import settings
+from server.workers import leader
 from tests.fixtures.live.registrations import registration
+from tests.unit.clock_fake import ManualClock
 
 NOW = datetime(2026, 12, 17, 12, 0, tzinfo=UTC)
 SERVICE = EntitySpec(
@@ -67,6 +72,16 @@ def entity_key(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(app.entity_key, "ensure", ensure)
     worker._BACKOFF.clear()
+
+
+@pytest.fixture(autouse=True)
+def no_holds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No catalogue holds a partition, so a pass reads no store for the held gauge."""
+
+    async def held_counts() -> dict[tuple[str, str], int]:
+        return {}
+
+    monkeypatch.setattr(app.store, "held_counts", held_counts)
 
 
 class States:
@@ -192,23 +207,22 @@ async def test_a_commit_applies_only_the_partitions_the_guard_accepts(
     monkeypatch.setattr(settings, "knowledge_entity_catalog_partition_keep_ratio", 0.5)
     state = await app.apply_run(ref, await app.project(ref, SERVICE, COLUMNS, ROWS))
     (call,) = calls
-    assert call["partitions"] == {"1"}
+    assert call["held"] == {"2"}
     assert state.state == "held" and set(state.held) == {"2"}
     assert (state.held["2"].proposed, state.partitions["2"].baseline) == (1, 10)
 
 
 @pytest.mark.parametrize(
-    ("runs", "applied", "held", "confirmed"),
+    ("runs", "held", "confirmed"),
     [
-        (0, {"1"}, {"2": 1}, []),
-        (1, {"1", "2"}, {}, [("2", "auto", 1)]),
-        (2, {"1"}, {"2": 1}, []),
+        (0, {"2": 1}, []),
+        (1, {}, [("2", "auto", 1)]),
+        (2, {"2": 1}, []),
     ],
 )
 async def test_a_commit_confirms_a_hold_after_the_settings_count_of_agreeing_runs(
     monkeypatch: pytest.MonkeyPatch,
     runs: int,
-    applied: set[str],
     held: dict[str, int],
     confirmed: list[tuple[str, str, int]],
 ) -> None:
@@ -233,7 +247,7 @@ async def test_a_commit_confirms_a_hold_after_the_settings_count_of_agreeing_run
     monkeypatch.setattr(settings, "knowledge_entity_catalog_partition_keep_ratio", 0.5)
     monkeypatch.setattr(settings, "knowledge_entity_catalog_auto_confirm_runs", runs)
     state = await app.apply_run(ref, await app.project(ref, SERVICE, COLUMNS, ROWS))
-    assert calls[-1]["partitions"] == applied
+    assert calls[-1]["held"] == held.keys()
     assert state.state == ("held" if held else "fresh")
     assert {p: h.agreeing_runs for p, h in state.held.items()} == held
     assert [(c.partition, c.by, c.proposed) for c in state.confirmations] == confirmed
@@ -255,7 +269,7 @@ async def test_a_confirmation_lets_the_next_commit_apply_the_held_count(
     states.rows[key] = ec.confirmed(states.rows[key], "", NOW, "req-1")
     ref = _ref()
     state = await app.apply_run(ref, await app.project(ref, SERVICE, COLUMNS, ROWS))
-    assert calls[0]["partitions"] == {""}
+    assert calls[0]["held"] == set()
     assert (state.state, state.rows, state.held) == ("fresh", 2, {})
     assert state.partitions[""].baseline == 2
 
@@ -841,6 +855,81 @@ async def test_a_catalogue_declared_again_whose_rewrite_fails_stops_no_other_wor
         "acme/eng/inventory:unread",
         "acme/eng/inventory:back",
     ]
+
+
+def _holding(
+    monkeypatch: pytest.MonkeyPatch,
+    held: dict[tuple[str, str], int],
+    inactive: set[tuple[str, str]] | BaseException,
+) -> list[list[tuple[str, str]]]:
+    """The partitions held per namespace and the namespaces no longer active (or the
+    error their read raises); answers the namespaces each read asked about."""
+    asked: list[list[tuple[str, str]]] = []
+
+    async def held_counts() -> dict[tuple[str, str], int]:
+        return dict(held)
+
+    async def inactive_namespaces(pairs: list[tuple[str, str]]) -> set[tuple[str, str]]:
+        asked.append(pairs)
+        if isinstance(inactive, BaseException):
+            raise inactive
+        return inactive & set(pairs)
+
+    monkeypatch.setattr(app.store, "held_counts", held_counts)
+    monkeypatch.setattr(app.source_store, "inactive_namespaces", inactive_namespaces)
+    return asked
+
+
+async def test_the_held_count_leaves_out_a_refused_org_and_an_inactive_namespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a hold of a suspended org or of a deleted namespace, which `ops.incidents`
+    does not list, is counted: LoomCatalogueHeld would fire with nothing to act on for as
+    long as the org or the namespace stays so."""
+    held = {("acme", "eng"): 2, ("acme", "ops"): 1, ("acme", "gone"): 1, ("paused", "eng"): 1}
+    asked = _holding(monkeypatch, held, {("acme", "gone")})
+    assert await app.held_partitions(["paused"]) == 3
+    assert asked == [[("acme", "eng"), ("acme", "gone"), ("acme", "ops")]]
+
+
+async def test_a_pass_publishes_the_held_count_and_one_it_cannot_count_stops_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a pass does not publish the held partitions for the gauge to report past
+    the next pass's start, or a namespace read that fails cuts the removals and the runs."""
+    world = Pass(monkeypatch, [_ref()])
+    published: list[tuple[int, float]] = []
+
+    def set_held(count: int, *, fresh_for: float) -> None:
+        published.append((count, fresh_for))
+
+    monkeypatch.setattr(worker.metrics_gauges, "set_entity_catalog_held", set_held)
+    _holding(monkeypatch, {("acme", "eng"): 1}, set())
+    await worker.run_pass()
+    assert published == [(1, worker.HELD_GAUGE_FRESH_S)]
+    assert worker.HELD_GAUGE_FRESH_S >= worker.MAX_PASS_SECONDS + 60
+
+    _holding(monkeypatch, {("acme", "eng"): 1}, BackendUnavailableError("no answer"))
+    world.ran.clear()
+    await worker.run_pass()
+    assert published == [(1, worker.HELD_GAUGE_FRESH_S)]
+    assert len(world.purges) == 2 and world.ran == ["acme/eng/inventory:services"]
+
+
+def test_the_held_gauge_reports_until_stale_and_only_in_the_lease_holder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = ManualClock(t=100.0)
+    monkeypatch.setattr(metrics_gauges.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(leader, "current", lambda: None)  # no lease: workers run anyway
+    metrics_gauges.set_entity_catalog_held(3, fresh_for=worker.HELD_GAUGE_FRESH_S)
+    [reading] = metrics_gauges._entity_catalog_held_reading(None)
+    assert (reading.value, reading.attributes) == (3, None)
+    monkeypatch.setattr(leader, "current", lambda: SimpleNamespace(held=False))
+    assert metrics_gauges._entity_catalog_held_reading(None) == []
+    monkeypatch.setattr(leader, "current", lambda: None)
+    clock.advance(worker.HELD_GAUGE_FRESH_S)
+    assert metrics_gauges._entity_catalog_held_reading(None) == []
 
 
 def test_the_run_lease_outlasts_every_step_of_a_run() -> None:

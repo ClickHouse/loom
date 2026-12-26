@@ -80,6 +80,7 @@ def test_the_worker_gauges_are_each_registered_once() -> None:
             "loom.erasure.sagas",
             "loom.erasure.saga_oldest_in_flight_seconds",
             "loom.live.probe_failing_operations",
+            "loom.knowledge.entity_catalog_held_partitions",
             "loom.credentials.overdue",
             "loom.langfuse.breaker",
         }

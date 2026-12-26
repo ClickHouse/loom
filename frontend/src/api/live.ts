@@ -398,7 +398,7 @@ export interface LiveCatalogueConfirmAnswer {
   accepted_rows: number;
   /** The held count the confirmation accepts. */
   proposed_rows: number;
-  /** An estimate of the records the next refresh retires. */
+  /** An estimate of the partition's records the next refresh retires, other partitions' not counted. */
   would_retire: number;
   preview_sha256: string;
   /** False for the dry run, which changed nothing. */

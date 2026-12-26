@@ -2,11 +2,11 @@
  * Confirm a held partition of a live source's entity catalogue: a refresh returned fewer of
  * its rows than the keep ratio of its last accepted count, so its previous records stayed
  * current. The dialog asks for the dry run first and shows what confirming accepts and about
- * how many records the next refresh retires; Confirm sends that preview's hash. When the
- * counts changed since (a later refresh held a new one), the refusal's new preview takes its
- * place for another Confirm and the card is read again. A partition that is no longer held
- * (another admin confirmed it, or its count recovered) closes the dialog with "Already
- * confirmed".
+ * how many of the partition's records the next refresh retires; Confirm sends that preview's
+ * hash. When the counts changed since (a later refresh held a new one), the refusal's new
+ * preview takes its place for another Confirm and the card is read again. A partition that
+ * is no longer held (another admin confirmed it, or its count recovered) closes the dialog
+ * with "Already confirmed".
  */
 import { useEffect, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";

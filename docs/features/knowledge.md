@@ -6549,11 +6549,12 @@ for the next refresh like a successful one, and the second failure in a row make
 catalogue `stale`.
 
 A run that read the whole catalogue is a snapshot: each partition it applies is written in
-full, and a record of the catalogue in that partition whose key the snapshot no longer holds
-anywhere is retired. A retired record keeps resolving for
-`knowledge_entity_catalog_history_days` (180) days, so an old mention still finds it, and a
-key the operation returns again is live again. After that its aliases and its rows are
-deleted ([retired records](../architecture/entity-identity.md#retired-records)).
+full, and a record of the catalogue whose key the snapshot no longer holds anywhere is retired
+unless its partition is [held](#a-held-partition). That includes a record in a partition no
+accepted run counted, such as one a failed write left records in. A retired record keeps
+resolving for `knowledge_entity_catalog_history_days` (180) days, so an old mention still finds
+it, and a key the operation returns again is live again. After that its aliases and its rows
+are deleted ([retired records](../architecture/entity-identity.md#retired-records)).
 
 A catalogue no approved spec declares any more, on two reads of the declarations a refresh
 interval apart, is `removed`: its records retire at once, and are deleted once the history
@@ -6589,9 +6590,13 @@ partition's count with its last accepted one, its baseline:
   records stay current as they were, and the catalogue is `held`.
 
 A spec that changes the catalogue's `partition_column` leaves every partition counted under
-the earlier column unreturned, so each is held until it is confirmed and its records retire. A
-partition column whose values change from run to run therefore adds held partitions until a
-run fails as `too_many_partitions`.
+the earlier column unreturned, so each is held until it is confirmed and its records retire.
+The held partitions count toward the bound of 1,000: when the earlier and the new partitions
+together pass it, the run fails as `too_many_partitions` before it holds any, so there is
+nothing to confirm. Restore the earlier column, or remove the catalogue from the spec and
+declare it again once it is `removed`: its records retire, and its first run accepts every
+partition. A partition column whose values change from run to run adds held partitions until a
+run fails the same way.
 
 A later run whose count of a held partition agrees with the held count, within 1% of it or one
 row, counts one more agreeing run; another count replaces the held count. With
@@ -6600,21 +6605,23 @@ accept the count. Otherwise a namespace admin confirms it with `live.catalogue.c
 naming the source, the operation and the partition (`""` for a catalogue with no partition
 column). A call without `preview_sha256` changes nothing and answers the preview: the
 partition's baseline as `accepted_rows`, the held count as `proposed_rows`, an estimate of the
-records the next run retires as `would_retire`, and the `preview_sha256` to send. The call
-that sends it sets the baseline to the held count and asks for a refresh, whose run then
-applies the partition and retires what it no longer returns. A partition that is not held, or
-no longer, answers 409 `not_held`; a preview whose counts changed since answers 409
-`preview_changed` with the new preview. A confirmation is audited with the admin's identity:
-one whose audit row cannot be written answers 503 `BACKEND_UNAVAILABLE` and confirms nothing.
-A call, the preview included, answers 503 `OVERLOADED` while a refresh writes the
-catalogue's state (`retry_after_s` 5), and with `reason: "state_unreadable"` for a state row a
-later build wrote. Both are `retryable`: send the same call again after `retry_after_s`.
+partition's records the next run retires as `would_retire` (records it retires elsewhere are
+not counted), and the `preview_sha256` to send. The call that sends it sets the baseline to
+the held count and asks for a refresh, whose run then applies the partition and retires what
+it no longer returns. A partition that is not held, or no longer, answers 409 `not_held`; a
+preview whose counts changed since answers 409 `preview_changed` with the new preview. A
+confirmation is audited with the admin's identity: one whose audit row cannot be written
+answers 503 `BACKEND_UNAVAILABLE` and confirms nothing. A call, the preview included, answers
+503 `OVERLOADED` while a refresh writes the catalogue's state (`retry_after_s` 5), and with
+`reason: "state_unreadable"` for a state row a later build wrote. Both are `retryable`: send
+the same call again after `retry_after_s`.
 
 In the dashboard, the live source page lists each held partition with its counts and a
 **Confirm** that shows the preview before it confirms. A partition held for an hour fires the
 `LoomCatalogueHeld` alert ([runbook](../operations/alerts.md#loomcatalogueheld)), and its
 org's `ops.incidents` counts the held partitions under `sources`
-([incidents](../operations/monitoring.md#opsincidents)).
+([incidents](../operations/monitoring.md#opsincidents)). Neither counts a partition of a
+suspended or deleted org or of a namespace that is no longer active.
 
 ### A live binding
 

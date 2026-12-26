@@ -1,10 +1,10 @@
 """Entity records a catalogue's snapshot no longer holds: a write that names the partitions
-it applies retires each live record of the origin stored in one of them whose key the
-snapshot dropped, under the kind's lease and after its own rows, paging through the
-origin's live records however many a held partition keeps; a record that moved stays; a
-removed catalogue retires every record; and the records retired before the history window
-go with their aliases first, each key only up to its retired version, under the lease every
-write of the kind holds."""
+it holds retires each live record of the origin stored outside them whose key the snapshot
+dropped, a partition no row names included, under the kind's lease and after its own rows,
+paging through the origin's live records however many a held partition keeps; a record
+that moved stays; a removed catalogue retires every record; and the records retired before
+the history window go with their aliases first, each key only up to its retired version,
+under the lease every write of the kind holds."""
 
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ class Retiring(Records):
         monkeypatch.setattr(item_links_write, "retract_aliases", retract_aliases)
 
     def snapshot(
-        self, rows: Sequence[ek.RecordInput], partitions: Sequence[str], *, origin: str = ORIGIN
+        self, rows: Sequence[ek.RecordInput], held: Sequence[str] = (), *, origin: str = ORIGIN
     ) -> Any:
         return app.put_records(
             "acme",
@@ -101,7 +101,7 @@ class Retiring(Records):
             "service",
             origin,
             rows,
-            partitions=partitions,
+            held=held,
             actor=ACTOR,
             source_class="imported",
         )
@@ -120,27 +120,39 @@ def _in(partition: str, *keys: str) -> list[ek.RecordInput]:
     return [_record(k, partition=partition) for k in keys]
 
 
-async def test_a_snapshot_retires_what_its_applied_partitions_no_longer_hold(
+async def test_a_snapshot_retires_what_it_no_longer_holds_outside_its_held_partitions(
     records: Retiring,
 ) -> None:
     """Fails when a dropped key stays live, a held partition's record is retired, or a
     record that moved to another partition is retired with its old one."""
-    await records.snapshot([*_in("eu", "api", "web"), *_in("us", "db", "cache")], ["eu", "us"])
+    await records.snapshot([*_in("eu", "api", "web"), *_in("us", "db", "cache")])
     assert records.live() == {"api": "eu", "web": "eu", "db": "us", "cache": "us"}
     # eu loses web; us is held, so its rows are left as they are, whatever they hold.
-    result = await records.snapshot([*_in("eu", "api"), *_in("us", "db")], ["eu"])
+    result = await records.snapshot([*_in("eu", "api"), *_in("us", "db")], ["us"])
     assert result.retired == 1
     assert records.live() == {"api": "eu", "db": "us", "cache": "us"}
     assert records.rows["web"]["state"] == "retired"
-    # A key that moved between two applied partitions is written again, never retired.
-    moved = await records.snapshot([*_in("eu", "db"), *_in("us", "cache")], ["eu", "us"])
+    # A key that moved between two partitions it applies is written again, never retired.
+    moved = await records.snapshot([*_in("eu", "db"), *_in("us", "cache")])
     assert moved.retired == 1  # api
     assert records.live() == {"db": "eu", "cache": "us"}
 
 
+async def test_a_partition_no_row_names_retires_unless_it_is_held(records: Retiring) -> None:
+    """Fails when the records of a partition the snapshot does not return stay live while it
+    is not held: a write cut part way leaves records of a partition the catalogue's state
+    never counted, which the guard cannot hold, and nothing else would ever retire them."""
+    await records.snapshot([*_in("eu", "api"), *_in("us", "db"), *_in("ap", "cache", "queue")])
+    # ap is gone from the next snapshot but for queue, which moved to eu; us is held.
+    result = await records.snapshot(_in("eu", "api", "queue"), ["us"])
+    assert result.retired == 1
+    assert records.live() == {"api": "eu", "queue": "eu", "db": "us"}
+    assert records.rows["cache"]["state"] == "retired"
+
+
 async def test_a_record_moved_into_a_held_partition_stays_live(records: Retiring) -> None:
-    await records.snapshot([*_in("eu", "api"), *_in("us", "db")], ["eu", "us"])
-    result = await records.snapshot([*_in("us", "db", "api")], ["eu"])
+    await records.snapshot([*_in("eu", "api"), *_in("us", "db")])
+    result = await records.snapshot([*_in("us", "db", "api")], ["us"])
     assert result.retired == 0
     assert records.live() == {"api": "eu", "db": "us"}
 
@@ -148,9 +160,9 @@ async def test_a_record_moved_into_a_held_partition_stays_live(records: Retiring
 async def test_the_live_records_are_read_under_the_kinds_lease_after_the_write(
     records: Retiring,
 ) -> None:
-    await records.snapshot(_in("eu", "api", "web"), ["eu"])
+    await records.snapshot(_in("eu", "api", "web"))
     records.events.clear()
-    await records.snapshot(_in("eu", "api", "new"), ["eu"])
+    await records.snapshot(_in("eu", "api", "new"))
     names = [e[0] for e in records.events]
     assert names[0] == "lease" and names[-1] == "released"
     assert names.index("owners") < names.index("insert") < names.index("live_of_origin")
@@ -159,8 +171,8 @@ async def test_the_live_records_are_read_under_the_kinds_lease_after_the_write(
     assert ("live_of_origin", ("", ek.PUT_ROWS_MAX)) in records.events
 
 
-async def test_a_write_without_partitions_retires_nothing(records: Retiring) -> None:
-    await records.snapshot(_in("eu", "api", "web"), ["eu"])
+async def test_a_write_that_is_no_snapshot_retires_nothing(records: Retiring) -> None:
+    await records.snapshot(_in("eu", "api", "web"))
     records.events.clear()
     result = await records.put(_in("eu", "api"))
     assert result.retired == 0
@@ -168,14 +180,18 @@ async def test_a_write_without_partitions_retires_nothing(records: Retiring) -> 
     assert records.live() == {"api": "eu", "web": "eu"}
 
 
-async def test_a_snapshot_that_applies_no_partition_writes_and_retires_nothing(
+async def test_a_snapshot_that_holds_every_partition_writes_and_retires_nothing(
     records: Retiring,
 ) -> None:
-    await records.snapshot(_in("eu", "api"), ["eu"])
+    """Fails when a snapshot that holds every partition it names skips the read of the
+    origin's live records: only that read finds a partition the state never counted."""
+    await records.snapshot(_in("eu", "api"))
     records.events.clear()
-    result = await records.snapshot(_in("eu", "web"), [])
+    result = await records.snapshot(_in("eu", "web"), ["eu"])
     assert (result.written, result.retired) == (0, 0)
     assert records.writes() == [] and records.live() == {"api": "eu"}
+    pages = [e[1] for e in records.events if e[0] == "live_of_origin"]
+    assert pages == [("", ek.PUT_ROWS_MAX)]
 
 
 async def test_a_held_partition_and_a_grown_one_past_the_record_bound_still_apply(
@@ -185,14 +201,14 @@ async def test_a_held_partition_and_a_grown_one_past_the_record_bound_still_appl
     partition keeps its own while another grew, refuse every later write: the run a
     confirmation asks for could then never apply or retire anything."""
     monkeypatch.setattr(app, "PUT_ROWS_MAX", 4)
-    await records.snapshot(_in("eu", "e1", "e2", "e3", "e4"), ["eu"])
+    await records.snapshot(_in("eu", "e1", "e2", "e3", "e4"))
     # eu shrinks to one row and is held; us is new with three, and applies.
     snapshot = [*_in("eu", "e1"), *_in("us", "u1", "u2", "u3")]
-    await records.snapshot(snapshot, ["us"])
+    await records.snapshot(snapshot, ["eu"])
     assert len(records.live()) == 7
     # The run after a confirmation applies eu at one row.
     records.events.clear()
-    result = await records.snapshot(snapshot, ["eu", "us"])
+    result = await records.snapshot(snapshot)
     assert (result.unchanged, result.retired) == (4, 3)
     assert records.live() == {"e1": "eu", "u1": "us", "u2": "us", "u3": "us"}
     pages = [e[1] for e in records.events if e[0] == "live_of_origin"]
@@ -201,17 +217,17 @@ async def test_a_held_partition_and_a_grown_one_past_the_record_bound_still_appl
 
 
 async def test_another_origins_records_are_never_retired(records: Retiring) -> None:
-    await records.snapshot(_in("eu", "api"), ["eu"])
-    await records.snapshot(_in("eu", "web"), ["eu"], origin=OTHER)
-    await records.snapshot([], ["eu"])
+    await records.snapshot(_in("eu", "api"))
+    await records.snapshot(_in("eu", "web"), origin=OTHER)
+    await records.snapshot([])
     assert records.live() == {"web": "eu"}
 
 
 async def test_a_removed_catalogue_retires_every_record_of_its_origin(records: Retiring) -> None:
     """Fails when a record of the origin stays live, or retires at another time than the
     catalogue's removal, which its purge counts the history window from."""
-    await records.snapshot([*_in("eu", "api", "web"), *_in("us", "db")], ["eu", "us"])
-    await records.snapshot(_in("eu", "cache"), ["eu"], origin=OTHER)
+    await records.snapshot([*_in("eu", "api", "web"), *_in("us", "db")])
+    await records.snapshot(_in("eu", "cache"), origin=OTHER)
     assert await app.retire_origin("acme", "eng", "service", ORIGIN, AT) == 3
     assert records.live() == {"cache": "eu"}
     assert {records.rows[k]["retired_at"] for k in ("api", "web", "db")} == {AT}
@@ -223,7 +239,7 @@ async def test_a_removed_catalogue_retires_every_record_of_its_origin(records: R
 async def test_retiring_a_removed_catalogue_pages_through_its_records(
     records: Retiring, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    await records.snapshot(_in("eu", "a1", "a2", "a3", "a4", "a5"), ["eu"])
+    await records.snapshot(_in("eu", "a1", "a2", "a3", "a4", "a5"))
     monkeypatch.setattr(app, "PUT_ROWS_MAX", 2)
     records.events.clear()
     assert await app.retire_origin("acme", "eng", "service", ORIGIN, AT) == 5

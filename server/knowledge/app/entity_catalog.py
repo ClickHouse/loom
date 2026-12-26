@@ -4,13 +4,14 @@
 `apply_run` then, under the catalogue's state lease, reads the state row, judges each
 partition's count against it with the removal guard (`entity_catalog.guard`), refuses a
 run that would leave the row more than `PARTITIONS_MAX` partitions, writes the accepted
-partitions through `put_records`, which retires their records the snapshot no longer
-holds, and writes the state row. `put_records` stores the records in chunks, so a
-commit that fails part way may leave some of them written and the state row as it was;
-the next accepted run writes the rest. A held partition's records stay current until a
-namespace admin confirms it (`confirm`) or enough agreeing runs do. `record_failure`
-writes a failed run's state under the same lease, or nothing while another holder keeps
-it: a write without the lease could put back an older copy.
+partitions through `put_records`, which retires the records the snapshot no longer holds
+outside the held partitions, and writes the state row. `put_records` stores the records
+in chunks, so a commit that fails part way may leave some of them written and the state
+row as it was; the next accepted run writes the rest and retires those it no longer
+returns, even in a partition the state row never counted. A held partition's records
+stay current until a namespace admin confirms it (`confirm`) or enough agreeing runs do.
+`record_failure` writes a failed run's state under the same lease, or nothing while
+another holder keeps it: a write without the lease could put back an older copy.
 
 Retired records keep resolving for `knowledge_entity_catalog_history_days`; `expire` and
 `purge_removed` then remove them, each bounded by `REMOVE_BATCH` records and `REMOVE_S`.
@@ -50,6 +51,7 @@ from server.knowledge.domain.entity_catalog import (
     Projected,
 )
 from server.knowledge.store import entity_catalog_state as store
+from server.knowledge.store import sources as source_store
 from server.memory.app import entity_key
 from server.memory.app.entity_records import (
     LEASE_WAIT_S,
@@ -102,15 +104,15 @@ async def apply_run(ref: CatalogueRef, projected: Projected) -> CatalogState:
     """Commit a run's `projected` records: the removal guard judges each partition's count
     against the state read under the state lease, so a confirmation that landed during
     the run counts; the accepted partitions' records go through `put_records`, which
-    retires those the snapshot no longer holds, and the state the run leaves is written.
-    OverloadedError while the state lease stays busy, or when the state row is one this
-    build cannot read (nothing is written: a first run's state would accept every
-    partition), and ValidationError (`too_many_partitions`) when the state row would hold
-    more than PARTITIONS_MAX partitions, the run's with those the guard holds, each before
-    any write; whatever `put_records` raises, after which part of the records may be
-    written."""
-    async with _state_lease(ref.org, ref.namespace, ref.key) as held:
-        if not held:
+    retires the records the snapshot no longer holds outside the held partitions, and the
+    state the run leaves is written. OverloadedError while the state lease stays busy, or
+    when the state row is one this build cannot read (nothing is written: a first run's
+    state would accept every partition), and ValidationError (`too_many_partitions`) when
+    the state row would hold more than PARTITIONS_MAX partitions, the run's with those the
+    guard holds, each before any write; whatever `put_records` raises, after which part of
+    the records may be written."""
+    async with _state_lease(ref.org, ref.namespace, ref.key) as leased:
+        if not leased:
             raise OverloadedError("the catalogue's state is busy", retry_after_s=int(STATE_WAIT_S))
         with sequential_reads():
             state = await store.read_state(ref.org, ref.namespace, ref.key) or CatalogState()
@@ -132,7 +134,7 @@ async def apply_run(ref: CatalogueRef, projected: Projected) -> CatalogState:
             ref.decl.entity_kind,
             ref.origin,
             projected.records,
-            partitions=outcome.accepted,
+            held=outcome.held.keys(),
             actor=ENTITY_CATALOG_ACTOR,
             source_class=source_class_for(default="imported"),
         )
@@ -260,8 +262,8 @@ async def _rewrite(
     """The state `change` makes of one state row, or of `first` when there is none,
     written under its state lease; None, writing nothing, when the lease stays busy, there
     is neither or nothing changes."""
-    async with _state_lease(org, namespace, key) as held:
-        if not held:
+    async with _state_lease(org, namespace, key) as leased:
+        if not leased:
             return None
         with sequential_reads():
             state = await store.read_state(org, namespace, key) or first
@@ -354,8 +356,8 @@ async def _missed(org: str, ns: str, key: str, now: datetime, refresh_s: int) ->
     removes it, retire every live record of its origin as of its removal time before the
     state says so, so a failed retirement is tried again by the next pass and no record's
     window ends after the catalogue's. 1 when it was marked removed."""
-    async with _state_lease(org, ns, key) as held:
-        if not held:
+    async with _state_lease(org, ns, key) as leased:
+        if not leased:
             return 0
         with sequential_reads():
             state = await store.read_state(org, ns, key)
@@ -406,8 +408,8 @@ async def confirm(
     BackendUnavailableError when the audit row's insert fails, nothing confirmed, with
     no `retryable` of its own since a failed insert may still have written the row."""
     key = domain.catalogue_key(source_name, operation)
-    async with _state_lease(org, namespace, key) as held:
-        if not held:
+    async with _state_lease(org, namespace, key) as leased:
+        if not leased:
             # Before the state is read or anything is written: a resend is safe on this
             # op, which is not idempotent.
             raise OverloadedError(
@@ -484,3 +486,16 @@ async def held_catalogues(
             )
     found.sort(key=lambda r: (r["held_since"], r["namespace"], r["source_name"], r["operation"]))
     return len(found), found[:sample]
+
+
+async def held_partitions(refused: Collection[str]) -> int:
+    """How many partitions the removal guard holds across the deployment, leaving out those
+    of an org a pass refuses (`org_registry.takes_work`) and of a namespace no longer
+    active, which `ops.incidents` does not list either, so that they page no one."""
+    held = {
+        pair: n
+        for pair, n in (await store.held_counts()).items()
+        if org_registry.takes_work(pair[0], refused)
+    }
+    inactive = await source_store.inactive_namespaces(sorted(held))
+    return sum(n for pair, n in held.items() if pair not in inactive)

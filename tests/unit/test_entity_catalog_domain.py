@@ -340,6 +340,15 @@ def test_a_run_too_big_is_told_to_narrow_or_split_the_operation() -> None:
         assert "each declared as its own catalogue" in ec.ERROR_TEXT[code]
 
 
+def test_a_run_past_the_partition_bound_is_told_a_way_out_that_holds_nothing() -> None:
+    """Fails when the advice for too_many_partitions is another partition column alone: a
+    column change holds every partition of the earlier column, so a run past the bound
+    fails again before it holds any, and nothing can be confirmed."""
+    text = ec.ERROR_TEXT["too_many_partitions"]
+    assert "Restore the earlier partition column" in text
+    assert "remove the catalogue from the spec and declare it again once it is removed" in text
+
+
 def test_a_run_its_operations_own_bound_cut_names_that_bound() -> None:
     """Fails when a mapped catalogue cut at its operation's max_rows reads as one past the
     run's own bound of PUT_ROWS_MAX rows, which it never reached."""
