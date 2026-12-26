@@ -422,29 +422,37 @@ async def test_a_scope_the_class_does_not_take_is_invalid(
     assert refused.message.startswith(f"{scope} is not a scope of the {cls} class, which takes")
 
 
+@pytest.mark.parametrize("vector_class", ["documents", "memory"])
 @pytest.mark.parametrize("version", ["26.8.12.3", "26.4.3.1"])
 async def test_a_clickhouse_replica_below_looms_floor_is_not_eligible(
-    world: World, version: str
+    world: World, version: str, vector_class: str
 ) -> None:
+    """A graph of either class that serves one is refused on the ClickHouse release."""
     world.version = version
-    refused = await _refused(world, PreconditionFailedError, "not_eligible")
+    refused = await _refused(
+        world, PreconditionFailedError, "not_eligible", vector_class=vector_class
+    )
     assert refused.message == preflight.floor_refusal(version)
 
 
 @pytest.mark.parametrize(
-    ("change", "method", "sentence"),
+    ("change", "method", "vector_class", "sentence"),
     [
-        ({"version": RuntimeError("down")}, "hnsw", rules.VERSION_UNREAD),
-        ({"weight": RuntimeError("down")}, "hnsw", rules.BUDGET_UNREAD),
-        ({"weight": RuntimeError("down")}, "ivf", rules.BUDGET_UNREAD),
+        ({"version": RuntimeError("down")}, "hnsw", "documents", rules.VERSION_UNREAD),
+        ({"version": RuntimeError("down")}, "hnsw", "memory", rules.VERSION_UNREAD),
+        ({"weight": RuntimeError("down")}, "hnsw", "documents", rules.BUDGET_UNREAD),
+        ({"weight": RuntimeError("down")}, "hnsw", "memory", rules.BUDGET_UNREAD),
+        ({"weight": RuntimeError("down")}, "ivf", "documents", rules.BUDGET_UNREAD),
     ],
 )
 async def test_a_deployment_state_refuses_a_graph_or_clusters(
-    world: World, change: dict[str, Any], method: str, sentence: str
+    world: World, change: dict[str, Any], method: str, vector_class: str, sentence: str
 ) -> None:
     for name, value in change.items():
         setattr(world, name, value)
-    refused = await _refused(world, PreconditionFailedError, "not_eligible", method=method)
+    refused = await _refused(
+        world, PreconditionFailedError, "not_eligible", method=method, vector_class=vector_class
+    )
     assert refused.message == sentence
 
 
@@ -600,6 +608,42 @@ async def test_every_index_table_at_the_part_budget_refuses_hnsw(
     assert (await _set()).changed is True
 
 
+async def test_a_failed_index_with_no_slot_is_judged_by_the_part_budget_as_its_build_is(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed build with no graph slot row holds partitions in the first index table,
+    but a set of `hnsw` begins it again from a `queued` row, and the build places the
+    index like a new one: the set is refused while every table is at the part budget, as
+    the build would be held, and the status says so. A ready index there is set again
+    with no build, so nothing refuses it, and it keeps its table."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_500)
+    world.graph_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 2_500)
+    world.indexed(vi.FAILED, reason=vi.RECALL_CHECK_FAILED)
+    refused = await _refused(world, PreconditionFailedError, "not_eligible")
+    assert refused.message == rules.PART_BUDGET_REFUSAL.format(budget="2,500")
+    assert _scope(await _status()).refused[vi.HNSW] == refused.message
+
+    world.indexed(vi.READY)
+    answer = await _set()
+    assert answer.changed is False and vi.HNSW not in _scope(answer).refused
+    assert _scope(answer).table == "chunk_vectors"
+
+
+async def test_every_document_table_at_the_part_budget_refuses_no_memory_graph(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The memory class's index is not placed: with every documents index table at the
+    part budget a memory graph is set, while the documents class's refuses one."""
+    monkeypatch.setattr(settings, "vector_index_part_budget", 2_500)
+    world.graph_parts = dict.fromkeys(DOCUMENT_INDEX.tables, 2_500)
+
+    answer = await _set(vi.HNSW, vector_class="memory")
+
+    assert answer.changed and world.wrote()[-1] == (NS, vi.METHOD, vi.HNSW)
+    sentence = rules.PART_BUDGET_REFUSAL.format(budget="2,500")
+    assert _scope(answer).refused == {vi.HNSW: sentence}
+
+
 async def test_an_org_at_its_share_of_the_parts_is_refused_hnsw(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -706,6 +750,12 @@ async def test_the_status_of_an_index_not_placed_reads_each_tables_parts_once(
     figures = scope.part_budget
     assert scope.table is None and figures is not None
     assert (figures.table, figures.parts) == ("chunk_vectors_2", 300)
+    assert sorted(world.counted) == sorted(DOCUMENT_INDEX.tables)
+
+    # A dry run prices the graph in that table, from the same counts.
+    world.counted.clear()
+    dry = (await _set(dry_run=True)).dry_run
+    assert dry is not None and dry.table_parts == 300 + dry.parts
     assert sorted(world.counted) == sorted(DOCUMENT_INDEX.tables)
 
 
@@ -917,6 +967,7 @@ async def test_a_change_to_clusters_counts_the_copy_tables_parts_alone(
     dry = (await _set(vi.IVF, dry_run=True)).dry_run
     assert dry is not None and dry.table_parts == world.table_parts + 8
     world.indexed(vi.FAILED, reason=vi.RECALL_CHECK_FAILED)
+    world.slots[(NS, DOCUMENT_INDEX.graph_slot)] = DOCUMENT_INDEX.index_table
     dry = (await _set(vi.HNSW, dry_run=True)).dry_run
     assert dry is not None and dry.table_parts == world.table_parts - 30 + 1
 
@@ -958,6 +1009,9 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
     calls.clear()
     await _set("exact", vector_class="memory")
     assert calls == ["weigh", "present", "version"]
+    calls.clear()
+    await _set(vi.HNSW, vector_class="memory")
+    assert calls == ["weigh", "version", "present"]
 
 
 async def test_a_write_that_fails_part_way_drops_the_cached_state(

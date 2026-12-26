@@ -50,7 +50,7 @@ class _Parts:
             return {"parts": self.service}
         if sql == budget.LEDGER_ENGINE_SQL:
             return {"engine": "SharedMergeTree" if self.managed else "MergeTree"}
-        assert sql.startswith(budget.ORG_PARTS.split("<graph>")[0]), sql
+        assert sql == budget.ORG_PARTS, sql
         return {"parts": self.orgs.get(p["table"], 0)}
 
     def counted(self) -> list[str]:

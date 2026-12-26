@@ -10,9 +10,10 @@ default too. Every refusal comes before any write, and a dry run meets the same 
   method this release does not serve for the class (`methods.SERVED`);
 - 409 `not_eligible` while the deployment cannot serve a graph or clusters of the
   namespace (`rules.refusal`), a fact that cannot be read included, and for a graph
-  of a namespace whose index is not placed in an index table yet while every table it
-  could take is at the part budget, or at the org's share of it (`placement.choose`):
-  its build would be held;
+  whose build would place the namespace's index anew (`_kept_table`: an index not
+  placed in an index table yet, or a failed one with no graph slot row) while every
+  table it could take is at the part budget, or at the org's share of it
+  (`placement.choose`): its build would be held;
 - 422 `budget_exceeded` or `org_share_exceeded` when the graph or router a change
   queues would pass the vector index memory budget or the org's share of it, beside the
   loaded bytes of every graph a search may load (`budget.weigh`). At budget 0 every
@@ -193,28 +194,28 @@ async def _weigh(org: str, namespace: str, cls: VectorClass) -> budget.Weight | 
     return await _read("vector index budget", weighing)
 
 
-async def _facts(
-    org: str, namespace: str, *, budget_read: bool, chosen: placement.Placement | None
-) -> rules.Facts:
-    """The deployment states that decide whether a graph or clusters may be set.
-    `chosen` is where a new placement of the namespace's index would go, None when it
-    could not be read; a namespace whose index keeps its table passes a placement in
-    it."""
+async def _facts(org: str, namespace: str, *, budget_read: bool) -> rules.Facts:
+    """The deployment states that decide whether a graph or clusters may be set, with
+    no part refusal: no class but documents places its index (`_placed_facts`)."""
     version = await _read("ClickHouse version", preflight.oldest_replica_version(get_client()))
     return rules.Facts(
         namespace_is_reserved=is_reserved_name(namespace),
         clickhouse_version=version,
         clickhouse_refusal="" if version is None else preflight.floor_refusal(version),
         budget_read=budget_read,
-        part_refusal=None if chosen is None else chosen.limit,
         part_budget=settings.vector_index_part_budget,
         org_parts_max=settings.vector_index_parts_per_org_max,
-        service_part_budget=(
-            budget.service_part_budget()
-            if chosen is not None and chosen.service_parts is not None
-            else 0
-        ),
     )
+
+
+def _placed_facts(facts: rules.Facts, chosen: placement.Placement | None) -> rules.Facts:
+    """`facts` for the documents class: the part refusal of `chosen`, where the
+    namespace's index is or a new placement of it would go, None when it could not be
+    read."""
+    if chosen is None:
+        return facts._replace(part_refusal=None)
+    service = budget.service_part_budget() if chosen.service_parts is not None else 0
+    return facts._replace(part_refusal=chosen.limit, service_part_budget=service)
 
 
 def _placed(index: vi.IndexState) -> str | None:
@@ -226,6 +227,20 @@ def _placed(index: vi.IndexState) -> str | None:
     if index.method == vi.HNSW and index.holds_partitions():
         return DOCUMENT_INDEX.index_table
     return None
+
+
+def _kept_table(docs: _Documents) -> str | None:
+    """The index table a set of a graph keeps the namespace's index in: the one it is in
+    (`_Documents.placed`), but none for an index with no graph slot row whose build
+    failed. A set of `hnsw` begins that build again from a `queued` row
+    (`methods.Switch.builds`), and a build that begins from it with no slot row places
+    the index like a new one (`build._placement`): so the set and the status judge it by
+    the part budget, as the build will."""
+    index = docs.index
+    failed = index.build == vi.FAILED and not index.failed_for_cache()
+    if failed and index.placed not in DOCUMENT_INDEX.tables:
+        return None
+    return docs.placed
 
 
 async def _choose(org: str) -> placement.Placement | None:
@@ -478,7 +493,7 @@ async def _graph(
         "replicas": await _replicas(index) if readable else [],
         "table": docs.placed.removeprefix("loom.") if docs.placed else None,
         "part_budget": (
-            await _part_budget(reads, docs.placed, await reads.chosen(docs.placed))
+            await _part_budget(reads, docs.placed, await reads.chosen(docs))
             if reads is not None and _platform()
             else None
         ),
@@ -713,14 +728,10 @@ async def _class(
 ) -> ClassStatus:
     """One class's status: its default, and its scopes when `listed` or when it holds a
     scope's state row (`held`): the namespace-wide scope first, then the others in
-    order. The documents class reads `_documents` now unless `docs` holds it, and for an
-    admin (`reads`) each method's refusal."""
+    order. `docs` is the documents class's reads, which `_status` made, and None for any
+    other class; with it, an admin's (`reads`) holds each method's refusal."""
     default = methods.class_default(cls)
     embedder = get_embedder()
-    if cls != "documents":
-        docs = None
-    elif docs is None:
-        docs = await _documents(org, namespace)
     out = ClassStatus(
         vector_class=cls,
         default=default,
@@ -819,29 +830,26 @@ class _AdminReads:
         limit, share = settings.vector_index_part_budget, settings.vector_index_parts_per_org_max
         return rules.parts_share(limit, share, mine)
 
-    async def chosen(self, placed: str | None) -> placement.Placement | None:
-        """Where the namespace's index is (`placed`), or else where a new placement of
-        it would go now (`_choose`), read once; None when unread."""
+    async def chosen(self, docs: _Documents) -> placement.Placement | None:
+        """Where a set of a graph keeps the namespace's index (`_kept_table`), or else
+        where a new placement of it would go now (`_choose`), read once; None when
+        unread."""
         if not self._chose:
-            self._chosen = placement.Placement(placed) if placed else await _choose(self.org)
+            kept = _kept_table(docs)
+            self._chosen = placement.Placement(kept) if kept else await _choose(self.org)
             self._chose = True
         return self._chosen
 
     async def facts(self, docs: _Documents | None) -> rules.Facts:
         """The deployment states, and for the documents class, whose reads `docs` holds,
-        where its index is or would be placed. No other class places its index, so none
-        is refused for the part budget."""
-        if docs is None:
-            budget_read = self.weight is not None
-            states = await _facts(self.org, self.namespace, budget_read=budget_read, chosen=None)
-            return states._replace(part_refusal="")
+        where its index is or would be placed (`_placed_facts`). No other class places
+        its index, so none is refused for the part budget."""
         if self._states is None:
             budget_read = self.weight is not None
-            chosen = await self.chosen(docs.placed)
-            self._states = await _facts(
-                self.org, self.namespace, budget_read=budget_read, chosen=chosen
-            )
-        return self._states
+            self._states = await _facts(self.org, self.namespace, budget_read=budget_read)
+        if docs is None:
+            return self._states
+        return _placed_facts(self._states, await self.chosen(docs))
 
 
 async def _admin_reads(org: str, namespace: str, cls: VectorClass) -> _AdminReads:
@@ -888,7 +896,7 @@ async def _status(
             listed=cls == asked or present is None or cls in present,
             admin=admin,
             reads=reads,
-            docs=docs,
+            docs=docs if cls == "documents" else None,
         )
         for cls in classes
     ]
@@ -924,8 +932,9 @@ async def _dry_run(
 ) -> reference.DryRun:
     """What `change` costs. The documents class (`docs`, its rows) also reads, for a
     graph, its rows written in the last 7 days, its own graph's parts when the graph is
-    built again in their place, and the TTL merge grace of the graph table it is or
-    would be placed in (`_budget_table`) when its rows expire. A memory graph is priced
+    built again in their place, and the TTL merge grace of the graph table the set keeps
+    it in or would place it in (`_kept_table`, `_budget_table`) when its rows expire; the
+    parts of a table the placement counted are not read again. A memory graph is priced
     by the rows its build copies, a value row of each head and a key row of each key
     vector of the build's width (`vector_index_build.graph_rows`); a class that serves
     no graph or clusters here reads none, as its scan costs nothing more. A cleared
@@ -941,16 +950,20 @@ async def _dry_run(
     if method == vi.HNSW and cls == "memory":
         rows = await memory_vector_index_build.graph_rows(org, namespace)
     if method == vi.HNSW and (graph := _graph_table(cls)):
+        counted = None
         if docs is not None:
-            graph = _budget_table(docs.placed, await reads.chosen(docs.placed)) or graph
-        table_parts = await budget.parts_used(graph.removeprefix("loom."))
-        if docs is not None:
+            chosen = await reads.chosen(docs)
+            graph = _budget_table(_kept_table(docs), chosen) or graph
+            counted = None if chosen is None else chosen.parts.get(graph)
             written = await repo.written_7d(org, namespace, model=docs.model)
             if change.current.configured == vi.HNSW:
                 own = await repo.parts(org, namespace, model=docs.model, table=graph)
                 own_parts = int(own["parts"])
             if docs.days:
                 grace_s = await read_ttl_grace_s(graph)
+        if counted is None:
+            counted = await budget.parts_used(graph.removeprefix("loom."))
+        table_parts = counted
     elif method == vi.IVF and (copy := CLASS_TABLES[cls][0].copy):
         table_parts = await budget.parts_used(copy.removeprefix("loom."))
     memory = cls == "memory"

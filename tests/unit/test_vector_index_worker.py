@@ -119,8 +119,6 @@ DROPS = {
     steps_index_vectors.DROP_PARTITION_3: GRAPHS[2],
     steps_index_vectors.DROP_PARTITION_4: GRAPHS[3],
 }
-# The org's active parts of each graph table.
-ORG_PARTS = {budget.ORG_PARTS.replace("<graph>", table): table for table in GRAPHS}
 # The warm-up's statements as they read with no cluster set: each replica's part is a
 # subquery on the connected server; by graph table.
 WARMS = {
@@ -585,9 +583,9 @@ class _CH:
             return {"engine": "SharedMergeTree" if self.managed else "MergeTree"}
         if sql == budget.SERVICE_PARTS:
             return {"parts": self.service_parts}
-        if sql in ORG_PARTS:
+        if sql == budget.ORG_PARTS:
             assert p["org"] == ORG
-            return {"parts": self.org_parts.get(ORG_PARTS[sql], 0)}
+            return {"parts": self.org_parts.get(f"loom.{p['table']}", 0)}
         if sql == staging.MATERIALIZE_STATE:
             # The reason of a failed attempt counts once it was made `persist` seconds
             # or more after its mutation was created.

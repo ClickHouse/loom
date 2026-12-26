@@ -4,16 +4,16 @@ statements on its source and index tables), its `BuildHooks` (the erasure steps,
 embedder's model and the worker's pass context, none of which core may import) and its
 own rules: the batch size, the spare keys of a search, its key and its dead-row bound.
 
-Writes keep an index complete from the moment a namespace's method is `hnsw`. The
-build copies what was there before into the plane's staging table, waits for its
-merges, has ClickHouse build its graphs there, checks them on the namespace's own
-vectors, and only then moves its parts into the index table, copies what writes put in
-meanwhile, and calls the index ready. It drops the partitions when the index is turned
-off, erased or stale. It is the only writer of the `build` slot, and a `ready` row it
-wrote in the last ten minutes is the one thing that says an index is whole: a pass
-that cannot read the fleet, the state or the parts writes none. The row says so of the
-reset, the model and the width it names (`IndexState.names`), so a reset written
-beside it, before or after, leaves a row that vouches for nothing.
+Writes keep an index complete from the moment its build begins (`domain.build_targets`,
+`domain.copy_tables`). The build copies what was written before into the plane's
+staging table, waits for its merges, has ClickHouse build its graphs there, checks them
+on the namespace's own vectors, and only then moves its parts into the index table,
+copies what writes put in meanwhile, and calls the index ready. It drops the partitions
+when the index is turned off, erased or stale. It is the only writer of the `build`
+slot, and a `ready` row it wrote in the last ten minutes is the one thing that says an
+index is whole: a pass that cannot read the fleet, the state or the parts writes none.
+The row says so of the reset, the model and the width it names (`IndexState.names`), so
+a reset written beside it, before or after, leaves a row that vouches for nothing.
 
 Every decision is made from rows: the state table, the `build` row's `detail` (the
 phase, the cursor, the counts) and the state store's own clock, which computes every

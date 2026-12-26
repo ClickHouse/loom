@@ -1815,7 +1815,9 @@ less than that share of the budget. The choice is written once to the namespace'
 `graph/documents` slot (`placement.record`), and the namespace stays there: every later
 build, the writers, the searches, the retention TTL and the erasure use that table. A
 namespace with no slot row is in `chunk_vectors` until a build begins from nothing for it
-again: once its index has been turned off and dropped, it is placed like a new one. No
+again: once its index has been turned off and dropped, or a set of `hnsw` begins its failed
+build again from a `queued` row, it is placed like a new one, and the set judges that
+placement by the part budget as the build will. No
 write copies a row for a namespace whose build has not begun, a build begun from nothing
 drops the namespace's partitions in every graph table before it fills, and the index
 sweep drops a namespace's partitions in any graph table but its own, as its graph slot

@@ -124,14 +124,16 @@ BANDED_PARTITIONS = (
     "WHERE database = currentDatabase() AND table = {table:String} AND active "
     "AND toUInt32OrZero(partition_id) >= {first:UInt32}"
 )
-# The active parts of a graph table that hold an org's partitions: each partition is
-# one (org, namespace, model), so the parts of the org's partition ids are its own.
-# `<graph>` is one of an index's graph tables (`IndexSpec.checked_table`), never a
-# request's.
+# The active parts of a graph table that hold an org's partitions, matched on the parts'
+# own rows: a partition is one (org, namespace, model) and its `partition` text is the
+# tuple's, so the org's begin with the text of the tuple (org, '') less its closing `'')`,
+# `('acme',`, the org quoted as ClickHouse quotes the key. No row of the graph table is
+# read, where a filter on its `org` column reads every granule of the org's partitions.
 ORG_PARTS = (
+    "WITH toString(tuple({org:String}, '')) AS org_head "
     "SELECT count() AS parts FROM system.parts WHERE database = currentDatabase() "
-    "AND table = {table:String} AND active AND partition_id IN "
-    "(SELECT DISTINCT _partition_id FROM <graph> WHERE org = {org:String})"
+    "AND table = {table:String} AND active "
+    "AND startsWith(partition, substring(org_head, 1, length(org_head) - 3))"
 )
 # The share of vector_index_part_budget at which a graph table is logged as near it.
 # not a setting: the alert on the parts gauge uses the same share
@@ -562,10 +564,8 @@ def note_parts(parts: Mapping[str, int]) -> None:
 async def org_parts(spec: IndexSpec, table: str, org: str, *, ch: _CHClient | None = None) -> int:
     """The active parts of `table`, one of the spec's graph tables, that hold the org's
     partitions. Raises when unread."""
-    sql = ORG_PARTS.replace("<graph>", spec.checked_table(table))
-    row = await (ch or _default_client()).query_one(
-        sql, {"table": table.removeprefix("loom."), "org": org}
-    )
+    name = spec.checked_table(table).removeprefix("loom.")
+    row = await (ch or _default_client()).query_one(ORG_PARTS, {"table": name, "org": org})
     return int((row or {}).get("parts") or 0)
 
 
