@@ -368,10 +368,15 @@ def _select(ranked: list[_Method], query: _Question) -> list[_Method]:
     qualified = [m for m in ranked if m.qualified]
     selected = (qualified or ranked)[:2]
     if not qualified and (clues := [m for m in ranked if _mentioned(m, query)]):
-        # A label in another method must not displace a named type or a
-        # declaration such as GET. An unrelated acronym protects no slot.
-        named = [m for m in selected if m.type_query or m.fn.name in query.specific]
-        selected = (named + [m for m in clues if m not in named])[:2]
+        # Within a named class, an exact method name outranks a label and
+        # a label outranks a shared topic. Ignore labels on other classes.
+        if local := [m for m in clues if m.type_query]:
+            members = [m for m in ranked if m.type_query]
+            exact = [m for m in members if m.fn.name in query.specific]
+            selected = list(dict.fromkeys(exact + local + members[:2]))[:2]
+        else:
+            named = [m for m in selected if m.type_query or m.fn.name in query.specific]
+            selected = list(dict.fromkeys(named + clues))[:2]
     first = selected[0]
     for method in ranked:
         if (

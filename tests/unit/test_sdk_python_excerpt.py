@@ -372,6 +372,31 @@ def metadata():
     assert {line.method for line in result.lines} == methods
 
 
+@pytest.mark.parametrize(
+    ("phrase", "partner"),
+    [
+        ("How does Handler process Game-Region?", "Handler.region"),
+        ("How does GET in Handler process Game-Region?", "Handler.GET"),
+    ],
+)
+def test_a_label_selects_a_method_within_a_named_owner(phrase: str, partner: str) -> None:
+    source = """class Handler:
+    def region(self):
+        return self.value
+    def game(self):
+        return self.value
+    def metadata(self):
+        return headers["game-region"]
+    def GET(self):
+        return self.value
+class Client:
+    def game_region(self):
+        return headers["game-region"]
+"""
+    result = python_edit_excerpt(phrase, [("a.py", 2)], {"a.py": source})
+    assert {line.method for line in result.lines} == {"Handler.metadata", partner}
+
+
 def test_a_literal_on_a_homonym_cannot_replace_a_qualified_method() -> None:
     source = """class Client:
     def GET(self):

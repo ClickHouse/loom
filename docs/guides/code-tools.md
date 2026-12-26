@@ -266,8 +266,10 @@ for line in excerpt.lines:
 Name the class and method when you know them. For a description in
 plain language, the helper looks for clues such as a hyphenated label
 in a string literal or a phrase supported by both code and a docstring.
-When those clues identify a method, the helper reserves room for its
-callees. Otherwise it ranks methods by names, words and hit locations.
+Within a named class, an exact method name takes priority over those
+clues. The helper also ranks methods by names, words and hit locations.
+If space permits, it can add one helper that the first selected method
+appears to call.
 
 For a long method, the helper chooses a window that covers the most
 distinct query terms. The display labels each method and marks gaps in its body
