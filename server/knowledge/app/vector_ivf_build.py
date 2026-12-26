@@ -126,8 +126,8 @@ MAX_CODES_MULTIPLIER: Final = 100
 PASSED: Final = "passed"
 SPENT: Final = "spent"
 _TIMES: Final = (vi.STARTED_AT, vi.READY_AT, vi.QUEUED_AT, vi.FILL_STARTED_AT)
-# The rows of a rewrite batch, about, read into the process. not a setting: it bounds a
-# batch's memory.
+# The rows of a rewrite batch, about, read into the process.
+# not a setting: it bounds a batch's memory.
 BATCH_ROWS_MAX: Final = 4_096
 # The vector values a rewrite batch holds at most: each is a Python float until the
 # batch's insert, so a batch of 3,072-value vectors holds a third of the rows

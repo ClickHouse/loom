@@ -52,15 +52,18 @@ log = logging.getLogger(__name__)
 
 WORKER: Final = "chunk_vector_clear"
 # The pass deadline: four short reads and a mutation that is not waited for.
+# not a setting: sized to those statements, not to the interval
 MAX_PASS_SECONDS: Final = 60.0
 # How long a process reads no partition after a pass found none left to clear: a chunk
 # write stores no such vector once the fleet runs the migration, so one appears only
 # where an embedding rebuild publishes its new vectors, or a replica rolled back writes.
+# not a setting: those are rare, and the next process start reads at once
 QUIET_SECONDS: Final = 3600.0
 # The workers that end a pass while a mutation of loom.chunks is unfinished and wait their
 # whole interval before the next one.
 YIELDS_TO: Final = ("knowledge_document_purge", "knowledge_retired_purge")
 # How long a pass waits before it sends again a statement ClickHouse could not answer.
+# not a setting: a fraction of the pass deadline, which bounds the retries
 RETRY_SECONDS: Final = 5.0
 
 _quiet_until = 0.0
