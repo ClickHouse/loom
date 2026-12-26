@@ -8,10 +8,10 @@ from __future__ import annotations
 import argparse
 import asyncio
 import getpass
+import json
 import logging
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock
 
 import pytest
 
@@ -31,7 +31,8 @@ from tests.unit.lifespan_calls import lifespan_calls
 class _Tables:
     """ClickHouse's `loom.org_directory` and `loom.org_admins`: every insert kept, FINAL
     answering the row of the highest version. A read yields first, so two starts both read
-    before either takes the lease."""
+    before either takes the lease. `absorbing` holds the absorbs not landed (record key ->
+    orgs)."""
 
     def __init__(self) -> None:
         self.inserts: dict[str, list[dict[str, Any]]] = {
@@ -40,6 +41,8 @@ class _Tables:
         }
         self.audited: list[tuple[str, dict[str, Any]]] = []
         self.leases_taken: list[str] = []
+        self.absorbing: dict[str, list[str]] = {}
+        self.absorb_reads = 0
 
     def _head(self, table: str, **key: str) -> dict[str, Any] | None:
         mine = [r for r in self.inserts[table] if all(r[k] == v for k, v in key.items())]
@@ -52,6 +55,14 @@ class _Tables:
             return self._head(local_orgs.TABLE, org=params["org"])
         assert "loom.org_admins FINAL" in sql
         return self._head(org_admins.TABLE, org=params["org"], subject=params["subject"])
+
+    async def query_all(self, sql: str, *_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        assert "loom.move_partitions" in sql and "loom.deployment_moves" in sql
+        self.absorb_reads += 1
+        return [
+            {"move_id": key, "orgs": json.dumps(orgs), "source": "http://b"}
+            for key, orgs in self.absorbing.items()
+        ]
 
     async def insert(self, table: str, rows: list[dict[str, Any]], *_a: Any, **_k: Any) -> None:
         self.inserts[table] += [dict(r) for r in rows]
@@ -115,11 +126,23 @@ async def test_starts_together_write_one_config_row_with_no_claim_and_keep_an_ex
         ("org.create", {"origin": "admin"}),
         ("org.create", {"origin": "config"}),
     ]
-    # A later start reads the row and takes no lease for it.
-    taken = len(tables.leases_taken)
+    # A later start reads the row, and takes no lease for it and reads no absorb.
+    taken, absorb_reads = len(tables.leases_taken), tables.absorb_reads
     assert await local_orgs.configure({"acme"}) == []
-    assert len(tables.leases_taken) == taken
+    assert (len(tables.leases_taken), tables.absorb_reads) == (taken, absorb_reads)
     assert len(tables.inserts[local_orgs.TABLE]) == 2
+
+
+async def test_a_start_gives_no_row_to_a_configured_org_an_absorb_not_landed_brings(
+    tables: _Tables,
+) -> None:
+    """Each pass of that absorb deletes the org's rows here as its own copies, and its
+    directory row lands last. Once the absorb is gone, the next start writes the row."""
+    tables.absorbing["absorb:d2:acme"] = ["acme"]
+    assert await local_orgs.configure({"acme", "beta"}) == ["beta"]
+    assert [r["org"] for r in tables.inserts[local_orgs.TABLE]] == ["beta"]
+    del tables.absorbing["absorb:d2:acme"]
+    assert await local_orgs.configure({"acme", "beta"}) == ["acme"]
 
 
 async def test_org_create_of_a_configured_org_names_the_reissue_and_the_reissue_serves_it(
@@ -150,9 +173,8 @@ async def test_the_boot_step_writes_the_configured_orgs_and_the_sign_up_org_only
     await boot.configure_org_directory()
     assert written == []
     monkeypatch.setattr(org_registry, "gates_locally", lambda: True)
-    monkeypatch.setattr(boot, "ensure_default_namespace", AsyncMock())
     with caplog.at_level(logging.INFO, logger="server.boot"):
-        await boot.ensure_default_namespace_and_orgs()
+        await boot.configure_org_directory()
     assert written == [{"code-org", "jit-org", "dev"}]
     # The boot log names the rows written, for the operator who issues their claims.
     assert "gave configured orgs a row in the org directory: code-org, dev, jit-org" in (
@@ -161,7 +183,7 @@ async def test_the_boot_step_writes_the_configured_orgs_and_the_sign_up_org_only
     # Before the process decides whether it runs the workers, and after the step that
     # hands the operator's code and tracker orgs to `configured_orgs_here`.
     calls = lifespan_calls()
-    step = calls.index("boot.ensure_default_namespace_and_orgs")
+    step = calls.index("boot.configure_org_directory")
     assert calls.index("boot.require_storage_authority") < step
     assert step < calls.index("_leader.decide_supervisor")
 
@@ -239,12 +261,15 @@ def test_the_host_makes_an_account_its_orgs_admin_audited_in_the_org(
     assert len(host.inserts[local_orgs.TABLE]) == 1
 
 
-def test_the_host_refuses_a_subject_with_no_account_in_the_org(
+def test_the_host_refuses_a_subject_with_no_account_in_the_org_and_writes_nothing(
     host: _Tables, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """acme is in use with no directory row: the refusal leaves it none, and the org's
+    admins read no operator action that made nobody an admin."""
     assert org_cli._cmd_admin_add(_parsed("--org", "acme", "--subject", "bob")) == 2
     assert "holds no account in org 'acme'" in capsys.readouterr().err
-    assert host.inserts[org_admins.TABLE] == []
+    assert host.inserts == {local_orgs.TABLE: [], org_admins.TABLE: []}
+    assert host.audited == []
 
 
 def _printed_claim(out: str, org: str) -> str:
@@ -306,6 +331,21 @@ def test_the_hosts_claim_gives_an_org_in_use_or_configured_its_row_first(
     assert "'gone' has no row in the org directory and is not in use here" in err
     assert "org.create makes a new org" in err
     assert "gone" not in rows and len(host.inserts[local_orgs.TABLE]) == 4
+
+
+def test_the_host_gives_no_row_to_an_org_an_absorb_not_landed_brings(
+    host: _Tables, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each pass of that absorb deletes the org's rows here as its own copies, and its
+    directory row lands last: both forms refuse, as org.create does, and write nothing."""
+    host.absorbing["absorb:d2:acme"] = ["acme"]
+    for how in (("--subject", "ann"), ("--claim",)):
+        assert org_cli._cmd_admin_add(_parsed("--org", "acme", *how)) == 2
+        assert capsys.readouterr().err == (
+            "loom org admin add: org 'acme' exists: an absorb from deployment d2 brings it "
+            "here and has not landed\n"
+        )
+    assert host.inserts == {local_orgs.TABLE: [], org_admins.TABLE: []}
 
 
 def test_an_org_only_the_operators_entries_name_counts_as_configured_on_the_host(

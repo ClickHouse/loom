@@ -284,8 +284,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
     emitter = get_emitter()
     await emitter.start()
-
-    await boot.ensure_default_namespace_and_orgs()
+    await boot.ensure_default_namespace()
+    await boot.configure_org_directory()
 
     from server.workers import child as _workers_child
 

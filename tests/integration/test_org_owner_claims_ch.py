@@ -253,6 +253,8 @@ async def test_the_host_makes_the_first_admin_of_an_org_people_already_use(
         )
     refused = _host("org", "admin", "add", "--org", org, "--subject", "carol")
     assert refused.returncode == 2 and "holds no account" in refused.stderr
+    # Refused before any write: an org in use with no row still has none.
+    assert await local_orgs.recorded(org) == (origin == "config")
     done = _host("org", "admin", "add", "--org", org, "--subject", "ann")
     assert done.returncode == 0, done.stderr
     assert await org_admins.is_admin(org, "ann") and not await org_admins.is_admin(org, "bob")

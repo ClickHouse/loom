@@ -1704,15 +1704,6 @@ async def ensure_default_namespace() -> None:
     await _warn_of_resting_protection()
 
 
-async def ensure_default_namespace_and_orgs() -> None:
-    """Both steps before the process serves, each under its own condition: with auth off,
-    the default namespace's `loom.namespaces` row and the warning of data stranded in other
-    namespaces (`ensure_default_namespace`); with auth on, no router and the ClickHouse
-    authority, a directory row for each configured org (`configure_org_directory`)."""
-    await ensure_default_namespace()
-    await configure_org_directory()
-
-
 async def configure_org_directory() -> None:
     """With no router under the ClickHouse authority and auth on, give each org this
     deployment's configuration names, and `self_signup_org`, a row in the deployment's own

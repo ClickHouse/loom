@@ -92,6 +92,8 @@ async def _admin_add(args: argparse.Namespace) -> str:
 
     org, by = args.org, operator_actor()
     if org_admins.local():
+        if not args.claim:  # checked before the org's row is written: a refusal writes none
+            await org_admin_changes.require_account(org, args.subject)
         # An org in use with no row gets one, which its admins' org.admin.add reads. The
         # orgs of the operator's code and tracker entries count as configured, as at boot.
         cell.set_operator_orgs(boot.operator_orgs)
