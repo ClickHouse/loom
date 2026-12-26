@@ -35,6 +35,10 @@ _PAGE_RESERVE_MS = 50  # not a setting: leave time for the freshness check
 _MAX_BYTES = 2_000_000  # not a setting: all three blob reads share this bound
 
 _WHERE = re.compile(r"\bwhere\s+(?:is|are|does|do)\b", re.I)
+# Test runners can use any source extension. Also protect mirrored test modules.
+_TEST_SUPPORT = re.compile(
+    r"(?:^|/)(?:e2e|cypress|__tests__|(?:[^/]+[_-])?(?:tests?|specs?))(?:/|\.[^/]+$)", re.I
+)
 _OTHER_INTENT = re.compile(
     r"\b(?:specs?|examples?|cases?|suites?|fixtures?|assertions?|mocks?|coverage|"
     r"jest|vitest|mocha|junit|rspec|(?:re|unit|doc|py|g)?test\w*|"
@@ -75,19 +79,23 @@ def set_preview_intent(
         st.result.preview_locations = locations if terms else 0
 
 
-def _source_function(unit: CodeUnit) -> bool:
-    return (
-        unit.kind == "function"
-        and unit.via == "both"
-        and not is_test_path(unit.path)
-        and not is_test_unit_path(unit.path)
-        and not is_index_test_path(unit.path)
-        and not re.search(TEST_PAYLOAD_PATH_PATTERN, unit.path)
-        and not is_noise_path(unit.path)
-        and not is_prose_path(unit.path)
-        and not unit.path.endswith((".d.cts", ".d.mts"))
-        and not is_generated_file(unit.path)
+def preview_source_path(path: str) -> bool:
+    """A file eligible for promotion as implementation evidence in a preview."""
+    return not (
+        is_test_path(path)
+        or is_test_unit_path(path)
+        or is_index_test_path(path)
+        or _TEST_SUPPORT.search(path)
+        or re.search(TEST_PAYLOAD_PATH_PATTERN, path)
+        or is_noise_path(path)
+        or is_prose_path(path)
+        or path.endswith((".d.cts", ".d.mts"))
+        or is_generated_file(path)
     )
+
+
+def _source_function(unit: CodeUnit) -> bool:
+    return unit.kind == "function" and unit.via == "both" and preview_source_path(unit.path)
 
 
 def _test_slots(
