@@ -33,9 +33,8 @@ from server.core.hashing import sha256_value
 
 _SHA = re.compile(r"[0-9a-f]{64}")
 FINGERPRINT_RE: Final = re.compile(r"jf1:[0-9a-f]{32}")
-# Bounds the stored text: a snapshot holds counts and rates, one pair per cohort.
-# not a setting: a bound of the file format that snapshot_json and parse_snapshot both
-# apply, so a snapshot one process writes loads in every other.
+# not a setting: the snapshot file's bound, which snapshot_json and parse_snapshot both
+# apply, so what one process writes loads in every other; it grows one pair per cohort.
 SNAPSHOT_MAX_CHARS: Final = 16_384
 SNAPSHOT_VERSION: Final = 1
 # Rates are stored to 4 places, so `youden_j` may differ from tpr - fpr by half the last.
