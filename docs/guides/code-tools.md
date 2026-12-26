@@ -125,13 +125,22 @@ A search suggestion needs a fresh, low-risk preview, a common revision and
 both lexical and vector support for each proposed file. The leading source
 file can match a word by its file name, plural or prefix. A competing
 file or directory name can rule that out. Several names in the question
-can point to distinct owners in the index. When a bare name matches
-several functions or methods, the shortlist keeps their files in rank
-order. A question naming one declaration can also get a suggestion when
-that declaration is the only preview result. Both cases leave `path` unset.
-An empty tuple leaves the choice open. A suggestion can omit relevant files, especially for a
-question that spans modules. Use the full evidence for a change or an
-explanation. Existing search calls keep their own behavior.
+can point to distinct owners in the index. A question naming one declaration
+can also get a suggestion when that declaration is the only preview result.
+
+For Python files the host checks the spelling and indentation of a declaration
+against the indexed symbol. A bare name can favor one module declaration over
+methods of the same name. Otherwise matching functions and methods stay in rank
+order. A topic can match words in a class, member or module name. For example,
+`XML field helpers` can point to `XMLReader.read_field`. A compound module name
+can take precedence over a broader filename when the opening repeats the phrase
+and the file ranks first in text search. A question about two declarations can
+match one by name and the other by the words in its name.
+
+A preview always leaves `path` unset and keeps the server order and trace.
+An empty tuple leaves the choice open. A suggestion can omit relevant files,
+especially for a question that spans modules. Use the full evidence for a
+change or explanation.
 
 ## Read bounded results
 
