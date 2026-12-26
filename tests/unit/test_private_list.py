@@ -147,13 +147,17 @@ async def test_a_page_priced_for_its_restore_marks_keeps_that_budget(
     assert priced[restore_marks.SHAPE] > priced["private"]
 
 
+@pytest.mark.parametrize("answers", [True, False], ids=["read", "policy never answers"])
 async def test_a_team_viewer_reads_which_of_their_own_deleted_notes_a_restore_would_refuse(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, answers: bool
 ) -> None:
     """The caller's own notes are listed from their own namespace under the page's
     filters, `deleted_only` among them, and there the caller holds the role a restore
     needs. Fails when a viewer's first page of the team's deleted rows marks a row of
-    the team, or leaves the mark off their own deleted note that the policy holds."""
+    the team, or leaves the mark off their own deleted note that the policy holds. With
+    a policy that never answers, the marks stop short of the time the private read is
+    cut at: fails when the caller's notes are dropped for a mark, or the answer does
+    not say the marks are missing."""
     held = {
         TEAM: _row("rule", DELETED, namespace=TEAM),
         HOME: _row("note", DELETED, namespace=HOME, tags=[f"private-to:{TEAM}"]),
@@ -189,6 +193,13 @@ async def test_a_team_viewer_reads_which_of_their_own_deleted_notes_a_restore_wo
     monkeypatch.setattr(private_notes, "reach", reach)
     monkeypatch.setattr(private_notes, "holds", holds)
     ledger = _Policy().holding("identity", "u", DELETED)
+
+    async def hangs(*a: Any, **k: Any) -> list[dict[str, Any]]:
+        await asyncio.Event().wait()
+        return []
+
+    if not answers:
+        monkeypatch.setattr(ledger, "query_all", hangs)
     monkeypatch.setattr(restore_marks, "get_client", lambda: ledger)
     query.reset_list_counts_cache()
     degradations.begin()
@@ -210,8 +221,12 @@ async def test_a_team_viewer_reads_which_of_their_own_deleted_notes_a_restore_wo
     (rule,), (note,) = out["entries"], out["private_entries"]
     assert (rule["memory_key"], note["memory_key"]) == ("rule", "note")
     assert "restore_refused" not in rule
-    assert note["restore_refused"] is True
-    assert degradations.current() == []
+    if answers:
+        assert note["restore_refused"] is True
+        assert degradations.current() == []
+    else:
+        assert "restore_refused" not in note
+        assert degradations.current() == ["memory.list: restore_refusals_unread (time bound)"]
 
 
 async def test_a_full_pool_gets_no_statement_of_theirs(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -537,12 +537,17 @@ async def _handle_memory_list(
     if code_states:
         set_states(out.entries, await read_states("memory.list", input.org, rows))
     if input.deleted_only:  # after the link read, whose shape this one's budget covers
-        await mark_restore_refused(input.org, input.namespace, pairs, narrowed=scope.narrowed)
+        await mark_restore_refused(
+            input.org, input.namespace, pairs, narrowed=scope.narrowed, by=input._marks_by
+        )
     return _project_entries(out, keep)
 
 
 # The private notes the first page of a team's list carries; `private_to` reads the rest.
 PRIVATE_ENTRIES = 50  # not a setting: an answer's bound, as the output model states it
+# not a setting: the seconds the private list keeps, after its restore marks, to answer
+# inside its own cut
+_AFTER_MARKS_S = 0.05
 
 
 async def handle_memory_list_op(input: MemoryListInput) -> MemoryListOutput:
@@ -596,6 +601,9 @@ async def _list_op(input: MemoryListInput) -> MemoryListOutput:
 async def _own_notes(input: MemoryListInput) -> tuple[str, MemoryListOutput] | None:
     """The caller's own namespace and its list of their private notes about
     `input.namespace`; None for a caller the notes are not for."""
+    # This read is cut at `private_notes.READ_S`: the marks of its deleted rows stop
+    # short of that, so a slow policy read leaves the marks out, never the notes.
+    marks_by = asyncio.get_running_loop().time() + private_notes.READ_S - _AFTER_MARKS_S
     to = await private_notes.reach(input.org, input.namespace, if_room=True)
     if to is None:
         return None
@@ -605,6 +613,7 @@ async def _own_notes(input: MemoryListInput) -> tuple[str, MemoryListOutput] | N
     asked = {"namespace": to.home, "private_to": to.team, "agent": "*", "known_version": None}
     own = input.model_copy(update={**asked, "limit": PRIVATE_ENTRIES})
     own._count_today = False  # the answer has no field for it
+    own._marks_by = marks_by
     return to.home, await _listed(own)
 
 

@@ -319,6 +319,17 @@ def _pool_places() -> TenantPool:
     return places
 
 
+def pool_has_room(places: int) -> bool:
+    """Whether `places` more pooled connections are free on this loop with no request
+    waiting for one, or the pool has no bound. For optional work beside a request's own
+    reads, which starts only then, as `ch.pool_has_room` says of a ClickHouse slot. The
+    tenant reserve is not counted as free: optional work leaves it to the orgs it is
+    kept for."""
+    pool = _pool_places()
+    size, reserve, _floor = pool.bounds()
+    return not size or (pool.waiters == 0 and pool.in_use + places <= size - reserve)
+
+
 def latch_proof_place() -> AbstractAsyncContextManager[None]:
     """The place of a mirror latch proof (`server.knowledge.store.pg_mirror_latch`), held
     for the block: its one pooled connection counts against this place instead of a

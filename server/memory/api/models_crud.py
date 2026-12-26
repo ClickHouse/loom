@@ -1441,6 +1441,10 @@ class MemoryListInput(_Identity, ReplyResume, PerItemInput, AudienceInput):
     # Not on the wire. False skips the count behind `today`: the list of the private notes
     # beside a team's page has no use for it.
     _count_today: bool = True
+    # Not on the wire. The loop time the page's `restore_refused` marks are read by, None
+    # for the lookup's own bound alone: the list of the private notes beside a team's
+    # page is cut at a time of its own, and its marks stop short of it.
+    _marks_by: float | None = None
 
 
 class _MemoryListEntry(
@@ -1507,11 +1511,11 @@ class _MemoryListEntry(
     valid_at: datetime | None = None  # real-world time the fact became true; NULL = unsupplied
     tombstoned_at: datetime | None = None  # None for live rows
     # On a `deleted_only` list, for a caller who holds the role memory.restore needs on
-    # the namespace, with a token not bounded below it: the refusal policy holds this
-    # deleted row's whole text as a deleted value, so a restore of it is refused (422,
-    # reason `forgotten`). It is the row a deletion removed, or another deleted row of its
-    # user with the same text. Left out unless true, and an entry without the mark says
-    # nothing: a viewer's entry carries none, and neither does a `high` row, a row whose
+    # the namespace: the refusal policy holds this deleted row's whole text as a deleted
+    # value, so a restore of it is refused. It is the row a deletion removed, or another
+    # deleted row of its user with the same text. Left out unless true, and an entry
+    # without the mark says nothing: a viewer's entry carries none, and neither does one
+    # of a read narrowed to a user, a session or an audience, a `high` row, a row whose
     # value is not text or is longer than its preview, a row whose text respells a refused
     # one or holds it inside other text, or any row when the caller's role or the policy
     # could not be read, or not in time (`degraded` then names `restore_refusals_unread`).

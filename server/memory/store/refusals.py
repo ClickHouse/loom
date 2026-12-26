@@ -1584,32 +1584,30 @@ async def refused_values_many(probes: Sequence[ReadProbe]) -> list[bool]:
 _HASHED_AT_ONCE = 100
 
 
-async def refused_whole_texts(ch: _CHClient, texts: Sequence[tuple[_Key, str]]) -> list[bool]:
-    """For each `(key, text)`, all of one namespace, whether the refusal scopes of `key`
-    (org, namespace, user_id) hold `text` as a whole deleted value: the `value`
-    fingerprint a deletion records a row under, in the scopes `_IN_SCOPES` reads, a
-    point deletion's among them. An exact lookup, for a read: no run of a text is
-    hashed and no size or anchor is read, so a text that respells or only contains a
-    deleted one is not held here, though the write fence refuses it. Each text is
-    hashed once, the event loop yielded every `_HASHED_AT_ONCE` of them. One ClickHouse
-    statement for every text, and one more for each further 64 KB of fingerprints or of
-    user ids; under Postgres one connection, and one statement for each `_PG_PAIRS`
-    pairs of user and fingerprint. It takes no lease, lock or transaction and does not
-    wait on an unfinished erasure."""
+async def refused_whole_texts(
+    ch: _CHClient, org: str, ns: str, texts: Sequence[tuple[str, str]]
+) -> list[bool]:
+    """For each `(user_id, text)`, whether the refusal scopes of that user in `ns` hold
+    `text` as a whole deleted value: the `value` fingerprint a deletion records a row
+    under, in the scopes `_IN_SCOPES` reads, a point deletion's among them. An exact
+    lookup, for a read: no run of a text is hashed and no size or anchor is read, so a
+    text that respells or only contains a deleted one is not held here, though the
+    write fence refuses it. Each text is hashed once, the event loop yielded every
+    `_HASHED_AT_ONCE` of them. One ClickHouse statement for every text, and one more
+    for each further 64 KB of fingerprints or of user ids; under Postgres one
+    connection, and one statement for each `_PG_PAIRS` pairs of user and fingerprint.
+    It takes no lease, lock or transaction and does not wait on an unfinished
+    erasure."""
     if not texts:
         return []
-    scopes = {key[:2] for key, _ in texts}
-    if len(scopes) != 1:
-        raise ValueError("the texts of one lookup are of one namespace")
-    org, ns = next(iter(scopes))
     # Where each digest stands in `texts`: under its user, and under any user.
     own: dict[tuple[str, str], list[int]] = {}
     shared: dict[str, list[int]] = {}
-    for at, (key, text) in enumerate(texts):
+    for at, (user, text) in enumerate(texts):
         if at and at % _HASHED_AT_ONCE == 0:
             await asyncio.sleep(0)
         digest = sha256_value(text)
-        own.setdefault((key[2], digest), []).append(at)
+        own.setdefault((user, digest), []).append(at)
         shared.setdefault(digest, []).append(at)
     users = sorted({user for user, _ in own})
     # Each scope that holds one of the digests, as `_HOLDER` names it.

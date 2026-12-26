@@ -2392,13 +2392,13 @@ together, newest first. For a caller who holds the role `memory.restore` needs o
 namespace, a deleted entry carries `restore_refused: true` when a deletion or an erasure
 refused its whole text (a [content refusal](#delete-is-not-erase)): the memory a deletion
 removed is one, and so is any other deleted one of its user with the same text.
-`memory.restore` answers 422 for it. An entry without the field says nothing. The list looks
-up text, and only as a whole: a deleted memory whose text respells a refused one or holds it
-inside other text, and one whose value is not text, carry no mark, and `memory.restore`
-decides for them. A `high` memory and one whose value is longer than the 2,048 bytes the list
-reads of it are not looked up either. When the caller's role or the refusal policy could not
-be read, or not within 200 ms, no entry is marked and `degraded` names
-`memory.list: restore_refusals_unread`.
+`memory.restore` refuses it. An entry without the field says nothing. The list looks up text,
+and only as a whole: a deleted memory whose text respells a refused one or holds it inside
+other text, and one whose value is not text, carry no mark, and `memory.restore` decides for
+them. A `high` memory and one whose value is longer than the 2,048 bytes the list reads of it
+are not looked up either, and a read narrowed to one user, a session or an audience gets no
+mark. When the caller's role or the refusal policy could not be read, or not within 200 ms,
+no entry is marked and `degraded` names `memory.list: restore_refusals_unread`.
 
 A namespace that removes memories by age, by its own `retention_days`, its org's default or
 `LOOM_RETENTION_MEMORY_DAYS`, cannot turn the clean-up on: `namespace.register` answers 422

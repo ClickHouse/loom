@@ -358,21 +358,32 @@ async def test_a_full_pool_is_sent_no_statement_for_the_marks(
     page: list[MemoryRow], policy: _Policy, monkeypatch: pytest.MonkeyPatch, notes: Any
 ) -> None:
     """The marks are optional work beside the page: a statement that waits for a slot
-    stands in the queue ahead of the reads sent after it. Fails when the policy is read
-    while the pool has no free slot, or when the answer does not say so."""
+    stands in the queue ahead of the reads sent after it. Fails when the caller's role
+    or the policy is read while the pool has no free slot, when the answer does not say
+    so, or when the page is priced for reads it did not make."""
+    asked: list[Role] = []
+
+    async def role(org: str, namespace: str, required: Role) -> bool | None:
+        asked.append(required)
+        return True
+
+    monkeypatch.setattr(authz, "row_reach", role)
     monkeypatch.setattr(restore_marks, "pool_has_room", lambda slots: False)
     page.append(_row("deleted", DELETED))
     assert "restore_refused" not in (await _listed(deleted_only=True))["deleted"]
     assert notes() == [f"{UNREAD} (pool)"]
-    assert policy.sent == []
+    assert (asked, policy.sent) == ([], [])
+    assert current_budget_shape() == ""
 
 
-async def test_under_postgres_the_lookup_takes_one_connection_and_asks_no_pool(
-    policy: _Policy, monkeypatch: pytest.MonkeyPatch, notes: Any
+@pytest.mark.parametrize("room", [True, False], ids=["room", "full"])
+async def test_under_postgres_the_lookup_takes_one_connection_of_a_pool_with_room(
+    policy: _Policy, monkeypatch: pytest.MonkeyPatch, notes: Any, room: bool
 ) -> None:
     """The Postgres policy is read on a Postgres connection. Fails when a page takes
-    more than one connection or one statement for its marks, or when a full ClickHouse
-    pool, which that read takes no slot of, leaves the marks out."""
+    more than one connection or one statement for its marks, when a full ClickHouse
+    pool, which that read takes no slot of, leaves the marks out, or when a full
+    Postgres pool is asked for a connection."""
     taken: list[_Policy] = []
 
     @asynccontextmanager
@@ -382,15 +393,21 @@ async def test_under_postgres_the_lookup_takes_one_connection_and_asks_no_pool(
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "connection", connection)
+    monkeypatch.setattr(pg, "pool_has_room", lambda places: room)
     monkeypatch.setattr(restore_marks, "pool_has_room", lambda slots: False)
     pairs = _entries(
         [_row("mine", DELETED), _row("theirs", DELETED, user="v"), _row("within", DELETED_WITHIN)]
     )
     await restore_marks.mark_restore_refused(ORG, NS, pairs, narrowed=False)
-    assert [entry.restore_refused for entry, _ in pairs] == [True, False, False]
-    assert len(taken) == 1
-    assert policy.sent == [refusal_store._PG_CANDIDATES]
-    assert notes() == []
+    if room:
+        assert [entry.restore_refused for entry, _ in pairs] == [True, False, False]
+        assert len(taken) == 1
+        assert policy.sent == [refusal_store._PG_CANDIDATES]
+        assert notes() == []
+    else:
+        assert not any(entry.restore_refused for entry, _ in pairs)
+        assert (taken, policy.sent) == ([], [])
+        assert notes() == [f"{UNREAD} (pool)"]
 
 
 async def test_the_policy_read_stops_when_the_page_is_cut(
@@ -440,6 +457,42 @@ async def test_a_lookup_past_the_time_bound_leaves_the_marks_out_and_says_so(
     assert notes() == [f"{UNREAD} (time bound)"]
 
 
+async def test_a_role_read_past_the_time_bound_leaves_the_marks_out_and_says_so(
+    policy: _Policy, monkeypatch: pytest.MonkeyPatch, notes: Any
+) -> None:
+    """The grants never answer. Fails when the list waits past its bound for the
+    caller's role, or reads the policy for a caller whose role it does not know."""
+
+    async def hangs(org: str, namespace: str, role: Role) -> bool | None:
+        await asyncio.Event().wait()
+        return True
+
+    monkeypatch.setattr(authz, "row_reach", hangs)
+    pairs = _entries([_row("deleted", DELETED)])
+    await restore_marks.mark_restore_refused(ORG, NS, pairs, narrowed=False, within_s=0.01)
+    assert pairs[0][0].restore_refused is False
+    assert notes() == [f"{UNREAD} (time bound)"]
+    assert policy.sent == []
+
+
+async def test_the_marks_of_a_read_with_a_time_of_its_own_stop_by_it(
+    policy: _Policy, notes: Any
+) -> None:
+    """The list of the private notes beside a team's page is cut at a time of its own.
+    Fails when its marks are read past that time, which would cost the caller the
+    notes, or when a time still ahead leaves them out."""
+    now = asyncio.get_running_loop().time()
+    pairs = _entries([_row("deleted", DELETED)])
+    await restore_marks.mark_restore_refused(ORG, NS, pairs, narrowed=False, by=now + 60)
+    assert pairs[0][0].restore_refused is True
+    assert notes() == []
+    late = _entries([_row(f"k{n:03}", f"note {n} is gone") for n in range(250)])
+    await restore_marks.mark_restore_refused(ORG, NS, late, narrowed=False, by=now - 1)
+    assert len(policy.sent) == 1
+    assert not any(entry.restore_refused for entry, _ in late)
+    assert notes() == [f"{UNREAD} (time bound)"]
+
+
 async def test_the_time_bound_cuts_the_hashes_of_a_large_page(policy: _Policy, notes: Any) -> None:
     """A page hashes one text for each row before its lookup, and its time is spent
     before the first hash. Fails when the hashes of a large page run in one stretch
@@ -454,14 +507,14 @@ async def test_the_time_bound_cuts_the_hashes_of_a_large_page(policy: _Policy, n
 async def test_a_page_that_reads_the_policy_is_held_to_that_shapes_budget(
     page: list[MemoryRow], policy: _Policy, as_caller: Any
 ) -> None:
-    """The lookup may add its whole bound to a page. Fails when such a page is held to
-    the budget of a list that reads no policy, or when a caller who gets no mark is
-    priced for a read that was not made."""
+    """The role read and the lookup may add their whole bound to a page. Fails when
+    such a page is held to the budget of a list that reads neither, or when a read
+    narrowed below the namespace, which reads neither, is priced for them."""
     page.append(_row("deleted", DELETED))
-    as_caller(Role.VIEWER)
-    await _listed(deleted_only=True)
+    auth = as_caller(Role.WRITER)
+    with read_filters_bound(auth, ReadFilters(scope="own_user", user_id="u", session_id=None)):
+        await _listed(deleted_only=True)
     assert current_budget_shape() == ""
-    as_caller(Role.WRITER)
     await _listed(deleted_only=True)
     assert current_budget_shape() == restore_marks.SHAPE
     priced = OP_SHAPE_BUDGETS_P99_MS["memory.list"][restore_marks.SHAPE]
@@ -509,11 +562,11 @@ async def test_the_lookup_answers_each_text_from_the_scopes_of_its_own_user(
         ("u", DELETED_WITHIN, False),
         ("u", DELETED, True),
     ]
-    texts = [((ORG, NS, user), text) for user, text, _held in asked]
-    held = await refusal_store.refused_whole_texts(ledger, texts)
+    texts = [(user, text) for user, text, _held in asked]
+    held = await refusal_store.refused_whole_texts(ledger, ORG, NS, texts)
     assert held == [held_ for _user, _text, held_ in asked]
     assert len(ledger.sent) == 1
-    assert await refusal_store.refused_whole_texts(ledger, []) == []
+    assert await refusal_store.refused_whole_texts(ledger, ORG, NS, []) == []
     assert len(ledger.sent) == 1
 
 
@@ -539,7 +592,7 @@ async def test_the_lookup_binds_the_fingerprint_a_deletion_records_a_whole_value
 
     monkeypatch.setattr(ledger, "query_all", query_all)
     monkeypatch.setattr(ledger, "fetch", fetch)
-    assert await refusal_store.refused_whole_texts(ledger, [((ORG, NS, "u"), DELETED)]) == [False]
+    assert await refusal_store.refused_whole_texts(ledger, ORG, NS, [("u", DELETED)]) == [False]
     exact, _texts = fingerprints.inspect(DELETED)
     assert set(bound) == exact == {("value", 0, fingerprints.sha256_value(DELETED))}
 
@@ -553,24 +606,16 @@ async def test_a_page_past_one_parameter_is_looked_up_in_further_statements() ->
     ledger = _Policy().holding("identity", long_a, DELETED).holding("identity", long_b, EXPIRED)
     asked = [(long_a, DELETED, True), (long_a, EXPIRED, False)]
     asked += [(long_b, EXPIRED, True), (long_b, DELETED, False)]
-    texts = [((ORG, NS, user), text) for user, text, _held in asked]
-    held = await refusal_store.refused_whole_texts(ledger, texts)
+    texts = [(user, text) for user, text, _held in asked]
+    held = await refusal_store.refused_whole_texts(ledger, ORG, NS, texts)
     assert held == [held_ for _user, _text, held_ in asked]
     assert len(ledger.sent) == 2
 
     many = [f"note {n} is gone" for n in range(1000)]
     ledger = _Policy().holding("identity", "u", *many[::2])
-    held = await refusal_store.refused_whole_texts(ledger, [((ORG, NS, "u"), t) for t in many])
+    held = await refusal_store.refused_whole_texts(ledger, ORG, NS, [("u", t) for t in many])
     assert held == [n % 2 == 0 for n in range(1000)]
     assert len(ledger.sent) == 2
-
-
-async def test_the_lookup_takes_the_texts_of_one_namespace() -> None:
-    """One statement reads the scopes of one namespace. Fails when texts of another are
-    looked up under the first one's scopes."""
-    texts = [((ORG, NS, "u"), DELETED), ((ORG, "other", "u"), DELETED)]
-    with pytest.raises(ValueError, match="one namespace"):
-        await refusal_store.refused_whole_texts(_Policy(), texts)
 
 
 def test_an_entry_says_nothing_of_a_restore_unless_it_would_be_refused() -> None:

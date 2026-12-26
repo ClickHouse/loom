@@ -226,11 +226,12 @@ async def test_deleted_only_lists_an_expired_memory_behind_newer_live_ones(
 async def test_deleted_only_says_which_deleted_rows_a_restore_would_refuse(
     control_plane_url: str, ch_client: Any
 ) -> None:
-    """Four deleted memories: a text and a JSON object a delete removed, one an expiry
-    removed that holds the deleted text in another case and spacing, and one an expiry
-    removed that no deletion names. The list marks the first alone, the row whose whole
-    text the delete recorded. `memory.restore` refuses the first three and restores the
-    fourth: an entry without the mark says nothing."""
+    """Five deleted memories: a text and a JSON object a delete removed, one an expiry
+    removed that holds the deleted text in another case and spacing, one an expiry
+    removed that no deletion names, and one of another user, removed by an expiry, that
+    holds the deleted text whole. Each user's list marks the first alone, the row whose
+    whole text the delete recorded for its own user. `memory.restore` refuses the first
+    three and restores the last two: an entry without the mark says nothing."""
     space = _Space(control_plane_url, ch_client)
     kept, expiring = {"agent": "bot"}, {"agent": "bot", "ttl_seconds": 1}
     written: dict[str, tuple[Any, dict[str, Any]]] = {
@@ -238,18 +239,25 @@ async def test_deleted_only_says_which_deleted_rows_a_restore_would_refuse(
         "record": ({"door": "east", "shift": "night"}, kept),
         "respelled": ("Reminder for ops: the  DEPLOY window is friday, as agreed.", expiring),
         "expired": ("The rollback window is Monday", expiring),
+        "others": ("The deploy window is Friday", expiring | {"user_id": "ines"}),
     }
     for key, (value, how) in written.items():
         await _call(space, "memory.set", memory_key=key, value=value, **how)
 
+    def whose(key: str) -> dict[str, Any]:
+        """The identity `key` was written under, as a read or a restore names it."""
+        how = written[key][1]
+        return {"memory_key": key} | {k: how[k] for k in ("agent", "user_id") if k in how}
+
     async def lapsed() -> bool:
         found = [
-            await _call(space, "memory.get", agent="bot", memory_key=key)
-            for key in ("respelled", "expired")
+            await _call(space, "memory.get", **whose(key))
+            for key, (_value, how) in written.items()
+            if "ttl_seconds" in how
         ]
         return not any(row["found"] for row in found)
 
-    await eventually(lapsed, interval=0.2, description="the two memories to expire")
+    await eventually(lapsed, interval=0.2, description="the three memories to expire")
     await _call(space, "memory.sweep_expired")
     # After the sweep: the delete refuses the text `respelled` holds, for a later write too.
     for key in ("deleted", "record"):
@@ -262,17 +270,21 @@ async def test_deleted_only_says_which_deleted_rows_a_restore_would_refuse(
         "record": (None, True),
         "respelled": (None, True),
         "expired": (None, False),
+        "others": (None, False),
     }
 
     async def marked() -> bool:
-        page = await _call(space, "memory.list", agent="bot", deleted_only=True)
-        marks = {e["memory_key"]: e.get("restore_refused") for e in page["entries"]}
+        """Each deleted row's mark, on the list of the user it was written for."""
+        marks: dict[str, bool | None] = {}
+        for user in ({}, {"user_id": "ines"}):
+            page = await _call(space, "memory.list", agent="bot", deleted_only=True, **user)
+            marks |= {e["memory_key"]: e.get("restore_refused") for e in page["entries"]}
         return marks == {key: mark for key, (mark, _refused) in answers.items()}
 
     # A list that could not read the policy in its time leaves the marks out and answers.
     await eventually(marked, description="the list marks the row whose whole text was deleted")
     for key, (_mark, refused) in answers.items():
-        asked = {"agent": "bot", "memory_key": key}
+        asked = whose(key)
         if refused:
             answer = await _call(space, "memory.restore", status=422, **asked)
             detail = answer["detail"]
