@@ -1726,7 +1726,7 @@ def _inherited_refusal(
     session = cli_output.session_words(args)
     if reason == "not_inherited" and (verb := _OWN_TERM_COMMAND.get(str(body["action"]))):
         argv = ["loom", "ontology", verb, name, "--kind", str(body["kind"])]
-        command = cli_output.printed_command(argv, session, ["--namespace", namespace])
+        command = cli_output.printed_command(argv, session, ["--namespace", namespace, "--apply"])
         own = f"{words['name']} is {words['namespace']}'s own term"
         return _Stop(1, f"{own}; {verb} it with `{command}`")
     if reason == "pending_copy":
@@ -1866,7 +1866,7 @@ async def _retire_or_restore(args: argparse.Namespace, agent: Any) -> int:
         verb, done = ("unhide", "show it") if restore else ("hide", "hide it")
         argv = ["loom", "ontology", verb, name, "--kind", kind]
         command = cli_output.printed_command(
-            argv, cli_output.session_words(args), ["--namespace", agent.namespace]
+            argv, cli_output.session_words(args), ["--namespace", agent.namespace, "--apply"]
         )
         raise _Stop(1, f"{_line(name)} comes from the seed; {done} with `{command}`")
     if (term.get("status") == "tombstoned") != restore:

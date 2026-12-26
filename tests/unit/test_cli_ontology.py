@@ -1840,7 +1840,7 @@ def test_hiding_an_own_term_names_its_retire(
     message: str,
 ) -> None:
     """Fails when the refusal's text, which names the register op, reaches the person in
-    place of the CLI command that does it."""
+    place of the CLI command that does it, or when that command is a dry run."""
     server = wired(_term("customer"))
     text = f"Not changed: customer is billing's own term; {message}"
     server.refusal = (
@@ -1852,7 +1852,7 @@ def test_hiding_an_own_term_names_its_retire(
         1,
         "",
         f"loom ontology {command}: customer is billing's own term; {verb} it with `loom "
-        f"ontology {verb} customer --kind entity_type --org acme --namespace billing`\n",
+        f"ontology {verb} customer --kind entity_type --org acme --namespace billing --apply`\n",
     )
 
 
@@ -2152,17 +2152,19 @@ def test_set_of_a_hidden_seed_relation_sends_its_status(
 def test_a_seed_relation_is_hidden_never_retired(
     wired: Callable[..., Server], capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Fails when `retire` or `restore` of a seed relation sends a register, or names a
+    `hide` or `unhide` that is a dry run."""
     server = wired(BLOCKS, HIDDEN_COPY)
     code, _, err = _run(capsys, "retire", "blocks")
     assert (code, err) == (
         1,
         "loom ontology retire: blocks comes from the seed; hide it with `loom ontology hide "
-        "blocks --kind relation_verb --org acme --namespace billing`\n",
+        "blocks --kind relation_verb --org acme --namespace billing --apply`\n",
     )
     code, _, err = _run(capsys, "restore", "caused_by")
     assert err.endswith(
         "caused_by comes from the seed; show it with `loom ontology unhide "
-        "caused_by --kind relation_verb --org acme --namespace billing`\n"
+        "caused_by --kind relation_verb --org acme --namespace billing --apply`\n"
     )
     assert server.bodies(REGISTER) == []
 

@@ -27,7 +27,7 @@ type it adds or one retired too, applies to an empty namespace; a retire under a
 file adds is written before every add, so the add may take its names, and `skip` keeps it
 when the add is refused; a hide of a seed relation the namespace stores no row of is
 written before a term that takes its words; and tune drafts' rejects sent as one file
-with `create_only` store the rows their registers would."""
+with `create_only` store, column for column, the rows their registers store."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ import asyncio
 import hashlib
 import json
 from collections import Counter
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -312,9 +312,21 @@ async def _rejected_as_one_file() -> None:
     await _apply(document, mode="create_only", on_refusal="skip", keep_source=True)
 
 
-@pytest.mark.parametrize("send", [_rejected_one_by_one, _rejected_as_one_file])
-async def test_tune_rejects_sent_as_one_file_store_what_their_registers_would(
-    send: Any,
+async def _stored_after(
+    send: Callable[[], Awaitable[None]], table: Ontology, ref_rows: RefRows
+) -> tuple[list[dict[str, Any]], list[tuple[str, list[str], list[str]]]]:
+    """The rows and ref rows `send` leaves in a namespace that stored `order` alone, after
+    the fake table and the namespace's cached vocabulary are emptied: a second send does
+    not see the first's rows."""
+    table.ch.calls.clear()
+    ref_rows.writes.clear()
+    onto.forget("acme", "eng")
+    await _register(kind="entity_type", name="order", description="Stored since.")
+    await send()
+    return table.final(), list(ref_rows.writes)
+
+
+async def test_tune_rejects_sent_as_one_file_store_the_rows_their_registers_store(
     table: Ontology,
     fleet: list[int],
     clock: list[datetime],
@@ -322,13 +334,17 @@ async def test_tune_rejects_sent_as_one_file_store_what_their_registers_would(
     ref_rows: RefRows,
 ) -> None:
     """Fails when the apply the dashboard sends as the page goes stores a held reject
-    otherwise than its register would: a new term retired, never accepted, with its
-    description, code refs and no source, and a name stored since left as it is."""
-    await _register(kind="entity_type", name="order", description="Stored since.")
-    await send()
+    otherwise than its register: any column of a row, the write times included since the
+    clock stands still, or its ref rows. Both store a new term retired, never accepted,
+    with its description, code refs and no source, and leave a name stored since as it
+    is."""
+    registered = await _stored_after(_rejected_one_by_one, table, ref_rows)
+    applied = await _stored_after(_rejected_as_one_file, table, ref_rows)
+    assert applied == registered
+    rows, writes = registered
     stored = {
         r["name"]: (r["status"], r["description"], r["code_refs"], r["ever_accepted"], r["source"])
-        for r in table.final()
+        for r in rows
     }
     assert stored == {
         "customer": (
@@ -341,9 +357,7 @@ async def test_tune_rejects_sent_as_one_file_store_what_their_registers_would(
         "manag_by": ("tombstoned", "", [], 0, ""),
         "order": ("accepted", "Stored since.", [], 1, ""),
     }
-    assert ref_rows.writes == [
-        ("entity_type/customer", _REJECTED[0]["code_refs"], [f"code-{READ}"])
-    ]
+    assert writes == [("entity_type/customer", _REJECTED[0]["code_refs"], [f"code-{READ}"])]
 
 
 async def test_keep_source_keeps_each_term_s_recorded_source(
