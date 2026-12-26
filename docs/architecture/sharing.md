@@ -673,9 +673,9 @@ declarations, mirror owners, grants or item values cannot be read answers 503
 stored (a metadata update, a dataset approval, a draft decision, each corrections op but
 `knowledge.corrections.get`, a legal hold's `place`, `update` and `release`) is served
 instead with each text it would mask, and each document title of a hold, reading `masked`
-whole, and `degraded` names `field_classes_unread`, as a 503 would say the write
-failed. A live leg whose rows cannot be masked reads `unavailable: reach_unverified`. Off
-a collection a role that cannot be read is no admin's: a caller whose check as an admin of
+whole, and `degraded` names `field_classes_unread`, as a 503 would say the write failed. A
+live leg whose rows cannot be masked reads `unavailable: reach_unverified`. Off a
+collection a role that cannot be read is no admin's: a caller whose check as an admin of
 the namespace cannot be verified, and a bot, a trusted caller or a person audience whose
 role by its grants cannot be read, read the classes the grant maps list and never every
 class, and a service account whose own grant cannot be read takes no role from its
