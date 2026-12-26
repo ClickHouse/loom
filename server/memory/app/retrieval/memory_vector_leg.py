@@ -28,12 +28,13 @@ The scan serves, and the leg is named with why, when:
   `vector_filter_postfilter_min_share` of the scope's index rows (`permission`), or
   its filters and those removals together do (`filtered`). The base is the scope's
   value rows in the index, the rows its graph proposes from (`vector_index.scope_rows`),
-  and the share is a count of the heads the removals keep, then one of those every term
-  keeps (`vector_index.kept_count`), each kept `FILTER_SHARE_SECONDS` and sent once at a
-  time. A count that fails, or a scope with no index row, gives no share (`filtered`, or
-  `permission` under removals alone). A count that cannot read its rows in
-  `FILTER_COUNT_SECONDS` leaves its share unknown: the graph serves with the larger
-  candidate count, and a page left short falls to the scan;
+  and the share is a count of the heads the removals keep, sent beside the base's, then
+  one of those every term keeps (`vector_index.kept_count`), each kept
+  `FILTER_SHARE_SECONDS` and sent once at a time. A count that fails, or a scope with
+  no index row, gives no share (`filtered`, or `permission` under removals alone). A
+  count that cannot read its rows in `FILTER_COUNT_SECONDS` leaves its share unknown:
+  the graph serves with the larger candidate count, and a page left short falls to the
+  scan;
 - the ranked page is shorter than the statement's limit while the graph had more
   candidates to give (`permission` under removals alone, else `filtered`).
 
@@ -59,6 +60,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 from server.core import label_scope
+from server.core.background import gather_or_cancel
 from server.core.ch_errors import TIMEOUT_EXCEEDED_CODE
 from server.core.ch_errors import error_code as ch_error_code
 from server.core.error_summary import error_summary
@@ -294,7 +296,9 @@ async def plan_leg(
     narrowing = _narrowing(q, where)
     fallback = None
     if narrowing.terms():
-        shares = await _kept_shares(q, narrowing, params, ch)
+        shares: Shares | None = await _spanned(
+            "ch.query.memory_vector_counts", _kept_shares(q, narrowing, params, ch)
+        )
         cut = settings.vector_filter_postfilter_min_share
         if shares is None:
             return _scanned(q, scan, narrowing.reason())
@@ -371,12 +375,13 @@ async def _kept_shares(
     `params` they name; None when a count failed or the partition holds no row. The base
     is one count of the partition's `leg` column, shared by every set of terms searched
     in the scope. The heads the removals keep are a count of the scope's heads through
-    FINAL, shared by every set of filters searched under them; the heads every term keeps
-    are another, which the primary key narrows to the request's agent, user or session,
-    and which is not read without filters or under removals that already keep less than
-    the cut (`vector_index.kept_count`). A share whose count passed its time limit is
-    None. The graph proposes from the index rows, dead versions among them until the
-    audit, so the share is that of its candidates the terms keep."""
+    FINAL, shared by every set of filters searched under them and sent beside the base;
+    the heads every term keeps are another, which the primary key narrows to the
+    request's agent, user or session, and which is not read without filters or under
+    removals that already keep less than the cut (`vector_index.kept_count`). A share
+    whose count passed its time limit is None. The graph proposes from the index rows,
+    dead versions among them until the audit, so the share is that of its candidates the
+    terms keep."""
     removals = narrowing.removals
 
     def heads(terms: list[str]) -> Callable[[str, dict[str, Any]], Awaitable[int]]:
@@ -390,23 +395,29 @@ async def _kept_shares(
             ch=ch,
         )
 
+    base = _counted(
+        _rows,
+        q,
+        [],
+        params,
+        lambda _names, _bound: repo.scope_rows(
+            q.org, q.namespace, model=q.embedding_model, scope=q.scope, ch=ch
+        ),
+    )
     try:
-        rows = await _counted(
-            _rows,
-            q,
-            [],
-            params,
-            lambda _names, _bound: repo.scope_rows(
-                q.org, q.namespace, model=q.embedding_model, scope=q.scope, ch=ch
-            ),
-        )
+        if removals:
+            # The removals' count does not need the base: sent together, they hold the
+            # fact leg back by one round trip.
+            rows, removed = await gather_or_cancel(
+                base, _counted(_kept, q, [removals], params, heads([removals]))
+            )
+        else:
+            rows, removed = await base, None
         if rows is None:
             return Shares(None, None)
         if rows == 0:
             return None
-        readable: float | None = 1.0
-        if removals:
-            readable = _share(await _counted(_kept, q, [removals], params, heads([removals])), rows)
+        readable = _share(removed, rows) if removals else 1.0
         cut = settings.vector_filter_postfilter_min_share
         if not narrowing.filters or (readable is not None and readable < cut):
             return Shares(readable, readable)

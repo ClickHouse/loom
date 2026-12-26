@@ -362,7 +362,7 @@ class Facts(NamedTuple):
 
 
 def refusal(facts: Facts, method: Method, *, graph_in_place: bool | None) -> str:
-    """Why `method` may not be set for a documents namespace whatever its size, as one
+    """Why `method` may not be set for a namespace whatever its size, as one
     sentence; '' when it may. A scan is never refused. `hnsw`: the ClickHouse release,
     a reserved name, an unread budget, in that order. `ivf`: a reserved
     name, an unread budget, then a graph that may still be in place (`graph_in_place`,

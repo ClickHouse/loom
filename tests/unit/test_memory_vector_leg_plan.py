@@ -11,7 +11,8 @@ found no row or failed read as a share, one past its time limit that turns the g
 off rather than serve it with the filtered candidate count and the scan behind a short
 page, a share counted again for a search that sends the same filters with another
 query, the scope's rows counted again for other filters, a count sent again by searches
-that miss it while it runs, or filters counted outside the statement's `WHERE`; a read
+that miss it while it runs, a removals' count that waits for the scope's rows, a count
+or graph read outside its span, or filters counted outside the statement's `WHERE`; a read
 that asks for fewer than four candidates a row, or one past the ceiling, whether its
 page is a standard search's pool or a reranked one, that scans instead of being
 clamped; a graph's keys ranked from the codes, outside the identity `PREWHERE`, in
@@ -349,9 +350,10 @@ _TIMED_OUT = RuntimeError("Code: 159. DB::Exception: Timeout exceeded (TIMEOUT_E
 @pytest.mark.parametrize(
     ("over", "ch", "skipped", "sent"),
     [
-        # The scope holds no index row: no share, though no removal narrows the read.
+        # The scope holds no index row: no share, though no removal narrows the read. The
+        # removals' count is sent beside the base.
         ({"user_id": "u1"}, _CH(kept=0, n=0), vi.SKIP_FILTERED, 1),
-        ({"label": REMOVALS}, _CH(kept=0, n=0), vi.SKIP_PERMISSION, 1),
+        ({"label": REMOVALS}, _CH(kept=0, n=0), vi.SKIP_PERMISSION, 2),
         # A failure other than the time limit is counted again by the next search.
         ({"user_id": "u1"}, _CH(fail=ConnectionError("reset"), failing=ROWS), vi.SKIP_FILTERED, 2),
         (
@@ -418,6 +420,41 @@ async def test_searches_that_miss_a_count_while_it_runs_wait_for_it(
     gate.set()
     assert [p.leg.method for p in await asyncio.gather(*plans)] == ["hnsw"] * 3
     assert len(ch.counts(ROWS)) == 1 and len(ch.counts(KEPT)) == 1
+
+
+async def test_the_removals_count_is_sent_beside_the_base_count(world: dict[str, Any]) -> None:
+    """The heads the label removals keep do not wait for the scope's rows: both counts
+    hold the fact leg back, so they run together."""
+    gate = asyncio.Event()
+
+    class _Held(_CH):
+        async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[dict[str, Any]]:
+            if ROWS in sql:
+                await gate.wait()
+            return await super().query_all(sql, params, **kw)
+
+    ch = _Held(readable=50, n=100)
+    plan = asyncio.create_task(_plan(_q(label=REMOVALS), ch))
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert len(ch.counts(KEPT)) == 1 and ch.counts(ROWS) == []
+    gate.set()
+    assert (await plan).leg.method == "hnsw"
+    assert len(ch.counts(ROWS)) == 1
+
+
+async def test_the_plans_counts_and_graph_read_each_run_in_a_span(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names: list[str] = []
+
+    async def spanned(name: str, coro: Any) -> Any:
+        names.append(name)
+        return await coro
+
+    monkeypatch.setattr(leg, "_spanned", spanned)
+    await _plan(_q(user_id="u1"), _CH(kept=50, n=100))
+    assert names == ["ch.query.memory_vector_counts", "ch.query.memory_vectors"]
 
 
 async def test_filters_that_keep_enough_ask_for_more_candidates(

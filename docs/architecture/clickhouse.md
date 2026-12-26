@@ -1390,12 +1390,16 @@ index's, when a process below the state table's migration beat since the build w
 vouched for, when a key is in the partition twice, and when dead rows pass their bound.
 A reset whose drop is still to come belongs to an erasure: the build waits for the
 erasure's second `reset`. No build moves while a process below the staging table's
-migration (`IndexSpec.staging_migration`, the one that creates it or, for memory, the key
-leg's, which adds `leg` to it) is live: such a process builds in the index table itself.
-A ready index is still vouched for meanwhile, and its audit begins no build: a worn
-index is built again at its first audit after the gate. A purge request
-waits for the gate unaudited: each pass vouches for the index, finds the request again
-and skips the audit, and the first pass after the gate begins the build. The steps,
+migration (`IndexSpec.staging_migration`) is live. For documents that is the migration
+that creates the staging table, and such a process builds in the index table itself. A
+ready index is still vouched for meanwhile, and its audit begins no build: a worn index
+is built again at its first audit after the gate. A purge request waits for the gate
+unaudited: each pass vouches for the index, finds the request again and skips the
+audit, and the first pass after the gate begins the build. For memory the staging
+table's migration is the key leg's, which adds `leg` to it and is the state table's
+migration too: such a process builds through the staging table without `leg`, and the
+build waits and vouches for nothing, as it does while any process below the state
+table's migration is live. The steps,
 each resumed from the `build` row by whichever process runs the next pass, each logged
 at info when the row first names it:
 
