@@ -4639,6 +4639,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "admin.users",
     "assistant.ask",
     "assistant.feedback.list",
+    "assistant.feedback.submit",
     "compliance.export",
     "credentials.list",
     "delegation.consent_link",

@@ -1189,6 +1189,7 @@
 2c19428b19a5	SELECT namespace, count() AS n FROM loom.memory FINAL PREWHERE org = {org:String} AND namespace IN {lk_n:Array(String)} AND agent = {agent:String} AND user_id = ? AND session_id = ? WHERE ((namespace
 2c27e5136ac0	SELECT concat(?, toString(c.session_id), ?, toString(c.chunk_index)) AS memory_key, ? AS memory_type, substring(c.content, ?, ?) AS content_excerpt, c.content AS content_full, c.namespace AS namespace
 2c2cc8f61492	SELECT ns, mem_key, answer, any(rid) AS request, min(at) AS served_at, any(op) AS operation_v, argMax(ver, (at, ver)) AS version_v, argMax(sha, (at, ver)) AS sha_v, groupUniqArray(?)(run) AS runs_v, m
+2c3944e9bbbf	SELECT argMin(content_hash, start_line) AS h FROM loom.code_chunks FINAL WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND has(symbol_ids, {id:String}) HAVING count()
 2c3e7f3083b2	SELECT count() AS n FROM loom.decision_strata WHERE org = {org:String} AND (namespace IN {ns:Array(String)} OR item_namespace IN {ns:Array(String)})
 2c418addc983	SELECT d_subject AS subject, {shown:String} AS relation, d_object AS object, total_co_occur AS co_occur, latest_seen AS last_seen, tier AS provenance_tier, via AS via_inverse, stored_forms AS stored_r
 2c4ab912ad58	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id, e.memory_key AS memory_key, arraySum(arrayMap(t -> if(positionCaseInsensitive(e.content_excerpt_lc, t) > ?, ?, ?), {words:Arr

@@ -1389,6 +1389,7 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
         contract=1,
+        replays=False,
     ),
     "audit.list": OpSpec(
         "audit.list",

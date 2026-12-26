@@ -806,6 +806,38 @@ class SymbolsMixin(CodeRepoBase):
             with_revision=with_revision,
         )
 
+    async def _tagged_chunk_hashes(self, org: str, ns: str, ids: list[str]) -> dict[str, str]:
+        """The earliest live tagged chunk per id. One id needs no array expansion
+        or grouping. An empty aggregate must leave the id for the line lookup."""
+        if len(ids) == 1:
+            rows = await self._ch.query_all(
+                """
+                SELECT argMin(content_hash, start_line) AS h
+                FROM loom.code_chunks FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND tombstoned_at IS NULL AND has(symbol_ids, {id:String})
+                HAVING count() > 0
+                """,
+                {"org": org, "ns": ns, "id": ids[0]},
+            )
+            return {ids[0]: _hex(rows[0]["h"])} if rows and rows[0].get("h") else {}
+        tagged = await self._ch.query_all(
+            """
+            SELECT sid, argMin(content_hash, start_line) AS h
+            FROM (
+                SELECT arrayJoin(symbol_ids) AS sid, content_hash, start_line
+                FROM loom.code_chunks FINAL
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND tombstoned_at IS NULL
+                  AND hasAny(symbol_ids, {ids:Array(String)})
+            )
+            WHERE sid IN {ids:Array(String)}
+            GROUP BY sid
+            """,
+            {"org": org, "ns": ns, "ids": ids},
+        )
+        return {str(r["sid"]): _hex(r["h"]) for r in tagged if r.get("h")}
+
     async def chunk_hashes_for_symbols(
         self,
         org: str,
@@ -831,25 +863,7 @@ class SymbolsMixin(CodeRepoBase):
         ids = [s for s in symbol_ids if s][:200]
         if not ids:
             return {}
-        out: dict[str, str] = {}
-        tagged = await self._ch.query_all(
-            """
-            SELECT sid, argMin(content_hash, start_line) AS h
-            FROM (
-                SELECT arrayJoin(symbol_ids) AS sid, content_hash, start_line
-                FROM loom.code_chunks FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND tombstoned_at IS NULL
-                  AND hasAny(symbol_ids, {ids:Array(String)})
-            )
-            WHERE sid IN {ids:Array(String)}
-            GROUP BY sid
-            """,
-            {"org": org, "ns": ns, "ids": ids},
-        )
-        for r in tagged:
-            if r.get("h"):
-                out[str(r["sid"])] = _hex(r["h"])
+        out = await self._tagged_chunk_hashes(org, ns, ids)
         pending = [
             r
             for r in (rows or [])

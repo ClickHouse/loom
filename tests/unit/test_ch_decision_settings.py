@@ -2154,6 +2154,19 @@ async def _lineage_erase(client: _SettingsRecorder) -> None:
 _LABEL_ITEM = LabelItem("acl-" + "a" * 24, "https://docs.example.com/a")
 
 
+async def _content_placement(client: _SettingsRecorder) -> None:
+    """A content shard's `placement` reads, which decide what a read serves, whether `place`
+    may issue an id and whether a writer's head insert lands."""
+    from server.core import content_directory, content_placement
+
+    entry = content_directory.Entry(
+        "acme", "team", 7, 11, content_directory.one_entry(1, 1), "active", 1, 1
+    )
+    await content_placement.rows(client, 7, [11])
+    await content_directory.held(client, 7, [11])
+    await content_placement.admits(client, entry)
+
+
 # Each decision funnel, driven against the recording client.
 async def _duplicate_preview(client: _SettingsRecorder) -> None:
     from server.memory.api.models_graph import MemoryDedupListInput
@@ -2203,6 +2216,7 @@ async def _assignment_bound_under_lease(client: _SettingsRecorder) -> None:
 FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "namespace review gates": lambda c: review_gate.rule_of(c, "acme", "team"),  # type: ignore[arg-type]
     "duplicate preview": _duplicate_preview,
+    "content placement reads": _content_placement,
     "decision purge reads": _decision_purge_reads,
     "derived purge reads": _derived_purge_reads,
     # Whether an exported namespace still owes a deletion a legal hold kept back, or holds

@@ -2056,7 +2056,9 @@ class ErasureRunningError(LoomServerError):
     `knowledge.suites.decision_label` answers it while an erasure of the namespace, of a
     sampled item's namespace or of the person who drew the items is unfinished or
     finished after the request began, when the action would pin an item again or mark it
-    drifted: that row copies the item row the erasure may have taken."""
+    drifted: that row copies the item row the erasure may have taken. A content shard's
+    writer answers it while its namespace's directory row is `dropping`
+    (docs/architecture/content-directory.md)."""
 
     code = "ERASURE_RUNNING"
     status_code = 409
@@ -2487,6 +2489,11 @@ class BackendUnavailableError(LoomServerError):
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the
     call.
+    On content shards (docs/architecture/content-directory.md), a read of a namespace's
+    documents answers it with `reason: "namespace_moved"` and a 1 s wait when the namespace
+    moved again after the read had read the directory a second time, and a namespace's
+    writer with `reason: "namespace_restoring"` and a 30 s wait while its namespace is being
+    restored: resend the call.
     `code.draft_doc` answers it with `reason: "index_unread"` when the repository's index
     could not be read before anything was drafted: resend the call.
     `facts.list`, `facts.related` and `facts.traverse` with a type filter, and
