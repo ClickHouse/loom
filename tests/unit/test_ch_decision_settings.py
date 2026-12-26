@@ -656,7 +656,7 @@ async def _speaker_census(client: _SettingsRecorder) -> None:
         code_namespaces=lambda: ["docs"],
     )
     run.logins = lambda: speaker_saga.SpeakerRun.logins(run)  # type: ignore[arg-type]
-    run.person_keys = lambda: speaker_saga.SpeakerRun.person_keys(run)  # type: ignore[arg-type]
+    run.stored_keys = lambda: speaker_saga.SpeakerRun.stored_keys(run)  # type: ignore[arg-type]
     await speaker_saga.speaker_residue(run)  # type: ignore[arg-type]
     assert any("lowerUTF8(author) AS login" in sql for sql, _ in client.sent)
     # The kept decision's reads are among those checked.

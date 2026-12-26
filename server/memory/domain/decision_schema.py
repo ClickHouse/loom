@@ -217,7 +217,7 @@ SCHEMA_FIELDS: list[dict[str, Any]] = [
     {
         "name": "scrubbed",
         "type": "boolean",
-        "description": "An earlier version whose people fields an erasure emptied.",
+        "description": "An earlier version whose texts a person erasure emptied; its names stay.",
     },
     {
         "name": "revision",

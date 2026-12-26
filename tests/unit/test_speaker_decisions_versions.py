@@ -6,8 +6,9 @@ versions scrubbed, or kept with the person unlinked. Pure, no store.
 A defect these fail on: a decision purged because an earlier version quotes the person, a
 decision named only as owner left linked, a kept decision's quoting proposal kept, a quote
 tagged to another version counted for this one, a scrub that redacts a memory version a
-version kept as written still holds, a kept record that loses its names or keeps the
-person's keys, and a record rewrite that fails on a ref holding no key.
+version kept as written still holds, a scrubbed version that names the person by the
+name the scrub kept, a kept record that loses its names or keeps the person's keys, and a
+record rewrite that fails on a ref holding no key or nested too deep to parse.
 """
 
 from __future__ import annotations
@@ -199,6 +200,22 @@ def test_a_due_text_naming_the_person_makes_the_decision_a_naming_one() -> None:
     assert _judged([earlier, _version("r2", current=True)], set()).judgement == "naming"
 
 
+def test_a_scrubbed_version_names_the_person_by_key_alone() -> None:
+    """The first run judges r1 quoting, which skips the name test, and keeps the decision:
+    the scrub empties r1's texts and quotes and keeps its owner's name. A later run finds r1
+    quoting no one, and does not purge as naming the decision the first run kept."""
+    earlier = _version("r1", owner=PersonRef("Ana Ruiz"))
+    current = _version("r2", current=True, owner=PersonRef("Ben Ode"))
+    first = _judged([earlier, current], {"r1"})
+    assert first.judgement == "scrub_only" and not first.purged(include_naming=True)
+    scrubbed = replace(earlier, texts={"outcome": ""}, scrubbed=True)
+    later = _judged([scrubbed, current], set())
+    assert later.judgement == "" and not later.purged(include_naming=True)
+    # A key its owner still holds names the person.
+    linked = replace(scrubbed, people=People(owner=PersonRef("Ana Ruiz", keys=KEYS)))
+    assert _judged([linked, current], set()).judgement == "naming"
+
+
 def test_a_kept_record_loses_the_persons_keys_and_its_scrubbed_texts_only() -> None:
     record = {
         "outcome": "ship on friday",
@@ -224,11 +241,17 @@ def test_a_kept_record_loses_the_persons_keys_and_its_scrubbed_texts_only() -> N
 
 
 def test_a_kept_record_keeps_a_ref_with_no_keys_list_as_stored() -> None:
-    """No reader finds a key in a ref that is no object or has no `keys` list, so the
-    rewrite leaves it, while a ref with a `keys` list loses the person's keys, also one
-    the people read takes for a name alone (no `name`), since the stored people-field
-    match still finds them there."""
-    for raw in ("{not json", '["pk-ana"]', json.dumps({"name": "Ana Ruiz", "keys": "pk-ana"})):
+    """No reader finds a key in a ref that is no object, nested too deep to parse, or has
+    no `keys` list, so the rewrite leaves it, while a ref with a `keys` list loses the
+    person's keys, also one the people read takes for a name alone (no `name`), since the
+    stored people-field match still finds them there."""
+    deep = '{"keys":' * 100_000 + "[]" + "}" * 100_000
+    for raw in (
+        "{not json",
+        '["pk-ana"]',
+        json.dumps({"name": "Ana Ruiz", "keys": "pk-ana"}),
+        deep,
+    ):
         assert dv.kept_record({"owner_ref": raw}, scrub=False, person_keys=KEYS) == {
             "owner_ref": raw
         }

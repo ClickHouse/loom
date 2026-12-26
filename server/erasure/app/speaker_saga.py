@@ -323,7 +323,7 @@ class SpeakerRun:
     reference: str
     replay: bool = False
     # Started by `replay_steps` after a restore, `discover` replay included: its erasure
-    # completed, so a stored scope without `person_keys` is no refusal (`step_decisions`).
+    # completed, so a stored scope without `person_keys` is no refusal (`person_keys`).
     restored: bool = False
     save: Callable[[], Awaitable[None]] = _no_save
     on_progress: Callable[[], None] = lambda: None
@@ -336,7 +336,7 @@ class SpeakerRun:
     # write them: read once a run from the stored upstream-id hashes (`logins`).
     code_logins: tuple[str, ...] | None = None
     # The keys a decision's owner and decision maker are matched by, drawn once a run
-    # (`person_keys`).
+    # (`stored_keys`).
     _person_keys: frozenset[str] | None = field(default=None, repr=False)
     # Each address's `aliases.held_by_loom_principal` answer, read once per run: the step
     # and the census share it. Kept in memory only, as the scope stores hashes.
@@ -410,12 +410,22 @@ class SpeakerRun:
         return self.code_logins
 
     async def person_keys(self) -> frozenset[str]:
-        """The keys a decision's owner and decision maker are matched by (`_person_keys`):
-        the entity person keys of the stored scope's emails (`scope_entity_keys`), and the
-        person keys of the records the upstream ids name, as the preview recorded them
-        (none in a scope a build before PERSON_DECISION_MIGRATION stored).
-        EntityKeyUnavailable while the entity hash key cannot be loaded: the step fails,
-        and the saga runs it again."""
+        """The keys every step judges a decision's owner and decision maker by
+        (`stored_keys`). A scope a build before PERSON_DECISION_MIGRATION stored holds no
+        upstream id's person key, and none can be computed after its preview: the run fails
+        `preview_stale` before it judges anything, unless `replay_steps` started it, whose
+        erasure judged its decisions on that build."""
+        if self.scope.person_keys is None and not self.restored:
+            raise PreconditionFailedError(_CONFIRMED_IN_UPGRADE, reason="preview_stale")
+        return await self.stored_keys()
+
+    async def stored_keys(self) -> frozenset[str]:
+        """The stored scope's person keys (`_person_keys`): the entity person keys of its
+        emails (`scope_entity_keys`), and the person keys of the records the upstream ids
+        name, as the preview recorded them (none in a scope a build before
+        PERSON_DECISION_MIGRATION stored). The census counts by them with no refusal, as it
+        counts an erasure such a build completed. EntityKeyUnavailable while the entity hash
+        key cannot be loaded: the step fails, and the saga runs it again."""
         if self._person_keys is None:
             from server.erasure.app.saga_steps import scope_entity_keys  # it imports this module
 
@@ -1865,12 +1875,8 @@ async def step_decisions(run: SpeakerRun) -> int:
     ones of earlier erasures marked once purged. Every run writes what is recorded, and
     first records what it judges anew; under replay only the recorded items: a recompute
     cannot see purged rows, and the decisions it left outside its reach are written again
-    from its items. A scope a build before PERSON_DECISION_MIGRATION stored holds no
-    upstream id's person key, and none can be computed after its preview: its run fails
-    `preview_stale` before it reads anything, unless `replay_steps` started it, whose
-    erasure judged its decisions on that build."""
-    if run.scope.person_keys is None and not run.restored:
-        raise PreconditionFailedError(_CONFIRMED_IN_UPGRADE, reason="preview_stale")
+    from its items. A run of a scope a build before PERSON_DECISION_MIGRATION stored fails
+    `preview_stale` before it reads anything (`SpeakerRun.person_keys`)."""
     pkeys = await run.person_keys()
     if "decisions_started_at" not in run.detail:
         # On the clock that stamps an edge's `changed_at`, to its millisecond: an edge
@@ -3137,7 +3143,7 @@ async def _decision_residue(run: SpeakerRun, out: dict[str, int]) -> None:
         keys = [key_of(key) for _kind, _ns, key, _value in rows]
         for key, n in (await speaker_decisions.residue(run.org, keys)).items():
             _bump(out, key, n)
-    pkeys = await run.person_keys()
+    pkeys = await run.stored_keys()
     async for ns, kept, cleared in _kept_pages(run):
         page = [*kept, *cleared]
         for table, n in (

@@ -856,7 +856,9 @@ at its key (`decision_versions_read.versions`, which answers each writer holding
 record of a key on its own, so no writer's decision is judged or scrubbed by another
 writer's versions). A version quotes the person through the sources the
 erasure removes their words from; it names them when its owner or decision maker holds
-one of their keys, or, not quoting, when a text or a quoted name names them. A decision
+one of their keys, or, not quoting, when a text or a quoted name names them. A version an
+erasure scrubbed names them by key alone: it was judged quoting, which skips the name
+test, and the scrub empties its texts and quotes but keeps its names. A decision
 of the preview record, and one an earlier erasure left that the reach holds, is recorded
 the same way, a version quoting the person when one of its texts holds a run of their
 words the preview or that erasure recorded of its erased sources. A decision with no

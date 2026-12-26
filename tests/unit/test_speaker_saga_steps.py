@@ -520,6 +520,28 @@ async def test_a_late_decision_whose_current_version_quotes_goes_before_the_rewr
     assert world.calls.index("purge_decisions") < world.calls.index(f"rewrite:{PLANNING}")
 
 
+async def test_a_late_decision_of_a_scope_stored_without_person_keys_fails_stale(
+    world: World,
+) -> None:
+    """An earlier build stored the scope and ran its `speaker.decisions`: the rewrite step's
+    judgement of a decision mined since fails `preview_stale` before it records, purges or
+    rewrites anything, rather than judging the people fields by the emails' keys alone.
+    The census still counts the run, as it counts an erasure such a build completed."""
+    world.add(_planning())
+    late = sw.decision("late", PLANNING)
+    world.quoting[PLANNING] = [late]
+    world.judged[late.key] = Judged("quoting", quoted=frozenset({"r2"}))
+    run = _run(world, selection=_selected(PLANNING), person_keys=None)
+    with pytest.raises(PreconditionFailedError) as e:
+        await speaker_saga.step_rewrite(run)
+    assert e.value.extra.get("reason") == "preview_stale"
+    assert world.purged_keys == [] and world.kept_changes == []
+    assert world.recorded(speaker_items.DECISION_FOUND) == {}
+    assert world.recorded("document") == {}
+    assert f"rewrite:{PLANNING}" not in world.calls
+    assert isinstance(await speaker_saga.speaker_residue(run), dict)
+
+
 def _late_purged_at_a_shared_key(world: World, monkeypatch: pytest.MonkeyPatch) -> MemoryKey:
     """A decision mined from PLANNING since `speaker.decisions` ran, judged for purge, at
     a key where another writer's record and live row hold the person's keys; each people

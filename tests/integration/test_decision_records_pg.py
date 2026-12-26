@@ -3,7 +3,9 @@ database of its own beside the test ClickHouse: `records.restamp_records` rewrit
 held head with its field rows and the record's entry in a pending `record.publish` job
 before it writes ClickHouse's row, leaves a record a newer write replaced in the authority
 while ClickHouse still holds it active, and makes a record it makes active on a key with no
-head that head."""
+head that head. A person erasure's clear of their keys takes from a pending publish only
+the conflict halves whose side naming the record holds one of the keys, and from the
+decision's live head only their people tags, which `pg_memory.tagged_left` counts."""
 
 from __future__ import annotations
 
@@ -17,9 +19,12 @@ from uuid import uuid4
 import pytest
 
 from server.core import ch, jobs, pg
+from server.memory.app import pg_delivery, speaker_decisions
 from server.memory.app import records as record_app
+from server.memory.domain.decision_people import key_tags
 from server.memory.domain.decision_schema import SCHEMA_NAME
-from server.memory.store import pg_records, record_rewrites, record_schemas
+from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.store import lifecycle, pg_memory, pg_records, record_rewrites, record_schemas
 from server.settings import settings
 from server.workers import pg_publish_jobs as loop
 from tests.integration._pg_database import own_database
@@ -36,6 +41,7 @@ RECORD = {
     "reasoning": "A failed release rolls back in seconds.",
     "outcome": "Blue-green",
 }
+PKEYS = ["pk-ana"]
 
 
 @pytest.fixture(autouse=True)
@@ -270,3 +276,118 @@ async def test_a_record_made_active_on_a_key_with_no_head_becomes_its_head(store
         org,
     )
     assert json.loads(outcome) == "Blue-green"
+
+
+def _ref_value(name: str, key: str) -> str:
+    """An owner or decision maker value as a record write stores it in a conflict row: the
+    JSON of the ref's JSON text."""
+    return json.dumps(json.dumps({"group": "", "keys": [key], "name": name}))
+
+
+def _conflict(
+    org: str, incoming: str, prior: str, field: str, values: tuple[str, str], source_class: str
+) -> dict[str, Any]:
+    """A conflict row of `field` between the records `incoming` and `prior`, holding the
+    incoming and the prior value of `values`."""
+    return {
+        "org": org,
+        "namespace": NS,
+        "schema_name": SCHEMA_NAME,
+        "memory_key": KEY,
+        "field_name": field,
+        "incoming_value": values[0],
+        "prior_value": values[1],
+        "incoming_record_id": incoming,
+        "prior_record_id": prior,
+        "incoming_memory_id": None,
+        "prior_memory_id": None,
+        "detected_at": NOW,
+        "resolved_at": None,
+        "version": 2,
+        "tombstoned_at": None,
+        "source_class": source_class,
+    }
+
+
+async def test_a_key_clear_takes_from_a_pending_publish_only_the_conflicts_holding_the_keys(
+    stores: str,
+) -> None:
+    """Fails when the erasure form's clear of a person's keys leaves in a pending
+    `record.publish` entry a conflict half whose side naming the record holds one of the
+    keys, drops another conflict or another record's entry, or leaves a class beside the
+    wrong conflict: a resend would insert the person's keys again, lose a conflict
+    between two other people, or insert a conflict under another one's class."""
+    org = unique_org("drecpg")
+    row, field = await _clickhouse_record(org)
+    await _head(row, "Blue-green")
+    rid = row["record_id"]
+    other = row | {"record_id": str(uuid4()), "status": "superseded", "valid_to": NOW}
+    oid = other["record_id"]
+    ana, ben = _ref_value("Ana Ruiz", PKEYS[0]), _ref_value("Ben Ode", "pk-ben")
+    conflicts = [
+        # The record's owner holds the person's key: this half goes.
+        _conflict(org, rid, oid, "owner_ref", (ana, ben), "asserted"),
+        # Only the other record's side holds it: the conflict stays.
+        _conflict(org, rid, oid, "decision_maker_ref", (ben, ana), "derived"),
+        _conflict(org, rid, oid, "outcome", ('"Canary first"', '"Blue-green"'), "imported"),
+        # The record is the prior side, and its owner holds the key: this half goes.
+        _conflict(org, oid, rid, "owner_ref", (ben, ana), "external"),
+    ]
+    payload = pg_records.encode_payload([row, other], [field], conflicts)
+    await jobs.enqueue(org, pg_records.KIND, payload, namespace=NS)
+    entries = (await _payload(org))["memories"][NS]["-"]
+    assert len(entries[rid]["conflicts"]) == 3 and len(entries[rid]["priors"]) == 1
+
+    change = {rid: record_app.RecordChange(RECORD, read_version=2)}
+    rewritten = await record_app.restamp_records(
+        org, NS, SCHEMA_NAME, KEY, change, scrub=True, conflict_keys=PKEYS
+    )
+    assert rewritten == 1
+
+    pending = await _payload(org)
+    entry = pending["memories"][NS]["-"][rid]
+    assert [c["field_name"] for c in entry["conflicts"]] == ["decision_maker_ref", "outcome"]
+    assert entry["conflict_classes"] == ["derived", "imported"]
+    assert entry["priors"] == []
+    assert pending["memories"][NS]["-"][oid] == entries[oid]
+    _records, _fields, sent = pg_records.decode_payload(pending)
+    assert sorted((c["field_name"], c["source_class"]) for c in sent) == [
+        ("decision_maker_ref", "derived"),
+        ("outcome", "imported"),
+    ]
+
+
+async def test_the_tag_clear_takes_the_persons_people_tags_from_the_live_head(
+    stores: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when `pg_memory.tagged_left` misses the live head holding the person's people
+    tags or counts it once `speaker_decisions.clear_people` ran, or when the clear takes
+    another person's tags: the census would pass while the people read still finds the
+    decision by the person's keys, or the erasure would remove someone else."""
+    from tests.integration import _lineage as lineage
+
+    monkeypatch.setattr(settings, "llm_provider", "fake")
+    # A revision with no vectors staged is published at once, so a lane pass sends it.
+    monkeypatch.setattr(pg_memory, "STAGE_MISS_AFTER_S", 0.0)
+    org = unique_org("drecpg")
+    citation = f"knowledge:{NS}/design/releases.md"
+    key = await lineage.record_as_extractor(org, NS, citation, RECORD["scenario"], "Blue-green")
+    memory_id = await pg.fetchval(
+        "SELECT memory_id::text FROM loom.memory_current WHERE org = $1 AND memory_key = $2",
+        org,
+        key,
+    )
+    ana, ben = key_tags(PKEYS), key_tags(["pk-ben"])
+    written = await lifecycle.write_versions_by_ids(
+        org, [memory_id], lambda _r: {"tags": [*ana, *ben]}, namespace=NS
+    )
+    assert written
+    # The clear finds the tagged row in ClickHouse's copy, which a lane pass publishes.
+    sent = await pg_delivery.lane_pass()
+    assert sent.claimed and sent.published == sent.claimed
+    assert await pg_memory.tagged_left(org, NS, [key], ana) == 1
+
+    decision = (NS, EXTRACTOR_AGENT, "-", "-", key)
+    assert await speaker_decisions.clear_people(org, decision, PKEYS) == 1
+    assert await pg_memory.tagged_left(org, NS, [key], ana) == 0
+    assert await pg_memory.tagged_left(org, NS, [key], ben) == 1

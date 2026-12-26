@@ -7,10 +7,11 @@ removes the person's words from, one of its quotes is a turn of theirs in the ma
 revision its edge cites, a quote names one of their labels as its speaker, the source's
 speaker keys hold one of the person's keys, or any of its texts holds a run of the
 person's words (`speaker_match.quoted_runs`). It names them when its owner or decision
-maker holds one of the person's keys, or, not quoting, a text or a quoted name names them
-(`speaker_match.names_person`). A decision whose current version quotes the person is
-`quoting`; one named in any version, or by a stored record holding one of their keys, is
-`naming`; one only an earlier version or a pending proposal quotes is `scrub_only`.
+maker holds one of the person's keys, or, not quoting and not scrubbed, a text or a quoted
+name names them (`speaker_match.names_person`). A decision whose current version quotes
+the person is `quoting`; one named in any version, or by a stored record holding one of
+their keys, is `naming`; one only an earlier version or a pending proposal quotes is
+`scrub_only`.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ from typing import Literal
 from server.erasure.domain.person_hash import Needles
 from server.erasure.domain.speaker_match import names_person, quoted_runs
 from server.knowledge.domain.discussion import normalize_name
+from server.knowledge.domain.sources import json_object
 from server.memory.domain import decision_versions
 from server.memory.domain.decision_people import People
 from server.memory.domain.decision_schema import REF_FIELDS, SCRUBBED_FIELDS
@@ -120,9 +122,12 @@ class Verdict:
 def verdict(
     v: VersionRead, *, quoted: bool, person_keys: Collection[str], needles: Needles
 ) -> Verdict:
-    """`v` judged: `quoted` says whether it quotes the person (`quotes`)."""
+    """`v` judged: `quoted` says whether it quotes the person (`quotes`). A scrubbed
+    version names them by key alone: the erasure that scrubbed it judged it quoting, which
+    skips the name test, and emptied its texts and quotes but kept its names, so testing
+    those names now would purge a decision that erasure kept."""
     linked = links(v.people, person_keys)
-    named = linked or (not quoted and names_person(version_texts(v), needles))
+    named = linked or (not quoted and not v.scrubbed and names_person(version_texts(v), needles))
     return Verdict(
         v.version_id,
         quotes=quoted,
@@ -293,21 +298,10 @@ def kept_record(
         out["scrubbed"] = True
     gone = set(person_keys)
     for name in REF_FIELDS:
-        ref = _json_object(out.get(name))
-        keys = ref.get("keys") if ref is not None else None
-        if ref is None or not isinstance(keys, list):
+        ref = json_object(raw) if isinstance(raw := out.get(name), str) else {}
+        keys = ref.get("keys")
+        if not isinstance(keys, list):
             continue
         ref["keys"] = [k for k in keys if k not in gone]
         out[name] = json.dumps(ref, separators=(",", ":"), sort_keys=True)
     return out
-
-
-def _json_object(raw: object) -> dict[str, object] | None:
-    """`raw` as a JSON object; None for a value that is no JSON text of an object."""
-    if not isinstance(raw, str):
-        return None
-    try:
-        value = json.loads(raw)
-    except ValueError:
-        return None
-    return value if isinstance(value, dict) else None
