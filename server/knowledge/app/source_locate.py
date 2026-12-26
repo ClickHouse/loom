@@ -123,8 +123,9 @@ log = logging.getLogger(__name__)
 
 _UNREAD = "a read that decides the answer failed; nothing partial is answered: resend the call"
 # A failed read of a store the answer rests on, answered 503: ClickHouse's refusal or
-# timeout, a connection that broke, an exclusion list this build cannot read, and copy
-# stamps that were not read.
+# timeout, a connection that broke (the driver raises its HTTP library's error unwrapped
+# for a streamed body that breaks once the response has opened), an exclusion list this
+# build cannot read, and copy stamps that were not read.
 _READ_FAILED: Final = (
     ClickHouseError,
     OSError,
