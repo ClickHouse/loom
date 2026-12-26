@@ -4713,9 +4713,9 @@ PG_NAMESPACE_ONLY = frozenset(
     )
 )
 # The substrates of PG_CENSUS a session scope counts: its thread head, its message heads,
-# its extraction jobs and its runs' reads, since its other rows are ClickHouse's under
-# either authority, and its projection_repair jobs are the user and namespace scopes'
-# (`_FENCE_SESSION`).
+# its extraction jobs, its runs' reads and their item entries, since its other rows are
+# ClickHouse's under either authority, and its projection_repair jobs are the user and
+# namespace scopes' (`_FENCE_SESSION`).
 PG_SESSION = frozenset(
     {
         "pg:loom.conversation_threads",
@@ -6144,7 +6144,7 @@ async def pg_session_written_after(
 ) -> int:
     """The session's rows written after `after` that `steps`, run again, would delete: its
     extraction jobs enqueued since, its thread and message heads written since, and its run
-    reads recorded since."""
+    reads and their item entries recorded since."""
     named = (org, namespace, session_id)
     if pg.unstorable(named):
         return 0  # no row holds what Postgres cannot store
