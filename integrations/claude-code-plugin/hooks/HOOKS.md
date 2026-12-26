@@ -347,7 +347,9 @@ be written ([Cline hooks](../../cline/README.md#off-the-record)).
   (`wait_for_verdict`). A text `redactSecrets`
   would change is not sent. The answer names the key and the first 60
   characters with how to delete it, says it waits for review when the server
-  stored it as a proposal, names the key that already holds a merged text with
+  stored it as a proposal, says it is in the person's own memories alone when
+  the answer names where it was kept (`withheld.kept_in`), names the key that
+  already holds a merged text with
   no delete hint, gives a refusal's reason, or asks to send it again when the
   server was not reached. Beyond its memory.set the text is in no send and
   no capture. The line
