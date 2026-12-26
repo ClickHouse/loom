@@ -2870,13 +2870,16 @@ def test_a_composite_read_of_namespace_a_answers_as_an_operation_nobody_declared
     nobody = f"never_declared_{uuid.uuid4().hex[:6]}"
 
     def entry(bearer: str, name: str) -> dict[str, Any]:
-        call = {"op": f"{seed.ns_a}/composite/{name}", "params": {"topic": "rollout"}}
+        """The call's entry, with the address it names, which its text repeats, as `<op>`."""
+        op = f"{seed.ns_a}/composite/{name}"
+        call = {"op": op, "params": {"topic": "rollout"}}
         body = {"org": seed.org, "namespace": seed.ns_b, "calls": [call]}
         r = _post(control_plane_url, bearer, "live.query", body)
         assert r.status_code in _OK_STATUSES, f"{r.status_code} {r.text[:200]}"
         assert not any(n in r.text for n in seed.nonces), r.text[:300]
         [answered] = r.json().get("calls") or [{}]
-        return {k: v for k, v in answered.items() if k != "op"}
+        named: dict[str, Any] = json.loads(json.dumps(answered).replace(op, "<op>"))
+        return named
 
     for bearer in (tokens["b_viewer"], tokens["other_org"]):
         held = entry(bearer, "blocker_fixes")

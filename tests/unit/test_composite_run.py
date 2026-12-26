@@ -1,10 +1,13 @@
 """A composite read's call (`server.knowledge.app.composite_run`) over fake ops: the
 parts run in their waves, each through its op's input model and handler, bound to the
-parameters and to what earlier parts answered; each part answers its own status and
-reason while the others return; a part out of the caller's reach equals a part in a
-namespace that does not exist; the entry fits the call's share of the reply budget; only
-a part whose result the entry keeps records its read receipts; and through `live.query` a
-composite the caller cannot run answers as a missing operation."""
+parameters and to what earlier parts answered, every step of it under the call's deadline
+and at most `PARTS_AT_ONCE` parts of a request at a time; each part answers its own status
+and reason while the others return; a part out of the caller's reach equals a part in a
+namespace that does not exist, and a part in a restricted one leaves the audit row a
+direct call leaves; the entry fits the call's share of the reply budget, or is refused
+when it cannot; only a part whose result the entry keeps records its read receipts; live
+parts run through `live.query`'s own handler, storing no handle; and through `live.query`
+a composite the caller cannot run answers as a missing operation."""
 
 from __future__ import annotations
 
@@ -13,16 +16,21 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from pydantic import BaseModel, ConfigDict
 
+from server.clients import upstream_draw
 from server.code.domain import units
-from server.core import read_envelope
+from server.core import ch, read_envelope
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import LimitExceededError, NotFoundError, ValidationError
+from server.core.logging_config import request_id_var
 from server.core.read_envelope import ReplyBudget
+from server.identity.app import namespace_classification, policy_gate
 from server.identity.app.policy_gate import PolicyForbiddenError
 from server.identity.domain import read_scope
 from server.identity.domain.policy_rules import PolicyDecision
@@ -30,12 +38,19 @@ from server.knowledge.app import composite_run
 from server.knowledge.domain import composites as dom
 from server.knowledge.store import composites as store
 from server.live.api.models import LiveCallIn, LiveCallResult, LiveQueryInput, LiveQueryOutput
-from server.live.app import broker, query
+from server.live.app import broker, handles, query, registrations
+from server.live.app.engines.clickhouse import statement_id
+from server.live.domain import jsonrows
+from server.live.domain.model import EngineAnswer, Leg, LegContext, LegStats, Spec
 from server.live.store import sources
 from server.memory.app import read_receipts, receipt_commit
 from server.operations import registry
+from server.settings import settings
 from tests.fixtures.composite_decl import LIVE_OP, WAVES, composite_decl
+from tests.fixtures.live.audit import audit_rows, drained
+from tests.fixtures.live.clickhouse import ch_operation, clickhouse_registration
 from tests.fixtures.live.registrations import ScriptedReach, reach
+from tests.unit.principals import principal
 
 ORG, NS, NAME = "acme", "eng", "blocker_fixes"
 BLOCKERS = ["doc://acme/issues/1", "doc://acme/issues/2"]
@@ -162,8 +177,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         ops[op] = replace(ops[op], handler=fake(op))
     monkeypatch.setattr(registry, "OPERATIONS_BY_NAME", ops)
     monkeypatch.setattr(store, "serving", serving)
-    monkeypatch.setattr(composite_run, "gate", gate)
-    monkeypatch.setattr(composite_run, "kept_labels", lambda: None)
+    monkeypatch.setattr(policy_gate, "gate", gate)
     monkeypatch.setattr(read_receipts, "_commit_answer", commit)
     return w
 
@@ -247,6 +261,34 @@ async def test_a_list_past_its_fields_most_is_cut_and_named(world: World) -> Non
     ]
 
 
+async def test_the_parts_of_a_request_run_at_most_parts_at_once_across_its_calls(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(composite_run, "PARTS_AT_ONCE", 2)
+    running, most = 0, 0
+
+    async def counted(answer: Callable[[Any], Any], model: Any) -> Any:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.02)
+        running -= 1
+        return answer(model)
+
+    for op, answer in list(world.answers.items()):
+        world.answers[op] = lambda m, a=answer: counted(a, m)
+    who, deadline = reach(), time.monotonic() + 5
+    calls = [composite_run.route(ORG, NS, NAME, _call(), who, deadline) for _ in range(2)]
+    entries = await asyncio.gather(*calls)
+    assert [e.status for e in entries] == ["ok", "ok"]
+    assert most == 2
+    # Another request has slots of its own.
+    running, most = 0, 0
+    calls = [composite_run.route(ORG, NS, NAME, _call(), reach(), deadline) for _ in range(2)]
+    await asyncio.gather(*calls)
+    assert most == 4
+
+
 # ---- the deadline
 
 
@@ -266,6 +308,49 @@ async def test_a_part_past_the_deadline_is_cut_off_while_the_others_return(world
         ("blockers", "fixes", "lines"), "ok"
     )
     assert run.status == "partial" and run.coverage.complete is False
+
+
+async def test_every_step_of_a_part_runs_under_the_deadline(world: World) -> None:
+    """A reach check that outlives the deadline cuts its part off, as a handler that does;
+    the call still ends within the deadline."""
+    world.rows = [_row(composite_decl(cross_namespace=True))]
+    who = reach()
+    checked = who.admits
+
+    async def slow_on_ops(namespace: str, role: Any = None) -> bool | None:
+        if namespace == "ops":
+            await asyncio.sleep(5)
+        return await checked(namespace, role)
+
+    who.admits = slow_on_ops  # type: ignore[method-assign]
+    began = time.monotonic()
+    parts = _parts(await _run(who, seconds=0.3))
+    assert time.monotonic() - began < 0.3 + 0.2
+    assert (parts["ops_target"].status, parts["ops_target"].reason) == ("cut_off", "deadline")
+    assert world.inputs("knowledge.get") and all(
+        m.namespace != "ops" for m in world.inputs("knowledge.get")
+    )
+    assert parts["blockers"].status == "ok"
+
+
+async def test_a_serving_read_past_the_deadline_answers_cut_off_naming_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def slow(*_: Any, **__: Any) -> list[store.CompositeRow]:
+        await asyncio.sleep(5)
+        return []
+
+    monkeypatch.setattr(store, "serving", slow)
+    began = time.monotonic()
+    entry = await composite_run.route(ORG, NS, NAME, _call(), reach(), time.monotonic() + 0.2)
+    assert time.monotonic() - began < 0.2 + 0.2
+    assert entry.model_dump(exclude_none=True, exclude_defaults=True) == {
+        "id": "",
+        "op": f"{NS}/composite/{NAME}",
+        "status": "cut_off",
+        "reason": "deadline",
+    }
+    assert world.seen == {}
 
 
 async def test_a_live_part_is_sent_what_is_left_of_the_deadline(world: World) -> None:
@@ -358,6 +443,62 @@ async def test_a_read_scope_the_op_does_not_keep_refuses_the_part(
     branches = _parts(await _run())["branches"]
     assert (branches.status, branches.reason) == ("refused", "not_permitted")
     assert world.inputs("knowledge.query") == []
+
+
+async def test_a_part_in_a_restricted_namespace_leaves_the_audit_row_a_direct_call_leaves(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    noted: list[tuple[str, str, str]] = []
+
+    async def emit(event_type: str, **kw: Any) -> str:
+        assert event_type == "namespace.restricted_access"
+        noted.append((kw["namespace"], kw["subject"]["op"], kw["subject"]["transport"]))
+        return "hash"
+
+    monkeypatch.setattr("server.observability.audit.emit", emit)
+    monkeypatch.setattr(settings, "restricted_audit_inline", True)
+    monkeypatch.setattr(namespace_classification, "is_restricted_cached", lambda o, n: n == "ops")
+    monkeypatch.setattr(composite_run, "current_auth", lambda: principal("viewer", org=ORG))
+    world.rows = [_row(composite_decl(cross_namespace=True))]
+    await _run()
+    assert noted == [("ops", "knowledge.get", composite_run.PART_TRANSPORT)]
+    # A part out of reach reads nothing and leaves none.
+    noted.clear()
+    await _run(reach(ops=False))
+    assert noted == []
+
+
+async def test_each_part_runs_as_a_step_of_the_request_in_the_query_log(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tags: dict[str, str] = {}
+    serving = store.serving
+
+    async def tagged(*a: Any, **kw: Any) -> list[store.CompositeRow]:
+        tags["serving"] = ch.current_query_tag()
+        return await serving(*a, **kw)
+
+    def noting(op: str) -> Callable[[Any], Any]:
+        answer = world.answers[op]
+
+        def note(model: Any) -> Any:
+            tags[op] = ch.current_query_tag()
+            return answer(model)
+
+        return note
+
+    monkeypatch.setattr(store, "serving", tagged)
+    for op in list(world.answers):
+        world.answers[op] = noting(op)
+    with ch.query_tag("live.query r1"):
+        await _run()
+        assert ch.current_query_tag() == "live.query r1"
+    assert tags == {
+        "serving": f"live.query r1 {composite_run.SERVING_TAG}",
+        "search.query": "live.query r1 search.query",
+        "knowledge.get": "live.query r1 knowledge.get",
+        "knowledge.query": "live.query r1 knowledge.query",
+    }
 
 
 # ---- a part that fails
@@ -582,6 +723,31 @@ async def test_the_entry_fits_its_share_the_last_result_left_out_first(world: Wo
     ]
 
 
+async def test_an_entry_over_its_share_with_every_result_left_out_is_refused(
+    world: World, live: ScriptedReach
+) -> None:
+    token = request_id_var.set("r1")
+    try:
+        with read_envelope.bind_budget(ReplyBudget(chars=900)):
+            (entry,) = (await query.handle_live_query(_request(_call()))).calls
+        assert (entry.status, entry.reason) == ("refused", "reply_budget_too_small")
+        assert entry.parts is None
+        assert entry.composite is not None and entry.composite.receipt is None
+        rewrite = entry.rewrite or {}
+        assert set(rewrite) == {"min_reply_chars", "bound_by", "text"}
+        assert rewrite["bound_by"] == "call" and str(rewrite["min_reply_chars"]) in rewrite["text"]
+        # A part whose result the reply does not carry records nothing.
+        assert world.recorded == []
+        # Sent alone with that reply_chars (and a few for its ids and timing digits), the
+        # call answers its entry, every result left out.
+        with read_envelope.bind_budget(ReplyBudget(chars=rewrite["min_reply_chars"] + 16)):
+            (served,) = (await query.handle_live_query(_request(_call()))).calls
+    finally:
+        request_id_var.reset(token)
+    assert served.status == "ok" and served.parts is not None
+    assert all(p.result is None and p.truncated for p in served.parts)
+
+
 async def test_an_entry_that_fits_is_answered_as_it_ran(world: World) -> None:
     entry = await composite_run.route(ORG, NS, NAME, _call(), reach(), time.monotonic() + 5)
     assert entry.truncated is False and entry.cut is None
@@ -633,6 +799,139 @@ async def test_a_receipt_a_kept_part_cannot_commit_refuses_the_call(
     monkeypatch.setattr(read_receipts, "_commit_answer", refused)
     with pytest.raises(receipt_commit.ReceiptsUnavailable):
         await composite_run.route(ORG, NS, NAME, _call(), reach(), time.monotonic() + 5)
+
+
+# ---- live parts through live.query's own handler
+
+
+class Rows:
+    """A live engine that answers each leg `rows` rows of its operation's columns, or never
+    while `hang` is set, recording each statement's query id and each cancel."""
+
+    def __init__(self) -> None:
+        self.rows = 1
+        self.hang = False
+        self.query_ids: list[str] = []
+        self.cancelled = 0
+
+    async def __call__(self, leg: Leg, ctx: LegContext, /) -> EngineAnswer:
+        await upstream_draw.draw()
+        self.query_ids.append(statement_id(ctx, "run"))
+        if self.hang:
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self.cancelled += 1
+                raise
+        assert leg.operation is not None
+        builder = jsonrows.TableBuilder(
+            leg.operation.columns,
+            fields=leg.fields,
+            max_bytes=1 << 20,
+            max_rows=None,
+            reserve=broker.reserve_result_bytes,
+        )
+        for i in range(self.rows):
+            builder.add([f"2026-01-{1 + i % 28:02d}", i])
+        return EngineAnswer(
+            table=builder.build(exact=True),
+            bytes=builder.bytes,
+            stats=LegStats(elapsed_ms=1, upstream_calls=1),
+            as_of=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+
+
+def _two_live() -> dict[str, Any]:
+    """BLOCKER_FIXES with two live parts on one operation of one registration, each with
+    its own parameters, which bind nothing and so join the first wave."""
+    raw = composite_decl()
+    for service in ("api", "web"):
+        request = {"op": f"{NS}/docs/daily", "params": {"service": service}}
+        raw["parts"].append({"id": service, "kind": "live", "request": request})
+    return raw
+
+
+@pytest.fixture
+def real_live(world: World, monkeypatch: pytest.MonkeyPatch) -> Rows:
+    """Every live part through `live.query`'s own handler and the broker, over the
+    ClickHouse registration `docs` of `eng`, answered by a `Rows` engine."""
+    reg = clickhouse_registration("docs", namespace=NS)
+    op = ch_operation()
+    engine = Rows()
+
+    async def head(org: str, namespace: str, name: str, *, fresh: bool = False) -> Any:
+        return reg if (namespace, name) == (NS, "docs") else None
+
+    async def active_spec(r: Any) -> Spec:
+        return Spec(r.active_spec, r.namespace, r.source_name, {op.id: op})
+
+    async def no_namespaces(org: str, *, limit: int, ch: Any = None) -> list[str]:
+        return []
+
+    monkeypatch.setattr(registrations, "head", head)
+    monkeypatch.setattr(registrations, "active_spec", active_spec)
+    monkeypatch.setattr(sources, "ready_namespaces", no_namespaces)
+    monkeypatch.setattr(
+        query.engines,
+        "adapter",
+        lambda e: SimpleNamespace(runner=engine) if e == "clickhouse" else None,
+    )
+    monkeypatch.setattr(query, "current_auth", lambda: None)
+    monkeypatch.setattr(broker, "request_reach", lambda auth: reach())
+    audit_rows(monkeypatch)
+    ops = registry.OPERATIONS_BY_NAME
+    ops["live.query"] = replace(ops["live.query"], handler=query.handle_live_query)
+    world.rows = [_row(_two_live())]
+    return engine
+
+
+async def test_two_live_parts_on_one_registration_send_distinct_query_ids(
+    real_live: Rows,
+) -> None:
+    token = request_id_var.set("r1")
+    try:
+        parts = _parts(await _run())
+    finally:
+        request_id_var.reset(token)
+    await drained()
+    assert (parts["api"].status, parts["web"].status) == ("ok", "ok")
+    assert len(real_live.query_ids) == 2 and len(set(real_live.query_ids)) == 2
+    assert all(q.startswith("loom_r1_") for q in real_live.query_ids)
+
+
+async def test_a_live_part_whose_leg_hangs_is_cut_off_and_its_leg_cancelled(
+    real_live: Rows,
+) -> None:
+    real_live.hang = True
+    began = time.monotonic()
+    parts = _parts(await _run(seconds=0.8))
+    assert time.monotonic() - began < 0.8 + 0.2
+    await drained()
+    for live in ("api", "web"):
+        assert (parts[live].status, parts[live].reason) == ("cut_off", "deadline")
+    assert real_live.cancelled == 2
+    assert parts["blockers"].status == "ok"
+
+
+async def test_a_live_part_cut_to_its_share_stores_no_handle(
+    real_live: Rows, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stored: list[Any] = []
+
+    async def store_handles(*a: Any, **kw: Any) -> Any:
+        stored.append(a)
+        raise AssertionError("a live part stores no handle")
+
+    monkeypatch.setattr(handles, "store", store_handles)
+    real_live.rows = 400
+    with read_envelope.bind_budget(ReplyBudget(chars=12_000)):
+        parts = _parts(await _run())
+    await drained()
+    assert stored == []
+    for live in ("api", "web"):
+        result = parts[live].result
+        assert result is not None and result["truncated"] is True
+        assert "handle" not in result and not (result.get("cut") or {}).get("next")
 
 
 # ---- through live.query
@@ -755,3 +1054,34 @@ async def test_a_receipt_a_kept_part_cannot_commit_refuses_the_request(
     monkeypatch.setattr(read_receipts, "_commit_answer", refused)
     with pytest.raises(receipt_commit.ReceiptsUnavailable):
         await query.handle_live_query(_request(_call()))
+
+
+async def test_a_router_that_fails_stops_the_legs_beside_it_first(
+    world: World, live: ScriptedReach, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A router whose kept part cannot commit its receipts beside a leg that never
+    answers: the leg is cancelled before `live.query` raises, and the rows it reserved are
+    given back with the request's lease."""
+    blocked, stopped = asyncio.Event(), asyncio.Event()
+
+    async def run(legs: Any, deadline: float, who: Any) -> list[Any]:
+        assert broker.reserve_result_bytes(1_000)
+        blocked.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.set()
+            raise
+        return []
+
+    async def refused(*_: Any, **__: Any) -> None:
+        await blocked.wait()
+        raise receipt_commit.refused(read_receipts.RECEIPTS, receipt_commit.BEHIND)
+
+    held = broker._RESULTS.reserved
+    monkeypatch.setattr(broker, "run", run)
+    monkeypatch.setattr(read_receipts, "_commit_answer", refused)
+    with pytest.raises(receipt_commit.ReceiptsUnavailable):
+        await query.handle_live_query(_request(_call()))
+    assert stopped.is_set()
+    assert broker._RESULTS.reserved == held

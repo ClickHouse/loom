@@ -16,7 +16,8 @@ reads goes to the router registered for it, beside the legs.
 
 The calls share the reply budget fairly (`_plan`): a call within its share answers
 whole, and a larger one answers the whole rows that fit, with the rest stored as a
-handle its `cut.next` pages (`handles`). A `handle` request reads such a page from Loom's
+handle its `cut.next` pages (`handles`), but for a call a router runs `without_handles`,
+whose cut names no `next`. A `handle` request reads such a page from Loom's
 store, never upstream, under the same rules. Each call carries a receipt over every row
 it read, whatever its format and however many rows the reply carries.
 
@@ -39,6 +40,8 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Final, NamedTuple, Protocol, cast
@@ -224,6 +227,30 @@ def register_router(name: str, router: CompositeRouter) -> None:
     if name in _ROUTERS:
         raise ValueError(f"the live source name {name} is routed already")
     _ROUTERS[name] = router
+
+
+# False inside `without_handles`.
+_STORES_HANDLES: ContextVar[bool] = ContextVar("live_query_stores_handles", default=True)
+
+
+@contextmanager
+def without_handles() -> Iterator[None]:
+    """`live.query` in the block stores no handle: a call cut to the reply budget answers
+    the rows that fit with no `next`, as when the store fails. A router runs a call so
+    when its answer may be left out of the reply after it ran, which would leave the
+    handle stored and never shown."""
+    token = _STORES_HANDLES.set(False)
+    try:
+        yield
+    finally:
+        _STORES_HANDLES.reset(token)
+
+
+def alone_chars(call_id: str, op: str, budget: ReplyBudget) -> int:
+    """What a reply to the call `call_id` of `op`, sent alone, holds besides the call's own
+    entry, as routed calls share a reply (`_envelope_chars`): a router whose entry needs
+    `n` characters names `alone_chars(...) + n` as the `reply_chars` that serves it."""
+    return _envelope_chars(request_id_var.get() or "", [call_id], [LiveCallIn(op=op)], [], budget)
 
 
 @dataclass(frozen=True, slots=True)
@@ -880,8 +907,12 @@ async def handle_live_query(input: LiveQueryInput) -> LiveQueryOutput:
         )
         calls = await _render_not_found(input.org, calls, reach)
         out = LiveQueryOutput(request_id=request_id, calls=calls, applied=applied)
+        stores = _STORES_HANDLES.get()
         fitted = await _plan(
-            out, done, budget, store=lambda cut: _store_handles(input.org, cut, owner, ttl_s)
+            out,
+            done,
+            budget,
+            store=(lambda cut: _store_handles(input.org, cut, owner, ttl_s)) if stores else None,
         )
         # Each leg at its call's place in the request: a call's id is the caller's label,
         # which another call's, or an automatic `c<i>`, can equal.

@@ -3315,7 +3315,7 @@ loom live query eng/composite/blocker_fixes topic=crash
 prints a table of the parts (`PART`, `KIND`, `STATUS`, `REASON`, `MS`), then each part
 under `== <part> (<kind>) <status>` as a direct call of its op prints: a search's hits, a
 fetch's documents and their links, a query's or a live call's rows. `--json` prints the
-call entry as answered.
+`live.query` answer as the server sent it.
 
 - **Parameters** bind as a live operation's do. A name the composite does not declare, a
   required one left out or a value not of its type and bounds (the string `"5"` for an
@@ -3328,16 +3328,20 @@ call entry as answered.
 - **A name that does not run**, with no approved version, removed, or in a namespace the
   caller does not read, answers as an operation that does not exist.
 - **Waves and the deadline.** The parts run in their waves, the parts of a wave at once,
-  all under the request's one deadline (`deadline_ms`, else `live_query_deadline_s`). A
-  `live` part's own call is sent what is left of it less 100 ms, so the part answers
-  `cut_off` before the request's timer stops it.
+  at most 8 parts of one request at a time across its calls, all under the request's one
+  deadline (`deadline_ms`, else `live_query_deadline_s`): a part's wait for its turn and
+  its checks count too. A `live` part's own call is sent what is left of it less 100 ms,
+  so the part answers `cut_off` before the request's timer stops it. A call whose
+  composite could not be read before the deadline answers `cut_off`/`deadline` and names
+  nothing.
 - **Each part runs as a direct call of its op**, in process and under the caller's
   identity, with the op's own validation, limits and read receipts. Before it runs, it
   passes the caller's reach on the part's namespace with the op's role, the read-scope
-  rule and the history policy a direct call of the op passes. A part in a namespace the
-  caller cannot read answers `not_found`, as one in a namespace that does not exist; a
-  read scope the op does not keep refuses it `not_permitted`, and a policy rule that
-  denies it `policy`.
+  rule and the history policy a direct call of the op passes, and leaves the
+  `namespace.restricted_access` audit row a direct call leaves, under the part's op with
+  transport `composite`. A part in a namespace the caller cannot read answers
+  `not_found`, as one in a namespace that does not exist; a read scope the op does not
+  keep refuses it `not_permitted`, and a policy rule that denies it `policy`.
 - **A part that fails** answers its own status and reason, never a message, and the
   other parts still run. A part bound to one that did not answer is
   `skipped`/`input_unavailable`; one bound to a part that found nothing, or that was
@@ -3359,8 +3363,11 @@ call entry as answered.
   at least 2,000 characters. The entry then fits the call's share: while it is longer,
   the result of the last part that still holds one is left out (`result` null,
   `truncated` true), and the entry's `cut` names the reason and `dropped` the parts left
-  out, with no `next`; a call with a larger `reply_chars` reads them. Only a part whose
-  result the entry keeps records its read receipts.
+  out, with no `next`; a call with a larger `reply_chars` reads them. An entry still
+  longer with every result left out is refused `reply_budget_too_small`, with
+  `rewrite.min_reply_chars`, the `reply_chars` that serves it sent alone, and
+  `rewrite.bound_by`. A `live` part stores no handle: rows past its share answer with no
+  `next`. Only a part whose result the entry keeps records its read receipts.
 - During a rolling upgrade a replica of the previous release answers a composite call as
   an operation that does not exist; an entry without `composite` did not run as one.
 

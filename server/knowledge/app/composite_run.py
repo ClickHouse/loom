@@ -7,8 +7,9 @@ under the call's one deadline. Each part runs its own op's registered handler in
 under the caller's identity, so the op's validation, receipts and answer shape hold. Before
 it runs, a part passes the caller's reach on its namespace (a part out of reach answers as
 one naming a namespace that does not exist), the read-scope rule and the policy gate a
-direct call of its op passes. A part that fails answers its own status and reason, and the
-others still return.
+direct call of its op passes, and leaves the restricted-access audit row that call leaves.
+A part that fails answers its own status and reason, and the others still return. The
+parts of one `live.query` request run at most `PARTS_AT_ONCE` at a time, across its calls.
 
 The entry is fitted to the call's share of the reply budget, the last part's result left
 out first, and only the parts whose result the entry keeps record their read receipts. A
@@ -22,6 +23,7 @@ import asyncio
 import functools
 import logging
 import time
+import weakref
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
@@ -33,7 +35,6 @@ from server.auth.context import current_auth
 from server.code.domain import units
 from server.core import ch, request_work
 from server.core.errors import LoomServerError, ValidationError
-from server.core.logging_config import request_id_var
 from server.core.read_envelope import (
     Applied,
     Coverage,
@@ -45,7 +46,8 @@ from server.core.read_envelope import (
     current_budget,
     present_coverage,
 )
-from server.identity.app.policy_gate import PolicyForbiddenError, gate, kept_labels
+from server.identity.app import policy_gate
+from server.identity.app.restricted_access import note_restricted_access
 from server.identity.domain import read_scope
 from server.knowledge.domain import composites as dom
 from server.knowledge.store import composites as store
@@ -60,7 +62,6 @@ from server.live.api.models import (
 from server.live.app import query
 from server.live.app.reach import LiveReach
 from server.memory.app import read_receipts
-from server.operations.base import Operation
 
 log = logging.getLogger(__name__)
 
@@ -69,8 +70,14 @@ log = logging.getLogger(__name__)
 LIVE_RESERVE_MS: Final = 100
 # not a setting: the least share of the reply budget a part runs under
 REPLY_FLOOR_CHARS: Final = 2_000
-# The serving read's statements, attributed in the query log.
+# not a setting: the parts one live.query request runs at once, across its composite calls,
+# so one request holds a few of the store's connections, as a direct call holds one
+PARTS_AT_ONCE: Final = 8
+# The serving read's statements, attributed in the query log as a step of the request's.
 SERVING_TAG: Final = "knowledge.composite.serving"
+# The `transport` of the restricted-access audit row a part leaves: a part runs in process,
+# inside the `live.query` call that came over HTTP or MCP.
+PART_TRANSPORT: Final = "composite"
 # The fields a composite call takes; every other belongs to its parts' ops.
 _CALL_FIELDS: Final = frozenset({"id", "op", "params", "estimate_only"})
 _EXTRA_FIELD_TEXT: Final = (
@@ -79,6 +86,11 @@ _EXTRA_FIELD_TEXT: Final = (
 )
 NO_ESTIMATE_TEXT: Final = (
     "A composite call runs its parts and has no estimate; call it again without estimate_only."
+)
+REPLY_TOO_SMALL_TEXT: Final = (
+    "Sent alone, this composite call needs a reply_chars of {min_reply_chars} to answer its "
+    "entry with every part's result left out, more than the reply budget allows ({bound_by}). "
+    "Ask for a larger reply_chars when the bound is the call's."
 )
 # A live part's call answer keys the part itself answers.
 _LIVE_OWN: Final = frozenset({"id", "status", "reason", "receipt"})
@@ -93,6 +105,9 @@ _LEG_STATES: Final[Mapping[str, LegState]] = {
     "not_found": "not_found",
     "skipped": "skipped",
 }
+# The part slots of each live.query request (`PARTS_AT_ONCE`), by the request's reach, the
+# one object `live.query` hands each of its calls' routers; gone with the request.
+_SLOTS: weakref.WeakKeyDictionary[LiveReach, asyncio.Semaphore] = weakref.WeakKeyDictionary()
 
 
 @dataclass(frozen=True, slots=True)
@@ -129,15 +144,20 @@ async def route(
     """`live.query`'s router of the reserved name `composite`, for a namespace it admitted
     the caller on: the call of composite `name`, fitted to the call's share of the reply
     budget, each part whose result it keeps recording its read receipts; the unknown
-    operation's entry for a name no approved digest serves."""
+    operation's entry for a name no approved digest serves, and `cut_off`/`deadline`,
+    naming nothing, when the deadline passed before the name was read."""
     cid = call.id or ""
-    run = await run_call(org, namespace, name, call, reach=reach, deadline=deadline)
+    try:
+        run = await run_call(org, namespace, name, call, reach=reach, deadline=deadline)
+    except TimeoutError:
+        return LiveCallResult(id=cid, op=call.address, status="cut_off", reason="deadline")
     if run is None:
         return query.not_found(cid, call.address)
     entry = fit_entry(_entry(cid, call.address, run), current_budget())
-    for part, wire in zip(run.parts or (), entry.parts or (), strict=True):
-        if part.receipts is not None and wire.result is not None:
-            await read_receipts.keep_part(part.receipts)
+    if entry.parts:
+        for part, wire in zip(run.parts or (), entry.parts, strict=True):
+            if part.receipts is not None and wire.result is not None:
+                await read_receipts.keep_part(part.receipts)
     return entry
 
 
@@ -155,9 +175,10 @@ async def run_call(
     not parse); refused, with no part run, for an estimate, a field a composite call does
     not take or parameters that do not bind; else every part's answer. Only after the
     serving read, so a caller that cannot run the composite learns nothing from its
-    fields."""
-    with ch.query_tag(SERVING_TAG):
-        rows = await store.serving(org, [namespace], names=[name], cap=1)
+    fields. Raises TimeoutError when the serving read outlives `deadline`."""
+    async with asyncio.timeout(_left_s(deadline)):
+        with ch.query_step_tag(SERVING_TAG):
+            rows = await store.serving(org, [namespace], names=[name], cap=1)
     row = rows[0] if rows else None
     decl = dom.from_json(row.name, row.description, row.declaration) if row else None
     if row is None or decl is None:
@@ -183,13 +204,16 @@ async def run_call(
     chars = current_budget().chars
     share = None if chars is None else max(REPLY_FLOOR_CHARS, chars // len(decl.parts))
     by_id = {p.id: p for p in decl.parts}
+    slots = _slots(reach)
     done: dict[str, PartRun] = {}
     for wave in dom.waves(decl):
         # Each part answers its own errors, so one never cancels the others.
         async with asyncio.TaskGroup() as tg:
             tasks = {
                 pid: tg.create_task(
-                    _part(org, namespace, decl, by_id[pid], args, done, reach, deadline, share)
+                    _part(
+                        org, namespace, decl, by_id[pid], args, done, reach, deadline, share, slots
+                    )
                 )
                 for pid in wave
             }
@@ -207,6 +231,19 @@ async def run_call(
         elapsed_ms=request_work.ms_since(began),
         upstream_calls=sum(_upstream_calls(w) for w in wires),
     )
+
+
+def _left_s(deadline: float) -> float:
+    """The seconds left until `deadline`, a `time.monotonic()` reading; none once past."""
+    return max(0.0, deadline - time.monotonic())
+
+
+def _slots(reach: LiveReach) -> asyncio.Semaphore:
+    """The part slots of the live.query request `reach` is the reach of."""
+    slots = _SLOTS.get(reach)
+    if slots is None:
+        slots = _SLOTS[reach] = asyncio.Semaphore(PARTS_AT_ONCE)
+    return slots
 
 
 def _entry(cid: str, op: str, run: CompositeCall) -> LiveCallResult:
@@ -231,23 +268,43 @@ def fit_entry(entry: LiveCallResult, budget: ReplyBudget) -> LiveCallResult:
     (`units.text_block_chars`). While it measures more, the result of the last part that
     still holds one is left out: null, the part marked `truncated`, its status, coverage
     and receipt kept. The entry then names the cut, `dropped` the parts left out, with no
-    `next`: the parts' results are read by calling again with a larger budget. No budget,
-    or an entry that fits, is returned as it is. `live.query` places the entry in its
-    reply as it comes and never cuts it."""
+    `next`: the parts' results are read by calling again with a larger budget. An entry
+    still over `budget` with every result left out is refused `reply_budget_too_small`,
+    with the `reply_chars` that serves it sent alone, as a call whose first row does not
+    fit is. No budget, or an entry that fits, is returned as it is. `live.query` places
+    the entry in its reply as it comes and never cuts it."""
     if budget.chars is None or not entry.parts:
         return entry
     parts = list(entry.parts)
     fitted, dropped = entry, 0
     for i in reversed(range(len(parts))):
         if _measure(fitted, budget) <= budget.chars:
-            break
+            return fitted
         if parts[i].result is None:
             continue
         parts[i] = parts[i].model_copy(update={"result": None, "truncated": True})
         dropped += 1
         cut = Cut(reason=budget.cut_reason, dropped=dropped)
         fitted = entry.model_copy(update={"parts": list(parts), "truncated": True, "cut": cut})
-    return fitted
+    need = _measure(fitted, budget)
+    if need <= budget.chars:
+        return fitted
+    least = query.alone_chars(entry.id, entry.op, budget) + need
+    bound_by = budget.bound_by or "call"
+    rewrite = {
+        "min_reply_chars": least,
+        "bound_by": bound_by,
+        "text": REPLY_TOO_SMALL_TEXT.format(min_reply_chars=least, bound_by=bound_by),
+    }
+    composite = entry.composite.model_copy(update={"receipt": None}) if entry.composite else None
+    return LiveCallResult(
+        id=entry.id,
+        op=entry.op,
+        status="refused",
+        reason="reply_budget_too_small",
+        rewrite=rewrite,
+        composite=composite,
+    )
 
 
 def _measure(entry: LiveCallResult, budget: ReplyBudget) -> int:
@@ -267,10 +324,21 @@ async def _part(
     reach: LiveReach,
     deadline: float,
     share: int | None,
+    slots: asyncio.Semaphore,
 ) -> PartRun:
+    """Part `part`'s answer, every step of it under the call's deadline: its wait for a
+    slot, its checks and its handler."""
     began = time.perf_counter()
+    timer = asyncio.timeout(_left_s(deadline))
     try:
-        return await _run_part(org, namespace, decl, part, args, done, reach, deadline, share)
+        async with timer:
+            return await _run_part(
+                org, namespace, decl, part, args, done, reach, deadline, share, slots
+            )
+    except TimeoutError:
+        if timer.expired():
+            return _failed(part, "cut_off", "deadline", began)
+        return _failed(part, "unavailable", "timeout", began)  # a timer of the handler's own
     except Exception as e:  # noqa: BLE001 — one part's failure must not fail the composite call
         # The error's text may hold a value the part read: its class alone.
         log.warning("composite part %s/%s failed: %s", decl.name, part.id, type(e).__name__)
@@ -287,6 +355,7 @@ async def _run_part(
     reach: LiveReach,
     deadline: float,
     share: int | None,
+    slots: asyncio.Semaphore,
 ) -> PartRun:
     from server.operations.registry import OPERATIONS_BY_NAME  # the registry imports this module
 
@@ -306,84 +375,57 @@ async def _run_part(
     bounds = dom.list_bounds(_input_schema(op.input_model), part)
     request, applied = dom.bind(part, args, picked, bounds)
     ns = dom.part_namespace(part.kind, request, namespace)
-    # A verdict that could not be read counts as out of reach.
-    if await reach.admits(ns, op.required_role) is not True:
-        return _missing(part)
-    if not _scope_admits(op.name):
-        return _failed(part, "refused", "not_permitted", began)
-    payload = dom.op_payload(part.kind, org, ns, part.id, request)
-    if part.kind == "live":
-        left_ms = int((deadline - time.monotonic()) * 1000) - LIVE_RESERVE_MS
-        if left_ms < 1:
-            return _failed(part, "cut_off", "deadline", began)
-        payload["deadline_ms"] = left_ms
-    try:
-        model, _ = read_scope.pin_read_filters(
-            op.input_model.model_validate(payload), current_auth()
-        )
-    except pydantic.ValidationError:  # a bound value of the wrong type
-        return _failed(part, "refused", "invalid_request", began)
-    except LoomServerError as e:  # an input model's own refusal, or a scope that does not resolve
-        return _failed(part, _status_of(e), dom.part_reason(e.code), began)
-    if not await _policy(op, model, org, ns):
-        return _failed(part, "refused", "policy", began)
-    timer = asyncio.timeout(max(0.0, deadline - time.monotonic()))
-    try:
-        with read_receipts.apart() as receipts, budget_share(share):
-            async with timer:
-                out = await op.handler(model)
-    except TimeoutError:
-        if timer.expired():
-            return _failed(part, "cut_off", "deadline", began)
-        return _failed(part, "unavailable", "timeout", began)
-    except PolicyForbiddenError:
-        return _failed(part, "refused", "policy", began)
-    except LoomServerError as e:
-        if e.status_code == 404:  # such as a live operation removed since the approval
+    async with slots:
+        # A verdict that could not be read counts as out of reach.
+        if await reach.admits(ns, op.required_role) is not True:
             return _missing(part)
-        if e.extra.get("reason") == "limit_exceeded":
-            # A handler limit below what the declaration binds refuses the part as a
-            # direct call is refused, with the limit to narrow to.
-            limit = {k: e.extra.get(k) for k in ("setting", "limit", "sent")}
-            return _failed(part, "refused", "limit_exceeded", began, rewrite=limit)
-        return _failed(part, _status_of(e), dom.part_reason(e.code), began)
+        auth = current_auth()
+        await note_restricted_access(
+            auth, op=op.name, org=org, namespace=ns, transport=PART_TRANSPORT
+        )
+        if not read_scope.nested_call_served(op.name, auth, audience=auth_reach.narrowed()):
+            return _failed(part, "refused", "not_permitted", began)
+        payload = dom.op_payload(part.kind, org, ns, part.id, request)
+        if part.kind == "live":
+            left_ms = int(_left_s(deadline) * 1000) - LIVE_RESERVE_MS
+            if left_ms < 1:
+                return _failed(part, "cut_off", "deadline", began)
+            payload["deadline_ms"] = left_ms
+        try:
+            model, _ = read_scope.pin_read_filters(op.input_model.model_validate(payload), auth)
+        except pydantic.ValidationError:  # a bound value of the wrong type
+            return _failed(part, "refused", "invalid_request", began)
+        # An input model's own refusal, or a read scope that does not resolve.
+        except LoomServerError as e:
+            return _failed(part, _status_of(e), dom.part_reason(e.code), began)
+        if not await policy_gate.admits_nested(op, model, org, ns):
+            return _failed(part, "refused", "policy", began)
+        try:
+            # A live part stores no handle: the entry may leave its result out after it ran.
+            with (
+                read_receipts.apart() as receipts,
+                budget_share(share),
+                query.without_handles(),
+                ch.query_step_tag(op.name),
+            ):
+                out = await op.handler(model)
+        except policy_gate.PolicyForbiddenError:
+            return _failed(part, "refused", "policy", began)
+        except LoomServerError as e:
+            if e.status_code == 404:  # such as a live operation removed since the approval
+                return _missing(part)
+            if e.extra.get("reason") == "limit_exceeded":
+                # A handler limit below what the declaration binds refuses the part as a
+                # direct call is refused, with the limit to narrow to.
+                limit = {k: e.extra.get(k) for k in ("setting", "limit", "sent")}
+                return _failed(part, "refused", "limit_exceeded", began, rewrite=limit)
+            return _failed(part, _status_of(e), dom.part_reason(e.code), began)
     return _returned(decl, part, op.name, request, out, applied, began, receipts)
 
 
 @functools.cache
 def _input_schema(model: type[pydantic.BaseModel]) -> dict[str, Any]:
     return model.model_json_schema()
-
-
-def _scope_admits(op_name: str) -> bool:
-    """Whether a direct call of `op_name` passes the transport's read-scope gate in this
-    request: under an audience that narrows the read, an op that keeps its answer to the
-    audience; under a scope below the namespace (one that does not resolve counts), an op
-    that keeps its answer inside it."""
-    if auth_reach.narrowed():
-        return read_scope.keeps_audience(op_name)
-    return not read_scope.request_read_narrowed(current_auth()) or read_scope.honours_read_scope(
-        op_name
-    )
-
-
-async def _policy(op: Operation, model: Any, org: str, namespace: str) -> bool:
-    """The history policy gate a direct call of `op` in `namespace` passes before its
-    handler, judged as a code lead judges its legs (`server.code.app.lead._policy`): under
-    the agent, user and session the ledger row of the `live.query` call is filed under,
-    with a `breadth_within` leaf bound to the part input's agent and user. False when an
-    enforcing rule denies."""
-    exposed = (getattr(model, "agent", None) or "-", getattr(model, "user_id", None) or "-", "-")
-    labels = kept_labels()
-    if labels is None:
-        labels = dict(zip(("agent", "user_id", "session_id"), exposed, strict=True))
-    identity = {"org": org, "namespace": namespace, **labels, "exposed_as": exposed}
-    raw_args = model.model_dump(exclude_defaults=True)
-    try:
-        await gate(op, identity, raw_args, request_id=request_id_var.get() or "")
-    except PolicyForbiddenError:
-        return False
-    return True
 
 
 def _status_of(e: LoomServerError) -> str:

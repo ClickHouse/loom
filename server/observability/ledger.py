@@ -252,6 +252,13 @@ def _read(result: Any, name: str) -> Any:
 # not a setting: the most call results a `live.query` answer holds is its input's bound on
 # `calls` (`server.live.api.models.CALLS_WIRE_MAX`, which a unit test pins it to).
 _LIVE_CALLS_MAX: Final = 256
+# not a setting: the parts of composite calls one `live.query` row lists
+_COMPOSITE_PARTS_MAX: Final = 32
+# The statuses of a `live.query` call and of a composite call's part
+# (`server.live.api.models.CallStatus`, which a unit test pins this to).
+CALL_STATUSES: Final = frozenset(
+    {"ok", "partial", "cut_off", "rate_limited", "refused", "unavailable", "not_found", "skipped"}
+)
 
 
 def _live_query_measures(result: Any) -> dict[str, str]:
@@ -261,7 +268,8 @@ def _live_query_measures(result: Any) -> dict[str, str]:
     call); and `out_format`, the sorted distinct formats of the calls that returned rows
     joined by `,` ('' when none did). A call's format is read from the shape of its rows:
     one text is csv, a list of arrays is table and a list of objects is objects. Nothing
-    when `calls` is not a list of at most `_LIVE_CALLS_MAX` results."""
+    when `calls` is not a list of at most `_LIVE_CALLS_MAX` results. An answer with a
+    composite call adds the measurements of its parts (`_composite_measures`)."""
     calls = _read(result, "calls")
     if not isinstance(calls, list) or len(calls) > _LIVE_CALLS_MAX:
         return {}
@@ -278,6 +286,35 @@ def _live_query_measures(result: Any) -> dict[str, str]:
         "out_calls": str(len(calls)),
         "out_upstream_calls": str(upstream),
         "out_format": ",".join(sorted(formats)),
+        **_composite_measures(calls),
+    }
+
+
+def _composite_measures(calls: list[Any]) -> dict[str, str]:
+    """The parts of an answer's composite calls, in call order: `out_composite_parts`,
+    `<status>:<milliseconds>` of each of the first `_COMPOSITE_PARTS_MAX`, joined by `,`;
+    `out_composite_part_states`, `<status>=<count>` over every part, sorted. A status
+    outside `CALL_STATUSES` reads `other`. A part's id and its composite's name stay off
+    the row, as a call's address does. Nothing when no call has parts."""
+    parts = [
+        part
+        for call in calls
+        if isinstance(listed := _read(call, "parts"), list)
+        for part in listed
+    ]
+    if not parts:
+        return {}
+    shown, states = list[str](), dict[str, int]()
+    for part in parts:
+        status = _read(part, "status")
+        status = status if isinstance(status, str) and status in CALL_STATUSES else "other"
+        states[status] = states.get(status, 0) + 1
+        if len(shown) < _COMPOSITE_PARTS_MAX:
+            ms = _read(part, "elapsed_ms")
+            shown.append(f"{status}:{ms if is_count(ms) else 0}")
+    return {
+        "out_composite_parts": ",".join(shown),
+        "out_composite_part_states": ",".join(f"{s}={n}" for s, n in sorted(states.items())),
     }
 
 

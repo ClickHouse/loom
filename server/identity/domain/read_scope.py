@@ -697,3 +697,17 @@ AUDIENCE_SCOPED_OPS: dict[str, str] = {
 def keeps_audience(op_name: str) -> bool:
     """Whether `op_name` may be served under an audience that narrows the read."""
     return honours_read_scope(op_name) or op_name in AUDIENCE_SCOPED_OPS
+
+
+def nested_call_served(op_name: str, auth: Any, *, audience: bool) -> bool:
+    """Whether the transports' read-scope step (`gates.read_scope`) would serve a call of
+    `op_name` that a handler makes in this request on its caller's behalf, naming no user,
+    session or scope of its own (a composite read's part): under a read scope below the
+    namespace (one that does not resolve counts), an op that keeps its answer inside it;
+    under an audience that narrows the read (`audience`), an op that keeps its answer to
+    the audience, and the scope is the token's own, since the audience binds one of its
+    own for the request."""
+    if audience and not keeps_audience(op_name):
+        return False
+    narrowed = token_read_narrowed(auth) if audience else request_read_narrowed(auth)
+    return not narrowed or honours_read_scope(op_name)

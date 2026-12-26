@@ -281,10 +281,10 @@ shows it, with its parameters as `name=text` or `name:=json` for a typed value
 (`limit:=100`, 'services:=["checkout"]'). A composite read, named
 <namespace>/composite/<name>, prints a table of its parts, then each part's result. A
 composite read's parameters take the same forms: name:=5 sends a number, name=5 the text
-5. The server checks the parameters: a refusal
-prints its status, its reason and the fix it names, and each operation the fix suggests
-as a `try:` line with the command that runs it. --estimate-only asks for the estimate
-alone, prints it and reads no rows, and --max-rows N returns at most N rows.
+5. The server checks the parameters: a refusal prints its status, its reason and the fix
+it names, and each operation the fix suggests as a `try:` line with the command that
+runs it. --estimate-only asks for the estimate alone, prints it and reads no rows, and
+--max-rows N returns at most N rows.
 --calls-json PATH (- reads standard input) sends a JSON array of calls as written, each
 with its `op` and `params` and any other call field, in one request.
 
