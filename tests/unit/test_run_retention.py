@@ -564,13 +564,15 @@ def test_a_row_verified_since_the_run_was_read_is_retained_and_the_rest_are_revi
     monkeypatch: pytest.MonkeyPatch, mode: str, counted: str
 ) -> None:
     """The commit refuses the batch for it, and the next pass leaves it as the first would
-    have left a row read verified."""
+    have left a row read verified. Each pass reads current: a lagging replica would hand the
+    next one the row the commit refused."""
     store = _Store([_head(1, confidence=0.8), _head(2, confidence=0.8)])
     write, tries = store.write_versions_by_ids, []
 
     async def verified_meanwhile(
         org: str, ids: list[str], update: Any, *, skip: Any, **kw: Any
     ) -> int:
+        assert kw["strong"]
         kept = [mid for mid in ids if not skip(store.heads[mid])]
         tries.append(len(kept))
         if len(tries) == 1:

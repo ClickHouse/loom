@@ -594,6 +594,7 @@ ROUTES: tuple[Route, ...] = (
             "server.memory.app.auto_resolution",  # each path that supersedes rows
             "server.memory.app.blacklist_sweep",
             "server.memory.app.conflict_resolver",
+            "server.memory.app.conflicts",
             "server.memory.app.conflicts_ops",
             "server.memory.app.consolidate",
             "server.memory.app.handlers",

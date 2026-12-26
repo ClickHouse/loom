@@ -2150,8 +2150,9 @@ and in every scope.
   many keys. A write that only marks a row leaves it as well: a conflict flag, a verdict, a
   hypothesis's status, a run's retention and the flag on a summary whose source is gone. The
   write that led to the mark stands. A verdict that would retire a row, and a retention,
-  leave one a person pinned or verified since it was read too. A proposal in the batch is
-  written, since it takes no memory's place.
+  leave one a person pinned or verified since it was read too, and a verdict that only
+  flags such a row lands. A proposal in the batch is written, since it takes no memory's
+  place.
 - **Exempt.** `protection.exempt(cause)` is opened by a handler or a worker's tick, never
   by a store function, for one of seven causes: what a stored review record says
   (`review_record`), the label of a secret the sensitivity sweep's detector reads

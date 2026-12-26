@@ -38,6 +38,8 @@ from tests.unit.kinds_rows import head
 
 HYP = "hyp:ledger-latency"
 T0 = datetime(2026, 12, 14, 9, 30, tzinfo=UTC)
+# The memory a key holds under its other name.
+_PROTECTED = {"memory_key": HYP, "pinned": True, "status": "active", "version": 9}
 REFUTED = ("kind-status:refuted", "kind-status-by:exp:a", "kind-status-on:2026-12-14")
 SUPPORTED = ("kind-status:supported", "kind-status-by:exp:b", "kind-status-on:2026-12-15")
 
@@ -114,7 +116,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             if not skip(row):
                 rows.append((mid, h, update(row)))
         if any(h.memory_key in w.apart for _mid, h, _o in rows):
-            raise protection.refusal(_verified(), "verification", "text")
+            raise protection.refusal(_PROTECTED, "pin", "text")
         for mid, h, overrides in rows:
             w.heads[mid] = dataclasses.replace(
                 h, tags=tuple(overrides["tags"]), version=h.version + 1
@@ -128,10 +130,6 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(kind_status, "active_kind_records", active_kind_records)
     monkeypatch.setattr(kind_status, "write_versions_by_ids", write_versions_by_ids)
     return w
-
-
-def _verified(**over: Any) -> dict[str, Any]:
-    return {"memory_key": HYP, "pinned": True, "status": "active", "version": 9} | over
 
 
 def _recompute(keys: list[str] | None = None) -> Any:
@@ -350,7 +348,7 @@ def test_a_key_held_under_its_other_name_keeps_its_tags_and_the_rest_take_their_
     world.apart = {HYP}
 
     async def beside(keys: list[Any], **_: Any) -> dict[Any, Any]:
-        return {k: _verified() for k in keys if k[5] == HYP}
+        return {k: _PROTECTED for k in keys if k[5] == HYP}
 
     monkeypatch.setattr(protection_gate, "memory_rows_by_identity_keys", beside)
     assert [(s.memory_id, s.status) for s in _recompute([HYP, free])] == [("h2", "refuted")]

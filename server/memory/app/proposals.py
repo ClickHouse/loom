@@ -1043,6 +1043,7 @@ async def _surface_conflicts(org: str, landed: list[tuple[Any, list[str]]]) -> N
                 _flag(str(row.memory_id)),
                 namespace=row.namespace,
                 skip=lambda peer: _retired(peer) or (holds_fact(peer) and held(peer)),
+                strong=True,  # a pass after a refused one reads what its commit judged
             )
         )
 

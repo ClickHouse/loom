@@ -68,6 +68,7 @@ def ch(monkeypatch: pytest.MonkeyPatch) -> _Namespaces:
             "guarded": NamespaceRules("", protection.PEOPLE),
             "both": NamespaceRules(INDEPENDENT, protection.PEOPLE),
             "unknown": NamespaceRules("", "strict"),
+            "ns": NamespaceRules("", protection.PEOPLE),
         }
     )
     monkeypatch.setattr(protection_gate, "_default_client", lambda: client)
@@ -168,6 +169,8 @@ class _Store:
         self.rows = {str(r.memory_id): r for r in rows}
         self.beside = {identity_key(r): r for r in beside}
         self.written: dict[str, str] = {}  # memory key -> the status of its new version
+        # Rows a person changes between the read of a write and its commit.
+        self.meanwhile: list[MemoryRow] = []
         monkeypatch.setattr(memory_repo, "heads_by_ids", self.heads_by_ids)
         monkeypatch.setattr(memory_repo, "write_versions_by_ids", self.write)
         monkeypatch.setattr(protection_gate, "memory_rows_by_identity_keys", self.by_keys)
@@ -178,11 +181,15 @@ class _Store:
     async def by_keys(self, keys: Any, **_: Any) -> dict[Any, Any]:
         return {k: self.beside[k] for k in keys if k in self.beside}
 
-    async def write(self, _org: str, ids: list[str], update: Any, *, skip: Any, **_: Any) -> int:
+    async def write(
+        self, _org: str, ids: list[str], update: Any, *, skip: Any, strong: bool, **_: Any
+    ) -> int:
+        assert strong  # a lagging replica would hand the next pass the row a commit refused
         heads = [head for mid in ids if not skip(head := self.rows[mid])]
         rows = [
             build_memory_version_row(h, **{"version": h.version + 1} | update(h)) for h in heads
         ]
+        self.rows |= {str(r.memory_id): r for r in self.meanwhile}
         current = {identity_key(r): r for r in self.rows.values()} | self.beside
         protection.enforce_protection(rows, current, protection=frozenset({("o", "ns")}))
         self.written |= {r["memory_key"]: r["status"] for r in rows}
@@ -224,17 +231,22 @@ async def test_a_conflict_mark_leaves_the_peer_held_apart_and_marks_a_proposal(
     assert store.written == {"trial": "proposed", "free": "conflicted"}
 
 
-@pytest.mark.parametrize("apart", [False, True], ids=["itself", "under the other name"])
+@pytest.mark.parametrize("pinned", ["before", "since", "under the other name", "nowhere"])
 @pytest.mark.parametrize("status", ["duplicate", "conflicted"])
 async def test_a_late_verdict_leaves_what_only_a_person_may_change(
-    monkeypatch: pytest.MonkeyPatch, status: str, apart: bool
+    monkeypatch: pytest.MonkeyPatch, ch: _Namespaces, status: str, pinned: str
 ) -> None:
-    """A person pinned the stored row before its verdict, or the memory its key holds in the
-    shadow. The write stands, and a flag on a pinned row is no change of it."""
-    pin = {"pinned": True}
-    row = _row(content_sha256="judged", **{} if apart else pin)
-    beside = [_row(namespace="ns~derived", version=900, **pin)] if apart else []
-    store = _Store(monkeypatch, row, beside=beside)
+    """A person pinned the stored row before its verdict read it or since, or the memory its
+    key holds in the shadow. The write stands, and a flag on a pinned row is no change of
+    it. A verdict no commit refuses asks for no rule of its own."""
+    row, held = (_row(content_sha256="judged", pinned=pin) for pin in (False, True))
+    beside = [_row(namespace="ns~derived", version=900, pinned=True)]
+    store = _Store(
+        monkeypatch,
+        held if pinned == "before" else row,
+        beside=beside if pinned == "under the other name" else (),
+    )
+    store.meanwhile = [held] if pinned == "since" else []
     landed = await conflicts.mark_judged_write(
         org="o",
         namespace="ns",
@@ -242,8 +254,11 @@ async def test_a_late_verdict_leaves_what_only_a_person_may_change(
         expected_sha256="judged",
         update=lambda _row: {"status": status},
     )
-    lands = status == "conflicted" and not apart
+    flags_it = status == "conflicted" and pinned != "under the other name"
+    lands = pinned == "nowhere" or flags_it
     assert (landed, store.written) == (lands, {row.memory_key: status} if lands else {})
+    refused = pinned != "nowhere" and (pinned, status) != ("before", "conflicted")
+    assert ch.asked == ([["ns"]] if refused else [])
 
 
 async def test_a_pass_judges_its_write_by_one_read(ch: _Namespaces) -> None:

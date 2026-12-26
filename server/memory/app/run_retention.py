@@ -234,6 +234,7 @@ async def apply(
                 namespace=namespace,
                 ch=ch,
                 skip=lambda row: _stood_behind(row) or held(row),
+                strong=True,  # a pass after a refused one reads what its commit judged
             )
 
         n = await protection_gate.rejudged_apart(_write, "expire", ch=ch)

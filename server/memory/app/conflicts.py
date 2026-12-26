@@ -36,7 +36,7 @@ import dataclasses
 import functools
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -55,7 +55,7 @@ from server.identity.domain.read_scope import (
     row_in_read_scope,
     scope_and,
 )
-from server.memory.domain import fact_scope, memory_stage, protection
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.domain.conflicts import (
     APPEND_ONLY_POLICY,
     ConflictPeer,
@@ -75,7 +75,6 @@ from server.memory.domain.memory_types import (
     KEY_IDENTIFIED_TYPES,
     judged_alone,
 )
-from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.provenance import is_okf_trace
 from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.temporal_sql import LIVE_STATUSES
@@ -1321,9 +1320,9 @@ async def mark_peers_conflicted(
     under `expected_sha256` no longer the judged write), and no peer is touched;
     `clear` when no peer was live, and for a derived shadow's rows, which are never
     flagged: no operation settles a pair stored there and the conflict resolver reads
-    none. A row whose key holds a protected memory under its other name is left as one
-    retired is, never refused (`protection_gate.rejudged_apart`): the new row's write
-    stands."""
+    none. A served row whose key holds a protected memory under its other name is left as
+    one retired is, never refused (`protection_gate.rejudged_apart`): the new row's write
+    stands. A proposal is marked, since it takes no memory's place."""
     import server.memory.store as memory_repo
 
     if is_shadow(namespace):
@@ -1445,10 +1444,10 @@ async def mark_judged_write(
 ) -> bool:
     """Land a verdict reached after a write on that row alone, no peer touched:
     `update(row)`'s columns, at its read version + 1, while it is live and still holds
-    the content `expected_sha256` hashes (`judged_write`). A verdict the namespace's
-    protection refuses leaves the row: a person stands behind it by now, and only they
-    retire it, or behind the memory its key holds under the other name. Whether it
-    landed."""
+    the content `expected_sha256` hashes (`judged_write`). Where the namespace's
+    protection is on, a row a person stands behind by now takes a flag and is made no
+    duplicate, which only they may do, and one whose key holds such a memory under its
+    other name is left (`protection_gate.rejudged_apart`). Whether it landed."""
     import server.memory.store as memory_repo
 
     judged_skip, version = judged_write(expected_sha256)
@@ -1458,19 +1457,31 @@ async def mark_judged_write(
     def _moved(row: Any) -> bool:
         return row.status not in _MARKABLE or judged_skip(row)
 
-    with suppress(MemoryProtectedError), protection.unanswered():
-        return bool(
-            await memory_repo.write_versions_by_ids(
-                org,
-                [memory_id],
-                lambda row: update(row) | version(row),
-                namespace=namespace,
-                skip=_moved,
-                strong=True,
-                judged=True,
-            )
+    refused = False
+
+    async def land(held: Callable[[Any], bool]) -> int:
+        nonlocal refused
+        # The first pass leaves the read of the rule to its commit.
+        persons = await protection_gate.skipper(org, namespace, "retire") if refused else None
+        refused = True  # another pass runs only when this one is
+
+        def _left(row: Any) -> bool:
+            if _moved(row) or held(row):
+                return True
+            retired = update(row).get("status") == "duplicate"
+            return persons is not None and retired and persons(row)
+
+        return await memory_repo.write_versions_by_ids(
+            org,
+            [memory_id],
+            lambda row: update(row) | version(row),
+            namespace=namespace,
+            skip=_left,
+            strong=True,
+            judged=True,
         )
-    return False
+
+    return bool(await protection_gate.rejudged_apart(land))
 
 
 def judged_write(

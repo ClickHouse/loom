@@ -955,6 +955,34 @@ def test_a_late_verdict_leaves_a_memory_a_person_stands_behind_by_now(
 
 
 @pytest.mark.usefixtures("as_agent")
+@pytest.mark.parametrize("status", ["conflicted", "duplicate"])
+def test_a_late_verdict_flags_a_row_verified_since_its_read_and_retires_none(
+    team: _Team, status: str
+) -> None:
+    """Ann verifies the stored row between the verdict's read of it and its commit."""
+    team.set("bot")
+    row = _stored(team, NS)
+    verify = functools.partial(team.call, "ann", "memory.verify", memory_id=str(row.memory_id))
+    once = functools.cache(verify)
+
+    def verdict(_row: Any) -> dict[str, Any]:
+        once()
+        return {"status": status}
+
+    landed = conflicts.mark_judged_write(
+        org=team.org,
+        namespace=NS,
+        memory_id=str(row.memory_id),
+        expected_sha256=row.content_sha256,
+        update=verdict,
+    )
+    flagged = status == "conflicted"
+    assert _in_process.run(lambda: landed) == flagged
+    now = _stored(team, NS)
+    assert (now.status, now.verified_by) == (status if flagged else "active", f"human:{ANN}")
+
+
+@pytest.mark.usefixtures("as_agent")
 @pytest.mark.parametrize("apart", [False, True], ids=["itself", "under the other name"])
 def test_a_runs_retention_leaves_a_memory_a_person_stands_behind_by_now(
     team: _Team, apart: bool, monkeypatch: pytest.MonkeyPatch
