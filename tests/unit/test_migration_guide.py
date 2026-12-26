@@ -4,7 +4,10 @@ where the table says, each setting is in the settings catalog, each SDK name res
 Agent built without a server or is an option of its constructor, each command parses, and
 each field is in its op's input or answer. Every dotted name, setting and command the prose
 names is a row, each step ends with the surface it uses, the prose names no product, and
-the code of steps 11 and 12 and of the worked example is the example file's.
+the code of steps 11 and 12 and of the worked example is the example file's. Step 12's
+table of answers classes each answer of a write once: its stored rows are the reasons
+`memory.set` answers `withheld` with, its 422 rows every reason a write's label is refused
+for, and each refused reason is one the server raises.
 docs/guides/headless-bots.md gives each credential the writer rule `writer_of` computes
 from the claims this test states for that credential's token; no token is minted. Pure: no
 server, no network."""
@@ -17,15 +20,18 @@ import itertools
 import re
 import shlex
 import textwrap
+from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import Any, Final, Literal, get_args
 
 import loom
+import pytest
 
 from server.cli.login import runs_sdk_command
 from server.memory.domain.labels import Claims, writer_of
+from server.memory.domain.memory_import import LABEL_REFUSALS
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import SYNTHETIC_TOOL_OPS, hidden_from_mcp
 from server.settings import Settings
@@ -86,6 +92,12 @@ ALLOWED_PROPER = frozenset(
     }
 )
 HEADLESS_TABLE = "### Which writer rule a credential follows"
+# Step 12's table of answers: a write refused as sent, refused for now, and stored.
+ANSWERS: Final = "### Refusals and kept writes"
+ANSWER_COLUMNS: Final = ["Answer", "Reasons", "What it means", "What to do"]
+REFUSED: Final = 422
+STORED: Final = 200
+ANSWER_STATUSES: Final = frozenset({REFUSED, 503, STORED})
 PERSON = "ana@example.com"
 # What the writer rule reads of the token each credential issues, as stated here, not read
 # from a minted token: a service account's flag, the person who made it and whether it
@@ -116,6 +128,7 @@ _LINK = re.compile(r"(?<!!)\[([^\]]*)\]\([^)\s]+\)")
 _ITEM = re.compile(r"^(?:[-*]|\d+\.)\s+")
 _WORD = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
 _SENTENCE_END = re.compile(r"[.!?][\"')]*\s+")
+_STATUS = re.compile(r"\d+")
 # A span that sets a field, such as `order: "recent"`.
 _SETS = re.compile(r"([a-z][a-z0-9_]*): ")
 
@@ -149,6 +162,39 @@ def rows(text: str) -> list[Row]:
         if not set(numbers) <= set(STEPS):
             raise ValueError(f"{name}: steps {steps!r}")
         out.append(Row(_unquoted(name), kind, _unquoted(where), numbers))
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class AnswerRow:
+    # The Answer cell's leading number.
+    status: int
+    # The Reasons cell's code spans.
+    reasons: tuple[str, ...]
+
+
+def answer_rows(text: str) -> list[AnswerRow]:
+    """The rows of the table under `ANSWERS` in step 12 of `text`. ValueError when the
+    heading is missing from step 12, on a header other than `ANSWER_COLUMNS`, on a status
+    outside `ANSWER_STATUSES` and on a Reasons cell with no code span."""
+    _, found, body = sections(text).get(12, "").partition(f"\n{ANSWERS}\n")
+    if not found:
+        raise ValueError(f"step 12 has no {ANSWERS!r}")
+    table_lines = itertools.takewhile(
+        lambda line: line.startswith("|"),
+        itertools.dropwhile(lambda line: not line.startswith("|"), body.splitlines()),
+    )
+    head, _, *lines = (cells(line) for line in table_lines)
+    if head != ANSWER_COLUMNS:
+        raise ValueError(f"the table of answers' header is {head}")
+    out: list[AnswerRow] = []
+    for answer, reasons, *_ in lines:
+        status = _STATUS.match(answer)
+        if status is None or int(status.group()) not in ANSWER_STATUSES:
+            raise ValueError(f"{answer!r}: no status of {sorted(ANSWER_STATUSES)}")
+        if not (spans := tuple(spans_in(reasons))):
+            raise ValueError(f"{answer!r}: no reason")
+        out.append(AnswerRow(int(status.group()), spans))
     return out
 
 
@@ -232,8 +278,9 @@ def _expanded(node: Any, defs: Mapping[str, Any]) -> Iterator[Mapping[str, Any]]
         yield from _expanded(node.get(key), defs)
 
 
-def schema_has(schema: Mapping[str, Any], path: str) -> bool:
-    """Whether the dotted `path` names a property of `schema`, level by level."""
+def schema_at(schema: Mapping[str, Any], path: str) -> list[Mapping[str, Any]]:
+    """The schemas of the property the dotted `path` names in `schema`, level by level,
+    each expanded; none when a level lacks it."""
     defs = schema.get("$defs", {})
     level: list[Any] = [schema]
     for part in path.split("."):
@@ -243,9 +290,12 @@ def schema_has(schema: Mapping[str, Any], path: str) -> bool:
             for node in _expanded(parent, defs)
             if part in node.get("properties", {})
         ]
-        if not level:
-            return False
-    return True
+    return [node for found in level for node in _expanded(found, defs)]
+
+
+def schema_has(schema: Mapping[str, Any], path: str) -> bool:
+    """Whether the dotted `path` names a property of `schema`, level by level."""
+    return bool(schema_at(schema, path))
 
 
 def _units(text: str) -> Iterator[str]:
@@ -419,6 +469,17 @@ def _schemas(name: str) -> tuple[Mapping[str, Any], ...]:
     return tuple(model.model_json_schema() for model in models)
 
 
+@functools.cache
+def _server_literals(names: frozenset[str]) -> frozenset[str]:
+    """Those of `names` that a `.py` file under server/ holds as a quoted string."""
+    quoted = re.compile(r"[\"'](" + "|".join(map(re.escape, sorted(names))) + r")[\"']")
+    return frozenset(
+        found
+        for path in (ROOT / "server").rglob("*.py")
+        for found in quoted.findall(path.read_text(encoding="utf-8"))
+    )
+
+
 def test_every_field_row_is_in_its_op() -> None:
     for row in _of("field"):
         schemas = _schemas(row.where)
@@ -449,6 +510,57 @@ def test_every_step_ends_with_its_surface() -> None:
     for row in ROWS:
         absent = [n for n in row.steps if row.name not in named(SECTIONS[n])]
         assert not absent, f"{row.name}: steps {absent} do not name it"
+
+
+ANSWER_ROWS = answer_rows(TEXT)
+
+
+def test_section_12_classes_each_answer_once() -> None:
+    body = SECTIONS[12]
+    assert body.index(f"\n{ANSWERS}\n") < body.rindex(f"\n{SURFACE}")
+    assert {row.status for row in ANSWER_ROWS} == ANSWER_STATUSES
+    # A reason is classed once among the refusals and once among the stored answers:
+    # `derived_from_mirror` refuses a mirror a write declares, and is the reason a write
+    # drawn from items it read one by one is kept or labelled.
+    classed = Counter((row.status == STORED, r) for row in ANSWER_ROWS for r in row.reasons)
+    assert not [reason for (_, reason), n in classed.items() if n > 1]
+
+
+def test_kept_answers_are_the_withheld_reasons() -> None:
+    stored = {r for row in ANSWER_ROWS if row.status == STORED for r in row.reasons}
+    withheld = {
+        value
+        for schema in _schemas("memory.set")
+        for node in schema_at(schema, "withheld.reason")
+        for value in node.get("enum", ())
+    }
+    assert withheld and stored == withheld
+
+
+def test_refused_reasons_are_raised() -> None:
+    refused = [row for row in ANSWER_ROWS if row.status != STORED]
+    assert {r for row in refused if row.status == REFUSED for r in row.reasons} == LABEL_REFUSALS
+    named = frozenset(r for row in refused for r in row.reasons)
+    raised = _server_literals(named)
+    unraised = [f"{r} ({row.status})" for row in refused for r in row.reasons if r not in raised]
+    assert not unraised, f"no server file raises {unraised}"
+
+
+def test_the_answers_table_is_read_as_written() -> None:
+    page = (
+        "## 12. Write under labels\n\n{heading}\n\n"
+        "| Answer | Reasons | What it means | What to do |\n| --- | --- | --- | --- |\n"
+        "| {answer} | {reasons} | Stored. | Not an error. |\n\n**Surface:** x\n"
+    )
+    read = answer_rows(page.format(heading=ANSWERS, answer="200, `withheld`", reasons="`a`, `b`"))
+    assert read == [AnswerRow(STORED, ("a", "b"))]
+    for wrong in (
+        {"heading": "### Answers", "answer": "200", "reasons": "`a`"},
+        {"heading": ANSWERS, "answer": "404", "reasons": "`a`"},
+        {"heading": ANSWERS, "answer": "200", "reasons": "none"},
+    ):
+        with pytest.raises(ValueError):
+            answer_rows(page.format(**wrong))
 
 
 def test_the_guide_names_no_product() -> None:

@@ -125,8 +125,16 @@ namespace, so import a store into a namespace whose readers may read everything 
 memories were drawn from. Do not store every report the framework
 writes as memory: a report is a document (step 6).
 
-**Surface:** `loom memory import` and `loom memory consolidate` (`memory.import`,
-`memory.consolidate`, `memory.consolidate_apply`).
+When the store holds only content from outside Loom, run `loom memory import` under a
+credential that made no per-item read within `labels_token_run_window_s`, such as a
+profile signed in for the import: sign in with `loom login --profile` and a new profile
+name, then pass that `--profile` to each `loom memory import`. After a per-item read by
+the same sign-in session, token or bot, the entries are kept or labelled (see the
+[table of answers](#refusals-and-kept-writes) in step 12), and the command counts them as
+`withheld`.
+
+**Surface:** `loom memory import`, `loom login` and `loom memory consolidate`
+(`memory.import`, `memory.consolidate`, `memory.consolidate_apply`).
 
 ## 6. Publish generated reports
 
@@ -310,6 +318,15 @@ so a bot writes what it derived from Loom reads through the writes that compute 
 - Begin one run per workflow run with `run.begin`, never one per token, and pass
   `parent_run` to the `run.begin` of each stage started as a new process.
 - Write with the run that read: the SDK's `run_id=`, or the `X-Loom-Run-Id` header.
+- A per-item read, of a mirrored document that only the people on its access list may
+  open, attributes more than its run: every write of the same writer within
+  `labels_token_run_window_s` after the read, whatever run the write names. The writer is
+  a person's sign-in session (to the dashboard, the CLI or an OAuth client), a bot
+  whichever of its tokens sends the write, and otherwise the token. A platform admin can
+  narrow that for one bot with `loom bot create --isolates-contexts`: outside its runs,
+  its per-item reads then attribute only the writes it makes for the same person under the
+  same audience. A write so attributed is kept, labelled with its items or refused, as the
+  [table of answers](#refusals-and-kept-writes) at the end of this step says.
 - Send `derived_from` for the items the output's citations name: the cases, threads,
   issues, incidents or changes it rests on. Each one the writer reads joins the row's
   label, beside its run's reads.
@@ -338,29 +355,6 @@ so a bot writes what it derived from Loom reads through the writes that compute 
 | outside Loom: a webhook or alert payload never read through Loom | `labels: []`                                                                                                                           |
 
 Whatever the row, an output that cites items also sends them as `derived_from`.
-
-A refused write stores nothing:
-
-- 422 with reason `derivation_required`, `derivation_unknown`, `label_too_wide`,
-  `label_shadow`, `label_person` or `label_alias` is a bug in what the write declares:
-  alert, and never send it again as it is.
-- 422 with reason `derived_from_mirror` means the content may not be stored: its label
-  would name a mirrored source's items.
-- 503 with reason `run_label_unavailable` or `derivation_pending`, and
-  `rollout_incomplete` while an upgrade reaches every server, is sent again after
-  `Retry-After`. The Python `Agent` sends such a write again itself, under the same
-  `Idempotency-Key`.
-
-`run_label_unavailable` means the record of the run's reads could not be read or stored.
-It refuses a write before the write stores anything, a `run.begin` before its run opens,
-and a read by a bot that can write with nothing the read found reaching the bot; a
-refused `run.begin` or read is sent again after `Retry-After` too.
-
-A bot's write that declares nothing after reading nothing is refused 422
-`derivation_required` by `memory.set`, `memory.pin`, `knowledge.upsert` and the
-working-memory writes, stable or not, and such an entry of a bulk write on its own result;
-nothing is stored. `labels: []` after the run read another namespace is refused the same
-way.
 
 A workflow of two stages, each its own process, labels what both write with what the
 first read:
@@ -452,11 +446,41 @@ quotes or names the person
 ([a person's words and items across sources](../features/memory/retention-and-erasure.md#a-persons-words-and-items-across-sources)).
 An answer stored with only its run, or with `derived_from_run`, is not found.
 
+### Refusals and kept writes
+
+| Answer             | Reasons                                                                                                                                                                                  | What it means                                                                                                                                                                                                                                                                                                                                                                                | What to do                                                                                                                                                                                                                                                                                                                                             |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 422                | `derivation_required`, `derivation_unknown`, `declares_derivation_required`, `label_too_wide`, `label_shadow`, `label_person`, `label_alias`, `person_entry_user`, `derived_from_mirror` | The write declares too little, or what its label cannot carry (a derived shadow, a person's entry, a mirrored source's namespace in place of the items read); sends `derived_from_complete` from a writer not registered to declare; cites a run it may not cite; names a user other than its label's person; or would name too many namespaces or more than one person. Nothing was stored. | A bug: alert, and never send it again as it is.                                                                                                                                                                                                                                                                                                        |
+| 422                | `per_item_label_over_limit`                                                                                                                                                              | The write is attributed to per-item reads of more items than one row may carry. Nothing was stored, and the key's current version is unchanged.                                                                                                                                                                                                                                              | Expected, not a bug, and never sent again as it is: writes of the same run stay attributed to those reads, and writes of the same sign-in session, bot or token for `labels_token_run_window_s` after each one. Start a new run only for work unrelated to those items. For a bot, a platform admin may narrow attribution with `--isolates-contexts`. |
+| 503, `Retry-After` | `run_label_unavailable`, `derivation_pending`, `rollout_incomplete`                                                                                                                      | Loom cannot compute the label yet, or not every server runs this release. Nothing was stored.                                                                                                                                                                                                                                                                                                | Send it again after `Retry-After`. The Python `Agent` sends such a write again itself, under the same `Idempotency-Key`.                                                                                                                                                                                                                               |
+| 200, `withheld`    | `derived_from_mirror`                                                                                                                                                                    | Stored, drawn from per-item reads: kept in its person's own scope, which `kept_in` names, or labelled with its items, for the readers of the target that every item's list admits.                                                                                                                                                                                                           | Not an error: never send it again. `withheld.ways_forward` names what the writer or an admin can do.                                                                                                                                                                                                                                                   |
+| 200, `withheld`    | `per_item_label_too_wide`                                                                                                                                                                | Stored in its person's own scope, or, for a writer with no person, in the writer's own, served to that writer alone: it draws on more items than a shared row may carry.                                                                                                                                                                                                                     | Not an error: never send it again.                                                                                                                                                                                                                                                                                                                     |
+
+Both 422 rows answer `VALIDATION_FAILED`, so a handler branches on the error's `reason`,
+never on the status alone: one row is a bug and the other is expected. A person's write
+labelled with its items answers 200 with no `withheld` when Loom could count the target's
+readers: its `withheld_from_readers` then counts those its items' lists do not admit, who
+will not read it, and is absent when the lists admit every reader. It was stored: not an
+error, and never sent again. `withheld` and `withheld_from_readers` are on the answer of a
+single-row write and on each result row of a multi-row one, such as `memory.import`.
+
+`run_label_unavailable` means the record of the run's reads could not be read or stored.
+It refuses a write before the write stores anything, a `run.begin` before its run opens,
+and a read by a bot that can write with nothing the read found reaching the bot; a
+refused `run.begin` or read is sent again after `Retry-After` too.
+
+A bot's write that declares nothing after reading nothing is refused 422
+`derivation_required` by `memory.set`, `memory.pin`, `knowledge.upsert` and the
+working-memory writes, stable or not, and such an entry of a bulk write on its own result;
+nothing is stored. `labels: []` after the run read another namespace is refused the same
+way.
+
 **Surface:** `run.begin` (`parent_run`), `knowledge.search`, `memory.set`, `memory.pin`
 and `knowledge.upsert` (`labels`, `derived_from`, `derived_from_run`,
 `derived_from_complete`, `label_checked`, `input_namespaces`), the working-memory writes
-(the same fields but `derived_from`), `merged_into_key` in the `memory.set` answer,
-`memory.link`, and `require_write_labels` and `coalesce_sets`.
+(the same fields but `derived_from`), `merged_into_key`, `withheld` and
+`withheld_from_readers` in the `memory.set` answer, `memory.link`, `loom bot create`,
+and `require_write_labels` and `coalesce_sets`.
 
 ## What stays with the framework
 
@@ -551,6 +575,7 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `mcp_reply_max_chars`            | setting | —                     | 2           |
 | `mcp_toolset`                    | setting | —                     | 2           |
 | `identity_members_in_per_minute` | setting | —                     | 11          |
+| `labels_token_run_window_s`      | setting | —                     | 5, 12       |
 | `agent.tools`                    | SDK     | Python and TypeScript | 2           |
 | `agent.client.knowledge.upsert`  | SDK     | Python                | 6           |
 | `agent.with_audience`            | SDK     | Python and TypeScript | 11          |
@@ -561,7 +586,8 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `coalesce_sets`                  | SDK     | Python                | 12          |
 | `loom memory import`             | command | SDK CLI               | 5           |
 | `loom memory consolidate`        | command | SDK CLI               | 5           |
-| `loom bot create`                | command | server CLI            | 8, 11       |
+| `loom login`                     | command | SDK CLI               | 5           |
+| `loom bot create`                | command | server CLI            | 8, 11, 12   |
 | `loom token create`              | command | SDK CLI               | 8           |
 | `loom parity run`                | command | SDK CLI               | 9, 10       |
 | `cut.next`                       | field   | `knowledge.get`       | 2, 7        |
@@ -600,6 +626,9 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 | `label_checked`                  | field   | `memory.set`          | 12          |
 | `input_namespaces`               | field   | `memory.set`          | 12          |
 | `merged_into_key`                | field   | `memory.set`          | 12          |
+| `withheld`                       | field   | `memory.set`          | 5, 12       |
+| `withheld_from_readers`          | field   | `memory.set`          | 12          |
+| `withheld.ways_forward`          | field   | `memory.set`          | 12          |
 
 `Where` is the MCP tool an op is listed as on `?toolset=core+context` (`loom_op` when the
 listing leaves it to `loom_op`, `—` when MCP does not serve it), the op whose input or

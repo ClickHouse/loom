@@ -178,6 +178,8 @@ _SAME_BATCHES: Final = ("batches", "plan_sha256")
 # The preview of merges reads memories at least this old by default; an imported row is new.
 _MIN_AGE: Final = ("--min-age-seconds", "0")
 _CLUSTERS: Final = "clusters.json"
+# Where the guide explains an entry stored for only some readers of its namespace.
+_WITHHELD_SEE: Final = 'see "Refusals and kept writes" in the agent-framework migration guide'
 
 
 class InputError(Exception):
@@ -473,15 +475,24 @@ def _line_of(batch: Sequence[Row], result: Mapping[str, Any]) -> str:
     return f"entry {_escaped(index)}"
 
 
+def _withheld(result: Mapping[str, Any]) -> bool:
+    """Whether a result row was stored for only some readers of the namespace: kept or
+    labelled after a per-item read (`withheld`), or labelled with items whose access lists
+    leave readers out (`withheld_from_readers`)."""
+    return bool(result.get("withheld") or result.get("withheld_from_readers"))
+
+
 @dataclass(frozen=True, slots=True)
 class Tally:
     """The batches' answers folded: the outcome totals, the reasons by outcome, how many
-    refused rows were printed, and the answers that carry notes."""
+    refused rows were printed, the answers that carry notes, and the rows stored for only
+    some readers of the namespace (`withheld`, also counted in `totals`)."""
 
     totals: Counter[str] = field(default_factory=Counter)
     reasons: Counter[str] = field(default_factory=Counter)
     refused_shown: int = 0
     noted: tuple[Mapping[str, Any], ...] = ()
+    withheld: int = 0
 
     def fold(
         self, batch: Sequence[Row], out: Mapping[str, Any], *, dry_run: bool
@@ -489,6 +500,7 @@ class Tally:
         """This tally with batch's answer added, and the line and reason of each row the
         answer refused, while fewer than `ERRORS_SHOWN` were."""
         totals, reasons, shown = self.totals.copy(), self.reasons.copy(), self.refused_shown
+        withheld = self.withheld
         given = out.get("totals") or {}
         for outcome in OUTCOMES:
             totals[outcome] += int(given.get(outcome) or 0)
@@ -496,6 +508,7 @@ class Tally:
         refused: list[str] = []
         for result in out.get("results") or ():
             outcome, reason = str(result.get("outcome", "")), str(result.get("reason") or "")
+            withheld += _withheld(result)
             if reason:
                 reasons[f"{outcome}:{reason}"] += 1
             if outcome == "refused":
@@ -503,7 +516,7 @@ class Tally:
                     refused.append(f"{_line_of(batch, result)}: {verb} ({_escaped(reason)})")
                 shown += 1
         noted = (*self.noted, out) if notes(out) else self.noted
-        return Tally(totals, reasons, shown, noted), refused
+        return Tally(totals, reasons, shown, noted, withheld), refused
 
     def _held_already(self) -> int:
         """The rows the memory already held, under their key or another."""
@@ -549,6 +562,9 @@ class Checkpoint:
     file_duplicates: int
     started_at: str
     updated_at: str
+    # The rows stored for only some readers of the namespace; a checkpoint the previous
+    # version of the command wrote has none, read as 0.
+    withheld: int = 0
 
     def to_bytes(self) -> bytes:
         body = {"version": CHECKPOINT_VERSION, **dataclasses.asdict(self)}
@@ -562,6 +578,7 @@ class Checkpoint:
             totals={o: tally.totals[o] for o in OUTCOMES},
             reasons=dict(sorted(tally.reasons.items())),
             updated_at=_now(),
+            withheld=tally.withheld,
         )
 
 
@@ -579,7 +596,7 @@ _TEXTS: Final = (
     "started_at",
     "updated_at",
 )
-_COUNTS: Final = ("batches", "next_batch", "secret_holds", "file_duplicates")
+_COUNTS: Final = ("batches", "next_batch", "secret_holds", "file_duplicates", "withheld")
 _MAPS: Final = ("totals", "reasons")
 _FIELDS: Final = frozenset(("version", *_TEXTS, *_COUNTS, "complete", *_MAPS))
 
@@ -619,6 +636,9 @@ def read_checkpoint(path: Path) -> Checkpoint | None:
         ) from None
     except ValueError:
         raw = None
+    if isinstance(raw, dict):
+        # The previous version of the command counted no withheld row.
+        raw.setdefault("withheld", 0)
     if not isinstance(raw, dict) or not _well_formed(raw):
         raise InputError(
             f"the file {shown} is not a checkpoint this version of the command reads: "
@@ -837,6 +857,7 @@ def document(
         "batches": len(p.batches),
         "complete": complete,
         "totals": {o: tally.totals[o] for o in OUTCOMES},
+        "withheld": tally.withheld,
         "reasons": dict(sorted(tally.reasons.items())),
         "checkpoint": None if checkpoint is None else str(checkpoint),
     }
@@ -867,6 +888,20 @@ def next_steps(args: argparse.Namespace) -> list[str]:
     ]
 
 
+def withheld_line(n: int, namespace: str, *, dry_run: bool) -> str:
+    """The line that names the `n` rows kept or labelled after a per-item read: stored, or
+    in a dry run to be stored, for only some readers of `namespace`."""
+    rows, them = ("entry", "it") if n == 1 else ("entries", "them")
+    if dry_run:
+        done, read = "would be", "would read"
+    else:
+        done, read = ("was" if n == 1 else "were"), "reads"
+    return (
+        f"{n} {rows} {done} kept or labelled after a per-item read by this credential, so "
+        f"not every reader of {_escaped(namespace)} {read} {them}: {_WITHHELD_SEE}"
+    )
+
+
 def finish(
     args: argparse.Namespace,
     p: ImportPlan,
@@ -877,7 +912,9 @@ def finish(
     checkpoint: Path | None,
 ) -> None:
     """The summary `lines` on standard output, or with `--json` the document there and
-    the lines on standard error; then the notes of the answers that carry them."""
+    the lines on standard error; then, on standard error, the line that names the rows
+    withheld from some readers, when there are any, and the notes of the answers that
+    carry them."""
     out: TextIO = sys.stdout
     if args.json:
         doc = document(p, tally, dry_run=args.dry_run, complete=complete, checkpoint=checkpoint)
@@ -886,6 +923,9 @@ def finish(
     if lines:
         sys.stdout.flush()
         print("\n".join(lines), file=out)
+    if tally.withheld:
+        sys.stdout.flush()
+        print(withheld_line(tally.withheld, args.namespace, dry_run=args.dry_run), file=sys.stderr)
     print_notes(*tally.noted)
 
 
@@ -950,7 +990,7 @@ async def run_import(agent: Any, args: argparse.Namespace, p: ImportPlan, path: 
     server answered there before the next is sent."""
     server = server_shown(agent.transport.base_url)
     cp, replaced = checkpoint_for(args, p, path, org=agent.org, server=server)
-    tally = Tally(Counter(cp.totals), Counter(cp.reasons))
+    tally = Tally(Counter(cp.totals), Counter(cp.reasons), withheld=cp.withheld)
     if cp.complete:
         lines = [f"this file was imported on {utc_minute(cp.updated_at)}:"]
         lines += summary(p, tally, dry_run=False)
