@@ -306,6 +306,7 @@ class CodeClient:
         stem: str = "",
         path_prefix: str = "",
         limit: int = 50,
+        include_declarations: bool = False,
     ) -> dict[str, Any]:
         """Indexed files by NAME: an rg-style glob, a
         basename stem (exact or leading prefix: `05138_with_fill` finds
@@ -314,13 +315,18 @@ class CodeClient:
         indexed_commit, reference (a test's indexed expected-output file or
         None)}], exact stem matches first, `total` before
         `limit`. grep matches content, not paths; this answers "does test
-        NNNNN exist, and where"."""
+        NNNNN exist, and where".
+        With `include_declarations`, each file can carry a `declarations` list of
+        indexed callables and types. A truncated, oversized or unverified listing
+        omits the field on every file."""
         body: dict[str, Any] = {
             "glob": glob,
             "stem": stem,
             "path_prefix": path_prefix,
             "limit": limit,
         }
+        if include_declarations:
+            body["include_declarations"] = True
         return await self._agent.transport.post("/v1/code.files", body)
 
     async def enclosing(

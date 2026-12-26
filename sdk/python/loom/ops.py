@@ -13494,6 +13494,7 @@ class CodeFilesInput(TypedDict, total=False):
     stem: NotRequired[str]
     path_prefix: NotRequired[str]
     limit: NotRequired[int]
+    include_declarations: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -13514,6 +13515,7 @@ class CodeFilesBody(TypedDict, total=False):
     stem: NotRequired[str]
     path_prefix: NotRequired[str]
     limit: NotRequired[int]
+    include_declarations: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
