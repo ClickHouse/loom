@@ -355,7 +355,7 @@ SPEC_JUDGES: Final[dict[str, JudgeSpec]] = {
             "Verifier._judge",
             "Verifier._extract",
             "_retried",
-            _ACHAT,
+            *_ACHAT_WIRE,
             "json_object_text",
             "kept_claims",
             "Verifier._decision",
@@ -400,6 +400,7 @@ SPEC_JUDGES: Final[dict[str, JudgeSpec]] = {
             "bench.agent_loop:_CUT_MARKER_ROOM",
             "bench.agent_loop:_NESTED_LIST_KEYS",
             "bench._gate:JUDGED",
+            *_ACHAT_CONSTANTS,
         ),
     ),
 }

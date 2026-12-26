@@ -724,25 +724,34 @@ class Verifier:
             supporting_max=str(self.spec.claims.supporting_max),
         )
 
-        async def send() -> tuple[str, dict[str, int]]:
+        usage: dict[str, Any] = {}  # every billed reply, a failed send's included
+
+        async def send() -> str:
             async with self.model_sem:  # not held while a retry waits
                 return await achat(
-                    self.chat, model, prompt, max_tokens=EXTRACT_MAX_TOKENS, json_object=True
+                    self.chat,
+                    model,
+                    prompt,
+                    max_tokens=EXTRACT_MAX_TOKENS,
+                    json_object=True,
+                    usage=usage,
                 )
 
+        def usd() -> float:
+            return turn_cost_usd(
+                model, input_tokens=usage.get("tin", 0), output_tokens=usage.get("tout", 0)
+            )
+
         try:
-            text, usage = await _retried(send)
+            text = await _retried(send)
         except httpx.HTTPStatusError as e:
-            return None, 0.0, f"extract: http {e.response.status_code}"
+            return None, usd(), f"extract: http {e.response.status_code}"
         except httpx.HTTPError as e:
-            return None, 0.0, f"extract: {type(e).__name__}"
-        usd = turn_cost_usd(
-            model, input_tokens=usage["prompt_tokens"], output_tokens=usage["completion_tokens"]
-        )
+            return None, usd(), f"extract: {type(e).__name__}"
         try:
-            return Extraction.model_validate_json(json_object_text(text)), usd, ""
+            return Extraction.model_validate_json(json_object_text(text)), usd(), ""
         except ValueError as e:
-            return None, usd, f"extract: {type(e).__name__}"
+            return None, usd(), f"extract: {type(e).__name__}"
 
     async def _decision(self, question: str, claim: ExtractedClaim, repeat: int) -> ClaimDecision:
         """The claim's decision. An equal claim of another answer in the same repeat reads
@@ -1129,7 +1138,7 @@ def _arm_lines(rows_of: Mapping[str, Sequence[Mapping[str, Any]]]) -> list[str]:
     return lines
 
 
-def _gold_of(items: Mapping[str, Item], item_ids: set[str]) -> GoldProvenance:
+def _gold_of(items: Mapping[str, Item], item_ids: set[str]) -> GoldProvenance | None:
     missing = sorted(item_ids - items.keys())
     if missing:
         raise ValueError(f"items {', '.join(missing)} are judged but not in --items")
