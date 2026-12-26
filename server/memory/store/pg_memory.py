@@ -516,6 +516,12 @@ class AdmissionContendedError(LoomServerError):
         super().__init__(message, retry_after_s=1)
 
 
+class SourceDeletedError(AdmissionContendedError):
+    """503 — on ClickHouse, a copy of a memory deleted since the copy read it (a status mark,
+    a touch, an unpin). Nothing was written; one that reads its heads again finds none
+    there."""
+
+
 class ContendedBeforeCommitError(AdmissionContendedError):
     """503 — a write that stored no version: a `memory.set` that gave up before its
     commit, at its rounds or its verdict deadline, a `memory.set` or `memory.bulk_set`
@@ -3418,6 +3424,20 @@ async def label_heads_by_identity_keys(
         *_key_arrays(keys),
     )
     return {identity_key(r): dict(r) for r in rows}
+
+
+async def live_ids_by_keys(keys: Sequence[IdentityKey]) -> dict[IdentityKey, str]:
+    """`reads.live_ids_by_identity_keys` from the authority: the memory id of the live head
+    of each exact key, expired ones included; a key with none is absent."""
+    keys = [k for k in keys if not pg.unstorable(k)]
+    if not keys:
+        return {}
+    rows = await pg.fetch(
+        "SELECT c.org, c.namespace, c.agent, c.user_id, c.session_id, c.memory_key, "
+        f"c.memory_id::text AS mid {_EXACT_KEYS} WHERE row->>'tombstoned_at' IS NULL",
+        *_key_arrays(keys),
+    )
+    return {identity_key(r): str(r["mid"]) for r in rows}
 
 
 async def key_rows_left(keys: Sequence[IdentityKey]) -> dict[str, int]:

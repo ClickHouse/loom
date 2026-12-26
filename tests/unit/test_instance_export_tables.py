@@ -210,6 +210,7 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.search_misses",
             "loom.search_trace_log",
             "loom.security_canaries",
+            "loom.stored_advice",
             "loom.usage_meter",
             "loom.write_trace",
             "loom_telemetry.sli_minute",
@@ -573,6 +574,10 @@ _PG_OUTSIDE: dict[str, frozenset[str]] = {
     ),
     "a shared head's sources, which stay behind with the heads the manifest counts": (
         frozenset({"loom.shared_sources"})
+    ),
+    "the source's content directory, the ids and shards that place the org's namespaces "
+    "there: the target places each namespace the import creates as it places any new one": (
+        frozenset({"loom.content_namespaces", "loom.content_orgs", "loom.content_shards"})
     ),
 }
 

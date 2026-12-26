@@ -602,7 +602,9 @@ grade `cited` with the references to the cited revisions. A `memory.update` that
 the text keeps the trace; a `memory.set` or `memory.pin` of the row, a revision that
 holds another text, a copy of the row and a restored row drop it. The server alone writes a `source_trace` that
 starts with `memory.delete_version:`, `memory.withdraw_version:`, `copy_rule:`,
-`correction:` or `memory.set_aside:`: a caller's write that carries one is refused with 422.
+`correction:`, `memory.set_aside:` or `live.proven:` (a
+[proven query](../live-queries.md#proven-queries)'s): a caller's write that carries one is
+refused with 422.
 
 The [knowledge factory walkthrough](../../use-cases/knowledge-factory.md#revise-the-lesson-and-verify-its-history)
 shows how to revise a saved lesson after its source changes and check the new
@@ -752,6 +754,10 @@ and the row's current one:
 | `process`      | A service account attested and the content has not changed since. |
 | `stale`        | Someone attested, and the content has changed since.              |
 | `none`         | Never attested, or revoked.                                       |
+
+A JSON memory restored under the Postgres authority can read `stale` with its content
+unchanged: its hash is taken of the text it serves
+([snapshots](#snapshots-namespacesnapshot-and-namespacerestore)).
 
 `namespace.worklist` lists the active and conflicted rows of a namespace whose
 verification went stale, under its `stale_verification` kind, the most read key first,
@@ -1254,10 +1260,13 @@ version it was written over, and the rollback's audit row names who rolled back
   422 before its first batch and writes nothing: `BLACKLISTED` for a text a blacklist
   pattern matches, `VALIDATION_FAILED` with `reason: "forgotten"` for a text the
   namespace's writers deleted. A deletion that lands after that check refuses the
-  batch that holds its text, with no row list: the batches before it stay, and the audit
-  row records `completed: false`. The refusal lists the refused rows in `refused_rows`, up
-  to 50 in the plan's order, each with its `memory_key`, `agent`, `user_id` and
-  `session_id`, and counts them all in `refused_rows_total`, as a
+  batch that holds its text, with no row list. On ClickHouse a blacklist sweep that
+  deletes the key's memory after it refuses the batch too, and names its rows; under
+  Postgres a change of the patterns stops the next batch with 503 `ADMISSION_CONTENDED`.
+  The batches before it stay, and the audit row records `completed: false`. The refusal
+  lists the refused rows in `refused_rows`, up to 50 in the plan's order, each with its
+  `memory_key`, `agent`, `user_id` and `session_id`, and counts them all in
+  `refused_rows_total`, as a
   [refused restore](#snapshots-namespacesnapshot-and-namespacerestore) does. Roll back
   the other keys by naming them in `memory_keys`. It names keys, so a key with a refused
   row is left as it is under every agent, user and session. It takes up to 500 keys: a
@@ -1287,6 +1296,14 @@ It is idempotent on `snapshot_id` (a rerun answers `restored=false`). It restore
 fresh namespace (the caller, or a delegated token's creator, becomes admin; refused for a name with no row that already
 holds data or grants, unless the caller already administers it) or one the caller administers;
 `rebind_agent` reassigns every row's writer. Restored rows are `imported`.
+
+Under the [Postgres authority](../../architecture/storage-authority.md) a restored JSON
+memory hashes as the text it serves. The restore keeps the hash and the attestation stored
+with each row, and a row verified on ClickHouse carries the hash of the object as ClickHouse
+renders it. Where the text has another hash (it holds a whole float or a null member, say),
+`memory.get` answers `verification: "stale"`, and `memory.set` counts the same text as a
+changed one, until a person verifies the memory again or writes its value again.
+`namespace.rollback` does the same for a version it reinstates.
 
 A restore keeps every memory's id, since links, supersession and duplicate pointers in
 the payload name memories by it. A restore into another namespace of the same

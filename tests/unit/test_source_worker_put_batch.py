@@ -502,8 +502,9 @@ def test_the_batch_stops_at_the_first_entry_that_fails(
     world: ops._World, lane: ops._Library
 ) -> None:
     """Fails when an entry at an address another writer holds does not end the batch
-    with its put's code, when an entry before it is not stored, or when an entry after it
-    is written or answered anything but `not_attempted`."""
+    with its put's code and that code's class, when an entry before it is not stored, or
+    when an entry after it is written or answered anything but `not_attempted`. Only the
+    failed entry carries a class."""
     src = world.assign()
     claim = ops._claim().claim
     taken = assigned_uri(src.source_id, "page-2")
@@ -521,6 +522,11 @@ def test_the_batch_stops_at_the_first_entry_that_fails(
     assert _statuses(answer) == ["stored", "failed", "not_attempted"]
     failed = answer.results[1]
     assert (failed.error_code, failed.source_uri) == ("SOURCE_ADDRESS_TAKEN", "")
+    assert [(r.category, r.retryable) for r in answer.results] == [
+        ("", False),
+        ("input", False),
+        ("", False),
+    ]
     assert lane.copies(src.source_id) == [assigned_uri(src.source_id, "page-1")]
     assert lane.docs[taken] == dict(theirs)
 
@@ -633,8 +639,9 @@ def test_a_window_refused_as_too_long_splits_the_batch(
     world: ops._World, lane: ops._Library
 ) -> None:
     """Fails when an embedder's length refusal of a batch of several entries is not
-    answered BATCH_SPLIT at its first entry, or of a batch of one entry otherwise than
-    VALIDATION_FAILED `too_large`; nothing is written either way."""
+    answered BATCH_SPLIT at its first entry, with no class, or of a batch of one entry
+    otherwise than VALIDATION_FAILED `too_large`, the caller's to fix; nothing is written
+    either way."""
     world.assign()
     claim = ops._claim().claim
 
@@ -644,9 +651,11 @@ def test_a_window_refused_as_too_long_splits_the_batch(
     lane.embedder.during = too_long
     several = _batch(claim, _entry("page-1"), _entry("page-2"))
     assert _statuses(several) == ["failed", "not_attempted"]
-    assert several.results[0].error_code == "BATCH_SPLIT"
+    split = several.results[0]
+    assert (split.error_code, split.category, split.retryable) == ("BATCH_SPLIT", "", False)
     one = _batch(claim, _entry("page-1"))
     assert (one.results[0].error_code, one.results[0].reason) == ("VALIDATION_FAILED", "too_large")
+    assert (one.results[0].category, one.results[0].retryable) == ("input", False)
     assert lane.writes == 0
 
 
@@ -662,8 +671,9 @@ def test_a_provider_down_answers_its_code_with_a_wait(
     world: ops._World, lane: ops._Library, failure: LoomServerError, code: str
 ) -> None:
     """Fails when an embedder a background pass holds on (`failures.dependency_of`),
-    one that did not answer or that has no key, ends the batch without its code or
-    without a wait the worker can honour."""
+    one that did not answer or that has no key, ends the batch without its code, without
+    a wait the worker can honour, or with a class that does not send the entry again
+    after it."""
     world.assign()
     claim = ops._claim().claim
 
@@ -675,6 +685,7 @@ def test_a_provider_down_answers_its_code_with_a_wait(
     assert _statuses(answer) == ["failed", "not_attempted"]
     failed = answer.results[0]
     assert (failed.error_code, failed.retry_after_s) == (code, 30)
+    assert (failed.category, failed.retryable) == ("dependency", True)
     assert lane.writes == 0
 
 
@@ -961,15 +972,19 @@ def test_the_texts_a_call_holds_are_bounded_however_far_they_inflate(
     assert lane.copies(src.source_id) == _uris(src, "page-1", "page-2")
 
 
-@pytest.mark.parametrize("answered", ["unchanged", "too_large"])
+@pytest.mark.parametrize("answered", ["unchanged", "too_large", "extracted"])
 def test_the_texts_a_call_inflates_count_against_the_bound_when_none_is_written(
-    world: ops._World, lane: ops._Library, monkeypatch: pytest.MonkeyPatch, answered: str
+    world: ops._World,
+    lane: ops._Library,
+    extractor: _Extractor,
+    monkeypatch: pytest.MonkeyPatch,
+    answered: str,
 ) -> None:
-    """Fails when a text the call inflates for an entry it answers without a write, one
-    the exclusion list names or one past the live bound, is not counted against the
-    bound: inflating it costs the call as much as a text it writes, so a body of small
-    gzip payloads answered so would inflate without limit. The entry whose text passes
-    the bound must answer BATCH_SPLIT, and the entries after it not_attempted."""
+    """Fails when a text the call inflates or extracts for an entry it answers without a
+    write, one the exclusion list names or one past the live bound, is not counted
+    against the bound: reading it costs the call as much as a text it writes, so a body
+    of small gzip payloads answered so would inflate without limit. The entry whose text
+    passes the bound must answer BATCH_SPLIT, and the entries after it not_attempted."""
     src = world.assign()
     claim = ops._claim().claim
     monkeypatch.setattr(ingest_lane, "BATCH_TEXT_BYTES_MAX", 2_500)
@@ -985,14 +1000,21 @@ def test_the_texts_a_call_inflates_count_against_the_bound_when_none_is_written(
             return names
 
         monkeypatch.setattr(turns, "excluded_addresses", excluded_addresses)
-    else:
+    elif answered == "too_large":
         # Each text is past the live bound, and is inflated up to it.
         for module in (turns, ingest_lane):
             monkeypatch.setattr(module, "MAX_LIVE_TEXT_BYTES", 1_000)
+    else:
+        # Each extracted text is past the live bound, and counts up to it.
+        monkeypatch.setattr(ingest_lane, "MAX_LIVE_TEXT_BYTES", 20)
+        monkeypatch.setattr(ingest_lane, "BATCH_TEXT_BYTES_MAX", 50)
+        entries = [_document(f"file-{n}") for n in range(1, 5)]
     answer = _batch(claim, *entries)
-    assert _statuses(answer) == [answered, answered, "failed", "not_attempted"]
+    status = "too_large" if answered == "extracted" else answered
+    assert _statuses(answer) == [status, status, "failed", "not_attempted"]
     assert answer.results[2].error_code == "BATCH_SPLIT"
     assert lane.copies(src.source_id) == []
+    assert len(extractor.calls) == (3 if answered == "extracted" else 0)
 
 
 def test_a_wait_at_the_write_refuses_the_call_until_an_earlier_entry_is_answered(
@@ -1196,7 +1218,7 @@ def test_an_entry_that_drops_a_held_source_tag_ends_the_batch_alone(
 ) -> None:
     """Fails when the holds are read for an entry that keeps every source tag of its
     prior row, or when an entry that drops a held one refuses the whole batch rather than
-    ending it at that entry."""
+    ending it at that entry with the class of its code, the caller's to fix."""
     src = world.assign()
     held = lane.seed(src.source_id, "page-3", tags=["source:harbour"])
     claim = ops._claim().claim
@@ -1211,7 +1233,12 @@ def test_an_entry_that_drops_a_held_source_tag_ends_the_batch_alone(
     monkeypatch.setattr(legal_holds, "assert_not_held", assert_not_held)
     answer = _batch(claim, *_five())
     assert _statuses(answer) == ["stored", "stored", "failed", "not_attempted", "not_attempted"]
-    assert answer.results[2].error_code == "LEGAL_HOLD"
+    refused = answer.results[2]
+    assert (refused.error_code, refused.category, refused.retryable) == (
+        "LEGAL_HOLD",
+        "input",
+        False,
+    )
     assert read == [[held]]
     assert lane.copies(src.source_id) == _uris(src, "page-1", "page-2", "page-3")
     assert lane.docs[held]["tags"] == ["source:harbour"]

@@ -67,6 +67,9 @@ from server.core.errors import (
     ModelCallRefused,
     SecretRefusedError,
     ValidationError,
+    classified,
+    coded_statuses,
+    error_class,
 )
 from server.embedding import EmbedderInputTooLarge
 from server.knowledge.api.models_knowledge import KnowledgeBulkAddInput, _KnowledgeBulkEntry
@@ -113,6 +116,9 @@ Result = KnowledgeSourceWorkerBatchResult
 # The wait an entry that stopped on an extractor, a provider or a store that cannot answer
 # now asks for, when the failure names none.
 DEPENDENCY_RETRY_S = 30  # not a setting: the put_batch op's wire contract
+# The class of an entry such a dependency stopped (`failures.dependency_of`), whatever its
+# code reads alone: the entry sent again after the wait can be stored.
+DEPENDENCY_CLASS = ("dependency", True)
 
 
 class Answered(Exception):
@@ -401,7 +407,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         lane.admitted.append(uri)
         raise Answered("unchanged", source_uri=uri)
     # As a put answers it: a copy past retention is left to the governance pass.
-    if await turns.kept_by_controls(turn, upload.date, holds_copy=functools.partial(lane.holds, i)):
+    if await turns.kept_by_controls(turn, upload.date, copy_held=functools.partial(lane.holds, i)):
         lane.admitted.append(uri)
         raise Answered("unchanged", source_uri=uri)
     if textual:
@@ -413,8 +419,7 @@ async def _plan(lane: _Lane, i: int, entry: KnowledgeSourceWorkerBatchEntry) -> 
         fmt = document_formats.format_of_media_type(entry.mime_type)
         if not fmt:
             raise Answered("no_extractor")
-        text, hidden, size = await _extracted(data, fmt, entry.mime_type, upload.title)
-        lane.count_text(size)
+        text, hidden = await _extracted(lane, data, fmt, entry.mime_type, upload.title)
     tags, metadata = turns.upload_fields(
         turn, entry, upload, uri, await lane.wanted(), ingested_format=fmt
     )
@@ -469,15 +474,16 @@ def _holds_bytes(
 
 
 async def _extracted(
-    data: bytes, fmt: str, media_type: str, title: str
-) -> tuple[str, hidden_text.HiddenMarks, int]:
+    lane: _Lane, data: bytes, fmt: str, media_type: str, title: str
+) -> tuple[str, hidden_text.HiddenMarks]:
     """The extractor's reading of a document type's bytes as Markdown, with the passages
-    the original hid and its size in UTF-8 bytes, as a source's sync reads a file
-    (`extractors.read_source_file`): no_extractor when no extractor of the deployment
-    converts it or the one it goes to refuses the server's credential, both the
-    deployment's configuration, which no wait mends; extraction_failed with the
-    extractor's code; too_large past the live text bound. An extractor that cannot take it
-    now raises (ExtractorUnavailable)."""
+    the original hid, as a source's sync reads a file (`extractors.read_source_file`),
+    its size in UTF-8 bytes counted against the call's text bound (`_Lane.count_text`):
+    no_extractor when no extractor of the deployment converts it or the one it goes to
+    refuses the server's credential, both the deployment's configuration, which no wait
+    mends; extraction_failed with the extractor's code; too_large past the live text
+    bound, counted up to that bound as an inflated text is. An extractor that cannot take
+    it now raises (ExtractorUnavailable)."""
     try:
         read = await extractors.read_source_file(
             data, name=title or fmt, fmt=fmt, media_type=media_type
@@ -486,9 +492,11 @@ async def _extracted(
         raise Answered("no_extractor") from None
     except extractors.ExtractionFailed as e:
         raise Answered("extraction_failed", reason=e.code) from None
-    if (size := len(read.content.encode("utf-8"))) > MAX_LIVE_TEXT_BYTES:
+    size = len(read.content.encode("utf-8"))
+    lane.count_text(min(size, MAX_LIVE_TEXT_BYTES))
+    if size > MAX_LIVE_TEXT_BYTES:
         raise Answered("too_large")
-    return read.content, read.hidden, size
+    return read.content, read.hidden
 
 
 async def _screened(lane: _Lane, planned: list[Planned]) -> list[screening.Screened]:
@@ -741,9 +749,7 @@ async def _write(lane: _Lane, to_write: list[_ToWrite]) -> None:
             lane.results[w.p.place] = Result(status="over_budget")
             continue
         code = refused.code if refused is not None else LoomServerError.code
-        lane.results[w.p.place] = Result(
-            status="failed", error_code=code, reason=refused.reason if refused else ""
-        )
+        lane.results[w.p.place] = _refused(code, refused.reason if refused else "")
         lane.stop = w.p.place
         lane.held_back += _held_of(done.admission, w.p.uri)
         break
@@ -790,36 +796,61 @@ def _failed(failure: BaseException) -> Result:
     (`turns.secret_refusal`); VALIDATION_FAILED for a window the embedder refused as too
     long; EXTRACTOR_UNAVAILABLE for an extractor that cannot take the document now, with
     the wait it asked for; and INTERNAL_ERROR for anything else, logged by its type
-    alone."""
+    alone. Each carries its class: `DEPENDENCY_CLASS` for a dependency's failure, and for
+    any other the class the same error's body carries over HTTP (`classified`)."""
     if isinstance(failure, SecretRefusedError):
         failure = turns.secret_refusal(failure)
     if isinstance(failure, LoomServerError):
-        code = failure.code
         wait = failure.extra.get("retry_after_s")
-        if not wait and failures.dependency_of(failure) is not None:
-            wait = DEPENDENCY_RETRY_S
+        if failures.dependency_of(failure) is not None:
+            wait = wait or DEPENDENCY_RETRY_S
+            category, retryable = DEPENDENCY_CLASS
+        else:
+            said = classified(failure.to_detail(), int(failure.status_code))
+            category, retryable = str(said["category"]), bool(said["retryable"])
         return Result(
             status="failed",
-            error_code=code,
+            error_code=failure.code,
             reason=str(failure.extra.get("reason") or ""),
             retry_after_s=_seconds(wait),
+            category=category,
+            retryable=retryable,
         )
     if isinstance(failure, EmbedderInputTooLarge):
-        return Result(status="failed", error_code=ValidationError.code, reason="too_large")
+        return _coded(ValidationError.code, ValidationError.status_code, "too_large")
     if isinstance(failure, extractors.ExtractorUnavailable):
         wait = failure.retry_after_s if isinstance(failure, extractors.ExtractorBusy) else None
+        category, retryable = DEPENDENCY_CLASS
         return Result(
             status="failed",
             error_code="EXTRACTOR_UNAVAILABLE",
             retry_after_s=_seconds(wait) or DEPENDENCY_RETRY_S,
+            category=category,
+            retryable=retryable,
         )
     log.warning("knowledge.source.worker.put_batch: entry failed: %s", type(failure).__name__)
-    return Result(status="failed", error_code=LoomServerError.code)
+    return _coded(LoomServerError.code, LoomServerError.status_code)
+
+
+def _refused(code: str, reason: str) -> Result:
+    """The result of the entry the bulk write refused alone, which names its error's code
+    and reason and no status: classed at the status the error class that declares the code
+    answers (`coded_statuses`), as the server's own fault for a code no class declares."""
+    return _coded(code, coded_statuses().get(code, LoomServerError.status_code), reason)
+
+
+def _coded(code: str, status: int, reason: str = "") -> Result:
+    """A `failed` result under `code` with no wait, classed as an error with that code
+    answered at HTTP `status` is (`error_class`)."""
+    category, retryable = error_class(code, status)
+    return Result(
+        status="failed", error_code=code, reason=reason, category=category, retryable=retryable
+    )
 
 
 def _split() -> Result:
     """The result of the entry a smaller batch would take: the worker sends it and every
-    entry after it again in smaller batches."""
+    entry after it again in smaller batches. No error a caller sees, so it has no class."""
     return Result(status="failed", error_code="BATCH_SPLIT")
 
 

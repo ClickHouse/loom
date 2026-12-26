@@ -331,7 +331,9 @@ a discussion `discussion` (`chat` or `meeting`) and its `topic`, such as a chann
 its store names one, both empty otherwise; and for a `live` citation the call it
 verified against: `operation`, `operationTitle`, `parameterDigest`, `fetchedAt` and
 `rowCount` ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
-server)), and its `support` (`AssistantSupport`:
+server), and `decision`, a `CitationDecision` for a citation of a decision
+([decision citations](../architecture/assistant.md#decision-citations); null for any
+other citation and from an older server)), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
 from an older server, reads as `"unchecked"`), and its `steps`: what it did, one
 `AssistantStep` (`op`, `ok`, `origin`, `durationMs`, `phase`, `label`, and for a SQL
@@ -383,7 +385,10 @@ the charts it declared over the rows of its own queries (`AssistantChart`: `titl
 spec whose inline values are the rows it plots), read from its `loom.chart` events, and
 `chartsDropped` those it left out (`ChartDropped`: `title` and `reason`;
 [charts](../architecture/assistant.md#charts); `[]` from an older server);
-`charts: false`, sent in the `loom` object, offers the answer no chart. The live
+`charts: false`, sent in the `loom` object, offers the answer no chart. `screenWithheld`
+says why the [outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)
+withheld an answer written for an audience wider than its asker, `block` or `unavailable`,
+with no text, citation or chart; `''` when it did not, and from an older server. The live
 `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
 server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
 its typed error before any text; an `error` event after the answer began throws the same
@@ -404,8 +409,10 @@ cannot read, of another org, past retention or with no record throws the 404
 `RESOURCE_NOT_FOUND` of a missing run. A note longer than `completion.feedbackNoteChars`
 (the server's `answer_feedback_note_chars`, 2,000 by default) throws the 422 with `reason`
 `note_too_long` and the `limit`; it is never cut. It resolves to the server's output
-(`AnswerFeedback`: `run_id`, `label`, `labeler_kind`, `person` or `automation`, and
-`recorded_at`).
+(`AnswerFeedback`: `run_id`, `label`, `labeler_kind`, `person` or `automation`,
+`recorded_at`, `drafts_opened`, the review drafts a person's `wrong` filed or found on the
+cited items, and `answer_report`, whether the label waits for the namespace's admins). An
+older server sends neither of the last two.
 
 ### Audience labels
 
@@ -804,12 +811,17 @@ own class answers (`detail` stays what the server sent):
   `RETRY_BUDGET_EXHAUSTED`: the server's retries to a model provider are past their share,
   and a resend adds to that load), not retryable;
 - a push turn that cannot go on (`PushError`, `PushNotDue` or `PushTurnExpired`, from
-  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes)
-  is `dependency` and retryable when it carries a wait (`retryAfterS` above 0): run the
-  session again after it. With no wait it is not retryable, and has the category the item
-  above gives its code, or `internal` for any other code: the SDK reads its own list, so a
-  code only the server's body classes `configuration`, such as `PROVIDER_REFUSED`, is
-  `internal` here;
+  [`PushSession`](../guides/document-worker-as-a-service.md#documents-an-owners-service-pushes))
+  has the class the server gave the `put_batch` entry that failed, its `category` and
+  `retryable`. With none, from a server that does not send them, as during a rolling
+  upgrade, or for an error the session raised itself, an error that carries a wait
+  (`retryAfterS` above 0) is `dependency` and retryable: run the session again after it.
+  With no wait, `EMPTY_LISTING` (the session named no document) and `PUSH_TURN_EXPIRED`
+  (the session has to be split) are `input`, `PUSH_NOT_DUE` (the source waits for a
+  person) is `configuration`, and `CLAIM_LOST` and `PUSH_FAILED` are `dependency` and
+  retryable: a session run again finds the answered documents stored. An entry the server
+  failed with `CLAIM_LOST` reads the same, whatever class it carries. Any other code is
+  not retryable, and has the category the item above gives it, or `internal`;
 - a 5xx on an op that is not idempotent is not retryable, since the call may have written,
   unless its code proves the handler never ran (`AUTH_UNAVAILABLE`). This is stricter than
   the server, which also keeps a refusal it makes before dispatch retryable

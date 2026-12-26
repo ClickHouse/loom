@@ -65,15 +65,20 @@ def copied_of(*stored: str) -> str:
     return "imported" if "imported" in copied else "external" if copied else ""
 
 
+def names_class(named: Any) -> bool:
+    """Whether a served item names a class of its own: a string that is not empty and not
+    `unknown` (`ifc.UNKNOWN`), which a label names for a row that stores no class."""
+    return isinstance(named, str) and bool(named) and named != UNKNOWN
+
+
 def names_copied(named: Any, *, unnamed: bool = False) -> bool:
     """Whether a served item that names the class `named` is read as text copied from
-    outside Loom. No class, an empty one, `unknown` (`ifc.UNKNOWN`) or a value that is
-    not a string names none, and `unnamed` answers for it: False for a reader of an item
-    that names a class only for copied text (a memory hit, a stack entry, a decision
-    row), its text being Loom's own, and for the prompt fence whether the record that
-    holds the item is copied. Any other string is read as a read names it (`copied_of`),
-    so a class this build does not know is copied."""
-    if not isinstance(named, str) or not named or named == UNKNOWN:
+    outside Loom. One that names none (`names_class`) is answered by `unnamed`: False for
+    a reader of an item that names a class only for copied text (a memory hit, a stack
+    entry, a decision row), its text being Loom's own, and for the prompt fence whether
+    the record that holds the item is copied. Any other string is read as a read names it
+    (`copied_of`), so a class this build does not know is copied."""
+    if not names_class(named):
         return unnamed
     return bool(copied_of(named))
 
@@ -297,6 +302,9 @@ EXTRACTION_WORKER_ACTOR: Final = "process:extraction-worker"
 CURATOR_ACTOR: Final = "process:curator"
 # The suggestion pass's own principal when a job names no enqueuer.
 LINK_SUGGESTIONS_ACTOR: Final = "process:link-suggestions-worker"
+# The writer of the review drafts a person's `wrong` label on an assistant answer files;
+# each draft names the labeler as its reporter.
+ANSWER_FEEDBACK_ACTOR: Final = "process:answer-feedback"
 
 
 @contextmanager
@@ -345,6 +353,7 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:attribution-opt-out",
         # The online answer judge's rows (`answer_judge.JUDGE_ACTOR`).
         "process:answer-judge",
+        ANSWER_FEEDBACK_ACTOR,
         EXTRACTION_WORKER_ACTOR,
         "process:boot-copy",
         "process:budget_warning",
@@ -367,6 +376,8 @@ PIPELINE_ACTORS: Final = frozenset(
         "process:knowledge-chunk-terms",
         "process:knowledge-vector-index",
         "process:knowledge-write",
+        # The label upkeep worker's summary entries (`label_upkeep.ACTOR`).
+        "process:label-upkeep",
         LINK_SUGGESTIONS_ACTOR,
         # The live_registration_check worker's notice of a refused live source.
         "process:live_check",

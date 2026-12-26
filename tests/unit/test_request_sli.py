@@ -1277,7 +1277,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
     """A refusal `row_in_scope` makes without a readable grant marks the request
     the server's unless the call site says the answer is whole without that
     namespace (one Loom adds on its own), the call filters a listing the
-    caller did not scope, or another way in already admits the caller.
+    caller did not scope, another way in already admits the caller, or the
+    answer asked for is served whole and the check only picks an optional
+    field (a flag, a draft shown).
     Marking is the default, so a new call site counts an outage; this pins
     the opt-outs by file and function, and whether each is unconditional. A
     direct `row_reach`, `restricted_verdict` or `readable_among` call outside `authz`
@@ -1329,6 +1331,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A live leg whose reach cannot be read is listed `unavailable: reach_unverified`
         # in coverage, and the other legs answer.
         ("server/live/app/reach.py", "_read", never),
+        # A cited statement's proven-query record, kept after the answer: an unread writer
+        # check keeps none, and the answer is served whole either way.
+        ("server/live/app/proven.py", "_record", never),
         # Namespaces Loom adds to the answer on its own.
         ("server/code/app/answers_cache.py", "reuse_allowed", never),
         # (the trunk a cached answer came from, which files its read receipts when the caller
@@ -1599,6 +1604,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A vocabulary term's refs are listed either way; this picks whether a ref whose
         # code could not be found reads unresolved, which only an admin is told.
         ("server/identity/app/namespace_ontology.py", "handle_namespace_list_ontology", never),
+        # An ontology file's plan is served either way; this picks whether it checks the
+        # live bindings its rows set, which only an admin is told and the apply checks again.
+        ("server/identity/app/ontology_plan_apply.py", "_first", never),
         # The vocabulary a pack or a try delivers is served either way; this picks whether
         # a pack reports its count of possibly stale entries, which only an admin is told.
         ("server/identity/app/vocabulary.py", "reader_view", never),
@@ -1651,8 +1659,12 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         ("server/memory/app/change_requests.py", "list_cards", never),
         # A labelled answer is listed either way; this picks whether its notes and cited
         # items are shown. An unread grant withholds them and is named in `degraded`
-        # (`identity: answer_reach_unverified`).
+        # (`identity: answer_reach_unverified`). A close it leaves unverified refuses with a
+        # 503 (BACKEND_UNAVAILABLE), which the request's row already counts as the server's.
         ("server/assistant/app/feedback.py", "_reach_of", never),
+        # A person's `wrong` is stored either way; this picks whether review drafts are
+        # filed in a cited item's namespace, which they are only where the labeler reads now.
+        ("server/knowledge/app/reports.py", "_takes_drafts", never),
     }
 
 

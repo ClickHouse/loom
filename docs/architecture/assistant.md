@@ -328,27 +328,28 @@ item lacks is `""`, empty or false, and an unverified or help citation carries n
 stream's `loom.citations` event, the whole chat response and `assistant.ask` carry the
 same fields.
 
-| Field                       | What it holds                                                 |
-| --------------------------- | ------------------------------------------------------------- |
-| `title`, `link`             | The item's title, and its https link (`""` for none).         |
-| `modified_at`, `created_at` | When it last changed and was created at its source, ISO UTC.  |
-| `date`, `date_kind`         | The modified date, else the created one, and which one it is. |
-| `synced_at`                 | When its source last confirmed the copy current.              |
-| `source`, `source_kind`     | The source that wrote the copy, and its kind.                 |
-| `discussion`, `topic`       | `chat` or `meeting` for a discussion, and its topic, if any.  |
-| `status`                    | Its lifecycle status, as its read served it.                  |
-| `authority`                 | How far readers may rely on its source, as graded.            |
-| `complete`                  | Whether the read covered the item whole.                      |
-| `origin`                    | Where the passage sits in the item: the hit's locator.        |
-| `namespace`                 | The namespace the read found it in.                           |
-| `tags`                      | Its tags, at most 20.                                         |
-| `snippet`                   | The cited passage, else its start, at most 200 characters.    |
-| `sql_digest`                | For an `insights.query` statement: its digest.                |
-| `doc_sets`                  | For an `insights.query` statement: each document set it read. |
-| `operation`                 | For `live`: the operation the call ran, also its `ref`.       |
-| `operation_title`           | For `live`: its title, when the answer offered it; else `""`. |
-| `parameter_digest`          | For `live`: the digest of the operation and its parameters.   |
-| `fetched_at`, `row_count`   | For `live`: when read, and how many rows the reply carried.   |
+| Field                       | What it holds                                                                                                |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `title`, `link`             | The item's title, and its https link (`""` for none).                                                        |
+| `modified_at`, `created_at` | When it last changed (for a decision, its `said_at`) and was created at its source, ISO UTC.                 |
+| `date`, `date_kind`         | The modified date, else the created one, and which one it is.                                                |
+| `synced_at`                 | When its source last confirmed the copy current.                                                             |
+| `source`, `source_kind`     | The source that wrote the copy, and its kind.                                                                |
+| `discussion`, `topic`       | `chat` or `meeting` for a discussion, and its topic, if any.                                                 |
+| `status`                    | Its lifecycle status, as its read served it.                                                                 |
+| `authority`                 | How far readers may rely on its source, as graded.                                                           |
+| `complete`                  | Whether the read covered the item whole.                                                                     |
+| `origin`                    | Where the passage sits in the item: the hit's locator.                                                       |
+| `namespace`                 | The namespace the read found it in.                                                                          |
+| `tags`                      | Its tags, at most 20.                                                                                        |
+| `snippet`                   | The cited passage, else its start, at most 200 characters.                                                   |
+| `sql_digest`                | For an `insights.query` statement: its digest.                                                               |
+| `doc_sets`                  | For an `insights.query` statement: each document set it read.                                                |
+| `operation`                 | For `live`: the operation the call ran, also its `ref`; `""` for ad hoc SQL, whose `ref` is its live source. |
+| `operation_title`           | For `live`: its title, when the answer offered it; else `""`.                                                |
+| `parameter_digest`          | For `live`: the digest of the operation and its parameters, or of the ad hoc statement.                      |
+| `fetched_at`, `row_count`   | For `live`: when read, and how many rows the reply carried.                                                  |
+| `decision`                  | For a decision: its quote and line ([decision citations](#decision-citations)).                              |
 
 A `sql` citation's `doc_sets` pairs each set its call sent with the set the answer
 reported, by name, in name order. Each entry has the set's `name` and every filter as the
@@ -371,6 +372,85 @@ That read runs only at addresses a verified receipt named and only in the answer
 namespace, which is never a mirror's, so no mirror row is read. A failed read leaves the
 fields the receipt gave and notes the degradation; the citation stays verified. Nothing
 is stored: the snippet and tags leave only in the response, never on the ledger.
+
+#### Decision citations
+
+A memory citation that matched a decision carries `decision`; every other citation
+carries null. A decision is a read that names its `origin`: a `memory.get` row, a
+`memory.search` hit or a memory hit of `search.query`. A `memory.history` row names
+none, so a citation only such rows hold carries no `decision`. The fields are read off
+every read the answer made that holds the cited version
+(`server/assistant/domain/decision_citations.py`), each empty where none carried it:
+
+- `origin`: meeting, chat, document or recorded.
+- `source_title`: the title of the source the quote is from, from the first
+  `search.query` hit that names one.
+- `speaker`, `said_at` and `offset_ms`: the decision's quote's, with `recording_file`
+  for a meeting recorded in several files. A `search.query` hit serves no file count, so
+  a quote only such a hit gives reads 0 for the first file. With no quote time,
+  `said_at` is the row's `valid_at`: when the decision was made.
+- `decision_maker` and `owner`, each with its basis (`decision_maker_basis`,
+  `owner_basis`: `stated`, `field`, `asserted`, `reviewed`, or `self` for a decision
+  maker) and whether it resolved to a person the reader can read
+  (`decision_maker_resolved`, `owner_resolved`, from the row's `*_address`). Only a
+  `memory.get` row names them.
+- `version`: the memory version, as a decimal string.
+- `line`: the one line every client shows.
+
+The reads serve the quote unevenly. A `memory.get` row serves it whole, with how
+precisely its time is known (`time_precision`). A `search.query` hit serves where it was
+said (speaker, said time, offset, link and its source's title) without the quoted words
+or `time_precision`. A `memory.search` hit serves no quote. So the quote's fields come
+from the read whose quote is fullest, the first of equals: a `memory.get` row wins over
+the planned search that found the decision before it.
+
+The citation's `title` is then the decision's `source_title`, its `link` the quote's
+link, and its `modified_at`, and so its `date`, the decision's `said_at`. Only a link the
+read names a recording (`link_kind: "recording"`), for a turn whose start the read says
+is known (`time_precision: "turn"`) in a meeting recorded as one file, opens at the
+quote's offset, through a `#t=<seconds>` media fragment; a `search.query` hit's link
+opens the recording at its start.
+
+The line reads:
+
+```text
+Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); decided by Ana Diaz; owner "Bo Chen" (unconfirmed)
+```
+
+A part the reads did not give is left out with its words. The speaker shows as the
+source labels them, in double quotes, since no read says which person a speaker is. A
+decision maker or owner shows in double quotes unless it resolved to a person, and with
+`(unconfirmed)` when its basis is `field` or `asserted`: a lead no person confirmed.
+
+The `speaker`, `decision_maker`, `owner` and `source_title` fields hold their text on one
+line. The line folds each to NFKC and turns every double quote look-alike, every run of
+single quote marks, every semicolon and every combining mark on no letter into a space,
+so a name cannot close its quotes, and neither a name nor a title can open quotes or a
+part of its own, such as `; decided by`; the exact sets are in
+`server/assistant/domain/decision_citations.py`. A single quote alone stays, as in
+O'Brien, and the line cuts each to 80 characters.
+
+The instructions tell the model which read carries what of a decision's quote, to cite
+the version whose quote it states, to name a decision maker or owner only as a
+`memory.get` row gives them, marked unconfirmed when the basis is `field` or `asserted`,
+and never to infer either. The server builds the line once, so a client shows it and
+never composes one.
+
+Over MCP, the fields a citation copies of the item it matched (`title`, `snippet`,
+`topic`, `tags` and `origin`) and its decision's `source_title`, `speaker`,
+`decision_maker`, `owner` and `line` are fenced as data whatever the class
+([provenance](../features/provenance.md#copied-text-reaching-a-model)): the citation names
+no class of the item or of the row it read the people from, and a decision's title and
+speaker are its source document's words. That covers a document's title taken from its
+live row when the read carried none, and a decision's statement, which is the `snippet`
+when a memory read's row is the item. A decision's `line` is fenced whole, the origin and
+date Loom writes into it included. A help, live or sql citation copies no item's text and
+is not fenced over MCP. A live citation's `operation_title` is the title an admin wrote in
+the live source's approved spec, text written in Loom rather than copied from outside it;
+the assistant lists the same titles in its system block in a `data` fence
+(`context.LIVE_HEADING`), since that block is otherwise its instructions, and a title there
+must not read as one. A sql citation's `doc_sets[].tags` are the tags the answer's own call
+filtered on. Over HTTP they are served as built.
 
 ### Citing a document-set statement
 
@@ -570,9 +650,16 @@ before it plans, and keeps it as the catalogue is kept.
 
 The answer offers `live.query` beside its roster, in corpus mode or not, only when it has
 an operation to offer and its `live` option is not `false`; an unread catalogue offers
-none, and one cut short the operations of the cards it holds. `live.query`'s description is the same for every answer. The system block ends with
-the offered operations under the heading `## Live operations`, each one's address, title
-and parameters (name, type, and whether it is required), in a `data` fence whose nonce is
+none, and one cut short the operations of the cards it holds. A set whose live sources
+run ad hoc SQL and have no operation to offer is offered none either: the block lists
+operations, and a call names a live source as their addresses do. The set runs ad hoc SQL
+when the card of one of its live sources that serves now says the source runs it
+(`ad_hoc_sql`, which holds the deployment's `live_sql_enabled` and the source's own
+switch) and the source's engine reads SQL. `live.query`'s description is then one that
+also offers ad hoc SQL, and otherwise one that names approved operations alone; either
+is the same for every answer of the set. The system block ends with the offered
+operations under the heading `## Live operations`, each one's address, title and
+parameters (name, type, and whether it is required), in a `data` fence whose nonce is
 drawn from the lines it holds: an admin wrote each title and parameter in the source's
 spec, so they are data the model reads, never instructions. The block lists them in the
 set's order, the home namespace's first, then by source name, and counts the rest past
@@ -593,30 +680,38 @@ the rest of its turn, and the wrap-up follows. A cut live result's `next` names 
 of the next page of the call's stored result (`handle`, `offset`, `limit` and `format`,
 which `live.query` takes and no other op does); that read holds no calls and counts as
 one. The model sends a `next` back as it came, so `live.query` offers it `calls` alone,
-each call an approved operation's: its `op` and `params`, and the call's own options;
-the offered call leaves out `source`, `sql` and `promql`. A call's own `cut.next` can
-carry an input no offered call does, such as a capped reduction's wider plan (`handle`
-and `reduce`) or the `audience` of a page read under one; the host records each `next` a
-result names, those of its calls included, and sends one the model sends back with every
-argument it carries. An input of `live.query` sent as null is left out, so a null
-`handle` beside calls is no page read. A request that is no [repeat](#repeats) is checked
-before it is sent, in this order:
+each call an approved operation's (its `op`, required, and `params`) with the call's own
+options, and no `source`, `sql` or `promql`. Where the set runs ad hoc SQL, a call may
+instead be an ad hoc SQL statement's (its `source` and `sql`), and only `promql` is left
+out. A call's own `cut.next` can carry an input no offered call does, such as a capped
+reduction's wider plan (`handle` and `reduce`) or the `audience` of a page read under one;
+the host records each `next` a result names, those of its calls included, and sends one
+the model sends back with every argument it carries. An input of `live.query` sent as
+null is left out, so a null `handle` beside calls is no page read. A request that is no
+[repeat](#repeats) is checked before it is sent, in this order:
 
-| Check                                                                   | A failure                                                                       |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
-| A call carries a key of an ad hoc statement (`source`, `sql`, `promql`) | Shown to the model: `this answer runs named operations only`                    |
-| A call carries any other key `live.query` does not take                 | The answer ends, `tool_outside_plan`                                            |
-| A call's operation belongs to a namespace outside the answer's set      | The answer ends, `namespace_not_in_set`, naming only the set                    |
-| It holds calls and a page input, or neither calls nor a `handle`        | Shown to the model: `send calls, or a cut result's next arguments as they came` |
-| Its calls would pass the tool budget                                    | Shown to the model: `the answer has N tool calls left`                          |
-| It holds more calls than `live_query_max_calls`                         | Shown to the model: `a live request holds at most N calls`                      |
-| Less than a second is left before the answer's wrap-up threshold        | Shown to the model: `no time is left for a live operation`                      |
+| Check                                                                    | A failure                                                                       |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------- |
+| A call carries a key of an ad hoc statement the answer does not run      | Shown to the model: `this answer runs named operations only`                    |
+| A call carries any other key `live.query` does not take                  | The answer ends, `tool_outside_plan`                                            |
+| A call names neither an operation nor a live source                      | Shown to the model: `each live call names an op`                                |
+| A call's operation or live source belongs to a namespace outside the set | The answer ends, `namespace_not_in_set`, naming only the set                    |
+| It holds calls and a page input, or neither calls nor a `handle`         | Shown to the model: `send calls, or a cut result's next arguments as they came` |
+| Its calls would pass the tool budget                                     | Shown to the model: `the answer has N tool calls left`                          |
+| It holds more calls than `live_query_max_calls`                          | Shown to the model: `a live request holds at most N calls`                      |
+| Less than a second is left before the answer's wrap-up threshold         | Shown to the model: `no time is left for a live operation`                      |
 
-A call carrying `source`, `sql` or `promql` is refused as `NAMED_OPERATIONS_ONLY` before
-its other keys are checked: an answer runs approved operations only. A request with no
-calls and no `handle` (an empty list of calls included), or with a page input beside its
-calls, is refused as `CALLS_OR_PAGE`, since the live handler would refuse it for the
-`deadline_ms` the host sets. An address that does not parse as
+A call runs an approved operation (`op`), or, where the set runs ad hoc SQL, an ad hoc
+SQL statement on a live source (`source` with `sql`), which the live plane runs only on a
+source whose admin turned it on. Before its other keys are checked, a call carrying
+`source`, `sql` or `promql` is refused as `NAMED_OPERATIONS_ONLY`; where the set runs ad
+hoc SQL, only one carrying `promql` is, as `PROMQL_NOT_RUN` (`this answer runs
+operations and SQL, not PromQL`). A call that names neither an operation nor a live
+source is refused as `OP_OR_SOURCE`, which the model can correct; where the set runs ad
+hoc SQL, the message reads `each live call names an op, or a source with its sql`. A
+request with no calls and no `handle` (an empty list of calls included), or with a page
+input beside its calls, is refused as `CALLS_OR_PAGE`, since the live handler would
+refuse it for the `deadline_ms` the host sets. An address that does not parse as
 `<namespace>/<live source>/<operation>` names no namespace, so it is sent on, and the live
 plane answers that call `not_found` with the operations it may have meant.
 
@@ -664,11 +759,22 @@ digests share is `the live citation is ambiguous`, and one no call has is
 `this answer ran no such live operation`. A verified live citation carries the call's
 `operation` (its `ref`), the title the call carries when the answer offered its operation
 (`operation_title`), `namespace`, `parameter_digest`, `fetched_at`, `row_count`, the
-live `source` it ran on, and `complete`: the call answered `ok` and was not truncated.
-A page read's calls carry no receipt of their own. Each of them that answered gains the
-`cite` marker of the call whose stored result it read, since that call's digest covers
-every row it read, the stored ones included: a citation of a row from any page names
-that call.
+live `source` it ran on, and `complete`: the call answered `ok` and was not truncated. A
+call of ad hoc SQL (`generated`) has no operation: its citation names the live source as
+`<namespace>/<live source>` in `ref`, the source's namespace, and the statement's digest
+as its `parameter_digest`. A page read's calls carry no receipt of their own. Each of
+them that answered gains the `cite` marker of the call whose stored result it read,
+since that call's digest covers every row it read, the stored ones included: a citation
+of a row from any page names that call.
+
+Once the answer is checked, each ad hoc ClickHouse statement a verified live citation
+names is kept as a [proven query](../features/live-queries.md#proven-queries), after the
+answer and as its asker, when the answer may keep one (`runtime._may_keep_proven`): it
+read one namespace and no mirror, for no audience narrower than the asker's, holds no
+result with the text of another namespace or of none, and read no stored content but its
+live results. Every reader of the namespace recalls the record, so the live plane checks
+the rest before it writes one: that the asker holds `writer` there, and that every live
+result was read as its registration by every reader of the namespace.
 
 The result bounds (`assistant_max_tool_result_chars`) hold a live result as it came. The
 marks are added after them, before the receipt is stored, so the receipt and the model
@@ -768,12 +874,16 @@ a refusal, which never holds its title ([steps](#steps)).
 
 The charts go out once the answer passes its checks, after its text: a streamed answer
 sends one `loom.chart` event per chart, `{"object": "loom.chart", "id", "choices": [],
-"chart"}`, between `loom.text_done` and `loom.citations`, which carries
-`charts_dropped`; `assistant.ask` and the whole chat response carry `charts` and
-`charts_dropped`. An answer that fails its checks sends no chart. The answer's ledger row
-holds `out_charts`, each chart as `<12 hex of its receipt>:<mark>:<points>`, and
-`out_charts_dropped`, each reason and how often (`reason:n`), never a title, a column or
-a value, and `loom.assistant.charts_dropped` counts each dropped chart by reason
+"chart"}`, between `loom.text_done` and `loom.citations`, which carries `charts_dropped`;
+`assistant.ask` and the whole chat response carry `charts` and `charts_dropped`. An answer
+that fails its checks sends no chart. An answer held for the [outbound
+screen](security.md#outbound-screen) sends a chart only when the screen masked nothing in
+its title, its columns or its values, and lists each other one in `charts_dropped` with
+the reason `screened`; the titles there are screened too, and a withheld answer sends
+neither. The answer's ledger row holds `out_charts`, each chart as
+`<12 hex of its receipt>:<mark>:<points>`, and `out_charts_dropped`, each reason and how
+often (`reason:n`), never a title, a column or a value, and
+`loom.assistant.charts_dropped` counts each dropped chart by reason
 ([telemetry](../features/observability/telemetry.md)). The three settings are live and
 read once when an answer starts, so a change applies from the next answer.
 
@@ -785,10 +895,13 @@ transform, another schema, more than 10,000 values, or a `y` that is no number) 
 "This chart could not be shown." and draws nothing, and a value is only ever drawn as
 text, a list or an object (an array, map or tuple column's value) as its JSON text.
 Categories keep the result's order, every line runs from left to right, and a pie starts
-at 12 o'clock. A time axis is labelled in UTC: by month or by day, or by the time of day
-when the times fall inside days, with the day as well when they span more than one. The
-chart is drawn in CSS pixels at the panel's width, so its labels keep the dashboard's type
-size. One series takes the accent; several take the dashboard's chart colours, and from
+at 12 o'clock with one slice per row, the slices of one category in its colour and the
+category listed once with its total and share. A time axis is labelled in UTC: by month or
+by day, or by the time of day when the times fall inside days, with the day as well when
+they span more than one. An x label shows only where it clears the last one shown, however
+the values bunch, and one at the right end of the axis moves inside the drawing. The chart
+is drawn in CSS pixels at the panel's width, so its labels keep the dashboard's type size.
+One series takes the accent; several take the dashboard's chart colours, and from
 the fourth series a line's or point's markers change shape, and from the eighth a bar or
 slice is drawn pale inside an outline, so colour is never the only cue. A chart is named
 for a screen reader as "Bar chart of escalations by month, by region, 6 points.", and
@@ -1096,6 +1209,8 @@ A tool message holds the call's result without the time its read took
   took `LOOM_VECTOR_COLD_READ_MS`);
 - from each `doc_sets` entry: `resolve_ms`;
 - from the `stats` of each call of a live request: `elapsed_ms`;
+- from each part of a composite live call: `elapsed_ms`, and from a live part's result,
+  which is its call's answer, the `elapsed_ms` of its `stats`;
 - nothing inside JSON a writer shaped (a memory's `value`, a document's `metadata` and
   `properties`), whatever its keys are named.
 
@@ -1259,14 +1374,18 @@ that follows, and to turn a relative date ("last week", "since Monday") into `si
 `until` from the current time, with `date: "created"` when the question asks when
 something was written. It names each counting tool the answer is offered: the SQL tool
 with `doc_sets` to count documents by what their text holds, and the facet tool to break
-them down by facet value. It tells the answer to cite the statement each result returns in
-a fenced `sql` block. When the SQL tool is offered, it tells the answer to give a count as
-a lower bound ("at least N") when a document set reports `truncated`, since the set holds
-fewer documents than matched; and with either tool, to say more rows matched than a result
-lists when the result reports `truncated`, since each count it lists stays exact. The
-block holds no statement of its own: the model writes each from the catalogues it reads.
-When the indexed sources do not answer, it tells the answer to name the sources it
-searched and end with "The indexed sources do not answer this.", an abstention.
+them down by facet value, in one plan grouped by every field the question compares, never
+a plan per field or value: plans of one shape return one statement
+([citing a document-set statement](#citing-a-document-set-statement)), whose citation
+binds to no run once they ran with different fields or values. It tells the answer to cite
+the statement each result returns in a fenced `sql` block. When the SQL tool is offered,
+it tells the answer to give a count as a lower bound ("at least N") when a document set
+reports `truncated`, since the set holds fewer documents than matched; and with either
+tool, to say more rows matched than a result lists when the result reports `truncated`,
+since each count it lists stays exact. The block holds no statement of its own: the model
+writes each from the catalogues it reads. When the indexed sources do not answer, it tells
+the answer to name the sources it searched and end with "The indexed sources do not answer
+this.", an abstention.
 
 `loom_search` offers `query`, `top_k`, `contains`, `contains_whole`, `match`, `order`,
 `since`, `until`, `date`, `tags`, `page`, `sources`, `kinds`, `sections`, `exclude`,
@@ -2032,7 +2151,11 @@ cannot be verified gets the 404 of a missing run. So a team's ledger and rules s
 the calls of callers its namespace admits.
 
 Each labeler keeps one label per run:
-a newer label replaces the earlier one, and `retracted` takes no note. The label copies
+a newer label replaces the earlier one, and `retracted` takes no note. The operation keeps
+no stored answer for a keyed call (`replays` false): the asker and audience paths admit the
+caller on no namespace a repeat could be checked on, so a repeat runs and the handler
+decides it again; a repeat after a close stores a newer label, which waits again when it
+is a report. The label copies
 the answer's hash and the namespaces it read, and keeps the fingerprint of the online
 judge's definition in force when it was stored, so a label is read against the answer
 and the judge it saw.
@@ -2263,6 +2386,50 @@ hours after it ([runbook](../operations/alerts.md#loomanswerqualityshift)).
 During a rolling upgrade a build that writes no trail leaves its rows without the five
 args, which a reader takes as unknown, and exports neither counter nor gauge: the share
 covers the processes that write the trail, and the change is their first start.
+
+### Review drafts and answer reports
+
+A person's `wrong` opens a review draft on each memory and document the answer cited that
+one of its reads verified at a known version: an open `incorrect`
+[knowledge report](knowledge-reports.md) in the namespace that holds the item, at most 16
+a label. Each draft is filed under the server's own actor `process:answer-feedback` with
+`source_class` `derived`, and with the labeler as its reporter, so the labeler finds it
+again and a user erasure removes it. Its problem text names the run and where a note can
+be read, never the note or the namespace the answer was asked in. An item is skipped when
+the labeler does not read its namespace now, when that namespace's history rules deny the
+call, or when a read of it now no longer finds the cited version (or the cited copy of a
+document). The rules of an item's namespace judge the call as a write, since the draft is
+written there: rules that cannot be evaluated refuse the draft, as they refuse a report
+filed there, also in the namespace the answer was asked in, whose rules admitted the
+label itself as a viewer's call. Each namespace is judged once a label, so a denial
+skips every item in it. The same label repeated files nothing new, as the problem text
+is the same.
+The submit answers `drafts_opened`, how many drafts it filed or found on the items it did
+not skip; a skipped item counts none, even when an earlier submit filed its draft.
+Automation's and the judge's labels open none.
+
+A person's `wrong`, `partly_correct` or `unsure` with a note is an answer report: it
+waits in the home namespace's worklist (`namespace.worklist` kind `answer_report`, listed
+to its admins, each entry keyed by the run id with the labeler as `ref`), and the submit
+answers `answer_report: true`. `assistant.feedback.list` marks such a label `waiting`, and
+`open_only` lists only the answers that hold one, over the whole retention, so a report
+older than the default window is still found. An admin closes one with
+`assistant.feedback.close`, which writes a closed copy of the label; the close needs an
+admin of the home namespace who reads every namespace the answer read, as the note shows
+only to such a caller. A caller who holds admin on no namespace is refused by the op's role
+gate (403 `AUTH_INSUFFICIENT`) before the run is read, so the refusal names no run. An
+admin of other namespaces only, and a caller of another org, is answered as for a label
+nobody recorded (404). An admin of the home namespace has the call filed under it, and
+its history rules judge the close before anything else is read. Such an admin who does
+not read every namespace the answer read is refused with 403 `note_unreadable`, naming no
+namespace; one whose grants on such a namespace could not be read is refused with a retry
+(503). A close of a label that does not wait answers `closed: false`. The closed copy
+keeps the label's note and stamp, so a close is refused with 409 `ERASURE_RUNNING` while
+an erasure that deletes the label (of its labeler, of the home namespace or of a
+namespace the answer read) is unfinished or has finished since the close began: a close
+never writes back a label an erasure removed. A newer label by the same labeler replaces
+the closed one and waits again when it is a report. MCP does not serve the close: only a
+person settles a label.
 
 ## Stored data and erasure
 
@@ -2534,9 +2701,10 @@ table until every live replica runs that migration, since an older replica's era
 no step for it: until then an answer streams with no record (its completion's
 `feedback_recorded` false, counted in `loom.answer.record_failures`) and
 `assistant.feedback.submit` answers 503
-`rollout_incomplete` with a 30-second retry. A build N-1 answers both
-`assistant.feedback.submit` and `assistant.feedback.list` as unknown, and a label on a
-run it answered is missing, as that run has no record
+`rollout_incomplete` with a 30-second retry; `assistant.feedback.close` waits the same way.
+A build N-1 answers `assistant.feedback.submit`, `assistant.feedback.list` and
+`assistant.feedback.close` as unknown, and names the worklist kind `answer_report` in
+`unknown_kinds`; a label on a run it answered is missing, as that run has no record
 ([rule 882](rolling-upgrades.md#the-rules)). Historical additive migrations and retained
 metadata stay readable by an older build. Runtime replacement is a capability cutover,
 not proof that old and new assistant implementations can share every deployment setting.

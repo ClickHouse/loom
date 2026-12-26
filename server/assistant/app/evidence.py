@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection, Iterator, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -104,6 +104,11 @@ def _cited_version(citation: Citation) -> str:
 
 # The section of a `search.query` result whose hits a citation of each kind names.
 _SEARCH_SECTION = {"memory": "memory", "doc": "knowledge"}
+# The reads whose results `_matching_node` walks (`result_nodes`) for a memory citation's version.
+_MEMORY_WALKED = frozenset({"memory.search", "memory.get", "memory.list", "memory.inspect"})
+# Those and the reads it finds the version in directly: a `search.query` section's hit and
+# a `memory.history` row.
+_MEMORY_READS = _MEMORY_WALKED | {"search.query", "memory.history"}
 
 
 def _memory_node(citation: Citation, node: dict[str, Any], key: object = None) -> bool:
@@ -171,12 +176,7 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
             None,
         )
     for node in result_nodes(result):
-        if citation.kind == "memory" and op in (
-            "memory.search",
-            "memory.get",
-            "memory.list",
-            "memory.inspect",
-        ):
+        if citation.kind == "memory" and op in _MEMORY_WALKED:
             key = None
             if op == "memory.get" and node is result and result.get("found"):
                 key = result.get("canonical_key") or receipt.arguments.get("memory_key")
@@ -252,17 +252,30 @@ def cited_nodes(text: str, receipts: Sequence[Receipt]) -> list[dict[str, Any]]:
 def _matched(citation: Citation, receipts: list[Receipt]) -> tuple[dict[str, Any] | None, str]:
     """The display fields of the item `citation` names (`display_fields`), from the
     receipt it binds to: a statement's own call (`_sql_match`), else the first receipt
-    that holds the item. None and the reason when no receipt does."""
+    that holds the item. A memory citation's decision is read off every receipt that
+    holds its version, since a later read can serve its quote more fully. None and the
+    reason when no receipt holds the item."""
     if citation.kind == "sql":
         bound, reason = _sql_match(citation, receipts)
         if bound is None:
             return None, reason
         return display_fields(bound.op, bound.result, bound.result, _applied(bound.arguments)), ""
-    for receipt in receipts:
-        node = _matching_node(citation, receipt)
-        if node is not None:
-            return display_fields(receipt.op, node, receipt.result, receipt.arguments), ""
-    return None, _UNREAD
+    if citation.kind != "memory":
+        for receipt in receipts:
+            node = _matching_node(citation, receipt)
+            if node is not None:
+                return display_fields(receipt.op, node, receipt.result, receipt.arguments), ""
+        return None, _UNREAD
+    matches = [
+        (receipt, node)
+        for receipt in receipts
+        if receipt.op in _MEMORY_READS and (node := _matching_node(citation, receipt)) is not None
+    ]
+    if not matches:
+        return None, _UNREAD
+    receipt, node = matches[0]
+    reads = [node for _, node in matches]
+    return display_fields(receipt.op, node, receipt.result, receipt.arguments, reads), ""
 
 
 def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -417,7 +430,9 @@ def _live(citation: Citation, receipts: list[Receipt]) -> AssistantCitation:
     that answered (`ok` or `partial`) under a receipt digest starting with the cited one
     share one digest: it then carries what the first of them answered, never its rows,
     and the title of its operation the host gave the call when the answer offered it
-    ('' for one it did not, `live_cites.annotate`)."""
+    ('' for one it did not, `live_cites.annotate`). An ad hoc statement's call
+    (`generated`) names its live source in `ref` and `namespace`, no operation, and the
+    statement's digest as its parameter digest."""
     pool = [
         call
         for receipt in receipts
@@ -430,22 +445,45 @@ def _live(citation: Citation, receipts: list[Receipt]) -> AssistantCitation:
             kind="live", text=citation.text, reason=_AMBIGUOUS if hits else _NO_LIVE
         )
     (hit,) = hits.values()
-    op, source, title = str(hit.get("op") or ""), hit.get("source"), hit.get("title")
-    address = parse_address(op)
+    op, named = str(hit.get("op") or ""), hit.get("source")
+    source: Mapping[str, Any] = named if isinstance(named, Mapping) else {}
+    if hit.get("generated") is True:
+        namespace, operation, title = str(source.get("namespace") or ""), "", ""
+        digest = str(hit.get("statement_digest") or "")
+    else:
+        address, offered = parse_address(op), hit.get("title")
+        namespace, operation = (address[0] if address else ""), op
+        title = offered if isinstance(offered, str) else ""
+        digest = str(hit.get("operation_digest") or "")
     return AssistantCitation(
         kind="live",
         text=citation.text,
         verified=True,
         ref=op,
-        namespace=address[0] if address else "",
-        operation=op,
-        operation_title=title if isinstance(title, str) else "",
-        parameter_digest=str(hit.get("operation_digest") or ""),
+        namespace=namespace,
+        operation=operation,
+        operation_title=title,
+        parameter_digest=digest,
         fetched_at=hit.get("as_of"),
         row_count=hit.get("row_count"),
-        source=str(source.get("name") or "") if isinstance(source, dict) else "",
+        source=str(source.get("name") or ""),
         complete=hit.get("status") == "ok" and not hit.get("truncated"),
     )
+
+
+def cited_live_calls(
+    receipts: Sequence[Receipt], cited: Sequence[AssistantCitation]
+) -> list[tuple[Mapping[str, Any], Mapping[str, Any]]]:
+    """The (request entry, reply entry) of each `live.query` call a verified live citation
+    of `cited` names, once per call (`live_cites.cited_calls`)."""
+    prefixes = [
+        c.digest
+        for citation in cited
+        if citation.kind == "live" and citation.verified
+        for c in parse(citation.text)
+    ]
+    requests = [(r.arguments, r.result) for r in receipts if r.op == live_cites.LIVE_OP]
+    return live_cites.cited_calls(requests, prefixes)
 
 
 def _cited_text(span: CitationSpan) -> str | None:

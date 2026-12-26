@@ -268,9 +268,10 @@ checks a registration and turns a stated link into its stored form, and
 `server/identity/app/namespace_ontology.py` reads and writes the rows. Memory verbs, the
 relation words extraction is offered for a fact's triples, are `relation_verb` entries
 too. Their aliases count for declared cardinality, for a closure, for the ontology
-warnings and for the names the facts reads serve. A verb's inverse is read the other way
-round: a closure over it walks the verb's facts the other way, and the facts reads serve a
-fact stated under it under the verb's name with its ends swapped
+notes a memory write answers and for the names the facts reads serve, and a fact a write
+states under an alias is stored under the verb's own form. A verb's inverse is read the
+other way round: a closure over it walks the verb's facts the other way, and the facts
+reads serve a fact stated under it under the verb's name with its ends swapped
 ([relation names](../features/entity-graph.md#relation-names)). The other relation fields
 apply to links only.
 
@@ -413,14 +414,15 @@ lineage writes links under them, and a namespace cannot take their names over:
 - a read serves a row under one of their names or inverses only when the lineage
   asserter wrote it.
 
-`namespace.list_ontology` answers the four with `reserved: true` and never lists a
-namespace row of their names in their place; that row is listed with
-`origin: namespace`, and the register answers it as stored. `shadowed: true` marks a
-live namespace relation, one with relation fields or a derived rule, that shares a
-spelling with a decision relation: on a seed entry, the namespace's row of its name; on
-a namespace entry, a relation named as one of their inverses, or one that lists one of
-their spellings as its inverse or an alias. A plain memory verb of one of the names is
-the memory plane's alone and is not shadowed.
+`namespace.list_ontology` answers the four with `reserved: true`. A namespace row of one
+of their names is listed in the seed entry's place, with `origin: seed`, the seed's
+relation fields, which links read, and the row's status, memory-facts use and `sha256`,
+so a change sent back over it names the row it changes; the register answers the row as
+stored. `shadowed: true` marks a live namespace relation, one with relation fields or a
+derived rule, that shares a spelling with a decision relation: on a seed entry, the
+namespace's row of its name; on a namespace entry, a relation named as one of their
+inverses, or one that lists one of their spellings as its inverse or an alias. A plain
+memory verb of one of the names is the memory plane's alone and is not shadowed.
 
 A namespace that registered one of the four names, or one of their inverses, as a
 relation or a memory verb under a build that allowed it loses that name for links: its
@@ -428,21 +430,25 @@ stored links are no longer served, the next derive of each item tombstones them,
 profile or a schema that still names it is refused until it names another relation. A
 relation also loses every other spelling it lists. The way out is to register the
 relation under another name, point the profiles and schemas at it (a profile change
-derives the stored items again, so the links come back under the new name), and retire
-the old relation: from its Structure menu for a decision relation's name, with the
-row's **Retire** for an inverse. A relation that lists one of their spellings as its
-inverse or an alias keeps its name and loses that spelling: an edit gives it another,
-since an edit that keeps it is refused `relation_alias_conflict`. A retire is a
-registration with status `tombstoned`, which keeps the stored fields and is never
-refused for a decision relation's spelling.
+derives the stored items again, so the links come back under the new name), and take the
+old relation out: for a decision relation's name, with **Drop this namespace's copy** on
+its row (`namespace.set_inherited_ontology` with `follow`), which drops its relation
+fields; for an inverse, with the row's **Retire**. A relation that lists one of their
+spellings as its inverse or an alias keeps its name and loses that spelling: an edit
+gives it another, since an edit that keeps it is refused `relation_alias_conflict`. A
+retire of a relation named as one of their inverses, or of one that lists one of their
+spellings as its inverse or an alias, is a registration with status `tombstoned`, which
+keeps the stored fields and is never refused for that spelling; a register that sends
+`tombstoned` for one of the four names is refused `inherited_term`, since a namespace
+never hides one.
 
 A namespace entry of a seed name replaces the seed entry, and its spellings shadow the
 seed's. An entry of a seed name whose seven relation fields are all at their defaults,
 such as a memory verb registered under that name, takes the seed's relation fields and
-keeps its own status, description and cardinality, so retiring `references` needs only
-its status. The first call that sets a relation field on a seed name starts from the
-seed's fields, so setting `aliases` alone keeps the seed's inverse and types. To follow
-the seed again, register the seven fields at their defaults.
+keeps its own status, description and cardinality. The first call that sets a relation
+field on a seed name starts from the seed's fields, so setting `aliases` alone keeps the
+seed's inverse and types. To follow the seed again, register the seven fields at their
+defaults.
 
 A spelling two namespace entries with relation fields claim, which two registrations
 racing can store, is dropped from the namespace's index with a warning in the server
@@ -1220,7 +1226,9 @@ over each item's title and body in the derive, as the `extractors` contributor, 
   `DeriveInput`, so the contributor reads no cache; a profile check compiles in a
   worker thread too, so no compile holds the event loop. Nothing else keeps a compiled
   rule once its wave or dry run ends, so the cache's bound of 64 rules holds every rule
-  a replica keeps compiled, whatever the dry runs its writers send. Past 64 distinct
+  a replica keeps compiled, whatever the dry runs its writers send. Container rules are
+  kept apart, in `container_of`'s own cache of 64 programs, each within RE2's 8 MiB
+  bound, which a writer's dry runs fill with distinct patterns too. Past 64 distinct
   rules between a replica's sources, the cache can miss every rule a wave runs, and the
   wave compiles each again: 0.2 to 3.5 ms a rule for a ticket key rule and the shipped
   rules, in that worker thread. A default this build does not ship and a stored rule it
@@ -1703,9 +1711,14 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   and the leg is `unavailable` with no hit expanded; past the budget the leg is
   `cut_off` (`deadline`). A node's state is read over every link the read gathered to
   it, as the fetch's page holds them.
-- **One read for the page.** The scope is the one `knowledge.get` reads, with each hit's
-  namespace added. `with_keys` reads the owned aliases of every hit in one statement
-  per form field's worth of hits, and `node_links` reads the ends of every hit in one
+- **One read for the page.** The scope is the one `knowledge.get` addressed to the
+  search's namespace reads, with the namespace of each hit it expands added, so a hit
+  can carry a link an item of another such namespace asserts, which `knowledge.get`
+  addressed to the hit's own namespace does not read. A hit shown in a namespace that
+  lacks one of the relations is neither placed nor added to the scope; when no hit's
+  namespace registers them, no scope is built and the leg is `searched` with no hit.
+  `with_keys` reads the owned aliases of every hit in one statement per form field's
+  worth of hits, and `node_links` reads the ends of every hit in one
   paged end read, a hit's own rows trusted because its item passed the reader's check.
   Two items of one address share their keys, and the read gives each row to one seed,
   so items that share a key, or whose namespaces read other relation pairs, read in
@@ -1732,10 +1745,14 @@ coverage leg `links_expand`; `item_links_read.expand` reads the links.
   the linked items up before the transport drops or clips any hit, a step at a time
   from the last hit: first `linked`, the hit keeping a `linked_cut` with reason
   `reply_budget` and the fetch that reads them, then that cut, which leaves the hit as a
-  search without `expand` serves it. The fit does not rewrite the leg, whose `hits`
-  counts the hits as expanded: a budgeted reply with `expand` keeps the hits,
-  `truncated` and `cut` of the same reply without it, and a hit left with neither field
-  is still counted.
+  search without `expand` serves it. The fetch is built from the call's own `expand`, so
+  a page of a `search.query` listing by date names its next page with the first call's
+  `expand` (`parked._listing_next`), as it names `fields`. Each page checks that
+  `expand`'s relations again, so a page whose caller no longer reads a namespace that
+  registers one refuses with 422 `relation_unknown`. The fit does not rewrite the leg,
+  whose `hits` counts the hits as expanded: a budgeted reply with `expand` keeps the
+  hits, `truncated` and `cut` of the same reply without it, and a hit left with neither
+  field is still counted.
 
 ### Derived rules
 
@@ -1867,7 +1884,11 @@ parked refs of the namespaces' own documents it reads, and compiles nothing when
 none: `linked_to` as the search compiles it, and `not_linked` over the documents of those
 refs alone, in their namespaces whatever the source filter selects now, with no candidate
 read and no bound, since the page's first answer kept those documents under the bounds.
-A source gone since the first answer refuses no page.
+A source gone since the first answer refuses no page. A later page of a `search.query`
+listing by date also plans its knowledge section from the call's arguments
+(`_listed_on`), for the documents past its cursor, its facet counts and `set_changed`:
+that compiles both filters over the scope under their bounds, as the first page does,
+so a filter past a bound by then refuses the page, its parked refs included.
 
 The terms ride on `HybridSearchQuery` beside `docset`, not in `DocSetFilter`: a list
 of documents is bound across several parameters (`ch_params.one_of`, `none_of`), and
@@ -2583,18 +2604,17 @@ lookup per link.
 erasure that reaches its namespace is open: the namespace's own, any user erasure of the
 org, and a speaker erasure whose entity step reaches the namespace, every namespace
 under an org-wide confirmation and the stored scope's, with the mirrors it includes,
-under a namespace admin's (`scopes.may_cover_links`). A page that read before an
-erasure began or ended deletes, after its insert, the rows whose link `item_links` no
-longer holds, and ends the turn with its cursor where it was. The delete counts as done
-once every active replica
-applied it, so a replica that is down holds back no turn. A page with nothing to write
-ends it the same way, so no cursor is written while such an erasure runs. The keys of a
-page's rows are written to the namespace's fence row in one write before its first
-insert, and cleared at the end of the turn. The row names each item, asserter and
-relation once, with the two key numbers of each of its links, about 45 bytes a link. A
-turn cut between an insert and its check, by a failed statement or a stopped process,
-leaves them there, and the namespace's next turn, an attempt in the same pass included,
-first deletes the rows of those keys whose link is gone.
+under a namespace admin's (`scopes.may_cover_links`). A page that read before an erasure
+began or ended deletes, after its insert, the rows whose link `item_links` no longer
+holds, and ends the turn with its cursor where it was. The delete counts as done once
+every active replica applied it, so a replica that is down holds back no turn. A page
+with nothing to write ends it the same way, so no cursor is written while such an
+erasure runs. The keys of a page's rows are written to the namespace's fence row in one
+write before its first insert, and cleared at the end of the turn. The row names each
+item, asserter and relation once, with the two key numbers of each of its links, about
+45 bytes a link. A turn cut between an insert and its check, by a failed statement or a
+stopped process, leaves them there, and the namespace's next turn, an attempt in the
+same pass included, first deletes the rows of those keys whose link is gone.
 
 **Cursors.** The worker keeps a namespace's cursor and its fence in two
 `loom.code_index_state` rows of the state namespace `link_target_check`, keyed by the
@@ -2704,8 +2724,8 @@ source's item is a write of the item, which derives it again from the rewritten 
 a link only the removed turns stated is tombstoned. Its `speaker.purge_versions` purge
 then reaches the tables as any privacy purge does (below): a removed document's rows go
 from all nine, and below each rewritten head the keys its owner no longer asserts. The
-person's link ends, aliases, person facet values and
-`person:` assertions go in a `user_id` erasure of the person.
+person's link ends, aliases, person facet values and `person:` assertions go in a
+`user_id` erasure of the person.
 
 Both erasures of a person also run the entity step (`entity.erase_person` in a user
 saga, `speaker.entities` in a speaker saga; `server/erasure/store/steps_entities.py`),
@@ -2721,8 +2741,8 @@ both alias tables. Its reach is every namespace of the org for a user erasure an
 speaker erasure an org admin confirmed, and the stored scope's namespaces and included
 mirrors for one a namespace admin confirmed. These rows carry `user_id` `-`, so no user
 predicate of the census matches them: the step counts what it left before it deletes the
-records, and a speaker erasure's residue plans again and counts them. The step binds no legal hold: a
-held document's mention links of the person go too.
+records, and a speaker erasure's residue plans again and counts them. The step binds no
+legal hold: a held document's mention links of the person go too.
 
 A legal hold keeps a held owner's rows. A link, check or alias row belongs to the item
 that asserts it, so its hold kind is `owner_doc`, which names the row by
@@ -2873,6 +2893,14 @@ answer as `NotAppliedError` naming `links`, and an HTTP or MCP caller sees `link
 A build that predates the search filters names `linked_to` and `not_linked` in
 `ignored_args` and searches unfiltered; a cursor or a parked page of a filtered search
 crosses the builds as [rolling upgrades](rolling-upgrades.md) states.
+
+A build that does not expand a later page of a `search.query` listing by date serves
+that page without `linked` and without a `links_expand` leg. The page's `next` that
+this build names carries the first call's `expand`, which the older build accepts on a
+page and does not use. The `next` that the older build names carries no `expand`: this
+build still expands the page under the stored call's `expand`, but a reply budget that
+sheds a hit's linked items there names a `knowledge.get` with every relation at the
+default authority. The page after it carries `expand` again. Nothing is stored.
 
 The extractors' serving state is computed at each read and never stored, so builds that
 compute it differently answer differently while both serve. A build that predates

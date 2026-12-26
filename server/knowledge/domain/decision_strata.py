@@ -18,10 +18,12 @@ second mined decision on it is a split, counted wrong for precision. Gold on an 
 the `items` given counts nowhere and still joins its group, so two items a run scores join
 through one it does not load.
 
-Gold that no person checked, which `match` and `figures` take as `unchecked`, is evidence
-neither way: it counts in no recall figure, a mined decision whose quotes state only such
-gold counts in no precision or lineage figure, one whose quotes also state checked gold
-pairs with that first, and an item whose quotes state only such gold joins no lineage pair.
+Gold that `match` and `figures` take as `unchecked` is evidence neither way, because no
+person checked it or because its `same_as` names an item whose gold is not settled, so
+what it relates is not known: it counts in no recall figure, a mined decision whose quotes
+state only such gold counts in no precision or lineage figure, one whose quotes also state
+checked gold pairs with that first, and an item whose quotes state only such gold joins no
+lineage pair.
 `origin_problems` leaves out the gold it is passed as `unchecked`; `check_gold` passes none,
 so a set's coverage counts every gold decision.
 """
@@ -32,16 +34,19 @@ import hashlib
 import json
 import re
 import unicodedata
+from bisect import bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from itertools import combinations
-from typing import Any, Final, Literal, NamedTuple
+from typing import Any, Final, Literal, NamedTuple, cast
 
 from server.core.decision_origins import STRATUM_ORIGINS
-from server.knowledge.domain.discussion import normalize_name
+from server.knowledge.domain import hidden_text
+from server.knowledge.domain.discussion import Turn, TurnMap, normalize_name
+from server.memory.domain.review_state import ReviewOutcome
 from server.tracker.domain.test_signal import wilson_interval
 
 Origin = Literal["meeting", "chat", "email", "issue", "document"]  # == STRATUM_ORIGINS
@@ -572,12 +577,12 @@ def _people(
 ) -> None:
     """Attribution of one paired mined decision: precision under its origin against any gold
     decision it pairs with, owner recall under each gold decision's item origin."""
-    for key, stated, field in (
+    for key, stated, role in (
         ("maker_precision", m.maker, "maker"),
         ("owner_precision", m.owner, "owner"),
     ):
         if stated:
-            named = [person(g.item, s) for g in golds if (s := getattr(g, field)) is not None]
+            named = [person(g.item, s) for g in golds if (s := getattr(g, role)) is not None]
             t.add((m.origin,), key, any(same_person(n, stated) for n in named))
     if m.due is not None:
         t.add((m.origin,), "due_precision", any(g.due == m.due for g in golds))
@@ -636,11 +641,12 @@ def figures(
     """Every figure per origin (each of `STRATUM_ORIGINS`): precision figures under a mined
     decision's origin, recall figures under a gold decision's item origin, lineage figures
     under each item's origin. `person(item_id, span)` names the person a gold span names: a
-    whole turn's speaker, else the span's text. `unchecked` holds the refs of gold no person
-    checked: they count in no recall figure, attribution reads only checked gold, a mined
-    decision whose quotes state only unchecked gold counts in no precision or lineage figure,
-    and an item whose quotes state only unchecked gold joins no lineage pair. Gold on an item
-    outside `items` counts in no figure and still joins its group."""
+    whole turn's speaker, else the span's text. `unchecked` holds the refs of gold that is
+    evidence neither way, because no person checked it or its `same_as` is unresolved: they
+    count in no recall figure, attribution reads only checked gold, a mined decision whose
+    quotes state only unchecked gold counts in no precision or lineage figure, and an item
+    whose quotes state only unchecked gold joins no lineage pair. Gold on an item outside
+    `items` counts in no figure and still joins its group."""
     t = _Tally()
     skip = frozenset(unchecked)
     by_item = _by_item(items, gold)
@@ -679,12 +685,18 @@ def _state(f: Figure, min_n: int) -> FigureState:
     return "pass" if measured >= GATE[f.key] else "fail"
 
 
-def gate(figs: Mapping[str, Figure], *, min_n: int = 0) -> dict[str, Figure]:
-    """Each figure with its state: `too_few` below `min_n` items (0 included, only when
-    `min_n` is above 0), then over no items `not_measured` for an attribution or lineage
-    precision and `fail` for decision precision and a recall figure, then the comparison
-    with `GATE`."""
-    return {key: replace(f, state=_state(f, min_n)) for key, f in figs.items()}
+def gate(
+    figs: Mapping[str, Figure], *, min_n: int = 0, unmeasured: Collection[str] = ()
+) -> dict[str, Figure]:
+    """Each figure with its state: `not_measured` for a key of `unmeasured`, which nothing
+    measures yet, whatever its items; else `too_few` below `min_n` items (0 included, only
+    when `min_n` is above 0), then over no items `not_measured` for an attribution or
+    lineage precision and `fail` for decision precision and a recall figure, then the
+    comparison with `GATE`."""
+    return {
+        key: replace(f, state="not_measured" if key in unmeasured else _state(f, min_n))
+        for key, f in figs.items()
+    }
 
 
 def passes(figs: Mapping[str, Figure]) -> bool:
@@ -725,11 +737,13 @@ def same_person(a: str, b: str) -> bool:
 TASK_DAYS: Final = 180
 # not a setting: the documents linked to one sampled document that join its set
 LINKED_MAX: Final = 3
-# not a setting: the widest item-time window a rule takes, and the one it takes by default
+# not a setting: the widest item-time window a rule takes, a bound the wire states
 WINDOW_DAYS_MAX: Final = 366
+# not a setting: the window a rule takes when the request sends no `since`, which the wire
+# field and the decision strata page state; a caller that wants another one sends `since`
 WINDOW_DAYS_DEFAULT: Final = 90
-# The largest seed: a JSON client that reads every number as a double still holds it
-# exactly, so a seed read back from a task draws the same items again.
+# not a setting: the largest seed the wire takes. A JSON client that reads every number as
+# a double still holds it exactly, so a seed read back from a task draws the same items again.
 SEED_MAX: Final = 2**53 - 1
 # The metadata keys a document's origin is read from (`lineage.origin_of`): the draw selects
 # these values alone and maps them to an origin, and a unit test checks every metadata case
@@ -815,3 +829,620 @@ def sampled_id(task_id: str, kind: str, namespace: str, key: str) -> str:
     two items of a task share one."""
     digest = hashlib.sha256("\0".join((task_id, kind, namespace, key)).encode()).hexdigest()
     return digest[:32]
+
+
+# --- a deployment stratum's labels ----------------------------------------------------------
+
+# not a setting: the labellers a set seats, by its kind. A labelling set seats a third, who
+# adjudicates, while one of its items has two labels that disagree.
+SEATS: Final[Mapping[str, int]] = {"labelling": 2, "precision": 1}
+LabelState = Literal["claimed", "labelled", "agreed", "needs_adjudication", "adjudicated"]
+# A claim row's state: the set held to label it (or review it), held to adjudicate it, or
+# given back. A holder keeps the role they claimed with, so one who has seen both labels
+# to adjudicate them never takes a labeller's seat.
+ClaimState = Literal["held", "adjudicating", "released"]
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimRow:
+    """A labeller's newest claim row on one item of a set."""
+
+    labeller: str
+    state: ClaimState
+    ts: datetime
+
+    @classmethod
+    def of(cls, row: Mapping[str, Any]) -> ClaimRow:
+        """The claim a table row holds: its `labeller`, `state` and `ts`."""
+        return cls(str(row["labeller"]), row["state"], row["ts"])
+
+
+@dataclass(frozen=True, slots=True)
+class Label:
+    """A labeller's gold decisions for one item, or the item's adjudication, at its version
+    (1 for the first, one more for each replacement)."""
+
+    version: int
+    decisions: tuple[GoldDecision, ...]
+
+
+def label_to_json(label: Label) -> str:
+    """A label row's body: its version and its gold decisions, references only."""
+    return json.dumps(
+        {"version": label.version, "decisions": [gold_to_json(g) for g in label.decisions]},
+        separators=(",", ":"),
+    )
+
+
+def label_from_json(body: str) -> Label:
+    """A label row's body as `label_to_json` wrote it."""
+    raw = json.loads(body)
+    return Label(int(raw["version"]), tuple(gold_from_json(g) for g in raw["decisions"]))
+
+
+def holders(claims: Iterable[ClaimRow], *, role: ClaimState | None = None) -> tuple[str, ...]:
+    """The labellers whose newest claim row in the set holds it, or holds it in `role`
+    (`held` or `adjudicating`), in the order they claimed it: by their earliest row, then
+    by labeller. A release written in the same instant as a hold wins."""
+    first: dict[str, datetime] = {}
+    newest: dict[str, tuple[datetime, bool, str]] = {}  # labeller -> (ts, released, state)
+    for c in claims:
+        first[c.labeller] = min(c.ts, first.get(c.labeller, c.ts))
+        # a release sorts after a hold of the same instant
+        mark = (c.ts, c.state == "released", c.state)
+        newest[c.labeller] = max(mark, newest.get(c.labeller, mark))
+    held = (
+        who
+        for who, (_, released, state) in newest.items()
+        if not released and role in (None, state)
+    )
+    return tuple(sorted(held, key=lambda who: (first[who], who)))
+
+
+def claimants(claims: Iterable[ClaimRow], *, kind: str, disputed: bool = False) -> tuple[str, ...]:
+    """The set's seated labellers: the first `SEATS[kind]` holders that claimed it to
+    label (or review) it, then, while one of a labelling set's items is `disputed` and
+    both its labellers are seated, the first that claimed it to adjudicate. A holder past
+    them has no effective claim, and their labels count for nothing."""
+    rows = list(claims)
+    seated = holders(rows, role="held")[: SEATS[kind]]
+    if disputed and kind == "labelling" and len(seated) == SEATS[kind]:
+        return seated + holders(rows, role="adjudicating")[:1]
+    return seated
+
+
+def effective_labels(seated: Sequence[str], labels: Mapping[str, Label]) -> list[tuple[str, Label]]:
+    """The labels of an item by the set's two labellers, in their seat order: a third seat
+    adjudicates and labels nothing."""
+    return [(who, labels[who]) for who in seated[: SEATS["labelling"]] if who in labels]
+
+
+# --- a set's rows --------------------------------------------------------------------------
+
+Address = tuple[str, str]  # (item_namespace, source_uri): where an item's document is stored
+# What a sampled document that moved from under its pinned revision needs (`SetRows.moved`).
+Moved = Literal["", "pinned_again", "drifted"]
+
+
+def item_address(row: Mapping[str, Any]) -> Address:
+    return str(row["item_namespace"]), str(row["source_uri"])
+
+
+def nobody(item: str, span: Span) -> str:
+    """A `person` that names no one, where no name is read."""
+    return ""
+
+
+def turns_of(turn_map: TurnMap | None) -> Sequence[Turn] | None:
+    return turn_map.turns if turn_map is not None else None
+
+
+@dataclass(slots=True)
+class SetRows:
+    """One set's rows: its items, and every claim, label and adjudication on them."""
+
+    set_id: str
+    kind: str
+    items: dict[str, dict[str, Any]] = field(default_factory=dict)
+    claims: list[ClaimRow] = field(default_factory=list)
+    # item id -> labeller -> their label, and their adjudication
+    labels: dict[str, dict[str, Label]] = field(default_factory=lambda: defaultdict(dict))
+    adjudications: dict[str, dict[str, Label]] = field(default_factory=lambda: defaultdict(dict))
+    # item id -> the labeller and the revision of each label and adjudication row on it
+    marked: dict[str, list[tuple[str, int]]] = field(default_factory=lambda: defaultdict(list))
+
+    def holds(self, labeller: str) -> bool:
+        return labeller in holders(self.claims)
+
+    def ordered(self) -> list[dict[str, Any]]:
+        """The items, the sampled document first, then by id."""
+        return [self.items[i] for i in sorted(self.items, key=lambda i: (i != self.set_id, i))]
+
+    def moved(self, item_id: str, live: int) -> Moved:
+        """What a sampled document needs with its document live at revision `live` (0 for
+        none): `drifted` once a holder of the set labelled or adjudicated it, if it moved
+        past its pinned revision or a holder marked it at another revision (a label written
+        while another call pinned it again); `pinned_again` when it moved past it while no
+        holder marked it; '' otherwise, for an item marked drifted already, and for a
+        sampled decision, which keeps the revision it was mined from."""
+        row = self.items[item_id]
+        if self.kind == "precision" or row["state"] == "drifted":
+            return ""
+        pinned = int(row["revision"])
+        held = set(holders(self.claims))
+        marked = {revision for who, revision in self.marked.get(item_id, ()) if who in held}
+        if marked and (live > pinned or marked != {pinned}):
+            return "drifted"
+        return "pinned_again" if live > pinned else ""
+
+
+def set_rows(rows: Iterable[dict[str, Any]]) -> dict[str, SetRows]:
+    """Item, claim, label and adjudication rows (each with its `ts`) by their set; an item
+    row is kept as the row itself."""
+    sets: dict[str, SetRows] = {}
+    for r in rows:
+        set_id, item_id, who = str(r["set_id"]), str(r["item_id"]), str(r["labeller"])
+        if (s := sets.get(set_id)) is None:
+            s = sets[set_id] = SetRows(set_id, str(r["item_kind"]))
+        match r["row_kind"]:
+            case "item":
+                s.items[item_id] = r
+            case "claim":
+                s.claims.append(ClaimRow.of(r))
+            case "label":
+                s.labels[item_id][who] = label_from_json(str(r["body"]))
+                s.marked[item_id].append((who, int(r["revision"])))
+            case "adjudication":
+                s.adjudications[item_id][who] = label_from_json(str(r["body"]))
+                s.marked[item_id].append((who, int(r["revision"])))
+    return sets
+
+
+def _same_named(
+    x: GoldDecision,
+    a: Span | None,
+    y: GoldDecision,
+    b: Span | None,
+    person: Callable[[str, Span], str],
+) -> bool:
+    """Both name no one, or the same span, or spans naming the same person."""
+    if a is None or b is None:
+        return a is b
+    return a == b or same_person(person(x.item, a), person(y.item, b))
+
+
+def _same_decision(x: GoldDecision, y: GoldDecision, person: Callable[[str, Span], str]) -> bool:
+    """`x` and `y` may pair: their support overlaps, and they state the same due date,
+    point to the same other items and name the same decision maker and owner. The people
+    are compared last, so `person` is asked only for a pair that agrees on the rest."""
+    return (
+        any(s.overlaps(t) for s in x.support for t in y.support)
+        and x.due == y.due
+        and {p.item for p in x.same_as} == {p.item for p in y.same_as}
+        and _same_named(x, x.maker, y, y.maker, person)
+        and _same_named(x, x.owner, y, y.owner, person)
+    )
+
+
+def _pairable(
+    a: Sequence[GoldDecision], b: Sequence[GoldDecision], person: Callable[[str, Span], str]
+) -> list[list[int]]:
+    """For each decision of `a`, the decisions of `b` it may pair with, every pair checked."""
+    return [[j for j, y in enumerate(b) if _same_decision(x, y, person)] for x in a]
+
+
+def _pairs_all(edges: Sequence[Sequence[int]], n: int) -> bool:
+    """A one-to-one pairing takes every decision of `a` to one of the `n` of `b` (augmenting
+    paths; both lists hold at most 50 decisions)."""
+    paired: list[int] = [-1] * n  # b's decision -> a's decision paired with it
+
+    def augment(i: int, seen: set[int]) -> bool:
+        for j in edges[i]:
+            if j not in seen:
+                seen.add(j)
+                if paired[j] < 0 or augment(paired[j], seen):
+                    paired[j] = i
+                    return True
+        return False
+
+    return all(augment(i, set()) for i in range(len(edges)))
+
+
+def agree(
+    a: Sequence[GoldDecision], b: Sequence[GoldDecision], *, person: Callable[[str, Span], str]
+) -> bool:
+    """Two labels of one item state the same decisions: a one-to-one pairing by support
+    overlap covers every decision of both, and each pair names the same decision maker
+    and owner (`same_person` over `person(item, span)`, or neither), the same due date and
+    same-decision pointers to the same items. Two labels of no decision agree."""
+    return len(a) == len(b) and _pairs_all(_pairable(a, b, person), len(b))
+
+
+def compared_people(a: Sequence[GoldDecision], b: Sequence[GoldDecision]) -> set[tuple[str, Span]]:
+    """Every `(item, span)` that `agree(a, b, ...)` may ask `person` to name, so a caller
+    reads the names of those alone; none when the labels mark the same people's spans."""
+    asked: set[tuple[str, Span]] = set()
+
+    def anyone(item: str, span: Span) -> str:
+        asked.add((item, span))
+        return "anyone"  # one name `same_person` matches, so every later check is reached
+
+    if len(a) == len(b):
+        _pairable(a, b, anyone)
+    return asked
+
+
+def disputed(effective: Sequence[tuple[str, Label]], *, person: Callable[[str, Span], str]) -> bool:
+    """The item's two labels disagree, so the set seats a third to adjudicate it."""
+    return len(effective) == 2 and not agree(
+        effective[0][1].decisions, effective[1][1].decisions, person=person
+    )
+
+
+def settled_gold(
+    effective: Sequence[tuple[str, Label]],
+    adjudication: Label | None,
+    *,
+    person: Callable[[str, Span], str],
+) -> tuple[GoldDecision, ...] | None:
+    """An item's gold: its adjudication by the seated third when there is one; else the
+    first of two labels that agree; else none."""
+    if adjudication is not None:
+        return adjudication.decisions
+    if len(effective) == 2 and not disputed(effective, person=person):
+        return effective[0][1].decisions
+    return None
+
+
+def label_state(
+    caller: str,
+    effective: Sequence[tuple[str, Label]],
+    *,
+    agreed: bool,
+    adjudicated: bool,
+) -> LabelState:
+    """Where an item of a labelling set stands for `caller`: with two labels, `agreed`, or
+    `adjudicated`, or else `needs_adjudication`; with fewer, `labelled` once the caller's
+    own label is in, else `claimed`."""
+    if len(effective) == 2:
+        if agreed:
+            return "agreed"
+        return "adjudicated" if adjudicated else "needs_adjudication"
+    return "labelled" if any(who == caller for who, _ in effective) else "claimed"
+
+
+def progress_counts(marks: Iterable[Mapping[str, Any]]) -> dict[str, tuple[int, int, int]]:
+    """Per origin, from a task's claim, label and adjudication rows (`row_kind`, `item_id`,
+    `set_id`, `origin`, `item_kind`, `labeller`, `state`, `ts`): the items a seated
+    labeller holds, the items both labellers labelled, and the items their set's
+    adjudicator wrote an adjudication of. An adjudication counts once written, even after
+    the item's two labels agree again: telling would read every label and its names."""
+    claims: dict[str, list[ClaimRow]] = defaultdict(list)
+    kind: dict[str, str] = {}
+    items: dict[str, dict[str, str]] = defaultdict(dict)  # set -> item -> origin
+    marked: dict[tuple[str, str], set[str]] = defaultdict(set)  # (row kind, item) -> labellers
+    for r in marks:
+        set_id, item_id = str(r["set_id"]), str(r["item_id"])
+        kind[set_id] = str(r["item_kind"])
+        items[set_id][item_id] = str(r["origin"])
+        if r["row_kind"] == "claim":
+            claims[set_id].append(ClaimRow.of(r))
+        else:
+            marked[(str(r["row_kind"]), item_id)].add(str(r["labeller"]))
+    counts: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
+    for set_id, rows in claims.items():
+        seats = claimants(rows, kind=kind[set_id], disputed=True)  # with the adjudicator's
+        if not seats:
+            continue
+        labellers, third = seats[: SEATS[kind[set_id]]], seats[SEATS[kind[set_id]] :]
+        for item_id, origin in items[set_id].items():
+            c = counts[origin]
+            c[0] += 1
+            c[1] += len(labellers) == 2 and set(labellers) <= marked[("label", item_id)]
+            c[2] += bool(third) and third[0] in marked[("adjudication", item_id)]
+    return {origin: (c[0], c[1], c[2]) for origin, c in counts.items()}
+
+
+@dataclass(frozen=True, slots=True)
+class ItemText:
+    """An item's text as its spans count it: `served`, the text a read serves, without
+    the passages it leaves out, for a span of the whole text; `blanked`, the stored text
+    with those passages read as blanks, for a span in a turn, whose turn map's offsets
+    index the stored text. Both '' for a document gone, a copy the reads withhold, or a
+    document now at another revision than the one read for."""
+
+    served: str = ""
+    blanked: str = ""
+
+    def of(self, span: Span) -> str:
+        """The text `span` counts characters of."""
+        return self.blanked if span.turn else self.served
+
+
+NO_TEXT: Final = ItemText()
+
+
+def item_text(content: str, hidden_json: str, visible: Collection[str]) -> ItemText:
+    """A stored revision's text `content` as its spans count it, by its hidden passages
+    (`hidden_json`) and those a person shows (`visible`), as `hidden_text.served` reads
+    them."""
+    served = hidden_text.served(content, hidden_json, visible)
+    return ItemText(served.text, hidden_text.blank_ranges(content, served.cuts))
+
+
+def hides_passages(hidden_json: str) -> bool:
+    """Whether a revision's hidden spans list a detected passage (`hidden_text.DETECTED`),
+    which reads leave out while no person shows it. The miner stores the quotes of a
+    revision a read cut without offsets, and a span of its whole text counts the text a
+    read serves where a located quote counts the stored one: no gold of it is scored
+    against the mined. A list that does not parse lists no span here, as reads find none
+    in it (`hidden_text.served` serves the stored text), so a report scores it. The draw's
+    term (`documents.holds_hidden_sql`) reads each element's reason instead and can leave
+    such a document out, which only takes another in its place."""
+    return any(s.reason in hidden_text.DETECTED for s in hidden_text.spans_of(hidden_json))
+
+
+def person_named(span: Span, text: str, turns: Sequence[Turn] | None) -> str:
+    """Who a gold span names in its item: a whole turn's speaker, else the span's text,
+    counted in its turn's own text (in the item's whole text at turn 0). '' for a span
+    the item does not hold."""
+    if span.turn == 0:
+        return text[span.start : span.end]
+    if not turns or span.turn > len(turns):
+        return ""
+    turn = turns[span.turn - 1]
+    if span.whole_turn:
+        return turn.speaker
+    start = turn.char_start + span.start
+    return text[start : min(turn.char_start + span.end, turn.char_end)]
+
+
+def label_item(
+    item_id: str,
+    *,
+    origin: str,
+    set_id: str,
+    scope: str,
+    turns: Sequence[Turn] | None,
+    text_chars: int,
+) -> Item:
+    """A sampled item as `check_gold` reads it: its turns' lengths from its turn map, or
+    its whole text's length when it has none."""
+    chars = tuple(t.char_end - t.char_start for t in turns) if turns else (text_chars,)
+    return Item(item_id, cast(Origin, origin), set_id, scope, chars, bool(turns))
+
+
+# --- a deployment stratum's report ----------------------------------------------------------
+
+# not a setting: the fewest items a deployment figure counts before it is compared with the
+# gate. Over fewer, none included, it reads `too_few` and never raises the alert, so a fresh
+# task raises nothing.
+ALERT_MIN_N: Final = 30
+# The figures each half of a deployment stratum gives. Precision comes from the reviewed
+# precision sample alone: a labelled document's mined decisions are not a random sample of
+# mined decisions. Recall comes from the labelled documents' settled gold, lineage from the
+# sets whose every item has it.
+REVIEWED_KEYS: Final = ("decision_precision", "maker_precision", "owner_precision", "due_precision")
+LABELLED_KEYS: Final = ("decision_recall", "owner_recall")
+LINEAGE_KEYS: Final = ("lineage_precision", "lineage_recall")
+SOURCE_KEYS: Final = ("decision_precision", "decision_recall")
+# A precision item's people fields, as its body names them, each with its figure.
+PEOPLE_PRECISION: Final[Mapping[str, str]] = {
+    "maker": "maker_precision",
+    "owner": "owner_precision",
+    "due": "due_precision",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Reviewed:
+    """A sampled mined decision as a person's standing review leaves it."""
+
+    origin: str
+    source: str  # the source of the item it was first said in
+    outcome: ReviewOutcome
+    stated: frozenset[str] = frozenset()  # the people fields its mined version stated
+    corrected: frozenset[str] = frozenset()  # of them, those a person's correction changed
+
+
+def precision_figures(
+    reviewed: Iterable[Reviewed], *, checked: Collection[str]
+) -> dict[str, dict[str, Figure]]:
+    """The precision sample's figures per origin of `STRATUM_ORIGINS` (`REVIEWED_KEYS`):
+    decision precision, correct / (correct + wrong), and each people field's precision over
+    the correct decisions whose mined version stated it, kept / (kept + corrected). A people
+    field outside `checked`, which no review can correct, counts nothing; a pending decision
+    counts nowhere."""
+    t = _Tally()
+    for r in reviewed:
+        if r.outcome == "pending":
+            continue
+        t.add((r.origin,), "decision_precision", r.outcome == "correct")
+        if r.outcome == "correct":
+            for name in r.stated:
+                if name in checked:
+                    t.add((r.origin,), PEOPLE_PRECISION[name], name not in r.corrected)
+    return {o: {k: figs[k] for k in REVIEWED_KEYS} for o, figs in t.figures().items()}
+
+
+def report_figures(
+    reviewed: Iterable[Reviewed],
+    labelled: Mapping[str, Mapping[str, Figure]],
+    lineage: Mapping[str, Mapping[str, Figure]],
+    origins: Sequence[str],
+    *,
+    checked: Collection[str],
+) -> dict[str, dict[str, Figure]]:
+    """Per origin of `origins`, every figure from the half that measures it, in
+    `FIGURE_KEYS` order, gated with `ALERT_MIN_N`: the precision figures of `reviewed`
+    (`precision_figures`), and the recall and lineage figures of `labelled` and `lineage`.
+    A people field outside `checked`, which no review can correct, reads `not_measured`
+    whatever its items, so it never fails."""
+    half = {
+        **dict.fromkeys(REVIEWED_KEYS, precision_figures(reviewed, checked=checked)),
+        **dict.fromkeys(LABELLED_KEYS, labelled),
+        **dict.fromkeys(LINEAGE_KEYS, lineage),
+    }
+    unmeasured = {k for name, k in PEOPLE_PRECISION.items() if name not in checked}
+    return {
+        o: gate({k: half[k][o][k] for k in FIGURE_KEYS}, min_n=ALERT_MIN_N, unmeasured=unmeasured)
+        for o in origins
+    }
+
+
+def below_gate(figures_by_origin: Mapping[str, Mapping[str, Figure]]) -> list[str]:
+    """The origins with a figure that fails the gate, in their order."""
+    return [
+        o for o, figs in figures_by_origin.items() if any(f.state == "fail" for f in figs.values())
+    ]
+
+
+def source_figures(
+    reviewed: Iterable[Reviewed], recalled: Iterable[tuple[str, bool]]
+) -> dict[str, dict[str, Figure]]:
+    """Decision precision per source a reviewed decision was first said in, and decision
+    recall per source of a settled gold decision's document (`recalled`: its source and
+    whether a mined decision pairs with it), each gated with `ALERT_MIN_N`, by source
+    name."""
+    counts: dict[str, dict[str, list[int]]] = defaultdict(
+        lambda: {key: [0, 0] for key in SOURCE_KEYS}
+    )
+    for r in reviewed:
+        if r.outcome != "pending":
+            cell = counts[r.source]["decision_precision"]
+            cell[0] += r.outcome == "correct"
+            cell[1] += 1
+    for source, hit in recalled:
+        cell = counts[source]["decision_recall"]
+        cell[0] += hit
+        cell[1] += 1
+    return {
+        source: gate({k: figure(k, h, n) for k, (h, n) in keys.items()}, min_n=ALERT_MIN_N)
+        for source, keys in sorted(counts.items())
+    }
+
+
+def recall_people(
+    gold: Sequence[GoldDecision], mined: Sequence[MinedDecision], m: Matching
+) -> set[tuple[str, Span]]:
+    """Every `(item, span)` that the recall figures of `figures(items, gold, mined, m,
+    ...)` ask `person` to name: the owner of each gold decision of `gold` paired with a
+    mined decision that states an owner. `m.pairs` may name gold left out of `gold`, the
+    unchecked gold of its unit, whose owner no figure reads. A caller that keeps no
+    precision figure of `figures` reads the names of those alone."""
+    owning = {d.id for d in mined if d.owner}
+    refs = {g.ref: g for g in gold}
+    return {
+        (g.item, owner)
+        for mined_id, ref in m.pairs
+        if mined_id in owning
+        and (g := refs.get(ref)) is not None
+        and (owner := g.owner) is not None
+    }
+
+
+def settling_people(
+    claims: Sequence[ClaimRow], labels: Mapping[str, Mapping[str, Label]]
+) -> set[tuple[str, Span]]:
+    """Every `(item, span)` that `settled_set(claims, labels, ...)` may ask `person` to
+    name, so a caller reads the names of those alone."""
+    seated = claimants(claims, kind="labelling")
+    asked: set[tuple[str, Span]] = set()
+    for by in labels.values():
+        effective = effective_labels(seated, by)
+        if len(effective) == 2:
+            asked |= compared_people(effective[0][1].decisions, effective[1][1].decisions)
+    return asked
+
+
+def settling_items(
+    claims: Sequence[ClaimRow],
+    labels: Mapping[str, Mapping[str, Label]],
+    adjudications: Mapping[str, Mapping[str, Label]],
+) -> set[str]:
+    """The items of one labelling set that `settled_set(claims, labels, adjudications,
+    ...)` may give gold: those both its labellers labelled, and those its third holder
+    adjudicated."""
+    seated = claimants(claims, kind="labelling", disputed=True)
+    out = {item for item, by in labels.items() if len(effective_labels(seated, by)) == 2}
+    if len(seated) > SEATS["labelling"]:
+        out |= {item for item, by in adjudications.items() if seated[-1] in by}
+    return out
+
+
+def settled_set(
+    claims: Sequence[ClaimRow],
+    labels: Mapping[str, Mapping[str, Label]],
+    adjudications: Mapping[str, Mapping[str, Label]],
+    *,
+    person: Callable[[str, Span], str],
+) -> dict[str, tuple[GoldDecision, ...]]:
+    """The settled gold of each item of one labelling set that has it (`settled_gold`):
+    its adjudication by the set's seated third, else the first of its two labellers'
+    labels when they agree. `labels` and `adjudications` map each item to its labels by
+    labeller."""
+    seated = claimants(claims, kind="labelling")
+    pairs = {item: effective_labels(seated, by) for item, by in labels.items()}
+    if any(disputed(effective, person=person) for effective in pairs.values()):
+        seated = claimants(claims, kind="labelling", disputed=True)
+    third = seated[2] if len(seated) > 2 else ""
+    out: dict[str, tuple[GoldDecision, ...]] = {}
+    for item in sorted(labels.keys() | adjudications.keys()):
+        adjudication = adjudications.get(item, {}).get(third) if third else None
+        gold = settled_gold(pairs.get(item, []), adjudication, person=person)
+        if gold is not None:
+            out[item] = gold
+    return out
+
+
+def revision_span(turns: Sequence[Turn] | None, char_start: int, char_end: int) -> Span | None:
+    """A lineage quote's offsets, which count in the whole text of its revision, as a span
+    of the item's own turns: within the turn holding `char_start`, clipped at that turn's
+    end, or of the whole text for an item with no turn map (turn 0). None for an empty
+    range or a start no turn holds."""
+    if not 0 <= char_start < char_end:
+        return None
+    if not turns:
+        return Span(0, char_start, char_end)
+    i = bisect_right(turns, char_start, key=lambda t: t.char_start) - 1
+    if i < 0 or char_start >= turns[i].char_end:
+        return None
+    turn = turns[i]
+    return Span(
+        turn.turn_id, char_start - turn.char_start, min(char_end, turn.char_end) - turn.char_start
+    )
+
+
+def figure_to_json(f: Figure) -> dict[str, Any]:
+    """A figure as a report stores and answers it: its counts, its value as computed, its
+    interval as `ci_low` and `ci_high`, and its state. The public stratum's results
+    (`bench/decision_strata.py`) store a figure in another shape: the interval as one `ci`
+    pair and the value rounded to four places."""
+    low, high = f.ci if f.ci is not None else (None, None)
+    return {
+        "hits": f.hits,
+        "n": f.n,
+        "value": f.value,
+        "ci_low": low,
+        "ci_high": high,
+        "state": f.state,
+    }
+
+
+def report_to_json(
+    figures_by_origin: Mapping[str, Mapping[str, Figure]],
+    by_source: Mapping[str, Mapping[str, Figure]],
+    below: Sequence[str],
+) -> str:
+    """A report row's body: every figure per origin and per source, and `below`, the
+    origins below the gate, which the alert's gauge reads."""
+
+    def side(figs: Mapping[str, Mapping[str, Figure]]) -> dict[str, dict[str, Any]]:
+        return {
+            name: {k: figure_to_json(f) for k, f in keyed.items()} for name, keyed in figs.items()
+        }
+
+    return json.dumps(
+        {"figures": side(figures_by_origin), "by_source": side(by_source), "below": list(below)},
+        separators=(",", ":"),
+    )

@@ -401,9 +401,11 @@ its latest leg gave them, logged, and counted in `loom.live.breaker_transitions`
 
 A leg runs inside a span named after it, `live <operation>`, `live search <source>` or
 `live adhoc <source>` for an ad hoc statement, with `loom.live.engine`,
-`loom.live.registration` and `loom.live.outcome`. When the span is recorded, the runner
-gets its W3C `traceparent` to send upstream; under private work there is no span and no
-`traceparent`.
+`loom.live.registration` and `loom.live.outcome`. That span is the child of a `live.leg`
+root (`loom.root=live_leg`, `loom.live.kind`), which starts a trace of its own and links
+to the caller's span; neither span is forwarded to Langfuse. When the span is recorded,
+the runner gets its W3C `traceparent` to send upstream; under private work there is no
+span and no `traceparent`.
 
 Each leg leaves one `live.leg` audit row (`live.service_run` for Loom's own legs). Its
 actor is the caller's writer actor, and `system:live` for Loom's own legs and for a run
@@ -602,10 +604,10 @@ An assistant answer calls `live.query` as any caller does, under its answer toke
 on each namespace of its set, so each leg's reach is the asker's within that set. It
 offers the operations its catalogue's registration cards list for that token, of each
 source that serves now, so it offers none whose every call this broker would refuse. The
-answer checks each request before it sends it (named operations of the set only, calls or
-a page read of a stored result and never both, each call one tool call of its budget, at
-most `live_query_max_calls` calls a request) and sends `deadline_ms` so a request never
-waits past the answer's wrap-up threshold (`assistant_wrap_up_share` of
+answer checks each request before it sends it (named operations and ad hoc SQL of the set
+only, calls or a page read of a stored result and never both, each call one tool call of
+its budget, at most `live_query_max_calls` calls a request) and sends `deadline_ms` so a
+request never waits past the answer's wrap-up threshold (`assistant_wrap_up_share` of
 `assistant_answer_ttl_s`). It cites a call by the start of the call's `receipt.digest`,
 and each call's leg joins the answer's coverage
 ([assistant design](assistant.md#live-operations)).
