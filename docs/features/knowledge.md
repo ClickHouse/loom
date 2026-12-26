@@ -947,7 +947,7 @@ costs more per pass than one folder holding them.
 | `notion` | `page`, `database`    | `id`, 32 hex digits with or without dashes (stored dashed, lower case)                              | the page and its child pages; the database's pages                                                              |
 | `notion` | `workspace`           | none                                                                                                | every page and data-source row shared with the integration ([workspace](#a-page-stores-workspace))              |
 | `notion` | `exclude_data_source` | `id`, a data source's id or a link to it (stored dashed, lower case)                                | beside a `workspace` item: none of the data source's rows                                                       |
-| `notion` | `exclude_creator`     | `id`, a person's or an integration's id                                                             | beside a `workspace` item: no page that person or integration created, nor any page under one                   |
+| `notion` | `exclude_creator`     | `id`, a person's or an integration's id                                                             | beside a `workspace` item: no page, database or data source they created, nor any page under one                |
 | `linear` | `project`             | `id` (a project UUID) or `slug_id` (the 12 hex characters a project link ends with)                 | the project's documents                                                                                         |
 | `linear` | `team`                | `id` (a team UUID) or `key` (`ENG`), optionally `include`                                           | the team's issues and the data sets `include` names                                                             |
 | `linear` | `workspace`           | optionally `include`                                                                                | every team the key sees                                                                                         |
@@ -4167,8 +4167,7 @@ another address) before such re-reads, so a pass bound spent on them delays no e
 stored copy whose revision has no [turn map](#who-wrote-each-part-of-a-page), written by
 a build that kept none or one whose map's write failed after the copy, is read and
 written again at its unchanged revision like a copy read too soon, until it has one. A
-changed page's blocks are read,
-nested blocks included, at most 300 requests a page, and
+changed page's blocks are read, nested blocks included, at most 300 requests a page, and
 turned into Markdown one to one: headings, paragraphs, bulleted and numbered lists,
 to-dos (`- [x]`), quotes and callouts as `>` quotes, code fenced with its language,
 tables as Markdown tables (the first row as the header row), equations as `$$` blocks,
@@ -4205,11 +4204,11 @@ page keeps at most 20 such tags (its `state:` tag among them) and 20 leading lin
 properties are read in name order, so the same ones are kept each time. What a page's
 properties lose is counted in its copy's `dropped` metadata, by reason: the tags past the
 bound (`tags_over_limit`), the lines past it (`lead_over_limit`) and the values with
-nothing left (`value_empty`). A title is the
-copy's title, and any other property type (a number, a date, a person, a relation) gives
-nothing. Only the `state:` and `prop-` prefixes are written, whatever a property is
-named, so no property sets a tag of the namespace's own vocabulary. An edit of a property
-alone is a new revision of the page, so its copy is written again with its new tags.
+nothing left (`value_empty`). A title is the copy's title, and any other property type
+(a number, a date, a person, a relation) gives nothing. Only the `state:` and `prop-`
+prefixes are written, whatever a property is named, so no property sets a tag of the
+namespace's own vocabulary. An edit of a property alone is a new revision of the page, so
+its copy is written again with its new tags.
 
 ##### Who wrote each part of a page
 
@@ -4286,17 +4285,19 @@ place), and an id the integration does not see is refused
 `not shared with the integration`. A database's id stored past those 20 keeps out the
 database's rows all the same. Every probe of the source, an add's, an update's, a check's
 or a rotation's, leaves the exclusions out of its sample and out of the item count its
-`sampled` weighs that sample against. An
-`exclude_creator` item keeps out every page a person or an integration created, and every
-page under one. Removing an exclusion takes its link or either form of its id. An add or
-update that stores a workspace item or an exclusion answers 503 `OVERLOADED`
-(`reason: "rollout_incomplete"`, `retry_after_s` 30) until every Loom process runs the
-build that reads them ([rolling upgrades](../architecture/rolling-upgrades.md)), and any
-change of the items asks for a full sync. Replacing the workspace item with page or
-database items drops the traversal's state.
+`sampled` weighs that sample against. An `exclude_creator` item keeps out every page,
+database and data source a person or an integration created, and every page under one:
+the rows of a database they created are kept out whoever wrote them. Removing an
+exclusion takes its link or either form of its id. An add or update that stores a
+workspace item or an exclusion answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+`retry_after_s` 30) until every Loom process runs the build that reads them
+([rolling upgrades](../architecture/rolling-upgrades.md)), and any change of the items
+asks for a full sync. Replacing the workspace item with page or database items drops the
+traversal's state.
 
-Every turn first reads what changed since its own stamp: the search's pages edited after
-it, newest first. A data-source row is a page, so the search lists an edited row too. A
+Every turn first handles again the pages a failure put off (below), then reads what
+changed since its own stamp: the search's pages edited after it, newest first. A
+data-source row is a page, so the search lists an edited row too. A
 listed page whose stored copy has the listed edit is not read, and a row of an excluded
 data source is not read at all. When the pass's budget runs out first, the next turn
 resumes where this one stopped, and the stamp moves once the whole list is read, unless

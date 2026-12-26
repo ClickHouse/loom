@@ -159,10 +159,10 @@ class CodeSearchInput(
     # a body via code.symbol when one card wins.
     # "preview": up to three files with verified opening lines, no paging or fanout.
     # None = the deployment default (settings.code_search_bodies_default).
-    bodies: Literal["auto", "none", "preview"] | None = Field(
+    bodies: Literal["auto", "none", "preview", "paths"] | None = Field(
         default=None,
-        description="preview shows 3 files of 3 lines. "
-        "auto gives source, none pointers. MCP defaults to places.",
+        description="paths or preview lines. "
+        "auto gives source, none cards. MCP defaults to places.",
     )
     # Chunk-kind prior override: None = code_search_kind_prior; "default" /
     # "flat" pick a table, "structural" applies only the phrasing rule, "functions_first"
@@ -274,8 +274,10 @@ class CodeSearchInput(
 
     @model_validator(mode="after")
     def _namespace_leads_the_list(self) -> CodeSearchInput:
-        if self.bodies == "preview" and (self.cursor or self.namespaces or self.repo_group.strip()):
-            raise ValueError("preview needs one namespace and no cursor")
+        if self.bodies in ("preview", "paths") and (
+            self.cursor or self.namespaces or self.repo_group.strip()
+        ):
+            raise ValueError(f"{self.bodies} needs one namespace and no cursor")
         self.namespaces = _lead_namespaces(self.namespace, self.namespaces)
         return self
 

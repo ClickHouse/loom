@@ -1197,7 +1197,8 @@ class KnowledgeSourceRepositoryState(BaseModel):
     # `withdrawn_pending`; '' for `ok`.
     reason: str = ""
     # With `no_access`: since when the next page of its listing has kept failing, asked
-    # again at smaller sizes on every turn, ISO UTC; '' while it is not stuck.
+    # again on every turn, at smaller sizes unless a page stuck before it on that turn, ISO
+    # UTC; '' while it is not stuck.
     stuck_since: str = ""
     # With `stuck_since`: the size that page failed at last; 0 otherwise.
     stuck_size: int = 0
@@ -1228,10 +1229,10 @@ class KnowledgeSourceRepositoryState(BaseModel):
 
 
 class KnowledgeSourceTraversal(BaseModel):
-    """A notion source's reading of its workspace, as its sync passes left it: ids-free
-    counts and times. A generation reads every shared page and data-source row over as
-    many passes as it takes, then retires the stored pages it did not find and whose own
-    lookup says they are gone or kept out."""
+    """A notion source's workspace reading as its sync passes left it: counts and times, no ids.
+    A generation reads every shared page and data-source row over as many passes as it
+    takes, then retires the stored pages it did not find and whose own lookup says they are
+    gone or kept out."""
 
     # The current or last generation, from 1.
     generation: int = 0
@@ -1244,7 +1245,8 @@ class KnowledgeSourceTraversal(BaseModel):
     # The entries left in the queue: databases, data sources, windows of rows, and pages;
     # at most 5,000 of them pages, and pages found past them wait outside it, uncounted.
     queue: int = 0
-    # When the last pass that left work in the queue ended, ISO UTC; '' before one.
+    # When the last pass that left work in the queue ended, ISO UTC; '' before one and
+    # while the queue is empty.
     checkpoint_at: str = ""
     # A query stayed incomplete at its narrowest window, a window's query failed its every
     # try, or a map passed LOOM_KNOWLEDGE_SOURCE_MAX_DOCUMENTS ids: the generation retires
@@ -3278,8 +3280,8 @@ _ITEMS_DESCRIPTION = (
     f"data-source row shared with the integration, on a shared source and never beside "
     f"pages or databases) with {{type: exclude_data_source, id (a data source's id or a "
     f"link to it, answered as its dashed id)}} and {{type: exclude_creator, id (a person's "
-    f"or an integration's id)}}, which keep out a data source's rows, the pages a creator "
-    f"made and every page under either; "
+    f"or an integration's id)}}, which keep out a data source's rows, the pages, databases "
+    f"and data sources a creator made, and every page under any of them; "
     f"linear: {{type: project, id (a UUID) or slug_id (the 12 hex characters a project "
     f"link ends with)}}, or {{type: team, id (a UUID) or key (ENG in ENG-12), include}} "
     f"or one {{type: workspace, include}} (every team the credential sees, never beside "

@@ -576,18 +576,23 @@ def attested_ids(kind_options: Mapping[str, Any]) -> frozenset[int]:
     return frozenset(i for i in ids if type(i) is int) if isinstance(ids, list) else frozenset()
 
 
+# The reason a turn leaves a private repository no person attested `no_access` for, which a
+# fresh read takes as not public whatever the entry's `private` says (`readable_id`).
+PRIVATE_UNATTESTED: Final = "private_unattested"
+
+
 def readable_id(detail: Mapping[str, Any], key: str, kind_options: Mapping[str, Any]) -> int | None:
     """GitHub's id of the repository `key` (`repo_id_in`) when its issues are read as a turn
     reads them: its last turn found it public, or the stored attestation covers its id
     (`attested_ids`). None otherwise, for an entry that records no privacy too: a
     repository made private, or made again as private, after a person's statement is
-    never read. An entry left `private_unattested` is not public whatever its `private`
+    never read. An entry left PRIVATE_UNATTESTED is not public whatever its `private`
     says, since a turn that records no privacy keeps the one an earlier turn wrote."""
     repo_id = repo_id_in(detail, key)
     if repo_id is None:
         return None
     entry = detail["github_repositories"][key]
-    public = entry.get("private") is False and entry.get("status_reason") != "private_unattested"
+    public = entry.get("private") is False and entry.get("status_reason") != PRIVATE_UNATTESTED
     return repo_id if public or repo_id in attested_ids(kind_options) else None
 
 
@@ -952,6 +957,7 @@ __all__ = [
     "LINK_HOSTS",
     "MAX_DOCUMENT_ID_CHARS",
     "PRIVATE_REPOSITORIES_ATTESTED",
+    "PRIVATE_UNATTESTED",
     "PULLS_PERMISSION",
     "PULL_SEGMENT",
     "SHA_RE",

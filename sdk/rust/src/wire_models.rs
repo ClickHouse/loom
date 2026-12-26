@@ -34089,6 +34089,8 @@ pub enum CodeSearchInputBodies {
     None,
     #[serde(rename = "preview")]
     Preview,
+    #[serde(rename = "paths")]
+    Paths,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
