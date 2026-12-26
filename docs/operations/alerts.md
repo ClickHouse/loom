@@ -1874,12 +1874,16 @@ The oldest pending memory delivery has been older than `deliveryOldestPendingSec
 for a minute: writes are not reaching ClickHouse. A publication lane sends a write within
 about one `LOOM_PG_PUBLISH_INTERVAL_MS` and its insert, and takes what a stopped writer held
 once its lease ends, so a backlog this old for a minute means ClickHouse refuses, hangs or
-does not answer the inserts, or no lane runs. Searches, and revisions (`memory.update`,
+does not answer the inserts, or no lane runs. A delivery that owes only its search document
+counts from two seconds after its commit, when the lanes send a stub for vectors that did
+not come: a `memory.set` answered before its embed owes its document until its
+`loom-set-verdict` step embeds the row, so a slow or failing embedding provider shows in
+that step and in the embedding worker, not here. Searches, and revisions (`memory.update`,
 `memory.update_by_id`) of searchable rows, in namespaces that owe rows answer 503
 `PROJECTION_BEHIND` after `LOOM_PG_PROJECTION_WAIT_MS`, and so do `memory.set` and
-`memory.bulk_set` to a namespace that owes more than `LOOM_PG_ADMISSION_GAP_ROWS`
-revisions, or past `LOOM_PG_ADMISSION_DEADLINE_MS` when another writer's unpublished
-revision is within a write's reach; other writes keep committing.
+`memory.bulk_set` to a namespace that owes more than `LOOM_PG_ADMISSION_GAP_ROWS` revisions,
+or past `LOOM_PG_ADMISSION_DEADLINE_MS` when another writer's unpublished revision is within
+a write's reach; other writes keep committing.
 
 First step: ClickHouse's health and its errors for `loom.memory` inserts, then `GET
 /v1/health?include=postgres` (`postgres.backlog`) and LoomPublishLaneUnheld. Once ClickHouse

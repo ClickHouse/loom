@@ -151,13 +151,11 @@ FIRST_TOKEN = UNSENT_TOKEN + 1
 # holds it for follow-ups (`commit_versions`): the publication lanes send it from then.
 # not a setting: a commit's batching delay, well under one lane pass
 DUE_AFTER_S = 0.05
-# A claim with no staged vectors for a version younger than this is held back for a later
-# pass instead of publishing a stub: the commit wrote the stage row beside the delivery, so
-# only a crash or a failover leaves none, and then retrying soon costs one more claim. A
-# memory.set that answers before its vectors stages none: its writer inserts the document,
-# which a later pass finds held. A stub sent past this age is replaced by that document when
-# it lands later, else filled by the embedding worker as any stub is.
-# not a setting: an age past which a missing stage row is lost, not late
+# A claim with no staged vectors for a version younger than this is held back rather than
+# sent as a stub: a crash or a failover can lose a commit's stage row, and a memory.set
+# answered before its embed stages none and inserts its own document (`set_after_answer`),
+# which replaces a stub sent before it.
+# not a setting: it bounds how long a barrier read waits for such a write's document
 STAGE_MISS_AFTER_S = 2.0
 
 # loom.memory's DateTime and Nullable(DateTime) columns; a stored row keeps them as
@@ -2755,10 +2753,12 @@ async def renew(claims: Sequence[Claimed]) -> list[Claimed]:
 
 
 async def backlog(cap: int) -> pg_pipeline.Backlog:
-    """The memory deliveries owed, for the pipeline gauges: those owing a searched target
-    (a memory row or a search document, not parked), counted up to `cap`; the parked
-    ones; the age of the oldest of the first; and the owed ones sent alone (isolated), up
-    to `cap`."""
+    """The memory deliveries owed, for the pipeline gauges: those owing a searched target (a
+    memory row or a search document, not parked), counted up to `cap`; the parked ones; the
+    age of the oldest of the first; and the owed ones sent alone (isolated), up to `cap`.
+    One that owes only its search document is aged from `STAGE_MISS_AFTER_S` after its
+    commit, when the lanes stop waiting for its vectors: a write that embeds after its
+    answer owes it until then (`set_after_answer`)."""
     row = await pg.fetchrow(
         "SELECT (SELECT count(*) FROM (SELECT 1 FROM loom.memory_deliveries "
         f"  WHERE NOT settled AND lease_until < 'infinity' AND targets & {SEARCHED} <> 0 "
@@ -2767,11 +2767,14 @@ async def backlog(cap: int) -> pg_pipeline.Backlog:
         "  WHERE lease_until = 'infinity' AND NOT settled LIMIT $1) k) AS parked, "
         "(SELECT count(*) FROM (SELECT 1 FROM loom.memory_deliveries "
         "  WHERE NOT settled AND lease_until < 'infinity' AND isolate LIMIT $1) i) AS isolated, "
-        "(SELECT extract(epoch FROM clock_timestamp() - min(committed_at)) "
-        "  FROM (SELECT committed_at FROM loom.memory_deliveries "
+        "(SELECT greatest(0, extract(epoch FROM clock_timestamp() - min(due))) "
+        "  FROM (SELECT committed_at + make_interval(secs => "
+        f"    CASE WHEN targets & {SEARCHED} = {SEARCH_DOC} THEN $2 ELSE 0 END) AS due "
+        "    FROM loom.memory_deliveries "
         f"    WHERE NOT settled AND lease_until < 'infinity' AND targets & {SEARCHED} <> 0 "
         "    ORDER BY lease_until LIMIT $1) d) AS oldest",
         cap + 1,  # one past the cap says the count stopped
+        STAGE_MISS_AFTER_S,
     )
     return replace(pg_pipeline.backlog_from(row, cap), isolated=min(int(row["isolated"]), cap))
 

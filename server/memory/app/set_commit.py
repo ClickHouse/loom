@@ -320,14 +320,14 @@ async def _project_set_entities_fail_open(
     entities the caller already extracted. `content_sha256`: the value projected, so
     a projection landing after a revision of the row leaves no edge.
     `answered_at_commit`: the write answered before its publication, so its edges go in
-    once the lanes publish it or its lease ends (`pg_publish.own_write_published`), since
-    every edge close judges a pair by the rows in `loom.memory`.
+    once the lanes publish its row or its lease ends (`pg_publish.own_write_published`),
+    since every edge close judges a pair by the rows in `loom.memory`.
     """
     try:
         from server.memory.app.edge_links import project_memory_set_entities
 
         if answered_at_commit:
-            await pg_publish.own_write_published()
+            await pg_publish.own_write_published(MEMORY_ROW)
         await project_memory_set_entities(
             input,
             memory_key=input.memory_key,
@@ -828,8 +828,9 @@ async def _land_plain_row(
     under Postgres committed for the publication lanes, on ClickHouse inserted and lifted
     above a delete that landed meanwhile. Returns the version it landed at.
     `document_follows`: the writer inserts the row's search document after the answer
-    (`set_after_answer`). Under Postgres the commit owes that document, so the lanes wait
-    for it rather than send a stub at the row's version, which could land over it."""
+    (`set_after_answer`). Under Postgres the commit owes that document with no vectors
+    staged: the lanes hold it back for the writer up to `pg_memory.STAGE_MISS_AFTER_S`, then
+    send a stub, which the writer's document replaces."""
     from server.observability.otel import traced
 
     memory_row = w.memory_row
@@ -843,10 +844,8 @@ async def _land_plain_row(
         w.generations = dict(w.policy)
         async with fenced_once_committed(_fence, op="memory.set", ch=ch) as answer:
             with traced("pg.commit.memory"):
-                document = SEARCH_DOC if document_follows else 0
-                committed = await commit_set_rows(
-                    w, [memory_row], MEMORY_ROW | document | AUDIT_ROW
-                )
+                targets = MEMORY_ROW | AUDIT_ROW | (SEARCH_DOC if document_follows else 0)
+                committed = await commit_set_rows(w, [memory_row], targets)
             answer.mark_committed()
             w.inserted = True
             try:

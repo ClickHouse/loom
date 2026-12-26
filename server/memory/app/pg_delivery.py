@@ -269,16 +269,28 @@ async def _send_documents(
     owed: list[Claimed], deadline: float, *, stub: bool, ch: Any
 ) -> _Documents:
     """The search documents these claims owe: those ClickHouse already holds at their
-    version are left (`held_document_keys`); the rest are built from their staged vectors,
-    but for a claim whose key's head moved on or whose vectors are late, and sent."""
+    version, or at the version of the newer copy the key's head now serves, are left
+    (`held_document_keys`); the rest are built from their staged vectors, but for a claim
+    whose key's head moved on or whose vectors are late, and sent."""
     import server.memory.store as memory_repo
     from server.memory.app import after_write
 
-    found = await pg_publish.held_document_keys(
-        [pg_publish.document_key(c.row) for c in owed], ch=ch
-    )
-    held = {_key(c): found[doc] for c in owed if (doc := pg_publish.document_key(c.row)) in found}
+    keys = [pg_publish.document_key(c.row) for c in owed]
+    found = await pg_publish.held_document_keys(keys, ch=ch)
+    held = {_key(c): found[doc] for c, doc in zip(owed, keys, strict=True) if doc in found}
     build = await _still_heads([c for c in owed if _key(c) not in held], deadline)
+    asked = set(keys)
+    # A writer that inserts the document itself does so at the head it reads, such as a pin
+    # copied over its revision (`set_after_answer`).
+    copies = [c for c in build if pg_publish.document_key(c.row) not in asked]
+    if copies:
+        found = await pg_publish.held_document_keys(
+            [pg_publish.document_key(c.row) for c in copies], ch=ch
+        )
+        for c in copies:
+            if (doc := pg_publish.document_key(c.row)) in found:
+                held[_key(c)] = found[doc]
+        build = [c for c in build if _key(c) not in held]
     late = [] if stub else [c for c in build if _stage_late(c)]
     if late:
         build = [c for c in build if not _stage_late(c)]

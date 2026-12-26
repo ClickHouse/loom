@@ -345,7 +345,9 @@ async def test_history_names_no_pinned_row_its_reader_cannot_read(
             "withdraw",
             FIRST,
             # A withdrawal waits for the send, which holds the key's head over its insert.
-            marks=pytest.mark.skipif(pg.enabled(), reason="the ClickHouse authority's send"),
+            marks=pytest.mark.skipif(
+                pg.enabled(), reason="under Postgres a withdrawal waits for the send's head lock"
+            ),
         ),
     ],
     ids=["verify", "verify_served_in_another_form", "withdraw"],

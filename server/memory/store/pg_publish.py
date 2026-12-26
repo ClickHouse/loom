@@ -264,7 +264,8 @@ async def own_write_published(targets: int = WAITED) -> None:
     seqs, deadline = own
     try:
         published = await _published(seqs, deadline, targets=targets)
-        if published and targets == WAITED:  # a wait for part leaves the rest to be read
+        # A wait for some targets leaves the write pending for a full wait.
+        if published and targets == WAITED:
             _own_write.set(None)
     except Exception as e:  # noqa: BLE001 — the caller reads or writes on regardless
         log.warning("own write's publication not confirmed: %s", error_summary(e))

@@ -8,6 +8,7 @@ import asyncio
 import calendar
 import json
 import time
+from datetime import datetime
 from types import SimpleNamespace as NS
 from typing import Any
 
@@ -18,7 +19,14 @@ import server.memory.store as memory_repo
 from server.core import audit_label
 from server.core.errors import BackendUnavailableError, ProviderUnavailableError
 from server.core.hashing import sha256_value
-from server.memory.app import after_write, embed_queue, learnings, set_after_answer, set_commit
+from server.memory.app import (
+    after_write,
+    embed_queue,
+    learnings,
+    pg_admission,
+    set_after_answer,
+    set_commit,
+)
 from server.memory.app import conflicts as cf
 from server.memory.app import verify as verify_mod
 from server.memory.app import write as write_mod
@@ -1280,6 +1288,29 @@ def test_only_an_ordinary_new_key_answers_before_its_verdict(write: Any) -> None
     assert not set_after_answer.answers_before_verdict(write)
 
 
+def test_a_key_written_again_after_its_delete_answers_before_its_verdict() -> None:
+    """Under Postgres the key's deleted head comes in the key's read; no live row is under
+    it, as on ClickHouse alone."""
+    deleted = NS(tombstoned_at=datetime(2026, 1, 1))
+    assert set_after_answer.answers_before_verdict(
+        NS(input=_write().input, head=deleted, stored_apart=False)
+    )
+
+
+def test_under_postgres_a_write_over_a_profile_section_waits_for_its_verdict(
+    monkeypatch,
+) -> None:
+    """Its commit waits for its publication, the search document included, which the step
+    would write only after it (`_answers_at_commit`)."""
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    write = _write()
+    write.memory_row = {"memory_type": "semantic", "sensitivity": "normal"}
+    write.existing = NS(memory_type="semantic")
+    assert set_after_answer.answers_before_verdict(write)
+    write.existing = NS(memory_type="profile")
+    assert not set_after_answer.answers_before_verdict(write)
+
+
 @pytest.mark.asyncio
 async def test_a_write_to_a_deleted_key_answers_before_its_verdict(monkeypatch) -> None:
     """Fails when the deleted head a write goes above counts as a live row of its key, or
@@ -1495,6 +1526,8 @@ async def test_under_postgres_a_new_key_answers_at_its_commit(monkeypatch) -> No
     [document] = authority.documents
     assert (document["version"], document["embedding_dim"]) == (out.version, 4)
     assert document["content_sha256"] == out.content_sha256
+    # A commit beside it on this process measures the row by the step's vector.
+    assert pg_admission._local_vector(row) == document["embedding"]
     [check] = calls.check
     created_s = calendar.timegm(row["created_at"].utctimetuple())
     assert check["inserted"] == (created_s, out.version) and check["candidate_rows"] is None

@@ -310,8 +310,10 @@ A walk of the graph (`facts.traverse`) in the same process waits for the step, a
 `LOOM_MEMORY_FACTS_PROJECTION_WAIT_S`. A step that fails or is cancelled before the search
 document is stored, or a process that stops first, leaves the row to the embedding worker,
 which embeds it with no verdict; a later write close to it is judged against it. After a
-hard stop, or while ClickHouse is down, nothing queues the row, so the worker takes it once
-it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); until then
+hard stop, or while ClickHouse is down, nothing queues the row: with ClickHouse alone the
+worker takes it once it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by
+default), and under the Postgres memory authority once the publication lanes sent a stub for
+its document, two seconds after its commit or once ClickHouse is back; until then
 `memory.get` reads it and `memory.search` does not find it. A step that fails records a
 `set.verdict` drop (`step_failed`), and one cancelled at shutdown records one too
 (`cancelled`) ([ingest drops](../../operations/maintenance.md#memory-ingest-drops)).
@@ -319,13 +321,13 @@ it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); 
 Such a check judges only the rows stored before its own row, and pinned rows. Of two close
 writes that both answer before their verdict, on any Loom process, the later is judged
 against the earlier once the earlier's search document is stored, which its write does right
-after its embed, and the earlier is never judged against the later. When the earlier's embed
-ends after the later's check, neither flags the other, as with two writes sent at once, and
-`memory.consolidate` finds the pair as it finds other near-duplicates
-([duplicates](#duplicates)). A write that waits for its verdict is judged against the search
-documents stored when its check runs, those of later writes that answered first included. A
-write never retires the row that retired its own since its check, so two writes that each
-refine the other leave one of them served.
+after its embed, under Postgres once the row is published too, and the earlier is never
+judged against the later. When the earlier's embed ends after the later's check, neither
+flags the other, as with two writes sent at once, and `memory.consolidate` finds the pair as
+it finds other near-duplicates ([duplicates](#duplicates)). A write that waits for its
+verdict is judged against the search documents stored when its check runs, those of later
+writes that answered first included. A write never retires the row that retired its own
+since its check, so two writes that each refine the other leave one of them served.
 
 ### Namespace conflict policy
 
