@@ -76,8 +76,10 @@ a version at once and none reads rows another version wrote:
 - **An upgrade keeps the type**, from the release line before
   (`server/core/schema/upgrade_floor.py`): `loom migrate` and the boot refuse stores whose
   ledger stops short of that line's newest migration, and name the release to upgrade to
-  first. An empty ledger is a new deployment. Each release sets the floor to the line it
-  follows.
+  first. An empty ledger is a new deployment. A run that applies judges a refusal again on
+  the ledger it reads under the migration lock: the processes of a new deployment boot
+  together, and one that read the ledger while another recorded the first files waits for
+  that run rather than refusing. Each release sets the floor to the line it follows.
 - **A move changes the type of a deployment at this version.** `loom deployment move`
   reads the source's ClickHouse and Postgres ledgers before its plan and refuses any
   pending or unknown migration, and never migrates the source itself. A move run with
