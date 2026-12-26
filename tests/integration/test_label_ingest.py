@@ -45,6 +45,7 @@ PUT = SimpleNamespace(
     name="knowledge.source.worker.put",
     maturity="experimental",
     input_model=KnowledgeSourceWorkerPutInput,
+    stores_content=False,
 )
 PUT_BATCH = "knowledge.source.worker.put_batch"
 

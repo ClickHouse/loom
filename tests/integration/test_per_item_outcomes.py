@@ -1,0 +1,132 @@
+"""A person's `memory.set` after reading restricted items, settled by the outcome table, in
+this process over HTTP (`per_item_writes`): x read the copy `P`, whose list names x and l,
+and writes into `eng`, which r reads too.
+
+Asked for nothing, the write is kept for x: stored in `eng~derived` under x's user, its
+label holding x's kept entry and carrying `P`'s item set, its answer saying where and why,
+and x reads it back, where l and r do not. Asked for `labelled`, it is stored for the
+readers `P`'s list admits: l reads it and r does not, the answer counting the one it
+leaves out. A kept write that names another user is refused and stores nothing. A
+revision of x's kept row asked for `labelled` keeps its items and drops the kept entry.
+Bot w's write after reading `P` is labelled, read by x and l and by neither r nor bot b;
+past `write_label_max_items` it is withheld, read by w's own token alone.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from server.settings import settings
+from tests.integration.per_item_writes import (  # noqa: F401 — fixture reuse
+    AGENT,
+    ENG,
+    SHADOW,
+    Writes,
+    detail,
+    kept_entries,
+    labelled_reads,
+    per_item,
+    served,
+    writes,
+)
+
+pytestmark = pytest.mark.asyncio
+
+TEXT = "The list price rises four percent next quarter."
+
+
+async def test_a_write_a_reader_is_left_out_of_is_kept_for_its_person(
+    writes: Writes,  # noqa: F811
+) -> None:
+    w = writes.w
+    await writes.read(w.item_p)
+    out = await writes.ok("kept-note", TEXT)
+    held = out["withheld"]
+    assert held["reason"] == "derived_from_mirror", out
+    assert held["kept_in"] == {"namespace": ENG, "user_id": "x"}
+    assert held["items"] == [f"knowledge:{w.item_p.mirror}/{w.item_p.source_uri}"]
+    assert out["withheld_from_readers"] is None and out["applied"] is None
+    (head,) = await writes.heads("kept-note")
+    assert (head["namespace"], head["user_id"]) == (SHADOW, "x")
+    assert kept_entries(head["entries"]) == ["user:x#kept"]
+    assert await writes.items_of(int(head["item_set_id"])) == {w.item_p}
+    body = {"namespace": ENG, "agent": AGENT, "user_id": "x", "memory_key": "kept-note"}
+    got = await w.ok("xw", "memory.get", body)
+    assert got["found"] and got["value"] == TEXT
+    # Kept in x's own scope: l, whom `P`'s list names, and r read it no more than any other.
+    for who in ("l", "r"):
+        assert not await writes.served(who, "kept-note", user_id="x"), who
+
+
+async def test_a_labelled_request_is_stored_for_the_readers_every_list_admits(
+    writes: Writes,  # noqa: F811
+) -> None:
+    w = writes.w
+    await writes.read(w.item_p)
+    out = await writes.ok("labelled-note", TEXT, per_item_outcome="labelled")
+    # r reads `eng` and `P`'s list leaves r out.
+    assert (out["withheld"], out["withheld_from_readers"]) == (None, 1), out
+    (head,) = await writes.heads("labelled-note")
+    assert (head["namespace"], head["user_id"]) == (SHADOW, "-")
+    assert kept_entries(head["entries"]) == []
+    assert await writes.items_of(int(head["item_set_id"])) == {w.item_p}
+    assert await writes.served("l", "labelled-note")
+    assert not await writes.served("r", "labelled-note")
+
+
+async def test_a_kept_write_that_names_another_user_is_refused(
+    writes: Writes,  # noqa: F811
+) -> None:
+    w = writes.w
+    await writes.read(w.item_p)
+    r = await writes.set("for-l", TEXT, user_id="l")
+    assert (r.status_code, detail(r)["reason"]) == (422, "person_entry_user"), r.text
+    assert await writes.heads("for-l") == []
+
+
+async def test_a_labelled_revision_of_a_kept_row_drops_its_kept_entry(
+    writes: Writes,  # noqa: F811
+) -> None:
+    w = writes.w
+    await writes.read(w.item_p)
+    await writes.ok("revised-note", TEXT)
+    out = await writes.ok(
+        "revised-note", f"{TEXT} Confirmed.", user_id="x", per_item_outcome="labelled"
+    )
+    assert out["withheld"] is None, out
+    (head,) = await writes.heads("revised-note")
+    assert (head["namespace"], head["user_id"]) == (SHADOW, "x")
+    assert kept_entries(head["entries"]) == []
+    assert await writes.items_of(int(head["item_set_id"])) == {w.item_p}
+
+
+async def test_a_bots_write_is_read_by_those_its_items_admit(
+    writes: Writes,  # noqa: F811
+) -> None:
+    w = writes.w
+    sent = await writes.bot_run("bot-item", w.item_p)
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": "bot-note", "value": TEXT}
+    out = await w.ok("wr", "memory.set", body, **sent)
+    held = out["withheld"]
+    assert (held["reason"], held["kept_in"]) == ("derived_from_mirror", None), out
+    for who in ("x", "l"):
+        assert await writes.served(who, "bot-note"), who
+    for who in ("r", "b"):
+        assert not await writes.served(who, "bot-note"), who
+
+
+async def test_a_bots_write_past_the_item_width_is_read_by_the_bot_alone(
+    writes: Writes,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    w = writes.w
+    monkeypatch.setattr(settings, "write_label_max_items", 1)
+    sent = await writes.bot_run("bot-wide", w.item_p, w.item_q)
+    body = {"namespace": ENG, "agent": AGENT, "memory_key": "bot-wide", "value": TEXT}
+    out = await w.ok("wr", "memory.set", body, **sent)
+    held = out["withheld"]
+    assert held["reason"] == "per_item_label_too_wide", out
+    assert held["kept_in"] == {"namespace": ENG, "user_id": "-"}
+    assert await writes.served("wr", "bot-wide")
+    for who in ("x", "l", "r", "b"):
+        assert not await writes.served(who, "bot-wide"), who

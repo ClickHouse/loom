@@ -230,7 +230,10 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
 - Every verdict but `pending` is deterministic and settled in the response.
 - `dry_run=true` runs the whole check and writes nothing. A text the
   [blacklist or an earlier deletion](#refusal-the-blacklist) refuses answers the write's
-  422 in place of a verdict.
+  422 in place of a verdict. It checks against no row whose label carries restricted items
+  (a row drawn from per-item reads, [labels](../../architecture/labels.md#outcomes)), so its
+  verdict and `peers` leave those rows out; the write itself is checked against every row
+  its caller reads.
 - The verdict is empty when no check ran: a non-searchable type or a `high` sensitivity
   row.
 - A write an [OKF import](../integrations/okf.md#import) makes (its `source_trace` starts

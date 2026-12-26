@@ -68,17 +68,28 @@ USER_AUTH = AuthInfo(
     subject="user:u1", org=ORG, namespaces=("*",), roles=(), is_service_account=False
 )
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
-STABLE = SimpleNamespace(name="memory.set", maturity="stable", input_model=MemorySetInput)
+# The ops read as storing no content: the per-item step has its own cases
+# (`test_per_item_write.py`).
+STABLE = SimpleNamespace(
+    name="memory.set", maturity="stable", input_model=MemorySetInput, stores_content=False
+)
 EXPERIMENTAL = SimpleNamespace(
-    name="knowledge.upsert", maturity="experimental", input_model=KnowledgeUpsertInput
+    name="knowledge.upsert",
+    maturity="experimental",
+    input_model=KnowledgeUpsertInput,
+    stores_content=False,
 )
 WM_APPEND = SimpleNamespace(
-    name="working_memory.append", maturity="experimental", input_model=WorkingMemoryAppendInput
+    name="working_memory.append",
+    maturity="experimental",
+    input_model=WorkingMemoryAppendInput,
+    stores_content=False,
 )
 INGEST = SimpleNamespace(
     name="knowledge.source.worker.put",
     maturity="experimental",
     input_model=KnowledgeSourceWorkerPutInput,
+    stores_content=False,
 )
 MIRROR = "acl-0123456789abcdef01234567"
 # The real reads of the grant facts and of a cited document's head, kept before the fixture
@@ -191,13 +202,20 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def companion_of(org: str, parent: str, child: str) -> bool:
         return (parent, child) in w.companions
 
+    async def incomplete_of(org: str, keys: Any, limit: int, since: Any) -> list[Any]:
+        return []
+
     async def gate() -> run_reads.Gate:
         return w.gate
 
     monkeypatch.setattr(run_reads, "gate", gate)
     monkeypatch.setattr(run_reads, "label_reads", label_reads)
     monkeypatch.setattr(run_reads, "companion_of", companion_of)
-    monkeypatch.setattr(run_reads, "_reads", lambda: SimpleNamespace(begin_of=begin_of))
+    monkeypatch.setattr(
+        run_reads,
+        "_reads",
+        lambda: SimpleNamespace(begin_of=begin_of, incomplete_of=incomplete_of),
+    )
     monkeypatch.setattr(labels.namespace_labels, "facts", facts)
     monkeypatch.setattr(labels.namespace_labels, "default_label", default_label)
     monkeypatch.setattr(labels.namespace_labels, "label_person_writes", label_person_writes)
@@ -534,8 +552,9 @@ async def test_the_evaluation_reads_its_export_back_under_the_token_ci_mints(
 ) -> None:
     """Fails when the write `loom import` sends to read the walkthrough's export back is
     refused under the token CI runs `loom evaluate memory` with. That token has read the
-    exported namespace by then; a person's write reads no run record and is labelled from
-    what it declares, and the import declares nothing."""
+    exported namespace by then; a person's write reads no run's record, only the item reads
+    of its own writer identity, and is labelled from what it declares, and the import
+    declares nothing."""
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     world.records["tok:jti-evaluate::"] = _reads(EXPORTED, READ_BACK)
     body = _read_back()
@@ -547,7 +566,7 @@ async def test_the_evaluation_reads_its_export_back_under_the_token_ci_mints(
     )
     label = await _set_label(_evaluation_token(), body)
     assert (label.writer_rule, label.checked, label.entries) == ("person", True, ())
-    assert world.read_keys == []
+    assert world.read_keys == ["wid:tok:jti-evaluate"]
 
 
 async def test_a_standard_tokens_copy_of_a_namespace_it_read_carries_its_label(
@@ -740,10 +759,10 @@ async def test_a_bots_own_session_run_without_begin_row_is_read(
 ) -> None:
     monkeypatch.setattr(run_context, "current_session_run", lambda: "s1")
     world.records["run:s1"] = _reads("c", key="run:s1")
-    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False, items=False)
     assert present and got.entries == frozenset({"c#0"}) and world.read_keys == ["run:s1"]
     monkeypatch.setattr(run_context, "claimed_run", lambda: "other")
-    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    got, present = await labels._run_reads(_ctx(), BOT, person_reads=False, items=False)
     assert got.recorded is False and not present
 
 
@@ -753,10 +772,12 @@ async def test_a_run_of_another_family_labels_nothing(
     monkeypatch.setattr(run_context, "claimed_run", lambda: "y0")
     world.begins["run:y0"] = BeginRow("sa:y", naive_utc_now())
     world.records["run:y0"] = _reads("r1", key="run:y0")
-    assert (await labels._run_reads(_ctx(), BOT, person_reads=False))[0].recorded is False
+    assert (await labels._run_reads(_ctx(), BOT, person_reads=False, items=False))[
+        0
+    ].recorded is False
     world.begins["run:y0"] = BeginRow("sa:x", naive_utc_now())
     run_reads._families.clear()
-    got, _ = await labels._run_reads(_ctx(), BOT, person_reads=False)
+    got, _ = await labels._run_reads(_ctx(), BOT, person_reads=False, items=False)
     assert got.entries == frozenset({"r1#0"})
 
 
@@ -1094,7 +1115,7 @@ async def test_a_stored_upsert_leaves_one_audit_row_with_its_label(
     monkeypatch.setattr(
         labels.WriteContext,
         "current",
-        classmethod(lambda cls, org, target, op: _ctx(op=EXPERIMENTAL)),
+        classmethod(lambda cls, org, target, op, **kw: _ctx(op=EXPERIMENTAL)),
     )
     body = KnowledgeUpsertInput(
         org=ORG,
@@ -1138,7 +1159,7 @@ async def test_an_upsert_past_the_derived_from_bound_is_refused_before_any_read(
 
     monkeypatch.setattr(settings, "knowledge_derived_from_max", 2)
     monkeypatch.setattr(
-        labels.WriteContext, "current", classmethod(lambda cls, org, target, op: _ctx())
+        labels.WriteContext, "current", classmethod(lambda cls, org, target, op, **kw: _ctx())
     )
     body = KnowledgeUpsertInput(
         org=ORG,
@@ -1204,7 +1225,7 @@ async def test_a_refused_label_is_counted_as_the_writes_refusal(
     monkeypatch.setattr(
         labels.WriteContext,
         "current",
-        classmethod(lambda cls, org, target, _, dry_run: _ctx(op=op, dry_run=dry_run)),
+        classmethod(lambda cls, org, target, _, dry_run, **kw: _ctx(op=op, dry_run=dry_run)),
     )
     body = MemorySetInput(
         org=ORG, namespace="c", agent="a", memory_key="k", value="v", dry_run=dry_run
@@ -1512,6 +1533,37 @@ async def test_a_writes_item_reads_ride_the_statements_of_its_run_records(
     )
     assert sorted(e.key for e in evidence.entries) == sorted(item_keys)
     assert all(e.item == ItemRef(MIRROR, _PLAN) for e in evidence.entries)
+
+
+_SESSION_KEYS = ("run:s1", "wid:tok:jti-p")
+
+
+@pytest.mark.parametrize(
+    ("session", "statements"),
+    [
+        pytest.param("", [("wid:tok:jti-p",)] * 2, id="no run and no session"),
+        # The session run's begin row, which names another family, then the chainless read.
+        pytest.param("s1", [("run:s1",), _SESSION_KEYS, _SESSION_KEYS], id="another's run"),
+    ],
+)
+async def test_a_content_write_in_no_run_of_its_own_reads_its_keys_without_a_chain(
+    world: World, monkeypatch: pytest.MonkeyPatch, session: str, statements: list[Any]
+) -> None:
+    """A person's write of an op that stores content, made in no run of its own, reads
+    the MCP session's run and its writer identity key in one chainless read: their rows,
+    then their markers, and no begin row, which no caller of such a read uses."""
+    monkeypatch.setattr(run_reads, "label_reads", LABEL_READS)
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(run_context, "current_session_run", lambda: session)
+    store = _Record({"run:s1": BeginRow("sa:y", naive_utc_now())})
+    monkeypatch.setattr(run_reads, "_reads", lambda: store)
+    content = SimpleNamespace(
+        name="memory.set", maturity="stable", input_model=MemorySetInput, stores_content=True
+    )
+    auth = AuthInfo(PERSON.subject, ORG, ("c",), (Role.WRITER,), False, token_id=PERSON.token_id)
+    ctx = labels.WriteContext(ORG, "c", content, auth, PERSON, "")
+    await labels.label_for_write(ctx, labels.Declared(labels=()))
+    assert store.statements == statements
 
 
 def _read_row(key: str, namespace: str) -> dict[str, Any]:

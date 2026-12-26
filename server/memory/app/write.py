@@ -332,15 +332,28 @@ async def handle_memory_set_op(input: MemorySetInput) -> MemorySetOutput:
 
 
 async def _write_label(input: MemorySetInput, op: str) -> LabelSet:
-    """The label of a memory.set or memory.pin write (`labels.label_for_write`); the label
-    set and removal entries of the label its row stores are stored right before the row
+    """The label of a memory.set or memory.pin write (`labels.label_for_write`); the item
+    set, label set and removal entries of the label its row stores, settled over the
+    version it revises (`_set_fetch_existing`), are stored right before the row
     (`_store_label_state`). A label that holds a person's entry makes the row that
     person's (`user_id`)."""
-    ctx = labels.WriteContext.current(input.org, input.namespace, op, dry_run=input.dry_run)
+    ctx = _write_context(input, op)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
     label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
-    await labels.file_under_person(ctx, label, input)
-    return label
+    return await labels.file_under_person(ctx, label, input)
+
+
+def _write_context(input: MemorySetInput, op: str) -> labels.WriteContext:
+    """The label context of a memory.set write of `op`: its user, the per-item outcome it
+    asks for, and whether it is a dry run."""
+    return labels.WriteContext.current(
+        input.org,
+        input.namespace,
+        op,
+        user_id=input.user_id,
+        requested=input.per_item_outcome,
+        dry_run=input.dry_run,
+    )
 
 
 async def handle_memory_set(
@@ -422,7 +435,7 @@ async def handle_memory_set(
     # The answer names the namespaces of the label the row stores, the served version's
     # added (`_SetWrite.label`).
     stored = out._label or label
-    return out.model_copy(update=labels.reply_fields(stored, stored=not out.noop))
+    return out.model_copy(update=labels.answer_fields(stored, stored=not out.noop))
 
 
 async def _set_resolve_type(input: MemorySetInput) -> tuple[MemorySetInput, str, str]:
@@ -542,8 +555,9 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
     one statement, whatever the caller's label scope admits, and split by it: the guards,
     the precondition and every value carried forward read only the version the request is
     served (`pair.served`), and a hidden version is never compared, inherited, counted or
-    named. The stored label adds the served version's label to the write's own
-    (`labels.stored_label`), refused `label_too_wide` where that widens it past the limit
+    named. The stored label adds the served version's label and items to the write's own
+    (`labels.stored_label`) and settles it again over them (`labels.with_revised_items`),
+    refused `label_too_wide` where that widens it past the limit
     (`labels.held_to_width`), and selects the name the row lands in; the head under that
     name, whatever the label scope admits, a deleted one too, is what the row's version
     and commit are held to. One a blacklist sweep deleted has the pattern check that
@@ -579,6 +593,9 @@ async def _set_fetch_existing(input: MemorySetInput, ch: Any) -> _KeyReads:
         label_rules.row_label(pair.served) if pair.served is not None else label_rules.UNLABELLED
     )
     stored = label_rules.stored_label(replaced, input._label)
+    # A write the server makes (no label) keeps the served version's items as they are.
+    ctx = _write_context(input, input._audited_as) if input._label is not None else None
+    stored = await labels.with_revised_items(input.org, stored, pair.served, ctx=ctx)
     if stored is not None:
         labels.held_to_width(stored, replaced)
     stored_in = _stored_in(input, stored)

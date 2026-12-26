@@ -62,8 +62,13 @@ pytestmark = pytest.mark.asyncio
 X = principal_of(Claims("sa:x", token_id="jti-x", is_service_account=True))
 PERSON = principal_of(Claims("p1@example.com", token_id="jti-p", person="p1@example.com"))
 P1 = principal_of(Claims("p1", token_id="jti-p1", person="p1"))
+# Read as storing no content: a content write's per-item outcome has its own cases
+# (`tests/unit/test_per_item_write.py`).
 EXPERIMENTAL = SimpleNamespace(
-    name="knowledge.upsert", maturity="experimental", input_model=KnowledgeUpsertInput
+    name="knowledge.upsert",
+    maturity="experimental",
+    input_model=KnowledgeUpsertInput,
+    stores_content=False,
 )
 
 
@@ -205,6 +210,26 @@ async def test_a_user_erasure_finds_each_form_of_the_persons_entry(client: Any) 
         "SELECT DISTINCT run_key FROM loom.run_reads WHERE org = {org:String}", {"org": org}
     )
     assert [r["run_key"] for r in reads] == ["run:x1"]
+
+
+async def test_a_user_erasure_leaves_a_writer_identitys_kept_entry(client: Any) -> None:
+    """A user spelled like a writer identity (`bot:<family>`) loses its plain entry, never
+    the kept entry of that writer identity, which a person's kept entry would match."""
+    org = unique_org("labels")
+    for set_id, entries in (
+        (1, ["user:bot:sa:b"]),
+        (2, ["r1#0", "user:bot:sa:b#kept"]),
+        (3, ["user:p1#kept"]),
+    ):
+        await label_sets.insert_set(org, "c~derived", set_id, entries, actor="sa:x", held=None)
+    assert await steps_labels.delete_label_sets_by_user(org, ["bot:sa:b"]) == 1
+    assert await steps_labels.delete_label_sets_by_user(org, ["p1"]) == 1
+    rows = await client.query_all(
+        "SELECT label_set_id FROM loom.label_sets FINAL WHERE org = {org:String}"
+        " ORDER BY label_set_id",
+        {"org": org},
+    )
+    assert [r["label_set_id"] for r in rows] == [2]
 
 
 # --- Through the ops --------------------------------------------------------------------

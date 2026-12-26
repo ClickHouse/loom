@@ -12,8 +12,11 @@ user's label sets are those that hold a person entry of the user under any of th
 spellings (`saga_steps.folded_spellings`); a removal entry names a namespace, never a
 person, and an item set names items, so the user scope holds neither. A person entry is
 plain (`user:<subject>`), in a bot's form (`user:<subject>/<bot>`), the form a bot's write
-made for that one person carries, or kept (`user:<subject>#kept`). The user predicate is
-the census's too (`server/erasure/store/census.py`), so the two never drift.
+made for that one person carries, or kept (`user:<subject>#kept`). The kept form of a
+subject spelled like a writer identity (`bot:<family>`, `tok:<jti>`, `ses:<sid>`) is that
+writer identity's entry, never a person's (`label_scope.is_writer_entry`), so a user
+erasure leaves it. The user predicate is the census's too
+(`server/erasure/store/census.py`), so the two never drift.
 
 An erasure of a label namespace reaches the rows of other namespaces labelled with it or
 carrying a removal entry naming it (`labels.label_reached_rows`): `erase_reached` deletes
@@ -55,10 +58,13 @@ LABEL_SETTINGS: Final = "loom.namespace_label_settings"
 # A label set that holds a person entry, plain, kept or in a bot's form, whose person
 # (`label_scope.person_of`: `<P>` of `user:<P>`, `user:<P>#kept` and `user:<P>/<bot>`,
 # lower-cased, without the `#0` an older build's write appends) is one of the user's
-# lower-cased spellings.
+# lower-cased spellings; a kept entry whose person is spelled like a writer identity is
+# that writer identity's, never a person's.
 LABEL_SET_USER: Final = (
     "arrayExists(e -> startsWith(lowerUTF8(e), 'user:') AND has({spellings:Array(String)},"
-    " splitByChar('/', replaceRegexpOne(substring(lowerUTF8(e), 6), '#(0|kept)$', ''))[1]),"
+    " splitByChar('/', replaceRegexpOne(substring(lowerUTF8(e), 6), '#(0|kept)$', ''))[1])"
+    " AND NOT (endsWith(lowerUTF8(e), '#kept')"
+    f" AND match(substring(lowerUTF8(e), 6), '{label_scope.WRITER_IDENTITY_PATTERN}')),"
     " input_namespaces)"
 )
 
