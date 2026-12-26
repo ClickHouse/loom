@@ -1294,8 +1294,8 @@ def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_mig
     Beside a base build that carries the table, N records at once and the base build is
     never stopped. N's record gate counts the base build, restarted when it began serving,
     only from N's next beat, so an answer asked before then would be recorded. N refuses
-    an ask, 403 `no_read`, from an asker who holds no grant on the gate's namespace, as the
-    gate's own token does: the case asks and labels as a person it granted viewer there,
+    an ask, 403 `no_read`, from an asker who holds no grant on the gate's namespace, such
+    as the gate's own token: the case asks and labels as a person it granted viewer there,
     and a refused grant is a failure with nothing asked."""
     migrations = tmp_path / "schemas" / "migrations"
     migrations.mkdir(parents=True)
