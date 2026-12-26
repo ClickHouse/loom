@@ -530,11 +530,13 @@ async def test_a_duplicate_check_s_vector_leg_answers_not_computed_and_embeds_an
 
 
 @pytest.mark.parametrize(
-    ("binding", "classified", "notes"),
+    ("binding", "classified", "reason", "message", "notes"),
     [
         pytest.param(
             tl.loom_row(restricted=True),
             [tl.NAMESPACE],
+            "unavailable",
+            "the tracker source did not answer",
             [
                 "tracker: vector_leg_dropped (unavailable)",
                 "tracker: duplicate_map_unread (AudienceRequired)",
@@ -544,11 +546,25 @@ async def test_a_duplicate_check_s_vector_leg_answers_not_computed_and_embeds_an
         pytest.param(
             tl.loom_row(raw_spec='{"read_namespaces": []}'),
             [],
+            "unavailable",
+            "the tracker source did not answer",
             [
                 "tracker: vector_leg_dropped (unavailable)",
                 "tracker: duplicate_map_unread (TrackerUnavailable)",
             ],
             id="spec_does_not_parse",
+        ),
+        # restricted by its configuration alone: the directory does not classify it so
+        pytest.param(
+            tl.loom_row(restricted=True),
+            [],
+            "unconfigured",
+            "the tracker namespace is not configured to serve this read",
+            [
+                "tracker: vector_leg_dropped (unconfigured)",
+                "tracker: duplicate_map_unread (TrackerUnavailable)",
+            ],
+            id="classification_disagrees",
         ),
     ],
 )
@@ -556,11 +572,13 @@ async def test_the_vector_leg_admits_the_binding_and_answers_unavailable_for_one
     monkeypatch: pytest.MonkeyPatch,
     binding: DbSource,
     classified: list[str],
+    reason: str,
+    message: str,
     notes: list[str],
 ) -> None:
     """The vector leg admits the binding as a read does: a binding admission refuses answers
-    `tracker_unavailable` on the leg, and nothing is embedded and no row or cursor of the
-    index is read or written."""
+    `tracker_unavailable` on the leg, under the reason and message of its refusal, and
+    nothing is embedded and no row or cursor of the index is read or written."""
     world = _vector_world(
         monkeypatch, binding=binding, classified=classified, rows=INDEXED, cursor=PASSED_AT
     )
@@ -575,10 +593,10 @@ async def test_the_vector_leg_admits_the_binding_and_answers_unavailable_for_one
     assert next(row for row in reply["leg_status"] if row["name"] == "vector") == {
         "name": "vector",
         "status": "degraded",
-        "reason": "unavailable",
-        "message": "the tracker source did not answer",
+        "reason": reason,
+        "message": message,
         "retried": False,
-        "cause": "unavailable",
+        "cause": reason,
         "namespace": tl.NAMESPACE,
     }
     assert reply["epistemic"] == "degraded"
@@ -608,9 +626,9 @@ async def test_the_vector_leg_answers_not_computed_for_a_filed_item_and_reads_no
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """With an item number the item's own fields are read, and the vector leg answers
-    `not_computed`: no statement asks for an upstream embedding, the item's stored vector
-    is not read, its text is not embedded, and no row or cursor of the index is read or
-    written."""
+    `not_computed`: no statement of the upstream-embedding readers is sent, the item's
+    stored vector is not read, its text is not embedded, and no row or cursor of the index
+    is read or written."""
     world = _vector_world(monkeypatch, rows=INDEXED, cursor=PASSED_AT, respond=_filed)
     reply = await world.check(issue_number=7)
     assert (reply["query"]["number"], reply["query"]["known"]) == (7, True)

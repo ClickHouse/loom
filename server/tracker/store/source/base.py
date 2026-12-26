@@ -265,10 +265,10 @@ class SourceBase:
         return self.on_loom
 
     async def admitted_on_loom(self) -> bool:
-        """`reads_loom` for a leg that answers nothing over Loom's store and refuses where a
-        read would: a binding on Loom's store is admitted first (`_admit`), so one a read
-        refuses raises `TrackerUnavailable` here. A binding on an external database is
-        admitted by its own first read."""
+        """`reads_loom` for a leg that answers nothing over Loom's store and admits the
+        binding first, as a read does: a binding on Loom's store passes `_admit`, so one
+        admission refuses raises `TrackerUnavailable` here. A binding on an external
+        database is admitted by its own first read."""
         if not await self.reads_loom():
             return False
         await self._admit()
