@@ -23,7 +23,7 @@ from server.assistant.app.charts import (
     check,
     declare,
 )
-from server.assistant.domain.receipts import QueryReceipt
+from server.assistant.domain.receipts import QueryReceipt, find_receipt
 from server.settings import settings
 
 DIGEST = "ab" * 32
@@ -60,13 +60,13 @@ def _decl(**changes: Any) -> ChartDeclaration:
 
 
 def _accepted(decl: ChartDeclaration, receipt: QueryReceipt | None = None) -> AssistantChart:
-    chart = check(decl, [receipt or _receipt()], 0, LIMITS)
+    chart = check(decl, receipt or _receipt(), 0, LIMITS)
     assert isinstance(chart, AssistantChart), chart
     return chart
 
 
 def _reason(decl: ChartDeclaration, receipt: QueryReceipt, taken: int = 0) -> str:
-    dropped = check(decl, [receipt], taken, LIMITS)
+    dropped = check(decl, find_receipt([receipt], decl.receipt), taken, LIMITS)
     assert isinstance(dropped, ChartDropped), dropped
     return dropped.reason
 
@@ -217,6 +217,19 @@ def test_only_accepted_charts_count_toward_the_limit() -> None:
     refused = declare(_raw(title="Three"), charting)
     assert refused["error"]["reason"] == "too_many_charts"
     assert [c.title for c in charting.charts] == ["One", "Two"]
+
+
+def test_a_title_a_chart_holds_is_never_dropped() -> None:
+    charting = Charting(ChartLimits(per_answer=1, max_points=10, max_series=3))
+    charting.add([_receipt()])
+    assert "chart" in declare(_raw(title="Sales"), charting)
+    assert declare(_raw(mark="line", title="sales"), charting)["error"]["reason"] == (
+        "too_many_charts"
+    )
+    no_y = {k: v for k, v in _raw(title="Sales").items() if k != "y"}
+    assert declare(no_y, charting)["error"]["reason"] == "missing_column"
+    assert [c.title for c in charting.charts] == ["Sales"]
+    assert charting.dropped() == []
 
 
 def test_a_schema_error_on_a_column_or_the_receipt_is_kept_as_a_drop() -> None:
