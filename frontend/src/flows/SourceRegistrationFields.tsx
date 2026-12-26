@@ -1,6 +1,4 @@
 import { useRef, type ReactNode } from "react";
-import { Button } from "@clickhouse/click-ui/Button";
-import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Link } from "@clickhouse/click-ui/Link";
 import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
@@ -12,7 +10,6 @@ import type { CodeRepoSummary } from "../api/code";
 import { Chip } from "../components/ui/Chip";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { described, fieldError } from "../components/ui/fieldError";
-import { Summary } from "../components/ui/Summary";
 import { needsMaintainer, PAGE_OP_MIN_ROLE } from "../lib/callReason";
 import { docsText } from "../lib/docsText";
 import {
@@ -33,12 +30,10 @@ import {
   FILE_TYPES,
   FILE_TYPES_SUPPORTED,
   fileTypesProblem,
-  GITHUB_INSTALLATION_HELP,
   isRolling,
   keptWithoutRetention,
   KIND_OPTIONS,
   LINEAR_CREDENTIAL_OPTIONS,
-  LINEAR_DATA_SETS,
   LINEAR_SCOPE_OPTIONS,
   linearApp,
   linearTeams,
@@ -51,7 +46,6 @@ import {
   MINE_DECISIONS_LABEL,
   NO_FILE_TYPE,
   NOTION_WORKSPACE_WORDS,
-  notionExclusions,
   notionWorkspace,
   parseFileTypes,
   PRIVACY_WORDS,
@@ -61,14 +55,11 @@ import {
   retentionNotReady,
   ROLLING_NOT_MINED,
   sharedOnlyKind,
-  slackChannelCap,
   STORE_WORDS,
   SUMMARIES_LABEL,
   TRANSCRIBE_LABEL,
   TRANSCRIBE_NOTICE,
   TRANSCRIPT_OPTIONS,
-  toggleLinearInclude,
-  WAITING_HEADING,
   type PlaceNoun,
   type RecordingAudience,
   type RecordingScope,
@@ -79,14 +70,13 @@ import { needsRole } from "../lib/namespaceRole";
 import { useStore } from "../lib/state";
 import { NO_REPO, repoValue } from "../lib/readableRepos";
 import type { SourceDestination } from "./KnowledgeSourceDialog";
-import { FollowPatterns, PROPOSE_LABELS, PROPOSE_PATTERNS_HELP } from "./FollowPatterns";
-import { LinearArchived, LinearPrivateTeams } from "./LinearTeamOptions";
 import { RetentionFields } from "./RetentionFields";
 import { SourceAuthorTags } from "./SourceAuthorTags";
 import { SourceComments } from "./SourceComments";
-import { ErrorNote } from "./TaskDialogFrame";
 import { SourceAccountField, type useSourceAccount } from "./SourceAccountField";
 import { TierField } from "./TierField";
+import { GithubCredentialFields } from "./sourceKinds/github";
+import { kindFieldsFor } from "./sourceKinds";
 
 export type SetField = <K extends keyof SourceForm>(key: K, value: SourceForm[K]) => void;
 
@@ -163,233 +153,8 @@ function SourceFileTypes({ form, set }: { form: SourceForm; set: SetField }) {
   );
 }
 
-/** A tracker source's teams (unless it reads the whole workspace) and the data sets each
- *  reads, customer requests only on a restricted namespace (`restricted`); who reads its
- *  private teams, members of each one where the deployment offers it (`teamMembers`); and
- *  whether an archived issue is kept. */
-function LinearTeamFields({
-  form,
-  set,
-  restricted,
-  teamMembers,
-}: {
-  form: SourceForm;
-  set: SetField;
-  restricted: boolean;
-  teamMembers: boolean;
-}) {
-  return (
-    <>
-      {form.linearScope === "teams" && (
-        <TextAreaField
-          id="ksrc-teams"
-          label="Teams (keys such as ENG, or team ids, one per line)"
-          rows={3}
-          className="font-mono"
-          value={form.teams}
-          onChange={(v) => set("teams", v)}
-        />
-      )}
-      <fieldset>
-        <legend className="mb-1.5 block text-xs font-medium text-text-muted">Data sets to read</legend>
-        <div className="flex flex-wrap gap-4">
-          {LINEAR_DATA_SETS.filter((o) => restricted || o.value !== "customer_requests").map((o) => (
-            <Checkbox
-              key={o.value}
-              label={o.label}
-              checked={form.linearInclude.includes(o.value)}
-              onCheckedChange={() => set("linearInclude", toggleLinearInclude(form.linearInclude, o.value))}
-            />
-          ))}
-        </div>
-        {!restricted && (
-          <p className="mt-1 text-xs text-text-muted">Customer requests are offered on a restricted namespace only.</p>
-        )}
-      </fieldset>
-      <LinearPrivateTeams form={form} set={set} members={teamMembers} />
-      <LinearArchived value={form.archived} onChange={(v) => set("archived", v)} />
-    </>
-  );
-}
-
-/** A page store workspace source's exclusion lists, with the count of exclusions it would
- *  hold (`held`: those it holds already and keeps), on the add form and in Edit items. */
-export function NotionExclusionFields({
-  idPrefix,
-  dataSources,
-  creators,
-  onDataSources,
-  onCreators,
-  held = 0,
-}: {
-  idPrefix: string;
-  dataSources: string;
-  creators: string;
-  onDataSources: (value: string) => void;
-  onCreators: (value: string) => void;
-  held?: number;
-}) {
-  const count = held + notionExclusions(dataSources, creators).length;
-  return (
-    <>
-      <TextAreaField
-        id={`${idPrefix}-excluded-data-sources`}
-        label={NOTION_WORKSPACE_WORDS.dataSources}
-        rows={2}
-        className="font-mono"
-        value={dataSources}
-        onChange={onDataSources}
-        aria-describedby={`${idPrefix}-excluded-data-sources-note`}
-      />
-      <p id={`${idPrefix}-excluded-data-sources-note`} className="text-xs text-text-muted">
-        {NOTION_WORKSPACE_WORDS.dataSourcesNote}
-      </p>
-      <TextAreaField
-        id={`${idPrefix}-excluded-creators`}
-        label={NOTION_WORKSPACE_WORDS.creators}
-        rows={2}
-        className="font-mono"
-        value={creators}
-        onChange={onCreators}
-        aria-describedby={`${idPrefix}-excluded-creators-note`}
-      />
-      <p id={`${idPrefix}-excluded-creators-note`} className="text-xs text-text-muted">
-        {NOTION_WORKSPACE_WORDS.creatorsNote}
-      </p>
-      <p className="text-xs text-text-muted" aria-live="polite">
-        {NOTION_WORKSPACE_WORDS.count(count)}
-      </p>
-    </>
-  );
-}
-
-/** A database's id given as an excluded data source: what to do instead, and a button that
- *  puts its data sources in its place. */
-export function DatabaseRefusal({
-  refusal,
-  onReplace,
-}: {
-  refusal: { database: string; dataSources: string[] };
-  onReplace: () => void;
-}) {
-  return (
-    <div className="space-y-2">
-      <ErrorNote>{NOTION_WORKSPACE_WORDS.database}</ErrorNote>
-      {refusal.dataSources.length > 0 && (
-        <Button type="secondary" htmlType="button" onClick={onReplace}>
-          {NOTION_WORKSPACE_WORDS.replace(refusal.dataSources.length)}
-        </Button>
-      )}
-    </div>
-  );
-}
-
-const READ_KEY_FILE = "Read the key from a file";
-
-/** A github source's App: its id, the installation's id and its private key, pasted into
- *  a password field or read from a file, which the add sends as one JSON credential. */
-function GithubCredentialFields({ form, set }: { form: SourceForm; set: SetField }) {
-  const keyFile = useRef<HTMLInputElement>(null);
-  const readKey = async (picked: File | undefined) => {
-    if (picked) set("credential", await picked.text());
-  };
-  return (
-    <>
-      <TextField
-        label="App ID (or client ID)"
-        autoComplete="off"
-        value={form.githubAppId}
-        onChange={(v) => set("githubAppId", v)}
-      />
-      <TextField
-        label="Installation ID"
-        autoComplete="off"
-        value={form.githubInstallationId}
-        onChange={(v) => set("githubInstallationId", v)}
-      />
-      <PasswordField
-        label="App private key (PEM; stored encrypted, never shown again)"
-        value={form.credential}
-        autoComplete="new-password"
-        onChange={(v) => set("credential", v)}
-      />
-      <div>
-        <Button type="secondary" htmlType="button" iconLeft="upload" onClick={() => keyFile.current?.click()}>
-          {READ_KEY_FILE}
-        </Button>
-        <input
-          ref={keyFile}
-          type="file"
-          accept=".pem"
-          className="sr-only"
-          aria-label={READ_KEY_FILE}
-          tabIndex={-1}
-          onChange={(e) => void readKey(e.target.files?.[0])}
-        />
-      </div>
-      <p className="text-xs text-text-muted">{GITHUB_INSTALLATION_HELP}</p>
-    </>
-  );
-}
-
-/** A github repository's switch for its pull requests, in the add and edit forms. */
-export const PULLS_LABEL = "Pull requests";
-export const PULLS_HELP =
-  "Also read each repository's pull requests, with their reviews and comments. The GitHub App installation needs the Pull requests: read permission.";
-
-/** A github source's repositories, and the ignore lists each of them takes in a collapsed
- *  Filters part. */
-function GithubFields({ form, set }: { form: SourceForm; set: SetField }) {
-  return (
-    <>
-      <TextAreaField
-        id="ksrc-repositories"
-        label="Repositories (owner/name or repository links, one per line)"
-        rows={3}
-        className="font-mono"
-        value={form.repositories}
-        onChange={(v) => set("repositories", v)}
-      />
-      <div>
-        <Switch
-          label={PULLS_LABEL}
-          checked={form.pulls}
-          onCheckedChange={(on) => set("pulls", on === true)}
-          aria-describedby="ksrc-pulls-help"
-        />
-        <p id="ksrc-pulls-help" className="mt-1 text-xs text-text-muted">
-          {PULLS_HELP}
-        </p>
-      </div>
-      <details className="rounded-lg border border-border">
-        <Summary className="px-3 py-2.5 text-sm">Filters</Summary>
-        <fieldset className="space-y-3 px-3 pb-3">
-          <legend className="text-sm">Leave out, in every repository (comma-separated)</legend>
-          <TextField
-            label="Issues with these labels"
-            autoComplete="off"
-            value={form.ignoreLabels}
-            onChange={(v) => set("ignoreLabels", v)}
-          />
-          <TextField
-            label="Issues opened by these logins"
-            autoComplete="off"
-            value={form.ignoreIssueAuthors}
-            onChange={(v) => set("ignoreIssueAuthors", v)}
-          />
-          <TextField
-            label="Comments by these logins"
-            autoComplete="off"
-            value={form.ignoreCommentAuthors}
-            onChange={(v) => set("ignoreCommentAuthors", v)}
-          />
-        </fieldset>
-      </details>
-    </>
-  );
-}
-
-/** The chosen kind's ids and filters, as the server's config for that kind takes them. */
+/** The chosen kind's ids and filters, as the server's config for that kind takes them: a native
+ *  kind's from its own module under `sourceKinds/`. */
 function SourceFields({
   form,
   set,
@@ -401,18 +166,17 @@ function SourceFields({
   restricted: boolean;
   teamMembers: boolean;
 }) {
-  if (linearTeams(form))
-    return <LinearTeamFields form={form} set={set} restricted={restricted} teamMembers={teamMembers} />;
-  if (notionWorkspace(form))
+  const fields = kindFieldsFor(form.kind);
+  if (fields) {
+    const { ItemsFields, OptionsFields } = fields;
+    const props = { form, set, restricted, teamMembers };
     return (
-      <NotionExclusionFields
-        idPrefix="ksrc"
-        dataSources={form.excludedDataSources}
-        creators={form.excludedCreators}
-        onDataSources={(v) => set("excludedDataSources", v)}
-        onCreators={(v) => set("excludedCreators", v)}
-      />
+      <>
+        <ItemsFields {...props} />
+        {OptionsFields && <OptionsFields {...props} />}
+      </>
     );
+  }
   switch (form.kind) {
     case "gdrive":
       return (
@@ -428,44 +192,8 @@ function SourceFields({
           <SourceFileTypes form={form} set={set} />
         </>
       );
-    case "linear":
-      return (
-        <TextAreaField
-          id="ksrc-projects"
-          label="Projects (project ids, UUIDs, one per line)"
-          rows={3}
-          className="font-mono"
-          value={form.projects}
-          onChange={(v) => set("projects", v)}
-        />
-      );
-    case "notion":
-      return (
-        <>
-          <TextAreaField
-            id="ksrc-pages"
-            label="Pages (ids or page links, one per line)"
-            rows={2}
-            className="font-mono"
-            value={form.pages}
-            onChange={(v) => set("pages", v)}
-          />
-          <TextAreaField
-            id="ksrc-databases"
-            label="Databases (ids or database links, one per line; 20 pages and databases in all)"
-            rows={2}
-            className="font-mono"
-            value={form.databases}
-            onChange={(v) => set("databases", v)}
-          />
-        </>
-      );
     case "recording":
       return <RecordingFields form={form} set={set} />;
-    case "slack":
-      return <SlackFields form={form} set={set} />;
-    case "github":
-      return <GithubFields form={form} set={set} />;
   }
 }
 
@@ -617,155 +345,6 @@ export function RecordingFields({ form, set, edit = false }: { form: SourceForm;
           </p>
         </div>
       )}
-    </>
-  );
-}
-
-/** The Follow channels switch's label and what the form says under it. */
-export const FOLLOW_CHANNELS_LABEL =
-  "Follow channels: read every public channel the app is in, each after its notice is confirmed";
-export const FOLLOW_NOTHING_READ = `Nothing is read until you confirm each channel's notice under ${WAITING_HEADING}.`;
-/** The Propose channels by name switch's label and what the form says under it. */
-export const PROPOSE_CHANNELS_LABEL = "Propose channels by name";
-export const PROPOSE_NOTHING_READ =
-  "Propose public channels whose names match; nothing is joined or read until you confirm each one and add the app.";
-
-/** A slack form's Propose channels by name switch and its patterns, on the add form and
- *  in Edit items. */
-export function ProposeSwitch({
-  idPrefix,
-  on,
-  include,
-  exclude,
-  onSwitch,
-  onInclude,
-  onExclude,
-}: {
-  idPrefix: string;
-  on: boolean;
-  include: string;
-  exclude: string;
-  onSwitch: (on: boolean) => void;
-  onInclude: (text: string) => void;
-  onExclude: (text: string) => void;
-}) {
-  return (
-    <>
-      <div>
-        <Switch
-          label={PROPOSE_CHANNELS_LABEL}
-          checked={on}
-          onCheckedChange={(v) => onSwitch(v === true)}
-          aria-describedby={`${idPrefix}-propose-note`}
-        />
-        <p id={`${idPrefix}-propose-note`} className="mt-1 text-xs text-text-muted">
-          {PROPOSE_NOTHING_READ}
-        </p>
-      </div>
-      {on && (
-        <FollowPatterns
-          idPrefix={`${idPrefix}-propose`}
-          include={include}
-          exclude={exclude}
-          onInclude={onInclude}
-          onExclude={onExclude}
-          labels={PROPOSE_LABELS}
-          help={PROPOSE_PATTERNS_HELP}
-        />
-      )}
-    </>
-  );
-}
-
-/** What the channel cap is counted beside: the follow item, the propose item, or both. */
-function besideItems(form: SourceForm): string {
-  if (form.follow && form.propose) return " beside the follow and propose items";
-  if (form.follow) return " beside the follow item";
-  return form.propose ? " beside the propose item" : "";
-}
-
-/** A slack source's channels, its follow patterns, its window of earlier threads, and a
- *  contact the notice carries, which stays in the form. */
-function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
-  return (
-    <>
-      <div>
-        <Switch
-          label={FOLLOW_CHANNELS_LABEL}
-          checked={form.follow}
-          onCheckedChange={(on) => set("follow", on === true)}
-          aria-describedby="ksrc-follow-note"
-        />
-        <p id="ksrc-follow-note" className="mt-1 text-xs text-text-muted">
-          {FOLLOW_NOTHING_READ}
-        </p>
-      </div>
-      {form.follow && (
-        <FollowPatterns
-          idPrefix="ksrc"
-          include={form.followInclude}
-          exclude={form.followExclude}
-          onInclude={(v) => set("followInclude", v)}
-          onExclude={(v) => set("followExclude", v)}
-        />
-      )}
-      <ProposeSwitch
-        idPrefix="ksrc"
-        on={form.propose}
-        include={form.proposeInclude}
-        exclude={form.proposeExclude}
-        onSwitch={(on) => set("propose", on)}
-        onInclude={(v) => set("proposeInclude", v)}
-        onExclude={(v) => set("proposeExclude", v)}
-      />
-      <div>
-        <TextAreaField
-          id="ksrc-channels"
-          label={form.follow || form.propose ? "Channels (optional)" : "Channels"}
-          rows={3}
-          className="font-mono"
-          value={form.channels}
-          onChange={(v) => set("channels", v)}
-          aria-describedby="ksrc-channels-help"
-        />
-        <p id="ksrc-channels-help" className="mt-1 text-xs text-text-muted">
-          Links or ids, one per line; up to {slackChannelCap(form.follow, form.propose)}
-          {besideItems(form)}. Link a channel, not a message.
-        </p>
-      </div>
-      <div>
-        <div className="flex flex-wrap items-center gap-2 text-sm">
-          <span>Also read threads started in the last</span>
-          <div className="w-24">
-            <NumberField
-              value={form.backfillDays}
-              onChange={(v: string) => set("backfillDays", v)}
-              min={0}
-              max={MAX_BACKFILL_DAYS}
-              aria-label="Days of earlier threads to read, 0 to 3,650"
-              aria-describedby="ksrc-backfill-help"
-            />
-          </div>
-          <span>days</span>
-        </div>
-        <p id="ksrc-backfill-help" className="mt-1 text-xs text-text-muted">
-          Also used for channels added later and for Read again; you can change it. A thread started earlier is never
-          read, even if people reply to it later.
-        </p>
-      </div>
-      <div>
-        <TextField
-          label="Contact for removal requests (optional)"
-          placeholder="privacy@example.com"
-          autoComplete="off"
-          value={form.contact}
-          onChange={(v) => set("contact", v)}
-          aria-describedby="ksrc-contact-help"
-        />
-        <p id="ksrc-contact-help" className="mt-1 text-xs text-text-muted">
-          An email address or a channel. It is added to the notice; Loom does not store it.
-        </p>
-      </div>
     </>
   );
 }

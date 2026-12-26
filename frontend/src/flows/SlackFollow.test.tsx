@@ -33,7 +33,7 @@ import { useStore } from "../lib/state";
 import { axeViolations, unlabeledControls } from "../test/axe";
 import { EditSourceItemsDialog } from "./EditSourceItemsDialog";
 import { AddSourceDialog } from "./KnowledgeSourceDialog";
-import { FOLLOW_CHANNELS_LABEL } from "./SourceRegistrationFields";
+import { FOLLOW_CHANNELS_LABEL } from "./sourceKinds/slack";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({

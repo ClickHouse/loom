@@ -35,13 +35,13 @@ import {
   githubRepositories,
   channelLabel,
   channelName,
+  checkLines,
   detailsHidden,
   hasMiningSwitch,
   hoursMinutes,
   isNotionExclusion,
   isRolling,
   isTrackerItem,
-  LINEAR_DATA_SETS,
   MAX_BACKFILL_DAYS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
@@ -55,7 +55,6 @@ import {
   proposeItem,
   proposePatternProblems,
   pullsOffLine,
-  pullsStatusLine,
   replaceDatabaseRow,
   repositoryProblems,
   rollingChoice,
@@ -76,7 +75,6 @@ import {
   sourceLinks,
   storedFollowItem,
   storedPatternItem,
-  toggleLinearInclude,
   trackerItemSets,
   trackerItemText,
   trackerOptions,
@@ -91,7 +89,7 @@ import {
   unshareSeconds,
   type KnowledgeSource,
   type KnowledgeSourceChannel,
-  type KnowledgeSourceRepositoryState,
+  type KnowledgeSourceCheckLine,
 } from "../lib/knowledgeSources";
 import { notApplied, notAppliedLine } from "../lib/notApplied";
 import {
@@ -109,17 +107,12 @@ import { useClassification } from "./SlackPrivateChannels";
 import { useStore } from "../lib/state";
 import { Alert } from "../components/ui/Alert";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
-import { FollowPatterns } from "./FollowPatterns";
-import { LinearArchived, LinearPrivateTeamsFixed } from "./LinearTeamOptions";
-import {
-  DatabaseRefusal,
-  FOLLOW_CHANNELS_LABEL,
-  FOLLOW_NOTHING_READ,
-  NotionExclusionFields,
-  PULLS_LABEL,
-  ProposeSwitch,
-} from "./SourceRegistrationFields";
+import { PullsSwitch } from "./sourceKinds/github";
+import { DataSetChecks, LinearArchived, LinearPrivateTeamsFixed } from "./sourceKinds/linear";
+import { DatabaseRefusal, NotionExclusionFields } from "./sourceKinds/notion";
+import { FollowSwitch, ProposeSwitch } from "./sourceKinds/slack";
 import { SourceAuthorTags } from "./SourceAuthorTags";
+import { SourceChecklist } from "./SourceChecklist";
 import { SourceComments } from "./SourceComments";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import { BoardRulesField, BoardsField, ProposedBoards, type BoardsKnown } from "./SourceBoards";
@@ -135,6 +128,8 @@ interface Props {
   /** Closes the dialog and opens the source's waiting list at its channels waiting for the
    *  mining notice; absent where the page offers no details. */
   onShowWaiting?: () => void;
+  /** `confirm` where it opens over the source's details. */
+  layer?: "dialog" | "confirm";
 }
 
 /** The hours field's top: the bound's, 7 days. */
@@ -188,6 +183,7 @@ function EditSourceItems({
   onUpdated,
   onCloseAutoFocus,
   onShowWaiting,
+  layer,
 }: Props) {
   const mounted = useMounted();
   const whoami = useStore((s) => s.whoami);
@@ -397,6 +393,8 @@ function EditSourceItems({
   // named, for the changes it was refused for, and the changes the person attested.
   const [unattested, setUnattested] = useState<{ stamp: string; names: string[] } | null>(null);
   const [attestedFor, setAttestedFor] = useState<string | null>(null);
+  // A refused github save's checklist, as Add a source shows a refused check's.
+  const [refusedChecks, setRefusedChecks] = useState<KnowledgeSourceCheckLine[] | null>(null);
   // A slack update's check that answered the notice for the channels it adds, and the
   // changes it was answered for; the statement holds for those changes only.
   const [asked, setAsked] = useState<{ stamp: string; notice: string; names: string[] } | null>(null);
@@ -502,6 +500,7 @@ function EditSourceItems({
     setError(null);
     setSaveNote(null);
     setRefusal(null);
+    setRefusedChecks(null);
     setDatabase(null);
     setApproved(null);
     try {
@@ -581,6 +580,7 @@ function EditSourceItems({
       const lines = slack ? slackRefusalLines(e) : null;
       const pasted = workspace ? databaseNotDataSource(e) : null;
       const unattestedNames = github ? unattestedRepositories(e) : null;
+      if (save && github && refused(e)) setRefusedChecks(checkLines(e));
       if (pasted) {
         // Nothing was written: the row is replaced by the database's data sources.
         setDatabase(pasted);
@@ -825,6 +825,7 @@ function EditSourceItems({
     return (
       <DialogFrame
         open
+        layer={layer}
         onCloseAutoFocus={onCloseAutoFocus}
         onOpenChange={(open) => {
           if (!open) onClose();
@@ -849,6 +850,7 @@ function EditSourceItems({
   return (
     <DialogFrame
       open
+      layer={layer}
       onCloseAutoFocus={onCloseAutoFocus}
       onOpenChange={(open) => {
         if (!open && busy !== "save") onClose();
@@ -976,19 +978,11 @@ function EditSourceItems({
                     aria-label={`Data sets of ${trackerItemText(item, source.teams)}`}
                     className="ml-6 flex flex-wrap gap-3"
                   >
-                    {LINEAR_DATA_SETS.filter((o) => restricted || o.value !== "customer_requests").map((o) => (
-                      <Checkbox
-                        key={o.value}
-                        label={o.label}
-                        checked={(sets[index] ?? trackerItemSets(item)).includes(o.value)}
-                        onCheckedChange={() =>
-                          setSets((held) => ({
-                            ...held,
-                            [index]: toggleLinearInclude(held[index] ?? trackerItemSets(item), o.value),
-                          }))
-                        }
-                      />
-                    ))}
+                    <DataSetChecks
+                      chosen={sets[index] ?? trackerItemSets(item)}
+                      restricted={restricted}
+                      onChange={(next) => setSets((held) => ({ ...held, [index]: next }))}
+                    />
                   </fieldset>
                 )}
               </div>
@@ -1040,26 +1034,15 @@ function EditSourceItems({
         )}
         {slack && (
           <div className="space-y-2">
-            <div>
-              <Switch
-                label={FOLLOW_CHANNELS_LABEL}
-                checked={following}
-                onCheckedChange={(on) => setFollowing(on === true)}
-                aria-describedby="source-follow-note"
-              />
-              <p id="source-follow-note" className="mt-1 text-xs text-text-muted">
-                {FOLLOW_NOTHING_READ}
-              </p>
-            </div>
-            {following && (
-              <FollowPatterns
-                idPrefix="source"
-                include={includeText}
-                exclude={excludeText}
-                onInclude={setIncludeText}
-                onExclude={setExcludeText}
-              />
-            )}
+            <FollowSwitch
+              idPrefix="source"
+              on={following}
+              include={includeText}
+              exclude={excludeText}
+              onSwitch={setFollowing}
+              onInclude={setIncludeText}
+              onExclude={setExcludeText}
+            />
             {proposable && (
               <ProposeSwitch
                 idPrefix="source"
@@ -1239,6 +1222,7 @@ function EditSourceItems({
         />
       )}
       {refusal && <SlackRefusal lines={refusal} />}
+      {refusedChecks && <SourceChecklist lines={refusedChecks} />}
       {database && (
         <DatabaseRefusal
           refusal={database}
@@ -1251,42 +1235,5 @@ function EditSourceItems({
       {saveNote && <Alert role="status" state="warning" text={saveNote} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
-  );
-}
-
-/** A github repository's pull request switch: under it, what turning it off removes, or how
- *  the reading of the pull requests the server holds on stands. */
-function PullsSwitch({
-  id,
-  index,
-  on,
-  stored,
-  state,
-  onSwitch,
-}: {
-  id: string;
-  index: number;
-  on: boolean;
-  stored: boolean;
-  state: KnowledgeSourceRepositoryState | undefined;
-  onSwitch: (on: boolean) => void;
-}) {
-  const n = state?.pull_documents ?? 0;
-  const note = stored && !on ? (n > 0 ? pullsOffLine(id, n) : "") : stored && on ? pullsStatusLine(state) : "";
-  const noteId = `source-pulls-${index}`;
-  return (
-    <div className="ml-6">
-      <Switch
-        label={`${PULLS_LABEL} of ${id}`}
-        checked={on}
-        onCheckedChange={(v) => onSwitch(v === true)}
-        aria-describedby={note ? noteId : undefined}
-      />
-      {note && (
-        <p id={noteId} className="mt-1 text-xs text-text-muted">
-          {note}
-        </p>
-      )}
-    </div>
   );
 }

@@ -720,6 +720,50 @@ describe("a GitHub source's edit", () => {
         kind_options: { board_rules: ["Roadmap *", "Plan *"] },
       });
     });
+
+    // Fails when an answer that ignored the options closes the dialog as saved, or leaves
+    // the form without the change for Save to send again.
+    it("keeps board rules an older server ignored, says so, and sends them again", async () => {
+      vi.mocked(updateKnowledgeSource).mockResolvedValueOnce({ ...UPDATED, ignored_args: ["kind_options"] });
+      const { onClose, onUpdated } = open(withBoards());
+      fireEvent.input(screen.getByLabelText(/^Board rules/), { target: { value: "Plan *" } });
+      await review();
+      const save = await screen.findByRole("button", { name: "Save changes" });
+      await userEvent.click(save);
+      expect(await screen.findByText(/the source's options/)).toBeVisible();
+      expect(onClose).not.toHaveBeenCalled();
+      expect(onUpdated).not.toHaveBeenCalled();
+      expect(screen.getByLabelText(/^Board rules/)).toHaveValue("Plan *");
+      expect(save).toBeEnabled();
+      await userEvent.click(save);
+      await waitFor(() => expect(onClose).toHaveBeenCalled());
+      expect(vi.mocked(updateKnowledgeSource).mock.calls.map((call) => call[2])).toEqual([
+        { kind_options: { board_rules: ["Plan *"] } },
+        { kind_options: { board_rules: ["Plan *"] } },
+      ]);
+    });
+  });
+
+  // Fails when a refused save drops the checklist its refusal carries, which Add a source
+  // shows for a refused check.
+  it("shows the checklist a refused save carries", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "ada", org: "acme", roles: ["admin"] } });
+    const refusal = unattested();
+    refusal.detail.checks = [
+      { name: "credential", outcome: "passed", detail: "The installation reads acme." },
+      { name: "private_repositories", outcome: "refused", detail: "acme/secret is private." },
+    ];
+    vi.mocked(updateKnowledgeSource).mockRejectedValueOnce(refusal);
+    open(GITHUB);
+    fireEvent.input(screen.getByLabelText(/^Repositories to add/), { target: { value: "acme/secret" } });
+    await review();
+    await userEvent.click(await screen.findByRole("button", { name: "Save changes" }));
+    const checks = await screen.findByRole("list", { name: "Checks" });
+    expect(within(checks).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Credential: Passed. The installation reads acme.",
+      "Private repositories: Refused. acme/secret is private.",
+    ]);
+    expect(await axeViolations(document.body)).toEqual([]);
   });
 
   it("tells a repository whose installation cannot read pull requests, and sends nothing for it", () => {

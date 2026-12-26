@@ -24,6 +24,7 @@ import {
   ROUTES,
   settled,
 } from "./fixtures";
+import { closeDetails, installSourceSetup, NATIVE_SOURCES, openDetails } from "./sourceSetupSteps";
 
 // axe-core on the rendered dashboard (e2e/axe.ts): every route at desktop and phone width,
 // and the shell's dialog and menu open. Any violation fails. Contrast is only measurable
@@ -1568,5 +1569,24 @@ for (const width of [1400, 375]) {
     await expect(dialog.getByRole("button", { name: "Add step" })).toBeVisible();
     await page.waitForLoadState("networkidle");
     expect(await violations(page)).toEqual([]);
+  });
+}
+
+// Edit items over a source's details, with each native kind's fields.
+for (const width of [1400, 375]) {
+  test(`Edit items of each native kind at ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installSourceSetup(page, Object.values(NATIVE_SOURCES));
+    for (const name of Object.keys(NATIVE_SOURCES)) {
+      const details = await openDetails(page, name);
+      await details.getByRole("button", { name: "Edit items and options", exact: true }).click();
+      const edit = page.getByRole("dialog", { name: `Edit items · ${name}` });
+      await expect(edit.getByRole("button", { name: "Save changes" })).toBeVisible();
+      await page.waitForLoadState("networkidle");
+      expect(await violations(page), name).toEqual([]);
+      await edit.getByRole("button", { name: "Cancel", exact: true }).click();
+      await expect(edit).toHaveCount(0);
+      await closeDetails(page, name);
+    }
   });
 }

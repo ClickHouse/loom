@@ -1,0 +1,29 @@
+{
+  "op": "knowledge.source.add",
+  "answer": {
+    "name": "acme-issues",
+    "kind": "github",
+    "namespace": "bench",
+    "items": [{ "type": "repository", "owner": "acme", "name": "api" }],
+    "config": {},
+    "dry_run": true,
+    "probe": {
+      "documents": 12,
+      "more": false,
+      "sample": [],
+      "repositories": [],
+      "checks": [
+        { "name": "credential", "outcome": "passed", "detail": "The App installation answered." },
+        { "name": "repositories", "outcome": "passed", "detail": "acme/api is readable." },
+        { "name": "issues", "outcome": "passed", "detail": "12 issues to read." }
+      ]
+    },
+    "access_rule": {
+      "reader_policy": "collection_wide",
+      "reason": "",
+      "stores_copy": true,
+      "later_matches": true,
+      "limits": []
+    }
+  }
+}

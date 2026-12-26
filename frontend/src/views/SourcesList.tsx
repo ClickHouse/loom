@@ -137,6 +137,7 @@ import { ListState } from "../components/ui/ListState";
 import { RowMenu, type RowMenuItem } from "../components/ui/RowMenu";
 import type { SourceDestinations } from "./SourceDestination";
 import type { WhoAdds } from "./Catalogue";
+import type { SourceRowActions } from "../flows/SourceDetailsDialog";
 import { SourcesTabs, sourcesTabOf } from "./SourcesTabs";
 import { sourceColumns } from "../lib/sourceColumns";
 import { docsUrl } from "../lib/docsLinks";
@@ -220,7 +221,11 @@ function Said({ text }: { text: string }) {
 const TONE_STATE: Record<SyncTone, BadgeState> = { ok: "success", warn: "warning", danger: "danger", muted: "neutral" };
 
 /** The kinds whose items, or a recording source's settings, the row menu edits. */
-const EDITED_KINDS = ["gdrive", "notion", "linear", "slack", "recording"];
+const EDITED_KINDS = ["gdrive", "github", "notion", "linear", "slack", "recording"];
+
+/** The row menu's items a source's details offer too. */
+const EDIT_ITEMS = "Edit items";
+const SYNC_NOW = "Sync now";
 
 /** The Library's Sources toggle, by its `data-focus-key`: its press keeps the focus on it. */
 export const SOURCES_TOGGLE_FOCUS = "sources-toggle";
@@ -894,7 +899,7 @@ function ScopedSourcesList({
     const owned = !!subject && connected && s.owned_by_caller === true;
     const act = (verb: Verb) => () => setActing({ verb, source: s });
     const check: RowMenuItem = { label: "Check", icon: "check", onSelect: act("check") };
-    const sync: RowMenuItem = { label: "Sync now", icon: "refresh", onSelect: act("sync") };
+    const sync: RowMenuItem = { label: SYNC_NOW, icon: "refresh", onSelect: act("sync") };
     const rotate: RowMenuItem = { label: "Rotate credential", icon: "key", onSelect: act("rotate") };
     const retire: RowMenuItem = { label: "Retire", icon: "trash", danger: true, onSelect: act("retire") };
     // A namespace admin's, on every source: a source whose copies live elsewhere takes no
@@ -991,7 +996,7 @@ function ScopedSourcesList({
     const edit: RowMenuItem | null =
       !closed && !detailsHidden(s) && EDITED_KINDS.includes(s.kind)
         ? {
-            label: s.kind === "recording" ? EDIT_RECORDING_LABEL : "Edit items",
+            label: s.kind === "recording" ? EDIT_RECORDING_LABEL : EDIT_ITEMS,
             icon: "pencil",
             onSelect: act("edit"),
             reason: expired
@@ -1041,6 +1046,32 @@ function ScopedSourcesList({
         },
       });
     return disable(withPrivacy(items));
+  };
+  // What the details of the source `name` offer of its row menu: its Edit items, on the
+  // source as the list answered it, and its Sync now, each as the menu has it.
+  const rowActions = (name: string): SourceRowActions | undefined => {
+    const s = state.kind === "ready" ? state.sources.find((row) => row.name === name) : undefined;
+    if (!s) return undefined;
+    const items = menu(s);
+    const edit = items.find((item) => item.label === EDIT_ITEMS || item.label === EDIT_RECORDING_LABEL);
+    const sync = items.find((item) => item.label === SYNC_NOW);
+    const reason = (item: RowMenuItem) => ({ reason: item.reason ?? null, disabled: item.disabled === true });
+    return {
+      edit: edit
+        ? {
+            ...reason(edit),
+            source: s,
+            canManage: s.credential_mode === "connected" ? connectedManageable : manageable,
+          }
+        : null,
+      sync: sync ? { ...reason(sync), worker: workerKind(s) } : null,
+      onEdited: () => {
+        setReloadingItems(true);
+        setItemsStale(true);
+        reload();
+      },
+      onUpdated: () => toast(`Updated ${s.name}`, "ok"),
+    };
   };
   const close = (v: boolean) => {
     if (!v) setActing(null);
@@ -1289,6 +1320,7 @@ function ScopedSourcesList({
               onExclusionsChanged?.();
             }}
             onShowDocuments={onShowDocuments}
+            actions={rowActions(details)}
             focusChannels={detailsFocus === "channels"}
             focusWaiting={detailsFocus === "waiting"}
             siblings={state.kind === "ready" ? state.sources.map((s) => s.name) : []}

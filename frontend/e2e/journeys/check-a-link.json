@@ -1,0 +1,36 @@
+{
+  "op": "knowledge.source.locate",
+  "answer": {
+    "entries": [
+      {
+        "entry": "https://github.com/acme/api/issues/7",
+        "matches": [
+          {
+            "source": "acme-issues",
+            "kind": "github",
+            "state": "excluded",
+            "address": "https://github.com/acme/api/issues/7",
+            "reason": "rule",
+            "rule_id": "rule-1",
+            "holders": [],
+            "listing_state": "",
+            "seen_at": ""
+          }
+        ],
+        "more": false,
+        "unrecognised": null
+      },
+      {
+        "entry": "https://wiki.example.com/page/42",
+        "matches": [],
+        "more": false,
+        "unrecognised": {
+          "state": "unrecognised",
+          "message": "link not recognised: no link form or link pattern here reads it",
+          "kinds_not_reading": [],
+          "sources_without_pattern": ["acme-wiki"]
+        }
+      }
+    ]
+  }
+}

@@ -757,6 +757,27 @@ error as it came back. A shared credential is typed into a password field, sent 
 request and never shown again; changing the kind or the account clears it, so it only
 goes to the store it was typed for.
 
+Add a source and Edit items draw each native kind's fields from the same form parts, so a
+field reads the same in both. Add a source sets what a new source reads and the options
+it takes; Edit items changes what a source holds, and sends only what changed:
+
+| Kind     | Add a source                                                                                                                                      | Edit items                                                                                                                           |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `github` | **Repositories**, **Pull requests** and **Filters** (the issue labels and logins left out), with the checklist Check answers                      | **Repositories to add**, each held repository's **Pull requests** switch and boards, **Board rules**, and a refused save's checklist |
+| `notion` | **Pages** and **Databases**, or, for a shared source of the whole workspace, **Excluded data sources** and **Excluded creators**                  | the held exclusions as items to remove, and **Excluded data sources** and **Excluded creators** to add                               |
+| `slack`  | **Follow channels** and **Propose channels by name** with their patterns, **Channels**, the days of earlier threads, and a contact for the notice | the channels to remove, channel links to add, **Follow channels**, **Propose channels by name** and the days of earlier threads      |
+| `linear` | **Projects**, or **Teams** or the whole workspace with the **Data sets to read**, **Private teams** and **Archived issues**                       | each team's data sets, **Archived issues**, and who reads its private teams, shown without a control                                 |
+
+Both forms offer customer requests on a restricted namespace only, and Add a source draws
+**Private channels** only on a restricted namespace whose deployment allows them. Edit
+items opens from a source's row menu and from its details, whose **Content** section has
+**Edit items and options** for whoever the row menu offers Edit items; **Sync now** is in
+the details' **Last sync** row for whoever the row menu offers it. Each opens over the
+details, which read the source again when it closes, so a namespace admin sets up a source
+without leaving Library → Sources. A save an older server answered without a field it
+sent, such as `kind_options`, says which one and keeps it in the form for Save to send
+again.
+
 A `gdrive` source's **File types to pull** field holds the `include` it sends as file
 patterns separated by commas, semicolons or spaces, `*.gdoc, *.gslides, *.pdf, *.pptx` by
 default. A pattern may be written `*.pdf`, `.pdf` or `pdf`, in any case, and the

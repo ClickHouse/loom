@@ -50,7 +50,7 @@ import { fmtInt } from "../../lib/format";
 import { ARCHIVED_ON_LABEL, archivedText } from "../../lib/sourceArchive";
 import { NameBadge } from "../../components/AgentBadge";
 import { ColumnValue } from "../../components/ColumnValue";
-import { ListTime, MetaList, MetaRow, SectionHeading } from "../../components/ui";
+import { ListTime, MetaList, MetaRow, SectionHeading, Unavailable } from "../../components/ui";
 import { CardBlock } from "./CardBlock";
 import { MailboxList } from "../MailSourceFields";
 import { CutList } from "./CutList";
@@ -75,7 +75,8 @@ function retentionShortens(detail: KnowledgeSourceDetail): string {
  * administrator excludes a listed document, `excludeButton` draws its control on the row;
  * `onEditCard` (the administrator) opens the Edit card dialog. A source that takes an
  * unfurl option shows it to every reader, with the last sync's counts; `onEditUnfurl`
- * (the administrator) opens its dialog.
+ * (the administrator) opens its dialog. Where the row menu offers Sync now (`syncNow`),
+ * the Last sync row offers it too.
  */
 export function Overview({
   org,
@@ -87,6 +88,7 @@ export function Overview({
   onEditCard,
   onEditUnfurl,
   onShowDocuments,
+  syncNow,
 }: {
   org: string;
   namespace: string;
@@ -101,6 +103,8 @@ export function Overview({
   /** Lists an assigned source's documents where the dialog was opened; absent where no
    *  list of them is on the page. */
   onShowDocuments?: () => void;
+  /** The row menu's Sync now; absent where it offers none to this caller. */
+  syncNow?: { reason: string | null; disabled: boolean; onPress: () => void };
 }) {
   const { worker, assigned, hidden, unavailable, rule } = view;
   const evidence = evidenceWords(detail);
@@ -305,6 +309,15 @@ export function Overview({
           )}
           {!hidden && syncBadge(detail.sync, detail.credential_mode, detail.max_documents, withheld).text}
           {limit && <div>{limit}</div>}
+          {syncNow && (
+            <div className="mt-1">
+              <Unavailable reason={syncNow.reason}>
+                <Button type="secondary" htmlType="button" disabled={syncNow.disabled} onClick={syncNow.onPress}>
+                  Sync now
+                </Button>
+              </Unavailable>
+            </div>
+          )}
         </MetaRow>
         {/* Answered to the place's administrators alone, and by no older server. */}
         {!!detail.sync.last_hint_at && (
