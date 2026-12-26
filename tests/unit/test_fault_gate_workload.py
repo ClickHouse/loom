@@ -5,6 +5,7 @@ for a write, and which writes an erasure stops."""
 from __future__ import annotations
 
 import asyncio
+import json
 import math
 import time
 from pathlib import Path
@@ -16,7 +17,7 @@ import pytest
 
 from scripts.gates.testsupport.fault_gate import workload
 from scripts.gates.testsupport.fault_gate.oracle import Erasure, Write
-from scripts.gates.testsupport.fault_gate.schedule import Op
+from scripts.gates.testsupport.fault_gate.schedule import WRITE_OPS, Op
 from scripts.gates.testsupport.fault_gate.workload import Answer, Client, Tokens, Workload
 from tests.unit.clock_fake import ManualClock, idle_time
 
@@ -81,14 +82,25 @@ async def test_the_search_check_gives_a_pending_write_the_orphan_scans_time(
     ]
 
 
-def test_a_user_erasure_stops_its_users_writes_and_not_the_namespaces_documents(
-    tmp_path: Path,
+@pytest.mark.parametrize("name", [name for name, _ in WRITE_OPS])
+async def test_a_quiet_erasure_stops_a_write_when_it_holds_what_the_write_stores(
+    name: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """A document is stored under no user, so a quiet user erasure leaves document writes
-    going, and a namespace erasure stops them."""
+    """A writer stops for a quiet erasure exactly when the erasure holds the write it would
+    store, at the scope the write is stored under rather than the op's."""
     load = Workload(7, {"A": "http://a"}, tmp_path)
-    load.ledger.erasures.append(Erasure(1, "user_id", "fg-a", "u-1", math.inf))
-    assert load.blocked(Op("memory.set", "fg-a", "ns-1", "u-1", "s-1", "k-1"))
-    assert not load.blocked(Op("knowledge.upsert", "fg-a", "ns-1", "u-1", "s-1", "k-1"))
-    load.ledger.erasures.append(Erasure(2, "namespace", "fg-a", "ns-1", math.inf))
-    assert load.blocked(Op("knowledge.upsert", "fg-a", "ns-1", "u-1", "s-1", "k-1"))
+
+    async def answer(*_: Any, **__: Any) -> Answer:
+        return Answer(200, {})
+
+    monkeypatch.setattr(load.client, "call", answer)
+    op = Op(name, "fg-a", "ns-1", "u-1", "s-1", "k-1")
+    await load.write(op)
+    await load.client.close()
+    stored = list(load.ledger.writes)
+    assert stored
+    session = json.dumps({"namespace": "ns-1", "session_id": "s-1"})
+    for scope, value in [("user_id", "u-1"), ("namespace", "ns-1"), ("session", session)]:
+        erasure = Erasure(1, scope, "fg-a", value, math.inf)
+        load.ledger.erasures[:] = [erasure]
+        assert {erasure.holds(w) for w in stored} == {load.blocked(op)}, scope
