@@ -186,6 +186,68 @@ describe("stored conversations", () => {
     expect(back[1]).not.toHaveProperty("steps");
   });
 
+  it("drops the oldest answers' charts before any turn when it is over its size, and counts them", () => {
+    // Six answers, each with one chart of about 60 KB: over the stored size with every chart kept.
+    const spec = { values: "x".repeat(60 * 1024) };
+    const charted: Turn[] = Array.from({ length: 6 }, (_, i) => ({
+      ...turn(i),
+      charts: [
+        {
+          title: `chart ${i}`,
+          mark: "bar",
+          x: "month",
+          y: "count",
+          color: null,
+          receipt: "sha256:ab12/40",
+          points: 3,
+          lowerBound: false,
+          spec,
+        },
+      ],
+    }));
+    saveConversation(conv("big", charted));
+    const back = readConversation("big", alice)?.turns ?? [];
+    // Every turn is kept; the two oldest answers' charts went, counted, and the rest stayed.
+    expect(back.map((t) => t.id)).toEqual(charted.map((t) => t.id));
+    expect(back.map((t) => t.chartsNotKept)).toEqual([1, 1, undefined, undefined, undefined, undefined]);
+    expect(back.map((t) => t.charts?.length)).toEqual([undefined, undefined, 1, 1, 1, 1]);
+    expect(back.at(-1)?.charts?.[0]).toEqual(charted.at(-1)?.charts?.[0]);
+  });
+
+  it("reads a turn's stored charts only as lists of charts, and its count not kept only as one", () => {
+    const kept = {
+      title: "By month",
+      mark: "line",
+      x: "month",
+      y: "count",
+      color: "region",
+      receipt: "sha256:ab12/40",
+      points: 2,
+      lowerBound: true,
+      spec: { title: "By month" },
+    };
+    const dropped = { title: "By week", reason: "rows_cut" };
+    saveConversation(
+      conv("c1", [
+        {
+          ...turn(0),
+          charts: [kept, { ...kept, mark: "image" }, null],
+          chartsDropped: [dropped, { reason: 3 }],
+          chartsNotKept: 2,
+        } as unknown as Turn,
+        { ...turn(1), charts: "x", chartsDropped: "x", chartsNotKept: "2" } as unknown as Turn,
+        { ...turn(2), chartsNotKept: 1.5 } as unknown as Turn,
+      ]),
+    );
+    const back = readConversation("c1", alice)?.turns ?? [];
+    expect(back[0]).toMatchObject({ charts: [kept], chartsDropped: [dropped], chartsNotKept: 2 });
+    for (const t of back.slice(1)) {
+      expect(t).not.toHaveProperty("charts");
+      expect(t).not.toHaveProperty("chartsDropped");
+      expect(t).not.toHaveProperty("chartsNotKept");
+    }
+  });
+
   it("keeps a turn saved mid-stream as it is when asked to, for a save to write it back", () => {
     saveConversation(conv("c1", [turn(0), { ...turn(1, "answering"), at: Date.now() }]));
     expect(readConversation("c1", alice, { answering: "kept" })?.turns[1].state).toBe("answering");

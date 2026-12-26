@@ -263,6 +263,72 @@ export interface ChatHandlers {
   /** How the answer ran, once its checks passed (`loom.done`; a server that sends none
    *  never calls it). */
   onDone?: (completion: Completion) => void;
+  /** Each chart of the answer, in order, once its checks passed (`loom.chart`; a server
+   *  that sends none never calls it). */
+  onChart?: (chart: Chart) => void;
+  /** The charts the answer declared and left out, before `onCitations`; called only when
+   *  there are some. */
+  onChartsDropped?: (dropped: ChartDropped[]) => void;
+}
+
+/** A chart's mark (server/assistant/api/models.py). */
+export type ChartMark = "bar" | "line" | "point" | "arc";
+
+export const CHART_MARKS: readonly string[] = ["bar", "line", "point", "arc"];
+
+/** One chart an answer declared over the rows of its own query result: its title, its mark,
+ *  the result columns it plots on x and y and splits into series by (`color`), the digest of
+ *  the result, how many rows it plots, whether a count is at least the one shown, and its
+ *  Vega-Lite spec, which `chartModel` checks before anything is drawn. */
+export interface Chart {
+  title: string;
+  mark: ChartMark;
+  x: string;
+  y: string;
+  color: string | null;
+  receipt: string;
+  points: number;
+  lowerBound: boolean;
+  spec: unknown;
+}
+
+/** A chart the answer declared and left out, and the server's reason. */
+export interface ChartDropped {
+  title: string;
+  reason: string;
+}
+
+/** The chart a `loom.chart` event carries, its spec untouched; null when a field is missing
+ *  or of the wrong type. */
+export function chartOf(raw: unknown): Chart | null {
+  if (!isRecord(raw)) return null;
+  const { title, mark, x, y, color, receipt, points, lower_bound } = raw;
+  if (typeof title !== "string" || typeof mark !== "string" || !CHART_MARKS.includes(mark)) return null;
+  if (typeof x !== "string" || typeof y !== "string" || typeof receipt !== "string") return null;
+  if (!(color === undefined || color === null || typeof color === "string")) return null;
+  if (typeof points !== "number" || !Number.isInteger(points) || points < 0 || typeof lower_bound !== "boolean")
+    return null;
+  return {
+    title,
+    mark: mark as ChartMark,
+    x,
+    y,
+    color: color ?? null,
+    receipt,
+    points,
+    lowerBound: lower_bound,
+    spec: raw.spec,
+  };
+}
+
+/** The entries of a `charts_dropped` list whose title and reason are text; [] for any other
+ *  value. */
+export function droppedOf(raw: unknown): ChartDropped[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((d) =>
+    isRecord(d) && typeof d.title === "string" && typeof d.reason === "string"
+      ? [{ title: d.title, reason: d.reason }]
+      : [],
+  );
 }
 
 function citationOf(raw: unknown): Citation | null {
@@ -323,6 +389,8 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
   if (!isRecord(chunk)) return false;
   if (chunk.error) throw streamError(chunk.error, requestId);
   if (chunk.object === "loom.citations") {
+    const dropped = droppedOf(chunk.charts_dropped);
+    if (dropped.length > 0) on.onChartsDropped?.(dropped);
     const all = Array.isArray(chunk.citations) ? chunk.citations : [];
     on.onCitations?.(
       all.map(citationOf).filter((c): c is Citation => c !== null),
@@ -338,6 +406,11 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
       coverageOf(chunk.coverage),
       setReadOf(chunk),
     );
+    return false;
+  }
+  if (chunk.object === "loom.chart") {
+    const chart = chartOf(chunk.chart);
+    if (chart) on.onChart?.(chart);
     return false;
   }
   if (chunk.object === "loom.step") {
