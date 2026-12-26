@@ -1603,6 +1603,18 @@ async def test_a_count_and_a_duration_do_not_displace_each_other(
             "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
         ),
         (
+            "The meeting is at 10:00 on March 12.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+        ),
+        (
+            "The meeting is at 10:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+        ),
+        (
+            "The meeting is at 10:00 on 12 March 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on 12 March 2025.",
+        ),
+        (
             "The retry limit is 40 for billing.",
             "The retry limit is 40 instead of 12 for billing.",
         ),
@@ -1869,6 +1881,18 @@ async def test_a_sign_can_be_the_only_difference_in_a_dispute(
             "The meeting is at 09:00 on 2025-04-12.",
             "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
         ),
+        (
+            "The meeting is at 09:00 on March 12.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+        ),
+        (
+            "The meeting is at 09:00 on 12 March 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on 12 March 2025.",
+        ),
     ],
 )
 async def test_a_quoted_change_still_needs_a_decision(
@@ -1909,6 +1933,21 @@ async def test_a_quoted_change_still_needs_a_decision(
         (
             "The meeting is at 09:00 on 2025-04-18.",
             "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+            False,
+        ),
+        (
+            "The meeting is at 09:00 on 12 March 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on 12 March 2025.",
+            True,
+        ),
+        (
+            "The meeting is at 09:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2026.",
+            False,
+        ),
+        (
+            "The interview is at 09:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
             False,
         ),
         (
@@ -2127,6 +2166,42 @@ async def test_a_quoted_change_can_only_flag_when_the_judge_missed_the_subject(
         (
             "The retry limit is 40 instead of 12 for billing.",
             "The retry limit is 40 instead of 12 for shipping.",
+        ),
+        (
+            "The retry limit changed from 12 for billing to 40.",
+            "The retry limit changed from 12 for shipping to 40.",
+        ),
+        (
+            "The meeting changed from 09:00 on Friday to 10:00.",
+            "The meeting changed from 09:00 on Tuesday to 10:00.",
+        ),
+        (
+            "The retry limit changed from 12 yesterday to 40.",
+            "The retry limit changed from 12 today to 40.",
+        ),
+        (
+            "The release owner changed from Sam in London to Pat.",
+            "The release owner changed from Sam in Paris to Pat.",
+        ),
+        (
+            "The release owner changed from Sam IN London to Pat.",
+            "The release owner changed from Sam IN Paris to Pat.",
+        ),
+        (
+            "The release owner was Sam For Billing, is now Pat.",
+            "The release owner was Sam For Shipping, is now Pat.",
+        ),
+        (
+            "The office is now in Rome. It moved from Paris In June.",
+            "The office is now in Rome. It moved from Paris In July.",
+        ),
+        (
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+            "The meeting is now at 10:00 instead of 09:00 on March 18.",
+        ),
+        (
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2026.",
         ),
         (
             "The alarm is at 10:00 instead of 09:00 tomorrow.",

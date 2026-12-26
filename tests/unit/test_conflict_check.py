@@ -217,6 +217,18 @@ def test_intervals_and_separate_sentences_keep_both_endpoints(text: str) -> None
         ("The plan costs $40", "The plan changed from $40 to $50"),
         ("The timeout is 20 seconds", "The timeout changed from 20 seconds to 40 seconds"),
         ("The alarm is at 09:00", "The alarm moved from 09:00 to 10:00"),
+        (
+            "The meeting is at 09:00 on March 12.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+        ),
+        (
+            "The meeting is at 09:00 on 12 March 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on 12 March 2025.",
+        ),
         ("The retry limit changed from 12 to 40", "The retry limit changed from 40 to 12"),
         ("Our flight went from London to Paris.", "Our flight went from Berlin to Paris."),
         ("The train moved from Seoul to Busan.", "The train moved from Daegu to Busan."),
@@ -364,6 +376,18 @@ def test_a_change_is_not_a_restatement_of_its_previous_value(old: str, new: str)
         (
             "The meeting is at 10:00 on 2025-04-12.",
             "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+        ),
+        (
+            "The meeting is at 10:00 on March 12.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+        ),
+        (
+            "The meeting is at 10:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+        ),
+        (
+            "The meeting is at 10:00 on 12 March 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on 12 March 2025.",
         ),
         (
             "The retry limit is 40 for billing.",
@@ -573,6 +597,42 @@ async def test_an_inverted_or_ambiguous_range_still_reaches_review(env: NS, othe
             "The retry limit is 40 instead of 12 for shipping.",
         ),
         (
+            "The retry limit changed from 12 for billing to 40.",
+            "The retry limit changed from 12 for shipping to 40.",
+        ),
+        (
+            "The meeting changed from 09:00 on Friday to 10:00.",
+            "The meeting changed from 09:00 on Tuesday to 10:00.",
+        ),
+        (
+            "The retry limit changed from 12 yesterday to 40.",
+            "The retry limit changed from 12 today to 40.",
+        ),
+        (
+            "The release owner changed from Sam in London to Pat.",
+            "The release owner changed from Sam in Paris to Pat.",
+        ),
+        (
+            "The release owner changed from Sam IN London to Pat.",
+            "The release owner changed from Sam IN Paris to Pat.",
+        ),
+        (
+            "The release owner was Sam For Billing, is now Pat.",
+            "The release owner was Sam For Shipping, is now Pat.",
+        ),
+        (
+            "The office is now in Rome. It moved from Paris In June.",
+            "The office is now in Rome. It moved from Paris In July.",
+        ),
+        (
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+            "The meeting is now at 10:00 instead of 09:00 on March 18.",
+        ),
+        (
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2026.",
+        ),
+        (
             "The alarm is at 10:00 instead of 09:00 tomorrow.",
             "The alarm is at 10:00 instead of 09:00 today.",
         ),
@@ -638,6 +698,18 @@ async def test_a_weak_match_against_the_prior_limit_still_owes_a_judgement(env: 
         (
             "The meeting is at 10:00 on 2025-04-12.",
             "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+        ),
+        (
+            "The meeting is at 10:00 on March 12.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+        ),
+        (
+            "The meeting is at 10:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+        ),
+        (
+            "The meeting is at 10:00 on 12 March 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on 12 March 2025.",
         ),
         (
             "The retry limit is 40 for billing.",
