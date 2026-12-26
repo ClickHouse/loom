@@ -98,6 +98,31 @@ async def test_a_profile_shows_its_spec_from_the_collections_reports(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_a_failed_spec_read_leaves_the_profiles_and_their_approvals(
+    monkeypatch, no_reports, caplog
+):
+    """Fails when the advisory spec read takes the list down with it: the list is where an
+    administrator finds the approval generation to revoke."""
+    route = _route()
+    _admin(monkeypatch)
+    approval = setup.approvals.WorkerApproval(7, setup.approvals.LIVE, False, True)
+    load = AsyncMock(return_value={(route.worker_id, _PROFILE): approval})
+    monkeypatch.setattr(setup.approvals, "page_after", load)
+    no_reports.side_effect = TimeoutError("sources read timed out")
+    async with open_worker_routes((route,)) as routes:
+        monkeypatch.setattr(setup, "current_routes", lambda: routes)
+        result = await setup.handle_worker_profiles(
+            WorkerProfilesInput(org="org", namespace="docs")
+        )
+    assert result.status == "ok"
+    (profile,) = result.profiles
+    assert profile.spec is None and profile.approval_generation == "7"
+    assert profile.approved_modes == ["live"]
+    (record,) = [r for r in caplog.records if r.name == setup.__name__]
+    assert record.getMessage() == "worker_spec_summary_unread error=TimeoutError"
+
+
+@pytest.mark.asyncio
 async def test_denied_admin_cannot_resolve_provision(monkeypatch):
     monkeypatch.setattr(setup, "current_auth", object)
     monkeypatch.setattr(

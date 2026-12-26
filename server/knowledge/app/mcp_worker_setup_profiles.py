@@ -4,8 +4,11 @@ A page lists, in (worker_id, profile_digest) order after the cursor, the profile
 routes file provisions for the org and the collection's active approvals of profiles it
 no longer provisions, which the administrator can then revoke. The cursor is the last
 key shown; a next page exists exactly when either list holds a key past it. Each profile
-shows what its spec is proven to do from the collection's own sources (`worker_spec`)."""
+shows what its spec is proven to do from the collection's own sources (`worker_spec`), or
+no summary when they could not be read: the summary is advice, and the list is where an
+administrator finds an approval to revoke."""
 
+import logging
 from uuid import UUID
 
 from server.auth.context import current_auth
@@ -27,6 +30,8 @@ from server.knowledge.app.mcp_worker_runtime import current_routes
 from server.knowledge.app.worker_spec import spec_summaries
 from server.knowledge.store import pg_mcp_worker_approvals as approvals
 
+log = logging.getLogger(__name__)
+
 type _Provisioned = dict[ProfileKey, tuple[WorkerProfile, bool]]
 type _Stored = dict[ProfileKey, approvals.WorkerApproval]
 
@@ -36,6 +41,7 @@ async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOu
         auth = current_auth()
         if auth is None:
             return WorkerProfilesOutput(status="denied")
+        unread = ""
         try:
             subject = await require_worker_setup_admin(auth, input.org, input.namespace)
             # Routes run only under the Postgres authority, fixed for the process, so they
@@ -44,11 +50,11 @@ async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOu
             if routes is None:
                 return WorkerProfilesOutput(status="unavailable")
             provisioned, stored, more = await _read(input, routes)
-            specs = await spec_summaries(
-                input.org,
-                input.namespace,
-                {digest for _, digest in provisioned.keys() | stored.keys()},
-            )
+            digests = {digest for _, digest in provisioned.keys() | stored.keys()}
+            try:
+                specs = await spec_summaries(input.org, input.namespace, digests)
+            except Exception as e:  # noqa: BLE001 — the profile list must not fail on the advisory spec read
+                specs, unread = {}, type(e).__name__
             # The approvals read may outlast a revocation or the source worker runtime
             # stopping: answer only what the caller could still read when it ended.
             if await require_worker_setup_admin(auth, input.org, input.namespace) != subject:
@@ -57,6 +63,9 @@ async def handle_worker_profiles(input: WorkerProfilesInput) -> WorkerProfilesOu
                 return WorkerProfilesOutput(status="unavailable")
         except WorkerSetupRefused:
             return WorkerProfilesOutput(status="denied")
+    if unread:
+        # Outside the private scope, which drops every record: the error's class alone.
+        log.warning("worker_spec_summary_unread error=%s", unread)
     return _page(provisioned, stored, more, limit=input.limit, specs=specs)
 
 

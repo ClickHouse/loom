@@ -255,6 +255,17 @@ def test_a_tool_mapping_reads_its_version_in_server_info(version: dict[str, Any]
         load(json.dumps(tool_mapping(api_version=version)).encode())
 
 
+@pytest.mark.parametrize("bound", ["fetch", "list", None])
+def test_the_version_is_read_in_the_call_its_binding_names(bound: str | None) -> None:
+    """Fails when the call a binder reads the version in is another than the one the
+    mapping's validation checked reports it."""
+    version = {"value": "2", "path": "$.api", "binding": bound} if bound else _HEADER
+    mapping = load(json.dumps({**HTTP_MAPPING, "api_version": version}).encode())
+    assert mapping.listing is not None
+    named = {"fetch": mapping.fetch.call(), "list": mapping.listing.call(), None: None}
+    assert mapping.version_call == named[bound]
+
+
 def test_a_mapping_with_no_listing_reads_its_version_in_the_fetch() -> None:
     raw = {key: value for key, value in HTTP_MAPPING.items() if key != "list"}
     raw["removed"] = {"mode": "none"}
