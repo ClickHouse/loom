@@ -147,9 +147,14 @@ jobs:
           set +e
           out="$RUNNER_TEMP/loom-ontology"
           mkdir -p "$out"
-          python -m loom ontology applied --namespace "$LOOM_NAMESPACE" \
-            --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" --json > "$out/applied.json"
+          # No Loom call without the file: render.py names it.
+          [ -f "$ONTOLOGY_PATH" ]
           rc=$?
+          if [ "$rc" = 0 ]; then
+            python -m loom ontology applied --namespace "$LOOM_NAMESPACE" \
+              --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" --json > "$out/applied.json"
+            rc=$?
+          fi
           if [ "$rc" = 0 ]; then
             recorded=$(python "$RENDER" recorded "$out/applied.json")
             rc=$?
@@ -262,9 +267,14 @@ jobs:
           set +e
           out="$RUNNER_TEMP/loom-ontology"
           mkdir -p "$out/commits"
-          python -m loom ontology applied --namespace "$LOOM_NAMESPACE" \
-            --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" --json > "$out/applied.json"
+          # No Loom call without the file: render.py names it.
+          [ -f "$ONTOLOGY_PATH" ]
           rc=$?
+          if [ "$rc" = 0 ]; then
+            python -m loom ontology applied --namespace "$LOOM_NAMESPACE" \
+              --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" --json > "$out/applied.json"
+            rc=$?
+          fi
           if [ "$rc" = 0 ]; then
             recorded=$(python "$RENDER" recorded "$out/applied.json")
             rc=$?
@@ -317,5 +327,15 @@ jobs:
                 gh pr comment "$pr" --body-file "$out/comment.md" > /dev/null || exit 1
               fi
             fi
+          elif [ -s "$out/applied.md" ]; then
+            # Applied: a comment a blocked run left on a pull request this run applied says
+            # so, and its conflicts no longer stand. No pull request gets a new comment.
+            while read -r pr; do
+              ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" --paginate --jq "$OWN_COMMENT") || exit 1
+              if [ -n "$ids" ]; then
+                gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/${ids%%$'\n'*}" \
+                  -F "body=@$out/applied.md" > /dev/null || exit 1
+              fi
+            done < "$out/pulls"
           fi
           exit "$code"

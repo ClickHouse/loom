@@ -22,7 +22,7 @@ import shutil
 import subprocess
 import sys
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -337,8 +337,33 @@ def test_no_base_rows(scope: None) -> None:
         "| Change | `deal` (entity type) | usage notes: file `In USD.` · Loom `In cents.` "
         "(`ann`, 3 hours ago) | Agents read the new notes in new sessions\\. |\n\n"
         "Change 1 · Refused 0 · 0 same\n\n"
-        "To keep Loom's value of `deal`, add: `Loom-Ontology: keep-loom entity_type/deal`\n"
+        "To keep Loom's value of `deal`, add this line to the pull request body:\n\n"
+        "    Loom-Ontology: keep-loom entity_type/deal\n"
     )
+
+
+def test_resolution_lines_print_whole_and_paste_back() -> None:
+    """A name past a code span's 80 characters, one holding `@` and one with a space each
+    get their whole line, which `resolution_lines` reads back as the term. A name no line
+    can carry gets none, so its line break never ends the code block."""
+    long = "customer_support_ticket_escalation_policy_" + "x" * 18
+    for name, ref in (
+        (long, f"entity_type/{long}"),
+        ("deal@billing", "entity_type/deal@billing"),
+        ("Sales Order", 'entity_type/"Sales Order"'),
+    ):
+        change = render.plan_notes(plan_row(name, "change"), False)
+        conflict = render.plan_notes(plan_row(name, "conflict"), True)
+        assert change[1] == f"    Loom-Ontology: keep-loom {ref}"
+        assert conflict[1].endswith(f"\n    Loom-Ontology: keep-loom {ref}")
+        # The code block shows the line without its indent, and that is what is pasted.
+        read = list(render.resolution_lines(change[1].lstrip(), "the comment"))
+        assert read == [("--keep-loom", f"entity_type/{name}")]
+    for name in ("deal\n@team", 'say "hi"', "deal\u2028x"):
+        assert render.plan_notes(plan_row(name, "change"), False) == []
+        [said] = render.plan_notes(plan_row(name, "conflict"), True)
+        assert said.startswith(f"No `Loom-Ontology:` line can name {render.code(name)}, ")
+        assert "\n" not in said
 
 
 def test_headline_forms(scope: None, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -361,7 +386,12 @@ def test_headline_forms(scope: None, monkeypatch: pytest.MonkeyPatch) -> None:
         "compared with Loom as it is)"
     )
     monkeypatch.setenv("ONTOLOGY_PRUNE", "true")
-    assert render.report("plan", same, None, "none", NOW).tail == [render.PRUNE_SKIPPED]
+    assert render.report("plan", same, None, "none", NOW).tail == [
+        "Prune skipped: no earlier applied version."
+    ]
+    assert render.report("plan", same, applied_file(), "missing", NOW).tail == [
+        "Prune skipped: the recorded commit is not in this repository's history."
+    ]
     assert render.report("plan", same, applied_file(), "", NOW).tail == []
 
 
@@ -423,6 +453,22 @@ def test_comment_stays_under_github_s_limit(scope: None) -> None:
     shown = comment.count("\n| Change | `")
     assert 0 < shown < 100
     assert f"And {100 - shown} more in the [job summary]({RUN_URL})." in comment
+
+
+def test_comment_cuts_a_long_tail_in_the_comment_alone(scope: None) -> None:
+    """Dispatch commands too long for a comment are left out of it, which still lists 100
+    rows; the summary, rendered after it, keeps them."""
+    rows = [plan_row(f"conflict_{n:04}_" + "x" * 150, "conflict") for n in range(400)]
+    answer = {"namespace": NAMESPACE, "rows": rows}
+    done = render.report("apply", answer, applied_file(), "", NOW)
+    done.tail += render.apply_tail(answer)
+    tail = list(done.tail)
+    comment = done.comment(render.APPLY_MARKER, RUN_URL)
+    assert len(comment) <= render.COMMENT_CHARS
+    assert comment.count("\n| Conflict | `") == 100
+    assert comment.endswith(f"\n\nThe rest is in the [job summary]({RUN_URL}).\n")
+    assert done.tail == tail
+    assert done.summary().endswith("\n\n".join(tail) + "\n")
 
 
 def test_resolutions(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -504,16 +550,35 @@ def test_dispatch_inputs_follow_the_commits(
     ]
 
 
+def test_applied_pulls_names_each_merged_pull_request_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rebase merge puts several commits of one pull request on the default branch. A
+    pull request into another branch, or one not merged, did not bring its commit."""
+    monkeypatch.setenv("DEFAULT_BRANCH", "main")
+
+    def pull(number: int, base: str = "main", merged: str | None = "x") -> dict[str, Any]:
+        return {"number": number, "body": "", "merged_at": merged, "base": {"ref": base}}
+
+    fetched = [[pull(4)], [pull(4)], [], [pull(6, base="release"), pull(5)], [pull(7, merged=None)]]
+    for n, pulls in enumerate(fetched, 1):
+        (tmp_path / f"{n}.{n:040x}.pulls.json").write_text(json.dumps(pulls))
+    assert render.applied_pulls(tmp_path) == [4, 5]
+
+
 def test_dispatch_commands_quote_every_conflict(scope: None) -> None:
+    """Every conflict a line can name is in both commands; one it cannot gets a sentence."""
     rows = [
         plan_row("customer", "conflict"),
         plan_row("it's", "conflict"),
+        plan_row("bad\rname", "conflict"),
         {**plan_row("Sales Order", "conflict"), "kind": "relation_verb"},
     ]
     tail = render.apply_tail({"rows": rows})
     terms = "$'entity_type/customer\\nentity_type/it\\'s\\nrelation_verb/\"Sales Order\"'"
     assert f"    gh workflow run loom-ontology.yml -f take_file={terms}" in tail
     assert f"    gh workflow run loom-ontology.yml -f keep_loom={terms}" in tail
+    assert tail[-1] == render.UNNAMED.format(name="`bad⏎name`")
     decoded = subprocess.run(
         ["bash", "-c", f"printf %s {terms}"], capture_output=True, text=True, check=True
     ).stdout
@@ -847,9 +912,10 @@ class Lab:
         return git(self.origin, "rev-parse", f"refs/heads/{branch}")
 
     def commit(
-        self, files: dict[str, str], *, branch: str = "main", message: str = "change"
+        self, files: Mapping[str, str | None], *, branch: str = "main", message: str = "change"
     ) -> str:
-        """Commit `files` on `branch` (started at main when new) and push it."""
+        """Commit `files` on `branch` (started at main when new), a None one deleted, and
+        push it."""
         git(self.dev, "fetch", "--quiet", "origin")
         exists = git(
             self.origin, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}", check=False
@@ -864,6 +930,9 @@ class Lab:
                 f"origin/{branch if exists else 'main'}",
             )
         for rel, content in files.items():
+            if content is None:
+                (self.dev / rel).unlink()
+                continue
             (self.dev / rel).parent.mkdir(parents=True, exist_ok=True)
             (self.dev / rel).write_text(content)
         git(self.dev, "add", "-A")
@@ -871,7 +940,7 @@ class Lab:
         git(self.dev, "push", "--quiet", "origin", f"HEAD:refs/heads/{branch}")
         return git(self.dev, "rev-parse", "HEAD")
 
-    def open_pr(self, files: dict[str, str], body: str = "") -> int:
+    def open_pr(self, files: Mapping[str, str | None], body: str = "") -> int:
         """A pull request from a new branch holding `files`; its number."""
         state = self.read_gh()
         number = len(state["prs"]) + 1
@@ -1039,6 +1108,18 @@ def assert_ok(run: Run) -> None:
 
 FILE = "ontology.yaml"
 HEADLINE = render.PLAN_MARKER + "\n**Loom ontology plan for `billing`: "
+NO_FILE = (
+    "No plan: `ontology.yaml` is not a file at this commit. Commit it, or set ONTOLOGY_PATH "
+    "to its path.\n"
+)
+
+
+def applied_comment(sha: str) -> str:
+    """What a written apply edits a blocked run's comment to."""
+    return (
+        f"{render.APPLY_MARKER}\nApplied and recorded `{sha[:12]}`; the "
+        f"[job summary]({RUN_URL}) lists what it wrote.\n"
+    )
 
 
 def applied_once(lab: Lab, terms: dict[str, str]) -> str:
@@ -1093,6 +1174,16 @@ def test_main_changing_the_file_after_the_merge_base_plans_nothing(lab: Lab) -> 
     run = lab.plan(pr)
     assert_ok(run)
     assert "unchanged in this pull request" in run.summary
+    assert lab.loom.calls == []
+
+
+def test_a_pull_request_deleting_the_file_fails_with_no_loom_call(lab: Lab) -> None:
+    lab.commit({FILE: ontology({"customer": "A paying account."})})
+    pr = lab.open_pr({FILE: None})
+    run = lab.plan(pr)
+    assert run.code == 1, run.output
+    assert run.summary == NO_FILE
+    assert lab.comments(pr) == [f"{render.PLAN_MARKER}\n{NO_FILE}"]
     assert lab.loom.calls == []
 
 
@@ -1158,9 +1249,11 @@ def test_resolution_in_the_body_passes_and_the_push_applies_it(lab: Lab) -> None
     pr = lab.open_pr({FILE: ontology({"customer": "An account that pays."})}, body=body)
     assert_ok(lab.plan(pr))
     assert lab.comments(pr)[0].startswith(HEADLINE + "1 change** (base ")
+    plan_comments = lab.comments(pr)
     merged = lab.merge(pr)
     lab.loom.calls.clear()
     assert_ok(lab.apply())
+    assert lab.comments(pr) == plan_comments  # an apply with nothing to replace posts nothing
     [apply] = lab.loom.bodies("namespace.apply_ontology")
     assert apply["take_file"] == [{"kind": "entity_type", "name": "customer"}]
     assert (apply["source"], apply["commit"]) == (SOURCE, merged)
@@ -1296,6 +1389,48 @@ def test_recorded_commit_outside_history_plans_with_no_base(lab: Lab) -> None:
 # --- the push job --------------------------------------------------------------------------
 
 
+def test_a_push_without_the_file_fails_with_no_loom_call(lab: Lab) -> None:
+    """The push trigger has no paths filter, so a repository that adds the workflow before
+    the file runs the apply job at every push."""
+    lab.commit({"README.md": "# Shop, edited\n"})
+    run = lab.apply()
+    assert run.code == 1, run.output
+    assert run.summary == NO_FILE
+    assert lab.loom.calls == []
+
+
+def test_recorded_commit_outside_history_applies_the_head_alone(lab: Lab) -> None:
+    """After a rewritten branch the apply has no base: it reads the head commit's lines
+    alone, not those of earlier commits, and prunes nothing though prune is configured."""
+    lab.env["ONTOLOGY_PRUNE"] = "true"
+    lab.loom.set("customer", "A paying account; billed monthly.")
+    lab.loom.set("legacy", "An old type.")
+    earlier = "Start\n\nLoom-Ontology: keep-loom entity_type/customer\n"
+    lab.commit({FILE: ontology({"customer": "A paying account."})}, message=earlier)
+    message = "Reword\n\nLoom-Ontology: take-file entity_type/invoice\n"
+    head = lab.commit({FILE: ontology({"customer": "An account that pays."})}, message=message)
+    lab.loom.files[SOURCE] = {
+        "source": SOURCE,
+        "commit": "de" * 20,
+        "at": NOW.isoformat(),
+        "by": "ci",
+        "terms_written": 1,
+    }
+    run = lab.apply()
+    assert_ok(run)
+    [apply] = lab.loom.bodies("namespace.apply_ontology")
+    assert "base" not in apply and apply["prune"] is False
+    assert apply["take_file"] == [{"kind": "entity_type", "name": "invoice"}]
+    assert apply.get("keep_loom", []) == []
+    assert (
+        "(Recorded commit `dededededede` is not in this repository's history: every term is "
+        "compared with Loom as it is)" in run.summary
+    )
+    assert "Prune skipped: the recorded commit is not in this repository's history." in run.summary
+    assert lab.loom.described() == {"customer": "An account that pays.", "legacy": "An old type."}
+    assert lab.loom.files[SOURCE]["commit"] == head
+
+
 def test_two_merges_editing_one_term_both_apply(lab: Lab) -> None:
     applied_once(lab, {"customer": "A paying account."})
     first = lab.open_pr({FILE: ontology({"customer": "An account that pays."})})
@@ -1333,6 +1468,7 @@ def test_failed_push_is_reported_and_the_fix_applies_both(lab: Lab) -> None:
         {FILE: ontology({"customer": "A paying account.", "invoice": "A bill.", "good_type": "x"})}
     )
     assert_ok(lab.apply())
+    assert lab.comments(a) == [applied_comment(b)]  # B's run applied A's commit too
     assert lab.loom.described() == {
         "customer": "A paying account.",
         "good_type": "x",
@@ -1413,6 +1549,7 @@ def test_two_conflicts_resolve_with_the_printed_dispatch(lab: Lab) -> None:
     assert take_file == "entity_type/customer\nentity_type/deal"
     lab.loom.calls.clear()
     assert_ok(lab.apply(take_file=take_file))
+    assert lab.comments(pr) == [applied_comment(head)]
     [apply] = lab.loom.bodies("namespace.apply_ontology")
     assert apply["base"] == ontology({"customer": "A paying account.", "deal": "A sale."})
     assert apply["take_file"] == [

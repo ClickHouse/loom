@@ -9,12 +9,15 @@ runs it with the Python the CLI is installed in.
 
 `plan` and `apply` read DIR/applied.json and DIR/plan.json (DIR/answer.json for apply),
 write DIR/comment.md for the pull request, append the summary to $GITHUB_STEP_SUMMARY and
-exit with the job's code: 1 while a term is refused or a conflict unresolved.
+exit with the job's code: 1 while a term is refused or a conflict unresolved, or while
+ONTOLOGY_PATH is not a file. A written apply instead writes DIR/applied.md and DIR/pulls,
+the pull requests it applied, one number per line, whose earlier comment the job edits.
 
 Every value from the file or from Loom is shown in a code span cut at 80 characters, and
 every sentence with each ASCII punctuation character backslash-escaped, so nothing in the
 file reaches the comment as Markdown or HTML, and an `@` carries a word joiner, so no name
-in it notifies anyone.
+in it notifies anyone. A resolution line is printed whole in an indented code block, and
+only for a name a line can carry: one with no double quote and every character printable.
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 PLAN_MARKER = "<!-- loom-ontology -->"
 APPLY_MARKER = "<!-- loom-ontology-apply -->"
@@ -70,12 +73,23 @@ KIND_WORDS = {
     "attribute": "attribute",
 }
 NO_PLAN = "No plan: the call to Loom failed (exit {rc}); the job log says why. Re-run the job."
+NO_FILE = (
+    "No plan: {path} is not a file at this commit. Commit it, or set ONTOLOGY_PATH to its path."
+)
+APPLIED = "Applied and recorded {commit}; the [job summary]({run_url}) lists what it wrote."
 NO_BASE = {
     "none": "no earlier applied version: every term is compared with Loom as it is",
     "missing": "Recorded commit {commit} is not in this repository's history: every term is "
     "compared with Loom as it is",
 }
-PRUNE_SKIPPED = "Prune skipped: no earlier applied version."
+PRUNE_SKIPPED = {
+    "none": "Prune skipped: no earlier applied version.",
+    "missing": "Prune skipped: the recorded commit is not in this repository's history.",
+}
+UNNAMED = (
+    "No `Loom-Ontology:` line can name {name}, which holds a double quote or a character "
+    "that does not print: change the file's value or Loom's so the two match."
+)
 
 # Line breaks show as one character; other control and direction characters, which could
 # make a value read as something else, as the replacement character.
@@ -121,10 +135,15 @@ def text(value: Any, limit: int = TEXT_CHARS) -> str:
     return _PUNCTUATION.sub(r"\\\1", shown).replace("@", "@\u2060")
 
 
-def term_ref(kind: str, name: str) -> str:
-    """KIND/NAME as a resolution line takes it, the name quoted when it holds a space."""
-    plain = re.fullmatch(r'[^\s"\x00-\x1f\x7f]{1,200}', name)
-    return f"{kind}/{name}" if plain else f'{kind}/"{name}"'
+def term_ref(row: Mapping[str, Any]) -> str | None:
+    """The row's KIND/NAME as a resolution line takes it, the name quoted when it holds a
+    space; None for a name no line can carry: over 200 characters, or holding a double
+    quote or a character that does not print. Every line break is one, so no name ends the
+    comment's code block or splits the line `resolution_lines` reads."""
+    kind, name = str(row.get("kind")), str(row.get("name"))
+    if not 0 < len(name) <= 200 or '"' in name or not name.isprintable():
+        return None
+    return f'{kind}/"{name}"' if " " in name else f"{kind}/{name}"
 
 
 def ago(at: Any, now: datetime) -> str:
@@ -176,23 +195,40 @@ def _ignored(number: int, where: str, form: str) -> None:
     )
 
 
-def commit_texts(directory: Path) -> Iterator[tuple[str, str]]:
-    """(text, where) of each commit the apply job fetched as N.SHA.pulls.json and
-    N.SHA.message, oldest first: the body of the pull request that merged it into the
-    default branch, else its message."""
+def pulls_files(directory: Path) -> list[Path]:
+    """Each N.SHA.pulls.json the apply job fetched beside N.SHA.message, oldest first."""
+    return sorted(directory.glob("*.pulls.json"), key=lambda p: int(p.name.split(".")[0]))
+
+
+def merged_pull(pulls: Path) -> dict[str, Any] | None:
+    """The pull request in `pulls` that merged its commit into the default branch; None
+    for a direct push."""
     branch = os.environ.get("DEFAULT_BRANCH", "")
-    for pulls in sorted(directory.glob("*.pulls.json"), key=lambda p: int(p.name.split(".")[0])):
-        number, sha = pulls.name.split(".")[:2]
-        merged = [
-            pr
-            for pr in json.loads(pulls.read_text())
-            if pr.get("merged_at") and (pr.get("base") or {}).get("ref") == branch
-        ]
-        if merged:
-            yield str(merged[0].get("body") or ""), f"pull request {int(merged[0]['number'])}"
+    merged = (
+        pr
+        for pr in json.loads(pulls.read_text())
+        if pr.get("merged_at") and (pr.get("base") or {}).get("ref") == branch
+    )
+    return next(merged, None)
+
+
+def commit_texts(directory: Path) -> Iterator[tuple[str, str]]:
+    """(text, where) of each fetched commit, oldest first: the body of the pull request that
+    merged it, else its message."""
+    for pulls in pulls_files(directory):
+        if pr := merged_pull(pulls):
+            yield str(pr.get("body") or ""), f"pull request {int(pr['number'])}"
         else:
+            number, sha = pulls.name.split(".")[:2]
             message = directory / f"{number}.{sha}.message"
             yield message.read_text(), f"commit {sha[:COMMIT_CHARS]}"
+
+
+def applied_pulls(directory: Path) -> list[int]:
+    """The pull requests that merged the fetched commits, each once: a rebase merge puts
+    several commits of one pull request on the default branch."""
+    merged = (merged_pull(pulls) for pulls in pulls_files(directory))
+    return list(dict.fromkeys(int(pr["number"]) for pr in merged if pr))
 
 
 def resolutions(directory: Path | None) -> list[str]:
@@ -257,27 +293,27 @@ class Report:
 
     def summary(self) -> str:
         cap = len(self.rows)
-        while cap and len(self._text(cap, "").encode()) > SUMMARY_BYTES:
+        while cap and len(self._text(cap, "", self.tail).encode()) > SUMMARY_BYTES:
             cap = cap * 9 // 10
         more = f"And {len(self.rows) - cap} more rows: the summary holds at most 1 MiB."
-        return self._text(cap, more if cap < len(self.rows) else "")
+        return self._text(cap, more if cap < len(self.rows) else "", self.tail)
 
     def comment(self, marker: str, run_url: str) -> str:
+        tail = self.tail
+        if len(self._comment(marker, run_url, 0, tail)) > COMMENT_CHARS:
+            # The closing paragraphs alone are too long: the summary keeps them.
+            tail = [f"The rest is in the [job summary]({run_url})."]
         cap = min(len(self.rows), COMMENT_ROWS)
-        while cap and len(self._comment(marker, run_url, cap)) > COMMENT_CHARS:
+        while cap and len(self._comment(marker, run_url, cap, tail)) > COMMENT_CHARS:
             cap -= 1
-        body = self._comment(marker, run_url, cap)
-        if len(body) > COMMENT_CHARS:  # the closing paragraphs alone are too long
-            self.tail = [f"The rest is in the [job summary]({run_url})."]
-            body = self._comment(marker, run_url, cap)
-        return body
+        return self._comment(marker, run_url, cap, tail)
 
-    def _comment(self, marker: str, run_url: str, cap: int) -> str:
+    def _comment(self, marker: str, run_url: str, cap: int, tail: list[str]) -> str:
         rest = len(self.rows) - cap
         more = f"And {rest} more in the [job summary]({run_url})." if rest else ""
-        return f"{marker}\n{self._text(cap, more)}"
+        return f"{marker}\n{self._text(cap, more, tail)}"
 
-    def _text(self, cap: int, more: str) -> str:
+    def _text(self, cap: int, more: str, tail: list[str]) -> str:
         blocks = list(self.head)
         if self.rows:
             table = ["| Action | Term | Change | Consequence |", "|---|---|---|---|"]
@@ -286,7 +322,7 @@ class Report:
         blocks += [more] if more else []
         blocks += [self.totals] if self.totals else []
         blocks += [note for _, notes in self.rows[:cap] for note in notes]
-        blocks += self.tail
+        blocks += tail
         return "\n\n".join(blocks) + "\n"
 
 
@@ -386,16 +422,21 @@ def table_row(row: Mapping[str, Any], with_base: bool, now: datetime) -> str:
 
 
 def plan_notes(row: Mapping[str, Any], with_base: bool) -> list[str]:
-    """Below the table: the lines a pull request body takes to resolve the row."""
-    ref = term_ref(str(row.get("kind")), str(row.get("name")))
+    """Below the table: the lines a pull request body takes to resolve the row, each whole
+    in an indented code block, which cuts and escapes nothing."""
+    ref, name = term_ref(row), code(row.get("name"))
     if row.get("action") == "conflict":
+        if ref is None:
+            return [UNNAMED.format(name=name)]
         return [
-            f"To resolve {code(row.get('name'))}, add one line to the pull request body:",
+            f"To resolve {name}, add one line to the pull request body:",
             f"    Loom-Ontology: take-file {ref}\n    Loom-Ontology: keep-loom {ref}",
         ]
-    if row.get("action") == "change" and not with_base:
-        line = code(f"Loom-Ontology: keep-loom {ref}")
-        return [f"To keep Loom's value of {code(row.get('name'))}, add: {line}"]
+    if row.get("action") == "change" and not with_base and ref:
+        return [
+            f"To keep Loom's value of {name}, add this line to the pull request body:",
+            f"    Loom-Ontology: keep-loom {ref}",
+        ]
     return []
 
 
@@ -411,7 +452,7 @@ def report(verb: str, answer: Mapping[str, Any], applied: Any, why: str, now: da
         (table_row(r, with_base, now), plan_notes(r, with_base) if verb == "plan" else [])
         for r in rows
     ]
-    tail = [PRUNE_SKIPPED] if why and os.environ.get("ONTOLOGY_PRUNE") == "true" else []
+    tail = [PRUNE_SKIPPED[why]] if why and os.environ.get("ONTOLOGY_PRUNE") == "true" else []
     return Report(head, listed, totals(answer["rows"]), tail)
 
 
@@ -426,32 +467,32 @@ def apply_tail(answer: Mapping[str, Any]) -> list[str]:
     conflict in one run."""
     rows = answer["rows"]
     tail = ["Nothing was written: the next run plans this commit's changes again."]
-    conflicts = [
-        term_ref(str(r.get("kind")), str(r.get("name")))
-        for r in rows
-        if r.get("action") == "conflict"
-    ]
-    if conflicts:
+    conflicts = [(r, term_ref(r)) for r in rows if r.get("action") == "conflict"]
+    if refs := [ref for _, ref in conflicts if ref]:
         run = f"    gh workflow run {WORKFLOW_FILE} -f"
         tail += [
             "To resolve every conflict in one run, take the file's version of each:",
-            f"{run} take_file={ansi_c(conflicts)}",
+            f"{run} take_file={ansi_c(refs)}",
             "or keep Loom's:",
-            f"{run} keep_loom={ansi_c(conflicts)}",
+            f"{run} keep_loom={ansi_c(refs)}",
             "Move a term to the other input to choose per term; one run must resolve every "
             "conflict.",
         ]
+    tail += [UNNAMED.format(name=code(r.get("name"))) for r, ref in conflicts if ref is None]
     if any(r.get("action") == "refused" for r in rows):
         path = code(os.environ.get("ONTOLOGY_PATH", ""))
         tail.append(f"Fix each refused term in {path} and push again.")
     return tail
 
 
+def head_commit() -> str:
+    return code(os.environ.get("GITHUB_SHA", "")[:COMMIT_CHARS])
+
+
 def applied_report(answer: Mapping[str, Any], applied: Any, why: str, now: datetime) -> Report:
     """A written apply: its rows, and the commit Loom now holds."""
     done = report("apply", answer, applied, why, now)
-    commit = code(os.environ.get("GITHUB_SHA", "")[:COMMIT_CHARS])
-    done.tail.append(f"Recorded {commit} as the applied version.")
+    done.tail.append(f"Recorded {head_commit()} as the applied version.")
     return done
 
 
@@ -477,21 +518,40 @@ def write_summary(body: str) -> None:
         sys.stdout.write(body)
 
 
+Heard = Literal["comment", "applied", ""]
+
+
 def outcome(
     verb: str, rc: int, applied_rc: int, why: str, directory: Path, now: datetime
-) -> tuple[Report, int, bool]:
-    """The report of a run, its exit code, and whether the pull request hears of it."""
+) -> tuple[Report, int, Heard]:
+    """The report of a run, its exit code, and what the pull request hears of it: a
+    comment, posted or edited; applied, an edit of an earlier comment only; or nothing."""
+    failed: Heard = "comment" if verb == "plan" else ""
+    path = os.environ.get("ONTOLOGY_PATH", "")
+    if not Path(path).is_file():  # first: without the file the job calls no Loom op
+        return Report([NO_FILE.format(path=code(path))]), 1, failed
     applied = read_json(directory / "applied.json") if applied_rc == 0 else None
     name = "plan.json" if verb == "plan" else "answer.json"
     answer = plan_answer(read_json(directory / name)) if applied_rc == 0 else None
     if answer is None:
-        return Report([NO_PLAN.format(rc=rc)]), rc or 1, verb == "plan"
+        return Report([NO_PLAN.format(rc=rc)]), rc or 1, failed
     if verb == "apply" and isinstance(answer.get("applied"), dict):
-        return applied_report(answer, applied, why, now), rc, False
+        return applied_report(answer, applied, why, now), rc, "applied"
+    stop = blocked(answer)
     done = report(verb, answer, applied, why, now)
     if verb == "apply":
         done.tail += apply_tail(answer)
-    return done, 1 if blocked(answer) else rc, verb == "plan" or blocked(answer)
+    return done, 1 if stop else rc, "comment" if verb == "plan" or stop else ""
+
+
+def write_applied(directory: Path) -> None:
+    """After a written apply: DIR/applied.md, the text that replaces the comment an earlier
+    blocked run left on a pull request this run applied, and DIR/pulls, those pull
+    requests, so no conflict stays up after it is resolved."""
+    said = APPLIED.format(commit=head_commit(), run_url=run_url())
+    (directory / "applied.md").write_text(f"{APPLY_MARKER}\n{said}\n", encoding="utf-8")
+    pulls = "".join(f"{number}\n" for number in applied_pulls(directory / "commits"))
+    (directory / "pulls").write_text(pulls, encoding="utf-8")
 
 
 def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
@@ -519,14 +579,16 @@ def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
         flags = resolutions(args.commits)
         args.out.write_bytes(b"".join(part.encode() + b"\0" for part in flags))
         return 0
-    done, code, comments = outcome(
+    done, exit_code, heard = outcome(
         args.command, args.rc, args.applied_rc, args.no_base, args.dir, now or datetime.now(UTC)
     )
     write_summary(done.summary())
-    if comments:
+    if heard == "comment":
         marker = PLAN_MARKER if args.command == "plan" else APPLY_MARKER
         (args.dir / "comment.md").write_text(done.comment(marker, run_url()), encoding="utf-8")
-    return code
+    elif heard == "applied":
+        write_applied(args.dir)
+    return exit_code
 
 
 if __name__ == "__main__":

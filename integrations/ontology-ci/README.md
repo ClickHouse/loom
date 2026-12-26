@@ -108,12 +108,17 @@ other line that starts `Loom-Ontology:`, a bare `NAME` among them, is ignored wi
 warning that names its line number and the body or commit it is in: a pushed commit
 message cannot be edited, so no line in one may stop a later apply.
 
-With no base, a change over a value Loom holds shows who set it, and a line that keeps it:
-"To keep Loom's value of `deal`, add: `Loom-Ontology: keep-loom entity_type/deal`".
+With no base, a change over a value Loom holds shows who set it, and the comment prints
+the line that keeps Loom's value, `Loom-Ontology: keep-loom entity_type/deal`, under it.
+The comment prints each line whole in a code block, ready to paste. A name no line can
+carry, one with a double quote or a character that does not print, gets no line: change
+the file's value or Loom's so the two match.
 
 When a call to Loom fails (a refused token, too many requests, a server that does not
 answer, applied versions it could not read), the comment reads "No plan: the call to Loom
-failed (exit 1); the job log says why. Re-run the job." and the check fails.
+failed (exit 1); the job log says why. Re-run the job." and the check fails. A pull
+request that deletes or moves the file at `ONTOLOGY_PATH` gets no Loom call: the comment
+names the missing file and the check fails.
 
 ## On a push
 
@@ -128,9 +133,13 @@ Each run of `apply` reads the commit Loom last applied and:
    replaced.
 3. Applies the file with those resolutions and with
    `--source <repository>:<path> --commit <sha>`, and with `--prune` only when it has a
-   base ("Prune skipped: no earlier applied version" otherwise), so a first run retires
-   nothing and a prune retires only terms the base listed: a term an admin added in Loom
-   stays.
+   base, so a first run, or one whose recorded commit this history lacks, retires nothing
+   ("Prune skipped: …" in the summary), and a prune retires only terms the base listed: a
+   term an admin added in Loom stays.
+
+A commit with no file at `ONTOLOGY_PATH` fails the job with a summary line that names the
+file, and Loom is not called. The push trigger has no paths filter, so commit the file
+before or with the workflow.
 
 A refused term or an unresolved conflict writes nothing and fails the job. Loom keeps the
 earlier commit, so the next run plans this commit's changes again. The summary holds the
@@ -150,6 +159,14 @@ commit whose message, or the body of the pull request that merges it, holds one
 `Loom-Ontology:` line per term. A term in both inputs keeps Loom's version. A refused term
 is fixed in the file and pushed again.
 
+The run that later applies the commit edits the failed run's comment to "Applied and
+recorded `3f2a1c9e4b7d`", as it does such a comment on every pull request whose commit it
+applies, so no conflict stays up after it is resolved. It posts no new comment.
+
+A dispatch's inputs exist only in its own run. One still waiting behind a running apply is
+cancelled when a push joins the concurrency group, and its inputs go with it: run it again
+after the push's run, or put the lines in a commit message.
+
 ## Security
 
 Every action is pinned to a full commit SHA, with its version in a comment. The workflow
@@ -161,5 +178,7 @@ alone reads them: it keeps only lines that match the resolution form, with no co
 character, and writes the flags NUL-separated to a file that bash reads into an array, so no
 name is split or evaluated. In the comment, each value from the file or Loom is a code span
 cut at 80 characters and each sentence has its punctuation escaped, so no file text renders
-as Markdown or HTML, and an `@` carries a word joiner, so no name in it notifies anyone. The
-job edits only a comment `github-actions[bot]` wrote with its marker.
+as Markdown or HTML, and an `@` carries a word joiner, so no name in it notifies anyone. A
+resolution line is printed in a code block, where nothing renders, and only for a name
+whose every character prints, so no line break ends the block. The job edits only a comment
+`github-actions[bot]` wrote with its marker.
