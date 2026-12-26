@@ -134,8 +134,8 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `alternatives` | `list[str]` | *(computed)* | What was considered and not chosen — the field every "why not X" question needs and most decision logs omit. |
 | `confidence` | `float` | `0.0` | The decider's confidence, 0-1; 0 records none (the memory row and edges then carry 1.0). |
 | `stage` | `Literal['decided', 'proposed']` | `'decided'` | "decided" (default), or "proposed" for an option put forward and not yet chosen or built (a proposal, a plan, an action item); unrelated to memory.set's `proposed`, a fact on trial. |
-| `decision_maker` | `str` | `''` | Who decided, a person or an agent; "" records the calling `agent`. |
-| `owner` | `str` | `''` | Who carries the decision out; "" records none. |
+| `decision_maker` | `str` | `''` | Who decided: an agent, or a person as a name, an email or a person address (the last two link the person); "" records the calling `agent`. |
+| `owner` | `str` | `''` | Who carries the decision out: a name, an email or a person address (the last two link the person); "" records none. |
 | `due` | `date \| None` | `None` | The date the owner committed to; null records none. |
 | `evidence` | `list[EvidenceRef]` | *(computed)* | Stored meeting or chat turns that state the decision maker, the owner or the due date, at most 10: the only way a field is stored as `stated`. |
 | `caused_by` | `list[str]` | *(computed)* | What prompted the decision; never flagged. |
@@ -170,7 +170,7 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `resting_documents_total` | `int` | How many you can read of the first 1000 documents resting on those decisions, in (namespace, source_uri) order. |
 | `people` | `DecisionPeopleOut` | The people fields as stored, each with the basis the server set and each person's address for you; a field not stored is left out, and `unlinked` names the persons stored as a name alone. |
 | `ignored_args` | `list[str]` | Request fields not applied: `answered_via` when it was not stored as sent, and `decision_maker_basis`, `owner_basis` or `due_basis`, which the server sets. |
-| `degraded` | `list[str]` | Reads that failed and what they left out, as "&lt;plane>: &lt;effect>" notes: `decision_evidence: unread` when the evidence could not be read or checked, so no field was stored as `stated`. |
+| `degraded` | `list[str]` | Failed reads, as "&lt;plane>: &lt;effect>" notes: `decision_evidence: unread` when the evidence went unchecked, so no field is `stated`; `decision_people: person_unread` when a person lookup failed, so a person is a name alone or has no address. |
 | `next` | `str` | Plain-text hint naming the follow-up operations. |
 
 ## `decision.review`

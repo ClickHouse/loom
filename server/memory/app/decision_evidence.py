@@ -23,7 +23,8 @@ document that is gone, withheld or holds no turn map support nothing and are nev
 back. A read that fails (a namespace's read check or a mirror's admission that could not
 run included), or a call that fails, is refused by the org's model-call switch, runs past
 `EVIDENCE_CHECK_TIMEOUT_S` or answers no readable reply, supports nothing either, and notes
-`decision_evidence: unread` in the answer's `degraded`.
+`decision_evidence: unread` in the answer's `degraded`; so does a deployment that makes no
+model call (`LOOM_LLM_PROVIDER=none`), which reads no reference.
 """
 
 from __future__ import annotations
@@ -61,6 +62,7 @@ from server.memory.domain.decision_people import names_person, says_more, states
 from server.memory.domain.decision_statement import collapse_ws
 from server.observability import degradations
 from server.observability.genai import llm_stage
+from server.settings import settings
 from server.settings.budgets import llm_max_tokens
 
 log = logging.getLogger(__name__)
@@ -75,7 +77,8 @@ class EvidenceVerdicts:
 
     supported: frozenset[str] = frozenset()
     unread: bool = False
-    # The org's model calls are switched off: sending the evidence again cannot help.
+    # Model calls are off, for the org or the whole deployment: sending the evidence again
+    # cannot help.
     calls_off: bool = False
 
     def supports(self, field: str) -> bool:
@@ -108,9 +111,12 @@ async def check(
     org: str, namespace: str, refs: Sequence[EvidenceRef], fields: Mapping[str, str | date]
 ) -> EvidenceVerdicts:
     """The fields of `fields` (name -> the value sent) that the turns `refs` name state.
-    Never raises: a failed read or call supports nothing and is noted in `degraded`."""
+    Never raises: a failed read or call supports nothing and is noted in `degraded`. With
+    model calls off for the deployment (LOOM_LLM_PROVIDER=none), nothing is read."""
     if not refs or not fields:
         return EvidenceVerdicts()
+    if settings.llm_disabled():
+        return _unread("model calls are off for the deployment", calls_off=True)
     try:
         found = await _windows(org, namespace, refs)
     except Exception as e:  # noqa: BLE001 — an unread reference leaves the fields asserted

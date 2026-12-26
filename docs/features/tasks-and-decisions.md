@@ -641,8 +641,9 @@ names no decision maker unless a quote of its conversation says who decided
 ([a conversation's decisions](knowledge.md#a-conversations-decisions)).
 
 - **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
-  (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's
-  keys, and the decision's memory row carries a people tag per key. Any other text is stored as a name and is not
+  (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the person's keys under the
+  name their person record gives them as you read it, or under the value sent when no record you can read names them,
+  and the decision's memory row carries a people tag per key. Any other text is stored as a name and is not
   linked, so typing a name never links a decision to a person. `people.unlinked` in the answer names the people fields
   stored as a name alone. Each read that serves the people fields also serves `decision_maker_address` and
   `owner_address`: the linked person's address as your own access resolves it, left out when the field is a name, no
@@ -653,7 +654,8 @@ names no decision maker unless a quote of its conversation says who decided
   its recording. The server reads the turn and its neighbours, or the turns within 30 seconds of the offset, at most
   6,000 characters of them, the turn named or said at the offset first. It asks the model which words state each sent
   field; a field is `stated` only when those words are found in the turns, run to 12 characters or more with a word
-  beyond the value and the speakers' names, and name its value: every word of the name, or the due date itself. Each
+  beyond the value and the speakers' names, and name its value: every word of the name as stored (a linked person's
+  name, not the email or address sent), or the due date itself. Each
   document is read as `knowledge.get` serves it: the namespace's own document only where your labels let you read it,
   else, for a document the namespace holds only in a mirror of one of its sources, only a copy your access list admits
   now. An entry in a namespace the caller cannot read, one that names a mirror, a derived copy or a code store itself, a
@@ -662,8 +664,9 @@ names no decision maker unless a quote of its conversation says who decided
   the blacklist before the model is sent them. A person in their own session needs none: their fields are `reviewed`.
 - **Evidence that cannot be checked**: when the turns cannot be read, whether you may read a namespace or a mirrored
   copy cannot be checked, or the model fails, times out or answers nothing readable, the fields are stored `asserted`,
-  the answer's `degraded` holds `decision_evidence: unread` and `next` says to send `evidence` again. When the org's
-  model calls are switched off, `next` says so instead.
+  the answer's `degraded` holds `decision_evidence: unread` and `next` says to send `evidence` again. When model calls
+  are switched off, for the org or for the whole deployment (`LOOM_LLM_PROVIDER=none`, which reads no turn), `next`
+  says so instead.
 - **Bases are the server's**: a body that sends `decision_maker_basis`, `owner_basis` or `due_basis` is served, the
   key is named in `ignored_args`, and nothing of it is stored.
 - **During an upgrade**: a server of an earlier release stores none of `owner`, `due` and `evidence` and names them in

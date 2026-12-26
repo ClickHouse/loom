@@ -112,7 +112,7 @@ TRUST_WIRE: Final = (
 # whose `want` names one: a read that serves every trust field (`want` None) reads none.
 PEOPLE_WIRE: Final = frozenset(PEOPLE_SERVED)
 # The people fields that read the persons' addresses for the reader as well.
-ADDRESS_WIRE: Final = frozenset({"decision_maker_address", "owner_address"})
+_ADDRESS_WIRE: Final = frozenset({"decision_maker_address", "owner_address"})
 # The fields read from a decision's review records: a check flag's `reviewed` is.
 REVIEW_WIRE: Final = frozenset({"confirmation", "reviews", "check_flags"}) | ACTION_WIRE
 # The trust fields a decision's use guidance is decided with (`facts_of`).
@@ -140,7 +140,9 @@ DocAddress = tuple[str, str]  # (doc_namespace, source_uri)
 
 @dataclass(slots=True)
 class TrustFields:
-    origin: str  # meeting | chat | document | recorded
+    # meeting | chat | document | recorded; '' on an entry that carries a decision's people
+    # fields alone, its other trust fields not read
+    origin: str = ""
     check_flags: list[CheckFlagOut] = field(default_factory=list)
     quote: QuoteOut | None = None  # the outcome quote (the edge's first) with its turn
     # The quoted document's title and address, set only where the read of its facts found
@@ -317,12 +319,13 @@ def declared_trust_fields(*models: type[BaseModel]) -> frozenset[str]:
 def apply_trust(model: BaseModel, t: TrustFields | DecisionTrustOut | None) -> None:
     """Set each trust field `model` declares from `t`, a row's computed fields or a decision
     row that carries them, and the people fields when `t` read them; nothing when `t` is
-    None."""
+    None, and the people fields alone from an entry with no origin."""
     if t is None:
         return
-    for name in declared_trust_fields(type(model)):
-        if hasattr(t, name):
-            setattr(model, name, getattr(t, name))
+    if not isinstance(t, TrustFields) or t.origin:
+        for name in declared_trust_fields(type(model)):
+            if hasattr(t, name):
+                setattr(model, name, getattr(t, name))
     if (
         isinstance(model, (DecisionPeopleFields, DecisionPeopleOptional))
         and isinstance(t, TrustFields)
@@ -577,11 +580,19 @@ async def trust_fields(
     caller cannot read only for its participant emails), the caller's spellings and
     their write role. `timeout_s` bounds the read round: past it a read counts as
     failed, and an extractor row with no edge read is left out, since the fallback read
-    is not made. Never raises."""
+    is not made. A wanted people field is set on every decision whose record was read,
+    on an entry of its own (no origin) where the other trust fields were not; a read
+    that wants people fields alone reads no edge, review or document. Never raises."""
     decisions = [r for r in rows if _field(r, "memory_type") == "decision"]
     wanted = TRUST_WIRE if want is None else (TRUST_WIRE | PEOPLE_WIRE) & want
     if not decisions or not wanted:
         return {}
+    with_addresses = bool(wanted & _ADDRESS_WIRE)
+    if wanted <= PEOPLE_WIRE:
+        found = await _people_round(
+            org, decisions, with_addresses=with_addresses, timeout_s=timeout_s
+        )
+        return _with_people({}, found)
     actions = with_actions and bool(wanted & ACTION_WIRE)
     mined = {str(_field(r, "memory_id")): r for r in decisions if is_mined(r)}
     cites = {
@@ -607,9 +618,7 @@ async def trust_fields(
         )
         if reviewed
         else skipped(None),
-        _people_round(
-            org, decisions, with_addresses=bool(wanted & ADDRESS_WIRE), timeout_s=timeout_s
-        )
+        _people_round(org, decisions, with_addresses=with_addresses, timeout_s=timeout_s)
         if wanted & PEOPLE_WIRE
         else skipped({}),
     )
@@ -631,8 +640,6 @@ async def trust_fields(
             out[mid] = _edge_fields(edge, docs.facts, docs.readable | page)
         elif mid in fallback:
             out[mid] = TrustFields(origin=fallback[mid])
-        if mid in out and mid in people:
-            out[mid].people, out[mid].people_addresses = people[mid]
     # Each mined decision's cited document's facts, for whether the caller took part;
     # absent where they could not be read.
     row_docs = (
@@ -654,6 +661,17 @@ async def trust_fields(
                 t = out[mid]
                 files = t.quote.recording_files if t.quote is not None else 0
                 t.check_flags = check_flags_out(edge, t.confirmation, files=files)
+    return _with_people(out, people)
+
+
+def _with_people(
+    out: dict[str, TrustFields], people: Mapping[str, tuple[People, PeopleAddresses | None]]
+) -> dict[str, TrustFields]:
+    """`out` with each decision's people fields of `people`, on an entry of its own (no
+    origin) for a decision `out` has none for."""
+    for mid, (found, addresses) in people.items():
+        t = out.setdefault(mid, TrustFields())
+        t.people, t.people_addresses = found, addresses
     return out
 
 
@@ -1057,8 +1075,8 @@ async def unread_row_origins(org: str, keys: Iterable[MemoryKey]) -> dict[Memory
 
 def facts_of(t: TrustFields | None) -> DiscussionFacts | None:
     """What a decision's trust fields say of how far to rely on it; None for a row that
-    is no decision (no trust fields)."""
-    if t is None:
+    is no decision (no trust fields) or whose trust fields were not read (no origin)."""
+    if t is None or not t.origin:
         return None
     state = t.confirmation.state
     return DiscussionFacts(
@@ -1241,7 +1259,6 @@ async def _row_trust(
 
 __all__ = [
     "ACTION_WIRE",
-    "ADDRESS_WIRE",
     "GUIDANCE_WIRE",
     "PEOPLE_WIRE",
     "ROW_GUIDANCE_TIMEOUT_S",

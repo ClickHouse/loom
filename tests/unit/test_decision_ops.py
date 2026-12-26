@@ -2144,18 +2144,14 @@ def test_after_the_marks_the_server_sets_each_basis(env, monkeypatch) -> None:
     )
 
 
-def test_a_verified_email_or_person_address_is_stored_with_its_person_keys(
-    env, monkeypatch
-) -> None:
-    """Fails when a sent email an account holds verified, or a person address, is stored
-    with no person keys, its row with no people tags, or served with no address and named
-    unlinked; or when a name, or an email no account holds verified, gains keys."""
-    from server.memory.app import person_identity
+def _directory(monkeypatch) -> None:
+    """The person identity reads: ana@example.com is verified by an account, both she and
+    the person address entity:person/bob have a person record that names them."""
+    from server.memory.app import entity_read, person_identity
     from server.memory.domain.person_identity import PersonIdentity
 
-    _, calls, h = env
-    _marks(monkeypatch, h)
     verified = {"ana@example.com": ("k-ana",)}
+    names = {"entity:person/ana": ("Ana Ruiz",), "entity:person/bob": ("Bob Lee",)}
 
     async def identify_principal(org, subject, **kw):
         return PersonIdentity(verified.get(subject, ()))
@@ -2166,14 +2162,38 @@ def test_a_verified_email_or_person_address_is_stored_with_its_person_keys(
     async def addresses(org, identities, **kw):
         return [f"entity:person/{i.keys[0].removeprefix('k-')}" for i in identities]
 
+    async def served_records(org, found):
+        return {
+            a: SimpleNamespace(record=SimpleNamespace(names=names[a])) for a in found if a in names
+        }
+
     monkeypatch.setattr(person_identity, "identify_principal", identify_principal)
     monkeypatch.setattr(person_identity, "keys_of_address", keys_of_address)
     monkeypatch.setattr(person_identity, "addresses", addresses)
+    monkeypatch.setattr(entity_read, "served_records", served_records)
+
+
+def test_a_verified_email_or_person_address_is_stored_with_its_person_keys(
+    env, monkeypatch
+) -> None:
+    """Fails when a sent email an account holds verified, or a person address, is stored
+    with no person keys, under the email or address rather than the person's name, its row
+    with no people tags, or served with no address and named unlinked; or when a name, or
+    an email no account holds verified, gains keys."""
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    _directory(monkeypatch)
     sent = record_input(decision_maker="entity:person/bob", owner="ana@example.com")
     out = asyncio.run(h.handle_decision_record(sent))
     fields = calls["record"][-1].fields
-    assert json.loads(_value(fields, "owner_ref"))["keys"] == ["k-ana"]
+    assert json.loads(_value(fields, "owner_ref")) == {
+        "group": "",
+        "keys": ["k-ana"],
+        "name": "Ana Ruiz",
+    }
     assert json.loads(_value(fields, "decision_maker_ref"))["keys"] == ["k-bob"]
+    assert (_value(fields, "owner"), _value(fields, "decision_maker")) == ("Ana Ruiz", "Bob Lee")
+    assert (out.people.owner, out.people.decision_maker) == ("Ana Ruiz", "Bob Lee")
     assert {"decision:owner:k-ana", "decision:maker:k-bob"} <= set(calls["set"][-1].tags)
     assert (out.people.owner_address, out.people.decision_maker_address) == (
         "entity:person/ana",
@@ -2185,6 +2205,31 @@ def test_a_verified_email_or_person_address_is_stored_with_its_person_keys(
         assert json.loads(_value(calls["record"][-1].fields, "owner_ref"))["keys"] == []
         assert out.people.owner_address is None and "owner" in out.people.unlinked
         assert not [t for t in calls["set"][-1].tags if t.startswith("decision:owner:")]
+
+
+def test_a_linked_person_is_checked_against_the_evidence_by_name(env, monkeypatch) -> None:
+    """Fails when the evidence check, and the model behind it, is sent the email or the
+    person address the call sent rather than the name a turn says."""
+    from server.memory.app import decision_evidence
+
+    _, calls, h = env
+    _marks(monkeypatch, h)
+    _directory(monkeypatch)
+    asked: list[dict[str, Any]] = []
+
+    async def check(org, namespace, refs, fields):
+        asked.append(dict(fields))
+        return decision_evidence.EvidenceVerdicts(frozenset(fields))
+
+    monkeypatch.setattr(decision_evidence, "check", check)
+    sent = record_input(
+        decision_maker="entity:person/bob",
+        owner="ana@example.com",
+        evidence=[{"source_uri": "m", "turn": 1}],
+    )
+    out = asyncio.run(h.handle_decision_record(sent))
+    assert asked == [{"decision_maker": "Bob Lee", "owner": "Ana Ruiz"}]
+    assert (out.people.decision_maker_basis, out.people.owner_basis) == ("stated", "stated")
 
 
 def test_a_person_in_their_own_session_records_reviewed_fields(env, monkeypatch) -> None:

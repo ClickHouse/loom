@@ -1096,11 +1096,19 @@ it sends none or the extractor's name: the extractor stands in for no one. It st
 decision maker or owner the call sent with the person keys of the person the value names
 verifiably (`decision_people_resolve.identify_sent`): an email an account holds verified
 (`person_identity.identify_principal`), or a person address whose record the caller reads
-(`person_identity.keys_of_address`), at most 16 keys each. Any other value, an email no
-account holds verified included, is stored as a name with no keys, so a caller cannot link
-a decision to a person by typing a name, and a failed lookup stores the name too and notes
-`decision_people: person_unread`. The row's
-people tags are those keys. `memory.get` and `memory.get_by_id` serve a decision's people
+(`person_identity.keys_of_address`), at most 16 keys each. The person is stored under the
+first display name of their person record as the caller reads it
+(`entity_read.served_records`: the record the address names, or for an email the one the
+caller's reach resolves, `person_identity.addresses`), so a reader is served the person's
+name and their own address of the person, never the email or address the writer sent. The
+value sent is kept as the name only when no record the caller reads names the person; a
+person erasure that keeps the decision removes the person's keys and people tags and
+keeps its names, as it keeps every name another writer stored
+([speaker erasure](speaker-erasure.md)), so such a value stays with the decision. Any
+other value, an email no account holds verified included, is stored as a name with no
+keys, so a caller cannot link a decision to a person by typing a name, and a failed lookup
+stores the name too and notes `decision_people: person_unread`. The row's people tags are
+those keys. `memory.get` and `memory.get_by_id` serve a decision's people
 fields from its active record, one read per namespace of the page
 (`decision_trust.trust_fields`), as the decision rows serve them. Each read serves a
 keyed person's address as the reader's own reach resolves it
@@ -1128,9 +1136,10 @@ its revision and label columns and a mirrored copy as a served item
 (`read_receipts.note_document`), so the run's record holds them beside the call's own
 namespace. A quote counts only when it is found in the window, holds at least 12
 characters and a word beyond the value and the turns' speaker labels, and names the
-field's value. A namespace whose read check cannot run, like a mirror's admission that
+field's value as stored: a linked person's name, never the email or address sent. A namespace whose read check cannot run, like a mirror's admission that
 cannot be checked, leaves the evidence unread, so a reference the caller can read is
-never dropped unsaid.
+never dropped unsaid. A deployment that makes no model call (`LOOM_LLM_PROVIDER=none`)
+reads no reference and leaves the evidence unread as well.
 
 The row writer of every decision write (`_write_decision`, behind `decision.record`,
 `decision.outcome` and a `decision.review` correction) drops every tag under the two

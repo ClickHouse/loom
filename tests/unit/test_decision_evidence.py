@@ -538,6 +538,21 @@ def test_a_call_the_org_switched_off_notes_why(docs, monkeypatch) -> None:
     assert notes == ["decision_evidence: unread"]
 
 
+def test_a_deployment_that_makes_no_model_call_reads_nothing_and_notes_why(
+    docs, monkeypatch
+) -> None:
+    """Fails when, under LOOM_LLM_PROVIDER=none, the check reads a document or reads as
+    one to send again."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "llm_provider", "none")
+    served: set[str] = set()
+    verdicts, notes = _check({"owner": "Ana Ruiz"}, REF, served=served)
+    assert verdicts == decision_evidence.EvidenceVerdicts(unread=True, calls_off=True)
+    assert notes == ["decision_evidence: unread"]
+    assert docs.turn_reads == [] and served == set()
+
+
 def test_a_call_past_the_deadline_states_nothing(docs, monkeypatch) -> None:
     class Slow:
         async def complete(self, *a: Any, **k: Any) -> Any:
