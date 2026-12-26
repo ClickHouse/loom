@@ -460,31 +460,32 @@ def observe(w: World, who: Any) -> tuple[dict[str, set[str]], list[str]]:
     """What principal `who` does on each target of A: op -> the targets it was admitted
     to, and every canary of a namespace it does not read that an answer carried."""
     token, done = w[who], {op: set() for op in (*EXPECTED, "search")}
+    principal = _named(who)
     leaks: list[str] = []
     readable: set[str] = set()
     for name, ns in _targets(w).items():
         if name != "repository":
             key = {"org": w.a, "namespace": ns, "agent": "a", "memory_key": KEY}
             r = call(w.http, token, "memory.get", key)
-            if _answered(r, f"{who} read {name}") and r.json().get("found"):
+            if _answered(r, f"{principal} read {name}") and r.json().get("found"):
                 assert r.json()["value"] == w.canary[ns], r.text[:300]
                 done["read"].add(name)
                 readable.add(ns)
             written = {**key, "memory_key": f"rm/probe/{who}", "value": f"probe by {who}"}
-            if _answered(call(w.http, token, "memory.set", written), f"{who} write {name}"):
+            if _answered(call(w.http, token, "memory.set", written), f"{principal} write {name}"):
                 done["write"].add(name)
         probe = {"org": w.a, "namespace": ns, "subject": f"rm-probe-{w.tag}", "role": "viewer"}
-        if _answered(call(w.http, token, "grants.create", probe), f"{who} grant {name}"):
+        if _answered(call(w.http, token, "grants.create", probe), f"{principal} grant {name}"):
             done["grant"].add(name)
     for name, ns in _targets(w).items():
         if name in ("repository", "C"):
             continue
         r = _search(w, token, w.a, ns, w.canary[ns])
-        if _answered(r, f"{who} search {name}") and _shows(w.canary[ns], r.text):
+        if _answered(r, f"{principal} search {name}") and _shows(w.canary[ns], r.text):
             done["search"].add(name)
         leaks += [f"search {name}: {ns}" for ns in w.leaked(r.text, but=frozenset(readable))]
     r = call(w.http, token, "namespace.list_accessible", {"org": w.a})
-    if _answered(r, f"{who} list"):
+    if _answered(r, f"{principal} list"):
         listed = {row["namespace"] for row in r.json().get("rows", [])}
         done["list"] = {name for name, ns in _targets(w).items() if ns in listed}
     return done, leaks
@@ -920,10 +921,11 @@ def test_a_personal_collection_is_read_by_its_person_alone(world: World) -> None
     grant = {"org": w.a, "namespace": col, "subject": f"rm-probe-{w.tag}", "role": "viewer"}
     reached = []
     for who in _EVERYONE:
-        if _gives(call(w.http, w[who], "memory.get", key), value, f"{who} read"):
-            reached.append(f"{who} read")
-        if _answered(call(w.http, w[who], "grants.create", grant), f"{who} grant"):
-            reached.append(f"{who} grant")
+        name = _named(who)
+        if _gives(call(w.http, w[who], "memory.get", key), value, f"{name} read"):
+            reached.append(f"{name} read")
+        if _answered(call(w.http, w[who], "grants.create", grant), f"{name} grant"):
+            reached.append(f"{name} grant")
     assert reached == []
     own = ok(w.http, end_user_issuer.mint(w.a, w.handle), "memory.get", {**key, "namespace": "@me"})
     assert own["value"] == value
@@ -956,8 +958,8 @@ def test_a_removed_person_is_read_by_no_one(world: World) -> None:
         for ns in places:
             body = {"org": w.a, "namespace": ns, "agent": "a", "memory_key": KEY}
             r = call(w.http, w[who], "memory.get", body)
-            if _gives(r, value, f"{who} read {ns}"):
-                still.append(f"{who} reads {ns}")
+            if _gives(r, value, f"{_named(who)} read {ns}"):
+                still.append(f"{_named(who)} reads {ns}")
     assert still == []
     read = {"org": w.a, "namespace": own, "agent": "a", "memory_key": KEY}
     register = {"org": w.a, "namespace": f"{leaver}-again", "owner_email": leaver}
@@ -969,7 +971,9 @@ def test_a_removed_person_is_read_by_no_one(world: World) -> None:
         assert not ok(w.http, end_user_issuer.mint(w.a, leaver), "memory.get", mine)["found"]
 
 
-def test_a_deleted_org_is_read_by_no_one(world: World) -> None:
+def test_only_a_platform_admin_or_its_own_org_admin_deletes_an_org_and_then_no_one_reads_it(
+    world: World,
+) -> None:
     """Only a platform admin or an org admin of org D deletes D: every other principal is
     refused, and D's org admin's delete takes the grace, its `immediate` answering 422.
     After a platform admin's `immediate` delete, no principal of another org reads D's
@@ -1020,8 +1024,8 @@ def test_a_deleted_org_is_read_by_no_one(world: World) -> None:
     for who in _EVERYONE:
         for op, body in reads:
             r = call(w.http, w[who], op, body)
-            if _gives(r, value, f"{who} {op}"):
-                seen.append(f"{who} {op} {body.get('namespace', '')}")
+            if _gives(r, value, f"{_named(who)} {op}"):
+                seen.append(f"{_named(who)} {op} {body.get('namespace', '')}")
     for name, token in (("D's org admin", admin), ("D's member", member)):
         for op, body in reads:
             r = call(w.http, token, op, body)
