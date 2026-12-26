@@ -228,8 +228,8 @@ function MemoryCluster({
     try {
       const result = await resolveMemoryDuplicate(scope, cluster, duplicateId, decision);
       if (decision === "keep_duplicate" && !result.canonical_tombstoned) {
-        // Rewritten or deleted since the list was read: the pair is settled all the same.
-        toast(`${cluster.canonical_key} changed meanwhile and was not deleted`, "error");
+        // Rewritten or deleted since the call read it: the pair is settled all the same.
+        toast(`${cluster.canonical_key} changed or was deleted meanwhile; this did not delete it`, "error");
       } else {
         toast("Resolved", "ok");
       }

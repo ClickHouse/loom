@@ -2530,16 +2530,18 @@ its own insert, as do a `memory.set`, a `memory.bulk_set` entry and an update wh
 was deleted before their vector was in, so whichever lands last retires the vector. Both
 sides read with sequential consistency
 ([what it covers](clickhouse.md#read-your-writes)); with `LOOM_CH_READ_YOUR_WRITES` off,
-the read by which a set finds its row deleted and the check of a metadata copy do not. A
-deletion that finds nothing above it reads no head.
+the read by which a set finds its row deleted does not, and the check of a metadata copy
+or of the embedding worker's fill retires nothing under a deleted head. A deletion that
+finds nothing above it reads no head.
 
 These make no such read, so a vector they leave beside a deletion stays until
 `orphan_vector_reconcile` retires it, as does what a crash between two of the statements
 leaves:
 
 - the writes that land a row and its vector together without a check: `memory.restore`,
-  `memory.move_to_team`, `memory.copy_to`, `memory.cross_promote` and the period digest,
-  and `loom reembed`, which copies vectors;
+  `memory.move_to_team`, `memory.copy_to`, `memory.cross_promote`, the summary of
+  `memory.consolidate`, the period digest and `loom import-clickgap`, and `loom reembed`,
+  which copies vectors;
 - the deletions that send the vector's tombstone without looking above it: a
   `namespace.rollback` that removes a memory, a summary deleted with its source, and an
   expiry whose vector retirement failed and is sent again.

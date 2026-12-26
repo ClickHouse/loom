@@ -22377,7 +22377,8 @@ in ClickHouse as before.
      `memory.bulk_set` can still land under the tombstone of a sweep N runs, and a write of
      either build that lands while a sweep N-1 runs is under way can end under its
      tombstone, each answered as stored. N-1's sweeps and `memory.dedup_resolve` can still
-     answer a row that a newer write kept as deleted. The Keeper fences are the ones both builds take. A rollback needs no step.
+     answer a row that a newer write kept as deleted. The Keeper fences are the ones both
+     builds take. A rollback needs no step.
      `tests/unit/test_sweep_write_races_sql.py` and `tests/integration/test_blacklist.py`
      check N; the mixed-version gate does not check this rule.
 
