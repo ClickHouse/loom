@@ -2668,8 +2668,11 @@ stops at 5,000,000 rows read: where one row in ten states a triple, the type sam
 (which scans the live rows twice) stops near 2,000,000 live rows and the verb count near
 3,500,000, and where every row states two, near 700,000 and 1,000,000. Past it the
 section is named in `skipped` as past a row cap. Once a namespace accepts any verb or
-entity type, each memory write answers a note for each verb it uses that is not accepted
-([notes on a write](team-vocabulary.md#notes-on-a-write)). The built-in assistant's `namespace.tune` call drafts no ontology
+entity type, each memory write that stores a fact answers a note for each verb and entity
+type it uses that the vocabulary does not hold as written, an accepted relation's alias
+included (its fact is stored under the relation's own form), and for each end typed other
+than its relation expects ([notes on a write](team-vocabulary.md#notes-on-a-write)). The
+built-in assistant's `namespace.tune` call drafts no ontology
 entries and reads no code; the tune card's own read drafts them, shows each with Accept,
 Reject and a tick box for Accept selected and Reject selected, asks for entity type drafts
 when an admin presses its **Draft entity types**, and for [drafts from

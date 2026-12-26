@@ -951,7 +951,10 @@ async def _checked(
     over the rows read with every row checked before it; one a check refuses becomes a
     refused row. The facet fields a rule may project are read once for every row: here
     only for a rule Loom holds that the file does not state (`_read`)."""
-    working = PlanView([dict(r) for r in rows])
+    added = frozenset(
+        p.key[1] for p in planned if p.key[0] == "entity_type" and p.action == "add" and p.writes
+    )
+    working = PlanView([dict(r) for r in rows], types_added=added)
     label = _source_label(input)
     writes: list[_Write] = []
     refused: dict[Key, Refusal] = {}

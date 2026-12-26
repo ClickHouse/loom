@@ -150,6 +150,16 @@ must show a simple signature and the opening brace. This check skips methods
 and runs only when the question names no symbols and the preview has no
 Python implementation files.
 
+For a question about one behavior, two test files in a three-file preview
+can help identify the implementation. The SDK checks the opening of a
+Python or Go function or method, or a TypeScript module function. The
+tests must use the same language. TypeScript can also have JavaScript
+tests. A word in the question must match the function name or owner and
+the source preview. It must also match a test filename or appear in both
+the test name and its preview. Both search methods must find the function
+and the matching test. This check skips explicit calls, backtick names
+and requests for tests or documentation.
+
 A preview always leaves `path` unset and keeps the server order and trace.
 An empty tuple leaves the choice open. A suggestion can omit relevant files,
 especially for a question that spans modules. Use the full evidence for a
