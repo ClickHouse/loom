@@ -395,3 +395,22 @@ def test_auth_off_still_serves_another_failed_bearer_as_no_token(monkeypatch) ->
     )
     assert r.status_code == 200, r.text
     assert r.json()["result"] == {}
+
+
+def test_auth_off_refuses_a_bot_whose_flags_this_server_does_not_enforce(monkeypatch) -> None:
+    """Served as no token, a narrowed bot's call would run as no bot at all. It is told
+    to retry, as on HTTP, until a replica that enforces its flags answers."""
+    import server.auth.revocation as rev
+
+    monkeypatch.setattr(rev, "_loaded", True)
+    c = _client(monkeypatch, auth_required=False)
+    pending = mint_token("sa:bot", "dev", ["n"], ["viewer"], bot_flags={"later": True})
+    r = c.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 9, "method": "ping"},
+        headers={"Authorization": f"Bearer {pending}"},
+    )
+    assert r.status_code == 503, r.text
+    assert r.headers.get("Retry-After") == "30"
+    assert r.json()["error"]["data"]["reason"] == "bot_flags_pending"
+    assert r.json()["id"] == 9
