@@ -210,8 +210,9 @@ own. It opens on the first method the [threshold report](#threshold-reports)
 recommends, else on the one the scope holds. Picking another method sends the dry run
 `loom knowledge vector-search set` sends without `--apply` and shows its figures and
 warnings; a newer pick drops the answer of the one before. **Confirm** sends the change
-once the dry run has answered, and **Cancel** sends nothing. A method the server refuses
-now is unavailable with its sentence, a failed build offers **Retry build**, and Confirm
+once the dry run has answered, and **Cancel** sends nothing. A method the class does not
+serve, as **Clusters (IVF)** for memory, or one the server refuses now is unavailable with
+its sentence and sends no dry run; a failed build offers **Retry build**, and Confirm
 stays disabled when the server did not take the class or the scope sent. A scope that
 follows a default no build reads (`default_not_built`) takes the default's own method
 like any other. Anyone else reads the same tables with no **Change**.

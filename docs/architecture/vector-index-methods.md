@@ -128,8 +128,9 @@ with `memory_counted_by`, `storage_bytes`, `budget_limit`, `built_at`, `verified
 for clusters `clusters`, `generation`, `fresh_rows`, `recentre_due` and the `ivf` block
 (the cap on the clusters, probes, codes multiplier, strict recall, and the band of the
 coded copy). `refused` holds, for an admin, the sentence each method would be refused
-with now (`ivf` also while the namespace's state cannot be read), and `warnings` the
-facts worth reading in one sentence each.
+with now on that scope, a method the class does not serve included (`ivf` also while the
+namespace's state cannot be read), and `warnings` the facts worth reading in one
+sentence each.
 
 A viewer's status keeps, on every scope, the method, phase, source, reason, detail,
 progress, recall and warnings, and on documents' whole-namespace scope also its rows,

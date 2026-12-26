@@ -431,14 +431,15 @@ def resolve(requested: RequestedMethod, *, scan: Method, default: Method) -> Met
 
 
 def budget_refusal(
-    limit: str, *, switched_off: bool, need: int, percent: float, share: float
+    limit: str, *, switched_off: bool, need: int, used: float, share: float
 ) -> tuple[str, str]:
     """The `reason` and the sentence of a graph or router past `limit`, the budget
     setting it would pass: the switched-off budget, the deployment's budget (with the
-    scope's own `need` only), or the org's share (`percent` of it after the change)."""
+    scope's own `need` only), or the org's `share` of it, `used` the fraction of that
+    share the org would use after the change."""
     if limit == VECTOR_ORG_SHARE_SETTING:
         return "org_share_exceeded", ORG_SHARE_EXCEEDED.format(
-            percent=f"{percent:.0f}", share=f"{share:g}"
+            percent=percent(used), share=f"{share:g}"
         )
     if switched_off:
         return "budget_exceeded", SWITCHED_OFF

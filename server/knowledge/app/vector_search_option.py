@@ -654,9 +654,9 @@ async def _class(
 ) -> ClassStatus:
     """One class's status: its default, and its scopes when `listed` or when it holds a
     scope's state row (`held`): the namespace-wide scope first, then the others in
-    order. The documents class reads `_documents` now unless `docs` holds it, and for an
-    admin (`reads`) each method's refusal; an admin's scopes also carry what the threshold
-    watch found of them (`watched`, by scope)."""
+    order. The documents class reads `_documents` now unless `docs` holds it. An admin's
+    scopes (`reads`) also carry each method's refusal and what the threshold watch found
+    of them (`watched`, by scope)."""
     default = methods.class_default(cls)
     embedder = get_embedder()
     if cls != "documents":
@@ -681,14 +681,9 @@ async def _class(
         out.vector_copy = await _copy(org, namespace, model=docs.model, rows=docs.live)
     if not (listed or held):
         return out
-    refused: dict[str, str] = {}
-    if reads is not None and cls == "documents":
-        facts = await reads.facts()
-        graph = await methods.graph_in_place(org, namespace, cls, spec=DOCUMENT_INDEX)
-        refused = {
-            m: text for m in _INDEXED if (text := rules.refusal(facts, m, graph_in_place=graph))
-        }
-    for scope in ["", *sorted(held - {""})]:
+    scopes = ["", *sorted(held - {""})]
+    refused = await _refused(org, namespace, cls, scopes, reads) if reads is not None else {}
+    for scope in scopes:
         whole = docs if not scope else None
         out.scopes.append(
             await _scope(
@@ -697,12 +692,43 @@ async def _class(
                 cls,
                 scope,
                 docs=whole,
-                refused=refused if not scope else {},
+                refused=refused.get(scope, {}),
                 threshold=watched.get(scope),
             )
         )
     if not admin:
         out.scopes = _redacted(cls, out.scopes)
+    return out
+
+
+async def _refused(
+    org: str, namespace: str, cls: VectorClass, scopes: Sequence[str], reads: _AdminReads
+) -> dict[str, dict[str, str]]:
+    """Each of `scopes`' refusals, by method, as the set answers them: a method this
+    release does not serve for the class (`methods.SERVED`), and a graph or clusters the
+    deployment or the namespace refuses now (`rules.refusal`), clusters while the scope's
+    graph may be in place. A class that serves no graph or clusters reads no deployment
+    state, and one that serves no clusters no index state."""
+    served = methods.SERVED[cls]
+    unserved: dict[str, str] = {
+        m: rules.unavailable(cls, m) for m in methods.METHODS if m not in served
+    }
+    indexed = [m for m in _INDEXED if m in served]
+    if not indexed:
+        return dict.fromkeys(scopes, unserved)
+    facts = await reads.facts()
+    spec = state_spec(cls)
+    out: dict[str, dict[str, str]] = {}
+    for scope in scopes:
+        # Only clusters wait for a graph to leave.
+        graph = (
+            await methods.graph_in_place(org, namespace, cls, scope, spec=spec)
+            if vi.IVF in served
+            else False
+        )
+        out[scope] = unserved | {
+            m: text for m in indexed if (text := rules.refusal(facts, m, graph_in_place=graph))
+        }
     return out
 
 
@@ -741,8 +767,8 @@ async def _scopes(
 class _AdminReads:
     """What an admin's status reads beyond a viewer's: the memory budget, None when
     unread, and the deployment states that refuse a method, read once when first asked
-    for: an answer with no documents scope and a change that asks for no graph or
-    clusters read none."""
+    for: an answer with no scope of a class that serves a graph, and a change that asks
+    for no graph or clusters, read none."""
 
     org: str
     namespace: str
@@ -938,7 +964,7 @@ def _budget_refusal(
         limit,
         switched_off=weight.limit == 0,
         need=dry.memory_bytes,
-        percent=100 * (dry.org_share or 0.0),
+        used=dry.org_share or 0.0,
         share=settings.vector_index_memory_org_share_max,
     )
     return ValidationError(text, reason=reason)
