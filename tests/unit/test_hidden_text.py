@@ -337,11 +337,20 @@ def test_without_screen_keeps_the_extraction_s_marks_alone() -> None:
     assert hidden_text.without_screen(hidden_text.HiddenMarks((comment,), False)) is None
 
 
-def test_blank_ranges_keeps_offsets_and_line_breaks() -> None:
-    text = "a\n# hidden\nb"
-    blanked = hidden_text.blank_ranges(text, [(2, 10)])
+@pytest.mark.parametrize(
+    ("text", "ranges", "blanked"),
+    [
+        ("a\n# hidden\nb", [(2, 10)], "a\n        \nb"),
+        ("\n\nab\r\n\n", [(0, 7)], "\n\n   \n\n"),
+        ("é漢\nxy", [(1, 4)], "é \n y"),
+    ],
+    ids=["one_line", "empty_lines_and_carriage_return", "wide_characters"],
+)
+def test_blank_ranges_keeps_offsets_and_line_breaks(
+    text: str, ranges: list[tuple[int, int]], blanked: str
+) -> None:
+    assert hidden_text.blank_ranges(text, ranges) == blanked
     assert len(blanked) == len(text)
-    assert blanked == "a\n        \nb"
 
 
 FRONT = "---\na: 1\n---\nbody\n---\nb: 2\n---\nmore " + "x" * 40

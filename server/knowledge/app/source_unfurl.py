@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 
 from server.auth import machines
 from server.core import ch, hosts
-from server.core.errors import BadConfigError, OverloadedError, ValidationError
+from server.core.errors import BadConfigError, ValidationError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceUpdateInput,
     KnowledgeSourceUpdateOutput,
@@ -42,15 +42,6 @@ _LIMIT_SETTINGS = {
     "timeout_s": "timeout_s",
     "max_chars": "max_chars",
 }
-
-
-async def _require_unfurl_fleet() -> None:
-    """The option is stored once every live replica runs UNFURL_MIGRATION: an older
-    build's controls write would drop it."""
-    if not await machines.fleet_at(ch.get_client(), unfurl.UNFURL_MIGRATION):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
 
 
 def _hosts(sent: Sequence[str]) -> tuple[str, ...]:
@@ -146,7 +137,8 @@ async def update(
     if not domain.takes_unfurl(src):
         raise unfurl.not_unfurlable(src.name)
     await source_controls.require_controls_fleet()
-    await _require_unfurl_fleet()
+    # an older build's controls write would drop the option
+    await machines.require_fleet(ch.get_client(), unfurl.UNFURL_MIGRATION)
     value = stored_value(input.unfurl)
     async with sources.sources_lease(src.org, src.namespace):
         fresh = await sources.fresh_under_lease(src, "knowledge.source.update")

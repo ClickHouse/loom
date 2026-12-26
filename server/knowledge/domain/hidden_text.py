@@ -502,7 +502,8 @@ def without_hidden(content: str, spans: Sequence[HiddenSpan]) -> tuple[str, int]
 def blank_ranges(text: str, ranges: Sequence[tuple[int, int]]) -> str:
     """`text` with every character of `ranges` (sorted by start; one may lie inside
     another, as a held value inside a quoted section) but the newline replaced by a space:
-    offsets and line numbers kept."""
+    offsets and line numbers kept. Each line of a range is blanked whole, so a long range
+    costs about a copy."""
     if not ranges:
         return text
     parts: list[str] = []
@@ -511,7 +512,8 @@ def blank_ranges(text: str, ranges: Sequence[tuple[int, int]]) -> str:
         start = max(first, pos)
         if end <= start:
             continue
-        parts += (text[pos:start], "".join(c if c == "\n" else " " for c in text[start:end]))
+        blank = "\n".join([" " * len(line) for line in text[start:end].split("\n")])
+        parts += (text[pos:start], blank)
         pos = end
     parts.append(text[pos:])
     return "".join(parts)
