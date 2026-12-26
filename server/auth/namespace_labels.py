@@ -695,7 +695,8 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     a row from and reads the plain filter. A read of the removals that fails hides every
     row that carries one (`_removals`); a grant that cannot be read raises, and the request
     fails. The shadows the scope lets in are noted on the running read
-    (`request_work.note_admitted`), whose reply names their targets."""
+    (`request_work.note_admitted`), whose reply names their targets, and labelled rows
+    the audience cut on its count (`_note_served`)."""
     from server.auth import context
 
     auth = context.current_auth()
@@ -710,7 +711,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
     key = (org, targets, label_scope.lets_in_per_item())
     found = memo.get(key)
     if found is not None:
-        request_work.note_admitted(found.shadows, label_scope.sql_admitted(found))
+        _note_served(found)
         return found
     # Each gate check below reads the configured code entries: derive them once per scope.
     with code_entries_once():
@@ -718,7 +719,7 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         if targets is not None:
             found = await _with_shadows(org, found)
     memo[key] = found
-    request_work.note_admitted(found.shadows, label_scope.sql_admitted(found))
+    _note_served(found)
     log.debug(
         "label scope: org %s, %s targets, %d with unheld entries, %d readable shadows, "
         "summary unread %s",
@@ -729,6 +730,16 @@ async def request_scope(org: str, targets: tuple[str, ...] | None) -> LabelScope
         found.summary_unread,
     )
     return found
+
+
+def _note_served(scope: LabelScope) -> None:
+    """Note what `scope` lets in on the running read (`request_work.note_admitted`) and,
+    when the request's audience cut labelled rows of it, on the count open around the read
+    (`reach.note_uncounted`): each read that takes the scope, a repeat that the request's
+    memo answers too."""
+    request_work.note_admitted(scope.shadows, label_scope.sql_admitted(scope))
+    if scope.uncounted:
+        reach.note_uncounted()
 
 
 # The orgs whose removals this process last failed to read, each with when (monotonic).
@@ -1000,11 +1011,12 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     not load whole is `capped`, and a statement judges its sets in SQL by what the request
     holds of the namespaces the loaded sets name (`admit`); under the Postgres authority
     no statement can read the sets, so a scope holds no `admit` and a term binds the
-    readable ids it holds. A person entry is held by whom the request reads as, and one its
-    caller holds that its audience hides is noted as the audience's cut. Label state that
-    cannot be read serves no shadow row, and a namespace a set names whose grant the gate
-    could not verify holds no set naming it; either way the scope says so
-    (`shadows_unread`), and the removal part of `scope` is kept."""
+    readable ids it holds. A person entry is held by whom the request reads as. A set that
+    names a namespace the caller reads and the audience does not (`_admission`), or a
+    person entry the caller holds and the audience hides, costs rows no read counts
+    (`uncounted`). Label state that cannot be read serves no shadow row, and a namespace a
+    set names whose grant the gate could not verify holds no set naming it; either way the
+    scope says so (`shadows_unread`), and the removal part of `scope` is kept."""
     targets = [t for t in scope.targets or () if not naming.is_reserved_name(t)]
     if not targets:
         return scope
@@ -1030,10 +1042,6 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
     except Exception as e:  # noqa: BLE001 — unreadable label state serves no shadow row
         log.warning("label sets of org %s unread: %s", log_value(org), error_summary(e))
         return replace(scope, shadows_unread=True)
-    if _audience_hides_a_person(entries, admit):
-        from server.auth import reach
-
-        reach.note_uncounted()
     entered = {
         shadow: [s for s in held.sets if label_scope.set_admitted(s.entries, admit)]
         for shadow, held in sets.items()
@@ -1055,6 +1063,8 @@ async def _with_shadows(org: str, scope: LabelScope) -> LabelScope:
         admit=None if pg.enabled() else admit,
         shadows_unread=unverified,
         per_item=per_item,
+        uncounted=not named.isdisjoint(reach.withheld_namespaces())
+        or _audience_hides_a_person(entries, admit),
     )
 
 
@@ -1283,10 +1293,11 @@ async def _admission(
     caller's own reach, its audience and the label settings, as for a namespace it names).
     A namespace the gate answers as missing, a reach it could not verify (counted as such)
     and an erased namespace's old incarnation are held by no request; one the caller reads
-    and the audience does not is noted as the audience's cut, whose labelled rows no read
-    counts (`reach.note_uncounted`), so the answer reads partial, a leg that counts what
-    the audience cost it included. The checks decide which rows a read may show, not a
-    namespace the call acts on, so none is kept for a repeat of the call
+    and the audience does not is noted as the audience's cut (`reach.withheld_namespaces`).
+    No read counts the labelled rows such a cut costs, so the leg whose read takes the
+    scope reads partial for the audience, even one that counts what else the audience
+    withheld from it (`LabelScope.uncounted`). The checks decide which rows a read may
+    show, not a namespace the call acts on, so none is kept for a repeat of the call
     (`request_work.handler_checks_unnoted`). Within a request the gate is asked once per
     namespace (`reach_memo`), whatever scope asks. With `needs_persons` (a set may name a
     person), the context also says whom the request reads as, its bot and its audience
@@ -1309,8 +1320,6 @@ async def _admission(
         if verdict is None:
             note_answered_unverified()
         known[(org, name, bound)] = verdict
-    if not names.isdisjoint(reach.withheld_namespaces()):
-        reach.note_uncounted()
     held = [n for n in sorted(names) if known[(org, n, bound)]]
     incarnations = await facts(org, held)
     auth = current_auth()

@@ -338,10 +338,6 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         """,
     ),
 }
-# Each check's detail sentence apart from its statement: `meaning` serves the sentence
-# alone, and a function that names `_CHECKS` holds the reads of its statements, which
-# the label scope check then holds to the condition (tests/unit/test_label_scope_reads.py).
-_DETAILS = {name: detail for name, (_, detail, _) in _CHECKS.items()}
 
 
 # What every `code_unlinked_*` check reads (`code_unlinked.unlinked`).
@@ -700,8 +696,8 @@ def _code_unlinked(params: dict[str, Any]) -> Callable[[str], Awaitable[list[dic
 
 def meaning(check: str) -> str:
     """The detail sentence of a check; '' for a check this build does not know."""
-    if check in _DETAILS:
-        return _DETAILS[check]
+    if check in _CHECKS:
+        return _CHECKS[check][1]
     if check in _CODE_UNLINKED:
         return _CODE_UNLINKED[check][1]
     return {

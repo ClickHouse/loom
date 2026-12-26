@@ -199,12 +199,16 @@ async def post_handler_rows(
     # replay of the call. An answer rebuilt from what an earlier send committed is not
     # stored: each resend rebuilds it, and so is answered and counted as a committed
     # replay. A call that kept a publication proof stores none: its answer is checked
-    # against the caller's access before each send, so its resend runs the handler.
+    # against the caller's access before each send, so its resend runs the handler. Nor
+    # does a call that served an item whose namespace could not be read: a replay would
+    # record what the answer keeps as the whole of what it served, so its resend runs the
+    # handler, which records the run as incomplete again.
     if (
         idem_scope is not None
         and idem_body_hash is not None
         and not request_work.replayed()
         and not request_tail.retains_publication()
+        and not request_work.served_unknown()
         and recorded is not None
         and checks is not None
     ):

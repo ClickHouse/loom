@@ -419,10 +419,53 @@ async def _heads(desk: _Bench) -> dict[str, tuple[str, list[str]]]:
 
 
 def _retired(calls: list[dict[str, Any]]) -> list[tuple[str, list[str]]]:
-    """(the kept row, the rows it supersedes) for each `apply_refines` call."""
+    """(the kept row, the rows it supersedes) for each `apply_refines` call, each of them
+    one the decider was shown, whose retirement it decided."""
     for kw in calls:
-        assert (kw["by_decision"], kw["reason"]) == (True, KEPT_IN_REVIEW), kw
+        shown = [p.memory_id for p in kw["refined_peers"]]
+        assert (kw["decided"], kw["reason"]) == (shown, KEPT_IN_REVIEW), kw
     return [(kw["new_memory_id"], [p.memory_id for p in kw["refined_peers"]]) for kw in calls]
+
+
+async def test_a_replaced_row_the_decider_was_not_shown_keeps_its_standing_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a keep decides the retirement of a row of its writer that the decider's
+    label scope hides: the listing never named it, so its standing is read, and one that
+    outranks the kept row stays live and goes to review."""
+    from server.core import label_scope
+    from server.core.label_scope import LabelScope
+    from server.memory.app import conflicts, proposals
+
+    entry = "finance#0:default_label"
+    calls: list[dict[str, Any]] = []
+
+    async def apply_refines(**kw: Any) -> int:
+        calls.append(kw)
+        return len(kw["refined_peers"])
+
+    async def hiding(org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld={t: (entry,) for t in targets or ()})
+
+    def stored(memory_id: str, *removed: str) -> SimpleNamespace:
+        return SimpleNamespace(
+            memory_id=memory_id,
+            memory_key="deploy_day",
+            namespace="n",
+            agent="a",
+            user_id="-",
+            session_id="s1",
+            pinned=False,
+            reach_removed=list(removed),
+        )
+
+    monkeypatch.setattr(conflicts, "apply_refines", apply_refines)
+    monkeypatch.setattr(label_scope, "_loader", hiding)
+    kept = SimpleNamespace(memory_id="k1", memory_key=SIBLING, content_sha256="h")
+    await proposals._retire_replaced("o", "n", [(kept, [stored("m1"), stored("m2", entry)])])
+    [kw] = calls
+    assert [p.memory_id for p in kw["refined_peers"]] == ["m1", "m2"]
+    assert kw["decided"] == ["m1"]
 
 
 @needs_clickhouse

@@ -143,8 +143,9 @@ LABEL_STATE_TEXT: Final = (
     "The label state this write needs could not be read or stored, so nothing was stored. Retry."
 )
 RUN_INCOMPLETE_TEXT: Final = (
-    "This run lost reads while their record could not be stored, so this write's label is "
-    "unknown; nothing was stored. Begin a new run for this write."
+    "This run, a run it continues or the run the write cites lost reads while their record "
+    "could not be stored, so this write's label is unknown; nothing was stored. Write from "
+    "a new run that neither continues nor cites a run that lost reads."
 )
 LABEL_SHADOW_TEXT: Final = (
     "labels and derived_from name namespaces, not derived shadows: name the namespace "
@@ -201,6 +202,7 @@ ALONE_MAX_TEXT: Final = (
 # not a setting: one request's share of the write path, which the pool settings size
 ALONE_AT_ONCE: Final = 4
 # The namespaces of `derived_from` items read at once, each one's items in one read.
+# not a setting: one request's share of the read path, which the pool settings size
 _ITEM_READS: Final = 8
 # A refusal names at most as many namespaces as one label may, and counts the rest.
 _NAMES_LISTED: Final = LABELS_MAX
@@ -571,7 +573,7 @@ async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str
     person = label.person
     if not person:
         return ""
-    handle = await _handle(ctx, person)
+    handle = await _stored_handle(ctx, person)
     if requested in ("", "-", "*") or requested.lower() == handle.lower():
         return handle
     if "@" in requested and (await aliases.canonical_subject(ctx.org, requested)).lower() == (
@@ -581,7 +583,7 @@ async def person_user(ctx: WriteContext, label: LabelSet, requested: str) -> str
     raise ValidationError(PERSON_ENTRY_USER_TEXT, reason="person_entry_user")
 
 
-async def _handle(ctx: WriteContext, person: str) -> str:
+async def _stored_handle(ctx: WriteContext, person: str) -> str:
     """The login handle, as the directory stores it, of `person` (lower-cased, as a person
     entry names it): the write's audience's when it names the person, which the request's
     reach resolved already; else the account whose handle it is in any case, verified or
@@ -801,11 +803,13 @@ async def _declared_reach(
 
 async def _declared_persons(ctx: WriteContext, names: Sequence[str] | None) -> list[str]:
     """The person entries `labels` declares, each naming its person as a reader is matched
-    (`_by_handle`)."""
-    return await gather_or_cancel(*(_by_handle(ctx, n) for n in names or () if is_person_entry(n)))
+    (`_reader_entry`)."""
+    return await gather_or_cancel(
+        *(_reader_entry(ctx, n) for n in names or () if is_person_entry(n))
+    )
 
 
-async def _by_handle(ctx: WriteContext, entry: str) -> str:
+async def _reader_entry(ctx: WriteContext, entry: str) -> str:
     """A declared person entry with its person by login handle, lower-cased, as a request
     reads as them (`label_scope.AdmitContext`): an address is read as the handle the
     directory ties it to, so the row it labels is served to that person. The bot part is

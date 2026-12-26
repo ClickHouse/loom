@@ -827,7 +827,7 @@ class _MemorySection:
         result.looked = found._looked
         # Only a first page of the fan-out counts what the audience cost it.
         if plan.namespace_scope == "all_mine" and not page:
-            result.audience_lost = coverage_tally.uncounted(tally)
+            result.audience_lost = tally.audience_uncounted
         return result
 
 
@@ -1303,7 +1303,7 @@ async def search_sections(plan: SearchPlan, deadline: Deadline) -> tuple[dict[st
             # The copies the documents leg's reads left out for their state, and the chunks
             # they left out for the audience.
             knowledge.withheld = tally.counts()
-            knowledge.audience_lost = coverage_tally.uncounted(tally)
+            knowledge.audience_lost = tally.audience_uncounted
         if plan.repo_cut:
             # Neither leg counted the repository's documents or decisions it lost.
             for result in results.values():

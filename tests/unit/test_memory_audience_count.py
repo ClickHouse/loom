@@ -471,6 +471,51 @@ def test_the_memory_leg_reads_searched_only_when_its_fan_out_was_counted(
     assert "2" not in cov.summary and "audience" not in cov.summary
 
 
+@pytest.mark.parametrize("inside", [True, False])
+def test_a_loom_search_memory_leg_reads_partial_only_for_what_its_own_reads_cost(
+    monkeypatch: pytest.MonkeyPatch, inside: bool
+) -> None:
+    """Fails when the labelled rows the audience cut mark every leg of the request: the
+    memory section counts its own reads, so a cut its search's label scope noted makes it
+    partial, and one another leg's read noted while it ran does not."""
+    from server.auth import reach
+    from server.memory.app.loom_search import fanout
+
+    async def memory(input: MemorySearchInput, *, repo_namespace: str) -> MemorySearchOutput:
+        if inside:
+            reach.note_uncounted()
+        return MemorySearchOutput(results=[], embedding_model="m")
+
+    async def kept(*args: Any) -> None:
+        return None
+
+    monkeypatch.setattr(fanout, "memory_with_repo_decisions", memory)
+    monkeypatch.setattr(fanout, "drop_off_line_search_hits", kept)
+    monkeypatch.setattr(fanout, "label_memory_hits", kept)
+    monkeypatch.setattr(fanout, "_memory_input", lambda plan: None)
+    plan = SimpleNamespace(
+        org="acme",
+        namespace="team",
+        named=None,
+        namespaces=("team", "s"),
+        namespace_scope="all_mine",
+        instants=None,
+        repo_namespace="",
+        namespaces_skipped=[],
+        input=SimpleNamespace(page="", include_scoped=False),
+    )
+
+    async def answer() -> tuple[coverage_tally.Tally, Any]:
+        with coverage_tally.collect() as outer:
+            if not inside:
+                reach.note_uncounted()
+            return outer, await fanout._MemorySection().run(plan)  # type: ignore[arg-type]
+
+    outer, result = asyncio.run(answer())
+    assert result.audience_lost is inside
+    assert outer.audience_uncounted is not inside
+
+
 # The store's read itself: every test of the search reads it through a fake.
 _holds_user_rows = embeddings.holds_user_rows
 SERVED = ("active", "conflicted")

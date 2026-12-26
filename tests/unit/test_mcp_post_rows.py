@@ -118,6 +118,39 @@ def test_the_stored_answer_of_a_call_by_id_records_the_namespace_its_handler_not
     assert recorded == ["team", "-", ""]
 
 
+@pytest.mark.parametrize("unknown", [False, True])
+def test_a_call_that_served_an_item_of_an_unread_namespace_stores_no_answer(
+    writes: SimpleNamespace, unknown: bool
+) -> None:
+    """Fails when the answer of a call whose served namespaces were not all read is
+    stored: a resend's replay would record the namespaces it keeps as all its call read,
+    under the resend's run, with no marker that the run's record is short."""
+
+    async def _served() -> None:
+        request_work.begin()
+        with request_work.collect_served():
+            request_work.note_served("team")
+            if unknown:
+                request_work.note_served_unknown()
+        await post_rows.post_handler_rows(
+            _op(),
+            transport="mcp",
+            request_id="r",
+            org="o",
+            namespace="team",
+            agent="a",
+            actor="human:x",
+            input_obj=SimpleNamespace(model_dump=lambda mode: {"org": "o"}),
+            elapsed_ms=1,
+            response_body={"ok": True},
+            idem=(idempotency.Scope(key="k", org="o", subject="x"), "h"),
+            replay_headers={},
+        )
+
+    asyncio.run(_served())
+    assert ("idem" in writes.rows) is not unknown
+
+
 def test_a_failing_row_is_logged_not_raised(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
     async def _boom(**_: Any) -> None:
         raise RuntimeError("audit sink down")
