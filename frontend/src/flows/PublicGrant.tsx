@@ -29,12 +29,12 @@ import { countWords } from "./namespaceSettings/fields";
 export function publicPreviewLines(p: PublicGrantCounts, title: (ns: string) => string): string[] {
   const named = new Set(["items_readable", "items_without_removals", "rows_readable", "shadow_rows_withheld"]);
   const names = p.feeding_sources.map((f) => f.name);
-  const removed = p.items_readable - p.items_without_removals;
+  const withRemovalEntry = p.items_readable - p.items_without_removals;
   return [
     `${fmtCount(p.items_without_removals, "item")} with no removal entry ${p.items_without_removals === 1 ? "becomes" : "become"} readable outside the org.`,
-    ...(removed > 0
+    ...(withRemovalEntry > 0
       ? [
-          `${fmtCount(removed, "more item you read carries", "more items you read carry")} a removal entry, which can withhold ${removed === 1 ? "it" : "them"} from readers outside the org.`,
+          `${fmtCount(withRemovalEntry, "more item you read carries", "more items you read carry")} a removal entry, which can withhold ${withRemovalEntry === 1 ? "it" : "them"} from readers outside the org.`,
         ]
       : []),
     `${fmtCount(p.rows_readable, "row becomes", "rows become")} readable outside the org.`,
@@ -69,19 +69,22 @@ const PUBLIC_UNSEEN_REASON = `Only the first ${fmtInt(GRANTS_READ)} grants were 
  *  control disabled with who may use it. `cut`: the members list holds only the first grants
  *  read, so a grant to the public may be among the rest; the control is disabled, saying so.
  *  `reread`: a dry run or a confirm answered or was refused, so the members are read again.
- *  A restricted collection is refused by the server, in its words, and a server a release
- *  behind as not applied. */
+ *  `refreshing`: that read is out, and Confirm waits for it, since it is what finds a grant
+ *  to the public made before the dry run and takes the step away. A restricted collection
+ *  is refused by the server, in its words, and a server a release behind as not applied. */
 export function PublicGrant({
   org,
   namespace,
   allowed,
   cut,
+  refreshing,
   reread,
 }: {
   org: string;
   namespace: string;
   allowed: boolean;
   cut: boolean;
+  refreshing: boolean;
   reread: () => void;
 }) {
   const [busy, setBusy] = useState(false);
@@ -156,6 +159,7 @@ export function PublicGrant({
           <DryRunConfirm
             subject={{ kind: "collection", org, collection: namespace, address: namespace }}
             preview={{ hash: asked.hash, counts: [], answer: { ...asked.counts } }}
+            locked={refreshing}
             changedLine={PUBLIC_CHANGED_LINE}
             body={
               <ul className="m-0 list-none space-y-0.5 p-0 text-sm">

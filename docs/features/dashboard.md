@@ -1177,21 +1177,20 @@ caller the `code.repo.set_access` gate admits on the trunk; to that caller, two 
 unavailable, with their reason: Add group on a restricted repository unless the caller is
 an org admin with a direct admin grant there, and Grant readable outside the org… unless
 the caller is also an org admin, or a platform admin, and always on a restricted
-repository. The repository's
-Access tab shows a reader its access controls with their reasons. A restricted namespace's
-own gate (a token of its org that names it, and a direct grant) is checked by its
-settings, its budget cap, a repository's Access tab and Refresh now; its other controls
-follow the role, and the server refuses a token that gate does not admit. The header's New
-menu (below 768 px the **New** group at the top of the phone's **More** sheet, so the top
-bar stays one row) follows the role the dashboard knows, and the server decides the rest;
-with no namespace selected it is unavailable, with the reason, and on a code or tracker
-namespace it is not shown: neither takes a memory from the dashboard, a repository's
-documents are added from its card in Repositories, and a tracker namespace holds none.
-On a repository's namespace, a member's edit or delete of a row it wrote stays available
-whatever its role, and the server checks that the row is the member's. Only what is for
-the org or the platform rather than a namespace is left out: the platform pages, Health's
-background workers, projection failures and operation mix sections, Settings › Models &
-keys and the admin drawer's navigation.
+repository. The repository's Access tab shows a reader its access controls with their
+reasons. A restricted namespace's own gate (a token of its org that names it, and a direct
+grant) is checked by its settings, its budget cap, a repository's Access tab and Refresh
+now; its other controls follow the role, and the server refuses a token that gate does not
+admit. The header's New menu (below 768 px the **New** group at the top of the phone's
+**More** sheet, so the top bar stays one row) follows the role the dashboard knows, and
+the server decides the rest; with no namespace selected it is unavailable, with the
+reason, and on a code or tracker namespace it is not shown: neither takes a memory from
+the dashboard, a repository's documents are added from its card in Repositories, and a
+tracker namespace holds none. On a repository's namespace, a member's edit or delete of a
+row it wrote stays available whatever its role, and the server checks that the row is the
+member's. Only what is for the org or the platform rather than a namespace is left out:
+the platform pages, Health's background workers, projection failures and operation mix
+sections, Settings › Models & keys and the admin drawer's navigation.
 
 ### Reading a past time
 

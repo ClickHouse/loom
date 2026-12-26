@@ -1,9 +1,9 @@
 /** Grant readable outside the org… in a collection's Share dialog: offered to a collection
  *  admin who is also an org admin and to a platform admin, disabled with who may use it for
  *  anyone else; a dry run counts what the grant opens, and Confirm sends its hash. A dry run
- *  or a confirm, answered or refused, reads the members again. A grant to the public reads
- *  "readable outside the org" wherever it is listed, and its removal asks what it hides
- *  first. */
+ *  or a confirm, answered or refused, reads the members again, and Confirm waits for that
+ *  read. A grant to the public reads "readable outside the org" wherever it is listed, and
+ *  its removal asks what it hides first. */
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import * as api from "../api";
@@ -15,7 +15,7 @@ import { PUBLIC_COLLECTION_REASON } from "../lib/publicGrantGate";
 import { invalidateShared } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
 import { roleState, renderAsRoles, type TestRole } from "../test/renderAsRoles";
-import { render, screen, waitFor, within } from "../test/rtl";
+import { act, render, screen, waitFor, within } from "../test/rtl";
 import { MembersDialog } from "./MembersDialog";
 import { publicPreviewLines } from "./PublicGrant";
 
@@ -78,6 +78,13 @@ const dialog = (onChanged?: () => void) => (
     onChanged={onChanged}
   />
 );
+
+/** A dry run step's Confirm, once the members read after the dry run has answered. */
+async function confirmIn(step: HTMLElement) {
+  const button = within(step).getByRole("button", { name: "Confirm" });
+  await waitFor(() => expect(button).not.toHaveAttribute("aria-disabled"));
+  return button;
+}
 
 /** Signs in as `role`, or as an org admin who is also the collection's admin. */
 function signIn(role: TestRole | "admin_org_admin") {
@@ -176,7 +183,7 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     ).toBeInTheDocument();
     // The members are read again after the dry run, and again after the grant.
     await waitFor(() => expect(api.listGrants).toHaveBeenCalledTimes(2));
-    await user.click(within(step).getByRole("button", { name: "Confirm" }));
+    await user.click(await confirmIn(step));
     await waitFor(() => expect(api.listGrants).toHaveBeenCalledTimes(3));
     expect(onChanged).toHaveBeenCalledTimes(2);
     expect(api.createGrant).toHaveBeenLastCalledWith({ org: ORG, namespace: PLACE }, "public", "viewer", {
@@ -205,7 +212,7 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     render(dialog());
     await user.click(await screen.findByRole("button", { name: ACTION }));
     const step = await screen.findByRole("region", { name: TITLE });
-    await user.click(within(step).getByRole("button", { name: "Confirm" }));
+    await user.click(await confirmIn(step));
     expect(await within(step).findByText(said)).toBeInTheDocument();
     await user.click(within(step).getByRole("button", { name: "Dry run" }));
     expect(
@@ -232,7 +239,7 @@ describe("Grant readable outside the org… in the Share dialog", () => {
     render(dialog(onChanged));
     await user.click(await screen.findByRole("button", { name: ACTION }));
     const step = await screen.findByRole("region", { name: TITLE });
-    await user.click(within(step).getByRole("button", { name: "Confirm" }));
+    await user.click(await confirmIn(step));
     expect(await screen.findByText("Public: readable outside the org")).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
     expect(screen.queryByRole("button", { name: ACTION })).toBeNull();
@@ -242,21 +249,27 @@ describe("Grant readable outside the org… in the Share dialog", () => {
   });
 
   // The server answers the dry run with its preview whatever the grants hold, so the read
-  // that follows it is what keeps a second grant from being offered.
-  it("reads the members again after a dry run, and a grant to the public made before it leaves no Confirm", async () => {
+  // that follows it is what keeps a second grant from being offered: Confirm waits for it.
+  it("locks Confirm while the members are read again after a dry run, and a grant to the public made before it leaves none", async () => {
     signIn("admin_org_admin");
     const user = userEvent.setup();
-    let stored = [grant("ada", "admin"), grant("carol")];
-    vi.mocked(api.listGrants).mockImplementation(async () => ({ rows: stored }) as never);
+    let answer: (rows: unknown) => void = () => {};
     vi.mocked(api.createGrant).mockImplementationOnce(async () => {
-      // Another admin granted it to the public after the dialog read its members.
-      stored = [...stored, grant("public")];
+      // Another admin granted it to the public after the dialog read its members; the read
+      // after the dry run answers when the case says.
+      vi.mocked(api.listGrants).mockReturnValueOnce(new Promise((r) => (answer = r)) as never);
       return { subject: "public", role: "viewer", preview: { ...COUNTS, preview_sha256: HASH } };
     });
     render(dialog());
     await user.click(await screen.findByRole("button", { name: ACTION }));
-    expect(await screen.findByText("Public: readable outside the org")).toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByRole("region", { name: TITLE })).toBeNull());
+    const step = await screen.findByRole("region", { name: TITLE });
+    const confirm = within(step).getByRole("button", { name: "Confirm" });
+    expect(confirm).toHaveAttribute("aria-disabled", "true");
+    await user.click(confirm);
+    expect(api.createGrant).toHaveBeenCalledTimes(1);
+    await act(async () => answer({ rows: [grant("ada", "admin"), grant("carol"), grant("public")] }));
+    expect(screen.getByText("Public: readable outside the org")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
     expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
     expect(screen.queryByRole("button", { name: ACTION })).toBeNull();
     expect(api.createGrant).toHaveBeenCalledTimes(1);

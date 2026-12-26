@@ -413,9 +413,13 @@ export function MembersDialog({
   const [busy, setBusy] = useState<string | null>(null);
 
   // Bumped after a mutation to re-read the grants; the effect owns every load, so a
-  // response for a namespace the dialog has left is dropped instead of shown.
+  // response for a namespace the dialog has left is dropped instead of shown. The read is
+  // marked out in the render that bumps it, so a control waiting on it never acts first.
   const [reloadSeq, setReloadSeq] = useState(0);
-  const load = () => setReloadSeq((n) => n + 1);
+  const load = () => {
+    setRefreshing(true);
+    setReloadSeq((n) => n + 1);
+  };
   // The changes waiting on the next read of the grants to say what it shows. A read that
   // fails, or none as the dialog closes, answers them null.
   const readBacks = useRef<ReadBack[]>([]);
@@ -1008,6 +1012,7 @@ export function MembersDialog({
           namespace={namespace}
           allowed={publicGrantAllowed(whoami, canManage)}
           cut={cut}
+          refreshing={refreshing}
           reread={() => {
             load();
             onChanged?.();
