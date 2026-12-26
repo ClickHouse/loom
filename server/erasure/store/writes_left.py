@@ -10,11 +10,13 @@ leaving revokes every token they made before their erasure runs. Under ClickHous
 tokens are read inside the statement from `loom.service_accounts`, which shares the memory's
 store. Under the Postgres authority they are read from it first: the creator is matched on
 the column the server lowers, and a lineage is lowered in Python, each as lowerUTF8 lowers
-it, whatever the database's locale. The heads' writers are matched folded under "C", and a
-writer longer in bytes than in characters, which that fold may leave a capital in, is
-lowered in Python, so a writer is matched as lowerUTF8 matches it there too. Nothing is
-cached and no list is cut. A revoked token whose name a later token took has no row there
-(`ORDER BY (org, name)`), and its writes are not counted.
+it, whatever the database's locale. The heads' writers are matched folded under "C". A
+writer longer in bytes than in characters, which that fold may leave a capital in, is read
+once when its fold matches a pattern of a spelling or a token (`_like_pattern`) and lowered
+in Python, and the count matches those that are the person's, so a writer is matched as
+lowerUTF8 matches it there too. Nothing is cached and no list is cut. A revoked token
+whose name a later token took has no row there (`ORDER BY (org, name)`), and its writes
+are not counted.
 """
 
 from __future__ import annotations
@@ -23,11 +25,12 @@ from typing import Any
 
 from server.core import pg
 from server.core.pg_registry import folded, folded_or_wide
+from server.core.principals import USER
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.exports import Shown
 from server.erasure.store.pg_spellings import HEAD_WRITER, lowers_to, subject
 from server.erasure.store.predicates import names_user, pg_names_user
-from server.memory.domain.trust import PROCESS_PREFIX
+from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX
 
 # The `process:` actor of every token in the org made by one of the spellings, directly or
 # below a token of theirs (`service_accounts._MADE_BY`, lower-cased).
@@ -91,8 +94,13 @@ async def memories_written_left(
 
 
 # Whether a head's writer is longer in bytes than in characters: `folded` may leave a
-# capital in it, so the count groups such a head by its writer for Python to match.
+# capital in it, so Python lowers it.
 _WIDE = f"octet_length({HEAD_WRITER}) > length({HEAD_WRITER})"
+# What a writer may hold before the subject a spelling names: nothing, or one of
+# `predicates.PRINCIPAL_KINDS`.
+_KINDS = ("", HUMAN_PREFIX, f"{HUMAN_PREFIX}{USER}", PROCESS_PREFIX)
+# What `İ` lowers to: the one character `str.lower()` turns into two.
+_DOTTED_I = "i\u0307"
 
 
 async def _pg_counts(
@@ -102,24 +110,51 @@ async def _pg_counts(
         return []
     held = [w for w in spellings if not pg.unstorable(w)]
     tokens = await tokens_made(org, held)
-    shown_sql, shown_args = shown.pg_clause(5)
+    # Each wide writer whose fold matches a pattern of a spelling or a token, once: Python
+    # keeps those that lower to one, which the count then matches as stored.
+    patterns = [kind + _like_pattern(s) for s in held for kind in _KINDS]
+    patterns += [_like_pattern(t) for t in tokens]
+    wide = await pg.fetch(
+        f"SELECT DISTINCT {HEAD_WRITER} AS writer FROM loom.memory_current "
+        f"WHERE org = $1 AND user_id <> $2 AND {_WIDE} "
+        f"AND {folded(HEAD_WRITER)} LIKE ANY($3::text[])",
+        org,
+        user_id,
+        patterns,
+    )
+    wanted, made = set(held), set(tokens)
+    mine = [r["writer"] for r in wide if _wrote(r["writer"], wanted, made)]
+    shown_sql, shown_args = shown.pg_clause(7)
     rows = await pg.fetch(
-        f"SELECT namespace, CASE WHEN {_WIDE} THEN {HEAD_WRITER} END AS wide, count(*) AS n "
-        "FROM loom.memory_current WHERE org = $1 AND user_id <> $2 "
+        "SELECT namespace, count(*) AS n FROM loom.memory_current "
+        "WHERE org = $1 AND user_id <> $2 "
         f"AND ({pg_names_user(HEAD_WRITER, '$3')} OR {folded(HEAD_WRITER)} = ANY($4::text[]) "
-        f"OR {_WIDE}){shown_sql} GROUP BY namespace, wide",
+        f"OR {HEAD_WRITER} = ANY($5::text[])){shown_sql} "
+        "GROUP BY namespace ORDER BY namespace LIMIT $6",
         org,
         user_id,
         held,
         tokens,
+        mine,
+        NAMESPACES_MAX + 1,
         *shown_args,
     )
-    wanted, made = set(held), set(tokens)
-    counts: dict[str, int] = {}
-    for r in rows:
-        if r["wide"] is None or _wrote(str(r["wide"]), wanted, made):
-            counts[r["namespace"]] = counts.get(r["namespace"], 0) + int(r["n"])
-    return [{"namespace": ns, "n": n} for ns, n in sorted(counts.items())]
+    return [dict(r) for r in rows]
+
+
+def _like_pattern(name: str) -> str:
+    """A LIKE pattern that the fold under "C" (`folded`) of each text `str.lower()` lowers
+    to `name` matches. A character stands for itself, or for any one (`_`) where another
+    character lowers to it: one with a capital beyond ASCII, and `k`, which the Kelvin sign
+    lowers to. The `i̇` that `İ` lowers to stands for any run (`%`)."""
+    return "%".join("".join(map(_like_char, part)) for part in name.split(_DOTTED_I))
+
+
+def _like_char(c: str) -> str:
+    """The character `c` of a name in its LIKE pattern (`_like_pattern`)."""
+    if c == "k" or (not c.isascii() and c.upper() != c):
+        return "_"
+    return f"\\{c}" if c in "\\%_" else c
 
 
 def _wrote(actor: str, spellings: set[str], tokens: set[str]) -> bool:
