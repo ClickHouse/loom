@@ -13434,9 +13434,10 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
     a caller with no role on a namespace anything of its method or its index, a build the
     memory budget holds and the setting that holds it among them, tells the namespace's
     own admin the deployment's graph bytes that a build of the release before recorded
-    in a row it failed for the index cache, lets a caller below `admin` or a caller of
-    another org set it, answers another org's namespace of the same name with this
-    one's state, or tells a reader of the namespace an agent id of its scopes."""
+    in a row it failed for the index cache, names a ClickHouse replica's host to anyone
+    but a platform admin, lets a caller below `admin` or a caller of another org set it,
+    answers another org's namespace of the same name with this one's state, or tells a
+    reader of the namespace an agent id of its scopes."""
     from server.core.vectors.index import budget as vector_budget
     from server.core.vectors.index import domain as vi
     from server.core.vectors.index import state as index_state
@@ -13557,6 +13558,25 @@ def test_a_namespaces_vector_search_method_answers_no_other_principal(
         assert crossed.status_code == 403, (op, crossed.text[:300])
         assert "hnsw" not in crossed.text and "classes" not in crossed.text, op
         assert share not in crossed.text and str(figure) not in crossed.text, op
+
+    # A ready index lists each ClickHouse replica. A host name is deployment data: a
+    # platform admin reads it, the namespace's viewer and admin each replica's place.
+    mine = _post(control_plane_url, owner, status, at).json()
+    (docs,) = [c for c in mine["classes"] if c["vector_class"] == "documents"]
+    ready = {"reset": 0, "model": docs["embedding_model"], "width": docs["embedding_dim"]}
+    listed = whole(written(vi.READY, ready))["replicas"]
+    operator = mint_test_token(
+        roles=["platform_admin"], org=f"{org}-ops", namespaces=["ops-home"], subject="leak-ops"
+    )
+    hosts = _post(control_plane_url, operator, status, at)
+    assert hosts.status_code == 200, hosts.text[:300]
+    names = [r["replica"] for r in whole(hosts)["replicas"]]
+    places = [str(n) for n in range(1, len(names) + 1)]
+    assert names and names == sorted(names) and names != places, names
+    assert [r["replica"] for r in listed] == places, listed
+    viewed = _post(control_plane_url, reader, status, at)
+    assert viewed.status_code == 200, viewed.text[:300]
+    assert [r["replica"] for r in whole(viewed)["replicas"]] == places
 
     assert held() == ("hnsw", 1)  # none of the refused calls wrote a method row
 

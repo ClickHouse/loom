@@ -984,8 +984,12 @@ seconds while a method the namespace set is being built)
 and the server's sentence, and for a ready graph the recall checked on the namespace's
 own chunks and its size on disk and in memory. Under a ready graph one line adds the
 embedding model and its dimensions, when the index was built and last verified, its
-parts and the share of its rows that are dead; under a scope read through clusters, one
-line in the words `loom knowledge vector-search status` prints: the serving generation
+parts and the share of its rows that are dead. Under a graph searches can read, one row
+for each ClickHouse replica says whether it has loaded the graph, when, and after a
+restart how long it took; searches read the graph only once every replica has, and the
+phase reads **Warming** until then
+([warm-up](document-vector-search.md#warm-up-after-a-restart)). Under a scope read
+through clusters, one line in the words `loom knowledge vector-search status` prints: the serving generation
 and its clusters or the copy read as one cluster, the probes, the codes multiplier, the
 recall, the fresh tier's rows and whether upkeep is due. Then each warning of the scope,
 the coded copy's progress and every class's default, read-only; a platform admin is

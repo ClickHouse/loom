@@ -55,7 +55,7 @@ from server.core import governance_journal
 from server.core.ch import statement_timeout_var
 from server.core.governance_journal import GovernanceBypass
 from server.core.schema import vector_index_ddl
-from server.core.vectors.index import budget, methods, staging
+from server.core.vectors.index import budget, methods, staging, warm
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -82,6 +82,11 @@ _UPKEEP_SLOT_NAMES = {"generation", "maintenance"}
 MATERIALIZE = staging.materialize_sql(DOCUMENT_INDEX)
 REPLACE = staging.replace_sql(DOCUMENT_INDEX)
 STAGED = staging.staged_sql(DOCUMENT_INDEX)
+# The warm-up's statements as they read with no cluster set: each replica's part is a
+# subquery on the connected server.
+WARM = warm.WARM_SQL.replace("{replicas}", f"({repo.WARM_EACH})")
+REPLICAS = warm.REPLICAS_SQL.replace("{replicas}", f"({warm._STARTS})")
+EVICTED = warm.EVICTED_SQL.replace("{replicas}", f"({warm._MISSES})")
 ROOT = Path(__file__).resolve().parents[2]
 MODEL, WIDTH = "fake-ngram-4", 4
 ORG, NS = "o", "docs"
@@ -148,8 +153,18 @@ class _CH:
         # Called inside each read of a partition's graph mutations and parts, between
         # the two: ClickHouse runs the mutations' scalar subquery first.
         self.after_mutations: Any = None
+        self.after_warm: Any = None  # called after each warm-up read
         # The client's deadline scope when each statement last arrived; 0.0 with none.
         self.scoped: dict[str, float] = {}
+        # The replicas and their starts, by ClickHouse's clock (`now_s`), or the error
+        # their read raises; the replicas a warm-up reaches (None: every one), or the
+        # error it raises; the replicas whose searches missed the cache; and the
+        # searches of each namespace in the last hour.
+        self.now_s = 1_000.0
+        self.replica_starts: list[dict[str, Any]] | Exception = [{"replica": "ch-1", "started": 0}]
+        self.warm_reaches: list[str] | Exception | None = None
+        self.evicted: list[str] = []
+        self.searches: dict[tuple[str, str], int] = {}
 
     # -- what a test sets up --
     def method(self, value: str, *, age_s: float = 3600, scope: tuple[str, str] = SCOPE) -> None:
@@ -220,6 +235,7 @@ class _CH:
             self.chunks.setdefault(scope, {}).update(dict.fromkeys(_doc(n), live))
 
     def elapse(self, seconds: float) -> None:
+        self.now_s += seconds
         ms = int(seconds * 1000)
         for row in self.rows.values():
             row["method_age_ms"] += ms
@@ -346,10 +362,38 @@ class _CH:
             # A row per staging row, as the statement returns: a key held twice, twice.
             keys = sorted(self.staging.get(scope, []))[: p["n"]]
             return [{"source_uri": u, "chunk_idx": i, "doc_version": v} for u, i, v in keys]
-        if sql in (repo.CANDIDATES_OF_STORED, repo.NEAREST_KEYS_STAGING):
+        if sql == REPLICAS:
+            if isinstance(self.replica_starts, Exception):
+                raise self.replica_starts
+            return list(self.replica_starts)
+        if sql == EVICTED:
+            assert p["table"] == DOCUMENT_INDEX.index_table and p["s"] == engine.EVICTED_SECONDS
+            return [{"replica": r} for r in self.evicted]
+        if sql == warm.READ_SHARE_SQL:
+            return [
+                {"org": o, "namespace": n, "n": count}
+                for (o, n), count in sorted(self.searches.items())
+                if o in p["orgs"]
+            ]
+        if sql == WARM:
+            # One candidate read on each replica the read reaches, each answering at
+            # its own clock's time.
             assert p["idx"] == [p["ns"]]
             own = (p["of_uri"], p["of_idx"], p["of_v"])
-            table = self.staging if sql == repo.NEAREST_KEYS_STAGING else self.index
+            assert own in self.index.get(scope, []), "the reference vector is a stored one"
+            if isinstance(self.warm_reaches, Exception):
+                raise self.warm_reaches
+            starts = [] if isinstance(self.replica_starts, Exception) else self.replica_starts
+            reached = self.warm_reaches
+            if reached is None:
+                reached = [str(r["replica"]) for r in starts]
+            if self.after_warm:
+                self.after_warm()
+            return [{"replica": r, "at": self.now_s} for r in reached]
+        if sql == repo.NEAREST_KEYS_STAGING:
+            assert p["idx"] == [p["ns"]]
+            own = (p["of_uri"], p["of_idx"], p["of_v"])
+            table = self.staging
             assert own in table.get(scope, []), "the reference vector is a stored one"
             keys = [] if self.blind_index else sorted(table.get(scope, []))
             live = self.chunks.get(scope, {})
@@ -358,8 +402,6 @@ class _CH:
                 | {"retired": int(not live.get(k, False))}
                 for k in keys[: p["c"]]
             ]
-            if sql == repo.CANDIDATES_OF_STORED:
-                return rows
             # What the statement keeps of its candidates: the live keys, each once,
             # without the vector's own chunk, up to `k` of them.
             kept = dict.fromkeys(
@@ -525,7 +567,9 @@ def _install(monkeypatch: pytest.MonkeyPatch, client: _CH) -> _CH:
     # loaded bytes as its part's rows. tests/unit/test_vector_budget.py checks the model.
     monkeypatch.setattr(budget, "graph_model_bytes", lambda part_rows, dim: sum(part_rows))
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", None)
+    monkeypatch.setattr(settings, "ch_cluster", "")
     budget.reset_levels()
+    warm.reset()
     return client
 
 
@@ -622,7 +666,7 @@ def _during(ch: _CH, monkeypatch: pytest.MonkeyPatch, sql: str, write: Any) -> N
 _READY_WRITES = {
     "check": (lambda ch: ch.swapped(), repo.COUNTS_TAIL),
     "count": (lambda ch: ch.ready(age_s=vi.STAMP_FRESH_SECONDS + 1), repo.COUNTS_TAIL),
-    "stamp": (lambda ch: ch.ready(), repo.CANDIDATES_OF_STORED),
+    "stamp": (lambda ch: ch.ready(), WARM),
 }
 
 
@@ -780,9 +824,9 @@ async def test_a_namespace_with_no_build_is_built_and_called_ready(ch: _CH) -> N
 
 async def test_the_turn_that_writes_building_issues_no_drop(ch: _CH) -> None:
     """A search keeps the state it read for a cache period, and its candidate read
-    runs a second: one that read the `ready` row just before the pass wrote `building`
-    still reads the index. The partitions stay until that time has passed since the
-    build began, and a turn that waits writes nothing."""
+    runs up to the longest limit the setting allows: one that read the `ready` row just
+    before the pass wrote `building` still reads the index. The partitions stay until
+    that time has passed since the build began, and a turn that waits writes nothing."""
     ch.add(1, 2)
     ch.method(vi.HNSW)
     ch.ready(reset=5)
@@ -798,7 +842,6 @@ async def test_the_turn_that_writes_building_issues_no_drop(ch: _CH) -> None:
     ch.elapse(1)
     await build.run_once()
     assert _drops(ch) == 1 and ch.builds[1][2][0] == vi.DROPPED_AT
-    assert vi.SEARCH_HOLD_SECONDS == vi.STATE_CACHE_SECONDS + vi.SEARCH_READ_SECONDS
 
 
 async def test_no_drop_inside_the_fill_time_limit(ch: _CH) -> None:
@@ -2367,6 +2410,7 @@ async def test_a_recall_check_below_the_floor_fails_with_the_value(
         "hnsw_candidate_list_size_for_search": settings.vector_hnsw_ef_search,
         "max_limit_for_vector_search_queries": vi.CANDIDATE_COUNT,
         "max_execution_time": vi.VERIFY_READ_SECONDS,
+        "timeout_overflow_mode": "throw",
     }
     # Each asks for the candidates of a search's default page and keeps its page and
     # the spare keys of them, without the vector's own chunk.
@@ -2401,7 +2445,7 @@ async def test_a_stale_index_is_not_sent_through_the_checks_again(ch: _CH) -> No
     checks = (repo.NEAREST_KEYS_STAGING, repo.EXACT_NEIGHBOURS_STAGING, repo.LOAD_PROBE_STAGING)
     assert [c for c in ch.calls if c[1] in checks] == []
     # The parts and the one candidate read, as every pass that vouches runs them.
-    assert len([c for c in ch.calls if c[1] == repo.CANDIDATES_OF_STORED]) == 1
+    assert len([c for c in ch.calls if c[1] == WARM]) == 1
     assert state.detail["graph_bytes"] == 900
 
 
@@ -2578,7 +2622,7 @@ async def test_each_long_statement_runs_under_its_own_time_limit(ch: _CH) -> Non
     # The swap is stamped as a fill, and stops as a fill statement does.
     assert ch.scoped[REPLACE] == vi.FILL_SECONDS == repo.FILL_SECONDS
     assert ch.scoped[repo.COUNTS_TAIL] == repo.COUNTS_SETTINGS["max_execution_time"] == 120
-    assert ch.scoped[repo.CANDIDATES_OF_STORED] == vi.VERIFY_READ_SECONDS
+    assert ch.scoped[WARM] == vi.VERIFY_READ_SECONDS
     assert ch.scoped[repo.NEAREST_KEYS_STAGING] == vi.VERIFY_READ_SECONDS
     # A statement with no limit of its own runs under the class deadline.
     assert ch.scoped[S.write_build] == ch.scoped[repo.MISSING_STAGING] == 0.0
@@ -2656,7 +2700,7 @@ async def test_a_ready_build_is_vouched_for_each_pass(ch: _CH) -> None:
     assert ch.written() == [vi.READY] and ch.state().build_age_ms == 0
     assert ch.builds[0][2] == [] and ch.state().detail["graph_bytes"] == 77
     assert ch.statements("INSERT INTO loom.chunk_vector_state")[0]["keep"] == list(engine._TIMES)
-    (read,) = [c for c in ch.calls if c[1] == repo.CANDIDATES_OF_STORED]
+    (read,) = [c for c in ch.calls if c[1] == WARM]
     assert (read[2]["of_uri"], read[2]["of_idx"], read[2]["of_v"]) == _doc(1)[0]
     assert read[3]["max_execution_time"] == vi.VERIFY_READ_SECONDS
     assert ch.statements("INSERT INTO loom.chunk_vectors") == [] and _drops(ch) == 0
@@ -3886,3 +3930,277 @@ async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_jour
     # Outside the sweep the guard refuses the same step's delete.
     with pytest.raises(GovernanceBypass, match=plane.spec.state_table):
         await plane.hooks.delete_build_row(ORG, NS)
+
+
+# -- the warm-ups: every replica loads a ready index's graphs before searches read it --
+
+
+def _warm(ch: _CH, scope: tuple[str, str] = SCOPE) -> dict[str, Any]:
+    """The replicas' entries the namespace's `build` row holds."""
+    return dict(ch.state(scope).detail.get(vi.WARM) or {})
+
+
+def _two_replicas(ch: _CH, *, second_started: float = 0) -> None:
+    ch.replica_starts = [
+        {"replica": "ch-1", "started": 0},
+        {"replica": "ch-2", "started": second_started},
+    ]
+
+
+async def test_a_ready_index_is_warmed_on_every_replica_each_pass(ch: _CH) -> None:
+    """The pass that vouches sends one candidate read to every replica, records each
+    that answered at its own clock's time, and counts none cold."""
+    _two_replicas(ch)
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+
+    await build.run_once()
+
+    assert ch.written() == [vi.READY]
+    assert _warm(ch) == {
+        "ch-1": {"at": 1000.0, "cold": False},
+        "ch-2": {"at": 1000.0, "cold": False},
+    }
+    (read,) = [c for c in ch.calls if c[1] == WARM]
+    assert read[3]["skip_unavailable_shards"] == 1
+    assert ch.scoped[WARM] == vi.VERIFY_READ_SECONDS
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 0, "ch-2": 0}}
+
+    # A replica still warm since its start keeps its entry.
+    ch.elapse(60)
+    await build.run_once()
+    assert _warm(ch)["ch-1"] == {"at": 1000.0, "cold": False}
+
+
+async def test_the_first_ready_row_holds_the_warm_up_of_every_replica(ch: _CH) -> None:
+    """The parts a swap moved in are loaded nowhere: the pass that first writes `ready`
+    warms them on every replica, so searches read the graph from that row on."""
+    _two_replicas(ch)
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+
+    await _until(ch, vi.READY)
+
+    entries = _warm(ch)
+    assert set(entries) == {"ch-1", "ch-2"} and not any(e["cold"] for e in entries.values())
+    reps = (warm.ReplicaStart("ch-1", 0), warm.ReplicaStart("ch-2", 0))
+    assert warm.is_warm(ch.state().detail, reps)
+
+
+async def test_the_first_ready_row_warms_once_and_counts_a_silent_replica_once(ch: _CH) -> None:
+    """The pass that first writes `ready` sends one warm-up read, the build's only one:
+    no graph served before it. A replica that did not answer is counted cold once."""
+    _two_replicas(ch)
+    ch.warm_reaches = ["ch-1"]
+    ch.add(1, 2)
+    ch.method(vi.HNSW)
+
+    await _until(ch, vi.READY)
+
+    assert len(ch.statements(WARM)) == 1 and set(_warm(ch)) == {"ch-1"}
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 0, "ch-2": 1}}
+
+
+async def test_a_replica_that_does_not_answer_stays_cold_and_is_counted(ch: _CH) -> None:
+    """A replica the warm-up did not reach has no entry, so searches scan, and the
+    pass's gauge counts the index cold on it. The index is vouched for all the same."""
+    _two_replicas(ch)
+    ch.warm_reaches = ["ch-1"]
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+
+    await build.run_once()
+
+    assert ch.written() == [vi.READY] and _vouched(ch.state())
+    assert set(_warm(ch)) == {"ch-1"}
+    reps = (warm.ReplicaStart("ch-1", 0), warm.ReplicaStart("ch-2", 0))
+    assert not warm.is_warm(ch.state().detail, reps)
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 0, "ch-2": 1}}
+
+
+async def test_a_restarted_replica_is_warmed_again_with_its_load_time(ch: _CH) -> None:
+    """A replica that started after its entry reads cold; the next warm-up records it
+    again with the time from its start, which a later re-warm after a miss keeps."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+    await build.run_once()
+    assert _warm(ch) == {"ch-1": {"at": 1000.0, "cold": False}}
+
+    ch.replica_starts = [{"replica": "ch-1", "started": 1500}]
+    warm.reset()  # the replicas' starts are kept for 5 s
+    ch.elapse(600)
+    await build.run_once()
+    assert _warm(ch) == {"ch-1": {"at": 1600.0, "cold": False, "ms": 100_000}}
+
+    # Its searches then missed the cache: the pass marks it cold and warms it again.
+    ch.evicted = ["ch-1"]
+    ch.elapse(60)
+    await build.run_once()
+    assert _warm(ch) == {"ch-1": {"at": 1660.0, "cold": False, "ms": 100_000}}
+
+
+async def test_a_miss_on_a_replica_the_warm_up_does_not_reach_leaves_it_cold(ch: _CH) -> None:
+    """A replica whose searches missed the cache is cold until a warm-up answers on it."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+    await build.run_once()
+
+    ch.evicted, ch.warm_reaches = ["ch-1"], []
+    ch.elapse(60)
+    await build.run_once()
+
+    assert _warm(ch) == {"ch-1": {"at": 1000.0, "cold": True}}
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 1}}
+
+
+async def test_a_worn_index_rebuilt_while_it_serves_keeps_this_passs_cold_marks(
+    ch: _CH,
+) -> None:
+    """The row a worn index's rebuild begins with carries the replicas as this pass's
+    warm-up left them, not as the row before it held them: a replica the pass found
+    missing the cache stays cold while the old graph serves."""
+    ch.add(1, 2, 3, 4, 5)
+    ch.method(vi.HNSW)
+    ch.ready(audited_at=3601, warm={"ch-1": {"at": 500.0, "cold": False}})
+    ch.add(1, 2, live=False)  # 4 of 10 rows dead: worn
+    ch.evicted, ch.warm_reaches = ["ch-1"], []
+
+    await build.run_once()
+
+    state = ch.state()
+    assert state.build == vi.BUILDING and state.serving_graph() is not None
+    assert _warm(ch) == {"ch-1": {"at": 500.0, "cold": True}}
+
+
+async def test_a_pass_past_its_budget_stamps_the_indexes_left_with_no_warm_up(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A warm-up waits for its slowest replica: once the pass's budget is spent the turns
+    after it send none and still write their stamps, and a replica the pass found missing
+    the cache stays cold on their graphs until a later pass warms them."""
+    clock = ManualClock()
+    monkeypatch.setattr(engine.time, "monotonic", clock.monotonic)
+    for name in ("a", "b"):
+        scope = (ORG, name)
+        ch.add(1, scope=scope)
+        ch.method(vi.HNSW, scope=scope)
+        ch.ready(scope=scope, warm={"ch-1": {"at": 500.0, "cold": False}})
+    ch.evicted, ch.searches = ["ch-1"], {(ORG, "a"): 5}
+    ch.after_warm = lambda: clock.advance(engine.PASS_BUDGET_SECONDS + 1)
+
+    await build.run_once()
+
+    assert len([c for c in ch.calls if c[1] == WARM]) == 1
+    assert ch.written() == [vi.READY, vi.READY]
+    assert _warm(ch, (ORG, "a")) == {"ch-1": {"at": 1000.0, "cold": False}}
+    assert _warm(ch, (ORG, "b")) == {"ch-1": {"at": 500.0, "cold": True}}
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {"ch-1": 1}}
+
+
+async def test_a_failed_warm_up_or_an_unread_replica_list_still_vouches(
+    ch: _CH, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A warm-up read that fails changes no entry, and an unread replica list counts the
+    index cold under `unread`, as every search reads it then: neither costs the index its
+    stamp."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+    await build.run_once()
+    held = _warm(ch)
+
+    ch.warm_reaches = RuntimeError("Code: 159. TIMEOUT_EXCEEDED")
+    ch.elapse(60)
+    ch.builds.clear()
+    with caplog.at_level(logging.WARNING):
+        await build.run_once()
+    assert ch.written() == [vi.READY] and _warm(ch) == held
+    assert "warm-up o/docs failed" in caplog.text
+
+    ch.warm_reaches, ch.replica_starts = (
+        None,
+        RuntimeError("Code: 279. ALL_CONNECTION_TRIES_FAILED"),
+    )
+    warm.reset()
+    ch.elapse(60)
+    ch.builds.clear()
+    await build.run_once()
+    assert ch.written() == [vi.READY] and _warm(ch) == held
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {warm.UNREAD: 1}}
+
+
+async def test_a_warm_up_on_a_replica_the_list_lacks_leaves_the_list_unread(ch: _CH) -> None:
+    """A warm-up answered on a server the replica list does not name: statements reach
+    servers the list does not cover (a cluster the connected server does not know,
+    behind a balancer), so the pass drops no entry by that list and counts every index
+    it warms cold under `unread`."""
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+    await build.run_once()
+    assert _warm(ch) == {"ch-1": {"at": 1000.0, "cold": False}}
+
+    for name in ("b", "c"):
+        scope = (ORG, name)
+        ch.add(1, scope=scope)
+        ch.method(vi.HNSW, scope=scope)
+        ch.ready(scope=scope)
+    ch.replica_starts = [{"replica": "ch-2", "started": 0}]
+    ch.warm_reaches = ["ch-1"]
+    warm.reset()
+    ch.elapse(60)
+    await build.run_once()
+
+    assert _warm(ch) == {"ch-1": {"at": 1000.0, "cold": False}}
+    assert _warm(ch, (ORG, "b")) == _warm(ch, (ORG, "c")) == {"ch-1": {"at": 1060.0, "cold": False}}
+    assert warm.cold_scopes() == {DOCUMENT_INDEX.index_name: {warm.UNREAD: 3}}
+
+
+async def test_only_an_index_searches_read_reports_its_cold_graphs(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The alert on cold indexes counts the graphs a search waits for: the memory index's
+    are warmed, and no search reads them."""
+    from server.memory.app import vector_index_build as memory_build
+
+    assert build.DOCUMENTS.searched and not memory_build.MEMORY.searched
+    monkeypatch.setattr(build, "DOCUMENTS", replace(build.DOCUMENTS, searched=False))
+    _two_replicas(ch)
+    ch.warm_reaches = ["ch-1"]
+    ch.add(1)
+    ch.method(vi.HNSW)
+    ch.ready()
+
+    await build.run_once()
+
+    assert set(_warm(ch)) == {"ch-1"} and warm.cold_scopes() == {}
+
+
+async def test_cold_indexes_take_their_turn_first_the_most_searched_first(ch: _CH) -> None:
+    """Among the indexes a search trusts, the ones some replica has not loaded go
+    first, by their searches in the last hour, so the most read are warm soonest."""
+    loaded = {vi.WARM: {"ch-1": {"at": 500, "cold": False}}}
+    for name in ("a", "b", "c"):
+        scope = (ORG, name)
+        ch.add(1, scope=scope)
+        ch.method(vi.HNSW, scope=scope)
+        ch.ready(scope=scope, **(loaded if name == "a" else {}))
+    ch.searches = {(ORG, "b"): 5, (ORG, "c"): 10}
+
+    await build.run_once()
+
+    assert [p["ns"] for p in ch.statements("INSERT INTO loom.chunk_vector_state")] == [
+        "c",
+        "b",
+        "a",
+    ]
+    assert all(_warm(ch, (ORG, name)) for name in ("a", "b", "c"))
+    # Once every index is warm on every replica the searches are not read.
+    ch.calls.clear()
+    ch.elapse(60)
+    await build.run_once()
+    assert ch.statements("FROM loom.agent_events") == []

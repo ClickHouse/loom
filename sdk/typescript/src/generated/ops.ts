@@ -17737,9 +17737,17 @@ export interface ScopeStatus {
   budget_limit?: string;
   built_at?: string | null;
   verified_at?: string | null;
+  replicas?: ReplicaWarmth[];
   ivf?: VectorIvfStatus | null;
   refused?: Record<string, string>;
   warnings?: ScopeWarning[];
+}
+
+export interface ReplicaWarmth {
+  replica: string;
+  warm: boolean;
+  warmed_at?: string | null;
+  warmup_seconds?: number | null;
 }
 
 export interface VectorIvfStatus {

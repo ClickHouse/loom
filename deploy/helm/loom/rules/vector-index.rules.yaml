@@ -6,7 +6,8 @@
 # the build's start. A replica that cannot hold the document graphs loads them again on
 # reads. The budget levels and the waiting builds are reported by the process that ran
 # the build's last pass, for 15 minutes after it; the document reads are read on the
-# lease holder, one series per ClickHouse replica.
+# lease holder, one series per ClickHouse replica. The cold indexes are counted per
+# replica by the same process as the budget levels.
 groups:
   - name: loom-vector-index
     rules:
@@ -76,3 +77,19 @@ groups:
           summary: 'Document searches on ClickHouse replica {{ $labels.replica }} average {{ printf "%.2f" $value }} vector index cache misses each'
           description: "A search misses once for each part whose graph the replica does not hold, and these miss more often than the threshold allows: the graphs do not stay in vector_similarity_index_cache_size, so searches load them again."
           runbook_url: __RUNBOOK_URL__#loomdocumentindexcachemisses
+      # A search reads an index's graphs only while every replica has loaded them since it
+      # started, with no cache miss since. The build loads them on every replica each pass,
+      # so a restart or an eviction is cold for a pass or two; cold for 15 minutes is a
+      # replica that does not load them or cannot keep them. The replica `unread` is a
+      # pass that could not read the replica list, which leaves every graph cold.
+      - alert: LoomVectorIndexCold
+        expr: |
+          sum by (replica) (max by (replica, index) (loom_vector_index_cold_scopes{job="__JOB__"})) > 0
+        for: 15m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: 'ClickHouse replica {{ $labels.replica }} has not loaded {{ printf "%.0f" $value }} vector indexes for 15 minutes'
+          description: "Searches of those namespaces scan until every replica has loaded the index's graphs: correct, and slower. The replica restarted or dropped the graphs from its vector index cache, and the index worker's warm-up did not load them again there; the replica unread is a replica list the index worker could not read."
+          runbook_url: __RUNBOOK_URL__#loomvectorindexcold

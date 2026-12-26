@@ -1396,6 +1396,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_vector_search:ClassStatus.exact_tables": "config",
     "server.knowledge.api.models_vector_search:DryRunWarning.setting": "config",
     "server.knowledge.api.models_vector_search:DryRunWarning.text": "server_text",
+    "server.knowledge.api.models_vector_search:ReplicaWarmth.replica": "address",
     "server.knowledge.api.models_vector_search:ScopeStatus.budget_limit": "config",
     "server.knowledge.api.models_vector_search:ScopeStatus.detail": "server_text",
     "server.knowledge.api.models_vector_search:ScopeStatus.refused": "server_text",

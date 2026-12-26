@@ -89744,6 +89744,17 @@ pub enum ScopeStatusMemoryCountedBy {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct ReplicaWarmth {
+    pub replica: String,
+    pub warm: bool,
+    #[serde(default = "default_replica_warmth_warmed_at")]
+    pub warmed_at: Option<String>,
+    #[serde(default = "default_replica_warmth_warmup_seconds")]
+    pub warmup_seconds: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VectorIvfStatus {
     #[serde(default = "default_vector_ivf_status_clusters_capped_by")]
     pub clusters_capped_by: String,
@@ -89839,6 +89850,8 @@ pub struct ScopeStatus {
     pub built_at: Option<String>,
     #[serde(default = "default_scope_status_verified_at")]
     pub verified_at: Option<String>,
+    #[serde(default = "default_scope_status_replicas")]
+    pub replicas: Vec<ReplicaWarmth>,
     #[serde(default = "default_scope_status_ivf")]
     pub ivf: Option<VectorIvfStatus>,
     #[serde(default = "default_scope_status_refused")]
@@ -173784,6 +173797,15 @@ fn default_scope_status_built_at() -> Option<String> {
 }
 fn default_scope_status_verified_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_replica_warmth_warmed_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_replica_warmth_warmup_seconds() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_scope_status_replicas() -> Vec<ReplicaWarmth> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_vector_ivf_status_clusters_capped_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")

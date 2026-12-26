@@ -1143,6 +1143,42 @@ def _register_store_gauges(meter: Any, _reading: Callable[[str], Callable[[Any],
         "reason (cumulative): recall_check_failed below the recall floor",
         unit="{build}",
     )
+
+    def _cold_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.vectors.index.warm import cold_scopes
+
+        return [
+            Observation(n, attributes={"index": index, "replica": replica})
+            for index, by in cold_scopes().items()
+            for replica, n in by.items()
+        ]
+
+    def _timeouts_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.vectors.index.warm import read_timeouts
+
+        return [Observation(n, attributes={"index": k}) for k, n in read_timeouts().items()]
+
+    meter.create_observable_gauge(
+        name="loom.vector_index.cold_scopes",
+        callbacks=[_cold_cb],
+        description="Vector indexes a search may read whose graphs a ClickHouse replica has "
+        "not loaded since it started or dropped from its cache, by index table and replica, "
+        "as this process's last build pass found them; their searches scan until it loads them. "
+        "Replica unread counts every one of a pass that could not read the replica list",
+        unit="{index}",
+    )
+    meter.create_observable_gauge(
+        name="loom.vector_index.read_timeouts_total",
+        callbacks=[_timeouts_cb],
+        description="Searches whose read of a vector index graph passed "
+        "vector_index_read_timeout_ms and were answered by the scan, by index table "
+        "(cumulative)",
+        unit="{read}",
+    )
     _register_vector_budget_gauges(meter)
 
 
