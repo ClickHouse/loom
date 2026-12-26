@@ -1945,15 +1945,23 @@ truncated, and each mirror that a run of the run's or the cited run's record rea
 item entry of that mirror under the same run, a read a build that records no items served.
 An item read in another run, or under the writer identity key alone, does not cover that
 mirror, since a read records its items under the run that holds its read rows. A bot's
-token run is read for those mirrors only within `labels_token_run_window_s`, against the
-item entries under its writer identity key, which hold its items: its namespace rows
-outlive that window, so an older read cannot tell a mirror an older build served from one
-whose item entries aged out. A mirror its token run read within the window with no item
-entry of it under the writer identity key holds the write 503 `derivation_pending`; an
-older one names nothing, and only the item entries within the window attribute the write.
-While some live process records no item entries (`run_reads.items_recorded`) no read has
-one, so no mirror is named this way: the label rules refuse a mirror among what the
-write's label gathers, 422 `derived_from_mirror`, as a build without per-item writes does.
+token run records its items under its writer identity key, whose entries count only within
+`labels_token_run_window_s`, while its namespace rows outlive that window, and under the
+Postgres authority a repeated read keeps its row's first time: a row's age cannot tell
+whether the mirror was read again within the window. Its mirrors are named only while a
+read that recorded no items can lie within the window, that is while a process below
+`PER_ITEM_MIGRATION` beat within the window and a few live windows more
+(`run_reads.unrecorded_reads_in_window`, read from `instances.read_below` at most every
+30 seconds, an unread fleet counting as within it): then a mirror its token run read, at
+any age, with no item entry of it under the writer identity key holds the write 503
+`derivation_pending`. After that every read within the window recorded its items, so a
+token run's mirror read names nothing, and only the item entries within the window
+attribute the write. While some live process records no item entries
+(`run_reads.items_recorded`) no read has one, so no mirror is named this way: a write of an
+op that stores content whose label gathers mirrors, none of them one its `labels` declare
+or its `derived_from` names with no item, answers 503 `OVERLOADED`, reason
+`rollout_incomplete`, and waits for the rollout; any other write whose label gathers a
+mirror is refused 422 `derived_from_mirror`, as a build without per-item writes refuses it.
 
 A bot registered with `isolates_contexts` (`loom bot create --isolates-contexts`, or the
 field of `/v1/admin/bots.create`) is attributed per context: an entry under its writer

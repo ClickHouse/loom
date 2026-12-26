@@ -7,8 +7,9 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import time
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -24,7 +25,6 @@ from server.auth.namespace_labels import (
     ShadowSets,
 )
 from server.core import ch, request_work
-from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import private_work
 from server.core.errors import OverloadedError, RunLabelUnavailableError, ScopeTooLargeError
 from server.core.request_work import Served
@@ -599,6 +599,40 @@ async def test_a_stale_heartbeat_read_is_read_again_before_the_gate_answers(
         lambda: [{"schema_version": run_reads.store.MIGRATION - 1}],
     )
     assert await run_reads.gate() == "lost"
+
+
+async def test_a_process_that_records_no_items_counts_for_the_window_and_a_margin_past_its_beat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the beat of a process below the item migration is read on every write, or
+    is judged without the margin such a process may still serve past it: a beat within the
+    window and the margin counts and one past them does not, the age read is kept
+    `FLEET_CACHE_S` and grows meanwhile, and a read that fails counts as within the window
+    and is kept for no later call."""
+    limit = int(settings.labels_token_run_window_s) + run_reads._unrecorded_margin_s()
+    ages = [limit - 10, limit - 300]
+    asked: list[int] = []
+
+    async def read_below(client: Any, migration: int) -> tuple[int, bool]:
+        asked.append(migration)
+        if not ages:
+            raise RuntimeError("store down")
+        return int(ages.pop(0) * 1000), False
+
+    real, shift = time.monotonic, [0.0]
+    monkeypatch.setattr(run_reads.instances, "read_below", read_below)
+    monkeypatch.setattr(run_reads, "get_client", lambda: object())
+    monkeypatch.setattr(run_reads.time, "monotonic", lambda: real() + shift[0])
+    assert await run_reads.unrecorded_reads_in_window()
+    shift[0] = 20.0
+    assert not await run_reads.unrecorded_reads_in_window(), "the age kept grows"
+    assert asked == [run_reads.label_scope.PER_ITEM_MIGRATION]
+    shift[0] += run_reads.instances.FLEET_CACHE_S
+    assert await run_reads.unrecorded_reads_in_window(), "a newer beat, read again"
+    shift[0] += run_reads.instances.FLEET_CACHE_S
+    assert await run_reads.unrecorded_reads_in_window()
+    assert await run_reads.unrecorded_reads_in_window()
+    assert len(asked) == 4, "a read that failed is kept for no later call"
 
 
 async def test_with_the_gate_lost_a_bot_gets_the_fleet_refusal_and_a_person_nothing_written(
@@ -1769,26 +1803,15 @@ async def test_a_session_runs_reads_join_the_entries_but_record_only_as_a_run_of
 async def test_each_mirror_read_is_answered_with_the_run_that_read_it(store: _CH) -> None:
     """A read row of a mirror, the session run's included, is kept with its run key, so a
     write tells a run that read a mirror without recording an item of it; a read row of
-    any other namespace is not. Those last read within `labels_token_run_window_s` are
-    answered apart too, as a token run's are matched against its writer identity's items."""
+    any other namespace is not."""
     mirror = "acl-" + "ab" * 12
-    now = naive_utc_now_ms()
-    before = now - timedelta(seconds=int(settings.labels_token_run_window_s) + 60)
-    for key, names, at in (("run:r1", (mirror, "team"), now), ("run:s-1", (mirror,), before)):
+    for key, names in (("run:r1", (mirror, "team")), ("run:s-1", (mirror,))):
         store.levels[key] = [
-            {
-                "run_key": key,
-                "kind": "read",
-                "namespace": ns,
-                "incarnation": 0,
-                "audience": "",
-                "last_at": at,
-            }
+            {"run_key": key, "kind": "read", "namespace": ns, "incarnation": 0, "audience": ""}
             for ns in names
         ]
     got = await run_reads.reads_of(ORG, "run:r1", extra_keys=("run:s-1",))
     assert got.mirror_reads == frozenset({("run:r1", mirror), ("run:s-1", mirror)})
-    assert got.recent_mirror_reads == frozenset({("run:r1", mirror)})
 
 
 def _level_rows(kind: str, n: int) -> list[dict[str, Any]]:

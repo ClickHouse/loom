@@ -2,9 +2,9 @@
 its records, the cited run's included, and for a bot that keeps contexts apart, an entry
 under its writer identity key only when it was read for the write's delegator and
 audience; an `item_incomplete` marker; and, once every live replica records items, each
-mirror a run read with no item entry under that run, or a bot's token run read within the
-window with none under its writer identity key. The bot's flags are read only when such an
-entry is there."""
+mirror a run read with no item entry under that run, or, while a read that recorded no
+items may lie within the window, a bot's token run read with none under its writer
+identity key. The bot's flags are read only when such an entry is there."""
 
 from __future__ import annotations
 
@@ -224,33 +224,61 @@ async def test_a_cited_runs_items_attribute_and_its_mirrors_are_named() -> None:
 TOKEN = "tok:jti-1::"
 
 
-async def test_a_token_runs_mirror_read_in_the_window_is_held_by_its_writer_identitys_items() -> (
-    None
-):
-    """A bot's token run records its items under its writer identity key, and its namespace
-    rows outlive the window that key's entries count in: a mirror it read within
-    `labels_token_run_window_s` with no item entry of it under that key is named, one with
-    such an entry is covered, and an older read names nothing."""
+@pytest.fixture
+def unrecorded(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Whether a read that recorded no items may lie within the window, as the fleet's
+    beats answer it: set `[0]`; each answer asked is counted by appending to the list."""
+    state = [True]
+
+    async def in_window() -> bool:
+        state.append(state[0])
+        return state[0]
+
+    monkeypatch.setattr(run_reads, "unrecorded_reads_in_window", in_window)
+    return state
+
+
+async def test_a_token_runs_mirror_read_is_held_by_its_writer_identitys_items(
+    unrecorded: list[bool],
+) -> None:
+    """Fails when a token run's mirror read is judged by its age: under Postgres a repeated
+    read keeps its row's first time, so an old row can stand for a read within the window
+    that a process recording no items served. While such a read may lie within the window,
+    each mirror the token run read, at any age, with no item entry of it under the writer
+    identity key is named, and one with such an entry is covered."""
     ctx = _ctx(_own_token(False))
-    token = _reads(
-        key=TOKEN,
-        mirror_reads=frozenset({(TOKEN, MIRROR), (TOKEN, SECOND)}),
-        recent_mirror_reads=frozenset({(TOKEN, MIRROR)}),
-    )
+    token = _reads(key=TOKEN, mirror_reads=frozenset({(TOKEN, MIRROR), (TOKEN, SECOND)}))
     got = await labels.item_evidence(ctx, _reads(), token)
-    assert got.mirror_without_items == (MIRROR,) and got.recorded
+    assert got.mirror_without_items == (MIRROR, SECOND) and got.recorded
     covered = dataclasses.replace(token, items=(_entry(WID),))
-    assert (await labels.item_evidence(ctx, _reads(), covered)).mirror_without_items == ()
+    assert (await labels.item_evidence(ctx, _reads(), covered)).mirror_without_items == (SECOND,)
+
+
+async def test_a_token_runs_mirror_read_names_nothing_once_every_read_recorded_its_items(
+    unrecorded: list[bool],
+) -> None:
+    """Fails when a token run's read names a mirror after no read that recorded no items
+    can lie within the window: every read in it then recorded its items, and an item entry
+    that aged out of the window, or was stored less often than its read row, would hold
+    every write of the bot. A run's own mirror reads are still named, and a write whose
+    token run read no mirror never asks the fleet."""
+    unrecorded[0] = False
+    ctx = _ctx(_own_token(False))
+    token = _reads(key=TOKEN, mirror_reads=frozenset({(TOKEN, MIRROR)}))
+    run = _reads(mirror_reads=frozenset({("run:r1", SECOND)}))
+    assert (await labels.item_evidence(ctx, run, token)).mirror_without_items == (SECOND,)
+    asked = len(unrecorded)
+    await labels.item_evidence(ctx, run)
+    assert len(unrecorded) == asked
 
 
 async def test_no_mirror_is_named_while_items_are_not_recorded(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, unrecorded: list[bool]
 ) -> None:
     """Until every live replica records item entries no read has one: no mirror is named,
-    and the label rules refuse the mirrors a write gathers as before (`recorded` false)."""
+    and the label rules settle the mirrors a write gathers (`recorded` false)."""
     monkeypatch.setattr(run_reads, "items_recorded", lambda: False)
-    read = frozenset({(TOKEN, MIRROR)})
-    token = _reads(key=TOKEN, mirror_reads=read, recent_mirror_reads=read)
+    token = _reads(key=TOKEN, mirror_reads=frozenset({(TOKEN, MIRROR)}))
     run = _reads(mirror_reads=frozenset({("run:r1", MIRROR)}))
     got = await labels.item_evidence(_ctx(_own_token(False)), run, token)
     assert got.mirror_without_items == () and not got.recorded

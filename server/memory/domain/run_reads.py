@@ -68,8 +68,7 @@ class RunReads:
     held more than `READS_MAX` rows besides its item entries, or the parent chain ran past
     `PARENT_CHAIN_MAX` runs; `items` the item entries; `items_incomplete` whether a key
     lost item reads; `items_truncated` whether a level held more than `READS_MAX` item
-    entries; `mirror_reads` the `(run key, mirror)` of each read row of a mirror, and
-    `recent_mirror_reads` those last read within `labels_token_run_window_s`."""
+    entries; `mirror_reads` the `(run key, mirror)` of each read row of a mirror."""
 
     run_key: str
     begin: BeginRow | None
@@ -83,7 +82,6 @@ class RunReads:
     items_incomplete: bool = False
     items_truncated: bool = False
     mirror_reads: frozenset[tuple[str, str]] = frozenset()
-    recent_mirror_reads: frozenset[tuple[str, str]] = frozenset()
 
 
 def entry_text(e: ServedEntry) -> str:

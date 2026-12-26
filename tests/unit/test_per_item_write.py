@@ -71,6 +71,8 @@ class World:
         self.records: dict[str, RunReads] = {}
         self.ready = True
         self.recorded = True
+        # Whether a read that recorded no items may lie within the window.
+        self.unrecorded = False
         self.people: frozenset[str] | None = PEOPLE
         self.admitted: frozenset[str] | None = PEOPLE
         self.caller_admitted = True
@@ -127,6 +129,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     async def fleet_at_cached(migration: int) -> bool:
         return w.ready
 
+    async def unrecorded_reads_in_window() -> bool:
+        return w.unrecorded
+
     async def people_reading(org: str, namespace: str) -> frozenset[str] | None:
         return w.people
 
@@ -168,6 +173,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(labels.namespace_labels, "items_admitted", items_admitted)
     monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(run_reads, "items_recorded", lambda: w.recorded)
+    monkeypatch.setattr(run_reads, "unrecorded_reads_in_window", unrecorded_reads_in_window)
     monkeypatch.setattr(readers, "people_reading", people_reading)
     monkeypatch.setattr(item_check, "check_for_readers", check_for_readers)
     monkeypatch.setattr(labels.label_item_sets, "retired", retired)
@@ -565,36 +571,48 @@ async def test_a_mirror_read_no_longer_refuses_a_write_that_stores_content(
         await _write(BOT, op="memory.copy_to")
 
 
-async def test_a_mirror_read_refuses_as_before_while_items_are_not_recorded(
-    world: World, bot_read: Any
+async def test_a_mirror_read_waits_for_the_rollout_while_items_are_not_recorded(
+    world: World, bot_read: Any, cite: Any
 ) -> None:
     """Fails when a mirror read gives way to item entries before every live replica
-    records them: a bot's token run that read a mirror then holds no item entry of it, so
-    its write would be stored for every reader of the target. It is refused 422
-    `derived_from_mirror`, as a build without per-item writes refuses it, storing nothing."""
+    records them, since its write would be stored for every reader of the target, or when
+    such a write of an op that stores content is refused 422 `derived_from_mirror`, whose
+    next step it already follows. It is held 503 `rollout_incomplete`, storing nothing; a
+    copy, and a write whose `labels` declare the mirror, are refused 422 as before."""
     world.recorded = False
     bot_read()
-    with pytest.raises(DerivedFromMirrorError):
+    with pytest.raises(OverloadedError) as e:
         await _write(BOT)
+    assert e.value.extra["reason"] == "rollout_incomplete"
     assert world.stored_sets == [] and world.counted == []
+    with pytest.raises(DerivedFromMirrorError):
+        await _write(BOT, op="memory.copy_to")
+    copy = cite(
+        labels.EvidenceRef("knowledge", MIRROR, "https://docs.example.com/1"), MIRROR, _item(1)
+    )
+    declared = labels.Declared(derived_from=(copy,), labels=(MIRROR,))
+    with pytest.raises(DerivedFromMirrorError):
+        await labels.label_for_write(_ctx(PERSON), declared)
 
 
-async def test_a_token_runs_mirror_read_in_the_window_with_no_item_holds_the_write(
+async def test_a_token_runs_mirror_read_with_no_item_holds_the_write_while_one_may_be_unrecorded(
     world: World,
 ) -> None:
-    """Fails when a mirror the token run read within `labels_token_run_window_s` is dropped
-    though its writer identity holds no item entry of it: a build that recorded no items
-    served that read, so the write would be stored unattributed. It is held 503
-    `derivation_pending`; a read older than the window attributes nothing."""
+    """Fails when a mirror the token run read is dropped though its writer identity holds no
+    item entry of it while a process that records no items served within the window: that
+    process may have served the read, and under Postgres a repeated read keeps its row's
+    first time, so the write would be stored unattributed. It is held 503
+    `derivation_pending` whatever the row's age; once no such read can lie within the
+    window, the read attributes nothing."""
     key = "tok:jti-b::"
-    read = frozenset({(key, MIRROR)})
     world.records[key] = _record(
-        key, entries=("r1", MIRROR), mirror_reads=read, recent_mirror_reads=read
+        key, entries=("r1", MIRROR), mirror_reads=frozenset({(key, MIRROR)})
     )
+    world.unrecorded = True
     with pytest.raises(DerivationPendingError):
         await _write(BOT)
     assert world.stored_sets == []
-    world.records[key] = _record(key, entries=("r1", MIRROR), mirror_reads=read)
+    world.unrecorded = False
     got = await _write(BOT)
     assert got.entries == ("r1#0",) and got.resolved is None
 

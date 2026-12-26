@@ -187,8 +187,14 @@ def token_run_key(p: Principal, audience: str) -> str:
 # --- Computing a write's label ------------------------------------------------------------
 
 Declaration = Literal["", "external", "implicit", "complete"]
+# `items_unrecorded`: a write whose mirrors only item entries can carry, while not every
+# live replica records them (`compute`); the app answers it as the fleet gate does.
 RefusalReason = Literal[
-    "derived_from_mirror", "label_too_wide", "derivation_required", "derivation_pending"
+    "derived_from_mirror",
+    "label_too_wide",
+    "derivation_required",
+    "derivation_pending",
+    "items_unrecorded",
 ]
 
 
@@ -273,7 +279,7 @@ class ItemEvidence:
     the items of what the write's `derived_from` cites, read by the writer as it writes
     (`cited`): a mirrored copy, and the items a cited row's label carries, and whether
     every live replica records item entries (`recorded`): only then do they stand in for
-    the mirrors the write's runs read (`compute`'s `item_mirrors`)."""
+    the mirrors the write's runs read (`compute`'s `items_recorded`)."""
 
     entries: tuple[ItemEntry, ...] = ()
     incomplete: bool = False
@@ -293,17 +299,18 @@ def item_evidence(
     recorded: bool,
     truncated: bool = False,
 ) -> ItemEvidence:
-    """The item evidence of a write's item entries and of `mirror_reads`, the `(run key,
-    mirror)` of each read row of a mirror its run records hold. An entry under the writer
-    identity key `writer_key` attributes only when its (delegator, audience) is `context`,
-    the write's own, for a writer that keeps contexts apart (None for any other); an entry
-    under a run attributes whatever its context. A mirror a run read is without items
-    unless a kept entry of it is recorded under that run: the item a read records goes
-    under the run that holds its read row, so one read in another run, or under the writer
-    identity key alone, says nothing of what that run read. `recorded`: whether every live
-    replica records item entries; until then no read has one, and the mirrors read are
-    left to the label rules, which refuse them (`compute`). `truncated`: whether a level
-    of those reads held more item entries than it returned."""
+    """The item evidence of a write's item entries and of `mirror_reads`, the `(key,
+    mirror)` of each read row of a mirror its run records hold: the key is the run that
+    holds the row, or `writer_key` for a read of a bot's token run, whose items go under
+    that key. An entry under `writer_key` attributes only when its (delegator, audience) is
+    `context`, the write's own, for a writer that keeps contexts apart (None for any
+    other); an entry under a run attributes whatever its context. A mirror read is without
+    items unless a kept entry of it is recorded under the pair's key: the item a read
+    records goes under the run that holds its read row, and a token run's under the writer
+    identity key, so an item under another key says nothing of that read. `recorded`:
+    whether every live replica records item entries; until then no read has one, and the
+    mirrors read are left to the label rules (`compute`). `truncated`: whether a level of
+    those reads held more item entries than it returned."""
     kept = tuple(
         e
         for e in items
@@ -556,6 +563,7 @@ def compute(
     max_namespaces: int,
     family: str,
     item_mirrors: frozenset[str] | None = None,
+    items_recorded: bool = False,
 ) -> LabelSet | Refusal:
     """A write's label, or the first refusal that applies: a person's write from a run
     that lost reads, that continues one or that cites one, or a personal agent's that
@@ -564,11 +572,12 @@ def compute(
     removals, or more than one person; a bot's write that declares no derivation (or
     declares content from outside Loom after reading some). A write that carries per-item
     entries (`item_mirrors`, the mirrors of the items its `derived_from` cites; None for an
-    op that carries none, and while not every live replica records item entries) leaves
-    out the access mirrors its runs read, whose items its item entries carry (`decide`),
-    and refuses only a mirror its `labels` declare or its `derived_from` names with no item
-    of it. `family` is the writer's run family, which a person entry of a bot's write
-    names."""
+    op that carries none) leaves out the access mirrors its runs read, whose items its item
+    entries carry (`decide`), and refuses only a mirror its `labels` declare or its
+    `derived_from` names with no item of it; until every live replica records item entries
+    (`items_recorded`) no read has one, so a write that gathers mirrors, none of them
+    refused so, is refused `items_unrecorded`. `family` is the writer's run family, which
+    a person entry of a bot's write names."""
     if ev.complete:
         # Declared complete (the app admitted only a bot registered to declare): its
         # declarations alone; what its runs read is audited, never added.
@@ -603,7 +612,10 @@ def compute(
     mirrors = {entry_namespace(e) for e in gathered if entry_namespace(e) in t.mirrors}
     if item_mirrors is not None:
         cited = {entry_namespace(e) for e in ev.derived_from} - item_mirrors
-        mirrors &= {entry_namespace(e) for e in ev.declared} | cited
+        whole = mirrors & ({entry_namespace(e) for e in ev.declared} | cited)
+        if mirrors and not whole and not items_recorded:
+            return Refusal("items_unrecorded", tuple(sorted(mirrors)))
+        mirrors = whole
     if mirrors:
         return Refusal("derived_from_mirror", tuple(sorted(mirrors)))
     gathered = {e for e in gathered if entry_namespace(e) not in t.mirrors}

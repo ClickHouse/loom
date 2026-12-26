@@ -22643,11 +22643,17 @@ in ClickHouse as before.
      and a person's into a target that labels people's writes, and stores a person's write
      into any other target for every reader of it, where N keeps it for that person unless
      every reader is admitted. Until every live process runs migration 435 no read records
-     an item entry, so N serves those writes as N-1 does (`run_reads.items_recorded`,
-     `ItemEvidence.recorded`). `tests/unit/test_per_item_ready.py`,
-     `tests/unit/test_doctor_rollback.py`, `tests/unit/test_per_item_write.py` and
-     `tests/integration/test_per_item_rollout.py` check N's side; the mixed-version gate
-     does not check this rule.
+     an item entry (`run_reads.items_recorded`, `ItemEvidence.recorded`): N then answers 503
+     `rollout_incomplete` to those writes of a bot and of a person into a target that labels
+     people's writes, and stores a person's write into any other target as N-1 does. A
+     process below migration 435 records no item for the reads it serves, and under the
+     Postgres authority a repeated read keeps its row's first time, so while such a process
+     beat within `labels_token_run_window_s` (`run_reads.unrecorded_reads_in_window`) a
+     mirror a bot's token run read, at any age, with no item entry of it under the bot's
+     writer identity key holds the write 503 `derivation_pending`.
+     `tests/unit/test_per_item_ready.py`, `tests/unit/test_doctor_rollback.py`,
+     `tests/unit/test_per_item_write.py` and `tests/integration/test_per_item_rollout.py`
+     check N's side; the mixed-version gate does not check this rule.
 
 ## What checks them
 

@@ -304,6 +304,40 @@ def items_recorded() -> bool:
     return instances.every_live_replica_at(label_scope.PER_ITEM_MIGRATION)
 
 
+# When this process last read the newest beat of a process below `PER_ITEM_MIGRATION`
+# (monotonic), and that beat's age then, in seconds; None before the first read.
+_unrecorded_beat: tuple[float, float] | None = None
+
+
+async def unrecorded_reads_in_window() -> bool:
+    """Whether a read that recorded no item entries may lie within
+    `labels_token_run_window_s`: a process below `PER_ITEM_MIGRATION` records none, and
+    keeps every process of its deployment from recording any while it is live, so it is
+    whether such a process beat within that window and `_unrecorded_margin_s`. The beat is
+    kept after the process is gone (`instances.read_below`) and read at most once every
+    `instances.FLEET_CACHE_S`; one that cannot be read counts as within the window."""
+    global _unrecorded_beat
+    now = time.monotonic()
+    if _unrecorded_beat is None or now - _unrecorded_beat[0] >= instances.FLEET_CACHE_S:
+        try:
+            age_ms, _live = await instances.read_below(get_client(), label_scope.PER_ITEM_MIGRATION)
+        except Exception as e:  # noqa: BLE001 — an unread fleet holds the write, never fails it
+            log.debug("processes below the item migration not read: %s", type(e).__name__)
+            return True
+        _unrecorded_beat = (now, age_ms / 1000)
+    read_at, age_s = _unrecorded_beat
+    window = int(settings.labels_token_run_window_s) + _unrecorded_margin_s()
+    return age_s + (now - read_at) <= window
+
+
+def _unrecorded_margin_s() -> float:
+    """How long past its last beat a read may go unrecorded: the process below the
+    migration serves a live window while its beats fail and drains its requests after its
+    stop beat, and another process of its deployment takes it for live from a read made up
+    to a live window after that beat, for a live window more."""
+    return 2 * instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
+
+
 @dataclass(slots=True)
 class GateState:
     """What this process knows of the gate (`gate`): whether it opened in the deployment,
@@ -337,9 +371,11 @@ _gate_state = GateState()
 
 
 def _reset_for_tests() -> None:
-    """Forget what this process knows of the gate, as a process that just started."""
-    global _gate_state
+    """Forget what this process knows of the gate and of the processes that record no
+    items, as a process that just started."""
+    global _gate_state, _unrecorded_beat
     _gate_state = GateState()
+    _unrecorded_beat = None
 
 
 async def gate() -> Gate:
@@ -1310,16 +1346,15 @@ async def label_reads(
     """The reads of a run and the runs it continues, as a write's label takes them: one
     statement for each level of the chain, without the begin row and the separate marker
     read `reads_of` adds (`begin` is None, and `incomplete` says only what the levels'
-    rows say). Each mirror read is kept with the run key that read it, those last read
-    within `labels_token_run_window_s` apart too, and the item entries apart from the
-    other rows, each bounded by `READS_MAX`. `extra_keys` (the MCP session's run, the
-    writer identity key) join the first level's statement: their namespace rows join the
-    entries and their item entries and item markers count. An extra key a `parent` row
-    names is a run of the chain, read once; the others beside the chain neither mark the
-    run incomplete, so a write from a new run is not held for them, nor make it recorded,
-    so a bot whose chain read nothing is labelled from its token run. A writer identity
-    key's rows count only within `labels_token_run_window_s`, which the statements bind.
-    Raises `RunReadsUnavailable`."""
+    rows say). Each mirror read is kept with the run key that read it, and the item
+    entries apart from the other rows, each bounded by `READS_MAX`. `extra_keys` (the MCP
+    session's run, the writer identity key) join the first level's statement: their
+    namespace rows join the entries and their item entries and item markers count. An
+    extra key a `parent` row names is a run of the chain, read once; the others beside the
+    chain neither mark the run incomplete, so a write from a new run is not held for them,
+    nor make it recorded, so a bot whose chain read nothing is labelled from its token
+    run. A writer identity key's rows count only within `labels_token_run_window_s`, which
+    the statements bind. Raises `RunReadsUnavailable`."""
     reads = _reads()
     since = _window_start()
     extra = _extra(key, extra_keys)
@@ -1330,7 +1365,6 @@ async def label_reads(
     audiences: set[str] = set()
     items: list[ItemEntry] = []
     mirror_reads: set[tuple[str, str]] = set()
-    recent_mirror_reads: set[tuple[str, str]] = set()
     read_runs: set[str] = set()
     marked_runs: set[str] = set()
     items_incomplete = truncated = items_truncated = False
@@ -1356,8 +1390,6 @@ async def label_reads(
                 read_runs.add(run_key)
                 if naming.is_mirror_name(namespace):
                     mirror_reads.add((run_key, namespace))
-                    if to_naive_utc(r["last_at"]) >= since:
-                        recent_mirror_reads.add((run_key, namespace))
             elif kind == INCOMPLETE:
                 marked_runs.add(str(r["run_key"]))
             elif kind == PARENT and (parent := str(r["namespace"])) not in followed:
@@ -1388,7 +1420,6 @@ async def label_reads(
         items_incomplete=items_incomplete,
         items_truncated=items_truncated,
         mirror_reads=frozenset(mirror_reads),
-        recent_mirror_reads=frozenset(recent_mirror_reads),
     )
 
 

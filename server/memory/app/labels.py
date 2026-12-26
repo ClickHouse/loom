@@ -511,13 +511,22 @@ async def _computed(ctx: WriteContext, declared: Declared) -> LabelSet:
     if found.cited and not per_item:
         raise DerivedFromMirrorError(UNCARRIED_ITEMS_TEXT, namespaces=())
     limit = int(settings.write_label_max_namespaces)
-    # A mirror read gives way to its item entries only once every live replica records
-    # them; until then it refuses as before.
-    item_mirrors = frozenset(i.mirror for i in found.cited) if found.recorded else None
+    item_mirrors = frozenset(i.mirror for i in found.cited) if per_item else None
     out = rules.compute(
-        ev, facts, p.rule, p.kind, max_namespaces=limit, family=p.family, item_mirrors=item_mirrors
+        ev,
+        facts,
+        p.rule,
+        p.kind,
+        max_namespaces=limit,
+        family=p.family,
+        item_mirrors=item_mirrors,
+        items_recorded=found.recorded,
     )
     if isinstance(out, Refusal):
+        if out.reason == "items_unrecorded":
+            # Its mirror reads give way to their item entries once every live replica
+            # records them: the write waits for that, as for the fleet gate.
+            raise machines.rollout_refusal()
         if out.reason == "derivation_pending":
             raise DerivationPendingError(RUN_INCOMPLETE_TEXT, run_incomplete=True)
         if out.reason == "derivation_required":
@@ -621,15 +630,21 @@ async def item_evidence(
     too, but for a bot that keeps contexts apart only when it was read for the write's
     delegator and audience (the bot's flags are read only when such an entry is there).
     The mirrors without item entries are those `run`'s and `cited`'s runs read with no item
-    entry under the same run, and those `token`'s run read within
-    `labels_token_run_window_s` with none under the writer identity key, which holds a
-    token run's items: its namespace rows outlive that window, so an older read says
-    nothing. None while some live replica records no item entries
-    (`run_reads.items_recorded`): no read has one then, and the label rules refuse the
-    mirrors read as before (`rules.compute`)."""
+    entry under the same run and, while a read that recorded no items may lie within
+    `labels_token_run_window_s` (`run_reads.unrecorded_reads_in_window`), those `token`'s
+    run read, at any age, with none under the writer identity key, which holds a token
+    run's items. A token run's rows outlive that window, and under Postgres a repeated read
+    keeps its row's first time, so a row's age cannot tell whether it was read again
+    within the window; once no such read can be within it, every read in the window
+    recorded its items, and a token run's mirror read names nothing. There are none while
+    some live replica records no item entries (`run_reads.items_recorded`): no read has
+    one then (`rules.compute`)."""
     p = ctx.principal
     key = run_reads.writer_key(p, ctx.auth)
-    token_mirrors = {(key, mirror) for _, mirror in token.recent_mirror_reads}
+    recorded = run_reads.items_recorded()
+    mirror_reads = run.mirror_reads | cited.mirror_reads
+    if recorded and token.mirror_reads and await run_reads.unrecorded_reads_in_window():
+        mirror_reads |= {(key, mirror) for _, mirror in token.mirror_reads}
     records = (run, token, cited)
     items = tuple(e for r in records for e in r.items)
     context: tuple[str, str] | None = None
@@ -642,12 +657,12 @@ async def item_evidence(
         context = (p.delegator, ctx.audience)
     return rules.item_evidence(
         items,
-        run.mirror_reads | cited.mirror_reads | token_mirrors,
+        mirror_reads,
         incomplete=any(r.items_incomplete for r in records),
         truncated=any(r.items_truncated for r in records),
         writer_key=key,
         context=context,
-        recorded=run_reads.items_recorded(),
+        recorded=recorded,
     )
 
 
