@@ -79,7 +79,7 @@ def _namespaces() -> list[tuple[str, str]]:
     for cfg in configured_namespaces():
         if not sources.credential_configured(cfg.source):
             continue
-        frm, repo = checks_config(cfg.org, cfg.namespace)
+        frm, repo = checks_config(cfg)
         if frm and (not repo or repo in cfg.repos):
             out.append((cfg.org, cfg.namespace))
     return sorted(set(out))
@@ -193,7 +193,6 @@ async def roll_day(
     half-written day reads as not rolled."""
     from server.tracker.domain import test_daily as td
     from server.tracker.store.daily import version_now
-    from server.tracker.store.source import checks_source_label
 
     t0 = time.monotonic()
     fold = await src.test_day_fold(org, ns, since=day.since, until=day.until)
@@ -239,7 +238,7 @@ async def roll_day(
             "runs": sum(int(r["runs"]) for r in rows),
             "statements": 2,
             "remote_ms": remote_ms,
-            "source": checks_source_label(org, ns)[:200],
+            "source": (await src.checks_source())[:200],
             "rolled_at": stamp,
             "created_at": stamp,
             "version": version,

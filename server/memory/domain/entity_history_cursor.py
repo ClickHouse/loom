@@ -22,9 +22,11 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any, Final
 
 from server.core.cursor_envelope import pack, unpack
+from server.core.datetimes import as_aware_utc
 from server.core.errors import CursorInvalidError
 
 # not a setting: it bounds what is decoded; four 512-character names fit
@@ -81,6 +83,12 @@ def _lists(value: object) -> bool:
     )
 
 
+def decided_ms(at: datetime) -> int:
+    """A decision's time in epoch milliseconds, as a `decisions` cursor position by
+    entity stores it."""
+    return round(as_aware_utc(at).timestamp() * 1000)
+
+
 def encode(positions: Mapping[str, Position], digest: str) -> str | None:
     """The cursor that continues each list of `positions`; None when none has more."""
     if not positions:
@@ -110,4 +118,4 @@ def decode(cursor: str, digest: str, *, by_entity: bool) -> dict[str, Position]:
     return out
 
 
-__all__ = ["LISTS", "MAX_CURSOR_CHARS", "Position", "decode", "encode"]
+__all__ = ["LISTS", "MAX_CURSOR_CHARS", "Position", "decided_ms", "decode", "encode"]

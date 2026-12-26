@@ -12,6 +12,7 @@ import pytest
 
 from server.core.errors import ChecksRequiredError
 from server.core.hashing import sha256_value
+from server.core.label_scope import LabelScope
 from server.memory.api.models_bulk import MemoryBulkSetInput, MemoryBulkSetOutput, _BulkSetEntry
 from server.memory.app import bulk_set, suite_holds
 from server.memory.domain.suite_gate import Check, SuiteAnswer
@@ -128,6 +129,24 @@ async def test_a_held_entry_is_left_out_before_rows_are_built(
     }
     assert [r["memory_key"] for r in ch.rows_for("loom.memory")] == ["coffee"]
     assert not any(held_text in text for batch in embedder.batches for text in batch)
+
+
+async def test_an_entry_that_repeats_a_row_its_caller_is_not_served_is_held(
+    monkeypatch: pytest.MonkeyPatch, suites: _Suites
+) -> None:
+    """Fails when an entry passes for the text of a head the caller's label scope leaves out:
+    any other text is held, so the answer would tell the caller that text."""
+
+    async def scope(*_a: Any, **_k: Any) -> LabelScope:
+        return LabelScope(targets=("personal",), unheld={"personal": ("elsewhere#0",)})
+
+    entries = [_entry("deploy_window", _OLD)]
+    live = [_live("deploy_window", reach_removed=["elsewhere#0"])]
+    out, _, _ = await _bulk(monkeypatch, entries, live)
+    assert out.skipped_checks_required == []  # the caller reads the row
+    monkeypatch.setattr(bulk_set.label_scope, "scope", scope)
+    out, _, _ = await _bulk(monkeypatch, entries, live)
+    assert [h.memory_key for h in out.skipped_checks_required] == ["deploy_window"]
 
 
 async def test_a_dry_run_lists_the_same_held_entry(

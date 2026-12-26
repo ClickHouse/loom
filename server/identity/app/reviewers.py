@@ -85,6 +85,16 @@ def own_call() -> bool:
     return auth is not None and invocation.call_transport() == "http" and own_token(auth)
 
 
+async def own_admin_call(org: str, namespace: str) -> bool:
+    """Only an admin writing in person may publish directly under writer proposals."""
+    auth = person()
+    return (
+        auth is not None
+        and own_call()
+        and await CachedGate(auth, org).admits(namespace, Role.ADMIN)
+    )
+
+
 def independent(reviewers: set[str], authors: Iterable[str]) -> bool:
     """Whether the reviewer whose subjects are `reviewers` (`reviewer_subjects`) is none
     of `authors`, compared case-folded. Never for an empty `authors`: a caller that
@@ -142,6 +152,11 @@ async def reviewer_subjects(org: str, namespace: str, actor: str) -> Reviewer:
         raise NotAReviewer("actor")
     if not await CachedGate(auth, org).admits(namespace, Role.ADMIN):
         raise NotAReviewer("role")
+    return await personal_subjects(org, auth)
+
+
+async def personal_subjects(org: str, auth: AuthInfo) -> Reviewer:
+    """Read the signed-in person's aliases after the caller has checked their role."""
     with sequential_reads():
         tied = await aliases.read_aliases(org, auth.subject, None)
     subjects = frozenset(subject.casefold() for subject in [auth.subject, *tied])

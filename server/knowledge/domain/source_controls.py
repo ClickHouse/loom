@@ -16,9 +16,22 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, NamedTuple
 
+from server.core.datetimes import as_aware_utc, iso_utc_ms
 from server.core.errors import BadConfigError
+from server.knowledge.domain import recording_scope
 from server.knowledge.domain.screen import ALLOW_PATTERN_CHARS_MAX, ALLOW_PATTERNS_MAX, POLICIES
-from server.knowledge.domain.slack import ANSWER_APP_AUTHOR, EXCLUDE_AUTHOR_RE, EXCLUDE_AUTHORS_MAX
+from server.knowledge.domain.slack import (
+    ANSWER_APP_AUTHOR,
+    BOT_THREAD_KEEPS_MAX,
+    EXCLUDE_AUTHOR_RE,
+    EXCLUDE_AUTHORS_MAX,
+    excluding_entries,
+)
+from server.knowledge.domain.sources import (
+    PRIVATE_CHANNEL_ID_RE,
+    KnowledgeSource,
+    recording_mirrored,
+)
 from server.memory.domain.lineage import ITEM_TYPES
 
 # The migration that creates the controls tables; tests/unit/test_source_controls.py ties
@@ -38,21 +51,35 @@ HELD_DECISIONS_MIGRATION = 312
 # build reads such a controls row as unreadable and blocks the source's turns
 # (schemas/migrations/376_github_retention_gate.sql).
 GITHUB_RETENTION_MIGRATION = 376
+# The migration that adds a chat source's bot thread rule (`Controls.bot_threads`): the
+# rule is written only once every live replica runs it, since an older build's controls
+# write leaves its columns to their defaults (schemas/migrations/415_bot_thread_controls.sql).
+BOT_THREADS_MIGRATION = 415
+# The migration that adds the first-run backfill window: retention and a window on a source
+# assigned to a worker subject are written only once every live replica runs it, since an
+# older build applies neither (schemas/migrations/421_source_controls_backfill.sql).
+SOURCE_BACKFILL_MIGRATION = 421
 MAX_RETENTION_DAYS = 36500  # not a setting: the wire contract, as namespace and org retention
 PENDING_DELAY = timedelta(hours=1)  # not a setting: the wire contract (a person may cancel)
 PREVIEW_TTL = timedelta(hours=1)  # not a setting: the wire contract
 PREVIEW_BUCKET = timedelta(minutes=5)  # not a setting: how finely a preview's as_of is kept
 SCOPES = ("discussions", "all")
-# The kinds whose sync leaves the authors of `Controls.exclude_authors` out of its copies:
-# the chat kind. Another kind neither takes the list nor shows it.
+# The kinds whose sync leaves the authors of `Controls.exclude_authors` out of its copies,
+# and applies `Controls.bot_threads`: the chat kind. Another kind neither takes nor shows
+# either.
 AUTHORED_KINDS = frozenset({"slack"})
 DISCUSSION_TYPES = frozenset({"meeting_transcript", "slack_thread", "slack_channel_day"})
 ALL_DISCUSSIONS = frozenset({"recording", "slack"})  # every item of these is a discussion
 NO_TRANSCRIPTS = frozenset({"notion", "linear", "github"})  # retention names `all` there
 # The kinds that retire on evidence anyway.
 FOLLOWS_ALWAYS = frozenset({"gdrive", "notion", "linear", "slack", "github"})
-# The kinds whose turn feeds every listed item to the gate before its fetch.
-RETENTION_KINDS = frozenset({"recording", "gdrive", "notion", "linear", "slack", "github"})
+# The kind of a source assigned to a worker subject (`sources.is_assigned`).
+ASSIGNED_KIND = "mcp"
+# The kinds whose turn feeds every listed item to the gate before its fetch; an assigned
+# source's uploads pass the gate at the put.
+RETENTION_KINDS = frozenset(
+    {"recording", "gdrive", "notion", "linear", "slack", "github", ASSIGNED_KIND}
+)
 # The kinds whose retention above 0 waits for the fleet, and the migration it waits for.
 RETENTION_GATES: Final[Mapping[str, int]] = {"github": GITHUB_RETENTION_MIGRATION}
 # The kinds whose turn applies `optout_reaction`.
@@ -82,8 +109,12 @@ RULES_UNREADABLE = "exclusion_rules_unreadable"
 HOLDS_UNREADABLE = "holds_unreadable"
 SUPPRESSION_UNREADABLE = "suppression_unreadable"
 OPTOUT_UNREADABLE = "optout_unreadable"  # the namespace's attribution opt-out list
+# The source's environment tier differs from the deployment's with no override for the
+# pair (`server.core.environment_tier`): no turn of it runs until an admin resolves it.
+TIER_MISMATCH = "tier_mismatch"
 # Display priority: the first present is the one shown.
 BLOCK_REASONS = (
+    TIER_MISMATCH,
     RETENTION_UNREADABLE,
     RULES_UNREADABLE,
     HOLDS_UNREADABLE,
@@ -114,6 +145,16 @@ def not_governable(name: str) -> BadConfigError:
     )
 
 
+def retention_not_governable(src: KnowledgeSource) -> BadConfigError:
+    """The refusal of retention, the store check or recording links on a source whose
+    copies do not live in the namespace. A recording source kept for each meeting's
+    attendees answers with the sentence its add form shows, since exclusion rules and
+    legal holds do apply to it."""
+    if recording_mirrored(src):
+        return BadConfigError(recording_scope.ATTENDEES_ONLY_TEXT, reason="not_governable")
+    return not_governable(src.name)
+
+
 def kind_not_ready(kind: str) -> BadConfigError:
     """Retention or a rule on a kind whose turn does not feed the gate yet."""
     return BadConfigError(
@@ -123,10 +164,38 @@ def kind_not_ready(kind: str) -> BadConfigError:
     )
 
 
+def window_anchor(created_at: datetime | None, now: datetime) -> datetime:
+    """Where a source's first-run window counts back from: when the source was added, or
+    `now` for one whose creation time is not known."""
+    return as_aware_utc(created_at) or now
+
+
 def retention_cutoff(retention_days: int, now: datetime) -> datetime | None:
     """Item times strictly before it are past a retention of `retention_days`; None
     without retention (0)."""
     return now - timedelta(days=retention_days) if retention_days > 0 else None
+
+
+@dataclass(frozen=True, slots=True)
+class BotThreads:
+    """A chat source's rule for threads no person wrote in. With `exclude`, a thread whose
+    every message a bot, app, integration or webhook wrote is not copied, unless its
+    channel is one of `keep_channels` or one of its messages is by an author of
+    `keep_authors` (the entry forms of `Controls.exclude_authors`)."""
+
+    exclude: bool = False
+    keep_channels: tuple[str, ...] = ()
+    keep_authors: tuple[str, ...] = ()
+
+    def keeps(self, channel_id: str, messages: Iterable[Mapping[str, Any]]) -> bool:
+        """Whether the rule keeps a thread of `channel_id` whoever wrote it: it is off, the
+        channel is one it keeps such threads in, or one of `messages` is by an author it
+        keeps (`slack.excluding_entries`)."""
+        return (
+            not self.exclude
+            or channel_id in self.keep_channels
+            or any(excluding_entries(m, self.keep_authors) for m in messages)
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,10 +215,42 @@ class Controls:
     # whose metadata event type is `loom_answer` (`slack.excluded_author`), which the
     # default leaves out.
     exclude_authors: tuple[str, ...] = (ANSWER_APP_AUTHOR,)
+    bot_threads: BotThreads = BotThreads()
+    # An assigned source's first-run backfill window: how many days before the source was
+    # added an item with no stored copy is still read; None reads every item.
+    backfill_days: int | None = None
+    # The source's unfurl option as stored (`server.knowledge.domain.unfurl.StoredUnfurl`),
+    # '' for off: carried as it is, never decoded here, so a value this build cannot read
+    # unfurls nothing and blocks nothing else.
+    unfurl_json: str = ""
 
     def cutoff(self, now: datetime) -> datetime | None:
         """Item times strictly before it are past retention; None without retention."""
         return retention_cutoff(self.retention_days, now)
+
+    def item_floor(self, anchor: datetime) -> datetime | None:
+        """Item times strictly before it are outside the first-run window that counts back
+        from `anchor`, the source's creation; None without a window."""
+        return None if self.backfill_days is None else anchor - timedelta(days=self.backfill_days)
+
+    def upload_floor(self, anchor: datetime, now: datetime) -> datetime | None:
+        """The earliest item time a new copy of the source is stored at: the later of the
+        retention cut-off and the first-run window's floor; None with neither."""
+        floors = [f for f in (self.cutoff(now), self.item_floor(anchor)) if f is not None]
+        return max(floors, default=None)
+
+    def past_retention(self, at: datetime, now: datetime) -> bool:
+        """Whether item time `at` is past retention: an upload of it stores nothing, and a
+        held copy of it is the governance pass's."""
+        cut = self.cutoff(now)
+        return cut is not None and at < cut
+
+    def before_window(self, at: datetime, anchor: datetime) -> bool:
+        """Whether item time `at` is before the first-run window that counts back from
+        `anchor`: an upload of it stores nothing unless a copy is stored, since backfill
+        never deletes a copy."""
+        floor = self.item_floor(anchor)
+        return floor is not None and at < floor
 
     def in_scope(self, kind: str, item_type: str) -> bool:
         """An empty item type (a Drive file not fetched yet) is in scope only under `all`."""
@@ -202,9 +303,14 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         patterns = row["secret_allow_patterns"]
         if not isinstance(patterns, list | tuple) or not all(isinstance(p, str) for p in patterns):
             raise TypeError("secret_allow_patterns")
-        authors = row["exclude_authors"]
-        if not isinstance(authors, list | tuple) or not all(isinstance(a, str) for a in authors):
-            raise TypeError("exclude_authors")
+        authors = _strings_of(row["exclude_authors"])
+        bot_threads = BotThreads(
+            _switch(row["bot_threads_exclude"]),
+            _strings_of(row["bot_threads_keep_channels"]),
+            _strings_of(row["bot_threads_keep_authors"]),
+        )
+        raw_backfill = row["backfill_days"]
+        backfill = None if raw_backfill is None else int(raw_backfill)
     except (KeyError, TypeError, ValueError):
         raise ControlsUnreadable("a column is missing or not its type") from None
     if not 0 <= days <= MAX_RETENTION_DAYS or raw not in ("", *SCOPES):
@@ -225,6 +331,9 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         EXCLUDE_AUTHOR_RE.fullmatch(a) for a in authors
     ):
         raise ControlsUnreadable("an excluded author this build does not write")
+    _check_bot_threads(bot_threads, kind)
+    if backfill is not None and (not 0 <= backfill <= MAX_RETENTION_DAYS or kind != ASSIGNED_KIND):
+        raise ControlsUnreadable("a backfill window out of range")
     controls = Controls(
         source_id,
         days,
@@ -234,9 +343,41 @@ def decode_controls(row: Mapping[str, Any], *, kind: str, source_id: str) -> Sto
         reaction,
         policy,
         tuple(patterns),
-        tuple(authors),
+        authors,
+        bot_threads,
+        backfill,
+        str(row.get("unfurl_json") or ""),
     )
     return StoredControls(controls, raw, version)
+
+
+def _strings_of(raw: Any) -> tuple[str, ...]:
+    """A stored list of strings; TypeError for anything else."""
+    if not isinstance(raw, list | tuple) or not all(isinstance(v, str) for v in raw):
+        raise TypeError("not a list of strings")
+    return tuple(raw)
+
+
+def _switch(raw: Any) -> bool:
+    """A stored UInt8 switch; ValueError for any value but 0 and 1."""
+    value = int(raw)
+    if value not in (0, 1):
+        raise ValueError("a switch out of range")
+    return bool(value)
+
+
+def _check_bot_threads(rule: BotThreads, kind: str) -> None:
+    """ControlsUnreadable for a bot thread rule this build does not write: on a kind it
+    does not apply to, or a list past its bound or holding an id of another form."""
+    if rule != BotThreads() and kind not in AUTHORED_KINDS:
+        raise ControlsUnreadable("a bot thread rule on a kind this build does not apply")
+    channels, authors = rule.keep_channels, rule.keep_authors
+    if max(len(channels), len(authors)) > BOT_THREAD_KEEPS_MAX:
+        raise ControlsUnreadable("a bot thread list past its bound")
+    if not all(PRIVATE_CHANNEL_ID_RE.fullmatch(c) for c in channels) or not all(
+        EXCLUDE_AUTHOR_RE.fullmatch(a) for a in authors
+    ):
+        raise ControlsUnreadable("a bot thread entry this build does not write")
 
 
 def store_kind_refused(kind: str, field: str) -> BadConfigError:
@@ -252,34 +393,18 @@ def store_kind_refused(kind: str, field: str) -> BadConfigError:
     )
 
 
-def reads_people(config: Mapping[str, Any]) -> bool:
-    """Whether a recording config, as sent or as stored, reads people's meetings rather
-    than the meeting ids it lists."""
-    return bool(config.get("scope", "ids") != "ids")
-
-
-def store_scope_refused(config: Mapping[str, Any], field: str) -> BadConfigError | None:
-    """`follow_store` or `start_store_check` on a recording source whose config reads
-    people's meetings: the store check lists the meetings a source names by id, so it
-    would find none of them. None for a source that lists meeting ids."""
-    if not reads_people(config):
-        return None
-    return BadConfigError(
-        f"{field} applies to a recording source that lists meeting ids, not to one that "
-        "reads people's meetings.",
-        reason="store_check_scope",
-    )
-
-
 @dataclass(frozen=True, slots=True)
 class RetentionRequest:
     retention_days: int | None = None
     retention_scope: str | None = None
     follow_store: bool | None = None
+    backfill_days: int | None = None
+    backfill_all: bool = False  # clears the window: every item is read
 
 
 def merge(kind: str, stored: StoredControls, request: RetentionRequest) -> Controls:
-    """Partial update: an omitted field keeps its value. BadConfigError (`detail.reason`)."""
+    """Partial update: an omitted field keeps its value, `backfill_all` clears the window.
+    BadConfigError (`detail.reason`)."""
     before = stored.controls
     if request.follow_store is not None and kind != "recording":
         raise store_kind_refused(kind, "follow_store")
@@ -295,7 +420,19 @@ def merge(kind: str, stored: StoredControls, request: RetentionRequest) -> Contr
             reason="scope_required",
         )
     follow = before.follow_store if request.follow_store is None else request.follow_store
-    return replace(before, retention_days=days, retention_scope=scope, follow_store=follow)
+    if request.backfill_all:
+        backfill = None
+    elif request.backfill_days is not None:
+        backfill = request.backfill_days
+    else:
+        backfill = before.backfill_days
+    return replace(
+        before,
+        retention_days=days,
+        retention_scope=scope,
+        follow_store=follow,
+        backfill_days=backfill,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -490,15 +627,18 @@ def live_buckets(now: datetime) -> list[datetime]:
     return out
 
 
-def _as_of_text(as_of: datetime) -> str:
-    return utc_instant(as_of).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+def digest_head(values: Mapping[str, Any], as_of: datetime) -> bytes:
+    """What every preview hash starts with: the format tag, the change's values and the
+    preview's as_of, each line-ended. The addresses follow it, so a statement that sorts
+    them can compute the rest of the hash itself."""
+    body = json.dumps(values, sort_keys=True, separators=(",", ":")).encode()
+    return b"".join((b"loom-source-preview:v1\n", body, b"\n", iso_utc_ms(as_of).encode(), b"\n"))
 
 
 def digest_sorted(values: Mapping[str, Any], as_of: datetime, sorted_uris: Sequence[bytes]) -> str:
     """The preview hash over presorted, unique, encoded addresses: one join, one digest."""
-    body = json.dumps(values, sort_keys=True, separators=(",", ":")).encode()
-    parts = (b"loom-source-preview:v1\n", body, b"\n", _as_of_text(as_of).encode(), b"\n")
-    return hashlib.sha256(b"".join([*parts, b"\n".join(sorted_uris), b"\n"])).hexdigest()
+    head = digest_head(values, as_of)
+    return hashlib.sha256(head + b"\n".join(sorted_uris) + b"\n").hexdigest()
 
 
 def preview_sha256(values: Mapping[str, Any], as_of: datetime, uris: Sequence[str]) -> str:
@@ -579,7 +719,14 @@ def new_pass_id() -> str:
 # ---------------------------------------------------------------------------------------
 
 GOVERNANCE_KEY_PREFIX = "knowledge_source_governance:"
-COUNT_KEYS = ("retention_pending", "retention_pending_held", "retention_unknown_time")
+# The governance row's counts: the retention counts every recount writes, and the follow
+# candidates the store leg holds, which only a governance pass writes.
+COUNT_KEYS = (
+    "retention_pending",
+    "retention_pending_held",
+    "retention_unknown_time",
+    "store_deleted_held",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -588,7 +735,7 @@ class StateDelta:
 
     add_unsettled: tuple[str, ...] = ()
     drop_unsettled: tuple[str, ...] = ()
-    counts: Mapping[str, int] | None = None  # replaces `counts` when given
+    counts: Mapping[str, int] | None = None  # each given count replaces the stored one
     pass_at: datetime | None = None
     more: bool | None = None
     blocked: tuple[str, ...] | None = None  # governance's finding, replaced when given
@@ -661,7 +808,9 @@ def apply_state_delta(
     )
     out = {k: v for k, v in own.items() if k not in ("v", "unsettled")}
     if delta.counts is not None:
-        out["counts"] = {k: int(v) for k, v in delta.counts.items()}
+        stored_counts = out.get("counts")
+        kept = stored_counts if isinstance(stored_counts, dict) else {}
+        out["counts"] = {**kept, **{k: int(v) for k, v in delta.counts.items()}}
     if delta.pass_at is not None:
         out["pass_at"] = utc_instant(delta.pass_at).isoformat()
     if delta.more is not None:

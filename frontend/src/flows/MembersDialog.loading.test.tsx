@@ -33,7 +33,16 @@ const PENDING = {
 
 beforeEach(() => {
   vi.mocked(api.listGrants).mockReset();
-  useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "clickhouse", roles: ["ADMIN"] } });
+  useStore.setState({
+    whoami: {
+      authenticated: true,
+      subject: "alice",
+      org: "clickhouse",
+      roles: ["ADMIN"],
+      namespaces: ["*"],
+      reads_org: true,
+    },
+  });
 });
 
 describe("MembersDialog loading", () => {

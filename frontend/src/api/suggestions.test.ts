@@ -60,11 +60,22 @@ describe("decideSuggestions", () => {
 });
 
 describe("countSuggestions", () => {
+  it("counts links and open entity suggestions in a single admin read", async () => {
+    const fetchMock = answer({
+      kinds: [
+        { kind: "link_suggestion", total: 3 },
+        { kind: "entity_suggestion", total: 8, open_total: 2 },
+      ],
+    });
+    expect(await countSuggestions(SCOPE, false, true)).toEqual({ links: 3, entities: 2 });
+    expect(sent(fetchMock).body.kinds).toEqual(["link_suggestion", "entity_suggestion"]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
   // Fails if the count is not the worklist's count of the suggestions alone, reads a page,
   // or a count after a decision is not fresh.
   it("counts the suggestions alone through the worklist, fresh when asked", async () => {
     let fetchMock = answer({ kinds: [{ kind: "link_suggestion", total: 7, settle_role: "writer" }] });
-    expect(await countSuggestions(SCOPE)).toBe(7);
+    expect((await countSuggestions(SCOPE, false, false)).links).toBe(7);
     const first = sent(fetchMock);
     expect(first.path).toBe("/v1/namespace.worklist");
     expect(first.body).toMatchObject({
@@ -75,7 +86,7 @@ describe("countSuggestions", () => {
     });
     expect(first.body).not.toHaveProperty("fresh");
     fetchMock = answer({ kinds: [{ kind: "link_suggestion", total: 6, settle_role: "writer" }] });
-    expect(await countSuggestions(SCOPE, true)).toBe(6);
+    expect((await countSuggestions(SCOPE, true, false)).links).toBe(6);
     expect(sent(fetchMock).body).toMatchObject({ kinds: ["link_suggestion"], count_only: true, fresh: true });
   });
 
@@ -83,10 +94,10 @@ describe("countSuggestions", () => {
   // count, or a kind the worklist did not count reads as none waiting.
   it("reads 0 from a server that does not know the kind, and null when it was not counted", async () => {
     answer({ kinds: [], unknown_kinds: ["link_suggestion"] });
-    expect(await countSuggestions(SCOPE)).toBe(0);
+    expect((await countSuggestions(SCOPE, false, false)).links).toBe(0);
     answer({ kinds: [], not_listed: [{ kind: "link_suggestion", cause: "unavailable" }] });
-    expect(await countSuggestions(SCOPE)).toBeNull();
+    expect((await countSuggestions(SCOPE, false, false)).links).toBeNull();
     answer({ detail: { code: "INTERNAL", message: "boom" } }, 500);
-    await expect(countSuggestions(SCOPE)).rejects.toThrow();
+    await expect(countSuggestions(SCOPE, false, false)).rejects.toThrow();
   });
 });

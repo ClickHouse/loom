@@ -18,9 +18,10 @@ name and aliases as stated, and its inverse with the ends swapped.
 A write folds a forward alias into its verb's stored form (`fold_for_write`), so the
 verb's facts share one form; an inverse spelling is stored as stated.
 
-Pure. `namespace_ontology` builds one map per ontology snapshot from the namespace's own
-relation verbs, so a seed relation counts only once the namespace registers it, and the
-register builds the claims from the rows it read under the scope's claim.
+Pure. `ontology_layers.derive` builds one map per ontology snapshot from the namespace's
+own relation verbs and the seed relations memory facts use that are not hidden
+(`Terms.memory_fact_defs`), and the register builds the claims from the rows it read under
+the scope's claim.
 """
 
 from __future__ import annotations
@@ -211,10 +212,25 @@ class RelationMap:
 
 @dataclass(frozen=True, slots=True)
 class SpellingClaims:
-    """The stored forms a register's new spelling may not take (`spelling_claims`)."""
+    """The stored forms a register's new spelling may not take (`spelling_claims`). A plan
+    moves each verb it writes in place (`remove`, then `add`) rather than claim every verb's
+    forms again."""
 
     # stored form -> the spellings of accepted or pending verbs stored so, collisions included
-    by_stored: Mapping[str, tuple[Spelled, ...]]
+    by_stored: dict[str, list[Spelled]] = field(default_factory=dict)
+
+    def add(self, d: RelationDef) -> None:
+        """Claim the forms of `d`: none unless it is accepted or pending."""
+        for form, spelled in _claimed(d):
+            self.by_stored.setdefault(form, []).append(spelled)
+
+    def remove(self, d: RelationDef) -> None:
+        """Release the forms `add` claimed for `d`."""
+        for form, spelled in _claimed(d):
+            claims = self.by_stored[form]
+            claims.remove(spelled)
+            if not claims:
+                del self.by_stored[form]
 
     def collides(self, candidate: RelationDef, *, known: Collection[str] = ()) -> Collision | None:
         """Why `candidate`, as the registry serves it, may not be stored, or None: a spelling
@@ -329,14 +345,17 @@ def build(defs: Iterable[RelationDef]) -> RelationMap:
 def spelling_claims(defs: Iterable[RelationDef]) -> SpellingClaims:
     """The forms the accepted and pending definitions among `defs` claim; the others claim
     none."""
-    spelled: dict[str, list[Spelled]] = {}
+    claims = SpellingClaims()
     for d in defs:
-        if d.status in ("accepted", "pending"):
-            for spelling, _is_inverse, at in _fields(d):
-                spelled.setdefault(stored_form(spelling), []).append(
-                    (d.name, spelling, _role_at(at))
-                )
-    return SpellingClaims(MappingProxyType({k: tuple(v) for k, v in spelled.items()}))
+        claims.add(d)
+    return claims
+
+
+def _claimed(d: RelationDef) -> list[tuple[str, Spelled]]:
+    """(stored form, spelling) of each form `d` claims: none unless accepted or pending."""
+    if d.status not in ("accepted", "pending"):
+        return []
+    return [(stored_form(s), (d.name, s, _role_at(at))) for s, _is_inverse, at in _fields(d)]
 
 
 # The map of a namespace with no accepted verb, and of a read whose snapshot failed.

@@ -27,6 +27,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from tests.unit.code_fixtures import RepairState
+
 pytest.importorskip("tree_sitter_cpp")
 
 from server.code.app.index import scip_delta
@@ -368,11 +370,11 @@ def _convert(
             "_ctor_overloads",
             lambda data, pb, skips: {
                 "DB::Widget": [
-                    "(scip:49f6e7a06ebc5aa8)",
-                    "(scip:d4f767463ce0a6b3)",
-                    "(scip:e8b05e15c683b320)",
+                    ("DB::Widget::Widget", "(scip:49f6e7a06ebc5aa8)"),
+                    ("DB::Widget::Widget", "(scip:d4f767463ce0a6b3)"),
+                    ("DB::Widget::Widget", "(scip:e8b05e15c683b320)"),
                 ],
-                "DB::One": ["(scip:49f6e7a06ebc5aa8)"],
+                "DB::One": [("DB::One::One", "(scip:49f6e7a06ebc5aa8)")],
             },
         ),
     ):
@@ -479,7 +481,7 @@ def test_converter_without_source_or_partial_makes_no_claim(tmp_path: Path) -> N
 def test_factory_regex_shapes() -> None:
     def f(line: str) -> bool:
         col = line.index("Widget")
-        return scip_to_delta._factory_type_ref([line], [0, col, col + 6])
+        return scip_to_delta._factory_type_ref([line], [0, col, col + 6]) is not None
 
     assert f("auto w = std::make_shared<Widget>(8);")
     assert f("auto w = std::make_unique<const DB::Widget>(8);")
@@ -768,7 +770,7 @@ def _sym(name: str, sid: str, path: str = "src/A.cpp") -> dict[str, Any]:
     }
 
 
-class _ReadRepo:
+class _ReadRepo(RepairState):
     def __init__(
         self, *, state: dict[str, str], scip_paths: set[str], edges=None, tier: str = "scip"
     ) -> None:

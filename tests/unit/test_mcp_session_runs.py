@@ -1203,7 +1203,8 @@ class _Session:
             @read_receipts.records_receipts()
             async def handler(input: Any, base: Any = base) -> Any:
                 read_receipts.note_document("n", "doc://a", revision=3)
-                return base.output_model.model_construct()
+                # A document answer's serializer reads `found`, which has no default.
+                return base.output_model.model_construct(found=True)
 
             op = dataclasses.replace(base, handler=handler)
             monkeypatch.setitem(mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, op)

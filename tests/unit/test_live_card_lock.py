@@ -82,8 +82,8 @@ NOT_LOCKED = {
 # on a card, or passes it.
 EXEMPT = {
     "knowledge.source.worker.put": "writes at its own source's addresses only",
+    "knowledge.source.worker.put_batch": "writes at its own source's addresses only",
     "knowledge.source.worker.commit": "writes at its own source's addresses only",
-    "knowledge.source.worker.stored": "writes at its own source's addresses only",
     "knowledge.source.worker.claim": "writes at its own source's addresses only",
     "knowledge.source.remove": "retires its source's copies, which a card is not",
     "knowledge.source.exclude": "retires its source's copies, which a card is not",
@@ -222,8 +222,10 @@ def test_a_write_that_leaves_the_card_as_it_is_passes_and_any_change_is_refused(
     head = _card()
     plan = writes._plan(head, _as_stored(head), stamp)
     assert plan.author["actor"] == LIVE_CARDS_ACTOR  # the card stays its writer's
+    changed = _as_stored(head, **change)
     with pytest.raises(ValidationError) as e:
-        writes._plan(head, _as_stored(head, **change), stamp)
+        # The plan is handed the original its body sends, as `prepare_text` hands it.
+        writes._plan(head, changed, stamp, writes._fresh_original(changed))
     assert e.value.to_detail()["code"] == "LIVE_CARD_LOCKED"
     # A deleted card is no card to keep: writing its last text again is refused.
     with pytest.raises(ValidationError):

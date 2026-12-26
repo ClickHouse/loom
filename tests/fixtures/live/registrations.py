@@ -5,9 +5,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
+from server.core import environment_tier
 from server.core.datetimes import naive_utc_now_ms
 from server.live.app.reach import LiveReach
 from server.live.domain.leg_identity import ReachView
@@ -61,6 +62,20 @@ def registration(
         active_spec=active_spec,
         state=state,  # type: ignore[arg-type]
         check_ok_at=naive_utc_now_ms() if check_ok_at is _NOW else check_ok_at,
+    )
+
+
+def stored_override(tier: str = "production", deployment_tier: str = "staging") -> str:
+    """The stored form of a namespace admin's override of `tier` on a `deployment_tier`
+    deployment (a registration's `tier_override`)."""
+    return environment_tier.override_json(
+        environment_tier.TierOverride(
+            "a read-only replica",
+            "human:admin@example.com",
+            datetime(2026, 12, 1, 10, 0, tzinfo=UTC),
+            tier,
+            deployment_tier,
+        )
     )
 
 
@@ -125,6 +140,7 @@ class ScriptedReach(LiveReach):
             delegation_id=self.delegation_id,
             audience=self.audience,
             signed_in=bool(self.signed_in_subject) and self.signed_in_subject == self.person,
+            live_creator=self.live_creator,
         )
 
 
@@ -140,12 +156,13 @@ def reach(
     default: bool | None = True,
     reader: str = "",
     signed_in_subject: str | None = None,
+    live_creator: str = "",
     **verdicts: bool | None,
 ) -> ScriptedReach:
     """`subject`'s reach, by default their own token as the person `subject` names, whose
     handle the directory gives as it is spelled; `reader` is whom it reads mirrored
-    documents as, and `signed_in_subject` whose own sign-in session it is, `reader` unless
-    set."""
+    documents as, `signed_in_subject` whose own sign-in session it is, `reader` unless
+    set, and `live_creator` whose personal agent token with `live_accounts` it is."""
     return ScriptedReach(
         org=org,
         subject=subject,
@@ -157,6 +174,7 @@ def reach(
         person=subject if person is None else person,
         acting_bot=acting_bot,
         delegation_id=delegation_id,
+        live_creator=live_creator,
         verdicts=dict(verdicts),
         default=default,
     )

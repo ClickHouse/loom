@@ -11,6 +11,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     listGrants: vi.fn(),
+    listMine: vi.fn(),
     approveGrant: vi.fn(async () => ({})),
     revokeGrant: vi.fn(async () => ({})),
   };
@@ -24,12 +25,21 @@ const ROWS = [
   { subject: "viewer-me", role: "viewer", status: "active", granted_at: at, granted_by: "alice" },
 ];
 
-const signIn = (subject: string, roles: string[]) =>
-  useStore.setState({ whoami: { authenticated: true, subject, org: "dev", roles } });
+// An admin claim here is a `*` claim, which the server admits past what the token names
+// (`reads_org`).
+const signIn = (subject: string, roles: string[]) => {
+  const star = roles.includes("ADMIN");
+  useStore.setState({
+    whoami: { authenticated: true, subject, org: "dev", roles, namespaces: star ? ["*"] : undefined, reads_org: star },
+  });
+};
 
 beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api.listGrants).mockResolvedValue({ rows: ROWS } as never);
+  // list_mine is unread unless a case puts its rows in the store.
+  vi.mocked(api.listMine).mockRejectedValue(new Error("unread"));
+  useStore.setState({ myNamespaces: null });
 });
 
 describe("MembersDialog for a member who is not an admin", () => {
@@ -107,7 +117,6 @@ describe("MembersDialog for a token scoped per namespace", () => {
     expect(add).toHaveAccessibleDescription(
       "Needs admin on team. This token acts as viewer there: its own role, and any grant it acts within there, limit it.",
     );
-    useStore.setState({ myNamespaces: null });
   });
 
   it("says the server decides when the token's subject holds no grant here", async () => {
@@ -117,6 +126,49 @@ describe("MembersDialog for a token scoped per namespace", () => {
     expect(screen.getByRole("button", { name: "Add member" })).toHaveAccessibleDescription(
       "The server decides this token's access to team; it does not show here.",
     );
+  });
+});
+
+describe("MembersDialog for a flat admin claim over named namespaces", () => {
+  const flat = (subject: string) => ({
+    authenticated: true,
+    subject,
+    org: "dev",
+    roles: ["ADMIN"],
+    namespaces: ["team"],
+    reads_org: false,
+  });
+  // The row list_mine answers for a namespace the token names where its subject holds no grant.
+  const claimOnly = [{ namespace: "team", role: "jwt", status: "active", token_role: "admin" }] as never;
+  const dialog = () => <MembersDialog open onOpenChange={() => {}} org="dev" namespace="team" />;
+
+  it("offers the admin's controls where list_mine reads the claim as admin and no grant row caps it", async () => {
+    useStore.setState({ whoami: flat("dana"), myNamespaces: claimOnly });
+    render(dialog());
+    expect(await screen.findByRole("button", { name: "Approve as viewer" })).not.toHaveAttribute("aria-disabled");
+    expect(screen.getByRole("button", { name: "Add member" })).not.toHaveAttribute("aria-disabled");
+  });
+
+  it("holds them back under a grant row of its subject's, whatever list_mine read before that row", async () => {
+    // viewer-me holds a viewer grant (ROWS), which caps the claim.
+    useStore.setState({ whoami: flat("viewer-me"), myNamespaces: claimOnly });
+    render(dialog());
+    await screen.findByRole("button", { name: "Approve as viewer" });
+    const add = screen.getByRole("button", { name: "Add member" });
+    expect(add).toHaveAttribute("aria-disabled", "true");
+    expect(add).toHaveAccessibleDescription(NEEDS);
+  });
+
+  it("says its access could not be checked while list_mine is unread, not the role it needs", async () => {
+    useStore.setState({ whoami: flat("dana") });
+    render(dialog());
+    await screen.findByRole("button", { name: "Approve as viewer" });
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Add member" })).toHaveAccessibleDescription(
+        "Couldn't check your access to team.",
+      ),
+    );
+    expect(screen.getByRole("button", { name: "Add member" })).toHaveAttribute("aria-disabled", "true");
   });
 });
 

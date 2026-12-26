@@ -85,6 +85,50 @@ def test_auth_on_without_a_token_reads_no_ones_grants(
     assert _fanout().namespaces == ()
 
 
+def test_a_collection_whose_default_label_the_caller_does_not_hold_is_not_fanned_out(
+    grants: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A member's namespaces, and so its all_mine fan-out, leave out a collection the gate
+    reads as missing for its default label, as a read of it alone would; once the caller
+    reads the label's namespace, the collection is in."""
+    from server.auth import authz, namespace_labels, sharing
+    from server.core import grant_cache
+
+    held: set[str] = set()
+
+    async def tree(org: str) -> sharing.Tree:
+        return sharing.Tree(parent={"col-hr": "", "col-q3": ""})
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={"col-hr": 1, "col-q3": 1} if subject == "alice" else {})
+
+    async def no_groups(org: str, principal: str) -> list[str]:
+        return []
+
+    async def load(org: str) -> namespace_labels._OrgState:
+        return namespace_labels._state_of([{"namespace": "col-hr", "default_label": ["k"]}])
+
+    async def claims_reach(auth: Any, org: str, namespace: str, *_: Any) -> bool:
+        return namespace in held
+
+    monkeypatch.setattr(sharing, "tree", tree)
+    monkeypatch.setattr(sharing, "groups_of", no_groups)
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    monkeypatch.setattr(namespace_labels, "_load", load)
+    monkeypatch.setattr(authz, "claims_reach", claims_reach)
+    grant_cache.clear()
+    try:
+        ctx.set_current_auth(_flat("notes"))
+        assert asyncio.run(ctx.resolve_my_namespaces(ORG)) == ["notes", "col-q3"]
+        assert _fanout().namespaces == ("notes", "col-q3")
+        held.add("k")
+        ctx.set_current_auth(_flat("notes"))  # a new request: nothing kept from the last
+        assert asyncio.run(ctx.resolve_my_namespaces(ORG)) == ["notes", "col-hr", "col-q3"]
+        assert _fanout().namespaces == ("notes", "col-hr", "col-q3")
+    finally:
+        grant_cache.clear()
+
+
 def test_the_cap_keeps_private_namespaces_and_names_the_rest(
     grants: dict[str, list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
+from server.core.ifc import PERSONAL
+
 # The `role` column's Enum8 values.
 ConversationRole = Literal["user", "assistant", "system", "tool"]
 
@@ -108,6 +110,24 @@ THREAD_PUBLISH_KIND = "conversation_threads.publish"
 # under `users` the one saver its writes left on them ('-' none).
 STATE_PUBLISH_KIND = "conversation_states.publish"
 
+# Now on the Postgres clock, in whole seconds as a thread head's projection keeps them:
+# computed from the epoch, so the session's time zone does not enter it.
+HEAD_NOW_S = "to_timestamp(floor(extract(epoch FROM now())))"
+# A changed thread head's `updated_at`, the head aliased `t`: now, or a second past its
+# last write, so two writes of one head within a second never tie.
+HEAD_NEXT_S = f"GREATEST({HEAD_NOW_S}, t.updated_at + interval '1 second')"
+
+
+def thread_job_key(namespace: str, thread_id: str, user_id: str) -> str:
+    """The key a thread head's publications fold by: ASCII JSON, so its length is its
+    bytes."""
+    return json.dumps([namespace, thread_id, user_id])
+
+
+def thread_job_users(user_id: str) -> dict[str, dict[str, Any]]:
+    """A thread publication's `users`, which a user's erasure finds it by: none for '-'."""
+    return {} if user_id == "-" else {user_id: {}}
+
 
 def without_title_refused(raw_metadata: str) -> str:
     """The thread metadata as JSON without the `TITLE_REFUSED` mark; as stored when it has
@@ -129,3 +149,11 @@ def storable_title(title: str) -> str:
     """A model's title without the characters Postgres cannot store: NUL and lone
     surrogates."""
     return "".join(c for c in title if c != "\x00" and not 0xD800 <= ord(c) <= 0xDFFF)
+
+
+def label_turn(turn: dict[str, Any], recorded: bool) -> None:
+    """Label `turn`, a turn as served, `personal` when its namespace records no
+    conversations (`recorded` false): only its session's writers may read it. A turn of a
+    namespace that records them is left as it is, to read that namespace's label."""
+    if not recorded:
+        turn["audience_label"] = PERSONAL

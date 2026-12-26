@@ -47,6 +47,7 @@ async def test_remember_model_schema_and_request_keep_explicit_metadata(files: l
         assert calls[0][1]["files"] == files
         assert calls[0][1]["tags"] == ["repo:test"]
         assert calls[0][1]["source_resource_id"] == "src/app.py:8"
+        assert calls[0][1]["wait_for_verdict"] is True, "the model reads the verdict here"
         assert result["code_state"] == "unresolved"
         assert result["stored"] is True
     finally:

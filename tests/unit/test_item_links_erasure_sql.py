@@ -291,7 +291,7 @@ async def test_a_decisions_lineage_rows_leave_no_residue(tmp_path: Path) -> None
 
     for step in ("namespace", "user"):
         (tmp_path / step).mkdir()
-        ch = kept(tmp_path / step)
+        ch = kept(tmp_path / step, ddl("code_index_state"))  # the namespace step's cursor delete
         await insert(ch, "loom.item_links", rows)
         assert all(await residue(ch, step))
         if step == "user":

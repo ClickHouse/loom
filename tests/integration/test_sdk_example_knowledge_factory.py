@@ -988,7 +988,6 @@ async def test_returned_reports_the_suite_servers_branch(example: ModuleType, fi
     assert run_1["returned"] == example.evidence_of(got, None)["returned"]
 
 
-@pytest.mark.lite_zero_server_uuid  # `traced` starts a second server with the trace log on
 async def test_returned_lists_labelled_reads_when_the_trace_log_is_on(
     example: ModuleType, traced: Setup, expected: dict[str, Any]
 ) -> None:

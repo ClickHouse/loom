@@ -21,8 +21,8 @@ import {
   tokenRolesUnread,
   wieldedRoles,
 } from "./role";
-import { loadingLine, rolesUnseen, unreadLine } from "./callReason";
-import { serverDecides, type NamespaceRole } from "./namespaceRole";
+import { loadingLine, roleGap, rolesUnseen, unreadLine } from "./callReason";
+import { serverDecides, type NamespaceRole, type NamespaceRoleRead } from "./namespaceRole";
 import { andList } from "./format";
 import { WILDCARD_NAMESPACE, isPersonalCollection, roleWord } from "./namespace";
 import { isServiceSubject } from "./grantSubject";
@@ -82,9 +82,11 @@ export function hasWriterClaim(whoami: WhoAmI | null): boolean {
 
 /** The caller administers a namespace whose own grant list (`grants.list`) the screen read,
  *  rather than `namespace.list_mine`: an admin claim that reaches every namespace, or an
- *  active admin grant row. That list does not carry a scoped or delegated token's own role,
- *  which the gate checks: for such a token (`rolePerRow`) only `held`, its role there from
- *  list_mine (`roleOnNamespace`), counts. */
+ *  active admin grant row. That list does not carry the role a token holds by its claim,
+ *  which the gate checks, so `held`, its role there from list_mine (`roleOnNamespace`),
+ *  counts in its place: alone for a scoped or delegated token (`rolePerRow`), and for a flat
+ *  admin claim on a namespace the token names where its subject holds no grant row to cap
+ *  it (`claimDecides`). */
 export function holdsAdminGrant(
   whoami: WhoAmI | null,
   grant: { role: string; status?: "active" | "pending" } | undefined,
@@ -92,7 +94,34 @@ export function holdsAdminGrant(
 ): boolean {
   if (adminEverywhere(whoami)) return true;
   if (whoami && rolePerRow(whoami)) return held === "admin";
-  return grant?.role === "admin" && grant.status !== "pending";
+  if (grant?.role === "admin" && grant.status !== "pending") return true;
+  return claimDecides(whoami, grant) && held === "admin";
+}
+
+/** A flat admin claim with no grant row of its subject in the namespace's list (`grant`:
+ *  none, or list_mine's claim-only `jwt` row): the claim alone decides its role there. An
+ *  active or pending row of any role caps it, so a role list_mine read before that row
+ *  changed counts for nothing. The list answers no revoked row, which caps the claim too
+ *  (`authz.claim_cap`): there the role list_mine read stands until it is read again, and
+ *  the server refuses the call. */
+function claimDecides(whoami: WhoAmI | null, grant: { role: string } | undefined): boolean {
+  return (!grant || grant.role === "jwt") && !!whoami && !rolePerRow(whoami) && hasAdminClaim(whoami);
+}
+
+/** Why `holdsAdminGrant` cannot say yet whether a flat admin claim administers `namespace`:
+ *  its claim alone decides there (`claimDecides`) and the role it holds by it is not known
+ *  (`roleGap`: list_mine still being read or unread, or the server's to decide). Null where
+ *  a grant row or a known role decides. `name` is what the line calls the place, `approver`
+ *  who approves a request to join it. */
+export function claimGap(
+  whoami: WhoAmI | null,
+  grant: { role: string } | undefined,
+  read: NamespaceRoleRead,
+  namespace: string,
+  name: string = namespace,
+  approver?: string,
+): string | null {
+  return claimDecides(whoami, grant) ? roleGap(read, whoami, namespace, name, approver) : null;
 }
 
 /** A platform admin, or an org admin of `org`, on a server with auth on. */
@@ -220,7 +249,8 @@ export function restrictedReason(
 // The flat claims, lowercased: org and platform admin reach no more than admin here.
 export const CLAIM_RANK: Record<string, number> = { ...RANK, org_admin: RANK.admin, platform_admin: RANK.admin };
 
-/** The ops `canCallOn` answers: the card's namespace-gated verbs and its Check documents. */
+/** The ops `canCallOn` answers: the card's namespace-gated verbs, its Check documents and
+ *  its audience grants. */
 export type RowOp = Extract<
   GatedOp,
   | "knowledge.inspect"
@@ -233,6 +263,7 @@ export type RowOp = Extract<
   | "knowledge.source.sync_now"
   | "knowledge.source.set_rules"
   | "code.repo.set_documents"
+  | "code.repo.set_access"
 >;
 
 /** The fields of a `code.repos` row that `canCallOn` reads. */

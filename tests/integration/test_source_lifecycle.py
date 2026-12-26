@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from tests.integration._archived import (  # noqa: F401 — fixture reuse
     ARCHIVED_ON,
     NEW,
@@ -336,7 +337,7 @@ async def test_an_archive_field_waits_for_every_replica_and_writes_nothing(
     async def one_replica_behind(ch: Any, migration: int) -> bool | None:
         return False
 
-    monkeypatch.setattr(machines, "fleet_state", one_replica_behind)
+    monkeypatch.setattr(instances, "fleet_state", one_replica_behind)
     sent = {**at, "owner_email": OWNER, "archived_on": ARCHIVED_ON}
     r = await post(served, admin, "namespace.register", sent)
     assert r.status_code == 503, r.text[:300]

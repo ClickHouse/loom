@@ -159,6 +159,7 @@ def test_compound_question_retrieves_each_part(monkeypatch) -> None:
         observation_date: Any = None
         as_of: Any = None
         run_id: Any = None
+        reviewed_only: bool = False
 
     seen: list[str] = []
 

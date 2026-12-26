@@ -20,8 +20,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
-from server.core import keyed_hash, leases
+from server.core import instances, keyed_hash, leases
 from server.core.errors import OverloadedError, ValidationError
 from server.erasure.domain.person_hash import person_hash
 from server.knowledge.app import item_links_write, suppression
@@ -144,6 +143,7 @@ def _row(ns: str, key: str, **over: Any) -> dict[str, Any]:
         "first_seen": T0,
         "last_seen": T0,
         "version": 1,
+        "source_class": "external",
     } | over
 
 
@@ -164,6 +164,7 @@ async def test_a_key_read_serves_every_record_asked_for() -> None:
     assert all(c.params["nss"] == nss for c in ch.calls)
     assert sorted(k for c in ch.calls for k in c.params["keys"]) == keys
     assert sorted((r.namespace, r.key) for r in got) == sorted((n, k) for n in nss for k in keys)
+    assert {r.source_class for r in got} == {"external"}  # the writer's class, as stored
 
 
 async def test_a_match_key_read_bounds_the_holders_of_each_key_in_each_namespace() -> None:
@@ -303,7 +304,7 @@ class Records:
                 yield
                 self.events.append(("released", name))
 
-        monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+        monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
         monkeypatch.setattr(suppression, "suppressor", suppressor)
         monkeypatch.setattr(suppression, "entry_ids", entry_ids)
         monkeypatch.setattr(leases, "cluster_lease", cluster_lease)
@@ -405,7 +406,7 @@ async def test_a_record_of_a_person_an_erasure_keeps_out_is_refused(records: Rec
         [_person("ada", " ADA@Example.com "), _person("grace", "grace@example.com")],
         kind="person",
     )
-    assert (out.written, out.refused) == (1, {"person_excluded": 1})
+    assert (out.written, out.refused, out.refused_rows) == (1, {"person_excluded": 1}, (0,))
     assert sorted(records.rows) == ["grace"]
 
 
@@ -544,9 +545,9 @@ async def test_a_key_another_origin_owns_live_is_refused_and_a_retired_one_taken
 ) -> None:
     await records.put([_record("billing"), _record("search")], origin="stream:directory")
     records.rows["search"] = records.rows["search"] | {"state": "retired"}
-    out = await records.put([_record("billing"), _record("search")])
+    out = await records.put([_record("search"), _record("billing")])
     assert out.refused_foreign_origin == ("billing",)
-    assert out.refused == {"foreign_origin": 1}
+    assert (out.refused, out.refused_rows) == ({"foreign_origin": 1}, (1,))
     assert out.written == 1 and records.rows["search"]["origin"] == ORIGIN
     assert records.rows["billing"]["origin"] == "stream:directory"
 
@@ -554,6 +555,7 @@ async def test_a_key_another_origin_owns_live_is_refused_and_a_retired_one_taken
 async def test_a_key_given_twice_in_one_write_is_counted_once(records: Records) -> None:
     out = await records.put([_record("billing"), _record("billing", names=["Other"])])
     assert out.written == 1 and out.refused == {"duplicate_key": 1}
+    assert out.refused_rows == (1,)
     assert records.rows["billing"]["names"] == []
 
 

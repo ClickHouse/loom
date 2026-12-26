@@ -5,13 +5,24 @@ from __future__ import annotations
 
 import re
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from server.auth import alias_rows, pg_alias_rows
-from server.auth.alias_rows import LIMIT, PENDING, REMOVED, TAKEN, VERIFIED, AliasClaim, AliasRow
+from server.auth import alias_rows, aliases, pg_alias_rows
+from server.auth.alias_rows import (
+    ADMIN,
+    DIRECTORY,
+    LIMIT,
+    PENDING,
+    REMOVED,
+    TAKEN,
+    VERIFIED,
+    AliasClaim,
+    AliasRow,
+)
 from server.core import leases
 from server.core.errors import GrantBusyError, PreconditionFailedError, ValidationError
 from server.settings import settings
@@ -308,7 +319,7 @@ async def test_a_claim_writes_a_whole_row_under_the_lease(
 async def test_a_held_lease_answers_grant_busy(
     monkeypatch: pytest.MonkeyPatch, no_fleet_gate: None
 ) -> None:
-    RecordingCH(strict=False).install(monkeypatch, "server.auth.alias_rows")
+    ch = RecordingCH(strict=False).install(monkeypatch, "server.auth.alias_rows")
 
     @asynccontextmanager
     async def busy(name: str, **kw: Any) -> Any:
@@ -319,6 +330,12 @@ async def test_a_held_lease_answers_grant_busy(
     with pytest.raises(GrantBusyError) as raised:
         await alias_rows.claim("acme", "lee", "two@example.com", entered_by="op")
     assert raised.value.status_code == 503 and raised.value.extra["retry_after_s"] > 0
+    # A retirement's removal reads and writes nothing before it holds the lease.
+    ch.calls.clear()
+    picked = replace(stored("lee", "two@example.com"), origin=DIRECTORY)
+    with pytest.raises(GrantBusyError):
+        await alias_rows.remove_unchanged("acme", [picked])
+    assert ch.calls == []
 
 
 @pytest.mark.asyncio
@@ -409,6 +426,43 @@ async def test_a_removal_reaches_the_alias_of_a_person_deactivated_since(
     assert "ifNull(active" not in where and "password_hash" not in where
     assert read.params["names"] == ["lee@example.com"]
     assert [c.sql for c in ch.calls].index(read.sql) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_retirement_removes_what_stands_as_picked_under_the_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A retirement page's removal (`remove_unchanged`) reads its picks again and writes
+    under the org's alias lease, which a user erasure's alias delete holds, so neither
+    writes past the other. It writes `removed` over the alias still as picked and leaves
+    the one an admin entered again since; the write moves the org's grants watermark and
+    drops this process's alias reads of the org, as every alias write does."""
+    unchanged = replace(stored("lee", "one@example.com"), origin=DIRECTORY)
+    entered = replace(stored("lee", "two@example.com"), origin=DIRECTORY)
+    since = replace(entered, origin=ADMIN, state=PENDING, version=2)
+    ch = RecordingCH()
+    ch.on("FROM loom.person_aliases FINAL", [unchanged.__dict__, since.__dict__])
+    ch.install(monkeypatch, "server.auth.alias_rows")
+    held: list[tuple[str, int]] = []
+
+    @asynccontextmanager
+    async def lease(name: str, **kw: Any) -> Any:
+        held.append((name, len(ch.calls)))
+        yield None
+        held.append((name, len(ch.calls)))
+
+    monkeypatch.setattr(leases, "cluster_lease", lease)
+    generation = aliases.generation("acme")
+    assert await alias_rows.remove_unchanged("acme", [unchanged, entered]) == 1
+    # The re-read, the write and the watermark all run while the lease is held.
+    name = alias_rows._lease_name("acme")
+    assert held == [(name, 0), (name, 3)] and len(ch.calls) == 3
+    (written,) = ch.inserted("person_aliases")
+    assert written["version"] > unchanged.version
+    assert AliasRow.of(written) == replace(unchanged, state=REMOVED, version=written["version"])
+    (mark,) = ch.inserted("acl_versions")
+    assert (mark["org"], mark["kind"], mark["changes"]) == ("acme", "grants", 1)
+    assert aliases.generation("acme") == generation + 1
 
 
 # -- the copy into Postgres ------------------------------------------------------------------

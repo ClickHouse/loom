@@ -102,7 +102,7 @@ from loom import cli_fields, cli_output
 from loom.cli_apply import add_apply_flags
 from loom.cli_curator import _WAITING_STATES, _line, _plural, _session, _session_options
 from loom.cli_proposals import _age
-from loom.cli_reports import _given, _scope, _table
+from loom.cli_reports import _agent_word, _given, _scope, _table
 from loom.cli_skill import _refusal_status, _text
 from loom.errors import LoomError, NotAppliedError, PreconditionFailed
 
@@ -193,7 +193,7 @@ def _target_options(p: argparse.ArgumentParser, kinds: Sequence[str]) -> None:
         metavar="KEY",
         help="a memory's key or a document's source_uri; none for the namespace",
     )
-    p.add_argument("--agent", metavar="AGENT", help="for a memory: the agent that wrote it")
+    p.add_argument("--agent", metavar="AGENT", help="the memory's writer, '' for an unnamed writer")
 
 
 def _list_parser(actions: Any, family: argparse.ArgumentParser) -> None:
@@ -262,7 +262,7 @@ def _target_error(args: argparse.Namespace) -> str:
     kind = args.kind
     if kind != "namespace" and not args.key:
         return f"--kind {kind} needs a key: a memory's key, or a document's source_uri"
-    if kind == "memory" and not args.agent:
+    if kind == "memory" and args.agent is None:
         return (
             "a memory is named by its key and the agent that wrote it: add --agent (the list "
             "prints it)"
@@ -309,7 +309,7 @@ def _target_fields(args: argparse.Namespace) -> dict[str, Any]:
 def _name(args: argparse.Namespace) -> str:
     """The target as every line names it."""
     if args.kind == "memory":
-        return f"memory {_line(args.key)} (agent {_line(args.agent)})"
+        return f"memory {_line(args.key)} (agent {_agent_word(args.agent)})"
     if args.kind == "document":
         return f"document {_line(args.key)}"
     return f"namespace {_line(args.namespace)}"
@@ -364,7 +364,7 @@ def _row(item: Mapping[str, Any]) -> tuple[str, ...]:
     return (
         _line(item.get("target_kind") or "-"),
         _line(item.get("target_key") or "-"),
-        _line(item.get("agent") or "-"),
+        _agent_word(item.get("agent", "-")) if item.get("target_kind") == "memory" else "-",
         _line(_steward(item) + (f", falls to {falls}" if falls else "")),
         _line(f"{item.get('review_every_days', 0)}d"),
         _line(item.get("state") or "-"),
@@ -470,7 +470,8 @@ async def _read_content(args: argparse.Namespace, agent: Any) -> tuple[dict[str,
         shared = (read.get("user_id") or "-", read.get("session_id") or "-") == ("-", "-")
         if not (read.get("found") and read.get("agent") == args.agent and shared):
             return read, (
-                f"no live shared memory {_line(args.key)} of agent {_line(args.agent)} was read"
+                f"no live shared memory {_line(args.key)} "
+                f"of agent {_agent_word(args.agent)} was read"
             )
     else:
         read = await agent.call(DOCUMENT_OP, {"source_uri": args.key})
@@ -518,7 +519,9 @@ def _content_lines(kind: str, read: Mapping[str, Any]) -> list[str]:
     else:
         lines.append(_fact("revision", f"{read.get('revision')}, document id {read.get('doc_id')}"))
         lines.append(_fact("covers", _COVERS))
-        if partial := _partial(read.get("coverage")):
+        # An older server sends the extraction report only as `coverage`.
+        report = read["extraction"] if "extraction" in read else read.get("coverage")
+        if partial := _partial(report):
             lines.append(_fact("partial", partial))
         content = str(read.get("content") or "")
         # The hash covers the title, so the title is part of what is reviewed.
@@ -540,7 +543,11 @@ def _report_command(args: argparse.Namespace, read: Mapping[str, Any]) -> str:
     words = [*args.command.split()[:-1], "reports", "file", "--namespace", args.namespace]
     after = ["--kind", "incorrect", "--target-kind", args.kind]
     after += [*cli_output.option("--target-key", args.key), "--problem", "@-"]
-    after += [f"{name}={value}" for name, value in named.items() if value not in (None, "")]
+    after += [
+        cli_fields.token(name, str(value))
+        for name, value in named.items()
+        if name == "agent" or value not in (None, "")
+    ]
     return f"  {cli_output.printed_command(words, cli_output.session_words(args), after)}"
 
 

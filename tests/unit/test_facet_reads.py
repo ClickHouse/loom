@@ -539,7 +539,9 @@ async def test_a_chat_serves_no_value_of_a_bot_turn_under_exclude(
     first = ItemFacet("first", "SEV-1", "keyword", "first", 3, derived)
     found = [first, bot, _said("SEV-2")]
 
-    async def discussion(*_: Any) -> tuple[None, TurnMap]:
+    async def discussion(
+        _input: Any, _row: Any, _start: int, *, persons: bool
+    ) -> tuple[None, TurnMap]:
         return None, CHAT_MAP
 
     _get(monkeypatch, _row(content=CHAT, metadata=SLACK))

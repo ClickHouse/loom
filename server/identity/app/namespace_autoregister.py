@@ -88,13 +88,20 @@ _MISSING = ("", "-", "*")
 # The (org, namespace) this request's first write registered with no owner, which the
 # write's answer names (`ownerless_advisory`).
 _ownerless: ContextVar[tuple[str, str] | None] = ContextVar("ownerless_registration", default=None)
-# The census tables a read or a run writes under a name (telemetry, a query, a run's
-# ledger row with its request and response), so a writer who searched first still owns
-# the name; a name holding only these rows goes to its first writer.
-READ_TRACES: Final = REQUEST_TRACES | {"loom.agent_runs"}
-# What does not make a name of another alphabet stored (`refuse_new_name`): a request's
-# traces and an open erasure name a namespace and hold nothing in it. A live grant does
-# count: a name shared before the rule keeps taking writes and grants.
+# The census tables a read or a run leaves under a name, so a name holding only these
+# rows goes to its first writer. Every sign-up counts these; a workload trust's exchange
+# counts all but `REQUEST_TRACES`: its admin reads the run rows and the gap builds the
+# daily pass makes from misses (no op serves a miss; `knowledge.gaps.list` serves the
+# builds).
+READ_TRACES: Final = REQUEST_TRACES | {
+    "loom.agent_runs",
+    "loom.search_misses",
+    "loom.knowledge_gaps",
+}
+# What does not make a name of another alphabet stored (`refuse_new_name`): the rows a
+# read or a run leaves (`READ_TRACES`) and an open erasure: none is data a writer stored
+# under the name. A live grant does count: a name shared before the rule keeps taking
+# writes and grants.
 _NOT_STORED: Final = READ_TRACES | {"loom.erasure_requests"}
 # Seconds a refused new name stays refused before the next write reads the census again,
 # in case a build without the rule has stored rows under it since.
@@ -164,7 +171,7 @@ async def refuse_new_name(org: str, namespace: str, *, ch: Any | None = None) ->
     known = _known.get((org, namespace))
     if known is False:
         raise NewNameRefused()
-    if known or await _registered(org, namespace, ch or _client()):
+    if known or await namespace_rows.registered(org, namespace, ch=ch or _client()):
         _remember(org, namespace)
         return
     await _refuse_unstored(org, namespace, ch)
@@ -183,27 +190,6 @@ def _client() -> Any:
     from server.core.ch import get_client
 
     return get_client()
-
-
-async def _registered(org: str, namespace: str, ch: Any) -> bool:
-    """Whether a registry row of (org, namespace) exists, one another replica wrote a
-    moment ago included."""
-    from server.core import pg, pg_registry
-    from server.core.ch import sequential_reads
-
-    if pg.enabled():
-        return bool(await pg_registry.exists(org, namespace))
-    with sequential_reads():
-        found = await ch.query_one(
-            """
-            SELECT 1 AS present
-            FROM loom.namespaces
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
-    return found is not None
 
 
 def row_owner(org: str, auth: AuthInfo) -> str:
@@ -259,7 +245,7 @@ async def ensure_registered(
     try:
         ch = ch or _client()
 
-        if await _registered(org, namespace, ch):
+        if await namespace_rows.registered(org, namespace, ch=ch):
             _remember(org, namespace)
             return False
         import server.operations  # noqa: F401 — wires handlers before importing one

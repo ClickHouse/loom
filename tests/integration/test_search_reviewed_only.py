@@ -51,9 +51,8 @@ class _Space:
         return dict(answer.json())
 
     async def write(self, key: str, text: str) -> str:
-        row = await self.call(
-            "memory.set", self.writer, namespace=NS, agent="exporter", memory_key=key, value=text
-        )
+        fact = {"namespace": NS, "agent": "exporter", "memory_key": key, "value": text}
+        row = await self.call("memory.set", self.writer, **fact, wait_for_verdict=True)
         return str(row["memory_id"])
 
     async def review(self, memory_id: str, *, revoke: bool = False, by: str = "") -> None:

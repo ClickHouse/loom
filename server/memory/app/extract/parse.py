@@ -5,6 +5,7 @@ salvaging a reply the output budget cut off.
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
@@ -21,10 +22,15 @@ from server.memory.domain import temporal_confidence as _temporal_confidence
 from server.memory.domain.graph_quality import canonical_entity_text, stored_triple
 from server.memory.domain.search_text import canonicalize_verb
 
+# not a setting: the digits of a linked index sent as text: nine name any place in a reply
+_INDEX_DIGITS = 9
+
 
 def reply_payload(text: str) -> dict[str, Any]:
     """The JSON object of a model reply: the first `{` to the last `}`, the most
-    permissive reading. Raises `ExtractionError` when there is none."""
+    permissive reading. Raises `ExtractionError` when there is none, or none `json.loads`
+    reads: besides a JSON error it refuses an integer of more digits than `int` converts
+    (a plain `ValueError`) and nesting past the interpreter's limit (`RecursionError`)."""
     candidate = strip_code_fence(text)
     start = candidate.find("{")
     end = candidate.rfind("}")
@@ -32,7 +38,7 @@ def reply_payload(text: str) -> dict[str, Any]:
         raise ExtractionError(f"no JSON object in LLM response: {text[:200]!r}")
     try:
         payload: dict[str, Any] = json.loads(candidate[start : end + 1])
-    except json.JSONDecodeError as e:
+    except (ValueError, RecursionError) as e:
         raise ExtractionError(f"invalid JSON in LLM response: {e}") from e
     return payload
 
@@ -51,6 +57,19 @@ def relation_triple(
     o = str(rel.get("o", "")).strip().lower()
     stored = stored_triple(s, v, o)
     return (stored, (s, v, o)) if stored else None
+
+
+def _numeric_value(raw: Any) -> float | None:
+    """A derived operand's `numeric_value`; None, as for one that has none, when the
+    model wrote something that is not a finite number (`1e999`, `NaN`, an integer past a
+    float): a sum over it would be no number."""
+    if raw is None or str(raw).strip() == "":
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return value if math.isfinite(value) else None
 
 
 def _parse_fact_list(
@@ -104,16 +123,19 @@ def _parse_fact_list(
         raw_linked = raw.get("linked_keys", [])
         # The prompt instructs the LLM to link by integer index; the caller
         # resolves "__idx:N" against existing_memories post-parse. A digit may
-        # arrive JSON-serialized as a string ("3"), so accept that too.
+        # arrive JSON-serialized as a string ("3"), so accept that too: ASCII digits,
+        # at most the nine that name any place in the list (`str.isdigit` passes
+        # digits `int` refuses and sets no length).
         linked_keys: list[str] = []
         if isinstance(raw_linked, list):
             for lk in raw_linked[:3]:
                 if isinstance(lk, bool):
                     continue
+                digits = lk.strip() if isinstance(lk, str) else ""
                 if isinstance(lk, int):
                     linked_keys.append(f"__idx:{lk}")
-                elif isinstance(lk, str) and lk.strip().isdigit():
-                    linked_keys.append(f"__idx:{int(lk.strip())}")
+                elif digits.isascii() and digits.isdigit() and len(digits) <= _INDEX_DIGITS:
+                    linked_keys.append(f"__idx:{int(digits)}")
         raw_sources = raw.get("source_message_indices", [])
         source_message_indices: list[int] = []
         if isinstance(raw_sources, list):
@@ -121,7 +143,7 @@ def _parse_fact_list(
             for idx_raw in raw_sources[:3]:
                 try:
                     idx = int(idx_raw)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     continue
                 if idx < 0 or idx in seen_source_indices:
                     continue
@@ -190,18 +212,13 @@ def _parse_fact_list(
                 # Dropped as the writer drops it: a predicate that stems to under two.
                 if not obj or len(canonicalize_verb(pred)) < 2:
                     continue
-                nv = d.get("numeric_value")
-                try:
-                    nv = float(nv) if nv is not None and str(nv).strip() != "" else None
-                except (TypeError, ValueError):
-                    nv = None
                 occ = str(d.get("occurred_at", "")).strip() or (temporal_anchor or "")
                 derived.append(
                     {
                         "predicate": pred,
                         "object": obj[:200],
                         "category": str(d.get("category", "")).strip().lower()[:80],
-                        "numeric_value": nv,
+                        "numeric_value": _numeric_value(d.get("numeric_value")),
                         "unit": str(d.get("unit", "")).strip().lower()[:24],
                         "occurred_at": occ,
                     }
@@ -354,7 +371,7 @@ def _salvage_fact_objects(text: str) -> list[dict[str, object]] | None:
             break
         try:
             obj, end = decoder.raw_decode(candidate, i)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # as `reply_payload` reads a reply
             break
         if isinstance(obj, dict):
             objs.append(obj)

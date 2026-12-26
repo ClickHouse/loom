@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it } from "vitest";
-import { act, cleanup, render, screen } from "../test/rtl";
+import { act, cleanup, render, renderHook, screen } from "../test/rtl";
 import { useLastPageFocus } from "./useLastPageFocus";
 
 // A list of named rows with a Load more that a test finishes by hand: `finish(rows, more)`
@@ -72,6 +72,17 @@ async function pressLoadMore() {
 afterEach(cleanup);
 
 describe("useLastPageFocus", () => {
+  it("returns the same mark on every render, so a memoised callback can call it", () => {
+    const { result, rerender } = renderHook(
+      ({ loading }) => useLastPageFocus({ loading, more: true, rows: () => [], fallback: () => null }),
+      { initialProps: { loading: false } },
+    );
+    const mark = result.current;
+    rerender({ loading: true });
+    rerender({ loading: false });
+    expect(result.current).toBe(mark);
+  });
+
   it("keeps a load marked before the previous render's passive effects flush", () => {
     render(<List first={["a"]} startOnCommit />);
     expect(screen.getByRole("button", { name: "Load more" })).toHaveFocus();

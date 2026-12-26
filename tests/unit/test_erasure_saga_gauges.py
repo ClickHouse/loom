@@ -82,7 +82,7 @@ def test_a_failed_and_an_overdue_saga_each_set_their_gauge(clock: list[float]) -
     metrics_gauges.set_erasure_sagas([])
     assert set(_counts().values()) == {0} and set(_oldest().values()) == {0.0}
     # A reading no pass refreshed for an hour is not reported.
-    clock[0] += metrics_gauges._PURGE_LAG_FRESH_S + 1
+    clock[0] += metrics_gauges._LAG_FRESH_S + 1
     assert _counts() == {} and _oldest() == {}
 
 

@@ -3,7 +3,8 @@ and repository document sets its namespaces hold, as `knowledge.catalog` serves 
 the answer's token. The cards decide whether the answer runs in corpus mode
 (`corpus_of`), and a corpus answer's system block lists those of a corpus type
 (`corpus.CORPUS_CARDS`) beside the namespace's guide (`guide`) and the facet fields its
-sources declare (`facet_fields`), which also decide whether it may count by facet. The
+sources declare (`facet_fields`), which also decide whether it may count by facet. Its
+registration cards list the live operations the answer offers (`context.live_offer`). The
 reads are the answer's own and leave no receipt; a catalogue read that fails leaves the
 answer outside corpus mode, and a facet read that fails leaves it without facet counts,
 never in a wider one.

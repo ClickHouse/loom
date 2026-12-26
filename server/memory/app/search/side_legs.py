@@ -13,6 +13,7 @@ from server.core.ch import get_client
 from server.core.errors import VectorInputTooLargeError
 from server.core.vectors.private_first import each
 from server.memory.app import identity as identity_app
+from server.memory.app.search import type_check
 from server.memory.app.search.ann_entity_boosts import _ann_entity_boosts
 from server.memory.app.search.context import SearchContext, entities_for, hidden_in, identity_of
 from server.memory.app.search.scope import _retain_task_result
@@ -184,12 +185,13 @@ async def _launch_entity_summary_leg(ctx: SearchContext) -> asyncio.Task[Any] | 
     # (covers bare maintainer names named without an @). The vocabulary read is cached.
     _es_entities: list[str] = []
     # Entity summaries are namespace-wide aggregates no run wrote, so a run-scoped read does
-    # not open that leg at all; nor does `reviewed_only`, which serves memory rows alone, a
-    # hard tag filter, which a summary of rows of any tags cannot keep, or a pack
-    # (`_serve_line`), as a summary names none of the rows it restates.
+    # not open that leg at all; nor does `reviewed_only` or an entity type, which serve
+    # memory rows alone, a hard tag filter, which a summary of rows of any tags cannot keep,
+    # or a pack (`_serve_line`), as a summary names none of the rows it restates.
     if (
         input.run_id is None
         and not input.reviewed_only
+        and not type_check.asked(input)
         and hard_tag_filter(input) is None
         and input._serve_line is None
     ):
@@ -248,11 +250,16 @@ def _launch_observation_leg(ctx: SearchContext) -> asyncio.Task[Any] | None:
     embedder = ctx.embedder
     _stated_value_update = ctx.stated_value_update
     _observation_task: asyncio.Task[Any] | None = None
-    # An observation is no memory row: `reviewed_only` serves none, nor does a pack (the one
-    # search with a `_serve_line`), as it carries no stage or tags the pack could judge; the
-    # row it quotes still ranks in the fact leg. A hard tag filter rides its statement
-    # (`tag_filter`).
-    if _stated_value_update and not input.reviewed_only and input._serve_line is None:
+    # An observation is no memory row: `reviewed_only` and an entity type serve none, nor
+    # does a pack (the one search with a `_serve_line`), as it carries no stage or tags the
+    # pack could judge; the row it quotes still ranks in the fact leg. A hard tag filter
+    # rides its statement (`tag_filter`).
+    if (
+        _stated_value_update
+        and not input.reviewed_only
+        and not type_check.asked(input)
+        and input._serve_line is None
+    ):
 
         async def _observation_legs() -> list[Any]:
             async def _observation_for_ns(ns: str) -> list[SearchHit]:

@@ -809,7 +809,9 @@ async def test_an_export_counts_the_tasks_it_leaves_behind_where_they_live(
     monkeypatch.setattr(pg, "enabled", lambda: True)
     ch = _ExportCH()
     left = await instance_export._left_behind(ch, [ORG], {ORG: ["team"]})
-    assert "loom.tasks" not in ch.sent[-1]
+    # The count statement; the skills' acts are read apart (`_SKILL_ACTS`).
+    (legs,) = [s for s in ch.sent if "UNION ALL" in s]
+    assert "loom.tasks" not in legs
     assert left["rows"] == [
         {"kind": "conversations", "org": ORG, "namespace": "team", "n": 2},
         {"kind": "tasks", "org": ORG, "namespace": "team", "n": 3},
@@ -819,4 +821,5 @@ async def test_an_export_counts_the_tasks_it_leaves_behind_where_they_live(
     monkeypatch.setattr(instance_export, "_pg_counts", None)
     ch = _ExportCH()
     await instance_export._left_behind(ch, [ORG], None)
-    assert "FROM loom.tasks FINAL WHERE" in ch.sent[-1]
+    (legs,) = [s for s in ch.sent if "UNION ALL" in s]
+    assert "FROM loom.tasks FINAL WHERE" in legs

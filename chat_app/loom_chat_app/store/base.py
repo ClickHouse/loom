@@ -4,8 +4,11 @@ The admission pass (`pick_stored`) leases a `stored` turn with no order rule and
 `admitted`. The answering pass (`pick`) leases an `admitted` turn only once every earlier
 open turn of the same requester in the same thread has ended, and settles it. A row holds
 platform ids, enums, counts and times, never message, question or answer text. Beside the
-turns the store keeps a person's delegation grant and PKCE verifier, and when each private
-line last went to them.
+turns the store keeps a person's delegation grant and PKCE verifier, when each private
+line last went to them, and in `chat_app_meta` what the replicas share: the owner alerts
+sent, the periodic jobs' leases, the audience groups' counts and the public conversations
+`audience.map` lists, by key. A meta key holds conversation ids, group names, counts,
+times and reasons, never a person's name or email.
 """
 
 from __future__ import annotations
@@ -21,6 +24,14 @@ State = Literal["stored", "admitted", "running", "posted", "failed", "dead"]
 PersonVerdict = Literal["ok", "notice", "mark"]
 EventKind = Literal["mention", "direct", "follow_up", "edit", "automation"]
 Delivery = Literal["thread", "asker"]
+# The platform signals a turn records in `marks.open` before or as it places them: the
+# start mark on the question, the session status, the progress message, and the end mark
+# still to place; and the end mark a replayed turn's earlier ending left on the question.
+MarkKey = Literal["start", "status", "progress", "end", "replayed"]
+# The states a turn ends in, whose open signals the settle sweep clears.
+ENDED: tuple[State, ...] = ("posted", "failed", "dead")
+# A label a vote records: the thumbs' and the feedback dialog's.
+FeedbackValue = Literal["correct", "unsure", "wrong", "partly_correct"]
 
 # The most posts `marks.posted` keeps for one turn.
 POSTED_MAX = 32
@@ -30,6 +41,9 @@ REPLAYED = "replayed"
 # verifier for a day after a consent link last used it: a link lives an hour at most.
 PROMPT_KEEP = timedelta(days=90)
 VERIFIER_KEEP = timedelta(days=1)
+# The period of a daily job's lease (`claim_daily`): an hour under a day, so each day's
+# run starts no later than the last day's did.
+DAILY_LEASE_S = 23 * 3600
 
 
 def turn_id(platform: str, workspace: str, conversation: str, message_key: str) -> str:
@@ -75,6 +89,7 @@ class Turn(NewTurn):
     dm_message_key: str
     created_at: datetime
     updated_at: datetime
+    stop_requested_at: datetime | None  # when a Stop was first asked for, on any replica
     was: State | None = None  # the state a pick took it from
 
 
@@ -97,9 +112,20 @@ class StoreUnavailable(Exception):
     """The database cannot be reached: the caller retries and never acks."""
 
 
-def posted_item(conversation: str, key: str, kind: str, part: str) -> dict[str, str]:
-    """One entry of `marks.posted`: what a turn left in chat."""
-    return {"conversation": conversation, "key": key, "kind": kind, "part": part}
+def posted_item(conversation: str, key: str, kind: str, part: str, seq: str = "") -> dict[str, str]:
+    """One entry of `marks.posted`: what a turn left in chat, and for a message of an
+    answer posted as several its place in the set, `k/n`."""
+    item = {"conversation": conversation, "key": key, "kind": kind, "part": part}
+    return item | {"seq": seq} if seq else item
+
+
+def posted_items(turn: Turn) -> list[Mapping[str, object]]:
+    """The entries the turn's `marks.posted` holds (`posted_item`), skipping any that is
+    no object."""
+    posted = turn.marks.get("posted")
+    return (
+        [item for item in posted if isinstance(item, Mapping)] if isinstance(posted, list) else []
+    )
 
 
 class Store(Protocol):
@@ -139,10 +165,77 @@ class Store(Protocol):
     async def add_posted(self, turn_id: str, item: Mapping[str, str]) -> None:
         """Record a post in `marks.posted`: one item per key, at most `POSTED_MAX`."""
 
+    async def clear_posted(self, turn_id: str, keys: Collection[str]) -> None:
+        """Forget the posts of `keys` in `marks.posted`: they were deleted. A post recorded
+        since they were read stays recorded."""
+
+    async def record_feedback_fallback(
+        self, *, run_id: str, voter: str, platform: str, workspace: str, value: FeedbackValue
+    ) -> None:
+        """Keep a vote Loom could not record, as Loom does one per (run, voter): a later
+        vote of the voter on the run replaces it. `voter` is the platform user id; no
+        note is ever kept."""
+
     async def turn(self, turn_id: str) -> Turn | None: ...
+
+    async def claim_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> bool:
+        """Record the signal `key` in `marks.open` unless it is there; True when this call
+        recorded it, so two callers never place two of one signal. Recording, replacing
+        or dropping a signal leaves `updated_at` alone, so a dead turn keeps the time it
+        died."""
+
+    async def replace_mark(self, turn_id: str, key: MarkKey, value: Mapping[str, str]) -> None:
+        """Record `value` for the signal `key` in place of the one recorded; nothing when
+        none is, so a signal already cleared is never recorded again."""
+
+    async def drop_mark(self, turn_id: str, key: MarkKey) -> None:
+        """Forget the signal `key`: it is cleared, or nothing is left to clear."""
+
+    async def request_stop(self, turn_id: str) -> State | None:
+        """Record a Stop on an open turn, keeping the first time asked; the turn's state,
+        or None when it ended or does not exist."""
+
+    async def stops_for(self, holder: str) -> list[str]:
+        """The running turns this holder leases whose Stop was asked for."""
+
+    async def turn_by_dm(
+        self, platform: str, workspace: str, dm_conversation: str, dm_message_key: str
+    ) -> Turn | None:
+        """The turn whose answer was delivered to the asker's direct conversation as the
+        message `dm_message_key`: a reply under it there is a follow-up of that turn."""
+
+    async def open_in_session(
+        self, platform: str, workspace: str, conversation: str, thread: str, requester: str
+    ) -> Turn | None:
+        """The requester's oldest open turn whose open session status names `thread`."""
+
+    async def other_session_owner(self, turn: Turn, thread: str) -> bool:
+        """Whether another running turn's open session status names the same thread."""
+
+    async def claim_unsettled(self, *, limit: int, max_attempts: int) -> list[str]:
+        """The ids of ended turns with signals still open, at most `limit`, each counted
+        as one more settle attempt; a turn is taken 5 seconds after it ended, then after a
+        wait that starts at 10 seconds and doubles with each attempt up to 10 minutes,
+        kept in `next_attempt_at`, and one at `max_attempts` is not taken."""
+
+    async def abandon_unsettled(self, *, max_attempts: int) -> list[str]:
+        """Forget the open signals of ended turns at `max_attempts`; their ids."""
 
     async def set_request_id(self, turn_id: str, request_id: str) -> str:
         """Give the turn `request_id` unless it has one; the id the turn holds."""
+
+    async def set_delivery(
+        self,
+        turn_id: str,
+        holder: str,
+        delivery: Delivery,
+        *,
+        dm_conversation: str = "",
+        dm_message_key: str = "",
+    ) -> bool:
+        """Record where the turn's answer goes, and once it went to the asker's direct
+        conversation, where it landed; an empty `dm_*` keeps the one recorded. False
+        unless `holder` runs the turn."""
 
     async def renew(self, turn_ids: Sequence[str], holder: str, ttl_s: int) -> set[str]:
         """Extend the leases this holder still has; the ids renewed."""
@@ -150,6 +243,11 @@ class Store(Protocol):
     async def fence(self, turn_id: str, holder: str, ttl_s: int) -> bool:
         """Before a post: keep the lease, or take back a lapsed one; False when another
         replica holds a live lease."""
+
+    async def take_waiting(self, turn_id: str, holder: str, ttl_s: int) -> bool:
+        """Lease a turn that waits, `stored` or `admitted`, to `holder`; False when it
+        does not wait, as when a pick or an earlier call took it, so one caller alone
+        takes it."""
 
     async def settle(
         self,
@@ -204,11 +302,14 @@ class Store(Protocol):
         """Return lapsed leases to `stored`, or `dead` at `max_attempts`."""
 
     async def replay(self, turn_id: str) -> bool:
-        """A dead turn back to `stored` with no attempts and the reason `REPLAYED`;
-        False when none is dead."""
+        """A dead turn back to `stored` with no attempts and the reason `REPLAYED`, no
+        Stop and no settle attempts; its `marks.open` drops an end mark still to place
+        and records the `failed` mark its death left as `replayed`. False when none is
+        dead."""
 
     async def dead(self, limit: int) -> list[Turn]:
-        """Dead turns, newest first."""
+        """Dead turns, newest first: by `updated_at`, the time each died, which the
+        settle sweep's work on its signals leaves alone."""
 
     async def forget(
         self, platform: str, person: str, workspace: str | None
@@ -219,6 +320,39 @@ class Store(Protocol):
 
     async def claim_daily(self, name: str, holder: str) -> bool:
         """True for one holder per 23 hours: the replica that runs a daily job."""
+
+    async def meta_claim(self, key: str) -> bool:
+        """Write `key` unless it exists: True for exactly one of any claims made at once."""
+
+    async def meta_delete(self, keys: Collection[str]) -> None:
+        """Delete each of `keys`."""
+
+    async def meta_release(
+        self, prefix: str, keep: Collection[str] = (), *, older_than_s: float = 0
+    ) -> None:
+        """Delete every key starting with `prefix` but those in `keep`, of those last
+        written at least `older_than_s` ago."""
+
+    async def meta_lease(self, key: str, holder: str, period_s: int) -> bool:
+        """True for one holder per `period_s`: the replica that runs a periodic job."""
+
+    async def meta_renew(self, key: str, holder: str) -> bool:
+        """Start the period of the lease `holder` holds again; False once another holder
+        took it."""
+
+    async def meta_lease_held(self, key: str, period_s: int) -> bool:
+        """Whether a holder took or renewed the lease within `period_s`, so no other
+        holder may take it yet."""
+
+    async def meta_release_lease(self, key: str, holder: str) -> None:
+        """End the lease `holder` holds, so any holder may take it; a lease another
+        holder took is left alone."""
+
+    async def meta_get(self, key: str) -> str | None:
+        """The key's value; None when it is not stored."""
+
+    async def meta_put(self, key: str, value: str) -> None:
+        """Write the key's value, replacing any it held."""
 
     async def sweep(self, retention_days: int, batch: int = 1000) -> tuple[int, int, int, int]:
         """Delete turns and fallback feedback rows older than the retention, prompts older
@@ -272,3 +406,8 @@ class Store(Protocol):
 
     async def due(self) -> DueTurns:
         """The open turns due for a pass, read over the open turns only."""
+
+    async def slot_wait(self) -> float:
+        """How long, in seconds, the open turn that has waited longest for a slot has
+        waited, of the turns `expire_queued` would take: one held back by its requester's
+        earlier open turn in its thread is not waiting for a slot. 0 when none waits."""

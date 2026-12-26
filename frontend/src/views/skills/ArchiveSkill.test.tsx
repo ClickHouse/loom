@@ -38,7 +38,15 @@ describe("Archive a skill", () => {
   beforeEach(() => {
     useStore.setState({
       authed: true,
-      whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"], is_service_account: false },
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: "dev",
+        roles: ["admin"],
+        namespaces: ["*"],
+        reads_org: true,
+        is_service_account: false,
+      },
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },
       deniedNamespace: null,
       myNamespaces: null,

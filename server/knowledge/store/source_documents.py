@@ -2,23 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing, asynccontextmanager
 from typing import Any
 
-from server.core import pg
+from server.core import ch_params, label_scope, pg
 from server.core.ch import get_client, set_query_tag
+from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.live_chunks import live_chunk_sql
-from server.knowledge.domain.sealed_documents import (
-    CONTENT_FIELDS,
-    LISTED,
-    key_sql,
-    open_document,
-    open_listed,
-)
+from server.knowledge.domain.sealed_documents import CONTENT_BYTES
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.source_fields import DATE_KEY, LINK_KEY
 from server.knowledge.domain.sources import json_object
+from server.knowledge.store import document_text
 from server.knowledge.store.documents import DOCUMENT_COLUMNS, DocumentRow, _hydrate
 from server.knowledge.store.inspect import SCHEME_SQL, format_sql
 from server.knowledge.store.pg_documents import decode_row
@@ -312,12 +308,11 @@ async def list_projection(
                 "revision": revision,
             },
         )
-    # The plain list fields, and the preview and description sealed apart from the text
-    # (`LISTED`), so the text is not read.
-    plain = [c for c in (*_LIST_COLUMNS, "metadata") if c not in CONTENT_FIELDS]
-    fields = ", ".join(f"'{col}', h.row -> '{col}'" for col in (*plain, LISTED))
+    # The head's list fields, then the text ones of its version (`document_text.text_at`).
+    plain = [c for c in (*_LIST_COLUMNS, "metadata") if c not in TEXT_FIELDS]
+    fields = ", ".join(f"'{col}', h.row -> '{col}'" for col in plain)
     saved = await pg.fetchrow(
-        f"SELECT jsonb_build_object({fields}) AS row, {key_sql('h')} AS content_key "
+        f"SELECT jsonb_build_object({fields}) AS row, {_OWED} AS owed "
         "FROM loom.knowledge_heads h "
         "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3 "
         "AND NOT h.deleted AND h.row ->> 'version' = $4 AND h.revision = $5 "
@@ -331,9 +326,35 @@ async def list_projection(
     )
     if saved is None:
         return None
-    row = decode_row(open_listed(saved["row"], saved["content_key"]))
+    texts = tuple(c for c in (*_LIST_COLUMNS, "content_preview") if c in document_text.TEXT_COLUMNS)
+    text = await _text(org, namespace, source_uri, version, bool(saved["owed"]), texts)
+    if text is None:
+        return None
+    row = {**decode_row(saved["row"]), **text}
     row.update(_metadata_fields(row.pop("metadata", None)))
     return row
+
+
+# Whether the delivery of the head `h`'s version is owed, read as `pg_documents.heads` reads
+# it: one row by its primary key, `settled` never a condition of its scan.
+_OWED = (
+    "COALESCE((SELECT NOT d.settled FROM loom.knowledge_deliveries d "
+    "WHERE (d.org, d.namespace, d.source_uri, d.version) = "
+    "(h.org, h.namespace, h.source_uri, h.version)), false)"
+)
+
+
+async def _text(
+    org: str, namespace: str, source_uri: str, version: int, owed: bool, columns: tuple[str, ...]
+) -> dict[str, Any] | None:
+    """The text `columns` of the admitted head's version (`document_text.text_at`). None
+    when the read left it out: a head read as owed was published and moved on, or taken
+    back, since its read; one that owed nothing is one ClickHouse holds no row of at its
+    version, which the read leaves in place."""
+    got = await document_text.text_at(
+        org, namespace, {source_uri: (version, owed)}, columns=columns
+    )
+    return got.get(source_uri)
 
 
 def _metadata_fields(metadata: object) -> dict[str, str]:
@@ -366,12 +387,90 @@ async def chunk_candidates(
         yield rows
 
 
+# not a setting: it holds an admin's interactive link check to a short wait on every
+# deployment; a read that reaches it fails, and the check answers 503
+_LINK_READ_SECONDS = 10
+
+
+async def uris_by_link(
+    org: str, namespace: str, links: Sequence[str], *, per_link: int, tag: str = ""
+) -> list[tuple[str, str]]:
+    """`(source_uri, link)` of the documents of `namespace` whose stored source link is one
+    of `links`, at most `per_link` a link in address order, so a link many documents store
+    takes no other link's rows. `tag`, a source's `source:` tag, holds the read to that
+    source's documents, so no other source's rows take the bound. Read with no FINAL,
+    superseded versions included, so a retired document's link is found too: the caller
+    confirms each address by its head and judges the head's label and withhold. Each row is
+    read under the request's label condition over the namespace's own rows
+    (`without_shadows`): a row whose removal lapsed for the caller is not read, and no row
+    of the derived shadow is read. With no FINAL the condition judges each stored version,
+    not the head: the table is partitioned by month and no merge crosses a partition, so
+    an earlier version of a document whose newest row carries an entry it lacks stays
+    readable. That version, like a document the withhold bound leaves out, can take a row
+    of a link's bound, which the caller's `more` then counts, though the caller names
+    neither. The links are bound a part that fits one value at a time
+    (`ch_params.chunks`), a statement each."""
+    out: list[tuple[str, str]] = []
+    own = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    for part in ch_params.chunks(sorted(set(links))):
+        params: dict[str, Any] = {
+            "org": org,
+            "links": part,
+            "tag": tag,
+            "per": per_link,
+            "n": len(part) * per_link,
+        }
+        names = label_scope.namespaces_sql(own, params)
+        rows = await get_client().query_all(
+            "SELECT DISTINCT source_uri, source_link FROM loom.documents "
+            f"WHERE org = {{org:String}} AND {names} "
+            "AND source_link IN {links:Array(String)} "
+            "AND ({tag:String} = '' OR has(tags, {tag:String})) "
+            "ORDER BY source_link, source_uri LIMIT {per:UInt32} BY source_link LIMIT {n:UInt32}",
+            params=params,
+            settings={"max_execution_time": _LINK_READ_SECONDS},
+        )
+        out.extend((str(r["source_uri"]), str(r["source_link"])) for r in rows)
+    return out
+
+
+@asynccontextmanager
+async def link_copies(
+    org: str, mirror: str, links: Sequence[str], *, suffix: str = ""
+) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
+    """Stream `(namespace, source_uri, source_link)` of every copy in `mirror` whose
+    stored source link is one of `links`, by link then address, as `uris_by_link` reads
+    them but with no row bound: which copies a caller is shown is decided row by row by
+    the caller's access check, so no copy it may not read can take another's place.
+    `suffix`, the one a source stores its copies under (`mirror_uri_suffix`), holds the
+    stream to that source's copies, so another source's copies of a link are not sent.
+    The sorted links are bound a part that fits one value at a time, a statement each,
+    one after another, so the rows keep their order across the parts."""
+    sql = (
+        "SELECT DISTINCT namespace, source_uri, source_link FROM loom.documents "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "AND source_link IN {links:Array(String)} AND endsWith(source_uri, {suffix:String}) "
+        f"ORDER BY source_link, source_uri SETTINGS max_execution_time = {_LINK_READ_SECONDS} "
+        "FORMAT JSONEachRow"
+    )
+
+    async def rows() -> AsyncGenerator[dict[str, Any], None]:
+        for part in ch_params.chunks(sorted(set(links))):
+            params = {"org": org, "ns": mirror, "links": part, "suffix": suffix}
+            async with candidates(sql, params) as stream:
+                async for row in stream:
+                    yield row
+
+    async with aclosing(rows()) as stream:
+        yield stream
+
+
 async def contents(
     org: str, namespace: str, source_uri: str, version: int, revision: int
 ) -> DocumentRow | None:
     if pg.enabled():
         saved = await pg.fetchrow(
-            f"SELECT h.row, {key_sql('h')} AS content_key FROM loom.knowledge_heads h "
+            f"SELECT h.row - $7::text AS row, {_OWED} AS owed FROM loom.knowledge_heads h "
             "WHERE h.org = $1 AND h.namespace = $2 AND h.source_uri = $3 "
             "AND NOT h.deleted AND h.row ->> 'version' = $4 AND h.revision = $5 "
             "AND h.row ->> 'revision' = $6 LIMIT 1",
@@ -381,8 +480,14 @@ async def contents(
             str(version),
             revision,
             str(revision),
+            CONTENT_BYTES,
         )
-        row = decode_row(open_document(saved["row"], saved["content_key"])) if saved else None
+        text = (
+            await _text(org, namespace, source_uri, version, bool(saved["owed"]), TEXT_FIELDS)
+            if saved
+            else None
+        )
+        row = None if text is None else {**decode_row(saved["row"]), **text}
     else:
         columns = ", ".join(
             f"toString({col}) AS {col}"

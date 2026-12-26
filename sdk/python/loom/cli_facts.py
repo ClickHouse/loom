@@ -26,8 +26,11 @@ followed by `(read from NAME)`, the inverse it is stored under: `bob owns acme` 
 cell.
 
 What the server did not apply or could not read is printed on standard error, after the
-text. `--json` prints the operation's answer and nothing else; only that answer holds the
-verb as each fact was stored (`relation_stored`).
+text. So is a line for an answer that may be cut: one whose type labels ran out
+(`subject_type`, `object_type`, `neighbor_type` or `node_types` read more entities than a
+request labels), else one that names the field to raise. `--json` prints the operation's
+answer and nothing else; only that answer holds the verb as each fact was stored
+(`relation_stored`).
 
 Exit 0 when the answer was printed, an empty one included. Exit 1 when the call is
 refused or does not answer. Exit 2 when a flag or a field is refused before a request.
@@ -65,6 +68,22 @@ _HEADERS = {
     "path": ("SUBJECT", "RELATION", "OBJECT", "CO_OCCUR"),
 }
 _EMPTY = "-"
+# The line a cut answer prints on standard error: (when its type labels ran out, when it
+# reached its limit).
+_CUT = {
+    "list": (
+        "Type labels ran out, so some facts were left out: add subject, object or entity",
+        "More facts may exist: raise limit",
+    ),
+    "related": (
+        "Type labels ran out, so some neighbours were left out: name a narrower neighbor_type",
+        "More neighbours may exist: raise top_k",
+    ),
+    "traverse": (
+        "Type labels ran out, so the walk stopped early: name narrower node_types",
+        "More entities may be reachable: raise max_nodes",
+    ),
+}
 
 
 def add_parser(sub: Any) -> None:
@@ -203,6 +222,18 @@ def render_path(answer: Mapping[str, Any]) -> list[str]:
     )
 
 
+def cut_line(command: str, answer: Mapping[str, Any]) -> str:
+    """The line `command`'s answer prints when it may be cut, "" when it is whole: the
+    type labels' line when the server noted `entity_types_capped`, else the limit's."""
+    lines = _CUT.get(command)
+    if lines is None or answer.get("truncated") is not True:
+        return ""
+    degraded = answer.get("degraded")
+    noted = degraded if isinstance(degraded, list) else []
+    capped = any(": entity_types_capped" in str(entry) for entry in noted)
+    return lines[0] if capped else lines[1]
+
+
 RENDER = {
     "list": render_list,
     "related": render_related,
@@ -241,4 +272,6 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return 0
     print("\n".join(RENDER[command](answer)))
     print_notes(answer)
+    if line := cut_line(command, answer):
+        print(line, file=sys.stderr)
     return 0

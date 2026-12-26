@@ -156,9 +156,9 @@ describe("The Library's stale sections", () => {
     api.listKnowledge.mockResolvedValue({ rows: [], next_cursor: null, checked: [] });
     await userEvent.click(screen.getByRole("button", { name: "Assigned to me" }));
     await settle();
-    const empty = screen.getByText(/^Nothing here is assigned to you; set stewards with/);
-    expect(empty).toHaveTextContent("Nothing here is assigned to you; set stewards with Stewardship…");
-    expect(within(empty).getByRole("button", { name: "Stewardship…" })).toBeInTheDocument();
+    const empty = screen.getByText(/^Nothing is assigned to you/);
+    expect(empty).toHaveTextContent("Nothing is assigned to you. Open Owners & review dates…");
+    expect(within(empty).getByRole("button", { name: "Owners & review dates…" })).toBeInTheDocument();
   });
 
   it("says no library is empty while the read after a filter is turned off is out", async () => {

@@ -185,6 +185,7 @@ async def read_once(
             src.namespace,
             src.name,
             deadline=opts.deadline,
+            live_read=True,
             expected_source_id=src.source_id,
         )
 

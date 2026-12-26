@@ -423,14 +423,13 @@ def _reconciled_option(
     # read right, the option list was not. Deterministic; see the module.
     from server.memory.domain.ask_option_guard import reconcile_unoffered_claim
 
+    # No line below prints a word the answer drew from the pool.
     rec = reconcile_unoffered_claim(text, question)
     if rec.corrected:
         logger.info(
-            "memory.ask: option letter %s → %s (answer named %r as unoffered; the "
-            "option list offers it)",
+            "memory.ask: option letter %s → %s (the answer called an offered option unoffered)",
             rec.from_letter,
             rec.to_letter,
-            rec.named,
         )
         text = rec.text
     else:
@@ -439,9 +438,8 @@ def _reconciled_option(
         rem = reconcile_missing_letter(text, question)
         if rem.corrected:
             logger.info(
-                "memory.ask: option letter set to %s (the answer named %r without a letter)",
+                "memory.ask: option letter set to %s (the answer named it without a letter)",
                 rem.to_letter,
-                rem.named,
             )
             text = rem.text
     if not structured_mode:
@@ -466,7 +464,10 @@ def _reconciled_option(
         vc = verify_comparison(text, question)
         if vc.changed:
             logger.info(
-                "memory.ask: comparison → %s (%s: %s)", vc.letter, vc.comparative, vc.values
+                "memory.ask: comparison → %s (%s, %d value(s))",
+                vc.letter,
+                vc.comparative,
+                len(vc.values or {}),
             )
             text = vc.text
 
@@ -476,7 +477,7 @@ def _reconciled_option(
 
         va = verify_arithmetic(text, question)
         if va.changed:
-            logger.info("memory.ask: arithmetic → %s (%s)", va.letter, va.detail)
+            logger.info("memory.ask: arithmetic → %s", va.letter)
             text = va.text
 
         # Place-description options: the
@@ -486,7 +487,7 @@ def _reconciled_option(
 
         vloc = verify_entity_location(text, question, memories)
         if vloc.corrected:
-            logger.info("memory.ask: entity location per the pool (%s)", vloc.named)
+            logger.info("memory.ask: option letter set by the entity location the pool states")
             text = vloc.text
         text = _reconcile_option_letters(text, question)
     return text
@@ -710,26 +711,25 @@ def _reconcile_option_letters(text: str, question: str) -> str:
         verify_relative_date_option,
     )
 
+    # No line below prints a word the answer drew from the pool.
     vr = verify_relative_date_option(text, question)
     if vr.corrected:
         logger.info(
-            "memory.ask: option letter %s → %s (the stated date resolves to %r)",
+            "memory.ask: option letter %s → %s (the stated date resolves to it)",
             vr.from_letter,
             vr.to_letter,
-            vr.named,
         )
         text = vr.text
     nm = lead_with_needed_figure(text, question)
     if nm.corrected:
-        logger.info("memory.ask: 'need N more' answer now leads with %s", nm.named)
+        logger.info("memory.ask: 'need N more' answer now leads with its figure")
         text = nm.text
     rp = reconcile_place_options(text, question)
     if rp.corrected:
         logger.info(
-            "memory.ask: option letter %s → %s (place %r per the PLACES line)",
+            "memory.ask: option letter %s → %s (per the PLACES line)",
             rp.from_letter,
             rp.to_letter,
-            rp.named,
         )
     return rp.text
 

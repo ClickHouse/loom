@@ -190,6 +190,7 @@ def test_a_star_agent_clear_leaves_only_the_locked_identity(
 
     for agent, key in (("a", "deploy_window"), ("b", "deploy_window"), ("b", "oncall")):
         body = ident(agent, memory_key=key, value=f"{agent} {key}", memory_type="semantic")
+        body["wait_for_verdict"] = True  # the clear below counts the vectors it retires
         r = _post(writer, "memory.set", {**body, "classify": False})
         assert r.status_code == 200, r.text
     r = _post(

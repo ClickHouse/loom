@@ -43,6 +43,7 @@ _BASES = (
     "chunk_leg",
     "lexical_fallback",
     "key_match",
+    "replaced_facts",
     "anchor_pool.tag_filters",
     "digest_descent",
     "memory_repo.reads",
@@ -65,6 +66,8 @@ _BASES = (
     "served_excerpts",
     "review_queue",
     "undecided_pr_decisions",
+    "deep_evidence",
+    "source_bodies",
 )
 
 

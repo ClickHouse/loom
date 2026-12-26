@@ -32,6 +32,7 @@ import {
   type FailedCounts,
   type FailureClass,
   type KnowledgeSource,
+  type KnowledgeSourceProgress,
   type KnowledgeSourceRate,
   type SyncBadge,
   type SyncProbe,
@@ -39,6 +40,7 @@ import {
 import { breakerLine } from "../../lib/liveSources";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { hasOrgAdminClaim, hasPlatformAdminClaim } from "../../lib/role";
+import { progressWords } from "../../lib/sourceColumns";
 import {
   breakerCell,
   DETAIL_CUT,
@@ -100,6 +102,10 @@ interface SyncedRow {
    *  the next try; null for any other status and for an older server's row. */
   badge: SyncBadge | null;
   lastSynced: string | null;
+  /** When its first complete listing ended; null before one, or when the answer has none. */
+  firstComplete: string | null;
+  /** How far its current listing has come; null or absent when the answer has none. */
+  progress: KnowledgeSourceProgress | null | undefined;
   /** Seconds since its last successful pass; null when the answer has none. */
   ageS: number | null;
   boundS: number | null;
@@ -122,12 +128,12 @@ interface LiveRow {
 }
 
 /**
- * Health → Sources: every source's state, last sync, success age against its bound, rate,
- * failed items and last probe, with the totals of the caller's scope, and each live source's
- * breaker and outcomes. An org or platform admin reads the org's pages
- * (`knowledge.source.list_org`), which a State filter narrows; a namespace admin, or an org
- * admin the server refuses, reads each namespace they administer. Both refresh every 30 s
- * while the tab is shown.
+ * Health → Sources: every source's state, last sync, first complete listing, listing
+ * progress, success age against its bound, rate, failed items and last probe, with the
+ * totals of the caller's scope, and each live source's breaker and outcomes. An org or
+ * platform admin reads the org's pages (`knowledge.source.list_org`), which a State filter
+ * narrows; a namespace admin, or an org admin the server refuses, reads each namespace they
+ * administer. Both refresh every 30 s while the tab is shown.
  */
 export function HealthSources() {
   const { org } = useIdentity();
@@ -320,6 +326,8 @@ const fromOrgRow = (r: OrgSourcePage["sources"][number]): SyncedRow => ({
         })
       : null,
   lastSynced: r.last_synced_at,
+  firstComplete: r.first_full_at || null,
+  progress: r.progress,
   ageS: r.last_success_age_s ?? null,
   boundS: r.lag_bound_s,
   rate: r.rate,
@@ -521,7 +529,7 @@ async function readNamespace(
 // `PASSED_STATUSES`, which a unit test holds this set equal to.
 const PASSED_STATUSES = new Set(["", "ok", "provider_removed", "upstream_budget_unavailable", "dependency_hold"]);
 
-type NamespaceEntry = Pick<KnowledgeSource, "name" | "kind" | "sync"> & {
+type NamespaceEntry = Pick<KnowledgeSource, "name" | "kind" | "sync" | "progress"> & {
   rate?: KnowledgeSourceRate | null;
 };
 
@@ -550,6 +558,8 @@ function fromNamespace(
       detail: s.sync.error,
       badge: badgeShown(s.sync.status) ? syncBadge(s.sync) : null,
       lastSynced: s.sync.last_synced_at || null,
+      firstComplete: s.sync.first_full_at || null,
+      progress: s.progress,
       ageS: s.sync.last_success_age_s ?? null,
       boundS: s.sync.lag_bound_s ?? null,
       rate: s.rate,
@@ -759,6 +769,14 @@ function SyncedTable({
             overflowMode: "wrap",
           },
           { label: r.lastSynced ? <ListTime time={r.lastSynced} quiet /> : <span className="text-xs">never</span> },
+          {
+            label: r.firstComplete ? (
+              <ListTime time={r.firstComplete} quiet />
+            ) : (
+              <span className="text-xs">{ABSENT}</span>
+            ),
+          },
+          { label: <span className="text-xs tabular-nums">{progressWords(r.progress)}</span>, overflowMode: "wrap" },
           {
             label: (
               <span className="text-xs tabular-nums">

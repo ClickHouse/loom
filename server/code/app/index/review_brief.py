@@ -5,15 +5,15 @@ diff, assembled ONCE from the code plane's own ops and stored as canonical JSON 
 stores it; the ingest step that writes the PR's context pack builds it for every newly
 merged PR.
 
-The brief extends the pack, it does not replace it: same trigger (a merge
-subject naming `#N`), same inputs (the PR's changed paths, the diff on the
-mirror, the namespace head), the same QA gating (a restricted tracker namespace
-never feeds a row cached under a code namespace). The pack is prose for a
-model; the brief is the same ground as sectioned facts, each with a
-verdict — the measured rule on the consumer side is "facts as decisions,
-not lead lists", so a section says `uncovered` / `randomized` /
-`regressions` / `test_only` and shows the rows behind it, never a list of
-things to go and look at.
+The brief extends the pack, it does not replace it: same trigger (a merge subject naming
+`#N`), same inputs (the PR's changed paths, the diff on the mirror, the namespace head),
+the same QA gating (a restricted tracker namespace never feeds a row cached under a code
+namespace, and a brief that read a tracker binding on Loom's store, which answers each
+caller from its own reach, is served and not stored, so the ingest builds none). The pack
+is prose for a model; the brief is the same ground as sectioned facts, each with a
+verdict — the measured rule on the consumer side is "facts as decisions, not lead lists",
+so a section says `uncovered` / `randomized` / `regressions` / `test_only` and shows the
+rows behind it, never a list of things to go and look at.
 
 Sections, each `{status, verdict, epistemic, causes, rows, rows_total,
 tokens, truncated}`:
@@ -131,6 +131,9 @@ NOT_BUILT = "not_built"  # a reserved section (do_not_flag)
 FAILED = "failed"  # the op raised; the brief fails open to absence
 NOT_BOUND = "not_bound"  # qa: no tracker namespace bound to this code namespace
 RESTRICTED = "restricted"  # qa: bound namespace is restricted; never cached here
+# qa: rows of the caller's own reach (a binding on Loom's store): served as `served` or
+# `empty`, and the read keeps the brief unstored
+CALLER = "caller"
 
 # Per-PR read caps: the brief is built once, but on the ingest path it sits
 # between a merge and the watermark advance, so every fan-out is bounded.

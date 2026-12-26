@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -24,7 +24,11 @@ import { ListTime } from "../components/ui/ListTime";
 import { ToastViewport } from "../components/Toast";
 import { SourceDetailsDialog } from "./SourceDetailsDialog";
 import { ADVICE_UNREAD } from "./sourceDetail/Contract";
-import { PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
+import { FIRST_COMPLETE, LAST_COMPLETE, PRIVATE_TEAM_LABEL } from "./sourceDetail/Coverage";
+import ARCHIVE_FIXTURE from "./archiveImport.fixture.json";
+import { POLL_MS } from "./sourceDetail/ArchiveImportJob";
+import type { KnowledgeSourceArchiveImport } from "../lib/archiveImport";
+import { renderAsRoles, ROLE_NAMESPACE, type TestRole } from "../test/renderAsRoles";
 
 /** A reader of the place: no standing on any source. */
 const READER: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
@@ -118,8 +122,7 @@ describe("SourceDetailsDialog", () => {
         "Participants: unavailable. Add the scope meeting:read:list_past_participants:admin to the Zoom app and rotate the credential.",
       ),
     ).toBeInTheDocument();
-    expect(screen.getByText("Recording links")).toBeInTheDocument();
-    expect(screen.getByText("Off")).toBeInTheDocument();
+    expect(screen.getByText("Recording links").nextElementSibling).toHaveTextContent(/^Off$/);
   });
 
   it("says how many of a source's transcripts place each turn in time, and nothing for none", async () => {
@@ -371,7 +374,7 @@ describe("SourceDetailsDialog", () => {
     expect(await screen.findByText("The documents are not available to you.")).toBeInTheDocument();
     expect(screen.getAllByText("Not available to you")).toHaveLength(3);
     expect(screen.queryByText("Never synced")).toBeNull();
-    expect(screen.queryByText("No document yet.")).toBeNull();
+    expect(screen.queryByText("No document is served now.")).toBeNull();
   });
 
   it("shows a crawl source's withheld details as not available, not as never synced", async () => {
@@ -757,15 +760,15 @@ describe("SourceDetailsDialog", () => {
     const row = (await screen.findByText("acme/api")).closest("li") as HTMLElement;
     expect(row).toHaveTextContent("acme/api: Read; 12 copies, 5 of them pull requests");
     expect(
-      within(row).getByText("Reading the earlier pull requests over the next passes (listed from 2026-03-01 on)."),
+      within(row).getByText("Reading the earlier pull requests over the next passes (listed up to 2026-03-01 so far)."),
     ).toBeInTheDocument();
   });
 
-  it("shows a recording source's config, which answers no items", async () => {
+  it("shows a recording source's config, which answers no items, and who reads its copies", async () => {
     vi.mocked(api.inspectKnowledgeSource).mockResolvedValueOnce({
       ...DETAIL,
       kind: "recording",
-      config: { provider: "zoom", ids: ["123456789"] },
+      config: { provider: "zoom", ids: ["123456789"], audience: "participants" },
       items: [],
       include: [],
     });
@@ -780,8 +783,10 @@ describe("SourceDetailsDialog", () => {
         onClose={() => {}}
       />,
     );
-    expect(await screen.findByText("123456789")).toBeInTheDocument();
-    expect(screen.getByText("zoom")).toBeInTheDocument();
+    expect(await screen.findByText("Listed meetings: 123456789")).toBeInTheDocument();
+    expect(screen.getByText("Who reads the copies", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+      "Only attendees",
+    );
   });
 
   const TOKEN =
@@ -1144,7 +1149,7 @@ describe("SourceDetailsDialog", () => {
       sync: { ...OWNED.sync, status: "", last_synced_at: "" },
     });
     collection();
-    await screen.findByText("No document yet.");
+    await screen.findByText("No document is served now.");
     expect(rowLines("Permissions")).toEqual([
       "Not listed yet. Nobody can read the copies until the first sync completes.",
     ]);
@@ -1990,6 +1995,22 @@ describe("a source's exclusion list", () => {
     expect(within(row("Reads")).getByRole("button", { name: "Show 3 more" })).toBeInTheDocument();
   });
 
+  // Fails when a table or push source's details hide that its documents are derived or
+  // that it notifies its owner on erasure, show the webhook's id, or show either row for a
+  // card that holds neither (a viewer is answered no owner webhook).
+  it("an assigned source's details say whether it is derived and notifies its owner", async () => {
+    const { baseElement } = open({ ...ASSIGNED, reader: "push", card: { derived: true, owner_webhook: "wh-7" } });
+    await section("Excluded");
+    expect(row("Derived")).toHaveTextContent("Rows are produced from Loom reads; each declares what it came from.");
+    expect(row("Erasure notice")).toHaveTextContent("Notifies its owner on erasure.");
+    expect(baseElement).not.toHaveTextContent("wh-7");
+    cleanup();
+    open({ ...ASSIGNED, reader: "push", card: { derived: false, owner_webhook: null } });
+    await section("Excluded");
+    expect(screen.queryByText("Derived", { selector: "dt" })).toBeNull();
+    expect(screen.queryByText("Erasure notice", { selector: "dt" })).toBeNull();
+  });
+
   // Fails when an assigned source's details list no way to its documents where the page
   // lists them, offer one where it does not, or call the page before the dialog closed.
   it("an assigned source sends its reader to the Library", async () => {
@@ -2379,20 +2400,50 @@ describe("the details' sections by role", () => {
     expect(sectionHeadings()).toEqual(["Overview", "Coverage"]);
     for (const name of ["Overview", "Coverage"]) expect(screen.getByRole("region", { name })).toBeInTheDocument();
     const coverage = screen.getByRole("region", { name: "Coverage" });
-    // A server without the field sends no progress.
+    // A server without the fields sends no progress and no complete listing.
     expect(within(coverage).getByText("Progress", { selector: "dt" }).nextElementSibling).toHaveTextContent("—");
+    expect(within(coverage).queryByText(FIRST_COMPLETE)).toBeNull();
+    expect(within(coverage).queryByText(LAST_COMPLETE)).toBeNull();
     expect(within(coverage).queryByRole("button")).toBeNull();
     // The documents stay in Overview.
     expect(within(screen.getByRole("region", { name: "Overview" })).getByText("Runbook")).toBeInTheDocument();
     expect(await axeViolations(baseElement)).toEqual([]);
   });
 
+  // Fails when a source still backfilling shows a complete listing, or a reader is not
+  // shown how far its listing has come and at what rate.
+  it("a backfilling source shows its progress and no complete listing yet", async () => {
+    open(READER, {
+      progress: {
+        engine: "table",
+        documents_done: 40,
+        documents_total_estimate: 120000,
+        rate_per_hour: 1210,
+        listing_ended_at: "",
+      },
+      sync: { ...DETAIL.sync, first_full_at: "", last_full_at: "" },
+    });
+    await screen.findByRole("heading", { name: "Overview" });
+    const coverage = screen.getByRole("region", { name: "Coverage" });
+    expect(within(coverage).getByText("Progress", { selector: "dt" }).nextElementSibling).toHaveTextContent(
+      "40 of ~120,000 documents so far · 1,210/h",
+    );
+    expect(within(coverage).queryByText(FIRST_COMPLETE)).toBeNull();
+    expect(within(coverage).queryByText(LAST_COMPLETE)).toBeNull();
+  });
+
   // Fails when a section leaves its place in the order, or an empty section says nothing.
   it("an admin sees every section in order, each saying when it has nothing yet", async () => {
-    const { baseElement } = open(ADMIN, { progress: { summary: "1,200 of 3,000 files read" } });
+    const { baseElement } = open(ADMIN, {
+      progress: { engine: "native", documents_done: 1200, documents_total_estimate: 3000, listing_ended_at: "" },
+      sync: { ...DETAIL.sync, first_full_at: "2026-02-01T08:00:00+00:00", last_full_at: "2026-03-01T12:30:00+00:00" },
+    });
     await screen.findByRole("heading", { name: "Overview" });
     expect(sectionHeadings()).toEqual(["Overview", "Coverage", "Contract", "Access", "Content", "Jobs"]);
-    expect(screen.getByRole("region", { name: "Coverage" })).toHaveTextContent("1,200 of 3,000 files read");
+    const coverage = screen.getByRole("region", { name: "Coverage" });
+    expect(coverage).toHaveTextContent("1,200 of ~3,000 documents so far");
+    expect(coverage).toHaveTextContent("First complete listing");
+    expect(coverage).toHaveTextContent("Last complete listing");
     expect(screen.getByRole("region", { name: "Contract" })).toHaveTextContent(
       "No contract details for this source yet.",
     );
@@ -2537,5 +2588,83 @@ describe("the details' sections by role", () => {
     const coverage = await screen.findByRole("region", { name: "Coverage" });
     expect(coverage).toHaveTextContent("Backfill to profile version 3 under way");
     expect(screen.queryByRole("region", { name: "Jobs" })).toBeNull();
+  });
+});
+
+describe("the Jobs section's history import", () => {
+  afterEach(() => vi.useRealTimers());
+  const RUNNING = ARCHIVE_FIXTURE.jobs.running.inspect as KnowledgeSourceArchiveImport;
+  const SLACK: KnowledgeSourceDetail = { ...DETAIL, name: ARCHIVE_FIXTURE.source, kind: "slack", channels: [] };
+  const callerOf = (role: TestRole): SourceCaller => ({
+    subject: `${role}@example.com`,
+    admin: role === "admin",
+    writer: role !== "viewer",
+    platformAdmin: false,
+    closed: false,
+  });
+
+  // Fails when a viewer or a writer sees the Jobs section, a job or a control that stops or
+  // undoes one, or an admin does not see the source's job.
+  it("shows the job and its controls to a namespace admin alone", async () => {
+    for (const role of ["viewer", "writer", "admin"] as const) {
+      // Inspect answers a source's jobs to its namespace's admins, and [] to anyone else.
+      vi.mocked(api.inspectKnowledgeSource).mockResolvedValue({
+        ...SLACK,
+        archive_imports: role === "admin" ? [RUNNING] : [],
+      });
+      await renderAsRoles(
+        () => (
+          <SourceDetailsDialog
+            org="dev"
+            namespace={ROLE_NAMESPACE}
+            name={SLACK.name}
+            noun="namespace"
+            caller={callerOf(role)}
+            onChanged={() => {}}
+            onClose={() => {}}
+          />
+        ),
+        [role],
+        async (_role, view) => {
+          await view.findByRole("heading", { name: "Overview" });
+          const job = view.queryByRole("group", { name: `History import of ${SLACK.name}` });
+          if (role === "admin") {
+            expect(view.getByRole("region", { name: "Jobs" })).toContainElement(job);
+            expect(view.getByRole("button", { name: "Stop import" })).toBeInTheDocument();
+            return;
+          }
+          expect(view.queryByRole("region", { name: "Jobs" }), role).toBeNull();
+          expect(job, role).toBeNull();
+          expect(view.queryByRole("button", { name: /^(Stop import|Undo import)$/ }), role).toBeNull();
+        },
+      );
+    }
+  });
+
+  // Fails when a read of the details that failed once, such as a poll during a deploy,
+  // leaves its alert after a later read succeeds.
+  it("clears a failed read's alert once a later read of the details succeeds", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(api.inspectKnowledgeSource)
+      .mockClear()
+      .mockResolvedValue({ ...SLACK, archive_imports: [RUNNING] });
+    render(
+      <SourceDetailsDialog
+        org="dev"
+        namespace={ROLE_NAMESPACE}
+        name={SLACK.name}
+        noun="namespace"
+        caller={callerOf("admin")}
+        onChanged={() => {}}
+        onClose={() => {}}
+      />,
+    );
+    await screen.findByRole("group", { name: `History import of ${SLACK.name}` });
+    vi.mocked(api.inspectKnowledgeSource).mockRejectedValueOnce(new ApiError({ status: 503, code: "OVERLOADED" }));
+    await act(async () => void vi.advanceTimersByTime(POLL_MS));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await act(async () => void vi.advanceTimersByTime(POLL_MS));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(api.inspectKnowledgeSource).toHaveBeenCalledTimes(3);
   });
 });

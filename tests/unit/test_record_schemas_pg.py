@@ -561,7 +561,7 @@ def test_an_export_counts_the_record_schemas_in_postgres(
     monkeypatch.setattr(pg_sources, "to_register", no_rows)
     fake_pg.on("loom.record_schemas", [{"org": ORG, "namespace": NS, "n": 3}])
     ch = RecordingCH(strict=False).on(
-        "SELECT * FROM (", [{"kind": "shared", "org": ORG, "namespace": NS, "n": 1}]
+        "UNION ALL", [{"kind": "shared", "org": ORG, "namespace": NS, "n": 1}]
     )
 
     found = asyncio.run(instance_export._left_behind(ch, [ORG], {ORG: [NS]}))

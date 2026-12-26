@@ -21,7 +21,7 @@ def test_the_web_pods_switch_every_compiler_tier_off() -> None:
     helm_compiler_tiers.main()
 
 
-@needs_helm
+@pytest.mark.skipif(not shutil.which("helm"), reason="needs helm (CI's unit runners carry it)")
 def test_a_tier_switch_the_chart_does_not_name_fails_the_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

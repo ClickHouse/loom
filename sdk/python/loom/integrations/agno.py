@@ -20,6 +20,7 @@ except ImportError:
 
 from loom import Agent, SyncAgent
 from loom.errors import LoomError
+from loom.integrations._outside import write_from_outside
 from loom.integrations._session_protection import _CallbackProtection
 from loom.session_protection import automatic_roots
 
@@ -35,11 +36,13 @@ def _unsupported(*args: Any, **kwargs: Any) -> Any:
 
 
 class LoomMemoryDb(BaseDb):
-    """Agno 3.2 memory methods for one bound user and store.
+    """Agno user-memory methods for one bound user and store.
 
     Give a MemoryManager this database, rather than making it the Agent's session
     database. UserMemory values are episodic Loom rows so native identifiers and
-    metadata survive without fact extraction or semantic duplicate merging.
+    metadata survive without fact extraction or semantic duplicate merging. A write
+    refused because the agent's run read nothing in Loom and it declares nothing goes
+    once more with ``labels=[]``.
 
     Use one database per conversation's application-owned logical session
     family. Constructor and callback contributors remain bound after client
@@ -126,7 +129,8 @@ class LoomMemoryDb(BaseDb):
         data["updated_at"] = (
             data["updated_at"] if preserve_updated_at and data["updated_at"] is not None else now
         )
-        self._call(
+        write_from_outside(
+            self._call,
             "memory.set",
             memory_key=self._key(memory.memory_id),
             value=json.dumps(data),
@@ -263,6 +267,7 @@ class LoomMemoryDb(BaseDb):
     get_trace = _unsupported
     get_trace_stats = _unsupported
     get_traces = _unsupported
+    record_source_read = _unsupported
     rename_eval_run = _unsupported
     rename_session = _unsupported
     upsert_knowledge_content = _unsupported

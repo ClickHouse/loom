@@ -78,7 +78,8 @@ async def test_without_the_capability_a_listed_document_is_withheld(
     assert _puts(server) == ["a", "c", "d"] and sorted(server.copies) == ["a", "c", "d"]
     assert all("access" not in put for put in server.sent("put"))
     counts = {**_NO_COUNTS, "listed": 4, "uploaded": 3, "withheld_n1": 1}
-    assert report.counts == counts and server.commits[-1]["counts"] == counts
+    assert report.counts == counts
+    assert server.commits[-1]["counts"] == {**counts, "pages": 2, "passed": 4}
     assert (report.outcome, report.listing, report.error) == ("done", "complete", "")
 
 
@@ -133,7 +134,8 @@ async def test_access_missing_is_counted() -> None:
     assert _puts(server) == ["a", "b", "c", "d"] and "access" not in server.sent("put")[1]
     assert sorted(server.copies) == ["a", "c", "d"]
     counts = {**_NO_COUNTS, "listed": 4, "uploaded": 3, "access_missing": 1}
-    assert report.counts == counts and server.commits[-1]["counts"] == counts
+    assert report.counts == counts
+    assert server.commits[-1]["counts"] == {**counts, "pages": 2, "passed": 4}
     assert (report.outcome, report.listing, report.error) == ("done", "complete", "")
 
 

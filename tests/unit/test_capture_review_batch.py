@@ -155,7 +155,7 @@ async def test_the_extraction_marks_its_write_and_counts_each_dropped_text(
         lambda org, ns, stage, reason, **kw: dropped.append((stage, reason, kw["item"])),
     )
     state = WorkflowState(org="o", namespace="n", agent="a", session_id="s1", propose=propose)
-    await pipeline._write_entries(state, [_entry("deploy_day", _KEPT)], {})
+    await pipeline._write_entries(state, [_entry("deploy_day", _KEPT)])
 
     assert [(b._propose, b._extracted) for b in sent] == [(propose, True)]
     assert state.refused == [{"memory_key": "standup_time", "verdict": REJECTED_BEFORE}]

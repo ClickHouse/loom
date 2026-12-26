@@ -16,6 +16,7 @@ require_relative "retry_policy"
 require_relative "operations"
 require_relative "pagination"
 require_relative "generated/errors"
+require_relative "refusals"
 require_relative "generated/ops"
 require_relative "not_applied"
 
@@ -127,8 +128,8 @@ module ClickHouse
       # declaration without a store each raise ArgumentError.
       #
       # +require_write_labels+ true (nil reads ClickHouse::Loom.configure's value, false by
-      # default) sends an op that stores content (Generated::STORES_CONTENT: memory.set,
-      # memory.pin, knowledge.upsert) only once ops.capabilities reads write_labels
+      # default) sends an op that stores content (Generated::STORES_CONTENT, the writes
+      # that compute a label) only once ops.capabilities reads write_labels
       # "enforced". Until then such a call raises NotAppliedError (fields ["write_labels"],
       # stored false) and sends nothing. "enforced" is kept for the client's life and
       # "pending" for WRITE_LABELS_PENDING_S seconds.
@@ -533,6 +534,8 @@ module ClickHouse
       def reauthenticate?(response, error, state)
         return false unless @token_provider && response.code.to_i == 401
         return false if state[:bearer].to_s.empty? || state[:reauthed]
+        # A consent only the person gives: no fresh token passes it.
+        return false if error.is_a?(DelegationRequired)
 
         state[:reauthed] = true
         state[:refused] = state[:bearer]
@@ -629,6 +632,8 @@ module ClickHouse
         status = response.code.to_i
         return wait_out_rate_limit(response, state) if status == 429
         return false unless policy.statuses.include?(status) && !NEVER_RETRIED.key?(error.code)
+        # A consent only the person gives: no resend passes it.
+        return false if error.is_a?(DelegationRequired)
         # Only the server's configuration class stops a resend; retryable false alone does
         # not (an INTERNAL_ERROR on an idempotent op is worth one).
         return false if error.detail["category"] == "configuration"

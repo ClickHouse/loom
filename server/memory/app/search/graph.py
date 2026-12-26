@@ -9,6 +9,7 @@ from typing import Any
 
 from server.core.ch import get_client
 from server.core.error_summary import error_summary
+from server.memory.app import graph_support
 from server.memory.app import identity as identity_app
 from server.memory.app.search.context import SearchContext, entities_for, identity_of
 from server.memory.app.search.scope import _SearchRun
@@ -51,12 +52,16 @@ async def _run_graph_expansion(ctx: SearchContext) -> None:
     """Graph mode: pre-expand query entities 1-hop via loom.entity_edges
     before the cosine search; the expanded set feeds vector_search as a
     graph-overlap boost. Per namespace (edges are namespace-local).
-    Fail-open: an empty expansion degrades to entity-boosted semantic."""
+    Fail-open: an empty expansion degrades to entity-boosted semantic. A namespace whose
+    graph the request reads none of (`graph_support.withheld`) is neither walked nor in
+    the scope of another's walk."""
     input = ctx.input
     if input.search_mode != "graph":
         return
 
     _ch = get_client()
+    withheld = await graph_support.withheld(input.org, ctx.namespaces)
+    walked = [ns for ns in ctx.namespaces if ns not in withheld]
     # Seed the walk from what was said last as well. The entities of the identity's newest
     # memories join the query's entities as seeds for the expansion only — never as the entity
     # FILTER, which would narrow the legs to whatever the last turn mentioned.
@@ -70,6 +75,8 @@ async def _run_graph_expansion(ctx: SearchContext) -> None:
     graph_query_date = ctx.query_anchor_iso or ctx.obs_date or None
 
     async def _neighbors_for(ns: str) -> list[str]:
+        if ns in withheld:
+            return []
         # A name a person hides in this namespace seeds nothing and is reached by nothing.
         identity = identity_of(ctx, ns)
         hidden_seeds = await identity_app.hidden_among(
@@ -93,8 +100,9 @@ async def _run_graph_expansion(ctx: SearchContext) -> None:
             max_neighbors=50,
             # Cross-namespace expansion: the entity hop unions across the
             # namespaces this search reads (`ctx.namespaces`: the addressed
-            # one, plus the all_mine fan-out under its cap), so always on.
-            accessible_namespaces=ctx.namespaces,
+            # one, plus the all_mine fan-out under its cap), so always on, less
+            # those whose graph the request reads none of.
+            accessible_namespaces=walked,
             # Edge-level temporal validity at the resolved query/observation
             # date. NULL bounds always-valid.
             query_date=graph_query_date,
@@ -152,7 +160,8 @@ async def _run_triple_matching(ctx: SearchContext) -> None:
     """Graph mode relation typing. Extract (subject, verb, object) triples
     from the query via LLM, then look up memory_keys whose stored triples
     match. Matches get a rank_score boost above graph_overlap and
-    entity_boost — typed relations are higher-signal than co-occurrence."""
+    entity_boost — typed relations are higher-signal than co-occurrence. A namespace whose
+    graph the request reads none of (`graph_support.withheld`) matches no key."""
     input = ctx.input
     # An LLM-free read makes no LLM call; graph expansion still runs.
     if input.search_mode != "graph" or ctx.llm_free:
@@ -185,7 +194,10 @@ async def _run_triple_matching(ctx: SearchContext) -> None:
     }
     verb_sets = [synonyms[v] for (_, v, _) in ctx.query_triples]
     _ch_t = _get_ch_t()
+    withheld = await graph_support.withheld(input.org, ctx.namespaces)
     for ns in ctx.namespaces:
+        if ns in withheld:
+            continue
         matched = await fetch_triple_matched_memories(
             _ch_t,
             org=input.org,

@@ -157,7 +157,7 @@ async def mirrored_source(org: str, namespace: str) -> bool:
     counts a person only through a miss recorded under the mirror rule. No entry of
     `GATES`: it stops nothing. A registration that cannot be read raises, and its
     callers count the namespace as mirrored."""
-    return await source_access.has_active_mirrored_sources(org, namespace)
+    return await source_access.has_active_mirrored_sources(org, [namespace])
 
 
 async def under_draft_cap(org: str, namespace: str) -> bool:

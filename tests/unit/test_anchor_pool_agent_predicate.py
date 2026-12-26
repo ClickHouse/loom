@@ -184,8 +184,9 @@ def test_belt_is_a_no_op_without_a_named_agent_and_adds_no_key_when_nothing_fell
     assert _enforce_agent_scope([], _inp(agent="bot"), work) == [] and work == {}
 
 
-async def test_an_anchor_row_carries_its_version(monkeypatch) -> None:
-    # the folds pick a writer's newest row of a key by version
+async def test_an_anchor_row_carries_its_version_and_class(monkeypatch) -> None:
+    # the folds pick a writer's newest row of a key by version; a row that stores no class
+    # is fenced as copied text
     import server.core.ch as ch_mod
     from server.memory.app.search.anchor_pool import _run_anchor_pool
 
@@ -206,12 +207,48 @@ async def test_an_anchor_row_carries_its_version(monkeypatch) -> None:
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
     )
     await _run_anchor_pool(ctx)
     assert [(h._row_identity, h.version) for h in ctx.all_hits] == [(("a", "u", "s2"), 9)]
     (hit,) = ctx.all_hits
+    assert (hit.source_class, hit.verified) == ("imported", False)
     wire = hit.model_dump()
     assert (wire["agent"], wire["user_id"], wire["session_id"]) == ("a", "u", "s2")
+
+
+async def test_an_anchor_row_without_dates_is_served_undated(monkeypatch) -> None:
+    # the statement reads a missing date as the epoch
+    import server.core.ch as ch_mod
+    from server.memory.app.search.anchor_pool import _run_anchor_pool
+
+    row = {"agent": "a", "user_id": "u", "session_id": "s1"}
+
+    def _row(key: str, day: str) -> dict[str, str]:
+        return {**row, "memory_key": key, "temporal_anchor": day, "valid_at": day}
+
+    class _CH:
+        async def query_all(self, sql, params=None):
+            return [_row("k1", "1970-01-01 00:00:00"), _row("k2", "2023-03-01 00:00:00")]
+
+    monkeypatch.setattr(ch_mod, "get_client", lambda: _CH())
+    ctx = SimpleNamespace(
+        input=_inp(namespace="n", top_k=5),
+        all_hits=[],
+        actual_work={},
+        namespaces=["n"],
+        effective_entity_filter=["alice"],
+        entity_filter_by_ns={},
+        resolved_dates=[],
+        query_vec=[0.1],
+        embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
+    )
+    await _run_anchor_pool(ctx)
+    assert [(h.temporal_anchor, h.valid_at) for h in ctx.all_hits] == [
+        ("", ""),
+        ("2023-03-01 00:00:00", "2023-03-01 00:00:00"),
+    ]
 
 
 async def test_an_anchor_row_of_another_writer_joins_though_its_excerpt_matches(
@@ -249,6 +286,7 @@ async def test_an_anchor_row_of_another_writer_joins_though_its_excerpt_matches(
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),
+        type_scope=None,
     )
     await _run_anchor_pool(ctx)
     assert [h._row_identity for h in ctx.all_hits[1:]] == [("a", "u2", "s1")]

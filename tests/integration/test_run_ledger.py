@@ -18,6 +18,8 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import eventually
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
@@ -124,13 +126,19 @@ async def test_run_ledger_roundtrip(control_plane_url: str, ch_client) -> None:
             "pin runner images retries hide drift", top_k=10, namespace_scope="this"
         )
         assert all(h.memory_key != f"reflection:{run_id}" for h in plain)
-        only_ref = await a.memory.search(
-            "pin runner images retries hide drift",
-            top_k=10,
-            namespace_scope="this",
-            memory_type="reflection",
-        )
-        assert [h.memory_key for h in only_ref] == [f"reflection:{run_id}"]
+
+        async def reflections() -> list[str]:
+            hits = await a.memory.search(
+                "pin runner images retries hide drift",
+                top_k=10,
+                namespace_scope="this",
+                memory_type="reflection",
+            )
+            return [h.memory_key for h in hits]
+
+        # the run's close answers before the reflection's search document is in
+        found = await eventually(reflections, description="the reflection to be searchable")
+        assert found == [f"reflection:{run_id}"]
 
         # exactly one row survives FINAL for the run
         rows = ch_client.query(

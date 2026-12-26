@@ -72,6 +72,10 @@ UNPROJECTED: dict[str, str] = {
         "at most 500 group consents a page, seven fields each, none of them text: ids, names,"
         " two times and the namespaces the bot may read, cut to the reader's view"
     ),
+    "AssistantFeedbackListInput": (
+        "an admin list kept off MCP of at most 200 answers a page, each of short label fields"
+        " and at most 64 cited items; a note is read only when `include_notes` asks for it"
+    ),
     "CellBlacklistGlobalListInput": (
         "a cell operator's at most 50 global patterns, `truncated` when more exist, each of"
         " at most 4096 characters, its reason cut at 512 characters and its author at 256"
@@ -101,6 +105,10 @@ UNPROJECTED: dict[str, str] = {
     ),
     "FactsListInput": "graph rows read whole by the explorer",
     "GrantsListInvitesInput": "seven short fields per open invitation, none of them text",
+    "GovernanceLabelledListInput": (
+        "a person's review page of short rows (ids, a title cut at the answer's bound, counts"
+        " and namespace names), which the Labelled outputs tab reads whole; not on MCP"
+    ),
     "InboxListInput": (
         "at most 500 inboxes, each with its settings: a description of at most 2000 characters,"
         " a webhook URL of at most 2048 and at most 200 posters, each of any length"

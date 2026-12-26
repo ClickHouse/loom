@@ -700,7 +700,10 @@ claim, on the head read there:
 A text write runs the same checks once before it embeds, on a read with sequential
 consistency, and answers from there when they settle it, without an embedding call or a
 claim; under the claim it runs them again only when the head moved since. An unguarded
-write reads before the claim without sequential consistency: that read decides nothing.
+write reads before the claim without sequential consistency: that read decides nothing,
+except under the Postgres authority, where it and a read of the head's version before it
+and after it refuse a write over a head ClickHouse does not hold
+([knowledge documents](storage-authority.md#knowledge-documents)).
 
 Of any number of guarded text writes that name revision `N`, the first to hold the claim
 reads `N`, stores `N + 1` and releases; every later one reads `N + 1` under the claim and
@@ -1304,7 +1307,7 @@ namespace's, by key; nothing is inherited down the collection tree. Inheriting w
 every agent write read its collection's ancestors with sequential consistency, and a
 moved collection would change the rules of its documents without anyone setting them.
 `collection.document_rules_set` answers `children_without`: the collections below it, at
-any depth (the cached sharing tree, `sharing.MAX_DEPTH` levels, nearest first), that the
+any depth (the cached sharing tree, `collection_tree.MAX_DEPTH` levels, nearest first), that the
 caller's token reaches (`sharing.roles`) and that lack a rule the call set, read with
 sequential consistency, at most 100. A child lacks a prefix it does not hold, Agent
 drafts when the call turned them on and it holds them off, or another automatic-anchors

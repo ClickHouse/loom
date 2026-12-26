@@ -90,8 +90,8 @@ _ORG_SENTENCE = "org name is 2049 bytes, longer than the 2048 bytes an org name 
 # (`naming.fits_rule`): the first is at the bound a call may send, the second one past it.
 _OTHER = "Team_X" + "N" * (NAMESPACE_MAX_LEN - 6)
 _BOTH = _OTHER + "N"
-# The registry read of the rule for new names (`namespace_autoregister._registered`).
-_REGISTRY_READ = "FROM loom.namespaces\n"
+# The registry read of the rule for new names (`namespace_rows.registered`).
+_REGISTRY_READ = "AS present FROM loom.namespaces"
 
 
 def _token(org: str, *roles: Role, subject: str = "alice") -> AuthInfo:
@@ -1100,7 +1100,7 @@ def test_the_status_of_an_erasure_of_a_namespace_past_the_bound_is_read_by_who_m
 
     async def _read() -> bool:
         set_current_auth(auth)
-        return await erasure_handlers._authorize_status_read(row)
+        return await erasure_handlers._authorize_status_read(row, {})
 
     assert asyncio.run(_read()) is reads
 
@@ -1171,7 +1171,7 @@ def test_a_failed_org_wide_read_answers_the_status_of_a_namespace_past_the_bound
     async def _read() -> tuple[bool, bool]:
         set_current_auth(_token(ORG, Role.ORG_ADMIN))
         request_work.begin()
-        served = await erasure_handlers._authorize_status_read(row)
+        served = await erasure_handlers._authorize_status_read(row, {})
         return served, fail_closed.answered_unverified()
 
     assert asyncio.run(_read()) == (False, True)

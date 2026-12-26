@@ -23,9 +23,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from pydantic import Field, field_validator, model_validator
 
@@ -239,6 +239,39 @@ def scope_digest(repos: Sequence[str], restricted: bool, audience: Audience | No
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:16]
 
 
+@dataclass(frozen=True)
+class ReadScope:
+    """What one caller reads of a tracker binding, fixed once per request. Over an external
+    source only `digest` is set: the namespace's scope digest. Over Loom's store it holds the
+    binding's read namespaces the caller may read, their derived shadows the label scope
+    admits, the condition that admits a document row (`label_sql`: the label condition of
+    `label_scope.namespaces_sql` and the term that leaves out what every read of the
+    namespaces withholds now, `copy_freshness.Withheld.sql`), each family's address
+    prefixes, every bound value of the store's statements (`params`), the derived rules'
+    names of the read namespaces, under which no stored row is a link (`rule_names`), and
+    whether that term carries a native withhold, whose statements run as decision
+    statements (`decides`). `digest` hashes all of it: it is part of every cached read's
+    key, so two callers who read different rows never share an entry."""
+
+    digest: str
+    namespaces: tuple[str, ...] = ()
+    restricted: tuple[str, ...] = ()
+    shadows: tuple[str, ...] = ()
+    # "0" reads no row: an empty readable set
+    label_sql: str = "0"
+    prefixes: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    params: Mapping[str, Any] = field(default_factory=dict)
+    rule_names: tuple[str, ...] = ()
+    decides: bool = False
+
+    @property
+    def shape(self) -> str:
+        """What a projection's text depends on: the label condition and the number of
+        address prefixes of each family, never a bound value."""
+        counts = ",".join(f"{f}:{len(p)}" for f, p in sorted(self.prefixes.items()))
+        return f"{self.label_sql}|{counts}"
+
+
 __all__ = [
     "AUDIENCE_MAX",
     "CONTAINERLESS",
@@ -247,6 +280,7 @@ __all__ = [
     "RESTRICTED_ONLY",
     "Audience",
     "Reach",
+    "ReadScope",
     "ScopeClause",
     "bugs_scope",
     "reach",

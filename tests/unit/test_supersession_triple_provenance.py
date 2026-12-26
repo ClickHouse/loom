@@ -31,7 +31,7 @@ class _CH:
                 {
                     "id": A,
                     "memory_key": "old",
-                    "value": "The chairperson of Fatah is Mahmoud Abbas.",
+                    "value": "The chairperson of Fatah is Hugo Banks.",
                     "valid_at": None,
                     "status": "superseded",
                     "superseded_by": B,
@@ -40,7 +40,7 @@ class _CH:
                 {
                     "id": B,
                     "memory_key": "new",
-                    "value": "The chairperson of Fatah is Moshe Kahlon.",
+                    "value": "The chairperson of Fatah is Ivo Lark.",
                     "valid_at": None,
                     "status": "active",
                     "superseded_by": "",
@@ -57,7 +57,7 @@ class _CH:
             {
                 "subject": "fatah",
                 "relation": "chairperson_of",
-                "object": "mahmoud abba",
+                "object": "hugo bank",
                 "confidence": 0.9,
                 "provenance": "extracted",
             }
@@ -89,7 +89,7 @@ async def test_the_successor_triple_carries_the_predecessor_provenance(
         "n",
         "fatah",
         "chairperson_of",
-        "moshe kahlon",
+        "ivo lark",
         provenance="extracted",
         confidence=0.9,
         adapter_name="row-supersession",
@@ -105,15 +105,15 @@ async def test_the_successor_triple_carries_the_predecessor_provenance(
 async def test_a_successor_is_repaired_when_its_old_value_is_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Another live row still says Abbas, so the plan closes nothing; Kahlon is still
+    # Another live row still says Banks, so the plan closes nothing; Lark is still
     # a newer value and goes through the interval repair, as a write of it would.
-    kahlon = tfr.Successor("fatah", "chairperson_of", "moshe kahlon", "new", None, 0.9, "")
+    lark = tfr.Successor("fatah", "chairperson_of", "ivo lark", "new", None, 0.9, "")
     plan = tfr.merge_plans(
-        [tfr.FollowPlan(closes=[("fatah", "chairperson_of", "mahmoud abba")], inserts=[kahlon])],
-        kept=frozenset({("fatah", "chairperson_of", "mahmoud abba")}),
+        [tfr.FollowPlan(closes=[("fatah", "chairperson_of", "hugo bank")], inserts=[lark])],
+        kept=frozenset({("fatah", "chairperson_of", "hugo bank")}),
     )
     assert plan.closes == []
-    stored = {"subject": "fatah", "relation": "chairperson_of", "object": "moshe kahlon"}
+    stored = {"subject": "fatah", "relation": "chairperson_of", "object": "ivo lark"}
 
     class _Stored(_CH):
         async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:

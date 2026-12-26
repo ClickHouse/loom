@@ -13,6 +13,7 @@ from typing import Any
 
 from server.clients._http_errors import CredentialsRefused, refused_key
 from server.core.errors import ProviderUnavailableError
+from server.embedding._provider import EmbedderInputTooLarge
 from server.llm import customer
 
 # The text of the probe: one word every embedding model answers, as the boot check of the
@@ -25,6 +26,21 @@ PROBE_TEXT = "loom"
 # every text after a provider that went down to wait out the client's retries.
 # not a setting: only trades calls between those two cases, nothing a deployment sizes
 UNPROBED_TEXTS = 4
+
+
+def refused_text(e: BaseException) -> str:
+    """Why `e` may be about one text, for the log, or "" when it is every text's: too long
+    for the model by the embedder's own count (its class), or the provider's status for a
+    400, 413 or 422 whose body does not name the key, or for any 403 (a proxy in front of
+    the provider can answer one text's content 403). A provider that refuses every request
+    answers the same (an unknown model, a parameter it does not take, an account without
+    access), so a caller sends a plain word before it blames the text. Anything else (a
+    refused key, a hold, an outage, a malformed answer, missing credentials) is every
+    text's."""
+    if isinstance(e, EmbedderInputTooLarge):
+        return type(e).__name__
+    status = getattr(getattr(e, "response", None), "status_code", None)
+    return str(status) if status in (400, 403, 413, 422) and not refused_key(e) else ""
 
 
 class Outage:

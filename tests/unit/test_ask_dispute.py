@@ -625,7 +625,7 @@ async def test_a_precedent_stored_without_the_note_is_not_served_by_the_fast_pat
     async def no_blacklist() -> None:
         return None
 
-    async def evidence_for(org: str, idents: list[tuple[str, str]]) -> Evidence:
+    async def evidence_for(org: str, idents: list[tuple[str, str]], **_k: Any) -> Evidence:
         return Evidence(dict.fromkeys(idents, H1))
 
     async def touch(**kw: Any) -> None:

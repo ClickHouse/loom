@@ -208,7 +208,7 @@ async def test_a_relation_not_marked_transitive_is_refused(org: str) -> None:
     )
     with pytest.raises(ValidationError) as unknown:
         await _closure(org, "out", relation="owns")
-    assert unknown.value.message.startswith("no relation owns in namespace closure;")
+    assert unknown.value.message.startswith("no relation owns in namespace 'closure';")
 
 
 async def test_an_alias_walks_as_its_name_and_the_inverse_the_other_way(org: str) -> None:

@@ -48,7 +48,8 @@ bumps the org's `generation`, which other caches of the org's people key on.
 the directory itself, `alias_holders` reads the persons a list of addresses, and the
 addresses granted on some namespaces, name as verified aliases, as the grant folds read
 them, and `verified_ties` reads the spellings of a whole list of subjects, an alias's
-person's included, in at most three statements.
+person's included, in at most three statements. `account_handle` reads an active account by
+its handle alone, as stored, whatever its email.
 """
 
 from __future__ import annotations
@@ -129,23 +130,35 @@ async def _rows(
     verified: bool = True,
     conn: Any = None,
     with_aliases: bool = False,
+    active_only: bool = True,
 ) -> list[dict[str, Any]]:
     """The accounts tying `subject` to another spelling, matched in any case:
-    by a verified email only, unless `verified` is False. Under Postgres from the
-    registry's and the links' heads, on `conn` when a Postgres transaction passes one.
-    With `with_aliases`, the same statement answers the verified aliases at `subject`'s
-    address, of `subject`, or of a person those accounts are, from the store the accounts
-    come from, each with `alias` set (`owner_email` its person, `contact_email` its
-    address): an alias ties only once `alias_rows.admitted` keeps it."""
+    by a verified email only, unless `verified` is False, and active ones only, unless
+    `active_only` is False. Under Postgres from the registry's and the links' heads, on
+    `conn` when a Postgres transaction passes one. With `with_aliases`, the same statement
+    answers the verified aliases at `subject`'s address, of `subject`, or of a person
+    those accounts are, from the store the accounts come from, each with `alias` set
+    (`owner_email` its person, `contact_email` its address): an alias ties only once
+    `alias_rows.admitted` keeps it."""
     from server.core import pg
 
     if pg.enabled():
         rows = await _rows_in_postgres(
-            org, subject, verified=verified, conn=conn, with_aliases=with_aliases
+            org,
+            subject,
+            verified=verified,
+            conn=conn,
+            with_aliases=with_aliases,
+            active_only=active_only,
         )
     else:
         rows = await _rows_in_clickhouse(
-            org, subject, ch, verified=verified, with_aliases=with_aliases
+            org,
+            subject,
+            ch,
+            verified=verified,
+            with_aliases=with_aliases,
+            active_only=active_only,
         )
     # A stored address that spells another subject ties nothing: it is that principal's name.
     return [
@@ -154,15 +167,22 @@ async def _rows(
 
 
 async def _rows_in_clickhouse(
-    org: str, subject: str, ch: object | None, *, verified: bool, with_aliases: bool = False
+    org: str,
+    subject: str,
+    ch: object | None,
+    *,
+    verified: bool,
+    with_aliases: bool = False,
+    active_only: bool = True,
 ) -> list[dict[str, Any]]:
     from server.core.ch import get_client
 
     client = ch or get_client()
     only_verified = f"AND {VERIFIED_EMAIL_SQL}" if verified else ""
+    only_active = "AND ifNull(active, true) = true" if active_only else ""
     tie = f"""
         FROM loom.namespaces FINAL
-        WHERE org = {{org:String}} AND ifNull(active, true) = true
+        WHERE org = {{org:String}} {only_active}
           AND contact_email != '' {only_verified}
           AND (lower({{sub:String}}) = lower(owner_email)
                OR lower({{sub:String}}) = lower(contact_email))"""
@@ -187,16 +207,23 @@ async def _rows_in_clickhouse(
 
 
 async def _rows_in_postgres(
-    org: str, subject: str, *, verified: bool, conn: Any = None, with_aliases: bool = False
+    org: str,
+    subject: str,
+    *,
+    verified: bool,
+    conn: Any = None,
+    with_aliases: bool = False,
+    active_only: bool = True,
 ) -> list[dict[str, Any]]:
     from server.auth import pg_alias_rows
     from server.core import mode_steps, pg, pg_grants
     from server.core.pg_registry import equals, folded
 
     only_verified = f"AND {pg_grants.VERIFIED_EMAIL}" if verified else ""
+    only_active = "AND n.active" if active_only else ""
     tie = (
         "SELECT n.owner_email, n.contact_email FROM loom.namespaces AS n"
-        f" WHERE n.org = $1 AND n.active AND n.contact_email <> '' {only_verified}"
+        f" WHERE n.org = $1 {only_active} AND n.contact_email <> '' {only_verified}"
         f" AND ({equals(folded('n.owner_email'), folded('$2::text'))}"
         f" OR {equals(folded('n.contact_email'), folded('$2::text'))}) LIMIT {TIE_ROWS}"
     )
@@ -416,41 +443,85 @@ async def verified_owner(org: str, subject: str, *, ch: object | None = None) ->
     return min(owners, key=lambda o: ("@" in o, o), default=None)
 
 
+async def account_handle(org: str, name: str) -> str | None:
+    """The login handle (`owner_email`), as stored, of the active account whose handle is
+    `name` in any case, verified or not, with or without a contact email: the user id an
+    erasure under that handle matches exactly. None when no account's handle is `name`.
+    Read past another replica's write; raises when the directory cannot be read."""
+    from server.core import pg
+    from server.core.ch import get_client, own_write_reads
+    from server.core.pg_registry import folded_or_wide, select
+
+    low = name.lower()
+    if pg.enabled():
+        where = f"org = $1 AND active AND {folded_or_wide('owner_email', '$2')}"
+        rows = await select(("owner_email",), where, org, low)
+    else:
+        with own_write_reads():
+            rows = await get_client().query_all(
+                "SELECT DISTINCT owner_email FROM loom.namespaces FINAL"
+                " WHERE org = {org:String} AND ifNull(active, true) = true"
+                f" AND lowerUTF8(owner_email) = {{low:String}} LIMIT {TIE_ROWS}",
+                params={"org": org, "low": low},
+            )
+    # `folded_or_wide` reads back a handle wider than its folding, for this fold to judge.
+    handles = (str(r["owner_email"]) for r in rows)
+    return min((h for h in handles if h.lower() == low), default=None)
+
+
 async def verified_tie(
-    org: str, subject: str, *, ch: object | None = None, with_aliases: bool = True
+    org: str,
+    subject: str,
+    *,
+    ch: object | None = None,
+    with_aliases: bool = True,
+    include_inactive: bool = False,
 ) -> tuple[list[str], bool]:
     """`subject` and every spelling naming the same person, the verified aliases too
     (`_verified_rows`) unless `with_aliases` is False, and whether an active account is
     `subject` by its handle or its verified email (a login handle that is itself an email
-    counts), or a person holds it as a verified alias. Read past a link or release another
-    process just made; raises when the directory cannot be read."""
-    rows, held = await _verified_rows(org, subject, ch, with_aliases=with_aliases)
+    counts), or a person holds it as a verified alias. `include_inactive` reads a
+    deactivated account as an active one, for a caller that keys a departed person. Read
+    past a link or release another process just made; raises when the directory cannot be
+    read."""
+    rows, held = await _verified_rows(
+        org, subject, ch, with_aliases=with_aliases, include_inactive=include_inactive
+    )
     return _tied(subject, rows + held), bool(rows or held)
 
 
 async def _verified_rows(
-    org: str, subject: str, ch: object | None, *, with_aliases: bool = True
+    org: str,
+    subject: str,
+    ch: object | None,
+    *,
+    with_aliases: bool = True,
+    include_inactive: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """The accounts a verified email ties `subject` to, and, with `with_aliases`, the
     verified aliases at its address, of it, or of a person those accounts are that tie
     their person (`alias_rows.admitted`), as account rows (`owner_email` the handle as the
     account stores it, `contact_email` the address): one statement, and a second only when
-    it finds an alias. Decision statements, read past a link or release another process
-    just made; none for a subject with no aliases. Raises when the directory cannot be
-    read."""
+    it finds an alias. Active accounts only, unless `include_inactive`. Decision
+    statements, read past a link or release another process just made; none for a subject
+    with no aliases. Raises when the directory cannot be read."""
     from server.auth import alias_rows
     from server.core.ch import decision_reads, get_client, own_write_reads
 
     if not has_aliases(subject):
         return [], []
     with own_write_reads(), decision_reads():
-        rows = await _rows(org, subject, ch, with_aliases=with_aliases)
+        rows = await _rows(
+            org, subject, ch, with_aliases=with_aliases, active_only=not include_inactive
+        )
         found = list(
             dict.fromkeys(
                 (str(r["owner_email"]), str(r["contact_email"])) for r in rows if r.get("alias")
             )
         )
-        kept = await alias_rows.admitted(org, found, ch or get_client())
+        kept = await alias_rows.admitted(
+            org, found, ch or get_client(), include_inactive=include_inactive
+        )
     accounts = [r for r in rows if not r.get("alias")]
     return accounts, [{"owner_email": kept[p], "contact_email": p[1]} for p in found if p in kept]
 
@@ -762,6 +833,7 @@ async def _account_held(org: str, lowered: str) -> bool:
 
 
 __all__ = [
+    "account_handle",
     "alias_holder",
     "aliases_of",
     "canonical_subject",

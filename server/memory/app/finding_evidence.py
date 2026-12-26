@@ -71,4 +71,4 @@ async def keys_held(org: str, namespace: str, keys: Iterable[str]) -> set[str] |
     as a head, and a check that samples history lists it."""
     if not pg.enabled():
         return None
-    return await pg_memory.live_keys(org, namespace, sorted(set(keys)), deleted=True)
+    return await pg_memory.live_keys(org, [namespace], sorted(set(keys)), deleted=True)

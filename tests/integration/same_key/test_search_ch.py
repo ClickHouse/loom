@@ -28,6 +28,7 @@ async def _two_sessions(org: str) -> None:
                 session_id=session,
                 memory_key="user_pb",
                 value=value,
+                wait_for_verdict=True,  # the search below reads it
             )
         )
 
@@ -68,6 +69,7 @@ async def test_two_users_rows_of_one_key_are_served_with_their_own_text(ch: Any,
                 user_id=user,
                 memory_key="user_employer",
                 value=value,
+                wait_for_verdict=True,  # the search below reads it
             )
         )
     out = await handle_memory_search(

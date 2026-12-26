@@ -46,6 +46,7 @@ from server.memory.domain import memory_stage, trust
 from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.past_time import list_served_statuses
+from server.memory.domain.provenance import fenced_class
 from server.memory.store.past_time import HeadFilters, KeyId, ScopeQuery
 from server.memory.store.rows import MemoryRow
 
@@ -190,7 +191,7 @@ def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryList
         "session_id": row.session_id or "",
         "status": row.status or "active",
         "actor": row.actor,
-        "source_class": row.source_class,
+        "source_class": fenced_class(row.source_class),
         "valid_to": row.valid_to,
         "sensitivity": answer.sensitivity,
         "value_truncated": True,

@@ -54,6 +54,13 @@ marked so when any member's is. `commit` is the published head the second read n
 shipment half applied; otherwise it is the lag the last shipment carried, and the
 coverage note comes from the counts it published.
 
+An answer built at one head, such as a one-path draft or a file bundle, is built again
+when a shipment was applied during its build, starting from the state read after that
+build. The rows the first build read are not served, so the block is judged from the
+read the served build started from. A tree of drafts lists its modules at the call's
+first read, so it is judged from that read: a shipment applied during the call marks it
+stale.
+
 When the first read shows a shipment applied less than
 `LOOM_CH_READ_YOUR_WRITES_WINDOW_S` (default 20 s) ago, the call's reads of index rows
 run sequentially consistent too, so a replica that has not fetched that shipment's rows
@@ -188,7 +195,11 @@ curl -fsS -X POST "$LOOM_BASE_URL/v1/code.refresh" \
   merge) or another replica's refresh, waits for it first, then runs its own pass; only
   triggers on one replica coalesce. When the lease store does not answer, a call with
   `wait=true` fails with 503 and can be sent again. On a ClickHouse-only deployment a
-  call that finds another replica's refresh running answers `already_running`.
+  call that finds another replica's refresh running answers `already_running`, as does
+  one sent while `loom code backfill` or `loom code reconcile --heal` holds the lease; in
+  Postgres mode such a call runs no pass when that run outlasts its wait. With the poller
+  off, send the trigger again once the run ends: a push that landed during it stays
+  unindexed until the next trigger.
 - A pass that ran to its end is followed by a recheck of the
   [memories linked to the namespace's code](../../concepts/memory.md#memories-linked-to-code),
   so with `wait=true` their link state is that of `head_after` when the call returns. The

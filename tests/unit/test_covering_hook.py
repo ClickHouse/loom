@@ -797,31 +797,44 @@ async def test_section_slice_counts_code_points_on_clickhouse() -> None:
 
 @pytest.mark.asyncio
 async def test_section_slice_cuts_the_postgres_head(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when under the Postgres authority the slice is not the head's text cut at
-    the code-point offsets with the passages a person shows, or when a deleted head or a
-    source with no head reads as live."""
-    live = {"content": WIDE, "superseded_at": None, "hidden_json": "[]", "hidden_visible": ["p1"]}
+    """Fails when under the Postgres authority the slice is not the text of the head's
+    version cut at the code-point offsets with the passages a person shows, or when a
+    deleted head or a source with no head reads as live."""
+    from server.knowledge.store import document_text
+
     heads = {
-        "wide.md": Head(live, owed=False),
-        "gone.md": Head({"content": WIDE, "superseded_at": "2026-12-01 09:00:00"}, owed=False),
+        "wide.md": Head({"version": 7, "superseded_at": None}, owed=False),
+        "gone.md": Head({"version": 8, "superseded_at": "2026-12-01 09:00:00"}, owed=False),
     }
+    text = {"content": WIDE, "hidden_json": "[]", "hidden_visible": ["p1"]}
 
     async def read_heads(
         org: str, ns: str, uris: list[str], *, columns: tuple[str, ...] = ()
     ) -> dict[str, Head]:
-        # the head's text, state, hidden spans, shown passages and label columns alone
+        # the head's version, state and label columns alone: a head holds no text
         assert columns == (
-            "content",
+            "source_uri",
+            "version",
             "superseded_at",
-            "hidden_json",
-            "hidden_visible",
             "label_set_id",
             "reach_removed",
         )
         return {u: heads[u] for u in uris if u in heads}
 
+    async def text_at(
+        org: str,
+        ns: str,
+        at: dict[str, tuple[int, bool]],
+        *,
+        columns: tuple[str, ...],
+        ch: Any = None,
+    ) -> dict[str, Any]:
+        assert at == {"wide.md": (7, False)}
+        return {"wide.md": {c: text[c] for c in columns}}
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "heads", read_heads)
+    monkeypatch.setattr(document_text, "text_at", text_at)
     got = [
         await documents.section_slice(ORG, SESSION, uri, WIDE_SECTION.start, WIDE_SECTION.end)
         for uri in ("wide.md", "gone.md", "none.md")

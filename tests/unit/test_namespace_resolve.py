@@ -8,6 +8,7 @@ index that does not exist (which sends the model off to `gh`).
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from collections.abc import Iterable
 from types import SimpleNamespace
 from typing import Any
@@ -113,6 +114,54 @@ def test_a_restricted_namespace_is_never_suggested_to_an_outsider(
     assert "code-secret" in nr.suggestable("clickhouse", lambda org, ns: ns == "code-secret")
 
 
+def test_a_restricted_repository_is_suggested_to_a_sign_in_holding_a_grant_there(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The restricted gate counts a person's own sign-in as naming each restricted namespace
+    it holds a live grant on, so a near miss offers it the name; any other token, a grant
+    that is not live and a grant map that cannot be read offer only what the claim names."""
+    from server.auth import authz
+    from server.auth.jwt import AuthInfo
+    from server.core import grant_cache
+    from server.core.errors import BackendUnavailableError
+
+    repos = [
+        SimpleNamespace(
+            org="clickhouse",
+            namespace=ns,
+            classification="restricted",
+            repo=f"ClickHouse/{ns}",
+            git_branch="main",
+        )
+        for ns in ("code-secret", "code-other")
+    ]
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: repos)
+    monkeypatch.setattr("server.tracker.domain.namespaces.configured_namespaces", lambda: [])
+    monkeypatch.setattr(
+        "server.identity.app.namespace_classification._closed", {"clickhouse": frozenset()}
+    )
+    down = False
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        if down:
+            raise BackendUnavailableError("grants could not be read")
+        return grant_cache.GrantMap(ranks={"code-secret": 1, "code-other": 0})
+
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    minted = AuthInfo(
+        subject="mia", org="clickhouse", namespaces=("mia",), roles=(), is_service_account=False
+    )
+    sign_in = dataclasses.replace(minted, sign_in_client="dashboard")
+
+    def offered(auth: AuthInfo) -> list[str]:
+        return nr.suggestable("clickhouse", asyncio.run(authz.naming_predicate(auth, "clickhouse")))
+
+    assert offered(sign_in) == ["code-secret"]
+    assert offered(minted) == []
+    down = True
+    assert offered(sign_in) == []
+
+
 def test_a_closed_namespace_is_suggested_only_where_the_claim_names_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -137,6 +186,34 @@ def test_a_closed_namespace_is_suggested_only_where_the_claim_names_it(
     assert sorted(named) == ["tracker-docs", "tracker-ops"]
 
 
+def test_past_the_stale_bound_only_a_named_namespace_is_suggested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when, once the org's classification snapshot was read longer ago than the
+    stale bound, a suggestion still names a namespace that snapshot held as open."""
+    import server.identity.app.namespace_classification as nc
+    from server.settings import settings
+
+    trackers = [
+        SimpleNamespace(org="clickhouse", namespace="tracker-ops", restricted=False),
+        SimpleNamespace(org="clickhouse", namespace="tracker-docs", restricted=False),
+    ]
+    monkeypatch.setattr("server.code.domain.index.repos.configured_repos", lambda: [])
+    monkeypatch.setattr(
+        "server.tracker.domain.namespaces.org_namespaces",
+        lambda org: {t.namespace: t for t in trackers if t.org == org},
+    )
+    now = [1000.0]
+    monkeypatch.setattr(nc, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(nc, "_closed", {"clickhouse": frozenset()})
+    monkeypatch.setattr(nc, "_read_began", {"clickhouse": now[0]})
+    nobody = nr.suggestable("clickhouse", lambda org, ns: False)
+    assert sorted(nobody) == ["tracker-docs", "tracker-ops"]
+    now[0] += settings.jwt_revocation_max_stale_seconds
+    assert nr.suggestable("clickhouse", lambda org, ns: False) == []
+    assert nr.suggestable("clickhouse", lambda org, ns: ns == "tracker-ops") == ["tracker-ops"]
+
+
 # ---- the MCP gate ------------------------------------------------------------------
 
 
@@ -148,6 +225,7 @@ class _Auth:
     ns_roles = ()
     # A token without the bot flags claim, as `AuthorizationClaims` defaults it.
     bot_flags = NO_FLAGS
+    own_sign_in = False  # an agent's token, never a person's sign-in
 
     def __init__(self, readable: set[str]) -> None:
         self.readable = readable

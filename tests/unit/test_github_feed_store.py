@@ -211,7 +211,7 @@ async def test_repository_controls_replace_persisted_rows_despite_clock_rollback
             owner,
             target,
             "items",
-            domain.Scan(0, {}, [], NOW.isoformat()),
+            domain.Scan(0, {}, [], NOW.isoformat(), True),
             app._Observation(7, True, NOW, ""),
         )
     written = ch.inserted("feed_repositories")[3:]

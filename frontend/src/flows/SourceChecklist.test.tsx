@@ -1,6 +1,7 @@
 /**
  * The checklist names each step this build knows by its words, and any other step by its
- * name, one named like an inherited property included.
+ * name, one named like an inherited property included; its live region stays mounted while
+ * its lines come and go.
  */
 import { cleanup, render, screen, within } from "../test/rtl";
 import { afterEach, describe, expect, it } from "vitest";
@@ -25,5 +26,14 @@ describe("SourceChecklist", () => {
       "constructor: Needs attention.",
       "later: Refused.",
     ]);
+  });
+
+  it("keeps its live region mounted while its lines come and go", () => {
+    const { container, rerender } = render(<SourceChecklist lines={null} />);
+    const region = container.querySelector('[aria-live="polite"]');
+    expect(region).not.toBeNull();
+    expect(screen.queryByRole("list", { name: "Checks" })).toBeNull();
+    rerender(<SourceChecklist lines={[{ name: "credential", outcome: "passed", detail: "" }]} />);
+    expect(region).toContainElement(screen.getByRole("list", { name: "Checks" }));
   });
 });

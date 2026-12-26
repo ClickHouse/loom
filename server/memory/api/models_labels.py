@@ -1,10 +1,10 @@
 """The fields a labelled write takes and answers (docs/architecture/labels.md).
 
-A write that stores content (`memory.set`, `memory.pin`, `knowledge.upsert`) may say what
-it came from beyond what its run recorded: a run it derives from (`derived_from_run`) and
-the namespaces of content its run did not record (`labels`, `[]` for content from outside
-Loom). The answer says whether the server computed the write's label (`label_checked`) and
-the namespaces it names (`input_namespaces`).
+A write that stores content (`memory.set`, `memory.pin`, `knowledge.upsert`, the
+working-memory writes) may say what it came from beyond what its run recorded: a run it
+derives from (`derived_from_run`) and the namespaces of content its run did not record
+(`labels`, `[]` for content from outside Loom). The answer says whether the server computed
+the write's label (`label_checked`) and the namespaces it names (`input_namespaces`).
 """
 
 from __future__ import annotations
@@ -29,6 +29,20 @@ DerivedRef = Annotated[
     str,
     StringConstraints(
         min_length=10, max_length=1024, pattern=r"^(memory|knowledge):[^/\s]{1,128}/\S.*$"
+    ),
+]
+# The items a write cites as what its content came from: each one the writer reads joins
+# the label. One definition for every op and entry that takes `derived_from`.
+DerivedFrom = Annotated[
+    list[DerivedRef] | None,
+    Field(
+        max_length=DERIVED_FROM_REFS_MAX,
+        json_schema_extra=MCP_HIDDEN,
+        description=(
+            "Items this write was derived from, as memory:<namespace>/<key> or "
+            "knowledge:<namespace>/<source_uri>; each one the writer reads joins the label. "
+            "Default none."
+        ),
     ),
 ]
 
@@ -56,8 +70,9 @@ class LabelFields(BaseModel):
         default=False,
         json_schema_extra=MCP_HIDDEN,
         description=(
-            "Declares that derived_from and labels name every source; refused 422 "
-            "declares_derivation_required. Default false."
+            "From a bot registered to declare derivations: build the label from the "
+            "write's declarations alone; refused 422 declares_derivation_required from "
+            "any other writer. Default false."
         ),
     )
 
@@ -68,16 +83,8 @@ class LabelReply(BaseModel):
     label_checked: bool | None = Field(
         default=None,
         description=(
-            "True when the server computed this write's label; false when it stored the "
-            "write without one (see label_unchecked_reason); null from a server that does "
-            "not label writes."
-        ),
-    )
-    label_unchecked_reason: str = Field(
-        default="",
-        description=(
-            "Why label_checked is false: derivation_required, the write declared no "
-            "derivation and its run read nothing."
+            "True when the server computed this write's label; null from a server that does "
+            "not check labels."
         ),
     )
     input_namespaces: list[str] = Field(

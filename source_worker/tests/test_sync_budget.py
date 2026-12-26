@@ -8,16 +8,14 @@ from __future__ import annotations
 import asyncio
 import bisect
 import random
-from collections.abc import Mapping
-from functools import partial
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
 import pytest
 from loom_source_worker import sync
 from loom_source_worker.budget import FEATURE, Pacer, observation
-from loom_source_worker.loom_client import ToolCallerLoom
-from loom_source_worker.readers.table import TableSource
+from loom_source_worker.loom_client import DOCUMENT_TURNS, ToolCallerLoom
 from loom_source_worker.service_backend import ServiceBackend
 from loom_source_worker.sync import SyncLimits, TurnReport, run_turn
 from loom_source_worker.sync_types import ReaderError, SyncDocument, ToolResult
@@ -305,8 +303,10 @@ class _TableShares(_Held):
             answer["budget"] = dict(self.budget)
         return answer
 
-    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
-        answer = await super().claim(readers, digests)
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
+        answer = await super().claim(readers, digests, kinds)
         answer.update(server_features=[FEATURE], budget=dict(self.budget))
         return answer
 
@@ -351,9 +351,7 @@ async def _table_turn(loom: _TableShares, rows: int, password: Path) -> tuple[_T
         slept[0] += seconds
         clock.t += seconds
 
-    backend = ServiceBackend(
-        [held], {"table": partial(TableSource, transport=table, resolve=table.resolve)}
-    )
+    backend = ServiceBackend([held], {"table": table.source})
     loom.digest = held.digest
     report = await run_turn(
         loom,

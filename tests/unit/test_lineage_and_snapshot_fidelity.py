@@ -6,7 +6,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from server.core.label_scope import HEAD_COLUMNS
 from server.identity.api.models import _SnapshotMemoryRow
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -57,13 +56,17 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
     selected = set(SNAPSHOT_COLUMNS)
     assert ATTESTATION <= selected, sorted(ATTESTATION - selected)
     # capture provenance is never restored: it holds only for a write this deployment
-    # verified; neither is the idempotency key of the write that made a version
-    capture = {"capture_origin", "capture_sha256", "client_op_id"}
-    # nor is a label, which the payload has no field for: a labelled row refuses the snapshot
-    label = set(HEAD_COLUMNS)
-    assert (
-        selected == set(MEMORY_PERSISTED_COLS) - {"org", "namespace", "memory_id"} - capture - label
-    )
+    # verified; neither is the idempotency key of the write that made a version, nor a
+    # label's set id (computed from its entries again) or the run its write cited
+    capture = {
+        "capture_origin",
+        "capture_sha256",
+        "capture_demote_days",
+        "client_op_id",
+        "label_set_id",
+        "derived_from_run",
+    }
+    assert selected == set(MEMORY_PERSISTED_COLS) - {"org", "namespace", "memory_id"} - capture
     # a snapshot reads live rows only, so the payload has no tombstoned_at
     payload_fields = set(_SnapshotMemoryRow.model_fields) | {"tombstoned_at"}
     assert payload_fields >= selected, sorted(selected - payload_fields)
@@ -100,6 +103,7 @@ def test_snapshot_query_and_restore_row_agree_with_the_model() -> None:
     assert set(out) == set(MEMORY_PERSISTED_COLS)
     for col in ("verified_by", "verified_sha256", "grounding", "evidence", "valid_at"):
         assert out[col] == getattr(row, col), col
+    assert out["capture_demote_days"] is None
     assert out["content_sha256"] == "ab" * 32 and out["tags"] == ["t"] and out["version"] == 7
 
 

@@ -27,11 +27,12 @@ import { relativeTime } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import { canCallCodeRepos } from "../lib/canCall";
-import { Alert, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
+import { Alert, fieldError, ListTime, LoadingSkeleton, PathSteps, Tip, TipTarget } from "../components/ui";
 import { ChoiceGroup } from "../components/ui/ChoiceGroup";
 import { Modal } from "../components/ui/Modal";
 import { IconButton } from "../components/IconButton";
-import { isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
+import { takenLine, useNameTaken, type StoredName } from "../lib/memoryProtection";
+import { existedLine, isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
 import { COARSE_POINTER, useMedia } from "../lib/useMedia";
 import {
   CLIENTS,
@@ -178,7 +179,7 @@ const REACH_OPTIONS = [
   {
     value: "everything",
     label: "Everything you belong to",
-    hint: "Every namespace and repository you are a member of, including ones you join later, at your role in each.",
+    hint: "Every namespace and repository you are a member of, including ones you join later. It reads and writes where you do, and administers nothing unless you are an org or platform admin; to let it administer a namespace, pick that namespace with Admin under Only what you choose.",
   },
   {
     value: "listed",
@@ -645,6 +646,9 @@ function TokenForm({
   const [reach, setReach] = useState<Reach>("everything");
   const [type, setType] = useState<CredentialType | "">(defaultType ?? "");
   const capture = isCapture(type);
+  // A "My coding agent" token searches your connected accounts live as you unless turned off.
+  const [liveAccounts, setLiveAccounts] = useState(true);
+  const liveAccountsHelp = useId();
   const [name, setName] = useState("");
   const [ttlDays, setTtlDays] = useState("90");
   const [busy, setBusy] = useState(false);
@@ -662,6 +666,21 @@ function TokenForm({
   const [pickNote, setPickNote] = useState("");
   const [newNs, setNewNs] = useState("");
   const [addingNs, setAddingNs] = useState(false);
+  // Why the typed name is not created: a namespace is stored under it. "" once the name changes.
+  const {
+    taken: newNsTaken,
+    setTaken: setNewNsTaken,
+    field: newNsField,
+    read: readNewNs,
+    forget: forgetNewNs,
+  } = useNameTaken();
+  // The button that held the focus is disabled over the emptied field. A control the person
+  // moved to meanwhile keeps the focus.
+  const focusNewNs = () => {
+    const held = document.activeElement;
+    if (!held || held === document.body || held.matches(":disabled")) newNsField.current?.focus();
+  };
+  const newNsError = useId();
   const touch = useMedia(COARSE_POINTER);
   const [loadFailed, setLoadFailed] = useState(false);
   // The last move of the search order, said to a screen reader (`moveTo`).
@@ -801,18 +820,45 @@ function TokenForm({
     setMoved(`${rowName(ns)} moved to ${to + 1} of ${next.length}`);
   };
 
+  // The create step on a name a namespace is stored under, which writes nothing: a live one
+  // the lists offer is ticked as its checkbox ticks it, where it stands if it is ticked
+  // already; any other is the field's error.
+  const onStoredName = (ns: string, stored: StoredName) => {
+    const offered = [...eligibleNs, ...eligibleCollections, ...eligibleRepos].some((n) => n.namespace === ns);
+    if (stored === "deleted" || !offered) {
+      setNewNsTaken(takenLine(ns, stored));
+      return;
+    }
+    setSelectedNs((prev) => (prev.includes(ns) ? prev : [...prev, ns]));
+    setNsRole((m) => (m[ns] ? m : { ...m, [ns]: grantRoleOf(mine, ns) }));
+    setMoved("");
+    setPickNote("");
+    setNewNs("");
+    focusNewNs();
+    toast(selectedNs.includes(ns) ? `${ns} already exists and is ticked` : `${ns} already exists: ticked it`, "info");
+  };
+
   // A namespace of its own for a bot: register it (the server makes you its admin), then
-  // it is listed and ticked at once.
+  // it is listed and ticked at once. The name is read first (`onStoredName`).
   const onCreateNamespace = async () => {
     const ns = newNs.trim();
     const owner = whoami?.subject;
     if (!ns || !owner) return;
     setAddingNs(true);
+    setNewNsTaken("");
+    // Whether only the read of the name was sent: its failure cannot have saved anything.
+    let read = true;
     try {
-      await registerNamespace(
-        { org: identity.org, namespace: ns },
-        { owner_email: owner, description: "Namespace for a token" },
-      );
+      const place = { org: identity.org, namespace: ns };
+      const stored = await readNewNs(place);
+      // The name was edited during the read: nobody waits for this create.
+      if (stored === "dropped") return;
+      if (stored) {
+        onStoredName(ns, stored);
+        return;
+      }
+      read = false;
+      const answer = await registerNamespace(place, { owner_email: owner, description: "Namespace for a token" });
       // The new admin grant must reach every reader of list_mine at once: the store's
       // copy and the shared cache.
       invalidateShared("mine:");
@@ -823,14 +869,19 @@ function TokenForm({
       setMoved("");
       setNsRole((m) => ({ ...m, [ns]: "admin" }));
       setNewNs("");
-      toast(
-        fresh.some((r) => r.namespace === ns && r.role === "admin")
-          ? `Created ${ns}; you are its admin`
-          : `Created ${ns}`,
-        "ok",
-      );
+      focusNewNs();
+      // A name registered since the read, or one the server refused to read and lets the caller
+      // update: its settings were written, which stays until read.
+      if (answer.created === false) toast(existedLine(ns), "info", { stays: true });
+      else
+        toast(
+          fresh.some((r) => r.namespace === ns && r.role === "admin")
+            ? `Created ${ns}; you are its admin`
+            : `Created ${ns}`,
+          "ok",
+        );
     } catch (e) {
-      toastError("Failed to create namespace", e);
+      toastError("Failed to create namespace", e, { read });
     } finally {
       setAddingNs(false);
     }
@@ -878,7 +929,7 @@ function TokenForm({
           ttl_days: ttl,
           ...savesTo,
           ...(isCapture(type) ? { capture_origin: type } : {}),
-          ...(type === "personal" ? { personal: true } : {}),
+          ...(type === "personal" ? { personal: true, live_accounts: liveAccounts } : {}),
         }),
       );
       setName("");
@@ -944,6 +995,20 @@ function TokenForm({
         <p className="m-0 text-xs text-text-muted">
           A capture token needs sign-in enabled, one namespace and writer access. A namespace admin issues it.
         </p>
+      )}
+      {type === "personal" && (
+        <div>
+          <Checkbox
+            label="Search my connected accounts live"
+            checked={liveAccounts}
+            onCheckedChange={(on) => setLiveAccounts(on === true)}
+            aria-describedby={liveAccountsHelp}
+          />
+          <p id={liveAccountsHelp} className="mt-1 mb-0 text-xs text-text-muted">
+            It searches the accounts you connected and the live sources that read as a person, as you. Off, it reads
+            neither.
+          </p>
+        </div>
       )}
 
       {reach === "everything" ? (
@@ -1112,13 +1177,21 @@ function TokenForm({
               A capture token writes to a namespace that exists: create it in Namespace settings first.
             </p>
           ) : (
-            <div className="flex gap-2">
+            // Top-aligned: the button keeps its height when the field's error shows under it.
+            <div className="flex items-start gap-2">
               <div className="min-w-0 flex-1">
                 <TextField
+                  ref={newNsField}
                   aria-label="New namespace name"
                   value={newNs}
-                  onChange={(value) => setNewNs(value.replace(/[^a-zA-Z0-9_-]/g, ""))}
+                  onChange={(value) => {
+                    const name = value.replace(/[^a-zA-Z0-9_-]/g, "");
+                    if (name === newNs) return;
+                    setNewNs(name);
+                    forgetNewNs();
+                  }}
                   placeholder="A namespace of its own, e.g. nightly-bot"
+                  {...fieldError(newNsError, newNsTaken)}
                 />
               </div>
               <Button
@@ -1386,6 +1459,14 @@ function CreatedDialog({ created, onClose }: { created: TokenCreated | null; onC
             size="small"
             text="Copy it now: this is the only time it is shown. The same token works in every tool."
           />
+          {created.personal && created.live_accounts === undefined && (
+            // A replica of the previous build mints a personal token without the claim.
+            <Alert
+              state="info"
+              size="small"
+              text="This token does not search your connected accounts live: the server that made it is still being upgraded. Make another one later to turn it on."
+            />
+          )}
           <div className="text-xs text-text-muted" data-testid="minted-token-scope">
             {createdScope(created, targets, writesAnywhere, label, readsAny)}
           </div>

@@ -4,7 +4,13 @@
 // page hides (./conversations.ts).
 import { create } from "zustand";
 import { isAuthDisabled, isProxyMode, storedToken } from "../../api";
-import { type ChatMessage, type Step, type Support, streamAssistantChat } from "../../api/assistantChat";
+import {
+  type AnswerLabel,
+  type ChatMessage,
+  type Step,
+  type Support,
+  streamAssistantChat,
+} from "../../api/assistantChat";
 import { ApiError, isLostConnection } from "../../lib/errors";
 import { ERROR_CODE_PREFIXES, humanizeError, joinSentence } from "../../lib/errorWords";
 import type { Owner } from "../../lib/assistantStorage";
@@ -13,6 +19,7 @@ import { claimReason } from "../../lib/assistantClaims";
 import { SHORT_REASON, setDockReason, type AssistantReason } from "../../lib/assistantLayout";
 import { announceAssistant } from "../../lib/assistantDockRuntime";
 import { isCollectionName } from "../../lib/namespace";
+import { ANSWER_SET_LIMIT, homeKind, overLimit } from "../../lib/answerSetWords";
 import type { useStore } from "../../lib/state";
 import { NOT_CHECKED, supportLabel } from "./Sources";
 import { MAX_MESSAGE_CHARS, withContext, type AskContext, type Asked } from "./pageContext";
@@ -72,18 +79,25 @@ export const NO_READ_WORDS = "You can't read this namespace; ask one of its admi
 const isNoRead = (e: ApiError) => e.code === "AUTH_INSUFFICIENT" && e.detail.reason === "no_read";
 
 /** Loom's next step for an assistant failure (`detail.next_step`, one fixed sentence per
- *  reason, server/assistant/domain/outcomes.py), with the request id when the response
- *  carried one; null when it carries none (a server of the previous release, a lost
- *  connection, an error of another route), and for a refused credential (a 401): that
- *  is this tab's session, which `humanizeError` words, not a setup to blame. Loom keeps
- *  the one copy of those sentences: the dashboard shows them as sent and maps no code to
- *  words of its own. */
-export function nextStepWords(e: unknown): string | null {
+ *  reason, server/assistant/domain/outcomes.py), then `extra` when given, then the request
+ *  id when the response carried one; null when it carries none (a server of the previous
+ *  release, a lost connection, an error of another route), and for a refused credential (a
+ *  401): that is this tab's session, which `humanizeError` words, not a setup to blame.
+ *  Loom keeps the one copy of those sentences: the dashboard shows them as sent and maps no
+ *  code to words of its own. */
+export function nextStepWords(e: unknown, extra?: string): string | null {
   if (!(e instanceof ApiError) || e.status === 401) return null;
   const sent = typeof e.detail.next_step === "string" ? e.detail.next_step.trim() : "";
   const step = sent && isNoRead(e) ? NO_READ_WORDS : sent;
   if (!step) return null;
-  return e.requestId ? `${step} Request id ${e.requestId}.` : step;
+  const line = extra ? `${step} ${extra}` : step;
+  return e.requestId ? `${line} Request id ${e.requestId}.` : line;
+}
+
+/** The bound a refusal of too many namespaces on `home` names, said after its next step. */
+function limitLine(e: unknown, home: string): string | undefined {
+  const limit = overLimit(e);
+  return limit === null ? undefined : ANSWER_SET_LIMIT(limit, homeKind(home));
 }
 
 const isAbort = (e: unknown) => e instanceof DOMException && e.name === "AbortError";
@@ -153,6 +167,20 @@ interface ChatState {
   /** The turn whose text is complete while this tab checks its sources (`loom.text_done`
    *  came, `loom.citations` not yet): never stored. */
   checkingSources: string | null;
+  /** The namespaces an ask on `home` reads besides it, as Ask AI's picker chose them once
+   *  its reads answered; null (or another home's) sends none, so the server reads the
+   *  home's default set. */
+  chosen: ChosenSet | null;
+  /** An answer read the home namespace alone though namespaces were sent (a server a
+   *  release behind answered it): the picker offers the home alone until an answer says
+   *  what it read. */
+  homeOnly: boolean;
+}
+
+/** The namespaces an ask on `home` reads besides it. */
+export interface ChosenSet {
+  home: string;
+  names: string[];
 }
 
 /** Said about one Ask refused because another tab held the conversation's lock: it goes with
@@ -179,6 +207,8 @@ export const useChat = create<ChatState>(() => ({
   hint: null,
   readiness: null,
   checkingSources: null,
+  chosen: null,
+  homeOnly: false,
 }));
 
 /** The answer running in this tab; a callback of any other answer changes nothing shared. */
@@ -369,6 +399,18 @@ export function startIn(header: string): string | null {
   return newConversationLine(header, old);
 }
 
+/** The namespaces an ask on `home` reads besides it: Ask AI's picker sets them once its
+ *  reads answered, and null while they load or after one failed. */
+export function setChosen(home: string, names: string[] | null): void {
+  useChat.setState({ chosen: names && { home, names } });
+}
+
+/** Whether `set` (the store's) already sends `names` on `home`; null for no set. */
+export function sendsChosen(set: ChosenSet | null, home: string, names: readonly string[] | null): boolean {
+  if (set === null || names === null) return set === null && names === null;
+  return set.home === home && set.names.length === names.length && set.names.every((n, i) => n === names[i]);
+}
+
 /** Start a new conversation (the one shown stays in History). */
 export function newConversation(): void {
   if (useChat.getState().answering) return;
@@ -381,8 +423,9 @@ export function resetChat(owner: Owner | null): void {
   controller?.abort();
   controller = null;
   keptBack = null;
-  // A refusal's reason was about the owner's token: it goes with them.
-  useChat.setState({ owner, ...blank, answering: false, checkingSources: null, hint: null });
+  // A refusal's reason was about the owner's token, and the chosen set was theirs: both go.
+  // A picker on screen sets its choice again.
+  useChat.setState({ owner, ...blank, answering: false, checkingSources: null, hint: null, chosen: null });
   useDock.setState({ working: false });
 }
 
@@ -408,6 +451,9 @@ export interface AskOptions {
   /** Asked from outside the panel (the search): a refusal gives the question back to the
    *  panel's field without changing its chip. */
   keepChip?: boolean;
+  /** Asked where no Reads chip shows (the search): it sends no set, so the server reads the
+   *  home's default set, whatever the panel's picker chose. */
+  defaultSet?: boolean;
 }
 
 /** Ask `question`, with what the panel's chip says about the page (`asked`): in the
@@ -505,6 +551,9 @@ async function answer(
   }
   // What another tab finished in this conversation goes with the question.
   useChat.setState({ id, namespace, refused: null });
+  // The namespaces the picker chose for this home; none sent reads the home's default set.
+  const chosen = opts.defaultSet ? null : useChat.getState().chosen;
+  const namespaces = chosen?.home === namespace ? chosen.names : undefined;
   mergeStored(held ? "stopped" : "omit");
   const before = useChat.getState().turns;
   // The turn answered again, when it is still the last one; otherwise the question is a
@@ -586,10 +635,14 @@ async function answer(
           if (controller === mine) keptBack = null;
           update((t) => ({ answer: t.answer + text }));
         },
-        onCitations: (citations, landed, unknownNames, read, scope, coverage) => {
+        onCitations: (citations, landed, unknownNames, read, scope, coverage, set) => {
           support = landed;
           allFound = landed === "supported" && citations.every((c) => c.verified);
           labelled = supportLabel(landed, citations, unknownNames)?.text ?? "";
+          // Namespaces were sent and no set came back: a server a release behind read the
+          // home alone, and the picker offers that alone until an answer names what it read.
+          const homeOnly = !!namespaces && !set.read;
+          if (controller === mine && (homeOnly || set.read)) useChat.setState({ homeOnly });
           // The server's one read of the run replaces the live list (an empty one when the
           // run made no call); when that read failed or ran past its bound the event lists
           // none, and the steps already shown stay.
@@ -600,6 +653,8 @@ async function answer(
             scope,
             ...(coverage ? { coverage } : {}),
             ...(read.listed ? { steps: read.steps, stepsCut: read.cut } : {}),
+            ...(set.unread ? { unreadCount: set.unread } : {}),
+            ...(homeOnly ? { homeOnly: true as const } : {}),
           }));
         },
         // Display only: the steps are not said (the live region keeps card lines and the end).
@@ -617,15 +672,19 @@ async function answer(
         },
         // Display only: the cost and time line under the answer is not said.
         onDone: (completion) => update(() => ({ completion })),
+        // Display only: a chart is not said; its figure carries its own name.
+        onChart: (chart) => update((t) => ({ charts: [...(t.charts ?? []), chart] })),
+        onChartsDropped: (dropped) => update(() => ({ chartsDropped: dropped })),
       },
       mine.signal,
+      { namespaces },
     );
   } catch (e: unknown) {
     failure = e;
   }
   // A turn asked again replaces the answer before it only once new text came: however it
   // ended (the stream's end, a refusal, an error, Stop), with none it goes back as it was.
-  if (previous && !streamed) return putBack(previous, question, asked, opts, failure, mine, held);
+  if (previous && !streamed) return putBack(previous, question, namespace, asked, opts, failure, mine, held);
   if (failure === null) {
     // An answer came: whatever the route refused before no longer holds.
     if (controller === mine && useChat.getState().hint) {
@@ -645,7 +704,7 @@ async function answer(
     const refusedBefore = e instanceof ApiError && e.status !== 0 && !streamed;
     const reason = refusedBefore ? refusalReason(e) : null;
     // A starter's card works while the assistant cannot answer: it stays, as the card alone.
-    if (refusedBefore && withCard) return cardAlone(turnId, reason, e, mine, held);
+    if (refusedBefore && withCard) return cardAlone(turnId, namespace, reason, e, mine, held);
     if (reason) return takeBack(id, turnId, question, asked, reason, mine, held, !!opts.keepChip);
     // A refused question was never answered: it waits in the field to be asked again, with
     // the chip it was asked with.
@@ -653,7 +712,7 @@ async function answer(
     end(
       {
         state: refusedBefore ? "refused" : "failed",
-        error: turnFailure(e, refusedBefore),
+        error: turnFailure(e, refusedBefore, namespace),
         ...(retryableError(e) ? { retryable: true } : {}),
       },
       "",
@@ -666,8 +725,9 @@ async function answer(
  *  lost), and that the question is kept (the turn keeps it, Retry asks it again). Any other
  *  failure is Loom's next step with the request id (`nextStepWords`); from a server that
  *  sends none, a failure of the answer inside the stream (`ASSISTANT_UPSTREAM_FAILED`) and
- *  any other are in the server's words. */
-export function turnFailure(e: unknown, refusedBefore: boolean): string {
+ *  any other are in the server's words. `home`: the namespace asked in, which a refusal of
+ *  too many namespaces names by its kind. */
+export function turnFailure(e: unknown, refusedBefore: boolean, home: string): string {
   const inStream = !refusedBefore;
   const code = e instanceof ApiError ? e.code : "";
   const raw = e instanceof Error ? e.message : String(e);
@@ -679,7 +739,7 @@ export function turnFailure(e: unknown, refusedBefore: boolean): string {
         ? "The connection to Loom was lost before the answer finished."
         : null;
   if (ended) return `${ended} Your question is kept.`;
-  const step = nextStepWords(e);
+  const step = nextStepWords(e, limitLine(e, home));
   if (step) return step;
   const lead =
     inStream && code === "ASSISTANT_UPSTREAM_FAILED"
@@ -716,6 +776,7 @@ export function endAnnouncement(end: { label: string; allFound: boolean; saidDon
 function putBack(
   previous: Turn,
   question: string,
+  home: string,
   asked: Asked,
   opts: AskOptions,
   e: unknown,
@@ -733,7 +794,7 @@ function putBack(
       ? "No new answer came: the answer before it stays."
       : reason
         ? `Ask AI can't answer: ${SHORT_REASON[reason.kind]}. The answer before it stays.`
-        : `Not asked again: ${nextStepWords(e) ?? humanizeError(e, { read: true, bare: true })}`;
+        : `Not asked again: ${nextStepWords(e, limitLine(e, home)) ?? humanizeError(e, { read: true, bare: true })}`;
   // Try again asks it again: a refusal the panel shows, and an edit, whose words are
   // nowhere else once the field holds other text.
   const again = reason || question !== previous.question;
@@ -848,6 +909,7 @@ function takeBack(
  *  put in the field (the starter asks it again). A reason the panel shows is shown there too. */
 function cardAlone(
   turnId: string,
+  home: string,
   reason: AssistantReason | null,
   e: unknown,
   mine: AbortController,
@@ -858,7 +920,7 @@ function cardAlone(
   // failure) in Loom's next step, else the route's own words, so a wait and try again is said.
   const why = reason
     ? SHORT_REASON[reason.kind]
-    : (nextStepWords(e) ?? humanizeError(e, { read: true, bare: true })).replace(/\.$/, "");
+    : (nextStepWords(e, limitLine(e, home)) ?? humanizeError(e, { read: true, bare: true })).replace(/\.$/, "");
   useChat.setState((st) => ({
     turns: st.turns.map((t) =>
       t.id === turnId && t.card
@@ -894,4 +956,22 @@ export function stop(): void {
  *  saved, an answer mid-stream as it stands. */
 export function saveOnHide(): void {
   if (useChat.getState().turns.length > 0) save();
+}
+
+/** The person's label of the answer whose run is `runId`, stored by the server, kept on its
+ *  turn (null: withdrawn) and saved, so a reload and another tab show the pressed thumb (the
+ *  newer copy of a turn wins a merge). The note sent with it is never kept. Matched by run,
+ *  not by turn: a turn asked again keeps its id, and a label sent before is not its new
+ *  answer's. An answer no longer shown changes nothing. */
+export function setFeedback(runId: string, label: AnswerLabel | null): void {
+  const { turns } = useChat.getState();
+  if (!turns.some((t) => t.completion?.runId === runId)) return;
+  useChat.setState({
+    turns: turns.map((t) => {
+      if (t.completion?.runId !== runId) return t;
+      const { feedback: _before, ...rest } = t;
+      return { ...rest, ...(label ? { feedback: label } : {}), at: Date.now() };
+    }),
+  });
+  save();
 }

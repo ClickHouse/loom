@@ -432,6 +432,7 @@ async def test_key_match_superseded_hit_survives_a_handle_only_continuation(
         embedder=SimpleNamespace(model_name="m"),
         endpoint=None,
         query_shape="",
+        type_scope=None,
     )
     await _run_key_match_pool(ctx)
     (hit,) = ctx.all_hits
@@ -526,6 +527,234 @@ async def test_fresh_vector_uses_current_review_only_for_matching_content(
     assert hit.use_guidance is not None
     assert hit.use_guidance.review == ("human" if matches else "unknown")
     assert hit._guidance_head_version == (43 if matches else 0)
+
+
+def _shadow_hit() -> Any:
+    """A fact leg's hit of a row of `n` stored in its derived shadow, as the wire serves it."""
+    from server.memory.app.retrieval.search import _fact_rows_to_hits
+    from server.memory.app.search.vector_legs import _stamp_row_fields
+    from server.memory.domain.search_types import SearchQuery
+
+    (leg_hit,) = _fact_rows_to_hits(
+        [
+            {
+                "memory_key": _KEY[-1],
+                "memory_type": "semantic",
+                "content_excerpt": "a deployed excerpt",
+                "distance": 0,
+                "rank_score": 1,
+                "version": 42,
+                "content_sha256": "a" * 64,
+                "namespace": "n~derived",
+                "agent": "a",
+                "user_id": "u",
+                "session_id": "s",
+            }
+        ],
+        SearchQuery(
+            org="o",
+            namespace="n",
+            scope="private",
+            agent="a",
+            embedding_model="test",
+            query_vec=[1.0],
+            top_k=1,
+        ),
+        "0.0",
+    )
+    hit = _stamp_row_fields(leg_hit, _hit())
+    hit.namespace = "n"
+    return hit
+
+
+_SHADOW_KEY = ("o", "n~derived", *_KEY[2:])
+
+
+def _reader_holds(
+    monkeypatch: pytest.MonkeyPatch, *label_sets: int, unheld: tuple[str, ...] = ()
+) -> None:
+    """The caller's label scope over `n`: the sets of its shadow it may read, and the
+    removal entries of `n` it does not hold."""
+    from server.core import label_scope
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=tuple(sorted(targets)),
+            shadows={"n~derived": label_sets},
+            unheld={"n": unheld} if unheld else {},
+        )
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+
+
+@pytest.mark.asyncio
+async def test_a_labelled_hit_is_judged_by_its_head_in_the_derived_shadow(monkeypatch):
+    """A labelled row is stored in its target's derived shadow and served under the
+    target's name. The head read takes the namespace the leg read the row in, so the hit is
+    served on the head of the row the leg admitted, and its receipt, which the run's record
+    takes its namespaces from, names the shadow."""
+    from server.memory.app.read_receipts import hit_item
+
+    asked: list[tuple[str, ...]] = []
+
+    async def heads(keys):
+        asked.extend(keys)
+        return {_SHADOW_KEY: _head(label_set_id=7)} if _SHADOW_KEY in keys else {}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    _reader_holds(monkeypatch, 7)
+    hit = _shadow_hit()
+    assert await guidance.attach_search_guidance(_INPUT, [hit]) == [hit]
+    assert asked == [_SHADOW_KEY]
+    assert hit.use_guidance is not None and hit.use_guidance.review == "human"
+    assert hit.model_dump()["namespace"] == "n"
+    item = hit_item(hit, "n")
+    assert item is not None and (item.namespace, item.version) == ("n~derived", 42)
+    page = search_pages.unparked(search_pages.parked_row(hit))
+    assert page is not None
+    assert await guidance.attach_search_guidance(_INPUT, [page], parked=True) == [page]
+    assert asked == [_SHADOW_KEY, _SHADOW_KEY]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("held", "head"),
+    [
+        ((), {"label_set_id": 7}),
+        ((8,), {"label_set_id": 7}),
+        ((7,), {"label_set_id": 7}),
+        ((7,), None),
+    ],
+)
+async def test_a_parked_labelled_row_is_served_only_to_a_reader_its_label_admits(
+    monkeypatch, held, head
+):
+    """A parked page is served to whoever sends its handle: each row's head is tested
+    against the label condition of the caller reading the page, so a reader who does not
+    hold the row's label set (another reader of the target, or one whose grant was revoked)
+    gets none of it, and a row whose head is gone is not served."""
+
+    async def heads(keys):
+        return {_SHADOW_KEY: _head(**head)} if head is not None and _SHADOW_KEY in keys else {}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    _reader_holds(monkeypatch, *held)
+    page = search_pages.unparked(search_pages.parked_row(_shadow_hit()))
+    assert page is not None
+    kept = await guidance.attach_search_guidance(_INPUT, [page], parked=True)
+    assert kept == ([page] if 7 in held and head is not None else [])
+
+
+_REMOVAL = "finance#0:default_label"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("holds_removal", [True, False])
+async def test_a_parked_target_row_carrying_a_removal_its_reader_lacks_is_not_served(
+    monkeypatch, holds_removal
+):
+    """A row of the target itself is tested on its head too: one carrying a removal entry
+    the reading caller does not hold is left out, by the page's head read and by the label
+    test its counts take, and a reader the condition leaves no row of `n` out of passes
+    with no head read for the label."""
+    asked: list[tuple[str, ...]] = []
+
+    async def heads(keys):
+        asked.extend(keys)
+        return {_KEY: _head(reach_removed=[_REMOVAL])} if _KEY in keys else {}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    _reader_holds(monkeypatch, unheld=() if holds_removal else (_REMOVAL,))
+    page = search_pages.unparked(search_pages.parked_row(_hit()))
+    assert page is not None
+    assert await guidance.label_withheld(_INPUT, [page]) == (set() if holds_removal else {0})
+    assert asked == ([] if holds_removal else [_KEY])
+    kept = await guidance.attach_search_guidance(_INPUT, [page], parked=True)
+    assert kept == ([page] if holds_removal else [])
+
+
+@pytest.mark.asyncio
+async def test_a_parked_shadow_row_whose_head_was_not_read_is_left_out(monkeypatch):
+    """The label test alone, apart from the evidence a head gives: a row of a derived
+    shadow whose head read failed is left out, and a row of the target is not."""
+    _reader_holds(monkeypatch, 7)
+    shadow, target = _shadow_hit(), _hit()
+    keys = {0: _SHADOW_KEY, 1: _KEY}
+    assert await guidance._label_denied(_INPUT, [shadow, target], keys, None) == {0}
+    assert await guidance._label_denied(_INPUT, [shadow, target], keys, {}) == {0}
+
+    async def heads(keys):
+        raise RuntimeError("heads unreadable")
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    assert await guidance.label_withheld(_INPUT, [shadow, target]) == {0}
+
+
+def _parked_leg_hit(source: str, stored: str, label: Any, **fields: Any) -> _MemorySearchHit:
+    """A hit of a leg that reads no head of its own (a chunk, an observation, a record),
+    of a row stored in `stored`, as a page parks and reads it back."""
+    from server.memory.app.search.vector_legs import _stamp_row_fields
+    from server.memory.domain.search_types import SearchHit
+
+    key = f"{source}:s:0"
+    leg_hit = SearchHit(
+        memory_key=key,
+        memory_type="episodic",
+        content_excerpt="a deployed excerpt",
+        distance=0.1,
+        rank_score=0.9,
+        source=source,
+        row_namespace=stored,
+        label=label,
+        **fields,
+    )
+    wire = _MemorySearchHit(
+        memory_key=key,
+        memory_type="episodic",
+        content_excerpt="a deployed excerpt",
+        distance=0.1,
+        similarity=0.9,
+        source=source,
+        namespace="n",
+    )
+    hit = search_pages.unparked(search_pages.parked_row(_stamp_row_fields(leg_hit, wire)))
+    assert hit is not None
+    return hit
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["chunk", "observation", "record"])
+@pytest.mark.parametrize(
+    ("stored", "label", "held", "unheld", "served"),
+    [
+        ("n~derived", (7, (), ()), (7,), (), True),
+        ("n~derived", (7, (), ()), (8,), (), False),
+        ("n~derived", None, (7,), (), False),
+        ("n", (0, (_REMOVAL,), ()), (), (_REMOVAL,), False),
+        ("n", (0, (_REMOVAL,), ()), (), (), True),
+        ("n", (0, (), ()), (), (_REMOVAL,), True),
+    ],
+)
+async def test_a_parked_hit_with_no_head_is_tested_on_its_own_label_columns(
+    monkeypatch, source, stored, label, held, unheld, served
+):
+    """A chunk, an observation and a record hit name no head the page could read: each is
+    tested on the label columns its leg read with the row, and one of a derived shadow
+    whose leg read none is left out."""
+    asked: list[tuple[str, ...]] = []
+
+    async def heads(keys):
+        asked.extend(keys)
+        return {}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    _reader_holds(monkeypatch, *held, unheld=unheld)
+    identity = {"identity": ("a", "u", "s")} if source != "record" else {}
+    hit = _parked_leg_hit(source, stored, label, **identity)
+    assert await guidance.label_withheld(_INPUT, [hit]) == (set() if served else {0})
+    kept = await guidance.attach_search_guidance(_INPUT, [hit], parked=True, same_parked_scope=True)
+    assert kept == ([hit] if served else [])
+    assert not [k for k in asked if k[-1] == hit.memory_key], "no head of the hit's own key"
 
 
 @pytest.mark.asyncio

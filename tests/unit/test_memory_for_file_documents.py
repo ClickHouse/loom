@@ -25,7 +25,9 @@ from server.observability.budget_shape import current_budget_shape, note_budget_
 from server.transport import lean_results
 from tests.unit._covering_world import RID, TRUNK, anchor_row, page_document
 from tests.unit._hook_world import (
+    AUTH,
     AUTH_LINE,
+    BILLING,
     BILLING_LINE,
     NOTE,
     PATH,
@@ -60,6 +62,8 @@ _ROW = {
     "session_id": "-",
     "namespace": "ns",
     "matched_files": [PATH],
+    # written in Loom: a row that stores no class prints fenced as copied text
+    "source_class": "asserted",
 }
 
 
@@ -263,6 +267,39 @@ async def test_a_copied_document_s_rendered_lines_are_fenced_over_mcp(
         http.documents[0].line == f"  - {_FIELD} › Token validation (describes validateToken){path}"
     )
     assert http.documents_header == f"{UNTRUSTED_NOTE}\nDocs covering src/auth/token.ts (Loom):"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_a_document_that_names_no_class_prints_its_lines_fenced_on_every_transport(
+    monkeypatch: pytest.MonkeyPatch, memory: list[dict[str, Any]], stored: str
+) -> None:
+    """Fails when the documents part prints a page that stores no class, or one Loom does
+    not know, as its row names it: the page is read as copied, so over HTTP, as the file
+    hook prints it, its line is followed by the title it leaves out, fenced, the text shown
+    is fenced, and the header leads with the sentence that says what the markers mean. A
+    document written in Loom beside it prints as it is."""
+    hook_world(
+        monkeypatch,
+        documents=[
+            page_document(AUTH, namespace=TRUNK, tags=[KIND_TAG], actor="worker:repo-documents"),
+            page_document(BILLING, title="Billing spec", source_class=stored),
+        ],
+    )
+    out = await mff.handle_memory_for_file(_input())
+    lines = out.documents_rendered.splitlines()
+    assert lines[:3] == [UNTRUSTED_NOTE, "Docs covering src/auth/token.ts (Loom):", AUTH_LINE]
+    title = " (title: " + _on_line("title", "Billing spec") + ")"
+    assert f"  - [specs/billing.md] › Rounding (covers src/**){title}" in lines
+    body = "    Amounts are rounded half to even, to the cent, before tax is added."
+    shown = lines.index(body)
+    assert lines[shown - 1 : shown + 2] == [
+        f"<<data content {new_nonce(body)}>>",
+        body,
+        f"<</data {new_nonce(body)}>>",
+    ]
+    outside = _FENCE.sub("", out.documents_rendered)
+    assert "Billing spec" not in outside and "rounded" not in outside
 
 
 @pytest.mark.asyncio

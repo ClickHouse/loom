@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any, cast
 from clickhouse_connect.driver.binding import bind_query, format_bind_value
 
 from server.core.ch_params import FIELD_BYTES
+from server.core.label_scope import _PLACE as _LABEL_PLACE
+from server.core.naming import shadow_name_sql
 
 if TYPE_CHECKING:
     from clickhouse_connect.driver.client import Client
@@ -63,12 +65,51 @@ def run(
     params: dict[str, Any] | None = None,
     *,
     path: Path | None = None,
+    settings: dict[str, Any] | None = None,
+    config: Path | None = None,
 ) -> list[dict[str, Any]]:
     """The rows `sql` returns after the `setup` statements, in a fresh `loom` database, or
-    in the one kept under `path` so a later call sees what this one wrote. Its
-    `{name:Type}` parameters are bound by type, as the server binds them, so a parameter
-    whose type does not fit its column fails or matches what it would in production."""
-    return _output(setup, sql, params, path=path, fmt="JSONEachRow")
+    in the one kept under `path` so a later call sees what this one wrote, under the
+    `settings` a statement is sent with and with the server configuration file `config`, if
+    given. Its `{name:Type}` parameters are bound by type, as the server binds them, so a
+    parameter whose type does not fit its column fails or matches what it would in
+    production."""
+    return _output(
+        setup, sql, params, path=path, fmt="JSONEachRow", settings=settings, config=config
+    )
+
+
+class KeptClient:
+    """The `query` and `command` of a clickhouse-connect client, over clickhouse-local kept
+    under `path`, in the database `loom`, which the tools' client connects to."""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def query(self, sql: str, parameters: Any = None, settings: Any = None) -> SimpleNamespace:
+        """The rows `sql` returns, as JSON values (a UUID, a datetime or a FixedString as a
+        string), or none for an INSERT, which the driver also sends through `query`."""
+        if sql.lstrip().startswith("INSERT"):
+            self.command(sql, parameters)
+            return SimpleNamespace(result_rows=[])
+        found = run(["USE loom"], sql, parameters, path=self.path)
+        return SimpleNamespace(result_rows=[tuple(r.values()) for r in found])
+
+    def command(self, stmt: str, parameters: Any = None, settings: Any = None) -> None:
+        run(["USE loom", stmt], "SELECT 1", parameters, path=self.path)
+
+
+def _filled(sql: str) -> str:
+    """`sql`, refused while it holds a `/*label*/` or `/*key*/` place: the server sends a
+    statement through `label_scope.fill`, and the bare place leaves a condition with no
+    term, which ClickHouse reports only as a syntax error further on."""
+    for place in _LABEL_PLACE.finditer(sql):
+        if place[1] in ("label", "key"):
+            raise AssertionError(
+                f"{place[0]} is not filled: pass the statement through label_scope.fill, "
+                "as the server does"
+            )
+    return sql
 
 
 def _args(bound: dict[str, str]) -> list[str]:
@@ -79,7 +120,7 @@ def _args(bound: dict[str, str]) -> list[str]:
 
 def _raw(sql: str, params: dict[str, Any] | None, *, path: Path) -> bytes:
     """What `sql` prints in the FORMAT it names, in the database kept under `path`."""
-    _, bound = bind_query(sql, params or {}, UTC)
+    _, bound = bind_query(_filled(sql), params or {}, UTC)
     out = subprocess.run(
         [
             CLICKHOUSE or "clickhouse",
@@ -105,10 +146,11 @@ def _output(
     path: Path | None,
     fmt: str,
     settings: dict[str, Any] | None = None,
+    config: Path | None = None,
 ) -> list[Any]:
     """The parsed lines `sql` prints in `fmt` after the `setup` statements (see `run`),
     under `settings`."""
-    script = ";\n".join(["CREATE DATABASE IF NOT EXISTS loom", *setup, sql])
+    script = ";\n".join(["CREATE DATABASE IF NOT EXISTS loom", *setup, _filled(sql)])
     # The server's own binder, which also keeps a DateTime64 value's fraction; the
     # session is in UTC, as the server's is, since a zone-less one is read in it.
     _, bound = bind_query(script, params or {}, UTC)
@@ -130,6 +172,7 @@ def _output(
                 "--session_timezone=UTC",
                 "--path",
                 data_path,
+                *(["--config-file", str(config)] if config else []),
                 *binds,
                 # Custom settings under `SQL_`, as a server's default config takes them:
                 # the analysis views read their signed scope from such settings.
@@ -141,7 +184,11 @@ def _output(
             text=True,
         )
     if out.returncode != 0:
-        raise AssertionError(out.stderr.strip()[-2000:])
+        error = out.stderr.strip()
+        # The first line names the error, and a stack trace after it can run long.
+        if len(error) > 2000:
+            error = f"{error.splitlines()[0]}\n...\n{error[-2000:]}"
+        raise AssertionError(error)
     return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
 
 
@@ -174,23 +221,66 @@ STREAM_CHUNK_BYTES = 4093
 # one embedding at the codec's declared width, and the setup its table needs
 VECTOR = "[" + ",".join(["0.1"] * 3072) + "]"
 EMBEDDINGS = ("SET enable_quantized_codec = 1", ddl("memory_embeddings"))
+# The copy row of each chunk that holds a vector, but a derived shadow's, which has none:
+# where a search reads a namespace's vectors from. A fixture that stores its chunks with
+# their vectors runs `COPIED_CHUNKS` after them, or creates `COPYING_CHUNKS` before them,
+# which copies each later insert too; both on a `loom.chunk_ivf` it creates.
+_CHUNK_COPIES = (
+    "SELECT org, namespace, embedding_model, source_uri, chunk_idx, doc_version, hidden, "
+    "agent, user_id, session_id, label_set_id, reach_removed, embed_input_sha256, embedding, "
+    "created_at FROM loom.chunks WHERE embedding_dim > 0 AND length(embedding) = embedding_dim "
+    f"AND NOT {shadow_name_sql()}"
+)
+COPIED_CHUNKS = (
+    "INSERT INTO loom.chunk_ivf (org, namespace, embedding_model, source_uri, chunk_idx, "
+    "doc_version, hidden, agent, user_id, session_id, label_set_id, reach_removed, "
+    f"embed_input_sha256, embedding, created_at) {_CHUNK_COPIES}"
+)
+COPYING_CHUNKS = f"CREATE MATERIALIZED VIEW loom.chunk_copies TO loom.chunk_ivf AS {_CHUNK_COPIES}"
 # loom.shared, the history of its rows and the view that fills it
 SHARED = (ddl("shared"), ddl("shared_versions"), view("shared_versions_mv"))
 
 
 class LocalCH:
     """A ClickHouse client over clickhouse-local that runs the `setup` statements before
-    each read, so a test's rows are the whole database."""
+    each read, so a test's rows are the whole database, with the server configuration file
+    `config`, if given."""
 
-    def __init__(self, *setup: str) -> None:
-        self.setup = list(setup)
+    def __init__(self, *setup: str, config: Path | None = None) -> None:
+        self.setup, self.config = list(setup), config
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        return run(self.setup, sql, params)
+        return run(self.setup, sql, params, config=self.config)
 
     async def query_one(self, sql: str, params: dict[str, Any] | None = None, **_: Any) -> Any:
-        rows = run(self.setup, sql, params)
+        rows = run(self.setup, sql, params, config=self.config)
         return rows[0] if rows else None
+
+
+class RecordedCH(LocalCH):
+    """A `LocalCH` that keeps each statement, its parameters and its answer."""
+
+    def __init__(self, *setup: str) -> None:
+        super().__init__(*setup)
+        self.answers: list[tuple[str, dict[str, Any], list[dict[str, Any]]]] = []
+
+    async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+        rows = await super().query_all(sql, params, **kw)
+        self.answers.append((sql, dict(params or {}), rows))
+        return rows
+
+
+# The fact read's LIMIT. The gap leg binds it too, but only under an overlay.
+FACT_READ = "{internal_limit:UInt32}"
+
+
+class SentCH(LocalCH):
+    """A `LocalCH` that runs each statement under the settings the code sends with it."""
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, *, settings: Any = None, **_: Any
+    ) -> Any:
+        return run(self.setup, sql, params, settings=settings)
 
 
 class _MigrationClient:
@@ -259,10 +349,12 @@ class KeptCH:
         settings: Any = None,
         dedup: bool = True,
         form_params: bool = False,
+        external_data: Any = None,
     ) -> int:
-        """Run `sql`; 0 rows written, as clickhouse-local answers no summary. Each run is
-        one attempt, so `dedup` changes nothing here, and every parameter is inlined, so
-        `form_params` does not either."""
+        """Run `sql`, with the tables of `external_data` as a query reads them; 0 rows
+        written, as clickhouse-local answers no summary. Each run is one attempt, so
+        `dedup` changes nothing here, and every parameter is inlined, so `form_params`
+        does not either."""
         # A local process cannot keep mutating after it exits. Await the mutation here;
         # the store's next poll still reads its real system.mutations receipt.
         sql = re.sub(
@@ -270,7 +362,7 @@ class KeptCH:
             r"\g<1>2",
             sql,
         )
-        run([sql], "SELECT 1", params, path=self.path)
+        run([*_external_tables(external_data, self.path), sql], "SELECT 1", params, path=self.path)
         return 0
 
     async def insert(

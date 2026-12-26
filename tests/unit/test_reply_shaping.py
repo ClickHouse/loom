@@ -184,6 +184,42 @@ def test_the_callers_private_notes_are_projected_and_never_a_table():
     assert whole is not None and whole("memory.private_results", [note]) == (None, [note])
 
 
+def test_a_list_that_is_no_hit_list_of_the_op_is_measured_as_it_is_sent():
+    """A list of the reply that is no hit list of the op (`HIT_LISTS`, `PROJECTED_ONLY`),
+    such as one paired with a hit list, is sent as it is, and `list_form` gives it so.
+    Fails when an entry of such a list is measured as a row of a table the reply does not
+    hold."""
+    asked = _search(fields=["title"], format="table")
+    entries = [{"id": 1, "title": "a", "kind": "note"}, {"id": 2, "title": "b", "kind": "note"}]
+    payload = {"memory": {"results": entries, "row_ids": entries}}
+    out = shaped(payload, "search.query", asked)["memory"]
+    assert out["row_ids"] == entries and "results" not in out
+    form = list_form("search.query", asked)
+    assert form is not None and form("memory.row_ids", entries) == (None, entries)
+    head, rows = form("memory.results", entries)
+    assert head == {"columns": out["columns"], "constants": out["constants"]}
+    assert rows == out["rows"] == [["a"], ["b"]]
+
+
+def test_a_projection_keeps_each_hits_audience_label():
+    """Fails when `fields` leaves a hit of any section without its label: a client that
+    checks each hit before it repeats it could repeat none of them."""
+    payload = _payload()
+    payload["memory"]["private_results"] = [{"memory_key": "n1", "audience_label": "personal"}]
+    payload["live"] = {"results": [{"id": "p1", "url": "https://wiki.example.com/p1"}]}
+    paths = [*HIT_LISTS["search.query"], "memory.private_results"]
+    for path, hits in lists_at(payload, paths):
+        for i, hit in enumerate(hits):
+            hit.setdefault("audience_label", f"{path}#{i}")
+    out = shaped(payload, "search.query", _search(fields=["content_excerpt"]))
+    projected = lists_at(out, paths)
+    assert [path for path, _ in projected] == paths
+    for path, hits in projected:
+        assert hits and all("audience_label" in hit for hit in hits), path
+    assert out["memory"]["private_results"][0]["audience_label"] == "personal"
+    assert out["tracker"]["results"][1]["audience_label"] == "tracker.results#1"
+
+
 def test_shaping_leaves_the_reply_unchanged_when_nothing_is_asked():
     payload = _payload()
     assert shaped(payload, "search.query", _search()) is payload
@@ -540,7 +576,8 @@ async def test_a_fenced_table_is_measured_and_fitted_as_it_is_sent():
     """Fails when a table of copied hits sent to a client whose model reads the structured
     content is measured with its rows unfenced: each row is fenced as the hit it stands
     for, by the columns and constants beside it, and a cut table fits its budget fenced.
-    `shaped_measure` keeps the transport's `fenced`."""
+    `shaped_measure` keeps the transport's `fenced`. A list projected and made no table
+    measures each hit as its projection, fenced under the list's key."""
     from server.code.domain.units import reply_chars
 
     op, asked = "knowledge.search", _knowledge(format="table")
@@ -552,7 +589,8 @@ async def test_a_fenced_table_is_measured_and_fitted_as_it_is_sent():
     def sent(payload: dict[str, Any]) -> int:
         return fenced_chars(shaped(payload, op, asked))
 
-    measure = shaped_measure(Measure(whole=fenced_chars, ascii=True, fenced=True), op, asked)
+    fenced = Measure(whole=fenced_chars, ascii=True, fenced=True)
+    measure = shaped_measure(fenced, op, asked)
     assert measure.fenced and measure.whole({"results": hits}) == sent({"results": hits})
     table, _ = prompt_fence.fence_untrusted(
         tabulate_items({"results": hits}, ["results"]), prompt_fence.new_nonce()
@@ -562,6 +600,14 @@ async def test_a_fenced_table_is_measured_and_fitted_as_it_is_sent():
     assert measure.entries("results", hits) == [rows[0] + 2, *rows[1:]]
     plain = dataclasses.replace(measure, fenced=False).entries("results", hits)
     assert all(a > b for a, b in zip(measure.entries("results", hits), plain, strict=True))
+    fields = _knowledge(fields=["title"])
+    projected, _ = prompt_fence.fence_untrusted(shaped({"results": hits}, op, fields), "0a1b2c3d")
+    assert all(
+        _fenced(hit["title"], "title") and "content" not in hit for hit in projected["results"]
+    )
+    assert shaped_measure(fenced, op, fields).entries("results", hits) == [
+        len(json.dumps(hit)) + 2 for hit in projected["results"]
+    ]
     budget = sent({"results": hits}) // 2
     shape = OPERATIONS_BY_NAME[op].reply_shape
     assert shape is not None
@@ -820,7 +866,7 @@ def test_a_field_only_the_live_sections_op_results_carry_is_unknown():
 
 
 def test_every_hit_field_of_every_section_is_a_known_name():
-    assert set(_SearchHit.model_fields) <= SEARCH_HIT_FIELDS
+    assert read_projection.wire_names(_SearchHit) <= SEARCH_HIT_FIELDS
     assert read_projection.resolve_names(SEARCH_HIT_FIELDS, ["title", "memory_key"]) == {
         "title",
         "memory_key",

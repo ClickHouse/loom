@@ -4,13 +4,18 @@ live in `server.memory.domain.clean_up` and `server.memory.app.clean_up`."""
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from pydantic import BaseModel, Field
 
+from server.core.content_tag import CONTENT
+from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.clean_up import Group
+from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
 
 
-class MemoryCleanUpInput(ReplyResume):
+class MemoryCleanUpInput(ReplyResume, PerItemInput, AudienceInput):
     """The memories of a namespace to consider removing, and why; it changes nothing.
 
     Three groups: `misleading` (reported as misleading at least twice and more often than
@@ -57,11 +62,15 @@ class CleanUpRow(BaseModel):
     served_days: int = 0
     # The last UTC day an agent was served it, such as `2026-11-03`; "" when none was.
     last_served_on: str = ""
-    # What the memory was written from (its `source_trace`); "" when it names nothing.
-    source_ref: str = ""
+    # What the memory was written from (its `source_trace`, text its writer sent); "" when
+    # it names nothing.
+    source_ref: Annotated[str, CONTENT] = ""
+    # `imported` or `external` when the memory was copied from outside Loom, `imported`
+    # when it names no class, else "": over MCP a copied row's `source_ref` is fenced.
+    source_class: str = ""
 
 
-class MemoryCleanUpOutput(BaseModel):
+class MemoryCleanUpOutput(AudienceEcho):
     # The groups asked for: the named one, or all three.
     groups: list[CleanUpGroup] = Field(default_factory=list)
     # One page of the named group, the strongest case first. A report lists the first

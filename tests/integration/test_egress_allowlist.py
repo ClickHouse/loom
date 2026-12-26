@@ -7,6 +7,8 @@ the suite is unaffected while it is on."""
 
 from __future__ import annotations
 
+import functools
+import re
 import uuid
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -16,6 +18,7 @@ import pytest
 
 from server.core.webhook_secrets import webhook_secret_org_prefix
 from server.insights.app import analysis
+from server.observability import egress
 from tests.integration import _in_process
 from tests.integration._eventually import eventually, overrides_adopted
 from tests.integration._resources import auth_on, unique_org
@@ -26,6 +29,11 @@ MODE, ALLOWLIST = "outbound_hosts_mode", "outbound_hosts_allowlist"
 ORG = unique_org("egress")
 NS = "hooks"
 OPERATOR = "egress-operator"
+# Each web process reads the hosts for Health at most once per `_HEALTH_TTL_S`, so the one a
+# client reaches may answer from a read older than the row; 15 s more for the read itself.
+HEALTH_WAIT_S = egress._HEALTH_TTL_S + 15
+# The distinct hosts an `egress_refused` message counts.
+_COUNTED = re.compile(r"Calls to (?:at least )?(\d+) unlisted host")
 
 
 @pytest.fixture
@@ -48,15 +56,23 @@ async def admin(
             await overrides_adopted()
 
 
+def _hosts_counted(problem: dict[str, Any]) -> int:
+    match = _COUNTED.match(problem["message"])
+    assert match, problem["message"]
+    return int(match[1])
+
+
 async def _egress_problem(
-    c: httpx.AsyncClient, host: str = "", token: str = ""
+    c: httpx.AsyncClient, host: str = "", token: str = "", at_least: int = 0
 ) -> dict[str, Any] | None:
+    """The `egress_refused` problem of the Health answer `c` gets, when its message names
+    `host` and counts `at_least` hosts or more."""
     headers = {"Authorization": f"Bearer {token}"} if token else {}
     r = await c.get("/v1/health", headers=headers)
     assert r.status_code == 200, r.text
     for p in r.json().get("problems", []):
         if p["code"] == "egress_refused" and host in p["message"]:
-            return p
+            return p if _hosts_counted(p) >= at_least else None
     return None
 
 
@@ -102,16 +118,23 @@ async def test_an_unlisted_host_is_reported_once_and_named_only_to_an_operator(
 
         named = await eventually(
             lambda: _egress_problem(admin, host),
-            max_wait=120,
+            max_wait=HEALTH_WAIT_S,
             interval=2,
             description="Health naming the host to a platform admin",
         )
         assert named["severity"] in ("info", "warn")
         assert f"{host} from web (reported)" in named["message"]
 
+        # While the hour holds fewer than `egress.REFUSALS_READ` (host, component, mode) rows
+        # and none ages out, an answer that counts at least the admin's hosts holds the row.
+        hosts = _hosts_counted(named)
         for token in ("", writer):  # anonymous, and a namespace admin
-            counted = await _egress_problem(anyone, token=token)
-            assert counted is not None and "unlisted" in counted["message"]
+            counted = await eventually(
+                functools.partial(_egress_problem, anyone, token=token, at_least=hosts),
+                max_wait=HEALTH_WAIT_S,
+                interval=2,
+                description="Health counting the host",
+            )
             assert host not in counted["message"] and " from web" not in counted["message"]
 
         if await auth_on(control_plane_url):  # with auth off any caller passes the admin gate

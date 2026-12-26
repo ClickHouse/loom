@@ -11,6 +11,7 @@ way.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Container, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -18,10 +19,12 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
+from server.core.event_source import ARGS_WITHHELD
 from server.core.naming import SENTINEL
 from server.core.operation_privacy import PRIVATE_STATUSES
+from server.observability import write_trace
 from server.observability.event_args import is_count, namespace_is_restricted, redact_args
-from server.observability.events import AgentEvent, get_emitter
+from server.observability.events import AgentEvent, for_this_cell, get_emitter
 
 if TYPE_CHECKING:
     from server.auth.jwt import AuthorizationClaims
@@ -181,9 +184,6 @@ def _dispatch_event(event: AgentEvent) -> bool:
     # Deliver the captured row through required, policy-witness or queued work. The usage
     # meter counts it once, where it is delivered: a second marked event of one request is
     # not, and EventEmitter.emit drops some rows (private namespaces) that still bill.
-    from server.observability.events import for_this_cell
-
-    event = for_this_cell(event)
     if event.kind == "request" and event.mirror_marked:
         from server.core import request_tail, request_work
         from server.core.diagnostics import private_work
@@ -217,6 +217,24 @@ def _meter(event: AgentEvent) -> None:
         log.exception("usage_meter: a request row was not counted")
 
 
+def _payload_free_args(op_name: str, withheld: bool, result: Any) -> dict[str, str] | None:
+    """What a row that keeps no payload keeps of its call, or None for a row that keeps
+    its payload. A payload-free op's row keeps only its closed outcome status and the
+    measurements `PRIVATE_MEASURES` names for it (`_private_args`); no such op has a
+    `memory_key` field, so one in the body is unread. So does a request's row whose
+    arguments are `withheld` (`request_work.args_withheld`): one that wrote, removed or
+    was served a labelled row is filed under the target, whose every reader reads the
+    ledger, and its key, ids, URIs and hashes name that row; one refused before anything
+    could tell repeats a call that may have touched one. Such a row says so
+    (`ARGS_WITHHELD`), so a history policy leaf that compares arguments counts it as a
+    call it may ask about."""
+    from server.operations.registry import retains_no_payload
+
+    if not (withheld or retains_no_payload(op_name)):
+        return None
+    return ({ARGS_WITHHELD: "true"} if withheld else {}) | _private_args(op_name, result)
+
+
 def _private_args(op_name: str, result: Any) -> dict[str, str]:
     """What a payload-free op's row keeps of its result: its closed `status` as
     `out_status`, and the measurements `PRIVATE_MEASURES` names for the op."""
@@ -235,6 +253,13 @@ def _read(result: Any, name: str) -> Any:
 # not a setting: the most call results a `live.query` answer holds is its input's bound on
 # `calls` (`server.live.api.models.CALLS_WIRE_MAX`, which a unit test pins it to).
 _LIVE_CALLS_MAX: Final = 256
+# not a setting: the parts of composite calls one `live.query` row lists
+_COMPOSITE_PARTS_MAX: Final = 32
+# The statuses of a `live.query` call and of a composite call's part
+# (`server.live.api.models.CallStatus`, which a unit test pins this to).
+CALL_STATUSES: Final = frozenset(
+    {"ok", "partial", "cut_off", "rate_limited", "refused", "unavailable", "not_found", "skipped"}
+)
 
 
 def _live_query_measures(result: Any) -> dict[str, str]:
@@ -244,7 +269,8 @@ def _live_query_measures(result: Any) -> dict[str, str]:
     call); and `out_format`, the sorted distinct formats of the calls that returned rows
     joined by `,` ('' when none did). A call's format is read from the shape of its rows:
     one text is csv, a list of arrays is table and a list of objects is objects. Nothing
-    when `calls` is not a list of at most `_LIVE_CALLS_MAX` results."""
+    when `calls` is not a list of at most `_LIVE_CALLS_MAX` results. An answer with a
+    composite call adds the measurements of its parts (`_composite_measures`)."""
     calls = _read(result, "calls")
     if not isinstance(calls, list) or len(calls) > _LIVE_CALLS_MAX:
         return {}
@@ -261,6 +287,36 @@ def _live_query_measures(result: Any) -> dict[str, str]:
         "out_calls": str(len(calls)),
         "out_upstream_calls": str(upstream),
         "out_format": ",".join(sorted(formats)),
+        **_composite_measures(calls),
+    }
+
+
+def _composite_measures(calls: list[Any]) -> dict[str, str]:
+    """The parts of an answer's composite calls, in call order: `out_composite_parts`,
+    `<status>:<milliseconds>` of each of the first `_COMPOSITE_PARTS_MAX`, joined by `,`;
+    `out_composite_part_states`, `<status>=<count>` over every part, sorted. A status
+    outside `CALL_STATUSES` reads `other`. A part's id and its composite's name stay off
+    the row, as a call's address does. Nothing when no call has parts."""
+    parts = [
+        part
+        for call in calls
+        if isinstance(listed := _read(call, "parts"), list)
+        for part in listed
+    ]
+    if not parts:
+        return {}
+    shown: list[str] = []
+    states: Counter[str] = Counter()
+    for part in parts:
+        status = _read(part, "status")
+        status = status if isinstance(status, str) and status in CALL_STATUSES else "other"
+        states[status] += 1
+        if len(shown) < _COMPOSITE_PARTS_MAX:
+            ms = _read(part, "elapsed_ms")
+            shown.append(f"{status}:{ms if is_count(ms) else 0}")
+    return {
+        "out_composite_parts": ",".join(shown),
+        "out_composite_part_states": ",".join(f"{s}={n}" for s, n in sorted(states.items())),
     }
 
 
@@ -433,26 +489,28 @@ def emit_agent_event(
     # on the ledger. Its read receipts record what it served.
     if startup_recall():
         return
+    from server.core import request_work
     from server.observability import cost_accumulator, sli
     from server.observability.event_args import RESULT_PREFIX, project_result
     from server.observability.token_estimate import estimate_value
-    from server.operations.registry import OPERATIONS_BY_NAME, retains_no_payload
+    from server.operations.registry import OPERATIONS_BY_NAME
 
-    # A payload-free op's row keeps only its closed outcome status and the measurements
-    # `PRIVATE_MEASURES` names for it; the error still sets the status class. No such op
-    # has a `memory_key` field, so one in the body is unread.
-    private = retains_no_payload(op_name)
-    private_args: dict[str, str] = {}
-    if private:
-        private_args = _private_args(op_name, result)
-        raw_args = result = None
-        memory_key = ""
-    acc = cost_accumulator.current()
-    # A client's ids, as `run_id` is: a payload-free op's row keeps them.
+    # A client's ids, as `run_id` is: a payload-free row keeps them, so they are read
+    # before its arguments are dropped.
     turn = turn_identity()
     # A name no op has declares no `run_id`: its row takes the run bound to the request.
     op = OPERATIONS_BY_NAME.get(op_name)
     run_id = run_id_of(raw_args, op.input_model.model_fields if op is not None else ())
+    # The error still sets a payload-free row's status class (`_payload_free_args`). A row
+    # of another kind, such as a verdict a request emits on the side, carries only closed
+    # fields of its own.
+    withheld = kind == "request" and request_work.args_withheld(identity["org"])
+    private_args = _payload_free_args(op_name, withheld, result)
+    private = private_args is not None
+    if private:
+        raw_args = result = None
+        memory_key = ""
+    acc = cost_accumulator.current()
     args, unhashed = _request_args(op_name, identity, raw_args)
     if acc is not None and acc.cost_estimated:
         args.update(out_cost_estimated="true", out_model_usage_status="unknown")
@@ -460,8 +518,6 @@ def emit_agent_event(
     # returned: the deferred consistency verdict is such a
     # row, and its `out_consistency` is the label every analysis groups by.
     if result is not None:
-        from server.core import request_work
-
         # The items of the answer the reply carried (`request_work.reply_carried`): a cut
         # reply's, a continued page's, the places an MCP `code.search` reply lists, or the
         # rows an assistant connection's `namespace.worklist` reply keeps.
@@ -476,13 +532,13 @@ def emit_agent_event(
             from server.observability.code_response import record_response_counts
 
             record_response_counts(projected_result)
-    _add_request_facts(args, org=identity["org"], namespace=identity["namespace"], private=private)
+    _add_request_facts(args, identity, private=private, withheld=withheld)
     # The mentor hint this response carried, so "was the
     # hinted op called later in the session" is one query per code.
     _hint = current_hint_code()
     if _hint and "out_hint_code" not in args:
         args["out_hint_code"] = _hint
-    args.update(private_args)
+    args.update(private_args or {})
     if not success and error is not None and not private:
         args.update(_error_args(error, keep_error_message=keep_error_message))
     trace_id = current_trace_id()
@@ -537,10 +593,27 @@ def emit_agent_event(
         budget_ms=budget_ms,
         mirror_marked=mirror_marked(),
     )
-    if _dispatch_event(event):
+    if _dispatch_event(filed := for_this_cell(event)):
         if sli.counts_toward_sli(event):
             _record_request(event, error if answered is None else answered)
         _record_cost_metrics(op_name, acc, success)
+    _record_write_trace(filed)
+
+
+def _record_write_trace(event: AgentEvent) -> None:
+    """The loom.write_trace row of a request's own ledger row as this cell files it
+    (`events.for_this_cell`), so none for an org the cell does not attribute, nor for
+    another kind of row, such as a verdict a request emits on the side."""
+    if event.kind != "request":
+        return
+    write_trace.record_answer(
+        operation=event.operation,
+        org=event.org,
+        namespace=event.namespace,
+        request_id=event.request_id,
+        latency_ms=event.latency_ms,
+        success=event.success,
+    )
 
 
 def _record_request(event: AgentEvent, error: BaseException | str | None) -> None:
@@ -560,15 +633,19 @@ def _record_request(event: AgentEvent, error: BaseException | str | None) -> Non
     )
 
 
-def _add_request_facts(args: dict[str, str], *, org: str, namespace: str, private: bool) -> None:
+def _add_request_facts(
+    args: dict[str, str], identity: dict[str, Any], *, private: bool, withheld: bool
+) -> None:
     """Add the request's work bag, the labels its client declared and the source it proved,
     after the arguments are projected so a payload-free row keeps them. A label is never a
     grant: the MCP listing (`toolset`), the host event of a hook's call and what started
     its recall. The recall's cause can name a file or a command, so a payload-free
-    (`private`) row, a restricted namespace's and one under no org or namespace keep none."""
+    (`private`) row, a restricted namespace's and one under no org or namespace keep none.
+    A row whose arguments are `withheld` keeps only the closed work columns."""
     from server.observability import invocation
 
-    _add_request_work(args)
+    org, namespace = identity["org"], identity["namespace"]
+    _add_request_work(args, withheld=withheld)
     for key in ("toolset", "hook_event", "recall_trigger"):
         if value := invocation.declared(key):
             args[key] = value
@@ -579,23 +656,34 @@ def _add_request_facts(args: dict[str, str], *, org: str, namespace: str, privat
     _add_source(args)
 
 
-def _add_request_work(args: dict[str, str]) -> None:
+def _add_request_work(args: dict[str, str], *, withheld: bool) -> None:
     """The request's own work bag — ClickHouse rows and bytes from every statement's
     response summary, identifier injection counts, legs skipped under schema skew, the
-    pooled Postgres statements and wait, and observed ask or code stages when the
-    result carries no partition of its own."""
+    pooled Postgres statements and wait, and observed ask or code stages when the result
+    carries no partition of its own. A row emitted inside a step the request left after its
+    answer (`request_work.begin_step`) takes the step's provider wait. A row whose
+    arguments are `withheld` keeps only the closed columns (`private_work_columns`): a
+    section, a cut or an answer fact can name the labelled row its request touched."""
     try:
         from server.core import request_work as _request_work
         from server.observability.event_args import (
+            private_work_columns,
             request_work_columns,
             request_work_stage_columns,
         )
 
         _bag = _request_work.current()
-        if _bag is not None:
+        if _bag is not None and withheld:
+            args.update(private_work_columns(request_work_columns(_bag)))
+        elif _bag is not None:
             args.update(request_work_columns(_bag))
             if "out_stage_ms" not in args:
                 args.update(request_work_stage_columns(_bag))
+        step = _request_work.running_step()
+        if step is not None:
+            args.pop("out_provider_wait_ms", None)
+            if step.provider_wait_ms > 0:
+                args["out_provider_wait_ms"] = f"{step.provider_wait_ms:.1f}"
     except Exception:  # noqa: BLE001 — telemetry never drops the event
         pass
 

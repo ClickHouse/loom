@@ -38,7 +38,13 @@ import { NearDuplicateMerges } from "./NearDuplicateMerges";
  * of duplicates so search skips them, bring back duplicates whose canonical is gone), and
  * one agent's near-duplicates, previewed and merged by ticked cluster.
  */
-export function DuplicatesPanel({ onDecided }: { onDecided?: () => void }) {
+export function DuplicatesPanel({
+  onDecided,
+  wholeNamespace = true,
+}: {
+  onDecided?: () => void;
+  wholeNamespace?: boolean;
+}) {
   const identity = useIdentity();
   const scope = { org: identity.org, namespace: identity.namespace };
   const [reload, setReload] = useState(0);
@@ -53,9 +59,13 @@ export function DuplicatesPanel({ onDecided }: { onDecided?: () => void }) {
         Duplicates repeat the same information. A group can contain several copies. Conflicts are memories that may
         disagree.
       </p>
-      <MemoryDuplicates scope={scope} reload={reload} onDone={refresh} />
-      <Repairs scope={scope} onDone={refresh} />
-      <NearDuplicateMerges scope={scope} onDone={refresh} />
+      {wholeNamespace && (
+        <>
+          <MemoryDuplicates scope={scope} reload={reload} onDone={refresh} />
+          <Repairs scope={scope} onDone={refresh} />
+          <NearDuplicateMerges scope={scope} onDone={refresh} />
+        </>
+      )}
       <DocumentDuplicates scope={scope} reload={reload} onDone={refresh} />
     </div>
   );

@@ -26,7 +26,6 @@ import pytest
 from pydantic import BaseModel
 
 from server.core import request_work
-from server.core.errors import LoomServerError
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.code_paths_kit import COMMIT, NS, ORG, entry, serve_state
 
@@ -45,6 +44,9 @@ class Sample:
 
     body: dict[str, Any] = field(default_factory=dict)
     prepare: Callable[[pytest.MonkeyPatch], None] | None = None
+    # the index rows the store answers, by a fragment of the statement that reads them,
+    # so the call over a settled state answers instead of refusing a missing path or name
+    rows: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     # an answer that labels the entry another way than the shared shapes below
     labelled: Callable[[dict[str, Any]], bool] | None = None
 
@@ -94,6 +96,32 @@ def _registered_inbox(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(watches, "deliver", deliver)
 
 
+# A file `src/a.py` under `src/`, and its function `retry`.
+FILE_ROWS = {
+    "SELECT path, lang, module, blob_sha, loc": [
+        {"path": "src/a.py", "lang": "python", "module": "src", "blob_sha": "7" * 40, "loc": 3}
+    ]
+}
+DIRECTORY_ROWS = {
+    "sum(files) OVER () AS scope_files": [
+        {"key": "src", "files": 1, "scope_files": 1, "keys_total": 1}
+    ]
+}
+_RETRY = {"tier": "treesitter", "qualified_name": "retry", "symbol_id": "s:retry"}
+SYMBOL_ROWS = {
+    "SELECT * FROM loom.code_symbols FINAL": [
+        {
+            **_RETRY,
+            "name": "retry",
+            "kind": "function",
+            "path": "src/a.py",
+            "start_line": 1,
+            "end_line": 2,
+        }
+    ],
+}
+
+
 def _unsearchable(out: dict[str, Any]) -> bool:
     return [r["searchable"] for r in out["repos"] if r["namespace"] == NS] == [False]
 
@@ -125,11 +153,11 @@ SAMPLES: dict[str, Sample | tuple[Sample, ...] | str] = {
     "code.repos": Sample(labelled=_unsearchable),
     "code.branch.diff": Sample({"against": OTHER}),
     "code.diagram": (
-        Sample({"kind": "module"}),
+        Sample({"kind": "module"}, rows=DIRECTORY_ROWS),
         Sample({"kind": "service", "repo_group": "g"}, _group),
     ),
-    "code.rename_plan": Sample({"name": "retry", "new_name": "retry2"}),
-    "code.draft_doc": Sample({"repo": "acme/x", "path": "src"}, _draftable),
+    "code.rename_plan": Sample({"name": "retry", "new_name": "retry2"}, rows=SYMBOL_ROWS),
+    "code.draft_doc": Sample({"repo": "acme/x", "path": "src"}, _draftable, rows=FILE_ROWS),
     "code.edit_context": (
         "its output model is code.symbol's, whose `presence` only code.symbol's presence "
         "mode fills; code.edit_context never does"
@@ -204,7 +232,10 @@ async def _answer(
     """The op's answer, as a dict, or the error it raised."""
     from server.operations.registry import OPERATIONS_BY_NAME
 
-    serve_state(RecordingCH(strict=False), {NS: state, OTHER: SETTLED}).install(monkeypatch)
+    ch = serve_state(RecordingCH(strict=False), {NS: state, OTHER: SETTLED})
+    for needle, rows in sample.rows.items():
+        ch.on(needle, lambda _sql, _params, rows=rows: [dict(r) for r in rows])
+    ch.install(monkeypatch)
     request_work.begin()
     op = OPERATIONS_BY_NAME[name]
     body = {"org": ORG, "namespace": NS, **sample.body}
@@ -242,10 +273,8 @@ async def test_freshness_comes_from_the_state_reads(
     half = await _answer(name, sample, HALF, monkeypatch)
     assert _labelled(sample, half), half
     settled = await _answer(name, sample, SETTLED, monkeypatch)
-    if isinstance(settled, Exception):
-        # a refusal of the sample over a store with no rows (no such path or symbol),
-        # never a crash or a server error
-        assert isinstance(settled, LoomServerError) and settled.status_code < 500, settled
+    # an answer, not a refusal: a sample that needs index rows names them (`Sample.rows`)
+    assert not isinstance(settled, Exception), settled
     assert not _labelled(sample, settled), settled
 
 

@@ -5,7 +5,10 @@ synced page a fresh read re-reads from its source.
 `registered` adds a live source over the run's error events, stores its spec and approves
 it with a namespace admin's person token (`admin_token`), so its operations serve; the
 tests register the parity source `team/parity` (`name=NAME, spec="spec_parity.json"`),
-whose one operation `count_by_service` takes two typed parameters. The SDK and the CLI
+whose one operation `count_by_service` takes two typed parameters. With
+`engine="mapped"` it registers the operations of a mapped spec on a source worker in this
+process (`tests/fixtures/live/companion.py`) instead, enrolling the people whose own
+accounts its operations read (`enrolled`). The SDK and the CLI
 reach the app through `_cli_in_process.answer_here` and `served_by`, each in a thread of
 its own (`in_thread`), since each request it sends is answered on the test's loop.
 
@@ -17,10 +20,10 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import AsyncIterator, Callable, Coroutine
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 from unittest.mock import AsyncMock
 
 import httpx
@@ -30,6 +33,9 @@ import pytest_asyncio
 from tests.integration import _in_process
 from tests.integration._live_targets import LiveTargets, host
 from tests.integration._resources import past_rate_limit
+
+if TYPE_CHECKING:
+    from tests.fixtures.live.companion import Companion
 
 ROOT = Path(__file__).resolve().parents[2]
 SPECS = ROOT / "tests" / "fixtures" / "live"
@@ -60,15 +66,19 @@ async def live_app(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[httpx.Async
         yield client
 
 
-def admin_token(mint: Callable[..., str], org: str, namespace: str = NAMESPACE) -> str:
+def admin_token(
+    mint: Callable[..., str], org: str, namespace: str = NAMESPACE, *, session: bool = False
+) -> str:
     """The person token of `ADMIN`, an admin and writer of `namespace`, which `registered`
-    sends."""
+    sends; with `session`, `ADMIN`'s own sign-in session, whose account the golden call
+    of a mapped operation that reads as a person runs with."""
     return mint(
         org=org,
         namespaces=[namespace],
         roles=["admin", "writer"],
         subject=ADMIN,
         is_service_account=False,
+        session_id=str(uuid.uuid4()) if session else None,
     )
 
 
@@ -108,19 +118,27 @@ async def registered(
     *,
     name: str,
     spec: str | dict[str, Any],
-    targets: LiveTargets,
+    targets: LiveTargets | None = None,
+    engine: Literal["clickhouse", "mapped"] = "clickhouse",
+    companion: Companion | None = None,
+    accounts: Sequence[str] = (),
+    **add: Any,
 ) -> dict[str, Any]:
-    """A live source `name` of `namespace` over the run's error events: added, its spec
-    stored and approved through `client` with `bearer`, a namespace admin's person token
-    (`admin_token`), then waits for the card run the approval started in this process.
-    `spec` names a spec file of `tests/fixtures/live`, or is the spec itself. The admin's
-    `live.source.list` row of the source."""
+    """A live source `name` of `namespace`: added with the fields `add` holds besides its
+    own, its spec stored and approved through `client` with `bearer`, a namespace admin's
+    person token (`admin_token`), then waits for the card run the approval started in
+    this process. `spec` names a spec file of `tests/fixtures/live`, or is the spec
+    itself. The admin's `live.source.list` row of the source.
+
+    A ClickHouse source reads the run's error events on `targets`. A mapped source runs on
+    `companion`: its operations are mounted as a live profile for `org`, each tool call
+    pinned to the tool as `companion.tools` lists it (`Companion.mount_ops`), and the source
+    names the profile and the org's account profile. Each person in `accounts` is
+    enrolled, and `ADMIN` too when an operation reads as a person, since its golden call
+    runs with the approving admin's own account: `bearer` is then `ADMIN`'s own sign-in
+    session (`admin_token(..., session=True)`)."""
     from server.core import background
 
-    errors = _errors(targets)
-    user = targets.user(
-        f"live_{name}".replace("-", "_"), grants=["GRANT SELECT ON {db}.errors TO {user}"]
-    )
     where = {"org": org, "namespace": namespace, "name": name}
     headers = {"Authorization": f"Bearer {bearer}"}
 
@@ -132,8 +150,16 @@ async def registered(
         answer: dict[str, Any] = r.json()
         return answer
 
-    raw = spec_file(targets, spec) if isinstance(spec, str) else spec
-    await sent("live.source.add", {**where, **user, "objects": [*user["objects"], errors]})
+    if engine == "mapped":
+        assert companion is not None, "a mapped source runs on a source worker"
+        raw = _spec_json(spec)
+        live_ops, fields = await _mapped(companion, org, namespace, raw["live_ops"], accounts)
+        raw = {**raw, "live_ops": live_ops}
+    else:
+        assert targets is not None, "a ClickHouse source reads the run's error events"
+        raw = spec_file(targets, spec) if isinstance(spec, str) else spec
+        fields = _over_errors(targets, name)
+    await sent("live.source.add", {**where, **fields, **add})
     stored = await sent("live.source.set_spec", {**where, "spec": raw})
     approved = await sent("live.source.approve", {**where, "digest": stored["digest"]})
     assert approved["check_state"] == "ready", approved
@@ -141,6 +167,73 @@ async def registered(
     listed = await sent("live.source.list", {"org": org, "namespace": namespace})
     [row] = [r for r in listed["sources"] if r["name"] == name]
     return dict(row)
+
+
+def _spec_json(spec: str | dict[str, Any]) -> dict[str, Any]:
+    """The spec fixture `spec` names as it is written, or `spec` itself."""
+    if not isinstance(spec, str):
+        return spec
+    raw: dict[str, Any] = json.loads((SPECS / spec).read_text(encoding="utf-8"))
+    return raw
+
+
+def _over_errors(targets: LiveTargets, name: str) -> dict[str, Any]:
+    """The add fields of a ClickHouse source `name` over the run's error events: a login
+    of its own that reads them."""
+    errors = _errors(targets)
+    user = targets.user(
+        f"live_{name}".replace("-", "_"), grants=["GRANT SELECT ON {db}.errors TO {user}"]
+    )
+    return {**user, "objects": [*user["objects"], errors]}
+
+
+async def _mapped(
+    companion: Companion,
+    org: str,
+    namespace: str,
+    live_ops: Sequence[Mapping[str, Any]],
+    accounts: Sequence[str],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """`live_ops` mounted on `companion` for `org`, as a spec sets them, and the add fields
+    of a mapped source on them; each person of `accounts` enrolled, and `ADMIN` too when
+    an operation reads as a person."""
+    pinned, digest = companion.mount_ops(org, live_ops)
+    person_ops = any(op.get("credential_mode") in ("connected", "obo") for op in pinned)
+    for person in (*accounts, *((ADMIN,) if person_ops else ())):
+        await enrolled(companion, org, namespace, person)
+    fields = {
+        "engine": "mapped",
+        "worker_id": str(companion.worker_id),
+        "profile_digest": digest,
+        "account_profile_digest": companion.account_profile_digest(org),
+    }
+    return pinned, fields
+
+
+async def enrolled(companion: Companion, org: str, namespace: str, person: str) -> str:
+    """`person`'s active account on `org`'s account profile of `companion`, as an
+    enrollment leaves it: the worker's record, holding a bearer token of the person's own
+    (`companion.bearers`), and Loom's account row in `namespace`. A person enrolled before
+    keeps their account. The bearer."""
+    from server.core import pg
+
+    if (bearer := companion.bearers.get(person)) is not None:
+        return bearer
+    bearer = f"bearer-{person}-{uuid.uuid4().hex[:12]}"
+    connection = companion.account(org, person, bearer)
+    await pg.execute(
+        "INSERT INTO loom.mcp_worker_accounts (org, namespace, agent, subject, session_id,"
+        " actor, source_class, worker_id, profile_digest, connection_id, generation, active)"
+        " VALUES ($1, $2, '-', $3, '-', $4, 'asserted', $5, $6, $7, 1, true)",
+        org,
+        namespace,
+        person,
+        f"human:{person}",
+        companion.worker_id,
+        companion.account_profile_digest(org),
+        connection,
+    )
+    return bearer
 
 
 async def in_thread[T](call: Callable[[], Coroutine[Any, Any, T]]) -> T:

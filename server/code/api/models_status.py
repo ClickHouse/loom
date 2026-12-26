@@ -133,7 +133,8 @@ class CodeTierHealth(BaseModel):
     state: str = "ok"
     # credential | pin_missing | submodule_url | egress | network | timeout | file_refused |
     # disk | git_lock | permission | harness | module | dependency_unavailable | cmake |
-    # jvm_build | jvm_dependency | jvm_not_built | jvm_partly_built | unknown
+    # jvm_build | jvm_dependency | jvm_not_built | jvm_partly_built | shipment |
+    # dependents_backlog | unknown
     kind: str = ""
     error: str = ""  # the end of the error output, credentials redacted
     fix: str = ""

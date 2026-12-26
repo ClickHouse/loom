@@ -10,7 +10,6 @@ from typing import Any, NamedTuple
 
 from server.core import label_scope, pg
 from server.core.ch import query_step_tag, sequential_reads
-from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
 from server.core.label_scope import LabelScope
 from server.core.vectors.index.classes import Method
@@ -18,8 +17,9 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.domain import fact_scope, memory_stage, protection
 from server.memory.domain.protection import HeldBy
 from server.memory.domain.sensitivity import HIGH
-from server.memory.domain.temporal_sql import SERVED_STATUSES
+from server.memory.domain.temporal_sql import SERVED_STATUSES, past_end
 from server.memory.store import pg_memory
+from server.memory.store.reads import CURRENT_ROWS
 from server.memory.store.rows import Identity
 
 # The most peers a conflict check weighs per fact.
@@ -35,6 +35,20 @@ def not_renamed_key(params: Mapping[str, Any], alias: str = "") -> str:
         return ""
     column = f"{alias}.memory_key" if alias else "memory_key"
     return f" AND {column} != {{renamed_key:String}}"
+
+
+def written_before(params: Mapping[str, Any]) -> str:
+    """The clause that keeps stage B of a check made once its own row is in (`before_s`,
+    `before_version` in `params`) to pinned rows and rows written before that row, by
+    `created_at` (which a later version of a row keeps), then `version`: of two close writes
+    that both answer before their verdict, the later judges the earlier and not the reverse.
+    '' for any other check."""
+    if "before_version" not in params:
+        return ""
+    return (
+        " AND (pinned OR (toUnixTimestamp(created_at), version)"
+        " < ({before_s:UInt32}, {before_version:UInt64}))"
+    )
 
 
 async def peer_candidates(
@@ -94,7 +108,8 @@ def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | No
     )
 
 
-# Stage B: the candidates' rows, by sort key, with the row filters, whether each reads
+# Stage B: the candidates' rows, by sort key, with the row filters (`CURRENT_ROWS`: a row
+# search no longer serves cannot stand for a write), whether each reads
 # undecided (`memory_stage`): a decided write disputes no undecided peer, and the tags its
 # scope key reads (`fact_scope.peers_for` keeps the write's own). Sent through
 # `label_scope.fill`. A row is named with its namespace, as in the pinned peers' join: the
@@ -102,7 +117,7 @@ def _peer_candidates_sql(limit: int, in_scope: str = "", *, quantized: bool | No
 _PEER_ROWS_SQL = (
     """
         SELECT memory_id, memory_key, value, pinned,
-               namespace, agent, user_id, session_id, run_id, valid_at,
+               namespace, agent, user_id, session_id, run_id, valid_at, source_class,
                """
     + memory_stage.UNDECIDED_SQL
     + """ AS undecided,
@@ -118,29 +133,35 @@ _PEER_ROWS_SQL = (
           AND memory_type = {mt:String}
           AND tombstoned_at IS NULL
           AND status IN ('active', 'conflicted')
-        """
+          AND """
+    + CURRENT_ROWS
 )
 
 
-# The pinned peers anywhere in the namespace: a pinned row outside the writer's
-# read scope still blocks a close write (pinned is a namespace-wide invariant). A pinned
-# row is never undecided, so these rows carry no `undecided` column.
+# The pinned peers anywhere in the namespace: a pinned row outside the writer's read scope
+# still refuses or flags a close write (pinned is a namespace-wide invariant). A pinned row
+# is never undecided, so these rows carry no `undecided` column.
 # The pinned rows' keys come from `loom.memory` first, so the memory row decides type
 # and liveness (a vector row's own type is never read) and only those keys' vectors
-# are read. Every pinned row is weighed by distance, not only the nearest few vectors.
+# are read. Every pinned row is weighed by distance, not only the nearest few vectors. A pin
+# past its end refuses nothing: no search serves it, so the write it would refuse is the
+# only text a reader gets.
 # Only the write's scope key (`fact_scope.peer_sql`, bound by `peer_params`) takes one
 # of the `PEER_LIMIT` places: a pinned rule never refuses an override it cannot change.
 # `pinned_skip` prunes the granules that hold no pinned row under FINAL; the exact mode
 # keeps every granule that holds a newer version of a kept row, so an unpinned head
 # still hides its older pinned version.
-_PINNED_ROW_FILTER = """m.org = {org:String}
+_PINNED_ROW_FILTER = (
+    """m.org = {org:String}
           AND /*label:m*/
           AND m.memory_type = {mt:String}
           AND m.memory_key != {self_key:String}
           AND m.pinned = 1
           AND m.tombstoned_at IS NULL
           AND m.status IN ('active', 'conflicted')
-          AND """ + fact_scope.peer_sql("m.")
+          AND """
+    + f"{CURRENT_ROWS} AND {fact_scope.peer_sql('m.')}"
+)
 
 
 def pinned_peers_sql(row_clause: str = "") -> str:
@@ -153,6 +174,7 @@ def pinned_peers_sql(row_clause: str = "") -> str:
         SELECT
             m.memory_id, m.memory_key, m.value, m.pinned,
             m.namespace, m.agent, m.user_id, m.session_id, m.run_id, m.valid_at,
+            m.source_class,
             {fact_scope.scope_tags_sql("m.")} AS scope_tags,
             e.dist AS dist
         FROM loom.memory m FINAL
@@ -182,7 +204,9 @@ def pinned_peers_sql(row_clause: str = "") -> str:
 
 # `pinned_skip` and the key's ngram index prune under FINAL, as in `pinned_peers_sql`.
 # Sent through `label_scope.fill` with every row of the namespace: the pin of a row the caller's
-# label scope leaves out still guards its key.
+# label scope leaves out still guards its key. A pin past its end, which no search serves,
+# guards it from no other identity, whose row would stand beside it; past its `valid_to` it
+# still does from its own, whose write would replace its text.
 _PINNED_KEY_SQL = f"""
         SELECT toString(memory_id) AS memory_id, memory_key, namespace, user_id, session_id,
                content_sha256, reach_removed, version, sensitivity,
@@ -198,7 +222,7 @@ _PINNED_KEY_SQL = f"""
           AND user_id IN ({{uid:String}}, '-')
           AND tombstoned_at IS NULL
           AND status IN ('active', 'conflicted')
-          AND (expires_at IS NULL OR expires_at > now())
+          AND (expires_at IS NULL OR expires_at > now()) AND (own OR {CURRENT_ROWS})
           AND scope_id IN {{scope_ids:Array(String)}}
           AND NOT (own AND {{others:Bool}})
         ORDER BY own DESC, {protection.protected_sql()} DESC, version DESC
@@ -283,7 +307,6 @@ async def _pinned_key_heads(
     heads = await pg_memory.live_key_heads(
         writer.org, writer.namespace, list(keys), scope=WHOLE_NAMESPACE, pinned=True
     )
-    now = naive_utc_now()
 
     def own(h: Mapping[str, Any]) -> bool:
         return (h["agent"], h["user_id"], h["session_id"]) == (
@@ -299,6 +322,6 @@ async def _pinned_key_heads(
         and not (others and own(h))
         and h["user_id"] in (writer.user_id, "-")
         and h["status"] in SERVED_STATUSES
-        and (h["expires_at"] is None or h["expires_at"] > now)
+        and not past_end(h["expires_at"], None if own(h) else h["valid_to"])
     ]
     return sorted(held, key=lambda h: (h["own"], protection.is_protected(h), h["version"]))

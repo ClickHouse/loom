@@ -373,7 +373,7 @@ _HOLDS_A_CREDENTIAL = (
     "holds user info that can be a credential (a user name under https, a password under "
     "https or ssh); remove it from the URL (an HTTPS token goes in "
 )
-# Remotes an entry keeps as written: ones the parser takes, a path on the server, and one
+# Remotes an entry keeps as written: ones the parser takes, a path on the server, and two
 # the parser refuses for another reason than a credential.
 _KEPT_REMOTES = {
     "https": "https://git.example/acme/widgets.git",
@@ -383,6 +383,7 @@ _KEPT_REMOTES = {
     "relative-path": "./mirrors/widgets.git",
     "file-url": "file:///srv/mirrors/widgets.git",
     "another-scheme": "git+ssh://git@git.example/acme/widgets.git",
+    "ssh-colon-ends-the-user-info": "ssh://git:@git.example/acme/widgets.git",
 }
 
 

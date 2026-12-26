@@ -210,7 +210,8 @@ async def test_normal_source_list_uses_verified_canonical_ownership_for_aliases(
     from server.knowledge.store import connected_accounts as account_store
 
     sources, (source,) = normal_source_list
-    caller = SimpleNamespace(org="team", subject=subject)
+    # No platform admin: the list asks, for each source's progress.
+    caller = SimpleNamespace(org="team", subject=subject, has_role=lambda role: False)
     account = object()
     checked = []
 

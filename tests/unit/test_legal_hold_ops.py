@@ -510,12 +510,13 @@ def test_a_mirrored_source_is_held_with_its_copies_uncounted(
     assert out.hold.targets[0].source_state == "live"
 
 
-@pytest.mark.parametrize("kind", ["slack", "linear"])
-def test_a_shared_chat_or_tracker_source_is_held_in_its_mirror(
+@pytest.mark.parametrize("kind", ["slack", "linear", "recording"])
+def test_a_shared_chat_tracker_or_recording_source_is_held_in_its_mirror(
     corpus: HoldsWorld, placing: None, kind: str
 ) -> None:
-    """A chat or tracker source with its own credential syncs its private channels or
-    teams into the namespace's mirror, so its hold covers the mirror's copies."""
+    """A chat, tracker or recording source with its own credential syncs its private
+    channels, teams or participants' meetings into the namespace's mirror, so its hold
+    covers the mirror's copies."""
     corpus.source("feed", access="mirrored", kind=kind)
     corpus.mirrors[MIRROR] = NS
     out = place(_src("feed"))

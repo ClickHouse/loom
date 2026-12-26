@@ -587,6 +587,7 @@ def gates(today: Arm, arm: Arm, band_pp: float) -> dict[str, dict[str, Any]]:
             paired_score_gate(
                 {q: [s[metric]] for q, s in today.scores.items()},
                 {q: [s[metric]] for q, s in arm.scores.items()},
+                judge=None,
                 clusters=clusters,
                 band_pp=band_pp,
                 min_delta_pp=MARGIN_PP,

@@ -68,8 +68,8 @@ MAX_TERMS = 32
 # change what FINAL picks; on `code_chunks` no version can, because every version of a
 # key carries the same content (`VERSION_INVARIANT_COLS` in code/store/index/rows.py), so the
 # predicate is constant per key and the kept set already holds every version of every
-# matching key. `query_plan_direct_read_from_text_index = 0` because the direct read is
-# unsafe under FINAL; the re-check reads the column anyway.
+# matching key. `query_plan_direct_read_from_text_index = 0`: the re-check reads `content`
+# anyway, so the direct read would save nothing.
 GREP_FINAL_SETTINGS = (
     "SETTINGS use_skip_indexes_if_final_exact_mode = 0, query_plan_direct_read_from_text_index = 0"
 )

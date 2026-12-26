@@ -15,7 +15,6 @@ import importlib
 import itertools
 import json
 import re
-import shlex
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -29,8 +28,7 @@ from server.memory.domain.worklist import KINDS
 from server.operations.dashboard import NOT_IN_DASHBOARD
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit._docs_tables import code_spans, ops_in, section, table
-from tests.unit.cli_commands import parsed
-from tests.unit.markdown_links import FENCE
+from tests.unit.cli_commands import command_words, console_faults, page_text
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs/guides/without-the-dashboard.md"
@@ -111,7 +109,6 @@ NOT_BUILT = {
     },
     "docs/architecture/authority-migration.md": {
         "loom authority migrate --apply: no flag --apply",
-        "loom authority migrate --abort: no flag --abort",
     },
     "docs/architecture/failure-and-recovery.md": {
         "loom authority migrate --apply: no flag --apply",
@@ -132,8 +129,6 @@ _LABEL = re.compile(r'\{\s*id:\s*"[^"]+",\s*label:\s*"([^"]+)"')
 # A printed command: a line of a code block, with or without its prompt, or a code span
 # that starts with `loom `.
 _PRINTED = re.compile(r"(?:^[ \t]*(?:\$ )?|`)loom ([^`\n]*)", re.MULTILINE)
-# The shell words that end a command.
-_END = {"|", ">", ">>", "<", ";", "&&", "\\"}
 _NAME = re.compile(r"[a-z][a-z0-9-]*")
 # A word that stands for several subcommands, such as `accept|reject`.
 _NAMES = re.compile(rf"{_NAME.pattern}(?:\|{_NAME.pattern})+")
@@ -158,6 +153,7 @@ _NO_VIEW = {
     "rename-plan": "its operation has no dashboard control",
     "pr": "its operation has no dashboard control",
     "parity": "replays recorded reads against a server and checks thresholds; no page shows a replay",
+    "scip-upload": "sends a build host's index to the compiler tier; no page uploads one",
 }
 # The operation of each family whose reason is that it has no dashboard control.
 _NO_VIEW_OPS = {
@@ -166,30 +162,15 @@ _NO_VIEW_OPS = {
 }
 
 
-def _text(page: Path) -> str:
-    """The page, each command that continues on the next line joined into one line."""
-    return re.sub(r"\\\n[ \t]*", "", page.read_text(encoding="utf-8"))
-
-
 def _rows(page: Path) -> list[dict[str, str]]:
     """The rows of the page's table of views; none for a page without it."""
     held = f"\n{HEADING}\n" in page.read_text(encoding="utf-8")
     return table(page, HEADING, COLUMNS) if held else []
 
 
-def _words(command: str) -> list[str]:
-    """The words of a command after `loom`, up to a comment, a pipe or a redirect."""
-    try:
-        words = shlex.split(command, comments=True)
-    except ValueError:
-        words = command.split()
-    end = next((n for n, word in enumerate(words) if word in _END), len(words))
-    return words[:end]
-
-
 def _printed(page: Path) -> list[list[str]]:
     """The words of every command the page prints."""
-    return [_words(found) for found in _PRINTED.findall(_text(page))]
+    return [command_words(found) for found in _PRINTED.findall(page_text(page))]
 
 
 def _calls(page: Path) -> list[tuple[str, list[str]]]:
@@ -202,7 +183,7 @@ def _calls(page: Path) -> list[tuple[str, list[str]]]:
 def _calls_in_spans(page: Path) -> list[tuple[str, list[str]]]:
     """Each span of the table's second column that is an operation followed by its
     fields, such as `memory.get_by_id include_reviews:=true`, as `_calls` gives a line."""
-    spans = [_words(span) for row in _rows(page) for span in code_spans(row[COMMAND])]
+    spans = [command_words(span) for row in _rows(page) for span in code_spans(row[COMMAND])]
     return [(words[0], words[1:]) for words in spans if words[1:] and ops_in(f"`{words[0]}`")]
 
 
@@ -321,9 +302,9 @@ def flag_faults(page: Path) -> list[str]:
             last: list[Any] | None = None
             for span in code_spans(cell):
                 if span.startswith("loom "):
-                    last = _walk(_words(span.removeprefix("loom ")))[0]
+                    last = _walk(command_words(span.removeprefix("loom ")))[0]
                 elif span.startswith("--"):
-                    lacking = [span] if last is None else _unknown_flags(last, _words(span))
+                    lacking = [span] if last is None else _unknown_flags(last, command_words(span))
                     faults += [
                         f"{row[VIEW]}: {flag} is no flag of the command before it"
                         for flag in lacking
@@ -385,26 +366,6 @@ def sdk_faults(page: Path) -> list[str]:
                     getattr(holder, found.group(1))
             except (AttributeError, ImportError):
                 faults.append(f"{row[VIEW]}: {span} does not exist")
-    return faults
-
-
-def console_faults(page: Path) -> list[str]:
-    """The lines of a code block that run an SDK command other than `loom call` and
-    that its parser refuses."""
-    faults: list[str] = []
-    for block in FENCE.finditer(_text(page)):
-        for line in block.group(0).splitlines():
-            if not line.startswith(("loom ", "$ loom ")):
-                continue
-            words = _words(line.split("loom ", 1)[1])
-            if not runs_sdk_command(words) or words[0] == "call":
-                continue
-            try:
-                parsed(shlex.join(["loom", *words]))
-            except SystemExit as stop:
-                # `--help` exits 0 after it prints: the parser took the line.
-                if stop.code:
-                    faults.append(f"{line}: refused by the parser")
     return faults
 
 

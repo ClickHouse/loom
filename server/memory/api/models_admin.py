@@ -66,6 +66,10 @@ class ConsolidateMember(BaseModel):
     value: str
     # True when the text is longer than `value` shows.
     value_truncated: bool = False
+    # `imported` when the memory was copied from outside Loom (one that names no class
+    # counts as copied; no `external` row is a candidate), so a reader treats `value` as
+    # data; '' otherwise.
+    source_class: str = ""
 
 
 class MemoryConsolidateResult(BaseModel):
@@ -74,6 +78,11 @@ class MemoryConsolidateResult(BaseModel):
     # and a merged row sits there.
     canonical_key: str
     canonical_value: Annotated[str, CONTENT]
+    # `imported` when a merged memory was copied from outside Loom (one that names no
+    # class counts as copied; no `external` row is merged), so a reader treats
+    # `canonical_value` as data and the summary is stored with that class; '' when every
+    # one was written in Loom.
+    source_class: str = ""
     merged_keys: list[str]
     cluster_size: int
     # Under `dry_run`, the 64 hex digits `memory.consolidate_apply` takes to write this
@@ -150,7 +159,10 @@ class ConsolidateApplyCluster(BaseModel):
     )
     canonical_value: str = Field(
         min_length=1,
-        description="The previewed `canonical_value`, unchanged: an edited text is skipped.",
+        description=(
+            "The previewed `canonical_value`, unchanged, or as a fenced reply served it: "
+            "an edited text is skipped."
+        ),
     )
     # 1000 is the most rows a preview reads (`MemoryConsolidateInput.limit`).
     members: list[ConsolidateApplyMember] = Field(
@@ -456,9 +468,9 @@ class MemoryHealthOutput(AudienceEcho):
     footprint: MemoryHealthFootprint = Field(default_factory=MemoryHealthFootprint)
     # Live conflicted rows in the caller's read scope, restatements of a replaced value
     # included: the count the session primer's conflicts line reads, and `total` beside the
-    # Review queue's `open_conflicts`, cached per read scope for
-    # `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. Null when the
-    # count could not be read, or from a server that does not report it.
+    # Review queue's `open_conflicts`, cached per read scope, credential and principal set
+    # for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`. Null when the count could not be read, or
+    # from a server that does not report it.
     conflicted: int | None = None
     # Where the coding agents saved, over the sessions closed in the last
     # `silent_after_days` days (from 00:00 UTC): null with no counted session, with
@@ -518,9 +530,9 @@ class MemoryReindexOutput(BaseModel):
 # A row is set status='duplicate' + duplicate_of=<peer> by
 # conflicts.check_on_commit when it's a same-fact/different-words match of a
 # LIVE peer: it stays in recall but defers to that canonical. If the canonical
-# later disappears (duplicate_of never set, or it's now tombstoned / superseded
-# / not a live active head), the row is an ORPHAN duplicate — stuck 'duplicate'
-# forever with nothing live to defer to. conflicts.resolve only handles
+# later disappears (duplicate_of never set, or it's now tombstoned / superseded),
+# the row is an ORPHAN duplicate — stuck 'duplicate' forever with nothing live to
+# defer to. conflicts.resolve only handles
 # 'conflicted' and knowledge.dedup_resolve is the knowledge plane; both reject
 # an empty canonical, so nothing re-activates these. This op does: it re-emits
 # each orphan with status='active' (a standalone memory, not a duplicate of
@@ -532,15 +544,17 @@ class MemoryResolveOrphanDuplicatesInput(BaseModel):
     """Scan (org, namespace) for orphaned duplicate rows and re-activate them.
 
     An orphan is a live active-head row with status='duplicate' whose
-    duplicate_of is empty OR points at a memory that is no longer a live active
-    head in this namespace. `dry_run=True` returns the candidates without
-    writing anything.
+    duplicate_of is empty OR points at a memory that is deleted, superseded or was
+    never stored in this namespace, OR leads back to the row itself. A canonical that
+    is itself a duplicate is no reason: it names another row in turn.
+    `dry_run=True` returns the candidates without writing anything.
     """
 
     org: str
     namespace: str
-    # Max orphan rows to re-activate per call. Caller pages by re-running (the
-    # op is idempotent — re-activated rows drop out of the scan).
+    # Max orphan rows to re-activate per call; a ring longer than this is taken whole.
+    # Caller pages by re-running (the op is idempotent — re-activated rows drop out of
+    # the scan).
     limit: int = Field(default=500, ge=1, le=5000)
     # True lists the orphan candidates without re-activating them.
     dry_run: bool = False

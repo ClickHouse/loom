@@ -127,7 +127,9 @@ async def test_a_recording_keeps_its_turn_map_and_knowledge_get_pages_it(
     plain = _post(control_plane_url, viewer, "knowledge.get", at)
     assert datetime.fromisoformat(plain["source_modified_at"]) == START
     assert plain["discussion"]["turns"] == [] and plain["discussion"]["time_precision"] == "turn"
-    assert plain["discussion"]["participants"] == [{"name": "Ana Ruiz", "email": None}]
+    assert plain["discussion"]["participants"] == [
+        {"name": "Ana Ruiz", "email": None, "person": None}
+    ]
 
     content, paragraphs = plain["content"], set(plain["content"].split("\n\n"))
     seen: list[dict[str, Any]] = []

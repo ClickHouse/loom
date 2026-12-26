@@ -27,6 +27,10 @@ _NOT_A_VERSION = {
     # `row_key`: an audit row's `ts` in a verification walk's keyset, bound back through
     # `fromUnixTimestamp64Milli`; no table stores it.
     "server/insights/store/audit.py": 1,
+    # `_epoch_ms`: an erasure re-verify's census time, compared with the times
+    # `vi.stamp_ms` reads from a document index state row's detail (when its centroids
+    # were taken, when a re-centre's first hold was written); no table stores it.
+    "server/knowledge/app/vector_ivf_maintenance.py": 1,
     # `_millis`: a link's newest assertion time in its place in a node's served links; no
     # table stores it.
     "server/knowledge/domain/item_links.py": 1,
@@ -37,11 +41,9 @@ _NOT_A_VERSION = {
     # milliseconds, compared in a read with a copy's `toUnixTimestamp64Milli` list read
     # time; no table stores it.
     "server/knowledge/store/sources.py": 1,
-    # `_ms`: a decision's time in the page cursor of an entity address's history; no table
+    # `decided_ms`: a decision's time in entity.history's page cursor by entity; no table
     # stores it.
-    "server/memory/app/entity_address_decide.py": 1,
-    # `_ms`: a decision's time in entity.history's page cursor; no table stores it.
-    "server/memory/app/entity_history.py": 1,
+    "server/memory/domain/entity_history_cursor.py": 1,
 }
 
 

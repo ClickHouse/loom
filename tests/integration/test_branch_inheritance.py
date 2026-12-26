@@ -114,6 +114,8 @@ def _grant(
         "granted_at": _now(),
         "granted_by": "ops",
         "revoked_at": _now() if revoked else None,
+        "expires_at": None,
+        "reason": "",
         "version": 2 if revoked else 1,
         "status": "revoked" if revoked else "active",
     }

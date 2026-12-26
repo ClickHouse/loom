@@ -116,7 +116,7 @@ run_module() {
   # The converter reads each package's clause from the tree so a
   # monorepo module's symbols are spelled the way the fast tier spells them
   local args=(--index "$work/index.scip" --commit "$HEAD_SHA" --producer scip-go
-    --path-prefix "$prefix" --source-root "$CHECKOUT")
+    --path-prefix "$prefix" --source-root "$CHECKOUT" --source-root-is-checkout)
   [[ "${EXCLUDE_GENERATED:-1}" == "1" ]] && args+=(--exclude-generated)
   local window=0
   if [[ "$BASE" == "--full" || -z "$BASE" ]]; then

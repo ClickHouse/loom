@@ -227,6 +227,30 @@ def test_mcp_sends_a_findings_confirmation_to_the_links_section() -> None:
     assert op.http_path in {r.path for r in build_router().routes}
 
 
+def test_mcp_sends_a_persons_erasure_preview_to_the_erasures_tab_and_its_commands() -> None:
+    """A person previews a person's words and items and decides the erasure from it:
+    `loom_op` and the tool name refuse the preview with the built refusal naming the tab
+    and the two commands, the listings name no preview, and HTTP serves it."""
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_call
+    from server.transport.http import build_router
+
+    op = OPERATIONS_BY_NAME["erasure.speaker_preview"]
+    res = _call(op.name, {"namespaces": ["eng"], "identifiers": {"emails": ["ana@acme.com"]}})
+    body = res["structuredContent"]
+    assert res["isError"] is True and body["code"] == "OP_NOT_ON_MCP"
+    assert body["instead"] == mcp_op.person_decision(
+        "on the Erasures tab of Holds and erasures in the dashboard, where a person previews "
+        "and erases a person's words and items across sources",
+        "`loom erasure speaker preview`, then `loom erasure speaker erase`",
+    )
+    direct = asyncio.run(mcp_call._resolve_tool(9, op.mcp_tool_name, None, None, "all"))
+    assert direct["result"]["structuredContent"]["code"] == "OP_NOT_ON_MCP"
+    listed = mcp_op.catalog("erasure speaker preview", limit=500)["ops"]
+    assert op.name not in {row["op"] for row in listed}
+    assert op.http_path in {r.path for r in build_router().routes}
+
+
 @pytest.mark.parametrize("name", sorted(mcp_op._INSTEAD))
 def test_a_readonly_refusal_says_read_only_only_for_a_write_alternative(name: str) -> None:
     """On readonly, only bulk_set, delete_version and a suite publish (whose alternative

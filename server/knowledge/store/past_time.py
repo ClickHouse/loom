@@ -28,7 +28,7 @@ _LIVE_AT_DOCS = live_chunk_at_sql(namespace="ns", source_uris="uris")
 _REVISION = "JSONExtractUInt(chunk_metadata, 'revision')"
 _PASSAGE = (
     "chunk_idx, content, chunk_metadata, doc_version, ingested_at, user_id, "
-    "toString(hidden_reason) AS hidden_reason, hidden"
+    "toString(hidden_reason) AS hidden_reason, hidden, toString(source_class) AS source_class"
 )
 
 # The most restore records one read of the past takes; one more means cut.

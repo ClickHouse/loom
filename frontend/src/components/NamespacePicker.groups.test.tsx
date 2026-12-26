@@ -335,7 +335,6 @@ describe("NamespacePicker groups", () => {
             <NamespacePickerList
               inputRef={props.input}
               triggerRef={props.trigger}
-              onPick={() => {}}
               onClose={() => {}}
               onCreate={() => {}}
               onInvite={() => {}}

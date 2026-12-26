@@ -21,8 +21,12 @@ export async function createToken(opts: {
   /** A "My coding agent" token, which acts as the signed-in person who makes it. Never sent
    *  with `capture_origin`: the personal route refuses a capture credential. */
   personal?: boolean;
+  /** A "My coding agent" token's live reads of your connected accounts, as you; the server's
+   *  default is on. Sent only with `personal`: no other token reads them. */
+  live_accounts?: boolean;
 }): Promise<TokenCreated> {
-  const { personal, ...body } = opts;
+  const { personal, live_accounts, ...rest } = opts;
+  const body = personal && live_accounts !== undefined ? { ...rest, live_accounts } : rest;
   const r = await post<Partial<TokenCreated> & Pick<TokenCreated, "token" | "name" | "namespaces">>(
     personal ? "/v1/me/personal_tokens.create" : "/v1/me/service_accounts.create",
     body,
@@ -41,6 +45,9 @@ export async function createToken(opts: {
     saves_to: r.saves_to ?? null,
     mcp_url: r.mcp_url ?? `${window.location.origin}/mcp`,
     ...(personal ? { personal: true } : {}),
+    // The previous build mints a personal token without the claim and echoes none: asked
+    // off, that is what was asked; asked on, it stays absent and the dialog says so.
+    ...(personal && live_accounts === false && r.live_accounts === undefined ? { live_accounts: false } : {}),
   };
 }
 

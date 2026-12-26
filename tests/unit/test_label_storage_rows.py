@@ -1,15 +1,13 @@
 """Where a labelled write's rows land and what they carry: a label that names a namespace
 stores the memory version row, its search document and its chunks, and a document with its
 chunks, under the target's derived shadow with every label column; a write with only
-removals stays in the target with them; a document stored apart is judged by its target. A
-head of another label set lends the write nothing but keeps its lock, pin, hold and writer
-and stays one live head, and the target's head keeps its lock, writer and precondition
-under a key a labelled write stores apart. A labelled write retires the rows of
-its own set alone and flags none, and its label state is stored only right before its row."""
+removals stays in the target with them; a document stored apart is judged by its target.
+The version a labelled write is served under the target keeps its lock, writer and
+precondition. A labelled write retires the rows of its own set alone and flags none, and
+its label state is stored only right before its row."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
@@ -21,7 +19,6 @@ from fastapi import HTTPException
 
 from server.core import label_scope
 from server.core.errors import ValidationError
-from server.core.hashing import served_content_sha256
 from server.knowledge.api.models_anchors import DerivedFromIn
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
 from server.knowledge.app import writes as knowledge_writes
@@ -34,8 +31,9 @@ from server.memory.app import labels
 from server.memory.app import write as memory_write
 from server.memory.app.set_commit import _SetWrite
 from server.memory.app.write import _set_build_memory_row
-from server.memory.domain.conflicts import ConflictPeer, ConflictResult, pinned_key_text
-from server.memory.domain.labels import LabelSet
+from server.memory.app.write_notes import Noted
+from server.memory.domain.conflicts import ConflictPeer, ConflictResult
+from server.memory.domain.labels import LabelSet, Pair
 from server.memory.store import search_document_row
 from tests.unit.memory_store import MemoryStore, wire_memory_store
 
@@ -56,6 +54,7 @@ def _memory_row(label: LabelSet | None) -> dict[str, Any]:
         existing=None,
         expires_at=None,
         serialized_value='"the value"',
+        label=label,
     )
     _set_build_memory_row(w)
     assert w.stored_apart is (label is not None and bool(label.entries))
@@ -164,13 +163,9 @@ def test_a_document_in_a_shadow_is_admitted_by_its_targets_suites() -> None:
     assert not admission.admits({**row, "namespace": "d~derived"})
 
 
-# --- a key or address another label set holds in the shadow -----------------------------
+# --- a document at an address the caller is not served --------------------------------
 
 OTHER = LabelSet(("r9#0",), (), "bot", "agent")
-
-
-def _head(label: LabelSet) -> Any:
-    return SimpleNamespace(label_set_id=label.label_set_id, value="theirs", sensitivity="")
 
 
 def _body(label: LabelSet | None, **kw: Any) -> MemorySetInput:
@@ -181,166 +176,14 @@ def _body(label: LabelSet | None, **kw: Any) -> MemorySetInput:
     return body
 
 
-def test_a_memory_set_continues_only_a_head_of_its_own_label_set() -> None:
-    own, other = _head(LABELLED), _head(OTHER)
-    assert memory_write._own_head(_body(LABELLED), own) is own
-    assert memory_write._own_head(_body(LABELLED), other) is None
-    # A target holds unlabelled heads, which every write into it continues.
-    target = SimpleNamespace(label_set_id=0)
-    assert memory_write._own_head(_body(REMOVALS_ONLY), target) is target
-    assert memory_write._own_head(_body(None), other) is other
-
-
-def test_a_head_of_another_set_lends_the_new_row_nothing() -> None:
-    body = _body(LABELLED)
-    w = _SetWrite(
-        input=body,
-        version=7,
-        retyped_from="",
-        existing=memory_write._own_head(body, _head(OTHER)),
-        expires_at=None,
-        serialized_value='"v"',
-    )
-    memory_write._set_build_memory_row(w)
-    assert not w.had_existing_row and w.memory_row["label_set_id"] == LABELLED.label_set_id
-
-
-def _key_row(namespace: str, value: str, *, label: LabelSet | None = None, version: int = 1) -> Any:
-    """A live head of key `k` in `namespace`, of `label`'s set (None: unlabelled)."""
-    import server.memory.store as memory_repo
-
-    return memory_repo.MemoryRow(
-        memory_id=f"m-{namespace}-{version}",
-        org="acme",
-        namespace=namespace,
-        agent="a",
-        user_id="-",
-        session_id="-",
-        memory_key="k",
-        memory_type="semantic",
-        value=value,
-        confidence=1.0,
-        created_at=NOW,
-        version=version,
-        expires_at=None,
-        pinned=False,
-        status="active",
-        label_set_id=label.label_set_id if label is not None else 0,
-    )
-
-
-def _reading(monkeypatch: pytest.MonkeyPatch, shadow_head: Any) -> list[tuple[str, Any]]:
-    """A conditional write's strong re-read on ClickHouse, with `shadow_head` the key's head
-    in `c~derived` and the target's head `ours`. Returns the namespaces it reads."""
-    import server.memory.store as memory_repo
-
-    reads: list[tuple[str, Any]] = []
-
-    async def get_by_key(identity: Any, key: str, **kw: Any) -> Any:
-        reads.append((identity.namespace, kw))
-        return _key_row("c", "ours") if identity.namespace == "c" else shadow_head
-
-    monkeypatch.setattr(memory_write.pg, "enabled", lambda: False)
-    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
-    monkeypatch.setattr(memory_write, "request_scope", lambda: None)
-    return reads
-
-
-@pytest.mark.parametrize(("label", "stored"), [(LABELLED, "c~derived"), (None, "c")])
-async def test_a_conditional_write_checks_the_head_where_its_row_lands(
-    monkeypatch: pytest.MonkeyPatch, label: LabelSet | None, stored: str
-) -> None:
-    reads = _reading(monkeypatch, _key_row("c~derived", "theirs", label=OTHER))
-    body = _body(label, if_match_sha256=served_content_sha256("ours"))
-    w = SimpleNamespace(input=body, existing=None, head=None, target_head=None)
-    if label is None:  # an unlabelled write continues whatever the target holds
-        await memory_write._set_check_if_match(w)  # type: ignore[arg-type]
-        assert w.existing is not None
-    else:  # another set's head, which this caller may not read, meets no hash
-        with pytest.raises(HTTPException) as refused:
-            await memory_write._set_check_if_match(w)  # type: ignore[arg-type]
-        assert refused.value.status_code == 409
-        assert refused.value.detail["current_sha256"] == "" and w.existing is None
-    # A read for a write reads the rows of the namespace it names, and no other.
-    ((namespace, kw),) = reads
-    assert namespace == stored and kw["strong"] is True
-
-
-@pytest.mark.parametrize("pg", [False, True])
-async def test_a_labelled_write_continuing_no_head_compares_the_targets_hash(
-    monkeypatch: pytest.MonkeyPatch, pg: bool
-) -> None:
-    """A reader of both names read the target's head where the shadow holds none: its hash
-    holds for the labelled write as it does unlabelled, and the head lends the new row
-    nothing. Another hash is refused with the head's own."""
-    target = _key_row("c", "ours")
-    _reading(monkeypatch, None)
-    monkeypatch.setattr(memory_write.pg, "enabled", lambda: pg)
-    for sent in (served_content_sha256("ours"), served_content_sha256("older")):
-        w = SimpleNamespace(
-            input=_body(LABELLED, if_match_sha256=sent),
-            existing=None,
-            head=None,
-            target_head=target,
-        )
-        if sent == memory_write.served_sha256(target):
-            await memory_write._set_check_if_match(w)  # type: ignore[arg-type]
-        else:
-            with pytest.raises(HTTPException) as refused:
-                await memory_write._set_check_if_match(w)  # type: ignore[arg-type]
-            assert refused.value.detail["current_sha256"] == memory_write.served_sha256(target)
-        assert w.existing is None
-
-
-@pytest.mark.parametrize("readable", [True, False])
-async def test_a_create_only_write_over_another_sets_head_is_refused(
-    monkeypatch: pytest.MonkeyPatch, readable: bool
-) -> None:
-    """A labelled write is served in place of a live head another set wrote at its key in
-    the shadow: `absent` fails over it, with its hash for a caller who reads it, and with
-    none for one who does not."""
-    theirs = _key_row("c~derived", "theirs", label=OTHER)
-
-    async def hides(org: str, namespace: str, row: object) -> bool:
-        return row is not None and not readable
-
-    monkeypatch.setattr(label_scope, "hides", hides)
-    w = SimpleNamespace(
-        input=_body(LABELLED, if_match_sha256="absent"),
-        existing=None,
-        head=theirs,
-        target_head=None,
-    )
-    with pytest.raises(HTTPException) as refused:
-        await memory_write._set_check_if_match(w)  # type: ignore[arg-type]
-    assert refused.value.status_code == 409
-    sha = memory_write.served_sha256(theirs) if readable else ""
-    assert refused.value.detail["current_sha256"] == sha
-    # A deleted head of another set holds no key.
-    deleted = theirs.model_copy(update={"tombstoned_at": NOW})
-    w.head = deleted
-    await memory_write._set_check_if_match(w)  # type: ignore[arg-type]
-
-
-def test_a_hash_is_compared_with_the_head_a_keyed_read_serves_first() -> None:
-    older, newer = _key_row("c", "a"), _key_row("c~derived", "b", label=OTHER, version=2)
-    assert memory_write._served_first([older, newer]) is newer
-    retired = newer.model_copy(update={"status": "superseded"})
-    assert memory_write._served_first([older, retired]) is older
-    assert memory_write._served_first([]) is None
-
-
-def test_a_document_continues_only_a_head_of_its_own_label_set() -> None:
-    body = KnowledgeUpsertInput(org="acme", namespace="c~derived", source_uri="a.md", content="t")
-    body._label_columns = labels.label_columns(LABELLED)
-    own = SimpleNamespace(label_set_id=LABELLED.label_set_id)
-    other = SimpleNamespace(label_set_id=OTHER.label_set_id)
-    assert knowledge_writes._continued(body, own) is own
-    assert knowledge_writes._continued(body, other) is None
-    # A write the wire handler computed no label for (an in-process writer) continues it.
-    plain = body.model_copy()
-    plain._label_columns = {}
-    assert knowledge_writes._continued(plain, other) is other
+def test_a_document_the_scope_does_not_admit_is_decided_over_as_none() -> None:
+    scope = label_scope.LabelScope(targets=("c",), shadows={"c~derived": (LABELLED.label_set_id,)})
+    own = SimpleNamespace(namespace="c~derived", label_set_id=LABELLED.label_set_id)
+    other = SimpleNamespace(namespace="c~derived", label_set_id=OTHER.label_set_id)
+    assert knowledge_writes._seen(own, scope) is own
+    assert knowledge_writes._seen(other, scope) is None
+    # A write that carries no scope (an in-process writer) decides over the head as read.
+    assert knowledge_writes._seen(other, None) is other
 
 
 # --- what a write is judged beside --------------------------------------------------------
@@ -399,11 +242,17 @@ async def test_an_upsert_stores_its_label_state_only_once_judged_and_prepared(
     and the label set and removals are stored by the prepared write, before its rows."""
     recorded: list[str] = []
 
-    async def label_for_write(ctx: Any, declared: Any) -> LabelSet:
+    async def label_for_write(ctx: Any, declared: Any, **kw: Any) -> LabelSet:
         return LABELLED
 
     async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
         recorded.append(target)
+
+    async def no_pair(*_: Any, **__: Any) -> Pair[Any]:
+        return Pair(served=None, hidden=(), live=())
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(targets=tuple(targets))
 
     async def upsert(body: KnowledgeUpsertInput, **kw: Any) -> Any:
         assert recorded == []  # nothing stored before the write is judged
@@ -413,6 +262,8 @@ async def test_an_upsert_stores_its_label_state_only_once_judged_and_prepared(
     monkeypatch.setattr(labels, "label_for_write", label_for_write)
     monkeypatch.setattr(labels, "record_write", record_write)
     monkeypatch.setattr(knowledge_writes, "handle_knowledge_upsert", upsert)
+    monkeypatch.setattr(knowledge_writes.source_claims, "document_pair", no_pair)
+    monkeypatch.setattr(label_scope, "scope", scope)
     body = KnowledgeUpsertInput(org="acme", namespace="c", source_uri="a.md", content="t")
     with pytest.raises(ValidationError):
         await knowledge_writes.handle_knowledge_upsert_op(
@@ -470,6 +321,7 @@ async def test_a_labelled_write_that_merges_into_a_target_row_adds_nothing_to_it
         new_sha="h",
         memory_id="new",
         stored_apart=label is not None,
+        noted=Noted([], None),
     )
     result = SimpleNamespace(existing_memory_id="m1", merge_scope="", peers=[], refines=[])
     out = await set_commit._set_merge(w, None, None, result, [])  # type: ignore[arg-type]
@@ -483,8 +335,9 @@ async def test_a_labelled_set_the_review_rule_would_hold_is_refused(
 ) -> None:
     """No reviewer of `c` may read what a labelled write came from, and its row would be
     stored apart from them: one the rule would hold, or one that sends `proposed`, is
-    refused 403 `review_required`. An unlabelled write is held as a proposal, and a
-    labelled write the rule does not cover is stored."""
+    refused 403 `review_required`. A write whose label only removes is stored in `c` and
+    held as a proposal under the rule, and a labelled write without `proposed` to a
+    namespace with no review rule is neither held nor refused."""
     from server.core.errors import AuthInsufficientError
     from server.memory.domain import review_policy
     from server.memory.store import review_gate
@@ -498,7 +351,7 @@ async def test_a_labelled_set_the_review_rule_would_hold_is_refused(
     monkeypatch.setattr(review_gate, "read", read)
 
     def w(label: LabelSet | None, **kw: Any) -> Any:
-        return SimpleNamespace(input=_body(label, **kw), existing=None, restated=False)
+        return SimpleNamespace(input=_body(label, **kw), existing=None, restated=False, label=label)
 
     for refused in (w(LABELLED), w(LABELLED, proposed=True)):
         with pytest.raises(AuthInsufficientError) as e:
@@ -506,69 +359,41 @@ async def test_a_labelled_set_the_review_rule_would_hold_is_refused(
         assert e.value.extra["reason"] == "review_required"
         assert e.value.message == review_policy.HELD_APART
     held = w(REMOVALS_ONLY)
-    assert await memory_write._review_outcome(held, None) is True
+    assert await memory_write._review_outcome(held, None) == review_policy.INDEPENDENT
     assert held.input.proposed is True
     rules.clear()
-    assert await memory_write._review_outcome(w(LABELLED), None) is False
+    free = w(LABELLED)
+    assert await memory_write._review_outcome(free, None) == ""
+    assert free.input.proposed is False
 
 
-# --- what a head of another label set still holds ----------------------------------------
+# --- the version a labelled write is served under the target ----------------------------
 
 
-def _other_head(**kw: Any) -> Any:
-    """A live head of `OTHER` under the key, with its own lock, pin, id and holder."""
-    row = {
-        "label_set_id": OTHER.label_set_id,
-        "memory_id": "m-theirs",
-        "pinned": False,
-        "lock_mode": "",
-        "lock_until": None,
-        "lock_reason": "kept for the audit",
-        "locked_by": "ana@example.com",
-        "tombstoned_at": None,
-    }
-    return SimpleNamespace(**{**row, **kw})
+def _target_head(**kw: Any) -> Any:
+    """A live head of `c` under the key, with `kw` its lock, pin or writer."""
+    import server.memory.store as memory_repo
 
-
-@pytest.mark.parametrize("mode", ["read_only", "no_delete"])
-def test_a_locked_head_of_another_set_refuses_the_write_naming_only_the_key(mode: str) -> None:
-    """The write would replace the row for its readers, as a deletion would: either lock
-    mode refuses it, and the refusal names the key the caller sent and nothing of the row."""
-    with pytest.raises(HTTPException) as refused:
-        memory_write._guard_other_head(_other_head(lock_mode=mode), _body(LABELLED), "")
-    assert refused.value.status_code == 423
-    detail = json.dumps(refused.value.detail)
-    assert refused.value.detail["memory_key"] == "k"
-    assert not any(t in detail for t in ("m-theirs", "the audit", "ana@example.com", mode))
-    # The caller's keyed memory.unlock reads only its own sets: the answer names no unlock.
-    assert "unlock" not in detail
-
-
-def test_a_pinned_head_of_another_set_is_replaced_only_by_a_pin() -> None:
-    pinned = _other_head(pinned=True)
-    with pytest.raises(HTTPException) as refused:
-        memory_write._guard_other_head(pinned, _body(LABELLED), "")
-    assert refused.value.status_code == 409
-    detail = refused.value.detail
-    assert (detail["code"], detail["pinned_blocker_id"], detail["peer_ids"]) == (
-        "PINNED_CONFLICT",
-        "",
-        [],
+    return memory_repo.MemoryRow(
+        **{
+            "memory_id": "m-target",
+            "org": "acme",
+            "namespace": "c",
+            "agent": "a",
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": "k",
+            "memory_type": "semantic",
+            "value": "ours",
+            "confidence": 1.0,
+            "created_at": NOW,
+            "version": 1,
+            "expires_at": None,
+            "pinned": False,
+            "status": "active",
+            **kw,
+        }
     )
-    # It names the key alone, and no way round the pin.
-    assert detail["message"] == pinned_key_text("k")
-    assert memory_write._guard_other_head(pinned, _body(LABELLED, pinned=True), "") is None
-    dry = memory_write._guard_other_head(pinned, _body(LABELLED, dry_run=True), "")
-    assert dry is not None and (dry.conflict_verdict, dry.memory_id) == ("rejected", "")
-    assert "memory.update" not in dry.next
-    # A deleted head, or one with nothing to protect, is replaced.
-    assert (
-        memory_write._guard_other_head(
-            _other_head(pinned=True, tombstoned_at=NOW), _body(LABELLED), ""
-        )
-        is None
-    )
-    assert memory_write._guard_other_head(_other_head(), _body(LABELLED), "") is None
 
 
 @contextmanager
@@ -596,40 +421,14 @@ def _as_code_member(subject: str) -> Iterator[None]:
         member_writes._member_write.reset(admitted)
 
 
-def test_a_code_member_replaces_only_a_head_of_another_set_they_wrote() -> None:
-    """A member revises only their own rows, whichever label set wrote the head: one another
-    principal wrote is refused 403, naming the key the caller sent and nothing of the row."""
-    from server.memory.app.provenance import writer_actor
-
-    with _as_code_member("bob"):
-        mine = writer_actor()
-        assert memory_write._guard_other_head(_other_head(actor=mine), _body(LABELLED), "") is None
-        with pytest.raises(HTTPException) as refused:
-            memory_write._guard_other_head(_other_head(actor="human:ana"), _body(LABELLED), "")
-    assert refused.value.status_code == 403
-    assert refused.value.detail["memory_key"] == "k"
-    detail = json.dumps(refused.value.detail)
-    assert not any(t in detail for t in ("ana", "m-theirs", "c~derived"))
-    # Outside the member rule the writer of the head decides nothing.
-    assert (
-        memory_write._guard_other_head(_other_head(actor="human:ana"), _body(LABELLED), "") is None
-    )
-
-
-# --- the target's head under a key a labelled write stores apart --------------------------
-
-
-def _over_target(monkeypatch: pytest.MonkeyPatch, row: Any) -> list[str]:
-    """A memory.set pass up to its guards, with `row` the key's head in `c` and none in its
-    shadow. Returns the namespaces its head reads name, as they are made."""
+def _over_target(monkeypatch: pytest.MonkeyPatch, row: Any) -> None:
+    """A memory.set pass up to its guards, with `row` the key's head in `c`, served to the
+    caller, and none in its shadow."""
     import server.memory.store as memory_repo
     from server.memory.app import conflicts
 
-    read: list[str] = []
-
-    async def get_by_key(identity: Any, **kw: Any) -> Any:
-        read.append(identity.namespace)
-        return row if identity.namespace == "c" else None
+    async def live_heads_of_key(identity: Any, key: str, **kw: Any) -> list[Any]:
+        return [row]
 
     async def resolved(input: MemorySetInput) -> Any:
         return input, input.memory_type, ""
@@ -637,7 +436,7 @@ def _over_target(monkeypatch: pytest.MonkeyPatch, row: Any) -> list[str]:
     async def nothing(*_: Any, **__: Any) -> None:
         return None
 
-    monkeypatch.setattr(memory_repo, "get_by_key_for_write", get_by_key)
+    monkeypatch.setattr(memory_repo, "live_heads_of_key", live_heads_of_key)
     monkeypatch.setattr(memory_write, "_set_resolve_type", resolved)
     monkeypatch.setattr(memory_write, "_key_holder", nothing)
     monkeypatch.setattr(memory_write.org_quota, "refuse", nothing)
@@ -645,72 +444,37 @@ def _over_target(monkeypatch: pytest.MonkeyPatch, row: Any) -> list[str]:
     monkeypatch.setattr(memory_write, "get_client", lambda: None)
     monkeypatch.setattr(memory_write.pg, "enabled", lambda: False)
     monkeypatch.setattr(conflicts, "start_write_config", lambda *a: None)
-    return read
 
 
-@pytest.mark.parametrize(("label", "read"), [(LABELLED, ["c~derived", "c"]), (None, ["c"])])
-async def test_only_a_write_stored_apart_reads_the_targets_head_too(
-    monkeypatch: pytest.MonkeyPatch, label: LabelSet | None, read: list[str]
+async def test_a_labelled_write_over_a_read_only_key_of_its_target_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    target = _other_head(label_set_id=0)
-    reads = _over_target(monkeypatch, target)
-    got = await memory_write._set_fetch_existing(_body(label), None)
-    assert reads == read
-    # An unlabelled write continues the target's head itself, and reads no second one.
-    assert (got.head, got.target_head) == ((None, target) if label else (target, None))
-
-
-@pytest.mark.parametrize("mode", ["read_only", "no_delete"])
-async def test_a_labelled_write_over_a_locked_key_of_its_target_is_refused(
-    monkeypatch: pytest.MonkeyPatch, mode: str
-) -> None:
-    """A row stored apart is served in place of the target's head at its key to a reader of
-    both names, who loses that row as by a deletion: either lock mode on it refuses the
-    write before anything is embedded, naming the key alone."""
-    _over_target(monkeypatch, _other_head(label_set_id=0, lock_mode=mode))
+    """The key has one current version across both names: a labelled write stored apart
+    changes the value of the target's head its caller is served, so a read-only lock on it
+    refuses the write before anything is embedded."""
+    _over_target(monkeypatch, _target_head(lock_mode="read_only"))
     with pytest.raises(HTTPException) as refused:
         await memory_write._memory_set_once(_body(LABELLED))
-    assert refused.value.status_code == 423 and refused.value.detail["memory_key"] == "k"
-    assert not any(t in json.dumps(refused.value.detail) for t in ("m-theirs", "the audit"))
+    assert refused.value.status_code == 423
 
 
 async def test_a_labelled_write_over_a_code_members_key_of_its_target_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A code-namespace member stores apart only over a head of the target they wrote."""
-    _over_target(monkeypatch, _other_head(label_set_id=0, actor="human:ana"))
+    _over_target(monkeypatch, _target_head(actor="human:ana"))
     with _as_code_member("bob"), pytest.raises(HTTPException) as refused:
         await memory_write._memory_set_once(_body(LABELLED))
-    assert refused.value.status_code == 403 and refused.value.detail["memory_key"] == "k"
-    assert "ana" not in json.dumps(refused.value.detail)
+    assert refused.value.status_code == 403
 
 
 @pytest.mark.parametrize("label", [LABELLED, None])
 async def test_a_create_only_write_over_a_live_key_of_its_target_is_refused(
     monkeypatch: pytest.MonkeyPatch, label: LabelSet | None
 ) -> None:
-    """A reader of both names is served a row stored apart in place of the target's live
-    head: `absent` fails over that head for a labelled write as it does unlabelled, with
-    the head's hash."""
-    import server.memory.store as memory_repo
-
-    target = memory_repo.MemoryRow(
-        memory_id="m-target",
-        org="acme",
-        namespace="c",
-        agent="a",
-        user_id="-",
-        session_id="-",
-        memory_key="k",
-        memory_type="semantic",
-        value="ours",
-        confidence=1.0,
-        created_at=NOW,
-        version=1,
-        expires_at=None,
-        pinned=False,
-        status="active",
-    )
+    """`absent` fails over the target's live head the caller is served for a labelled write
+    as it does unlabelled, with the head's hash."""
+    target = _target_head()
     _over_target(monkeypatch, target)
 
     async def unset(*_: Any, **__: Any) -> None:
@@ -730,11 +494,11 @@ async def test_a_create_only_write_over_a_live_key_of_its_target_is_refused(
 
 
 @pytest.mark.parametrize("own", [True, False])
-async def test_a_held_document_of_another_set_keeps_its_source_tags(
+async def test_a_held_document_the_caller_is_not_served_keeps_its_source_tags(
     monkeypatch: pytest.MonkeyPatch, own: bool
 ) -> None:
-    """The hold check reads the document at the address, whichever set wrote it; for one of
-    another set it is worded as for a caller who reads no hold."""
+    """The hold check reads the document at the address, whichever set wrote it; for one the
+    request's label scope does not admit it is worded as for a caller who reads no hold."""
     from server.knowledge.app import legal_holds
 
     checked: list[tuple[Any, Any]] = []
@@ -749,31 +513,29 @@ async def test_a_held_document_of_another_set_keeps_its_source_tags(
     assert checked == [(stored, None if own else False)]
 
 
-async def test_an_upsert_over_another_sets_document_counts_only_its_own_chunks() -> None:
-    """The reply's `chunks_superseded` counts the live chunks of the write's own label set:
-    those of a document another set wrote at the shadow's address are no answer of it."""
-    labelled = KnowledgeUpsertInput(
-        org="acme", namespace="c~derived", source_uri="a.md", content="t"
-    )
-    labelled._label_columns = labels.label_columns(LABELLED)
-    plain = KnowledgeUpsertInput(org="acme", namespace="c", source_uri="a.md", content="t")
-    assert knowledge_writes._own_set(labelled) == LABELLED.label_set_id
-    assert knowledge_writes._own_set(plain) is None
-    live = [OTHER.label_set_id] * 3  # the chunks another set's document holds there
+async def test_an_upsert_over_a_document_it_is_not_served_counts_none_of_its_chunks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reply's `chunks_superseded` counts the live chunks of the document its caller is
+    served at the address: those of one its label scope does not admit are no answer of
+    it."""
+    scope = label_scope.LabelScope(targets=("c",), shadows={"c~derived": (LABELLED.label_set_id,)})
 
-    class Rows:
-        async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, int]:
-            of_set = params.get("lsid")
-            assert ("label_set_id = {lsid:UInt64}" in sql) is (of_set is not None)
-            return {"n": sum(1 for s in live if of_set in (None, s))}
+    async def count(*_: Any, **__: Any) -> int:
+        return 3
 
-    async def count(body: KnowledgeUpsertInput) -> int:
-        return await chunks_repo.count_active_for_doc(
-            "acme", body.namespace, "a.md", label_set_id=knowledge_writes._own_set(body), ch=Rows()
-        )
+    monkeypatch.setattr(chunks_repo, "count_active_for_doc", count)
+    monkeypatch.setattr(knowledge_writes, "PreparedText", SimpleNamespace)
+    body = KnowledgeUpsertInput(org="acme", namespace="c~derived", source_uri="a.md", content="t")
 
-    assert await count(labelled) == 0
-    assert await count(plain) == 3
+    async def superseded(label: LabelSet) -> int:
+        prior = SimpleNamespace(namespace="c~derived", label_set_id=label.label_set_id)
+        p = SimpleNamespace(text=object(), prior=prior)
+        _, n = await knowledge_writes._prior_counts(body, p, False, scope)  # type: ignore[arg-type]
+        return n
+
+    assert await superseded(OTHER) == 0
+    assert await superseded(LABELLED) == 3
 
 
 # --- the rows a labelled write disputes ---------------------------------------------------
@@ -855,6 +617,7 @@ async def _land_labelled(monkeypatch: pytest.MonkeyPatch, judged: ConflictResult
         existing=None,
         expires_at=None,
         serialized_value='"v"',
+        label=LABELLED,
     )
     memory_write._set_build_memory_row(run.w)
     run.w.embedder = SimpleNamespace(model_name="m")
@@ -933,6 +696,7 @@ async def test_a_postgres_verdict_of_a_write_stored_apart_captures_the_shadow_to
             expires_at=None,
             serialized_value='"v"',
             policy=policy,
+            label=label,
         )
         memory_write._set_build_memory_row(w)
         assert await memory_write._verdict_generations(w) == {**captured, **policy}
@@ -941,13 +705,15 @@ async def test_a_postgres_verdict_of_a_write_stored_apart_captures_the_shadow_to
 # --- the key lock and the label state of a memory write -----------------------------------
 
 
-@pytest.mark.parametrize(("label", "locked"), [(LABELLED, "c~derived"), (None, "c")])
+@pytest.mark.parametrize("label", [LABELLED, None])
 @pytest.mark.parametrize("conditional", [False, True])
-async def test_a_pin_or_conditional_write_locks_the_key_where_its_row_lands(
-    monkeypatch: pytest.MonkeyPatch, label: LabelSet | None, locked: str, conditional: bool
+async def test_a_pin_or_conditional_write_locks_the_key_by_its_target(
+    monkeypatch: pytest.MonkeyPatch, label: LabelSet | None, conditional: bool
 ) -> None:
-    """An unpin or a retirement of a shadow row locks the key in the shadow: a pin of the
-    same row takes that lock, so the two exclude each other."""
+    """A key has one current version across its target and shadow, so a pin or a
+    conditional write takes one lock named by the namespace it was sent to, whichever name
+    its row lands in: an unpin or a retirement of the key's version under either name
+    takes the same lock, so the two exclude each other."""
     from contextlib import asynccontextmanager
 
     from server.memory.store import key_write_lock
@@ -967,9 +733,7 @@ async def test_a_pin_or_conditional_write_locks_the_key_where_its_row_lands(
     monkeypatch.setattr(memory_write, "_memory_set_phases", phases)
     sent = {"if_match_sha256": "absent"} if conditional else {"pinned": True}
     assert await memory_write._handle_memory_set(_body(label, **sent)) == "stored"
-    # A conditional write stored apart holds the target's key too, which an unlabelled
-    # conditional write of it holds, the names in sorted order.
-    assert taken == (["c", locked] if conditional and label else [locked])
+    assert taken == ["c"]
 
 
 async def test_a_memory_set_stores_its_label_state_only_right_before_its_row(
@@ -979,7 +743,7 @@ async def test_a_memory_set_stores_its_label_state_only_right_before_its_row(
     stored by the write about to store its row, and never by a dry run."""
     recorded: list[str] = []
 
-    async def label_for_write(ctx: Any, declared: Any) -> LabelSet:
+    async def label_for_write(ctx: Any, declared: Any, **kw: Any) -> LabelSet:
         return LABELLED
 
     async def record_write(org: str, target: str, label: LabelSet, *, actor: str) -> None:
@@ -994,10 +758,14 @@ async def test_a_memory_set_stores_its_label_state_only_right_before_its_row(
     with pytest.raises(ValidationError):
         await memory_write.handle_memory_set_op(_body(None))
     assert recorded == []
-    await memory_write._store_label_state(_body(LABELLED, dry_run=True))
-    await memory_write._store_label_state(_body(None))
+
+    def write(label: LabelSet | None, **kw: Any) -> Any:
+        return SimpleNamespace(input=_body(label, **kw), label=label, pair=None)
+
+    await memory_write._store_label_state(write(LABELLED, dry_run=True))
+    await memory_write._store_label_state(write(None))
     assert recorded == []
-    await memory_write._store_label_state(_body(LABELLED))
+    await memory_write._store_label_state(write(LABELLED))
     assert recorded == ["c"]
 
 
@@ -1060,12 +828,19 @@ async def test_a_labelled_set_stores_its_label_state_before_its_row(
 
 
 async def test_a_set_refused_before_its_row_stores_no_label_state(
-    stored: tuple[MemoryStore, list[str]],
+    stored: tuple[MemoryStore, list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A pin of another set's head and the blacklist each refuse the write after its head
-    is read, and nothing of it is stored, its label state included."""
+    """A pin of the version the write is served and the blacklist each refuse the write
+    after its head is read, and nothing of it is stored, its label state included."""
     store, events = stored
-    await memory_write.handle_memory_set(_body(OTHER, classify=False))
+
+    async def scope(org: str, targets: Any) -> label_scope.LabelScope:
+        return label_scope.LabelScope(
+            targets=("c",), shadows={"c~derived": (LABELLED.label_set_id,)}
+        )
+
+    monkeypatch.setattr(label_scope, "scope", scope)
+    await memory_write.handle_memory_set(_body(LABELLED, classify=False))
     _shadow_head(store)["pinned"] = 1
     events.clear()
     with pytest.raises(HTTPException) as pinned:
@@ -1077,32 +852,14 @@ async def test_a_set_refused_before_its_row_stores_no_label_state(
         )
     assert blacklisted.value.detail["code"] == "BLACKLISTED"
     assert events == []
-    assert _shadow_head(store)["label_set_id"] == OTHER.label_set_id
+    assert _shadow_head(store)["value"] == '"v"'
 
 
-async def test_a_code_member_naming_another_set_replaces_no_head_they_did_not_write(
-    stored: tuple[MemoryStore, list[str]],
-) -> None:
-    """A member picks a write's label set through what it cites: a set other than the
-    head's still replaces only the member's own row."""
-    store, events = stored
-    with _as_code_member("ana"):
-        await memory_write.handle_memory_set(_body(OTHER, classify=False))
-    events.clear()
-    with _as_code_member("bob"), pytest.raises(HTTPException) as refused:
-        await memory_write.handle_memory_set(_body(LABELLED, value="bob's", classify=False))
-    assert refused.value.status_code == 403 and events == []
-    assert _shadow_head(store)["label_set_id"] == OTHER.label_set_id
-    with _as_code_member("ana"):
-        await memory_write.handle_memory_set(_body(LABELLED, value="ana's", classify=False))
-    assert _shadow_head(store)["label_set_id"] == LABELLED.label_set_id
-
-
-async def test_a_set_over_another_sets_live_head_adds_no_head_to_the_org_count(
+async def test_a_set_over_a_hidden_version_is_counted_as_a_new_head(
     stored: tuple[MemoryStore, list[str]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """At the org's limit, as under the Postgres authority, a write that replaces another
-    set's live head is admitted, and one that adds a head at a new key is refused."""
+    """At the org's limit a write over a key whose only live version its caller is not
+    served is refused as one over a key with none: a hidden version is never counted."""
     from server.core import org_quota
     from server.core.errors import QuotaExceededError
     from server.settings import settings
@@ -1119,9 +876,8 @@ async def test_a_set_over_another_sets_live_head_adds_no_head_to_the_org_count(
     monkeypatch.setattr(org_quota, "counted_usage", counted)
     org_quota.hold("acme", org_quota.MEMORIES)
     try:
-        await memory_write.handle_memory_set(_body(LABELLED, value="w", classify=False))
-        assert _shadow_head(store)["label_set_id"] == LABELLED.label_set_id
         with pytest.raises(QuotaExceededError):
-            await memory_write.handle_memory_set(_body(LABELLED, memory_key="k2", classify=False))
+            await memory_write.handle_memory_set(_body(LABELLED, value="w", classify=False))
+        assert _shadow_head(store)["label_set_id"] == OTHER.label_set_id
     finally:
         org_quota.reset()

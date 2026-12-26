@@ -53,6 +53,7 @@ def _row(key: str, memory_id: str) -> MemoryRow:
         expires_at=None,
         pinned=False,
         content_sha256=SHA,
+        source_class="asserted",  # written in Loom: today's entry names no class
     )
 
 
@@ -394,6 +395,8 @@ async def test_score_entries_carry_their_refs(monkeypatch: pytest.MonkeyPatch) -
         "expires_at": None,
         "on_expire": "",
         "tombstoned_at": None,
+        # Selected too: an entry serves a copied row's class.
+        "source_class": "asserted",
         "content_sha256": SHA,
         "value": '"use pnpm"',
         "value_truncated": 0,

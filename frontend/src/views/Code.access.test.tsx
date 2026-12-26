@@ -19,6 +19,7 @@ const grant = (subject: string, over: Partial<GrantEntry> = {}): GrantEntry => (
 });
 
 const listGrants = vi.fn();
+const listMine = vi.fn();
 const approveGrant = vi.fn();
 const revokeGrant = vi.fn();
 const removeCodeRepo = vi.fn();
@@ -28,6 +29,7 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     listGrants: (...a: unknown[]) => listGrants(...a),
+    listMine: (...a: unknown[]) => listMine(...a),
     approveGrant: (...a: unknown[]) => approveGrant(...a),
     revokeGrant: (...a: unknown[]) => revokeGrant(...a),
     removeCodeRepo: (...a: unknown[]) => removeCodeRepo(...a),
@@ -43,6 +45,8 @@ vi.mock("../components/ConfirmDialog", () => ({
 
 beforeEach(() => {
   useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["ADMIN"] } });
+  // list_mine is unread unless a case puts its rows in the store.
+  listMine.mockRejectedValue(new Error("unread"));
   listGrants.mockResolvedValue({
     rows: [
       grant("alice", { role: "admin" }),
@@ -53,6 +57,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  listMine.mockReset();
   removeCodeRepo.mockReset();
   removeCodeRepoAll.mockReset();
   confirmAction.mockClear();
@@ -421,7 +426,7 @@ describe("AccessTab's reasons for an unread or a scoped caller", () => {
     ],
     [
       "an admin claim over `*` with no direct grant",
-      { roles: ["ADMIN"], namespaces: ["*"] },
+      { roles: ["ADMIN"], namespaces: ["*"], reads_org: true },
       null,
       "To change its access, your token must name code-app, and you need a direct maintainer grant on acme/app @ main.",
     ],
@@ -477,6 +482,28 @@ describe("AccessTab's reasons for an unread or a scoped caller", () => {
     expect(await screen.findByTestId("access-locked")).toHaveTextContent(
       "To change its access, your token must name code-app and carry an admin claim, and you need a direct maintainer grant on acme/app @ main.",
     );
+    useStore.setState({ myNamespaces: null });
+  });
+
+  it("tells a flat admin claim with no grant row its access could not be checked while list_mine is unread", async () => {
+    // The token names the repository and its subject holds no row there: list_mine carries
+    // the role the claim holds, and that read failed.
+    useStore.setState({
+      whoami: { authenticated: true, subject: "dana", org: "dev", roles: ["ADMIN"], namespaces: ["code-app"] },
+      myNamespaces: null,
+    });
+    render(<AccessTab id={{ org: "dev", namespace: "code-app" }} repo={repo} />);
+    expect(await screen.findByTestId("access-locked")).toHaveTextContent(
+      "Couldn't check your access to acme/app @ main.",
+    );
+    cleanup();
+    // Read as maintainer there: the controls are the maintainer's.
+    useStore.setState({
+      myNamespaces: [{ namespace: "code-app", role: "jwt", status: "active", token_role: "admin" }] as never,
+    });
+    render(<AccessTab id={{ org: "dev", namespace: "code-app" }} repo={repo} />);
+    await screen.findByRole("region", { name: "Waiting for approval" });
+    expect(screen.queryByTestId("access-locked")).toBeNull();
     useStore.setState({ myNamespaces: null });
   });
 

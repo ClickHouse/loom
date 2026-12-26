@@ -1,11 +1,11 @@
 """Whether a conversation passes admission, decided before any Loom call.
 
 Admission passes a direct conversation with the app and a channel of its own
-organisation; the runner then answers only in a direct one. It refuses a direct
-conversation of several people, a conversation shared with another organisation, and any
-conversation it could not look up: a failed lookup never admits, and is logged with the
-platform's error code. What a lookup answered is kept for `CONVERSATION_TTL_S`, so a
-turn's second pass repeats the checks with no new call.
+organisation, whose audience the runner then resolves (`audience.resolve`). It refuses a
+direct conversation of several people, a conversation shared with another organisation,
+and any conversation it could not look up: a failed lookup never admits, and is logged
+with the platform's error code. What a lookup answered is kept for `CONVERSATION_TTL_S`,
+so a turn's second pass repeats the checks with no new call.
 """
 
 from __future__ import annotations
@@ -40,6 +40,10 @@ class Refused:
 @dataclass(frozen=True)
 class ConversationFacts:
     kind: ConversationKind
+    # Whether a member of the channel is a guest of the workspace; then its answers go to
+    # the asker alone. A direct conversation's other party is the asker, checked as a
+    # person.
+    has_guests: bool = False
 
 
 class ConversationCache(TtlCache[ConversationRef, ConversationInfo]):
@@ -50,16 +54,18 @@ class ConversationCache(TtlCache[ConversationRef, ConversationInfo]):
         super().__init__(CONVERSATION_TTL_S, CONVERSATION_CACHE_MAX)
 
 
-_LOOKUP_FAILED: Final = Refused("check_failed", "refused", "conversation_lookup")
+# A conversation, or its members, the platform did not answer for.
+LOOKUP_FAILED: Final = Refused("check_failed", "refused", "conversation_lookup")
 
 
 async def lookup(
-    adapter: Adapter, ref: ConversationRef, *, cache: ConversationCache
+    adapter: Adapter, ref: ConversationRef, *, cache: ConversationCache, fresh: bool = False
 ) -> ConversationInfo | None:
-    """The conversation as the cache holds it, else as the platform answers it; None
-    when the lookup failed. The failure's code is logged: `missing_scope` names an app
-    installed without a scope its build uses."""
-    info = cache.get(ref)
+    """The conversation as the cache holds it, else, or when `fresh`, as the platform
+    answers it, which the cache then holds; None when the lookup failed. The failure's
+    code is logged: `missing_scope` names an app installed without a scope its build
+    uses."""
+    info = None if fresh else cache.get(ref)
     if info is None:
         try:
             info = await adapter.conversation(ref)
@@ -79,7 +85,7 @@ def admit(info: ConversationInfo | None) -> ConversationFacts | Refused:
     3. one shared with, or pending to, another organisation refuses
        (`shared_conversation`)."""
     if info is None:
-        return _LOOKUP_FAILED
+        return LOOKUP_FAILED
     if info.kind == "group_direct":
         return Refused("group_dm", "refused", "group_dm")
     if info.external:

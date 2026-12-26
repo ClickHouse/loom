@@ -159,6 +159,7 @@ async def test_the_postgres_heads_keep_the_served_rows_at_most_a_hundred_a_key(
             "expires_at": None,
             "on_expire": "",
             "valid_to": None,
+            "source_class": "",
             **cols,
         }
 

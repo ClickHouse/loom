@@ -14,17 +14,25 @@ from server.core.github_values import FeedInputError as FeedInputError
 from server.core.github_values import positive_id as positive_id
 from server.core.github_values import repository as repository
 from server.core.github_values import since_parameter as since_parameter
+from server.knowledge.domain.assigned_source import (
+    TABLE_READER,
+    AssignedSourceRefused,
+    decode_assigned_source,
+)
 from server.knowledge.domain.kinds.issues import (
     IgnoreLists,
     IssueComment,
     IssueRecord,
     compose_issue,
 )
+from server.knowledge.domain.sources import KnowledgeSource, retention_governed
 from server.tracker.domain.columns import COLUMNS_READ
 from server.tracker.domain.item_ids import item_id
 
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 SECRET_PURPOSE = "tracker-github-feed"
+# The item of a table source over a table with no container column: the whole table.
+WHOLE_TABLE = "*"
 
 
 class Scan(NamedTuple):
@@ -34,6 +42,9 @@ class Scan(NamedTuple):
     records: dict[str, list[dict[str, Any]]]  # rows to publish, by feed table
     retracted: list[int]  # items retracted upstream, whose stored comments lose their text
     cursor: Any  # the stream's next cursor, or None to keep the stored one
+    # Whether the scan read every update up to now; a scan cut at its page budget leaves
+    # part of its window unread, so retirement cannot judge an item by its stored time.
+    caught_up: bool
 
 
 class FeedCapacityError(RuntimeError):
@@ -70,23 +81,38 @@ def filter_changes(
     return changes
 
 
+def _record_scopes(database: str) -> set[str]:
+    """The record database's grant scope, as SHOW GRANTS spells it with or without quotes."""
+    quoted = "`" + database.replace("\\", "\\\\").replace("`", "\\`") + "`"
+    return {database + ".*", quoted + ".*"}
+
+
+def _grant(line: str) -> tuple[set[str], str, str]:
+    """The access types, the scope and the recipient of a SHOW GRANTS line; the scope is
+    empty when the line names no `ON … TO`."""
+    types, _, rest = line.removeprefix("GRANT ").partition(" ON ")
+    scope, _, recipient = rest.rpartition(" TO ")
+    return {name.strip().upper() for name in types.split(",")}, scope, recipient
+
+
 def writer_grants(lines: list[str], database: str) -> None:
     """Accept dedicated direct grants, refusing unknown or role-derived authority."""
-    quoted = "`" + database.replace("\\", "\\\\").replace("`", "\\`") + "`"
-    record_scopes = {database + ".*", quoted + ".*"}
+    record_scopes = _record_scopes(database)
     metadata_scopes = {
         f"{db}.{table}"
         for db in ("system", "`system`")
         for name in ("columns", "tables", "databases")
         for table in (name, f"`{name}`")
     }
-    # `init` adds a column an older record's item tables lack and replaces its views
+    # `init` adds a column an older record's item tables lack and replaces its views; a
+    # repository that follows a source's retention deletes the rows past it.
     allowed = {
         "SELECT",
         "INSERT",
         "CREATE TABLE",
         "CREATE VIEW",
         "ALTER ADD COLUMN",
+        "ALTER DELETE",
         "DROP VIEW",
         "SHOW TABLES",
         "SHOW COLUMNS",
@@ -94,13 +120,10 @@ def writer_grants(lines: list[str], database: str) -> None:
     if not lines:
         raise FeedInputError("writer grants could not be verified")
     for line in lines:
-        types, on, rest = line.removeprefix("GRANT ").partition(" ON ")
-        scope, to, recipient = rest.rpartition(" TO ")
-        access = {name.strip().upper() for name in types.split(",")}
+        access, scope, recipient = _grant(line)
         if (
             not line.startswith("GRANT ")
-            or not on
-            or not to
+            or not scope
             or not recipient
             or " WITH " in recipient.upper()
             or not (
@@ -111,6 +134,46 @@ def writer_grants(lines: list[str], database: str) -> None:
             )
         ):
             raise FeedInputError("writer grants must be direct and limited to the feed database")
+
+
+def can_delete(lines: list[str], database: str) -> bool:
+    """Whether grants that `writer_grants` accepts hold `ALTER DELETE` on the record
+    database, which a repository that follows a source's retention needs."""
+    scopes = _record_scopes(database)
+    return any(
+        scope in scopes and "ALTER DELETE" in access for access, scope, _ in map(_grant, lines)
+    )
+
+
+def follows_retention(src: KnowledgeSource, repository: str) -> bool:
+    """Whether the record's `repository` may follow `src`'s retention: a source assigned
+    to a worker subject that reads a table, whose copies live in its namespace, so it
+    takes retention and a first-run window, and whose item is that repository's
+    container or the whole table, so it holds the repository's copies."""
+    try:
+        config, items = decode_assigned_source(src)
+    except AssignedSourceRefused:
+        return False
+    return (
+        config.reader == TABLE_READER
+        and retention_governed(src)
+        and any(item.id in (WHOLE_TABLE, repository) for item in items)
+    )
+
+
+def within(
+    records: dict[str, list[dict[str, Any]]], since: datetime
+) -> dict[str, list[dict[str, Any]]]:
+    """The rows of a scan last updated at `since` or later, by table."""
+    return {
+        table: [row for row in rows if row["updated_at"] >= since]
+        for table, rows in records.items()
+    }
+
+
+def start_at(at: datetime) -> str:
+    """The cursor of a GitHub stream that scans from `at`."""
+    return at.isoformat()
 
 
 def timestamp(value: Any, *, optional: bool = False) -> datetime:

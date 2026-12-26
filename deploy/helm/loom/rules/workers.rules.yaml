@@ -56,6 +56,19 @@ groups:
           summary: "Audit rows older than four hours are not verified yet"
           description: "The audit verifier has not verified the audit windows of the last {{ $value | humanizeDuration }}."
           runbook_url: __RUNBOOK_URL__#loomauditverifybehind
+      # The process that runs the repair walk reports how far its last walk trailed the
+      # newest turn it takes, aged since, for an hour after that walk: a stopped worker
+      # fires LoomWorkerSuccessOld instead.
+      - alert: LoomConversationEmbedRepairBehind
+        expr: max(loom_conversation_embed_repair_lag_seconds{job="__JOB__"}) > 3600
+        for: 30m
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "Conversation turns wait more than an hour for their vectors"
+          description: "The conversation embedding repair walk trails the turns it takes by {{ $value | humanizeDuration }}: appended turns whose vector did not land after their answer are found by their words but not by meaning, and a turn older than conversation_embed_repair_window_seconds is never repaired. The pass's last_outcome in /v1/admin/workers.status counts what it tried, embedded and failed."
+          runbook_url: __RUNBOOK_URL__#loomconversationembedrepairbehind
       # The census walks every org on the workers-lease holder, and each gauge here holds
       # what it found until a repair clears it. Five gauges stay out. graph_facts_unlinked
       # counts what the last relink pass fixed. divergent_entities counts search documents
@@ -96,6 +109,19 @@ groups:
           summary: "A Slack source is behind: Slack's deletions and edits are not followed within 26 hours, or a followed channel waits for its notice past the incident bound"
           description: "knowledge.source.list names it: slack_changes_reflected_at or slack_reply_edits_reflected_at in its sync block is older than 26 hours. Its turns may be rate limited, failing, or larger than their share of the pass (raise knowledge_source_sync_max_pass_seconds). The deployment may hold more sources than the passes turn: each workers pod runs up to knowledge_source_sync_concurrency sync turns at once, about 20 typical Slack sources a pass at the defaults; raise knowledge_source_sync_concurrency, add a workers pod, or raise knowledge_source_sync_max_pass_seconds (each 600 s adds about 5 sources for each turn that runs at once), and split a token's sources over more Slack apps when its turns end rate_limited. Its daily walk lists every message since each channel was added and grows with the source's age: lower knowledge_source_sync_full_interval_seconds so walks start sooner (every source then lists in full more often). A followed channel waits for its notice past knowledge_source_pending_notice_incident_days: ops.incidents names the source (notice_waiting_sample); a namespace admin posts the notice and confirms the channel; a channel not to be read is settled by removing the app from it (its entry leaves after two syncs, nothing read) or by an exclude pattern."
           runbook_url: __RUNBOOK_URL__#loomslackfollowbehind
+      # An entity catalogue partition the removal guard holds for one default refresh
+      # interval. The interval is a runtime setting, which the rule cannot follow, so the
+      # description names the keep ratio instead. The series has no labels.
+      - alert: LoomCatalogueHeld
+        expr: max(loom_knowledge_entity_catalog_held_partitions{job="__JOB__"}) > 0
+        for: 1h
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "An entity catalogue partition is held by the removal guard"
+          description: "A refresh returned fewer rows for a partition than knowledge_entity_catalog_partition_keep_ratio of its last accepted count, so the partition's previous records stay current. ops.incidents names the namespace, live source and operation (catalogues_held_sample); loom live source list or Library → Sources → Live shows the held partition. A namespace admin checks the upstream system and confirms with live.catalogue.confirm (Library → Sources → Live), or fixes the operation so the next refresh returns the whole partition."
+          runbook_url: __RUNBOOK_URL__#loomcatalogueheld
       # A page store source past its unshare bound, or that retired pages past it: a page
       # unshared from the integration may be served past the bound.
       - alert: LoomUnshareBoundMissed

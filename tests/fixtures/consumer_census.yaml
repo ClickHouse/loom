@@ -1,0 +1,28 @@
+# A synthetic consumer census of two bots in two orgs, each disposition once: what
+# `loom contracts check --census` reads (docs/reference/operations.md, "Consumer census").
+version: 1
+principals:
+  - principal: example-support-bot
+    org: acme
+    migrated: true
+    ops:
+      - op: search.query
+        maturity: stable
+        disposition: stable
+      # A stable op needs no disposition.
+      - op: knowledge.get
+      - op: memory.keys
+        disposition: remapped
+        remapped_to: memory.list
+        parity_check: tests/test_support_bot.py::test_key_listing_answers_alike
+  - principal: example-digest-bot
+    org: globex
+    ops:
+      - op: insights.query
+      - op: memory.import
+        use: migration_time
+        disposition: migration_time
+        reason: loads the digest history once, before the cutover
+        window_end: 2027-01-31
+      - op: memory.statuses
+        disposition: optional_until_adopted

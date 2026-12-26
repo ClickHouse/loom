@@ -1,13 +1,6 @@
 """The memory journal's hourly partitions (`loom.memory_journal`; storage-authority.md,
-"The journal and the vector stage"): which exist, the DDL that adds one, and the steps that
-drop one past the journal's horizon.
-
-A partition is created as a table of its own and attached in the same transaction:
-`ATTACH PARTITION` takes a lock on the journal that no read or write waits on, where
-`CREATE TABLE ... PARTITION OF` would take one that every statement on the journal queues
-behind while it waits. The journal's indexes and a cell's org triggers reach the new
-partition with the attach. A partition leaves by `DETACH PARTITION ... CONCURRENTLY` for
-the same reason, then `DROP TABLE`.
+"The journal and the vector stage"): the steps that drop one past the journal's horizon.
+Which exist and the DDL that adds one are `server.core.hourly_partitions`'.
 
 No foreign key points at the journal, so nothing in Postgres stops a drop while a delivery
 still points into the partition. Every statement that writes a delivery points it at a
@@ -26,177 +19,29 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from functools import partial
-from typing import Any, NamedTuple
+from typing import Any
 
-from server.core import election_fence, pg, unconfirmed
+from server.core import election_fence, hourly_partitions, pg, unconfirmed
+from server.core.hourly_partitions import LOCK_TIMEOUT, hour_of
 from server.memory.store import pg_memory
 
 log = logging.getLogger(__name__)
 
-# How far ahead of the current hour the partitions exist, so a refused DDL has two days of
-# retries before a commit finds no partition for its hour.
-AHEAD = timedelta(hours=48)
-# How long a partition's DDL waits for a lock before it is refused and left to the next
-# pass: what a commit queued behind it could wait at most.
-LOCK_TIMEOUT = "100ms"
-
-_PREFIX = "memory_journal_"
-_TABLES = (
-    "SELECT now() AS now, "
-    "ARRAY(SELECT relname::text FROM pg_class WHERE relnamespace = 'loom'::regnamespace "
-    "AND relkind = 'r' AND relname ~ '^memory_journal_[0-9]{10}$') AS tables, "
-    "ARRAY(SELECT c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
-    "WHERE i.inhparent = 'loom.memory_journal'::regclass AND NOT i.inhdetachpending) "
-    "AS attached"
-)
-# One table's state: NULL when it does not exist, else 'attached', 'pending' (a detach
-# stopped after its first transaction) or 'detached'.
-_STATE = (
-    "SELECT CASE WHEN i.inhrelid IS NULL THEN 'detached' "
-    "WHEN i.inhdetachpending THEN 'pending' ELSE 'attached' END "
-    "FROM pg_class c LEFT JOIN pg_inherits i ON i.inhrelid = c.oid "
-    "AND i.inhparent = 'loom.memory_journal'::regclass WHERE c.oid = to_regclass($1)"
-)
-# The partition whose detach stopped after its first transaction, if any: Postgres keeps
-# at most one pending per table and refuses to begin another detach until it is finished.
-_PENDING = (
-    "SELECT c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid "
-    "WHERE i.inhparent = 'loom.memory_journal'::regclass AND i.inhdetachpending"
-)
-# Serializes two passes that overlap (a lease handover): the second finds the partition.
-_PARTITION_LOCK = "SELECT pg_advisory_xact_lock(hashtextextended('loom.memory_journal', 0))"
-# The same lock for the drops, held by their session, which a detach needs outside a
-# transaction.
-_DROP_LOCK = "SELECT pg_try_advisory_lock(hashtextextended('loom.memory_journal', 0))"
-
-
-class Partitions(NamedTuple):
-    # The Postgres clock, which stamps commits.
-    now: datetime
-    # Every table named as a partition, attached or not.
-    tables: set[str]
-    # The partitions attached, a detach under way left out.
-    attached: set[str]
-
-
-def partition_name(hour: datetime) -> str:
-    """The partition holding the commits of `hour` (UTC): memory_journal_YYYYMMDDHH."""
-    return f"{_PREFIX}{hour.astimezone(UTC):%Y%m%d%H}"
-
-
-def hour_of(name: str) -> datetime:
-    """The hour whose commits the partition `name` holds."""
-    return datetime.strptime(name.removeprefix(_PREFIX), "%Y%m%d%H").replace(tzinfo=UTC)
-
-
-def hours_ahead(now: datetime) -> list[datetime]:
-    """The hours whose partitions should exist at `now`: the current one through AHEAD."""
-    first = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
-    return [first + timedelta(hours=h) for h in range(int(AHEAD / timedelta(hours=1)) + 1)]
-
-
-def behind(now: datetime, tables: set[str], keep: timedelta) -> list[str]:
-    """The tables of `tables` whose hour ended `keep` or more before `now`, oldest first.
-    `keep` is an hour at least: a commit stamps the start of its transaction, so none still
-    open writes an hour that ended that long ago."""
-    cutoff = now - keep - timedelta(hours=1)
-    return sorted(name for name in tables if hour_of(name) <= cutoff)
-
-
-def ahead(now: datetime, attached: set[str]) -> timedelta:
-    """From `now` to the start of the first hour, from the current one on, with no
-    partition in `attached`: how long until a commit finds none for its hour."""
-    hour = now.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
-    while partition_name(hour) in attached:
-        hour += timedelta(hours=1)
-    return hour - now
-
-
-def oldest_end(tables: set[str]) -> datetime | None:
-    """When the hour of the oldest of `tables` ended; None for none."""
-    if not tables:
-        return None
-    return min(hour_of(name) for name in tables) + timedelta(hours=1)
-
-
-async def existing() -> Partitions:
-    """The Postgres clock and the journal's tables."""
-    row = await pg.fetchrow(_TABLES)
-    return Partitions(row["now"], set(row["tables"]), set(row["attached"]))
+# The journal's table, whose hourly partitions `server.core.hourly_partitions` keeps.
+TABLE = "memory_journal"
+_STATE = hourly_partitions.state_sql(TABLE)
+_PENDING = hourly_partitions.pending_sql(TABLE)
+_DROP_LOCK = hourly_partitions.drop_lock_sql(TABLE)
 
 
 def _attach(name: str) -> str:
-    start = hour_of(name)
-    return (
-        f"ALTER TABLE loom.memory_journal ATTACH PARTITION loom.{name} "
-        f"FOR VALUES FROM ('{start.isoformat()}') "
-        f"TO ('{(start + timedelta(hours=1)).isoformat()}')"
-    )
+    return hourly_partitions.attach_sql(TABLE, name)
 
 
 def _detach(name: str, how: str) -> str:
-    return f"ALTER TABLE loom.memory_journal DETACH PARTITION loom.{name} {how}"
-
-
-async def add_partition(hour: datetime) -> bool:
-    """Create and attach the partition of `hour` unless it is attached; a table of its
-    name left out of the journal is attached as it is. False when a lock it needs was not
-    taken within LOCK_TIMEOUT."""
-    import asyncpg
-
-    name = partition_name(hour)
-    try:
-        async with pg.connection() as conn, conn.transaction():
-            await conn.execute(f"SET LOCAL lock_timeout = '{LOCK_TIMEOUT}'")
-            await conn.execute(_PARTITION_LOCK)
-            state = await conn.fetchval(_STATE, f"loom.{name}")
-            if state == "attached":
-                return True
-            if state == "pending":
-                await conn.execute(_detach(name, "FINALIZE"))
-            elif state is None:
-                # No insert-triggered vacuum: a partition is written once and dropped
-                # whole, so it would only set a visibility map nothing reads.
-                await conn.execute(
-                    f"CREATE TABLE loom.{name} (LIKE loom.memory_journal INCLUDING DEFAULTS) "
-                    "WITH (autovacuum_vacuum_insert_threshold = -1)"
-                )
-            await conn.execute(_attach(name))
-    except asyncpg.exceptions.LockNotAvailableError:
-        return False
-    return True
-
-
-def missing(found: Partitions) -> list[datetime]:
-    """The hours from the current one through AHEAD whose partitions `found` lacks, in
-    order."""
-    return [h for h in hours_ahead(found.now) if partition_name(h) not in found.attached]
-
-
-async def add_due(hours: Sequence[datetime], added: set[str]) -> str:
-    """Add the partitions of `hours` in order, each into `added` once made: the first a
-    lock refused ('' for none), where it stopped."""
-    for hour in hours:
-        name = partition_name(hour)
-        if not await add_partition(hour):
-            return name
-        added.add(name)
-    return ""
-
-
-async def prepare() -> None:
-    """Add the partitions a commit needs before this process's first one, whether or not
-    a partition worker runs: what a server's boot does. Raises when the current hour's
-    partition is still missing, since every commit would fail. Nothing before the
-    journal's migration."""
-    if not await pg.fetchval("SELECT to_regclass('loom.memory_journal') IS NOT NULL"):
-        return
-    found = await existing()
-    refused = await add_due(missing(found), set())
-    if refused == partition_name(found.now):
-        raise RuntimeError(f"journal partition {refused}: a lock was not taken")
+    return hourly_partitions.detach_sql(TABLE, name, how)
 
 
 async def start(*, migrating: bool) -> None:
@@ -204,7 +49,7 @@ async def start(*, migrating: bool) -> None:
     (`prepare`) and, in a process that migrates, a delivery's `committed_at` made NOT NULL
     (`require_commit_times`). A server's boot, and `loom migrate`, after which a server may
     boot without migrating."""
-    await prepare()
+    await hourly_partitions.prepare(TABLE)
     if migrating:
         await require_commit_times()
 

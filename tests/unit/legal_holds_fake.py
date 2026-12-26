@@ -276,7 +276,7 @@ class HoldsWorld:
             if r["state"] == "active" and r["erased_at"] is None and r["placed_at"] <= cut
         ]
 
-    async def source_tags_of(self, org: str, ns: str, uris: list[str]) -> dict[str, Any]:
+    async def source_tags_of(self, org: str, ns: str, uris: list[str], **_: Any) -> dict[str, Any]:
         self._check()
         docs = self.docs.get((ORG, ns), {})
         return {u: (source_names_of(docs[u].tags), docs[u].title) for u in uris if u in docs}

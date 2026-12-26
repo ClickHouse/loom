@@ -131,6 +131,13 @@ export function refusalLine(refusal, context) {
   return `  x Not added ${refusal.memory_id}: ${words}.`;
 }
 
+/** The line for a memory the plan left out because its text was copied from outside
+ *  Loom (`copied`): its key and id, and the server's reason. */
+export function copiedLine(copied) {
+  const reason = String(copied.reason || "copied from outside Loom");
+  return `  x Left out ${copied.key} (${copied.memory_id}): ${reason}.`;
+}
+
 /** The line for a plan's `reason`; "" for none. */
 export function reasonLine(out, { target, slug, canonical, ci = false }) {
   const scanned = out.scanned || {};
@@ -257,6 +264,7 @@ export function renderPlan(
 
   const context = { namespaces: list(out.scanned?.namespaces).join(", "), slug, target };
   for (const refusal of list(out.refused)) lines.push(refusalLine(refusal, context));
+  for (const copied of list(out.copied)) lines.push(copiedLine(copied));
 
   entries.forEach(({ op, line }, i) => {
     if (op !== "+") return;

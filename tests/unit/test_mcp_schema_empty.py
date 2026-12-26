@@ -94,9 +94,13 @@ def test_where_empty_differs_from_left_out() -> None:
     assert set(described) == {
         "knowledge.add.evidence_class",
         "knowledge.bulk_add.evidence_class",
+        "namespace.register.clean_up_auto",
         "namespace.register_ontology.authority_class",
     }
     assert all("left out" in text for texts in described.values() for text in texts), described
+    # The compact listing keeps the first sentence up to its cut: the off value comes first.
+    off = described["namespace.register.clean_up_auto"]
+    assert all("the empty string turns it off" in text for text in off), off
 
 
 def test_output_schemas_keep_the_empty_value() -> None:
@@ -114,6 +118,7 @@ def test_output_schemas_keep_the_empty_value() -> None:
         ("search.query", "recipe", "", {"query": "q"}),
         ("knowledge.add", "evidence_class", None, {"source_uri": "d.md", "content": "text"}),
         ("knowledge.source.add", "archived_on", None, {"name": "wiki", "kind": "web"}),
+        ("namespace.register", "clean_up_auto", None, {"owner_email": "ana@example.com"}),
     ],
 )
 def test_empty_and_missing_both_validate(

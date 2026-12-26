@@ -458,3 +458,26 @@ def test_cli_flags_show_the_long_spelling(spellings: tuple[str, ...], shown: str
     """An option is listed by its last long spelling, and by a short one only when it
     has no other."""
     assert gen._flags({"arguments": [_option(*spellings)]}) == shown
+
+
+def test_a_pinned_op_line_names_its_contract_and_the_rows_are_listed() -> None:
+    pages = gen.render_group_pages()
+    assert (
+        "`POST /v1/knowledge.get` · MCP `loom_fetch` · role `viewer` · read · contract 1 (stable)"
+        in (pages["knowledge.md"].splitlines())
+    )
+    assert any(
+        line.startswith("`POST /v1/search.query` · ") and line.endswith(" · contract 1 (stable)")
+        for line in pages["search.md"].splitlines()
+    )
+    rows = gen.render_deprecations().splitlines()
+    assert rows[:2] == [
+        "| Op | Field | Side | Status | Contract | Instead |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    ops = [row.split(" | ")[0] for row in rows[2:]]
+    assert ops == sorted(ops)
+    assert [row.split(" | ")[:5] for row in rows[2:] if row.startswith("| `knowledge.get`")] == [
+        ["| `knowledge.get`", "`coverage`", "output", "changed", "2"],
+        ["| `knowledge.get`", "`items`", "output", "changed", "2"],
+    ]

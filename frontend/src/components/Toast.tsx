@@ -165,16 +165,6 @@ const KIND_ICON: Record<ToastKind, { name: IconName; color: string }> = {
   info: { name: "info-in-circle", color: "var(--click-toast-color-icon-default)" },
 };
 
-/** A dialog's outside-press handler: true (and the press kept from dismissing it) when the
- *  press landed on the toasts, which sit over every dialog; a dialog closed by a press on a
- *  toast, or on the expired session's card, would lose what was typed into it. */
-export function keepOpenOnToasts(e: Event): boolean {
-  // Undo can detach the card from the viewport before the dialog handles the press.
-  if (!(e.target instanceof Element) || !e.target.closest("[data-toast-viewport], [data-toast-kind]")) return false;
-  e.preventDefault();
-  return true;
-}
-
 /** `pinned`: a card that stays above the toasts until its owner removes it (the expired
  *  session's), at their layer and inside their live region, so a modal neither covers nor
  *  silences it. */
@@ -293,22 +283,24 @@ function ToastCard({
       className="toast pointer-events-auto animate-fade-in flex items-start"
     >
       <Icon name={icon.name} size="sm" color={icon.color} aria-hidden="true" className="shrink-0 mt-0.5" />
-      <span className="flex flex-col flex-1 min-w-0">
+      <div className="flex flex-col flex-1 min-w-0">
         <span className="toast-title break-words">{item.msg}</span>
         {item.detail && <span className="toast-detail text-xs font-mono">{item.detail}</span>}
-      </span>
-      {action && (
-        <Button
-          type="secondary"
-          htmlType="button"
-          onClick={() => {
-            onAction(item.id);
-            action.run();
-          }}
-        >
-          {action.label}
-        </Button>
-      )}
+        {action && (
+          <div className="mt-2">
+            <Button
+              type="secondary"
+              htmlType="button"
+              onClick={() => {
+                onAction(item.id);
+                action.run();
+              }}
+            >
+              {action.label}
+            </Button>
+          </div>
+        )}
+      </div>
       <IconButton icon="cross" size="sm" label="Dismiss notification" onClick={() => onDismiss(item.id)} />
     </div>
   );

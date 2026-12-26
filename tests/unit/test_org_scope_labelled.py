@@ -32,8 +32,11 @@ def _world(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     async def members(org: str) -> list[str]:
         return list(MEMBER)
 
+    async def no_label_hidden(auth: Any, org: str, among: Any = None) -> list[str]:
+        return []
+
     monkeypatch.setattr(context, "org_wide_read_hidden", nothing_hidden)
-    monkeypatch.setattr(namespace_labels, "hidden_names", nothing_hidden)
+    monkeypatch.setattr(namespace_labels, "hidden_names", no_label_hidden)
     monkeypatch.setattr(context, "collection_clause", no_collections)
     monkeypatch.setattr(context, "rollup_member_namespaces", members)
     set_current_auth(None)

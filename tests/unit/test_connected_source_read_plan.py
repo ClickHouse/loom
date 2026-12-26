@@ -16,7 +16,9 @@ from server.knowledge.app import connected_accounts as accounts
 from server.knowledge.app import coverage_tally
 from server.knowledge.app import source_access as app
 from server.knowledge.domain.access_list import AccessList, to_json
+from server.knowledge.domain.group_cap import CAP_GROUP
 from server.operations.base import Role, grant_rank
+from tests.unit._group_read import answered
 from tests.unit.principals import acting_as
 from tests.unit.test_connected_source_authority import _auth
 from tests.unit.test_connected_source_authority import _World as _AuthorityWorld
@@ -86,7 +88,7 @@ class _World(_AuthorityWorld):
         if "AS grants" in query and params["sub"] in {"reader", "reader@example.com"}:
             assert params["org"] == "team"
             return {
-                "grants": [("shared-space", grant_rank("viewer"))],
+                "grants": [("shared-space", grant_rank("viewer"), [])],
                 "spellings": ["reader", "reader@example.com"],
                 "held": ["reader", "reader@example.com"],
             }
@@ -208,21 +210,25 @@ async def test_a_replaced_registration_cannot_join_an_existing_discovery_plan(wo
 
 
 def _group_read(state: Any, monkeypatch: pytest.MonkeyPatch, *, members: list[str]) -> None:
-    """The document readable through one group, whose members were read a year ago."""
+    """The document readable through one group, whose members were read a year ago with
+    the source's over-cap row, which names nobody."""
     state.document["access_json"] = to_json(AccessList(groups=("staff@example.com",)))
 
-    async def group_members(org: str, wanted: list[tuple[str, str, str]]) -> list[dict]:
-        return [
+    async def group_members(
+        org: str, wanted: list[tuple[str, str, str]], emails: frozenset[str]
+    ) -> list[dict]:
+        rows = [
             {
                 "namespace": ns,
                 "source_id": sid,
                 "group": group,
-                "members": members,
+                "members": [] if group == CAP_GROUP else members,
                 "deleted": False,
                 "read_at": datetime(2020, 1, 1, tzinfo=UTC),
             }
             for ns, sid, group in wanted
         ]
+        return answered(rows, emails)
 
     monkeypatch.setattr(app.store, "group_members", group_members)
 

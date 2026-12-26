@@ -412,7 +412,7 @@ def test_a_governed_definition_does_not_borrow_a_private_rows_author(
         promoted_at=datetime(2026, 9, 1),
         promotion_event="approved-definition",
     )
-    governed = _hit(definition, "ns", whole=True)
+    governed = _hit(definition, "ns", whole=True, source_class="", verified=False)
     assert governed.governed is True
     assert governed._row_identity == ("_shared", "-", "-")
     assert not governed.user_id and not governed.session_id and governed._row_agent is None

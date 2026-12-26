@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz
+from server.auth import authz, reach
 from server.core import ch
 from server.knowledge.api.models_sources import KnowledgeSourceChannel, KnowledgeSourceTeam
 from server.knowledge.app import catalog, mirrors, source_access, source_items_view
@@ -186,6 +186,25 @@ async def test_a_platform_admin_sees_every_channel_counted_over_every_copy(world
     assert view.documents == {SECRET: 5, QUIET: 0}
     # Its counts are every row's: no access list is judged for it.
     assert world["plan"].asked == []
+
+
+async def test_a_platform_admin_s_read_narrowed_to_an_audience_counts_only_the_copies_that_admit_it(
+    world,
+) -> None:
+    """Fails when a platform admin's read narrowed to an audience shows a channel no
+    copy admits the caller to, or counts one over the copies that do not admit it. The
+    bound plan is the stand-in the fixture answers for `prepare`: no request narrowed to
+    an audience prepares one."""
+    world["platform"] = True
+    audience = reach.Audience("group", name="g", sent="group:g")
+    with reach.bound(reach.Reach(org=ORG, audience=audience)):
+        member = await _view(MEMBERS)
+        world["plan"] = _Plan(lists=[])
+        stranger = await _view(MEMBERS)
+    assert member.visibility == {SECRET: "full", QUIET: "hidden"}
+    assert member.documents == {SECRET: 2}
+    assert stranger.visibility == {SECRET: "hidden", QUIET: "hidden"}
+    assert stranger.documents == {}
 
 
 async def test_a_stale_listing_admits_nobody(world) -> None:

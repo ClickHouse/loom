@@ -8,6 +8,7 @@ import logging
 import re
 import time
 from collections.abc import Callable
+from itertools import batched
 from typing import Any
 
 from server.code.app.index.review_brief import FAILED, NOT_BOUND, RESTRICTED, SERVED
@@ -46,13 +47,18 @@ def merge_title(subject: str, body: str) -> str:
     return subject[:200]
 
 
+# The `git log` format `parse_log_records` reads. A NUL ends each field, and a commit
+# message holds none, so no subject or body can open a record.
+LOG_RECORD_FORMAT = "%H%x00%s%x00%b%x00"
+
+
 def parse_log_records(text: str) -> list[tuple[str, str, str]]:
-    """(sha, subject, body) per `--format=%H%x00%s%x00%b%x1e` record."""
+    """(sha, subject, body) per `LOG_RECORD_FORMAT` record: the fields in threes, the
+    sha after the newline git writes between two records."""
     out: list[tuple[str, str, str]] = []
-    for rec in text.split("\x1e"):
-        parts = rec.lstrip("\n").split("\x00")
-        if len(parts) >= 2 and re.fullmatch(r"[0-9a-f]{40}", parts[0].strip()):
-            out.append((parts[0].strip(), parts[1], parts[2] if len(parts) > 2 else ""))
+    for rec in batched(text.split("\x00"), 3):
+        if len(rec) == 3 and re.fullmatch(r"[0-9a-f]{40}", rec[0].strip()):
+            out.append((rec[0].strip(), rec[1], rec[2]))
     return out
 
 
@@ -102,7 +108,7 @@ async def mirror_merge_facts(
             f"-{_MIRROR_LOG_CANDIDATES}",
             f"--grep=Merge pull request #{n} from",
             f"--grep=(#{n})",
-            "--format=%H%x00%s%x00%b%x1e",
+            f"--format={LOG_RECORD_FORMAT}",
             branch,
             timeout_s=timeout_s,
         )
@@ -132,7 +138,7 @@ async def mirror_commit_facts(
         git_dir,
         "log",
         "-1",
-        "--format=%H%x00%s%x00%b%x1e",
+        f"--format={LOG_RECORD_FORMAT}",
         sha,
         timeout_s=timeout_s,
     )

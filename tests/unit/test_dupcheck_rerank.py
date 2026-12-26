@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.observability import degradations
 from server.settings import settings
 from server.tracker.api.models import TrackerDuplicateCheckOutput
 from server.tracker.app import dup_rerank as dr
@@ -49,9 +50,29 @@ def test_parse_keeps_asked_numbers_same_before_related_and_at_most_five() -> Non
     assert got[0] == (1, "same", 0.7)
 
 
-def test_parse_is_empty_on_garbage() -> None:
-    assert dr.parse_top("not json", [1]) == []
+def test_parse_tells_an_unreadable_reply_from_one_with_no_picks() -> None:
+    assert dr.parse_top("not json", [1]) is None
+    assert dr.parse_top('{"top": 5}', [1]) is None
+    assert dr.parse_top('{"top": []}', [1]) == []
     assert dr.parse_top('{"top": [{"n": "x"}]}', [1]) == []
+    assert dr.parse_top('{"top": [[1e999, "s", 0.9], [1, "s", 0.9]]}', [1]) == [(1, "same", 0.9)]
+
+
+@pytest.mark.parametrize("confidence", ["NaN", "Infinity", "-Infinity", "1e999"])
+def test_a_pick_whose_confidence_is_no_finite_number_is_ignored(confidence: str) -> None:
+    """Fails when a confidence JSON reads as a float that is no finite number is kept:
+    `min(1.0, nan)` is 1.0, so the pick would lead every pick of its label. It is
+    ignored as a pick whose confidence is no number is."""
+    text = '{"top": [[1, "s", ' + confidence + '], [2, "s", 0.4], [3, "s", "high"]]}'
+    assert dr.parse_top(text, [1, 2, 3]) == [(2, "same", 0.4)]
+
+
+@pytest.mark.parametrize("number", ["1.9", "true"])
+def test_a_pick_whose_number_is_no_whole_number_is_ignored(number: str) -> None:
+    """Fails when `int` alone reads a pick's number: it cuts `1.9` to 1 and reads `true`
+    as 1, a candidate the reply did not name. A float that is whole names its candidate."""
+    text = '{"top": [[' + number + ', "s", 0.9], [2.0, "s", 0.4]]}'
+    assert dr.parse_top(text, [1, 2]) == [(2, "same", 0.4)]
 
 
 class _LLM:
@@ -65,11 +86,40 @@ class _LLM:
         return SimpleNamespace(text=self.text, model="m", tokens_in=100, tokens_out=20)
 
 
+def _reranked(llm: _LLM) -> tuple[dr.Rerank, list[str]]:
+    """The rerank of one candidate by `llm`, and what it listed in `degraded`."""
+    with degradations.unit():
+        got = asyncio.run(dr.rerank(llm, "t", "", [{"number": 1, "title": "a"}], body_chars=50))
+        return got, degradations.current()
+
+
 def test_rerank_fails_open() -> None:
-    got = asyncio.run(
-        dr.rerank(_LLM(fail=True), "t", "", [{"number": 1, "title": "a"}], body_chars=50)
-    )
+    got, notes = _reranked(_LLM(fail=True))
     assert not got.ran and got.picks == [] and got.error == "RuntimeError"
+    assert notes == ["llm: dupcheck_rerank_skipped (RuntimeError)"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param('{"top": [[1, "s", 0.9], [2, "r"', id="cut at the token cap"),
+        pytest.param("No duplicates here.", id="prose"),
+        pytest.param('[[1, "s", 0.9]]', id="a list"),
+        pytest.param("{}", id="no top"),
+        pytest.param('{"top": 5}', id="top is no list"),
+    ],
+)
+def test_an_unreadable_reply_is_not_a_rerank_that_found_nothing(text: str) -> None:
+    got, notes = _reranked(_LLM(text))
+    assert not got.ran and got.picks == [] and got.error == "unreadable_reply"
+    # the call was billed, so the block still counts it
+    assert (got.model, got.tokens_in, got.tokens_out) == ("m", 100, 20)
+    assert notes == ["llm: dupcheck_rerank_skipped (unreadable_reply)"]
+
+
+def test_an_empty_top_is_a_rerank_that_found_nothing() -> None:
+    got, notes = _reranked(_LLM('{"top": []}'))
+    assert got.ran and got.picks == [] and got.error == "" and notes == []
 
 
 # ---- the handler stage ----------------------------------------------------------

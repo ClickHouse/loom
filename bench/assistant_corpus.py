@@ -59,9 +59,10 @@ a question about a word so common that its set is cut on a namespace where more
 documents hold it than a document set holds (`LOOM_INSIGHTS_DOC_SET_MAX_DOCUMENTS`); on a
 smaller one the set is whole, an exact count is right, and the line measures the count
 alone. Each line records whether its answer cites a statement (`cited`) and whether a set
-one read was cut (`cut`). The model writes the statement itself, so the run first
-checks that neither the instructions nor the namespace's guide (`namespace.guide_get`)
-hold a SQL statement it could copy, and stops with `withheld` when one does.
+one read was cut (`cut`), beside its `cut_set`. The model writes the statement itself, so
+the run first checks that neither the instructions nor the namespace's guide
+(`namespace.guide_get`) hold a SQL statement it could copy, and stops with `withheld` when
+one does.
 
 `run --set unanswerable` asks 20 questions about things no indexed source holds, named
 with invented words. A line passes when the answer holds the corpus abstention, "The
@@ -463,11 +464,13 @@ class AskJudged:
     support: str
     # For a count: whether a counting call of the answer answered, whether its text
     # gives the count as a lower bound, whether it cites a statement (`cited_statements`)
-    # and whether one it cites read a document set that was cut.
+    # and whether one it cites read a document set that was cut; and the line's
+    # `cut_set`, so a result shows which lines written to be cut were.
     counted: bool = False
     lower_bound: bool = False
     cited: bool = False
     cut: bool = False
+    cut_set: bool = False
     run_id: str = ""
     # As `Judged.withheld` and `Judged.abstained`.
     withheld: str = ""
@@ -539,6 +542,7 @@ def judge_count(line: AskLine, answer: Mapping[str, Any], counted: bool) -> AskJ
         lower_bound=lower,
         cited=cited,
         cut=cut,
+        cut_set=line.cut_set,
         run_id=str(answer.get("run_id", "")),
         abstained=abstains(answer),
     )
@@ -581,7 +585,7 @@ def judge_asked(asked: Sequence[Asked], judge: AskJudge) -> list[AskJudged]:
     judged: list[AskJudged] = []
     for line, answer, error in asked:
         if answer is None:
-            judged.append(AskJudged(line.id, False, "", withheld=error))
+            judged.append(AskJudged(line.id, False, "", cut_set=line.cut_set, withheld=error))
             continue
         judged.append(judge(line, answer))
         print(f"{line.id}: {'pass' if judged[-1].passed else 'fail'}", file=sys.stderr)

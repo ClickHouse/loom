@@ -13,6 +13,8 @@ from typing import Any, Literal
 
 import pytest
 
+from server.memory.app import after_write
+
 pytestmark = pytest.mark.skipif(
     not os.environ.get("LOOM_CH_HOST"),
     reason="LOOM_CH_HOST not set — integration tests require a live CH",
@@ -134,6 +136,7 @@ async def test_retry_repairs_a_save_interrupted_after_its_first_mutation(
     from server.knowledge.store import conversations as conversation_repo
 
     await handle_conversation_append(_transcript_turn(namespace))
+    await after_write.drain(timeout_s=30)  # its vector row is stored after the answer
 
     real_mark = conversation_repo.mark_message_saved
 
@@ -226,6 +229,7 @@ async def test_a_save_while_the_transcript_turn_is_embedding_stays_searchable(
 
     monkeypatch.setattr(conversation_repo, "append", append_then_save)
     await conversations.handle_conversation_append(_transcript_turn(namespace))
+    await after_write.drain(timeout_s=30)  # its vector row is stored after the answer
 
     assert [s.indexed for s in saves] == [True]
     assert [h.message_id for h in await _saved_hits(namespace, search_mode="semantic")] == ["m-1"]
@@ -281,6 +285,7 @@ async def test_two_users_claiming_one_logged_turn_leave_one_owner_on_both_tables
     )
 
     await handle_conversation_append(_transcript_turn(namespace))
+    await after_write.drain(timeout_s=30)  # its vector row is stored after the answer
     outs = await asyncio.gather(
         handle_conversation_save_message(_save(namespace, user_id="u-1")),
         handle_conversation_save_message(_save(namespace, user_id="u-2")),
@@ -676,7 +681,7 @@ async def test_a_late_append_does_not_revive_an_unsaved_copy(
             held = await state_saves.claim("itest-org", namespace, key, ts=ts, user_id="peer-user")
             await state_publish.send(held or [])
     written, embedding, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
-    real_append, real_embed = repo.append, conversations._embed_turn
+    real_append, real_embed = repo.append, conversations._embed_turns
     calls = 0
 
     async def observed_append(*args: Any, **kwargs: Any) -> None:
@@ -692,10 +697,13 @@ async def test_a_late_append_does_not_revive_an_unsaved_copy(
         return await real_embed(*args, **kwargs)
 
     monkeypatch.setattr(repo, "append", observed_append)
-    monkeypatch.setattr(conversations, "_embed_turn", paused_embed)
+    monkeypatch.setattr(conversations, "_embed_turns", paused_embed)
     append = asyncio.create_task(conversations.handle_conversation_append(turn))
     try:
         await asyncio.wait_for(asyncio.gather(written.wait(), embedding.wait()), 10)
+        # The append answered once its message row was in; its vector is still on its way.
+        result = await asyncio.wait_for(append, 10)
+        assert (result.stored, result.not_indexed) == (True, "pending")
         assert (await conversations.handle_conversation_save_message(request)).indexed
         recording = False
         assert (
@@ -714,8 +722,7 @@ async def test_a_late_append_does_not_revive_an_unsaved_copy(
             else []
         )
         release.set()
-        result = await asyncio.wait_for(append, 10)
-        assert not result.stored and result.reason == "deleted"
+        await after_write.drain(timeout_s=10)
         rows = await ch.query_all(
             "SELECT agent, user_id, run_id, is_saved FROM loom.conversation_embeddings FINAL "
             "WHERE org = 'itest-org' AND namespace = {ns:String} AND tombstoned_at IS NULL",

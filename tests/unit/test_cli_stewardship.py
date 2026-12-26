@@ -571,7 +571,7 @@ def test_show_of_a_document_prints_its_title_text_and_what_a_review_covers(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     pages = {"unit": "pages", "total": 14, "extracted": 12, "failed": [], "lost": ["images"]}
-    server.document = _document(coverage=pages)
+    server.document = _document(extraction=pages)
     code, out, err = _run(capsys, "show", *DOCUMENT)
     assert (code, err) == (0, "")
     # A document is one row whatever agent the call carries: the session's own is left.
@@ -605,7 +605,7 @@ def test_show_of_a_document_prints_its_title_text_and_what_a_review_covers(
     ]
     assert "--agent" not in out
     # A file the extraction did not count, and a text without a title.
-    server.document = _document(title="", coverage={"failed": ["page 3"]})
+    server.document = _document(title="", extraction={"failed": ["page 3"]})
     code, out, _ = _run(capsys, "show", *DOCUMENT)
     assert code == 0 and out.split("\n")[10:14] == [
         "  partial      the extraction did not read the whole file",
@@ -613,9 +613,13 @@ def test_show_of_a_document_prints_its_title_text_and_what_a_review_covers(
         "Refunds take five days.",
         "Ask support.",
     ]
-    server.document = _document(coverage={"unit": "", "total": 3, "extracted": 3})
+    # The report is read from `extraction`, whatever `coverage` holds.
+    server.document = _document(extraction={"unit": "", "total": 3, "extracted": 3}, coverage=pages)
     code, out, _ = _run(capsys, "show", *DOCUMENT)
     assert code == 0 and "  partial" not in out
+    # An older server sends the report only as `coverage`.
+    older = cli_stewardship._content_lines("document", _document(coverage=pages))
+    assert "  partial      the extraction read 12 of 14 pages; not kept: images" in older
 
 
 def test_show_reads_no_content_for_an_item_that_takes_no_review(
@@ -1106,6 +1110,42 @@ def test_the_printed_command_records_the_review(
             "  next review  2027-04-15T12:00:00Z",
             "",
         ]
+
+
+def test_list_and_review_keep_an_unnamed_writer_distinct_from_a_dash(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server(_item(agent=""), _item(agent="-")))
+    server.memory = _memory(agent="")
+    code, out, err = _run(capsys, "list")
+    assert (code, err) == (0, "")
+    assert [cells[2] for cells in _cells(out) if cells[0] == "memory"] == ["''", "-"]
+    target = (*MEMORY[:-1], "")
+    code, out, err = _run(capsys, "show", *target)
+    assert (code, err) == (0, "")
+    assert "(agent '')" in out
+    assert [body["agent"] for _, body in server.calls[-2:]] == ["", ""]
+    record = shlex.split(out.split("\n")[-3])
+    assert cli.main(record[3:]) == 0
+    assert server.calls[-1][0] == REVIEW and server.calls[-1][1]["agent"] == ""
+    capsys.readouterr()
+    code, out, err = _run(capsys, "assign", *target, "--every", "120")
+    assert (code, err) == (0, "") and "(agent '')" in out
+    assert server.calls[-1][1]["agent"] == ""
+
+
+@pytest.mark.parametrize("agent", ["", "@a-writer"])
+def test_the_suggested_report_names_the_writer_literally(
+    server: _Server, capsys: pytest.CaptureFixture[str], agent: str
+) -> None:
+    item = _item(agent=agent)
+    server.items[_address(item)] = item
+    server.memory = _memory(agent=agent)
+    code, out, err = _run(capsys, "review", *MEMORY[:-1], agent, "--result", "correction-requested")
+    assert (code, err) == (0, "")
+    report = shlex.split(out.split("\n")[-4])
+    _, tokens = cli.build_parser().parse_known_args(report[3:])
+    assert tokens[0] == ("agent=" if agent == "" else 'agent:="@a-writer"')
 
 
 def test_a_printed_command_reads_back_a_key_and_an_agent_that_begin_with_a_dash(

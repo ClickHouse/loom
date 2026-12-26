@@ -23,6 +23,7 @@
  * refusal for a branch already indexed or a namespace already taken reads true of both.
  * The Add branch dialog says what the branch takes from the entry it is added from.
  */
+import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1311,9 +1312,10 @@ describe("Add repository — a checkout on a single-user server", () => {
     fireEvent.change(await screen.findByLabelText("Search branches"), { target: { value: "release" } });
     expect(screen.getByRole("button", { name: "Search all branches" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Search the remote" })).toBeNull();
-    // A remote on the same server, with the search text kept, is searched as a remote.
+    // A remote on the same server gets a fresh search box once its own search text is typed.
     await fillRepo("acme/app");
     fireEvent.click(findBranches());
+    fireEvent.change(await screen.findByLabelText("Search branches"), { target: { value: "release" } });
     expect(await screen.findByRole("button", { name: "Search the remote" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Search all branches" })).toBeNull();
   });
@@ -1608,6 +1610,259 @@ describe("Add repository — a name for the index's namespace", () => {
     // No token step: the remote did not refuse.
     expect(tokenField()).toBeNull();
     expect(addButton()).toBeEnabled();
+  });
+});
+
+describe("Add repository — typed branch, cancel, search reset and focus races", () => {
+  const repoField = () => screen.getByLabelText("Repository");
+  const branchField = () => screen.getByLabelText("Branch");
+  const tokenField = () => screen.queryByLabelText("Access token");
+  const findBranches = () => screen.getByRole("button", { name: /Find branches|Refresh branches/ });
+  const addButton = () =>
+    screen.getByRole("button", { name: /Add and start indexing|Add with token|Add \d+ branches/ });
+  const sentBody = (call = 0) => vi.mocked(addCodeRepo).mock.calls[call][1];
+  const refused = (code: string, message: string) => new ApiError({ status: 422, code, message });
+  const pending = <T,>(mock: { mockImplementationOnce: (fn: () => Promise<T>) => unknown }) => {
+    let answer!: (value: T) => void;
+    let reject!: (err: unknown) => void;
+    mock.mockImplementationOnce(
+      () =>
+        new Promise<T>((res, rej) => {
+          answer = res;
+          reject = rej;
+        }),
+    );
+    return {
+      answer: (value: T) => act(async () => answer(value)),
+      refuse: (err: unknown) => act(async () => reject(err)),
+    };
+  };
+
+  beforeEach(() => {
+    vi.mocked(addCodeRepo).mockReset();
+    vi.mocked(remoteBranches).mockReset();
+    vi.mocked(toast).mockClear();
+    vi.mocked(toastError).mockClear();
+  });
+  afterEach(cleanup);
+
+  it("keeps the Branch field mounted while focused and sends the typed branch", async () => {
+    const lookup = pending(vi.mocked(remoteBranches));
+    vi.mocked(addCodeRepo).mockResolvedValueOnce(added());
+    const user = userEvent.setup();
+    mount();
+    await user.type(repoField(), "acme/app");
+    await user.click(branchField());
+    await waitFor(() => expect(remoteBranches).toHaveBeenCalledTimes(1));
+    await user.keyboard("feature/x");
+    expect(branchField()).toHaveValue("feature/x");
+    expect(branchField()).toHaveFocus();
+    await lookup.answer(REMOTE);
+    // Still focused: the field is not unmounted under the cursor.
+    expect(branchField()).toHaveValue("feature/x");
+    expect(branchField()).toHaveFocus();
+    await user.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect(sentBody()).toMatchObject({ repo: "acme/app", branch: "feature/x" });
+  });
+
+  it("selects the typed branch in the arriving list once Branch loses focus", async () => {
+    const lookup = pending(vi.mocked(remoteBranches));
+    vi.mocked(addCodeRepo).mockResolvedValueOnce(added());
+    const user = userEvent.setup();
+    mount();
+    await user.type(repoField(), "acme/app");
+    await user.click(branchField());
+    await waitFor(() => expect(remoteBranches).toHaveBeenCalledTimes(1));
+    await user.keyboard("feature/x");
+    await lookup.answer(REMOTE);
+    // Moving focus off Branch applies the arrived list with the typed branch selected.
+    await user.tab();
+    expect(screen.getByRole("button", { name: /^feature\/x/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /^master/ })).toHaveAttribute("aria-pressed", "false");
+    await user.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    expect(sentBody()).toMatchObject({ repo: "acme/app", branch: "feature/x" });
+  });
+
+  it("clears unmounted Branch text so Refresh and a later repository fall back to default_branch", async () => {
+    vi.mocked(remoteBranches)
+      .mockResolvedValueOnce(REMOTE)
+      .mockResolvedValueOnce(REMOTE)
+      .mockResolvedValueOnce({
+        ...REMOTE,
+        repo: "acme/other",
+        default_branch: "main",
+        branches: [
+          { name: "main", sha: "m" },
+          { name: "feature/x", sha: "d" },
+        ],
+        suggested: [],
+        indexed: [],
+      });
+    const user = userEvent.setup();
+    mount();
+    await user.type(repoField(), "acme/app");
+    await user.type(branchField(), "feature/x");
+    await waitFor(() => expect(remoteBranches).toHaveBeenCalledTimes(1));
+    await user.tab();
+    expect(await screen.findByRole("button", { name: /^feature\/x/ })).toHaveAttribute("aria-pressed", "true");
+
+    await user.click(findBranches());
+    await waitFor(() => expect(remoteBranches).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("button", { name: /^master/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /^feature\/x/ })).toHaveAttribute("aria-pressed", "false");
+
+    await user.clear(repoField());
+    await user.type(repoField(), "acme/other");
+    expect(branchField()).toHaveValue("");
+    await user.click(findBranches());
+    await waitFor(() => expect(remoteBranches).toHaveBeenCalledTimes(3));
+    expect(await screen.findByRole("button", { name: /^main/ })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("button", { name: /^feature\/x/ })).toHaveAttribute("aria-pressed", "false");
+  });
+
+  function ReopenablePage({ onAdded }: { onAdded: () => void }) {
+    const [open, setOpen] = useState(true);
+    return (
+      <>
+        <button type="button" onClick={() => setOpen(true)}>
+          Open add dialog
+        </button>
+        <AddRepositoryDialog open={open} org="dev" onOpenChange={setOpen} onAdded={onAdded} />
+      </>
+    );
+  }
+
+  const reopenDuringAdd = async (onAdded = vi.fn()) => {
+    const first = pending(vi.mocked(addCodeRepo));
+    render(<ReopenablePage onAdded={onAdded} />);
+    await fillRepo("acme/app");
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Open add dialog" }));
+    expect(await screen.findByLabelText("Repository")).toHaveValue("");
+    return { first, onAdded };
+  };
+
+  it("resets busy on Cancel so a reopened dialog offers Add enabled", async () => {
+    await reopenDuringAdd();
+    await fillRepo("acme/other");
+    expect(addButton()).toBeEnabled();
+  });
+
+  it("keeps the reopened dialog open with its value when an earlier add resolves", async () => {
+    const { first, onAdded } = await reopenDuringAdd();
+    await fillRepo("acme/other");
+    await first.answer(added());
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    expect(repoField()).toHaveValue("acme/other");
+    expect(addButton()).toBeEnabled();
+    expect(onAdded).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith(expect.stringMatching(/^Added acme\/app/), "ok");
+  });
+
+  it("toasts a failed earlier add even after reopening with the same repository", async () => {
+    const { first } = await reopenDuringAdd();
+    await fillRepo("acme/app");
+    await first.refuse(refused("REPO_EXISTS", "already exists"));
+    expect(screen.queryByRole("dialog")).not.toBeNull();
+    expect(repoField()).toHaveValue("acme/app");
+    expect(addButton()).toBeEnabled();
+    expect(toastError).toHaveBeenCalledWith("Couldn't add acme/app", expect.any(ApiError));
+  });
+
+  it("moves focus off Add when an arriving list selects nothing and disables Add", async () => {
+    const lookup = pending(vi.mocked(remoteBranches));
+    mount();
+    await fillRepo("acme/app");
+    act(() => addButton().focus());
+    expect(addButton()).toHaveFocus();
+    await lookup.answer({
+      ...REMOTE,
+      indexed: [{ branch: "master", namespace: "code-app-master" }],
+      cap: 5,
+    });
+    expect(addButton()).toBeDisabled();
+    expect(screen.getByRole("button", { name: /^26\.8/ })).toHaveFocus();
+  });
+
+  it("moves focus to Repository when a cap-0 list disables Add and no branch is selectable", async () => {
+    const lookup = pending(vi.mocked(remoteBranches));
+    mount();
+    await fillRepo("acme/app");
+    act(() => addButton().focus());
+    expect(addButton()).toHaveFocus();
+    await lookup.answer({
+      ...REMOTE,
+      indexed: [{ branch: "master", namespace: "code-app-master" }],
+      cap: 0,
+    });
+    expect(addButton()).toBeDisabled();
+    expect(repoField()).toHaveFocus();
+  });
+
+  it("clears branch search text when the Repository value changes", async () => {
+    vi.mocked(remoteBranches)
+      .mockResolvedValueOnce(LONG)
+      .mockResolvedValueOnce({
+        ...REMOTE,
+        repo: "acme/short",
+        branches: [{ name: "main", sha: "x" }],
+        default_branch: "main",
+        total: 1,
+        matched: 1,
+        truncated: false,
+        query: "",
+      });
+    mount();
+    await fillRepo("acme/long");
+    fireEvent.click(findBranches());
+    fireEvent.change(await screen.findByLabelText("Search branches"), { target: { value: "release-99" } });
+    await fillRepo("acme/short");
+    fireEvent.click(findBranches());
+    expect(await screen.findByRole("button", { name: /^main/ })).toBeTruthy();
+  });
+
+  it("does not steal focus from an enabled Add when a stale anonymous lookup is refused", async () => {
+    const lookup = pending(vi.mocked(remoteBranches));
+    const user = userEvent.setup();
+    mount();
+    await user.type(repoField(), "acme/private");
+    await user.tab();
+    await waitFor(() => expect(remoteBranches).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", { name: "It is private — add a token now" }));
+    await user.type(screen.getByLabelText("Access token"), "github_pat_123");
+    act(() => addButton().focus());
+    await lookup.refuse(refused("REMOTE_REFUSED", "no"));
+    expect(addButton()).toBeEnabled();
+    expect(addButton()).toHaveFocus();
+  });
+
+  it("moves focus from the dialog to the token field when a lookup refusal arrives during Add", async () => {
+    const lookup = pending(vi.mocked(remoteBranches));
+    pending(vi.mocked(addCodeRepo));
+    mount();
+    await fillRepo("acme/private");
+    fireEvent.click(addButton());
+    await waitFor(() => expect(addCodeRepo).toHaveBeenCalledTimes(1));
+    const dialog = screen.getByRole("dialog");
+    act(() => dialog.focus());
+    await lookup.refuse(refused("REMOTE_REFUSED", "no"));
+    expect(tokenField()).toHaveFocus();
+  });
+
+  it("does not re-query a refused repository with no token when leaving Repository", async () => {
+    vi.mocked(remoteBranches).mockRejectedValue(refused("REMOTE_REFUSED", "no"));
+    mount();
+    await fillRepo("acme/private");
+    fireEvent.keyDown(repoField(), { key: "Enter" });
+    await screen.findByLabelText("Access token");
+    expect(remoteBranches).toHaveBeenCalledTimes(1);
+    fireEvent.blur(repoField());
+    expect(remoteBranches).toHaveBeenCalledTimes(1);
   });
 });
 

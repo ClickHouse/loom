@@ -43,7 +43,7 @@ def one_process_fleet(monkeypatch: pytest.MonkeyPatch) -> None:
         return True
 
     monkeypatch.setattr(machines, "fleet_at", current)
-    monkeypatch.setattr(machines, "fleet_at_cached", current)
+    monkeypatch.setattr(instances, "fleet_at_cached", current)
     monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
 
@@ -179,6 +179,7 @@ async def test_a_label_scopes_nothing(world: World) -> None:
     text = {key: f"the {word} desk {key} closes at noon" for key in held}
     for key, scope in held.items():
         note = {"agent": "w", "memory_key": key, "value": text[key]}
+        note["wait_for_verdict"] = True  # the searches below read it
         r = await call_op(w, writer, "memory.set", {**place, **scope, **note})
         assert r.status_code == 200, r.text[:400]
 

@@ -69,6 +69,16 @@ def _args(action: str, data: Path, port: int) -> argparse.Namespace:
         ready_file=None,
         stop_on_stdin_close=False,
         local_llm=None,
+        move=False,
+        to_clickhouse=None,
+        to_postgres=None,
+        forget_deleted_orgs=False,
+        release_source=False,
+        abandon=False,
+        export=False,
+        out=None,
+        orgs=None,
+        namespaces=None,
         follow=False,
     )
 

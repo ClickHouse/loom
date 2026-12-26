@@ -114,7 +114,13 @@ from server.erasure.store.scope_reads import (
 )
 from server.knowledge.domain.chunk_terms import CHUNK_ROWS, FENCE_SECONDS, TERM_ROWS, TERMS
 from server.knowledge.domain.ingest_states import OPEN_STATES
-from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
+from server.knowledge.domain.owed_originals import (
+    INGESTION_SHAS,
+    JOB_SHAS,
+    NEEDS_ORIGINAL,
+    OPEN_JOB,
+    OWED_SHAS,
+)
 from server.knowledge.domain.vector_copy import CopyRows
 from server.memory.domain import spelling_rollup_sql
 from server.memory.domain.change_requests import TABLE as CHANGE_REQUESTS_TABLE
@@ -154,7 +160,8 @@ async def purge_code_index_by_namespace(
     """The repository index of a code namespace leaves with the namespace.
     Every `loom.code_*` table keyed by (org, namespace) — `code_tables` reads
     them from the live schema, so a newly added table is purged without a code
-    change — through the saga's count-then-mutate: a lightweight delete on the two
+    change, and also includes tables mapped via `LOOM_CODE_VECTOR_TABLES` —
+    through the saga's count-then-mutate: a lightweight delete on the two
     wide content tables, a plain mutation on the rest, each awaited by its tag. A
     memory namespace pays one keyed count() per table and issues nothing. When rows
     went, `refresh_views` rebuilds the tables a refreshable view derives from them.
@@ -1112,9 +1119,9 @@ async def delete_document_centroids(
     org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
 ) -> int:
     """Every generation of the document centroids of `namespaces`, of every scope: the
-    clusters the copy back-fill trained that a user erasure reaches and no read serves
-    yet (`vector_copy_backfill.trained_namespaces`), means of a sample that may hold an
-    erased chunk's vector."""
+    clusters an earlier build's copy back-fill trained that a user erasure reaches and no
+    read serves (`vector_copy_state.trained_namespaces`), means of a sample that may hold
+    an erased chunk's vector."""
     return await delete_scoped(
         "loom.vector_centroids",
         org=org,
@@ -2458,7 +2465,8 @@ _USERS_WRITTEN_UNSHARED = (
     " UNION ALL SELECT namespace, artifact_sha256 AS sha FROM loom.documents"
     " WHERE org = {org:String} AND user_id = {uid:String} AND artifact_sha256 != '')"
     # Not one another writer still needs: the original or artifact of their live
-    # document, an original their unexpired upload or open ingest job holds.
+    # document, an original their unexpired upload holds, or one their open ingest job
+    # names: the file it was uploaded with, the transcript it reads, the artifact it stored.
     " WHERE (namespace, sha) NOT IN ("
     " SELECT namespace, blob_path FROM loom.documents FINAL"
     " WHERE org = {org:String} AND user_id != {uid:String} AND blob_path != ''"
@@ -2472,7 +2480,7 @@ _OTHERS_UPLOADS_HOLD = (
     " WHERE org = {org:String} AND user_id != {uid:String} AND expires_at > now64(3)"
 )
 _OTHERS_INGESTIONS_HOLD = (
-    " UNION ALL SELECT namespace, toString(sha256) FROM loom.knowledge_ingestions FINAL"
+    f" UNION ALL SELECT namespace, {INGESTION_SHAS} FROM loom.knowledge_ingestions FINAL"
     " WHERE org = {org:String} AND user_id != {uid:String}"
     " AND state IN ('pending', 'processing')"
 )
@@ -2790,12 +2798,12 @@ async def erase_blobs_by_user(
     an older build's record has no location), as does any write with the ClickHouse
     store, where the bytes are the row the step deletes.
 
-    Every read runs with sequential consistency: the pairs decide what is
-    deleted and the counts decide whether a delete is sent, while the upload
-    records go by user id at the end, so a replica behind a fresh upload would
-    leave its bytes with nothing left to find them by."""
+    Every statement runs with sequential consistency and as a decision statement:
+    the pairs decide what is deleted and the counts decide whether a delete is
+    sent, while the upload records go by user id at the end, so a replica behind
+    a fresh upload would leave its bytes with nothing left to find them by."""
     ch = ch or _default_client()
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         n = await _erase_user_originals_by_batch(org, user_id, ch, rows_only=rows_only)
         await count_then_mutate(
             "loom.documents",
@@ -2840,8 +2848,9 @@ async def _still_own(
 async def _others_owed_originals(org: str, user_id: str, pairs: list[_Original]) -> set[_Original]:
     """Under the Postgres authority, which of `pairs` (namespace, sha) the originals and
     extraction artifacts of other writers' unpublished commits in the org are, or the
-    originals their open ingestion jobs read or their unexpired uploads hold: one batch's
-    worth at most, however many deliveries, jobs or uploads are open."""
+    originals their open ingestion jobs name or their unexpired uploads hold: one batch's
+    worth at most, however many deliveries, jobs or uploads are open. An open job names
+    the file it was uploaded with, the transcript it reads and the artifact it stored."""
     # No delivery or job holds an org, or a namespace, Postgres cannot store.
     pairs = [p for p in pairs if not pg.unstorable(list(p))]
     if not pg.enabled() or pg.unstorable([org]) or not pairs:
@@ -2855,9 +2864,8 @@ async def _others_owed_originals(org: str, user_id: str, pairs: list[_Original])
     rows = await pg.fetch(
         f"SELECT namespace, sha FROM loom.knowledge_deliveries, {OWED_SHAS} AS sha "
         f"WHERE org = $1 AND {NEEDS_ORIGINAL} AND {in_pairs}{others} "
-        "UNION SELECT namespace, sha FROM (SELECT namespace, row->>'sha256' AS sha "
-        f"FROM loom.knowledge_jobs WHERE org = $1 AND {OPEN_JOB}{others}) AS j "
-        f"WHERE {in_pairs} "
+        f"UNION SELECT namespace, sha FROM loom.knowledge_jobs, {JOB_SHAS} AS sha "
+        f"WHERE org = $1 AND {OPEN_JOB} AND {in_pairs}{others} "
         "UNION SELECT namespace, sha256 FROM loom.knowledge_uploads "
         "WHERE org = $1 AND expires_at > now() AND (namespace, sha256) IN "
         f"(SELECT * FROM unnest($2::text[], $3::text[])){others}",
@@ -3176,11 +3184,11 @@ async def own_uploaded_originals(
     """Under the Postgres authority, of the originals the user's upload records name, those
     still the user's alone (`_still_own`), a batch at a time: the originals whose catalog
     rows `pg_document_catalog.delete` deletes again, as a Postgres restore can bring back
-    those `documents.tombstone` deleted. Read sequentially consistent, as the step it
-    follows reads."""
+    those `documents.tombstone` deleted. Read sequentially consistent and as a decision,
+    as the step it follows reads."""
     ch = ch or _default_client()
     own: list[_Original] = []
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         for part in chunks(await pg_steps.uploaded_by(org, user_id)):
             own += await _still_own(org, user_id, part, ch)
     return own

@@ -6,7 +6,12 @@ attestation binds its current text. In a namespace whose `memory_protection` is 
 or weaken one. Nothing here reads a store: the commit function of each storage authority
 reads the rule before its commit section and hands it in
 (`server/memory/store/protection_gate.py`), and `admission.admit` judges the batch over the
-heads it locked."""
+heads it locked.
+
+A key has one current version across a namespace and its derived shadow
+(docs/architecture/labels.md). The rule of a row stored in a shadow is its target's, and a
+row is judged against the memory it takes the place of under either name
+(`enforce_protection`), so a write that carries a label is judged as any other is."""
 
 from __future__ import annotations
 
@@ -22,9 +27,11 @@ from server.core.errors import LoomServerError
 from server.core.hashing import served_row_value
 from server.memory.domain import fact_scope, trust
 from server.memory.domain.conflicts import ConflictResult, refused_advice
+from server.memory.domain.labels import row_label
 from server.memory.domain.memory_stage import row_stage
-from server.memory.domain.proposal_review import row_field, row_identity
+from server.memory.domain.proposal_review import other_name, row_field, row_identity, rule_scope
 from server.memory.domain.record_kinds import SET_ASIDE
+from server.memory.domain.review_policy import holds_fact, is_served
 from server.memory.domain.sensitivity import HIGH
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 
@@ -64,8 +71,8 @@ Cause = Literal[
     "source_purge",
 ]
 
-# The (org, namespace) pairs of a batch whose rule is on and judges it: none for a
-# person's own call.
+# The (org, namespace) pairs of a batch whose rule is on and judges it, each a target and
+# never a derived shadow: none for a person's own call.
 Protection = frozenset[tuple[str, str]]
 NONE: Final[Protection] = frozenset()
 
@@ -87,7 +94,7 @@ class RefusedChange:
     its `next`."""
 
     org: str
-    namespace: str
+    namespace: str  # the memory is stored under: a target or its derived shadow
     memory_id: str
     memory_key: str
     version: int
@@ -102,6 +109,9 @@ class RefusedChange:
     users: frozenset[str] = frozenset()
     # Whether the memory, or the write that held the new text, is labelled `high`.
     high: bool = False
+    # Whether the write's label names a namespace the memory's does not: a request, which
+    # the memory's readers read, would show them what was written from one they may not.
+    apart: bool = False
 
 
 class MemoryProtectedError(LoomServerError):
@@ -143,6 +153,13 @@ class MemoryProtectedError(LoomServerError):
         )
         self.args = (self.message,)
         extra.update(fields)
+
+    def withhold(self) -> None:
+        """Name nothing of a memory the caller may not read but what holds its key: a write
+        of the caller's own text would otherwise tell them whether it is the memory's."""
+        self.change = None
+        self.extra.update(memory_id="", version=0, refused_action="text")
+        self.advise("", {})
 
 
 def refusal_text(memory_key: str, held: HeldBy, action: Action, advice: str = "") -> str:
@@ -216,7 +233,8 @@ def refused_change(row: Any, head: Any) -> Action | Literal[""]:
 
 def _applies_elsewhere(row: Any, head: Any) -> bool:
     """Whether `row` is no longer the rule `head` is where `head` is one: of another type,
-    scope or repository, no longer decided, set aside, or `high`, which no search serves."""
+    scope or repository, no longer decided, set aside, `high`, which no search serves, or
+    labelled with a namespace `head` is not (`_reads_apart`)."""
     tags, head_tags = _tags(row), _tags(head)
     return (
         row_field(row, "memory_type") != row_field(head, "memory_type")
@@ -225,7 +243,14 @@ def _applies_elsewhere(row: Any, head: Any) -> bool:
         or (row_stage(head) == "decided" and row_stage(row) == "undecided")
         or (set_aside(row) and not set_aside(head))
         or (row_field(row, "sensitivity") == HIGH and row_field(head, "sensitivity") != HIGH)
+        or _reads_apart(row, head)
     )
+
+
+def _reads_apart(row: Any, head: Any) -> bool:
+    """Whether the label of `row` names a namespace that of `head` does not, so that some of
+    the readers of `head` may not read `row`."""
+    return not set(row_label(row)[0]) <= set(row_label(head)[0])
 
 
 def undemoted(result: ConflictResult, head: Any) -> ConflictResult:
@@ -289,22 +314,48 @@ def _sooner(row: Any, head: Any, column: str) -> bool:
     )
 
 
+def compared(row: Any, protection: Protection) -> bool:
+    """Whether `enforce_protection` compares `row` with the head of its key's other name too:
+    a row that may take the place of the memory held there."""
+    return rule_scope(row) in protection and holds_fact(row)
+
+
 def enforce_protection(
     rows: Sequence[Mapping[str, Any]], current: Mapping[Any, Any], *, protection: Protection
 ) -> None:
-    """Refuse the batch when a row in one of the namespaces of `protection` changes a
+    """Refuse the batch when a row under one of the rules of `protection` changes a
     protected head in a way only a person may (`refused_change`). `current` holds the heads
-    read for the rows' identity keys."""
+    read for the rows' identity keys and for the other names of `compared` ones: a row that
+    would be its key's current version in place of a protected one under the other name is
+    refused whatever it changes, since that one would no longer be what the key serves."""
     if not protection:
         return
     heads = {row_identity(head): head for head in current.values() if head is not None}
     now = naive_utc_now()
     for row in rows:
-        if (str(row_field(row, "org")), str(row_field(row, "namespace"))) not in protection:
+        if rule_scope(row) not in protection:
             continue
-        head = heads.get(row_identity(row))
+        key = row_identity(row)
+        head = heads.get(key)
         if (held := held_by(head, now=now)) and (action := refused_change(row, head)):
             raise refusal(head, held, action, row=row)
+        other = heads.get(other_name(key)) if compared(row, protection) else None
+        if held := held_apart(head, other, now=now):
+            raise refusal(other, held, refused_change(row, other) or "text", row=row)
+
+
+def held_apart(head: Any, other: Any, *, now: datetime | None = None) -> HeldBy:
+    """What protects `other`, the head a key has under its other name than that of `head`,
+    from a row that would be served in place of `head` (None for none): '' where reads serve
+    `head`, the newer of the two, already."""
+    if (
+        other is not None
+        and is_served(head)
+        and not expired(head, now)
+        and int(row_field(head, "version") or 0) > int(row_field(other, "version") or 0)
+    ):
+        return ""
+    return held_by(other, now=now)
 
 
 def refusal(
@@ -341,6 +392,7 @@ def change_of(
         head=head,
         users=frozenset(str(row_field(row, "user_id") or "-") for row in held),
         high=any(row_field(row, "sensitivity") == HIGH for row in held),
+        apart=written is not None and _reads_apart(written, head),
     )
 
 
@@ -542,6 +594,7 @@ ROUTES: tuple[Route, ...] = (
             "server.memory.app.auto_resolution",  # each path that supersedes rows
             "server.memory.app.blacklist_sweep",
             "server.memory.app.conflict_resolver",
+            "server.memory.app.conflicts",
             "server.memory.app.conflicts_ops",
             "server.memory.app.consolidate",
             "server.memory.app.handlers",

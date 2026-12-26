@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import unicodedata
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from server.core.hashing import query_text
@@ -78,6 +79,7 @@ _UNSPACED = (
     (0x0E00, 0x0EFF),  # Thai, Lao
     (0x1000, 0x109F),  # Myanmar
     (0x1780, 0x17FF),  # Khmer
+    (0x3005, 0x3007),  # Han iteration mark, closing mark and zero
     (0x3040, 0x30FF),  # Hiragana, Katakana
     (0x31F0, 0x31FF),  # Katakana extensions
     (0x3400, 0x4DBF),  # Han
@@ -90,6 +92,12 @@ _HANGUL = ((0x1100, 0x11FF), (0x3130, 0x318F), (0xAC00, 0xD7AF))
 
 def _in(c: str, ranges: tuple[tuple[int, int], ...]) -> bool:
     return any(lo <= ord(c) <= hi for lo, hi in ranges)
+
+
+@lru_cache(maxsize=4096)
+def unspaced(c: str) -> bool:
+    """Whether `c` is of a script written without spaces between words."""
+    return _in(c, _UNSPACED)
 
 
 def _word_char(c: str) -> bool:
@@ -108,7 +116,7 @@ def _edge_kind(c: str) -> str:
         return "latin"
     if _in(c, _HANGUL):
         return "hangul"
-    if _in(c, _UNSPACED) or not c.isalpha():
+    if unspaced(c) or not c.isalpha():
         return "none"
     return "spaced"
 

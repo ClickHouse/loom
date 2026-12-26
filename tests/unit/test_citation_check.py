@@ -903,7 +903,7 @@ def _postgres(
     """The Postgres authority, holding `heads` by `(namespace, key)`. Returns the reads
     it was sent, in order."""
     from server.core import pg
-    from server.knowledge.store import pg_documents
+    from server.knowledge.store import document_text, pg_documents
 
     calls: list[tuple[str, str]] = []
 
@@ -928,9 +928,24 @@ def _postgres(
         calls.append(("heads", namespace))
         return {uri: heads[(namespace, uri)] for uri in uris if (namespace, uri) in heads}
 
+    async def text_at(
+        org: str,
+        namespace: str,
+        at: dict[str, tuple[int, bool]],
+        *,
+        columns: tuple[str, ...],
+        ch: Any = None,
+    ) -> dict[str, Any]:
+        # An owed head's text, as its commit's delivery holds it.
+        calls.append(("text", namespace))
+        owed = [u for u, (_, o) in at.items() if o]
+        rows = {u: {c: heads[(namespace, u)].row.get(c, "") for c in columns} for u in owed}
+        return rows
+
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_documents, "head_revisions", head_revisions)
     monkeypatch.setattr(pg_documents, "heads", read_heads)
+    monkeypatch.setattr(document_text, "text_at", text_at)
     return calls
 
 
@@ -1030,16 +1045,26 @@ async def test_under_postgres_a_head_backed_check_reads_without_sequential_consi
 ) -> None:
     """Every write that made a document live committed its head, and the head answers
     for it: a commit no replica has yet is answered by version, with no sequential
-    read."""
-    from server.knowledge.store import pg_documents
+    read of the documents. The head is still owed above ClickHouse's row, so the text
+    read asks once for the `purged` privacy removal records at its address, and with
+    none there the head answers."""
+    from server.knowledge.store import document_removals, pg_documents
+
+    asked: list[list[tuple[str, str, str]]] = []
+
+    async def no_record(addresses: list[tuple[str, str, str]], *, ch: Any = None) -> list[Any]:
+        asked.append(list(addresses))
+        return []
 
     docs.put("doc")
     ch = docs.install(monkeypatch)
     newer = {**docs.texts[(NS, "doc")], "version": 20, "revision": 2}
     _postgres(monkeypatch, {(NS, "doc"): pg_documents.Head(newer, owed=True)})
+    monkeypatch.setattr(document_removals, "purges", no_record)
     assert await _check(_cite(version=2)) == [FOUND]
     assert len(ch.statements(HEADS_SQL)) == 1 and len(ch.statements(TEXT_SQL)) == 1
     assert docs.sequential == [False, False]
+    assert asked == [[(ORG, NS, sha256_text("doc"))]]
     assert not sequential_reads_active()
 
 

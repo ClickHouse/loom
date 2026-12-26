@@ -218,8 +218,8 @@ async def test_a_user_page_counts_each_shared_head_toward_its_limit(
     pages: list[int] = []
     erase_page = steps_pg._erase_page
 
-    async def counted(*a: Any) -> tuple[int, list[float], bool]:
-        out = await erase_page(*a)
+    async def counted(*a: Any, **k: Any) -> tuple[int, list[float], bool]:
+        out = await erase_page(*a, **k)
         pages.append(out[0])
         return out
 

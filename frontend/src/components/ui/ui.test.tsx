@@ -72,6 +72,12 @@ describe("Chip", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("an approximate count reads about its number, seen and spoken", () => {
+    render(<Chip label="service" count={12} countLabel="entities" approx onClick={() => undefined} />);
+    const chip = screen.getByRole("button", { name: "service, about 12 entities" });
+    expect(chip).toHaveTextContent("serviceabout 12");
+  });
+
   it("a removable chip has a separate Remove button and a static chip is not a button", async () => {
     const onRemove = vi.fn();
     const { container } = render(

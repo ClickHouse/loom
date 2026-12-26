@@ -19,8 +19,10 @@ import re
 _DEFAULT_BUDGET_TOKENS = 90
 _CHARS_PER_TOKEN = 4
 
+# The marker of a turn's speaker, matched in any case.
+SPEAKER_TAG = r"\[(?:user|assistant|system|tool|function)\]"
 # Splits before each speaker marker; lookahead keeps the tag with its turn.
-_SPEAKER_RE = re.compile(r"(?=\[(?:user|assistant|system|tool|function)\])", re.IGNORECASE)
+_SPEAKER_RE = re.compile(rf"(?={SPEAKER_TAG})", re.IGNORECASE)
 
 # Sentence boundary: after . ! ? + whitespace, keeping punctuation on the left.
 _SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
@@ -62,7 +64,7 @@ def _split_turns(text: str) -> list[str]:
 
 def _marker_prefix(turn: str) -> str:
     """The leading "[speaker]" marker of a turn, or "" if none."""
-    m = re.match(r"\s*(\[(?:user|assistant|system|tool|function)\])", turn, re.IGNORECASE)
+    m = re.match(rf"\s*({SPEAKER_TAG})", turn, re.IGNORECASE)
     return m.group(1) if m else ""
 
 

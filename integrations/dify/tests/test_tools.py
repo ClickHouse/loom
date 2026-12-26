@@ -61,7 +61,57 @@ def test_remember_uses_bound_identity_and_preserves_text(fake):
         "memory_key": "seat",
         "value": "aisle",
     }
+    assert body["wait_for_verdict"] is True  # the model reads the verdict in this answer
     assert headers["authorization"] == "Bearer test-token"
+
+
+def _refusing_undeclared(monkeypatch, refusal):
+    """A server that refuses each `memory.set` sending no `labels` with `refusal`, and
+    stores one that sends them: the bodies sent."""
+    calls = []
+
+    async def send(self, request, **kwargs):
+        body = json.loads(request.content)
+        calls.append(body)
+        if "labels" in body:
+            stored = {"memory_id": "m1", "version": 1, "label_checked": True}
+            return httpx.Response(200, json=stored, request=request)
+        return httpx.Response(422, json={"detail": refusal}, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    return calls
+
+
+UNDECLARED = {
+    "code": "VALIDATION_FAILED",
+    "message": "Declare what the write came from.",
+    "reason": "derivation_required",
+    "namespaces": [],
+}
+REMEMBERED = {"user_id": "alice", "memory_key": "seat", "value": "aisle"}
+
+
+def test_remember_declares_the_workflow_text_once_its_token_is_refused_for_reading_nothing(
+    monkeypatch,
+):
+    calls = _refusing_undeclared(monkeypatch, UNDECLARED)
+    assert output(RememberTool, REMEMBERED)["label_checked"] is True
+    assert "labels" not in calls[0] and calls[1]["labels"] == []
+    assert calls[1]["value"] == "aisle"
+
+
+@pytest.mark.parametrize(
+    "named", [{"namespaces": ["r1"]}, {"setting": "label_person_writes"}], ids=str
+)
+def test_remember_sends_no_declaration_for_a_refusal_that_names_what_it_rests_on(
+    monkeypatch, named
+):
+    """A refusal that names the namespaces the token read, or the setting it rests on, is
+    not answered by declaring the text from outside Loom."""
+    calls = _refusing_undeclared(monkeypatch, {**UNDECLARED, **named})
+    with pytest.raises(ValueError, match="Loom request failed"):
+        output(RememberTool, REMEMBERED)
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize(

@@ -15,16 +15,24 @@ vi.mock("../../api", async (importOriginal) => ({
   checkSkill: vi.fn(),
   getLatestSkill: vi.fn(),
   saveSkill: vi.fn(),
+  getNamespace: vi.fn(),
+  listGrants: vi.fn(),
+  decideSkill: vi.fn(),
 }));
 import {
   checkSkill,
   getLatestSkill,
   saveSkill,
   type MyNamespaceEntry,
+  type NamespaceInfo,
+  getNamespace,
+  listGrants,
+  decideSkill,
   type SkillCheckResponse,
   type SkillDetail,
   type SkillSaveResponse,
 } from "../../api";
+import { ConfirmViewport } from "../../components/ConfirmDialog";
 import { ToastViewport } from "../../components/Toast";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
@@ -103,7 +111,14 @@ describe("Import a folder", () => {
   beforeEach(() => {
     useStore.setState({
       authed: true,
-      whoami: { authenticated: true, subject: "alice", org: "dev", roles: ["admin"] },
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: "dev",
+        roles: ["admin"],
+        namespaces: ["*"],
+        reads_org: true,
+      },
       identity: { org: "dev", namespace: "ns", agent: "loom-ui" },
       deniedNamespace: null,
       myNamespaces: null,
@@ -116,6 +131,64 @@ describe("Import a folder", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  it.each([
+    ["a new draft", { written: true, revision: 3, self_publish: true }, true],
+    ["an unchanged draft", { written: false, revision: 2, revision_state: "draft" }, true],
+    ["a newer draft", { written: false, revision: 3, revision_state: "draft" }, false],
+    ["a changed review rule", { written: true, revision: 3, self_publish: false }, false],
+    ["a different hash", { written: true, revision: 3, self_publish: true, content_sha256: "0".repeat(64) }, false],
+  ] as const)("publishes only the checked revision for %s and keeps it after a refusal", async (_, result, decides) => {
+    useStore.setState({
+      whoami: {
+        authenticated: true,
+        subject: "alice",
+        org: "dev",
+        roles: ["admin"],
+        namespaces: ["*"],
+        reads_org: true,
+        is_service_account: false,
+      },
+    });
+    vi.mocked(getNamespace).mockResolvedValue({
+      namespace: "ns",
+      visibility: "private",
+      review_policy: "off",
+    } as NamespaceInfo);
+    vi.mocked(listGrants).mockResolvedValue({ rows: [] });
+    vi.mocked(saveSkill).mockResolvedValue({ ...SAVED, ...result });
+    vi.mocked(decideSkill).mockRejectedValue(new Error("Evidence unavailable"));
+    const saved = vi.fn();
+    render(
+      <>
+        <ImportFolder onSaved={saved} />
+        <ConfirmViewport />
+        <ToastViewport />
+      </>,
+    );
+    pick(FOLDER);
+    const dialog = await screen.findByRole("dialog", { name: "Import a folder" });
+    const publish = await within(dialog).findByRole("button", { name: "Publish" });
+    await waitFor(() => expect(publish).not.toHaveAttribute("aria-disabled", "true"));
+    await userEvent.click(publish);
+    const confirmation = await screen.findByRole("dialog", { name: /Publish deploy-notes in ns/ });
+    expect(saveSkill).not.toHaveBeenCalled();
+    await userEvent.click(within(confirmation).getByRole("button", { name: "Publish" }));
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    expect(saveSkill).toHaveBeenCalledTimes(1);
+    if (decides) {
+      expect(decideSkill).toHaveBeenCalledWith({ org: "dev", namespace: "ns" }, "deploy-notes", {
+        decision: "publish",
+        revision: result.revision,
+        approvedSha256: ACCEPTED.content_sha256,
+      });
+      expect(screen.getByText(/Could not confirm publication/)).toBeVisible();
+    } else {
+      expect(decideSkill).not.toHaveBeenCalled();
+      expect(screen.getByText(/Nothing was published/)).toBeVisible();
+    }
+    expect(screen.getByRole("button", { name: "Open revision" })).toBeVisible();
   });
 
   // Fails if the import can be sent before the read of what it replaces answered, if the
@@ -209,7 +282,9 @@ describe("Import a folder", () => {
     await waitFor(() => expect(within(dialog).getByRole("button", { name: "Send for review" })).toBeEnabled());
     await userEvent.click(saveButton(dialog));
     expect(
-      await screen.findByText("Saved revision 3 of deploy-notes as a draft, not served yet. You can publish it now."),
+      await screen.findByText(
+        "Saved revision 3 of deploy-notes as a draft in the review queue. You or tom@example.com can publish it.",
+      ),
     ).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Open draft" }));
     const address = new URLSearchParams(window.location.search);

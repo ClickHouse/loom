@@ -114,13 +114,14 @@ type _Marks = list[tuple[RestateProbe, list[dict[str, Any]]]]
 def retired_text(retired: MemoryRow, new_value: str) -> str:
     """The text memory.set embeds for `retired`'s value, or "" when `new_value` replaces
     nothing searchable: the same value (by content hash, so keys written in another order
-    change nothing), a row judged alone (`JUDGED_ALONE_TYPES`), or a row that has no
-    vector."""
+    change nothing), a row judged alone (`JUDGED_ALONE_TYPES`), a row that has no vector, or
+    a row past its end (`memory_stage.row_ended`), which no search served."""
     stored = memory_repo.stored_value_text(retired)
     if (
         sha256_value_json(stored) == sha256_value_json(new_value)
         or retired.memory_type in JUDGED_ALONE_TYPES
         or not is_embedded(retired.memory_type, str(retired.sensitivity or ""))
+        or memory_stage.row_ended(retired)
     ):
         return ""
     return embedding_texts(retired.memory_type, retired.value, stored, retired.memory_key)[1]
@@ -128,8 +129,8 @@ def retired_text(retired: MemoryRow, new_value: str) -> str:
 
 def set_retired_text(w: _SetWrite) -> str:
     """`retired_text` for a memory.set over its key's live value; "" for a write that
-    probes nothing (a dry run, a proposal, a write judged alone, an undecided write or a
-    distilled event, a new key), so its embed request carries no extra text."""
+    probes nothing (a dry run, a proposal, a write judged alone, one that disputes nothing, a
+    new key), so its embed request carries no extra text."""
     head = w.existing
     if (
         head is None
@@ -192,8 +193,8 @@ def revision_probe(
 
 
 def _disputes(successor: Mapping[str, Any]) -> bool:
-    """Whether the row a replacement built disputes other rows: served, decided, not a
-    distilled event (`memory_stage.disputes_nothing`), and of a type with vectors that is
+    """Whether the row a replacement built disputes other rows: served, not one that
+    disputes nothing (`memory_stage.disputes_nothing`), and of a type with vectors that is
     not judged alone, nor `high`. A row with no vector is never compared with another, as
     memory.set's plain insert compares it with none."""
     return (

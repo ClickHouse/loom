@@ -39,6 +39,13 @@ CARRIES: dict[tuple[str, str, int], str] = {
     "or revision turn and try, set on the detail read again under the sources lease",
     ("knowledge/app/source_worker_turns.py", "_revision_commit", 0): "a revision turn's "
     "commit, its keys set on a copy of the detail read under the sources lease",
+    ("knowledge/app/source_worker_turns.py", "_write_identities", 0): "an identity claim "
+    "or budget hold, its key set on a copy of the detail read under the sources lease",
+    (
+        "knowledge/app/source_worker_identities.py",
+        "handle_knowledge_source_worker_put_identities",
+        0,
+    ): "an identity put, its key set on a copy of the detail its turn read under the sources lease",
     ("knowledge/app/assigned_sources.py", "_approve", 0): "an approval of a revision, "
     "through `conformance.approved`, which copies the detail read again under the lease",
     ("knowledge/app/sources.py", "_write_detail", 0): "writes back the detail its caller "
@@ -54,6 +61,8 @@ CARRIES: dict[tuple[str, str, int], str] = {
     ("knowledge/app/slack_sources.py", "write_own", 0): "a member-access slack source's "
     "mirror row, its update's or confirmation's keys merged into the detail read under the "
     "lease",
+    ("knowledge/app/source_sync_mirror.py", "save_own_detail", 0): "a mirrored turn's save "
+    "of some keys, merged into the mirror row read again under the lease",
 }
 # The calls that start a new detail, and why that is right.
 RESETS: dict[tuple[str, str, int], str] = {
@@ -154,7 +163,7 @@ def test_the_pure_steps_of_the_carrying_writers_keep_unknown_keys() -> None:
     assert held is not None
     _keeps(holds.admit(held, "source-doc:s-1:page-1"))
     native = dict(_KEPT)
-    source_sync._record_turn(native, source_sync.TurnResult(), now.isoformat())
+    source_sync._record_turn(native, source_sync.TurnResult(), now.isoformat(), transcribing=False)
     _keeps(native)
 
 

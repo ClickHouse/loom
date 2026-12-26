@@ -155,7 +155,13 @@ async def test_versions_by_hashes_keys_each_version_by_its_hash_as_text() -> Non
     from server.memory.store.rows import Identity
 
     sha = "a" * 64
-    version = {"memory_id": "m", "version": 3, "value": "Ship on Friday.", "value_json": ""}
+    version = {
+        "memory_id": "m",
+        "version": 3,
+        "value": "Ship on Friday.",
+        "value_json": "",
+        "source_class": "",
+    }
     ch = RecordingCH().on(
         "FROM loom.memory_versions FINAL", [{**version, "content_sha256": sha.encode()}]
     )

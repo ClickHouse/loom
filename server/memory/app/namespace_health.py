@@ -87,7 +87,7 @@ class NamespaceHealth:
 class _Entry(NamedTuple):
     """One namespace's cached answer. Past `due` it still serves until its replacement lands,
     for as long again or, for a kept answer, until it is twice the TTL old; then it is gone
-    and the pack waits for the audit."""
+    and the next caller starts the audit."""
 
     health: NamespaceHealth | None
     failure: str  # why `health` is None, or ""

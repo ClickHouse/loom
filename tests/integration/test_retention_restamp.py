@@ -141,16 +141,31 @@ async def test_the_backfilled_clause_deletes_by_stamp_and_holds_a_lengthening(ch
     assert await _stamps(ch, org) == {"plain": {0}, "longer": {1}}
 
     # The hold restamp writes 30 onto the rows written before the change, and the
-    # entry leaves the hold list.
-    outcome = await retention_restamp.restamp_table(
-        ch,
-        TABLE,
-        frozenset({RETENTION}),
-        TableState(TABLE),
-        lightweight=frozenset({TABLE}),
-        gauges=defaultdict(dict),
-    )
-    assert outcome.get("restamped"), outcome
+    # entry leaves the hold list: as a patch part where the server takes one of a stamp,
+    # else as a mutation, which a later step of the table finds finished.
+    lightweight = await retention_state.restamp_patches(ch)
+
+    async def step() -> dict[str, int]:
+        return await retention_restamp.restamp_table(
+            ch,
+            TABLE,
+            frozenset({RETENTION}),
+            TableState(TABLE),
+            lightweight=lightweight,
+            gauges=defaultdict(dict),
+        )
+
+    outcome = await step()
+    if retention_state.rewrite_path(TABLE, lightweight):
+        assert outcome.get("restamp_submitted"), outcome
+        for _ in range(120):
+            if not (await step()).get("restamp_running"):
+                break
+            await asyncio.sleep(0.5)
+        else:
+            raise AssertionError("the restamp's mutation did not finish")
+    else:
+        assert outcome.get("restamped"), outcome
     assert await _stamps(ch, org) == {"plain": {0}, "longer": {30}}
     holds = await retention_state.holds(ch, [TABLE])
     assert org not in {p.org for p in holds[TABLE].pairs}

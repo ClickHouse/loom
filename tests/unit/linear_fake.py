@@ -1,7 +1,8 @@
-"""A project tracker's GraphQL API for the team and workspace turn's tests: teams, issues
-with their comments, and the other data sets, answered from memory through a mock
-transport, and its token endpoint, which mints an app's read-only tokens. Every team,
-issue, comment, node and token is made up by the test that adds it."""
+"""A project tracker's GraphQL API for the tests of the team and workspace turn and of a
+fresh read of its copies: teams, issues with their comments, and the other data sets,
+answered from memory through a mock transport, and its token endpoint, which mints an
+app's read-only tokens. Every team, issue, comment, node and token is made up by the test
+that adds it."""
 
 from __future__ import annotations
 
@@ -208,7 +209,11 @@ class FakeTracker:
             return self._page("issues", issues, variables)
         if op == "IssueState":
             issue = self.issues.get(variables["id"])
-            return _not_found() if issue is None else self._data({"issue": self._live(issue)})
+            if issue is None:
+                return _not_found()
+            newest = self._newest(self.comments.get(issue["id"], []))[:1]
+            latest = {"nodes": [{"updatedAt": c["updatedAt"]} for c in newest]}
+            return self._data({"issue": {**self._live(issue), "comments": latest}})
         if op in ("SetStream", "SetIds"):
             root = re.match(r"\s*(\w+)\(", body["query"].split("{", 1)[1])
             data_set = _ROOTS[root[1]] if root else ""
@@ -219,7 +224,26 @@ class FakeTracker:
             if node is None:
                 return _not_found()
             return self._data({"document": {**node, "content": f"# {node['title']}\n\nBody."}})
+        if op == "DocumentState":
+            node = self.sets["documents"].get(variables["id"])
+            return _not_found() if node is None else self._data({"document": node})
+        if op == "DocumentReach":
+            node = self.sets["documents"].get(variables["id"])
+            return _not_found() if node is None else self._data({"document": self._reach(node)})
         return httpx.Response(400)
+
+    def _reach(self, node: dict[str, Any]) -> dict[str, Any]:
+        """A document as its reach read answers it: its project, when it has one, with the
+        teams that reach it (every team when its node names none), each with its
+        visibility as the team now has it."""
+        project = node.get("project")
+        if not isinstance(project, dict):
+            return node
+        reached = node.get("teams")
+        teams = [t for i, t in self.teams.items() if reached is None or i in reached]
+        nodes = [{"id": t["id"], "visibility": t["visibility"]} for t in teams]
+        page = {"nodes": nodes, "pageInfo": {"hasNextPage": False}}
+        return {**node, "project": {**project, "teams": page}}
 
     def _live(self, issue: dict[str, Any]) -> dict[str, Any]:
         """An issue with its team's visibility as the team now has it."""

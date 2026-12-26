@@ -12,6 +12,7 @@ CI's auth-on step; the sync turn that writes them is `tests/unit/test_slack_priv
 
 from __future__ import annotations
 
+import time
 import uuid
 from typing import Any
 
@@ -19,7 +20,11 @@ import httpx
 import pytest
 
 from tests.integration import _in_process, _mirrored_copy
-from tests.integration._eventually import overrides_adopted_sync, wait_until
+from tests.integration._eventually import (
+    classification_adopted,
+    overrides_adopted_sync,
+    wait_until,
+)
 from tests.integration._resources import auth_on_sync, seed_namespaces, unique_org
 
 NS = "research"
@@ -41,6 +46,8 @@ class _Home:
         self.base = base
         self.mint = mint
         self.org = unique_org("slack-private")
+        # `time.monotonic()` once the restriction is stored.
+        self.restricted_at = 0.0
         seed_namespaces(
             ch_client,
             [
@@ -105,6 +112,7 @@ def home(control_plane_url: str, mint_test_token: Any, ch_client: Any) -> _Home:
     )
     assert restricted.status_code == 200, restricted.text[:300]
     assert restricted.json()["classification"] == "restricted"
+    home.restricted_at = time.monotonic()
     return home
 
 
@@ -116,10 +124,14 @@ def test_a_restricted_home_admits_only_a_token_that_names_it(home: _Home) -> Non
         lambda: _mirrored_copy.document(home.org, NS, _thread("1700000000.000100"), text, title="t")
     )
     wild = home.person(WILD, claim="*")
-    # Every process enforces the restriction within its classification cache's life.
-    wait_until(lambda: home.found(wild, text) == [], max_wait=45, interval=1.0)
-    refused = home.post(wild, "knowledge.search", {"query": text})
-    assert refused.status_code in (403, 404), refused.text[:300]
+    # Polling for the first refusal can stop at the storing process while another still
+    # admits calls.
+    classification_adopted(home.restricted_at)
+    # Six calls, twice CI's three web processes: a sample of the processes, not one call
+    # sent to each, since the server shares calls between them as it likes.
+    for _ in range(6):
+        refused = home.post(wild, "knowledge.search", {"query": text})
+        assert refused.status_code in (403, 404), refused.text[:300]
     assert home.found(home.person(WILD), text) == [_thread("1700000000.000100")]
 
 

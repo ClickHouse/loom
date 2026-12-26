@@ -6,7 +6,6 @@ import pytest
 
 from server.memory.domain.labels import (
     Claims,
-    bot_name_of,
     principal_of,
     run_key,
     token_run_key,
@@ -16,7 +15,7 @@ from server.memory.domain.labels import (
 # (claims, rule, kind, family, delegator)
 CASES = [
     pytest.param(
-        Claims("ana@example.com", token_id="t2", act="sa:app", public_client=True),
+        Claims("ana@example.com", token_id="t2", act="sa:app", credential_kind="public_client"),
         "person",
         "public_client",
         "ana@example.com",
@@ -126,11 +125,3 @@ def test_run_keys() -> None:
     assert run_key("r1") == "run:r1"
     assert token_run_key(p, "") == "tok:j1:ana@example.com:"
     assert token_run_key(p, "group:eng") == "tok:j1:ana@example.com:group:eng"
-
-
-@pytest.mark.parametrize(
-    ("family", "name"),
-    [("sa:helper", "helper"), ("sa:helper:triage", "helper"), ("ana@example.com", ""), ("", "")],
-)
-def test_a_family_names_its_bot(family: str, name: str) -> None:
-    assert bot_name_of(family) == name

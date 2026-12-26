@@ -150,7 +150,7 @@ async def _resolve_row(input: MemoryVerifyInput) -> MemoryRow | None:
     identity = memory_repo.Identity(
         org=input.org,
         namespace=input.namespace,
-        agent=input.agent or "-",
+        agent=input.agent,
         user_id=input.user_id,
         session_id=input.session_id,
     )

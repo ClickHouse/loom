@@ -16,7 +16,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.ch_names import split_table
 from server.core.repo_base import _CHClient
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL
@@ -123,7 +123,7 @@ async def purgeable_documents(
     namespace's hold parameters when it has an active legal hold
     (`legal_holds.held_params_of`), none a hold covers. `uris` fits one bound parameter
     (`ch_params.chunks`)."""
-    with sequential_reads():
+    with sequential_reads(), decision_reads():
         rows = await ch.query_all(
             _PURGEABLE + (_NOT_HELD if holds else ""),
             params={

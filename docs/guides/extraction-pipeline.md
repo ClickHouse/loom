@@ -21,7 +21,7 @@ parameter of the Python SDK's `memory.set_from_messages` helper; send it over HT
 | `loom.llm_extract`                | The extraction call.                                                                                                                                                       |
 | `loom.drop_recall_echoes`         | Drops facts that name another memory key.                                                                                                                                  |
 | `loom.drop_session_echoes`        | Drops facts restating what the session's own Loom calls carried.                                                                                                           |
-| `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome.                                                                                                                  |
+| `loom.drop_activity_narration`    | Drops narration of tool activity with no durable outcome. Outside a coding session, only a sentence about the assistant or one that names code, files or Loom's tools.     |
 | `loom.drop_non_durable`           | Coding sessions: drops status snapshots, housekeeping, plans.                                                                                                              |
 | `loom.verify_durable`             | Coding sessions: a model pass drops a fact that is non-durable, that another fact of the capture restates or replaces, or that a stored memory already states. Fails open. |
 | `loom.hash_dedup`                 | Drops facts whose canonical hash is already stored.                                                                                                                        |

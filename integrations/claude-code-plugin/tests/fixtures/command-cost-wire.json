@@ -17,6 +17,7 @@
       "files": [],
       "entities": ["cargo"],
       "source_class": "external",
+      "labels": [],
       "if_match_sha256": "absent"
     }
   },

@@ -1575,5 +1575,7 @@ async def replay_row(row: dict[str, Any]) -> int:
             # A result with no id inserted no row: it restates one stored before this
             # replay ran, which an earlier attempt of the same request may have written.
             late = [r.memory_id for r in out.written if r.memory_id]
-            await run_ledger.retain_late_rows(*run, retain, late)
+            await run_ledger.retain_late_rows(
+                *run, retain, late, source_operation="worker.extraction_queue"
+            )
     return len(out.written)

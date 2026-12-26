@@ -64,15 +64,20 @@ def apply_explain_default(hits: list[Any], input: Any) -> None:
             continue
 
 
-def _apply_top_k_ceiling(input: Any) -> tuple[Any, int]:
+async def _apply_top_k_ceiling(input: Any) -> tuple[Any, int]:
     """Cap top_k by the caller's role on the namespace.
 
     Scoped tokens carry a per-namespace role; unscoped tokens the highest of
-    their roles. Viewer and writer each have a configurable ceiling (0 = none);
+    their roles. A delegated token (it carries `creator`) acts at no more than its
+    creator's live grant there, as the gate admits it (`delegation.creator_role`): the
+    lower of the two, and viewer where the creator holds none (an org-readable
+    repository), which takes that role's ceiling. That grant is read only when a ceiling
+    could lower `top_k`. Viewer and writer each have a configurable ceiling (0 = none);
     admin and above are uncapped, and so is a request with no token (dev
     mode). Returns the input (copied when lowered) and the ceiling applied,
     0 when none."""
     from server.auth.context import current_auth
+    from server.auth.delegation import creator_role
     from server.operations.base import Role
     from server.settings import settings
 
@@ -82,13 +87,25 @@ def _apply_top_k_ceiling(input: Any) -> tuple[Any, int]:
     role = auth.effective_role(input.org, input.namespace)
     if role is None:
         role = max(auth.wielded_roles, default=None)
-    if role is None or role >= Role.ADMIN:
+    if role is None:
         return input, 0
-    if role >= Role.WRITER:
-        ceiling = int(settings.memory_search_top_k_ceiling_writer)
-    else:
-        ceiling = int(settings.memory_search_top_k_ceiling_viewer)
-    if ceiling <= 0 or int(getattr(input, "top_k", 0) or 0) <= ceiling:
+    top_k = int(getattr(input, "top_k", 0) or 0)
+    viewer = int(settings.memory_search_top_k_ceiling_viewer)
+    writer = int(settings.memory_search_top_k_ceiling_writer)
+
+    def lowers(ceiling: int) -> bool:
+        return 0 < ceiling < top_k
+
+    # Held to its creator's grant, the token takes that role's ceiling, as a token of
+    # that role would (0: none). The grant is read only where some ceiling cuts `top_k`:
+    # otherwise no role's does.
+    if auth.creator and role > Role.VIEWER and (lowers(viewer) or lowers(writer)):
+        held = await creator_role(input.org, input.namespace, auth.creator)
+        role = min(role, held or Role.VIEWER)
+    if role >= Role.ADMIN:
+        return input, 0
+    ceiling = writer if role >= Role.WRITER else viewer
+    if not lowers(ceiling):
         return input, 0
     return input.model_copy(update={"top_k": ceiling}), ceiling
 
@@ -155,7 +172,7 @@ async def _resolve_search_input(
 
     input, _ = pin_read_filters(input, current_auth())
     input = input.model_copy(update={"run_id": named(input.run_id)})
-    input, _top_k_ceiling = _apply_top_k_ceiling(input)
+    input, _top_k_ceiling = await _apply_top_k_ceiling(input)
 
     # One budget object bounds the whole recursive fallback cascade; minted
     # on the top-level call and re-attached so recursive calls share the

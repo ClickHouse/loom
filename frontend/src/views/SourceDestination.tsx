@@ -9,7 +9,7 @@
  * The dialog gets one `destination` and sends every call to it. Nothing here authorizes: the
  * server authorizes each call on the place it names.
  */
-import { type CSSProperties, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Select } from "@clickhouse/click-ui/Select";
@@ -153,6 +153,12 @@ export function AddSourceToDestination({
   const selectId = useId();
   const describedBy = useId();
   const focusSelect = () => document.getElementById(selectId)?.focus();
+  // Every button in the select's description is a Retry. Kept as one function, so the
+  // dialog's focus effect does not run again on each render.
+  const focusField = useCallback(() => {
+    const retry = document.getElementById(describedBy)?.querySelector("button");
+    (retry ?? document.getElementById(selectId))?.focus();
+  }, [describedBy, selectId]);
 
   // A person's own place offers Add with no source read behind it, so its source list is
   // read here, once, before a collection can be made for a source this deployment refuses.
@@ -422,7 +428,7 @@ export function AddSourceToDestination({
   };
   const parents = useMemo(() => (rows ?? []).filter(canHold), [rows]);
 
-  const field = (
+  const field = (readers?: string) => (
     <div className="space-y-1.5">
       <div className="flex items-end gap-2">
         <div className="min-w-0 flex-1">
@@ -450,15 +456,17 @@ export function AddSourceToDestination({
           New collection
         </Button>
       </div>
-      {/* The select's description: who can see the pick, and whether it takes a source. */}
+      {/* The select's description: who can see the pick, who reads the copies when the form
+          decides it, and whether the pick takes a source. */}
       <div
         id={describedBy}
         role="status"
         aria-busy={audience.reading || earlyReading || taking === "reading" || undefined}
         className="space-y-1 text-sm text-text-muted"
       >
-        {pick !== null && !isCollection && <p>{who}</p>}
+        {pick !== null && !isCollection && !readers && <p>{who}</p>}
         {collection && !early && <div className="flex">{audience.line}</div>}
+        {pick !== null && readers && <p>{readers}</p>}
         {earlyReading && <p>Reading who can see it…</p>}
         {early && !earlyReading && (
           <p className="flex flex-wrap items-center gap-1.5">
@@ -536,6 +544,7 @@ export function AddSourceToDestination({
     admin: pick !== null && pick === openedNamespace ? admin : collection?.role === "admin",
     hint,
     confirm,
+    focus: focusField,
     adding,
     closed,
   };

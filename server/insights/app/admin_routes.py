@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import math
 from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any, Final
@@ -124,10 +125,10 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
     """A per-namespace admin (a flat `admin` role, or a scoped token's
     `ns_roles`) is not deployment or org authority and never passes. The gate
     judges the identity the op transports run the call as
-    (`gateway.effective_auth`), and a call acting for another subject counts as
-    writer here, so it never passes either: an admin route acts and records under
-    the caller's own name. A verified caller refused a setting change is told the
-    setting it named is a platform setting."""
+    (`gateway.effective_auth`), and a call acting for another subject
+    (`X-Loom-On-Behalf-Of`) never passes either, whatever its token holds: an admin
+    route acts and records under the caller's own name. A verified caller refused a
+    setting change is told the setting it named is a platform setting."""
     from server.auth.bearer import missing_bearer, refused_acting_for, verify_request_bearer
     from server.auth.gateway import effective_auth
 
@@ -146,8 +147,8 @@ async def _verified_admin(request: Request, needed: Role) -> AuthInfo | None:
             status_code=403,
             detail={
                 "code": "AUTH_INSUFFICIENT",
-                "message": f"this admin endpoint requires the {needed.name} role, and a call"
-                " acting for another subject counts as WRITER here",
+                "message": "this admin endpoint acts under the caller's own name and"
+                " serves no call sent with X-Loom-On-Behalf-Of",
             },
         )
     if info.has_ns_roles() or not info.has_role(needed):
@@ -185,7 +186,7 @@ async def _platform_setting_refusal(request: Request, needed: Role) -> str:
         return ""
     try:
         name = (await request.json()).get("name")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):  # nested past the parser's depth
         return ""
     if not isinstance(name, str) or name not in Settings.model_fields:
         return ""
@@ -1185,9 +1186,11 @@ async def admin_settings_set(
     """Install a deployment-wide override of a live setting ({name, value}) or
     remove it ({name, clear: true}); with `expected`, only while that is the value
     in force. Every process applies it within `runtime_overrides_refresh_seconds`;
-    this one at once. A change of a copy bound or of the full sync interval also answers
-    `warnings`: the sources whose turns arrive less often than the new value, and the
-    value to set back."""
+    this one at once. A change can also answer `warnings`: of a copy bound, the sources
+    whose turns arrive less often than the new value; of the full sync interval, that it
+    reaches a copy bound; of `audit_reads_required`, what one replica's loss means for the
+    reads it covers. Each names the value to set back, except the `advice_unavailable`
+    answered when working out the warnings raised."""
     from server.core.settings_overrides import NOT_GIVEN
     from server.insights.app import settings_changes
 
@@ -1298,11 +1301,15 @@ async def _rubric_scores(
             c, path, {"traceId": tid, "name": rubric, "limit": _EVAL_SCORES_PER_TRACE}
         )
         r.raise_for_status()
-        for row in r.json().get("data") or []:
+        rows, _meta = backend.read_page(r, "score lookup")
+        for row in rows:
             try:
-                scores.append(float(row.get("value")))
-            except (TypeError, ValueError):
-                pass
+                score = float(row["value"])
+            # No value, one that is no number, or an integer past a float.
+            except (KeyError, TypeError, ValueError, OverflowError):
+                continue
+            if math.isfinite(score):  # JSON reads 1e999 as infinity
+                scores.append(score)
     return scores
 
 
@@ -1477,6 +1484,7 @@ async def admin_token_mint(
                     scoped=bool(input.ns_roles),
                     ttl_seconds=input.ttl_seconds,
                     is_service_account=True,
+                    credential_kind="service_account",
                 )
                 # Capped at the caller's own grant there; read before anything is saved.
                 roles_on = await token_grants.restricted_roles(
@@ -1499,6 +1507,7 @@ async def admin_token_mint(
                     parent_iats=[],
                     creator="",
                     is_service_account=True,
+                    credential_kind="service_account",
                 )
                 # Every namespace of the token; the grant below keeps only the restricted ones.
                 flat_role = (delegated.roles or ["viewer"])[0]
@@ -1843,12 +1852,12 @@ async def admin_namespace_adopt(
     request: Request,
     input: NamespaceAdoptInput,
 ) -> dict[str, object]:
-    """Install a new admin on a standard namespace that has no remaining active
-    admin grant: the recovery path for an orphaned one. Refuses if the namespace
-    already has an active admin — use `grants.create` from that session instead.
-    A collection, an unregistered name, a restricted namespace the restricted gate
-    refuses the caller at admin and an unreadable classification get one 404; an
-    orphaned restricted namespace is an operator's to repair."""
+    """Install a new admin on a namespace that has no remaining active admin grant:
+    the recovery path for an orphaned one, a restricted one included, which an org admin
+    of the org may adopt. Refuses if the namespace already has an active admin — use
+    `grants.create` from that session instead. A collection, an unregistered name, a
+    restricted namespace `may_administer` refuses the caller and an unreadable
+    classification get one 404."""
     # Redundant with the router-level dependency; kept because this handler
     # also needs the verified subject as the audit actor.
     info = await require_org_admin(request)

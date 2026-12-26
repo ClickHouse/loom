@@ -70,6 +70,7 @@ import os
 import sys
 import zipfile
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -235,19 +236,31 @@ def ranked_docs(hits: list[dict], query_id: str) -> list[str]:
     return out
 
 
-def score(ranked: list[str], qrels: dict[str, int]) -> dict[str, float]:
-    """nDCG@10 with the graded judgement as the gain (the BEIR convention), recall@10
-    and @100 over the documents judged relevant (> 0), and MRR@10."""
-    relevant = {d for d, g in qrels.items() if g > 0}
-    dcg = sum(qrels.get(d, 0) / math.log2(r + 2) for r, d in enumerate(ranked[:10]))
-    ideal_gains = sorted((g for g in qrels.values() if g > 0), reverse=True)[:10]
+def graded_ndcg(ranked: Sequence[str], qrels: Mapping[str, int], k: int) -> float:
+    """nDCG@k with the graded judgement as the gain (the BEIR convention); 0.0 when no
+    document is judged relevant (> 0)."""
+    dcg = sum(qrels.get(d, 0) / math.log2(r + 2) for r, d in enumerate(ranked[:k]))
+    ideal_gains = sorted((g for g in qrels.values() if g > 0), reverse=True)[:k]
     ideal = sum(g / math.log2(r + 2) for r, g in enumerate(ideal_gains))
+    return dcg / ideal if ideal else 0.0
+
+
+def graded_recall(ranked: Sequence[str], qrels: Mapping[str, int], k: int) -> float:
+    """The share of the documents judged relevant (> 0) among the first k; 0.0 when none
+    is."""
+    relevant = {d for d, g in qrels.items() if g > 0}
+    return len(relevant & set(ranked[:k])) / (len(relevant) or 1)
+
+
+def score(ranked: list[str], qrels: dict[str, int]) -> dict[str, float]:
+    """nDCG@10 with the graded judgement as the gain, recall@10 and @100 over the
+    documents judged relevant (> 0), and MRR@10."""
+    relevant = {d for d, g in qrels.items() if g > 0}
     first = next((r + 1 for r, d in enumerate(ranked[:10]) if d in relevant), None)
-    n = len(relevant) or 1
     return {
-        "ndcg@10": dcg / ideal if ideal else 0.0,
-        "recall@10": len(relevant & set(ranked[:10])) / n,
-        "recall@100": len(relevant & set(ranked[:100])) / n,
+        "ndcg@10": graded_ndcg(ranked, qrels, 10),
+        "recall@10": graded_recall(ranked, qrels, 10),
+        "recall@100": graded_recall(ranked, qrels, 100),
         "mrr@10": 1.0 / first if first else 0.0,
     }
 

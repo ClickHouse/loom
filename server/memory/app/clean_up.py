@@ -21,6 +21,7 @@ from typing import Final, NamedTuple
 from server.core.cursors import decode_bound_key, encode_bound_key
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError
+from server.core.ifc import copied_class
 from server.core.single_flight import SingleFlight
 from server.core.ttl_cache import TtlCache
 from server.identity.app.request_scope import request_scope
@@ -45,6 +46,7 @@ from server.memory.domain.clean_up import (
     still_listed,
 )
 from server.memory.domain.delete_marks import trace_body
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.worklist import MISLEADING_MEMORY, Caller, Entry
 from server.memory.store import clean_up as store
 from server.memory.store.reads import memory_rows_by_identity_keys
@@ -177,7 +179,13 @@ async def standing(
     takes: Callable[[MemoryRow], bool] = lambda head: True,
 ) -> tuple[list[tuple[ReportRow, MemoryRow]], int]:
     """The first `wanted` of `rows` that the group still lists and whose head now `takes`
-    keeps, each with that head, and how many of those passed on the way are neither."""
+    keeps, each with that head, and how many of those passed on the way are neither.
+
+    The heads are read by key, whatever the request may read, and `still_listed` is their
+    label test: a head that carries a removal entry is not `cleanable`, and the label
+    condition leaves out no other row of the namespace itself, so every head kept here is
+    one every reader of the namespace may read, under any audience. The report reads no
+    shadow."""
     found: list[tuple[ReportRow, MemoryRow]] = []
     left = 0
     # A small `wanted` can follow many rows `takes` leaves out: still few reads.
@@ -291,4 +299,5 @@ def _wire(group: Group, row: ReportRow, head: MemoryRow) -> CleanUpRow:
         served_days=row.served_days,
         last_served_on=row.last_served_on,
         source_ref=trace_body(head.source_trace),
+        source_class=copied_class(fenced_class(head.source_class)),
     )

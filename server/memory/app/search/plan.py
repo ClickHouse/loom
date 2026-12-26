@@ -7,7 +7,7 @@ from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from server.memory.api.models_search import MemorySearchInput
-from server.memory.app.search import date_window
+from server.memory.app.search import date_window, type_check
 from server.memory.app.search.query_plan import (
     _enrichment_parser_gate_active,
     _is_lean_read,
@@ -125,8 +125,8 @@ def _plan_retrieval(
             hyde=False,
             rerank="" if search_plan.rerank.startswith(BUILTIN_OPENAI) else search_plan.rerank,
         )
-    if input.reviewed_only or date_window.asked(input):
-        # A record is no memory row, which both checks drop: its plane is not planned, so
+    if input.reviewed_only or date_window.asked(input) or type_check.asked(input):
+        # A record is no memory row, which each check drops: its plane is not planned, so
         # the plan and its estimate name what runs.
         search_plan = replace(search_plan, planes=[p for p in search_plan.planes if p != "record"])
     input = input.model_copy(update=search_plan.input_updates)

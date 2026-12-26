@@ -723,6 +723,19 @@ WITH locked AS (
 )
 SELECT id, live, left_s FROM locked
 """
+# The jobs of kind $2 naming one of the threads $4 of namespace $3 whose runs may still
+# send, as `_FENCE_THREAD` finds them, each with its lease left, locked in id order and
+# left as they are: a claim skips a locked job, so a run that starts once the caller
+# commits reads what it committed.
+_THREAD_LEASES = f"""
+SELECT {_LEFT_S} AS left_s FROM loom.jobs j
+WHERE j.org = $1 AND j.kind = $2 AND j.namespace = $3
+  AND (j.payload->>'thread_id') COLLATE "C" = ANY($4::text[])
+  AND (j.state IN ('ready', 'running')
+       OR (j.state IN ('cancelled', 'failed')
+           AND j.lease_until > now() - make_interval(secs => $5)))
+ORDER BY j.id FOR UPDATE OF j
+"""
 _DELETE_IDS = (
     "WITH gone AS (DELETE FROM loom.jobs WHERE org = $1 AND kind = $2 "
     "AND id = ANY($3::uuid[]) RETURNING 1) SELECT count(*) FROM gone"
@@ -1813,6 +1826,21 @@ async def fence_thread(conn: Any, org: str, kind: str, namespace: str, thread_id
         kept=[],
         leases=[float(r["left_s"]) for r in rows if r["left_s"] is not None],
     )
+
+
+async def thread_leases(
+    conn: Any, org: str, kind: str, namespace: str, thread_ids: Sequence[str]
+) -> list[float]:
+    """In `conn`'s transaction, which changed the heads of `thread_ids`, the leases under
+    which a run of a job of `kind` naming one of them may still send what it read before
+    that change. The jobs stay as they are and are locked until the commit, so a run that
+    starts later reads the change. One range of `jobs_by_thread` per thread."""
+    if not thread_ids:
+        return []
+    rows = await conn.fetch(
+        _THREAD_LEASES, org, kind, namespace, list(thread_ids), pg.insert_bound_s()
+    )
+    return [float(r["left_s"]) for r in rows if r["left_s"] is not None]
 
 
 async def delete_ids(org: str, kind: str, ids: Sequence[UUID]) -> int:

@@ -1,12 +1,12 @@
 """The conformance harness: it proves the capability words a reader's spec claims on the
 spec's recorded fixtures, bound to the spec's digest, and live against its upstream."""
 
+from ..sync_types import IdentityReader
 from .fake_upstream import Fault, Faults, FixtureMiss, Recorded
 from .fixtures import FixtureRefused, FixtureSet, Manifest, fixtures_digest, load_fixtures
 from .harness import (
     CapabilityResult,
     CheckResult,
-    IdentityReader,
     LiveOperation,
     ReaderFactory,
     Subject,

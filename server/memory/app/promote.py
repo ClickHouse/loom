@@ -14,7 +14,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from server.core import governance_journal, jobs, leases, pg
+from server.core import governance_journal, jobs, leases, pg, request_work
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now, to_naive_utc
 from server.core.errors import (
@@ -48,6 +48,7 @@ from server.memory.domain.definitions import (
     definition_names,
     names_of,
 )
+from server.memory.domain.labels import refuse_labelled_copy
 from server.memory.domain.memory_types import (
     is_definition,
     is_searchable_type,
@@ -239,10 +240,11 @@ async def _promotion_admission(
                 floor = await shared_repo.newest_shared_vector_version(
                     source.org, source.namespace, target_key
                 )
-        publication = await stack.enter_async_context(
-            refusals.source_publication(get_client(), source, target_key)
-        )
-        yield _Held(publication, source, floor)
+        async with refusals.source_publication(get_client(), source, target_key) as publication:
+            yield _Held(publication, source, floor)
+        if pg.enabled():
+            # The head committed as the publication closed, before the claim's release.
+            request_work.note_accepted()
 
 
 async def _write_shared(
@@ -342,9 +344,14 @@ async def _approved_definition_names(
 
 
 def _refuse_unshareable(src: MemoryRow) -> None:
-    """Refuse a row the shared layer cannot carry: a block row or a 'high' one."""
+    """Refuse a row the shared layer cannot carry: a labelled row (stored in a derived
+    shadow, or carrying a label or a removal), a block row or a 'high' one. The source was
+    read under the caller's label scope, so the refusal names nothing it cannot read."""
     from server.memory.domain.proposal_review import pending_review
 
+    # loom.shared has no label column: refused before the shared layer is read or anything
+    # is embedded, with the code of every other copy out of a labelled row's namespace.
+    refuse_labelled_copy(src, "memory.promote", into=None)
     if pending_review(src):
         raise AuthInsufficientError("An unreviewed proposal cannot be promoted")
     # Block rows are per-agent working memory; loom.shared has no char_limit,
@@ -619,6 +626,8 @@ async def _demote_head(input: MemoryDemoteInput, *, definition: bool) -> MemoryD
                 # Under the promotions' claim, reading what a promotion before it wrote.
                 await stack.enter_async_context(_definition_claim(input.org, input.namespace))
             retired = await _retire_head(input, definition=definition, bound_s=bound_s)
+            if retired is not None:
+                request_work.note_accepted()
         if retired is None:
             # No live head, so no commit: nothing is recorded, as on ClickHouse.
             governance_journal.removed_nothing()

@@ -1079,7 +1079,7 @@ def test_a_hold_set_after_a_turn_wide_status_is_stored_but_never_read(
     turn.set_dependency_hold(hold.record())
     assert (turn.status, turn.error) == ("rate_limited", "rate_limited")
     detail: dict[str, Any] = {}
-    source_sync._record_turn(detail, turn, datetime.now(UTC).isoformat())
+    source_sync._record_turn(detail, turn, datetime.now(UTC).isoformat(), transcribing=False)
     if (kept := source_sync._upstream_kept(turn, "")) is not None:
         detail["dependency_hold"] = kept
     assert detail["status"] == "rate_limited"

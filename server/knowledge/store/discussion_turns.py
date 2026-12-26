@@ -10,8 +10,8 @@ authority.
 A recording source's link switch rewrites its maps' link: a new version of each row
 with the link blanked or set, copied whole from the newest version (`blank_links`,
 `set_link`). The copy filters on key columns in an inner query, since the replaced
-column's alias would shadow the stored one, and the caller reads the rows back:
-an `INSERT … SELECT` reports no written rows.
+column's alias would shadow the stored one, and the caller reads the rows back: only a
+read shows what the newest version of each map holds.
 
 A source's transcripts an older build wrote have no map for their revision: the
 backfill finds them (`pending_documents`, an anti join of the source's live transcripts
@@ -108,6 +108,7 @@ class TurnRow(TypedDict):
     participants: str
     participant_emails: list[str]
     speaker_keys: list[str]
+    person_keys: list[str]
     confidence_available: int
     turn_speaker: list[str]
     turn_speaker_ref: list[int]
@@ -131,9 +132,9 @@ def _score(stored: float) -> float:
 
 
 def _participant(p: Participant) -> dict[str, Any]:
-    """A participant as the row's JSON holds it; `non_human`, `store_kind` and
-    `edits_unattributed` only when set, so a map without them is written as a build that
-    does not know the keys writes it."""
+    """A participant as the row's JSON holds it; `non_human`, `store_kind`,
+    `edits_unattributed`, `person_keys` and `email_verified` only when set, so a map
+    without them is written as a build that does not know the keys writes it."""
     out: dict[str, Any] = {"name": p.name, "email": p.email, "store_id": p.store_id}
     if p.non_human:
         out["non_human"] = True
@@ -141,6 +142,10 @@ def _participant(p: Participant) -> dict[str, Any]:
         out["store_kind"] = p.store_kind
     if p.edits_unattributed:
         out["edits_unattributed"] = True
+    if p.person_keys:
+        out["person_keys"] = list(p.person_keys)
+    if p.email_verified:
+        out["email_verified"] = True
     return out
 
 
@@ -168,6 +173,7 @@ def turn_row(doc: MapOwner, turn_map: TurnMap, *, version: int) -> TurnRow:
         participants=json.dumps([_participant(p) for p in turn_map.participants]),
         participant_emails=list(turn_map.emails()),
         speaker_keys=list(turn_map.speaker_keys()),
+        person_keys=list(turn_map.person_keys()),
         confidence_available=int(turn_map.confidence_available),
         turn_speaker=[t.speaker for t in turns],
         turn_speaker_ref=[t.speaker_ref for t in turns],
@@ -210,6 +216,8 @@ def turn_map_of(row: Mapping[str, Any], *, with_turns: bool) -> TurnMap:
             non_human=bool(p.get("non_human")),
             store_kind=str(p.get("store_kind") or ""),
             edits_unattributed=bool(p.get("edits_unattributed")),
+            person_keys=tuple(str(k) for k in p.get("person_keys") or ()),
+            email_verified=bool(p.get("email_verified")),
         )
         for p in json.loads(row.get("participants") or "[]")
     )

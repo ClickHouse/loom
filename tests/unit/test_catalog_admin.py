@@ -16,6 +16,7 @@ from pydantic import ValidationError as PydanticValidationError
 from server.auth import machines
 from server.auth.context import current_auth, fanout_memo
 from server.code.api.models_repos import CodeRepoSetDocumentsInput
+from server.core import pg
 from server.core.ch import sequential_reads_active
 from server.core.errors import (
     AuthInsufficientError,
@@ -36,6 +37,8 @@ from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape
 from tests.unit.card_world import NS, ORG, CardWorld, src, update
 from tests.unit.card_world import world as world  # the fixture
+from tests.unit.pg_lock_fake import Opens
+from tests.unit.pg_lock_fake import idle_locks as idle_locks  # the fixture
 
 # The card table's own statements run, not the unit default's drop.
 pytestmark = pytest.mark.source_controls
@@ -652,6 +655,22 @@ async def test_a_move_takes_both_leases_in_name_order_and_needs_a_card(world: Ca
     assert world.leases == ["archive", NS]
     await catalog_admin.move_card(ORG, "repo:r1", NS, NS)
     assert world.leases == ["archive", NS]  # a move within one namespace does nothing
+
+
+async def test_a_move_under_postgres_locks_both_namespaces_on_one_session(
+    world: CardWorld, idle_locks: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the move takes a sources lease, and its lock session, per namespace: with
+    one short session in the process, the second waits out the first's place."""
+    monkeypatch.setattr(pg.settings, "pg_dedicated_max_sessions", 1)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    opens = Opens(monkeypatch)
+    world.store(NS, "repo:r1", "", description="Holds the design notes")
+    await catalog_admin.move_card(ORG, "repo:r1", NS, "archive")
+    (conn,) = opens.opened
+    locks = [args for sql, args in conn.statements if "advisory_lock(" in sql]
+    assert locks == [(ORG, "archive"), (ORG, NS)]
+    assert len(world.written()) == 2
 
 
 async def test_a_move_sent_again_after_it_ended_keeps_the_moved_card(world: CardWorld) -> None:

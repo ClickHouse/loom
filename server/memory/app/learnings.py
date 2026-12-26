@@ -818,6 +818,7 @@ async def _promote_via_memory_set(
         ],
         confidence=float(candidate_row.get("confidence_avg") or 1.0),
         source_trace=source_trace,
+        wait_for_verdict=True,  # a pinned conflict leaves the candidate pending
     )
     # 409 PINNED_CONFLICT bubbles up through learnings.review.
     await handle_memory_set(set_input)

@@ -67,7 +67,9 @@ class _Team:
         """A row whose text no other row shares: a duplicate is not served, so it is no
         target."""
         value = f"{key} is defined by note {uuid.uuid4().hex}."
-        self.call("memory.set", agent=AGENT, memory_key=key, value=value, **fields)
+        # Waiting stores its search document before a search that follows.
+        body = {"memory_key": key, "value": value, "wait_for_verdict": True}
+        self.call("memory.set", agent=AGENT, **body, **fields)
 
     def grant(self, subject: str, role: str = "writer") -> None:
         self.call("grants.create", subject=subject, role=role)
@@ -699,6 +701,88 @@ def _review_rows(ch_client: Any, org: str) -> list[tuple[Any, ...]]:
     )
 
 
+async def test_mcp_keeps_a_blank_writer_from_assignment_through_the_first_review(
+    control_plane_url: str, mint_test_token
+) -> None:
+    from tests.integration.test_mcp import _op
+
+    team = _Team(control_plane_url, mint_test_token, "steward-mcp")
+    team.grant("ana@example.com")
+    key = "policy/returns"
+    target = {"target_kind": "memory", "target_key": key, "agent": ""}
+    team.call("memory.set", agent="", memory_key=key, value="Return unopened items in 30 days.")
+    selected = team.call("memory.get", agent="", memory_key=key)
+    session = uuid.uuid4().hex
+    person = team.person("lead", "admin")
+    async with httpx.AsyncClient(base_url=team.url, timeout=30) as client:
+
+        async def call(op: str, **fields: Any) -> dict[str, Any]:
+            return await _op(client, person, session, op, namespace=team.ns, **fields)
+
+        own = await call("memory.set", memory_key=key, value="The store accepts returns by post.")
+        assigned = await call(
+            "stewardship.assign", **target, steward="ana@example.com", review_every_days=90
+        )
+        assert assigned["item"]["agent"] == ""
+        (listed,) = (await call("stewardship.list"))["items"]
+        assert listed["agent"] == ""
+        address = {field: listed[field] for field in target}
+        assert (await call("stewardship.get", **address))["item"]["agent"] == ""
+        read = await call("memory.get", memory_key=key, agent=listed["agent"])
+        assert (read["agent"], read["memory_id"]) == ("", selected["memory_id"])
+        projected = await call(
+            "memory.get",
+            memory_key=key,
+            agent=listed["agent"],
+            fields=["agent", "value", "content_sha256"],
+        )
+        assert "memory_id" not in projected
+        assert (projected["agent"], projected["value"]) == ("", selected["value"])
+        reviewed = await call(
+            "stewardship.review",
+            target_kind=address["target_kind"],
+            target_key=address["target_key"],
+            agent=projected["agent"],
+            result="confirmed",
+            if_match_sha256=projected["content_sha256"],
+        )
+        assert reviewed["item"]["agent"] == ""
+        assert reviewed["item"]["state"] == "current"
+        default = await call("memory.get", memory_key=key)
+        assert default["memory_id"] == own["memory_id"]
+        assert default["verification"] == "none"
+
+
+def test_review_verifies_only_the_selected_writer_when_the_agent_is_blank(
+    control_plane_url: str, mint_test_token
+) -> None:
+    team = _Team(control_plane_url, mint_test_token, "steward-blank")
+    key = "policy/returns"
+    for agent, days in (("-", 14), ("", 30)):
+        team.call(
+            "memory.set", agent=agent, memory_key=key, value=f"Returns close after {days} days."
+        )
+    team.grant("ana@example.com")
+    target = {"target_kind": "memory", "target_key": key, "agent": ""}
+    team.call("stewardship.assign", **target, steward="ana@example.com", review_every_days=90)
+    before = team.call("memory.get", agent="-", memory_key=key)
+    selected = team.call("memory.get", agent="", memory_key=key)
+    team.call(
+        "stewardship.review",
+        team.person("ana@example.com"),
+        **target,
+        result="confirmed",
+        if_match_sha256=selected["content_sha256"],
+    )
+    attested = team.call("memory.get", agent="", memory_key=key)
+    untouched = team.call("memory.get", agent="-", memory_key=key)
+    assert attested["verified_by"] == "human:ana@example.com"
+    review = team.call("stewardship.get", **target)["item"]["last_review"]
+    assert review["target_version_text"] == attested["version_text"]
+    assert untouched["version_text"] == before["version_text"]
+    assert untouched["verification"] == "none"
+
+
 def test_review_round_trip_and_an_edit_outdates_it(
     control_plane_url: str, mint_test_token, ch_client
 ) -> None:
@@ -802,6 +886,7 @@ def test_an_overdue_item_keeps_its_status_pin_expiry_and_rank(
     key = "glossary/sla"
     team.call(
         "memory.pin",
+        team.person("lead", "admin"),
         agent=AGENT,
         memory_key=key,
         value=f"The SLA for premium support is four hours, note {uuid.uuid4().hex}.",

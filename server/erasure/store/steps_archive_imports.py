@@ -1,8 +1,9 @@
 """Erasure statements of `loom.knowledge_source_archive_imports`: a chat source's archive
-import jobs (ids, counts, channel ids and names, part hashes) and the decisions people
-made on them (the deciding principal). A namespace's rows go with it. A user's name is
-blanked on the decisions they made; the decision itself stays, so a confirmed job still
-reads confirmed. Job rows name no person."""
+import jobs (ids, counts, channel ids and names, part hashes), each job's index row (the
+thread timestamps and days of the channel a preview reads) and the decisions people made
+on them (the deciding principal). A namespace's rows go with it. A user's name is blanked
+on the decisions they made; the decision itself stays, so a confirmed job still reads
+confirmed. Job and index rows name no person."""
 
 from __future__ import annotations
 

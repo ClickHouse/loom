@@ -14,7 +14,7 @@ import {
 } from "../api";
 import { errorLine } from "../lib/errorWords";
 import { formatValue } from "../lib/format";
-import { holdsLine, NOT_ANSWERED, redactionLine, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
+import { holdsLine, NOT_ANSWERED, pastCoverage, redactionLine, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
 import { setViewParam, useStore } from "../lib/state";
 import { useUrlParam } from "../lib/useUrlParam";
 import { Alert } from "./ui";
@@ -123,7 +123,7 @@ function useStatedCoverage(scope: { org: string; namespace: string } | null, tim
       signal: abort.signal,
     })
       .then((answer) => {
-        if (!abort.signal.aborted && answer.coverage) setStated(answer.coverage);
+        if (!abort.signal.aborted) setStated(pastCoverage(answer.coverage));
       })
       .catch(() => {
         // No pre-read sentence: the content answer carries its own block.
@@ -298,11 +298,8 @@ export function usePastRead(identity: Identity, memoryKey: string | null, time: 
     })
       .then((answer) => {
         if (abort.signal.aborted) return;
-        setRead(
-          answer.coverage
-            ? { state: "answered", answer, coverage: answer.coverage }
-            : { state: "failed", message: NOT_ANSWERED },
-        );
+        const coverage = pastCoverage(answer.coverage);
+        setRead(coverage ? { state: "answered", answer, coverage } : { state: "failed", message: NOT_ANSWERED });
       })
       .catch((err: unknown) => {
         if (!abort.signal.aborted) setRead({ state: "failed", message: errorLine(err, { read: true }) });

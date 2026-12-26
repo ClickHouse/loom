@@ -22,8 +22,12 @@ knowledge_source_import_archive = Operation(
     idempotent=False,
     required_role=Role.ADMIN,
     audit=False,
+    destructive=True,  # an undo retires the documents a job wrote, which its name does not say
     refused_instead=(
-        "Only a namespace admin imports a chat archive into a source, over HTTP or an SDK."
+        "Only a namespace admin imports a chat source's workspace export and confirms the "
+        "import, with loom knowledge source import-archive or over HTTP or an SDK, and "
+        "follows, cancels or undoes the job there or in the dashboard (Library → Sources, the "
+        "source's Jobs section)."
     ),
 )
 

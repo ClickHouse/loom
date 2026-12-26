@@ -56,6 +56,7 @@ def test_one_token_and_its_reminted_copy_hash_alike() -> None:
         {"ns_roles": (("shop", "viewer"), ("wiki", "viewer"))},
         {"read_scope": "own_user"},
         {"read_user_id": "alice"},
+        {"working_roles": (("shop", "writer"),)},
     ],
     ids=[
         "subject",
@@ -68,6 +69,7 @@ def test_one_token_and_its_reminted_copy_hash_alike() -> None:
         "ns_roles",
         "read_scope",
         "read_user_id",
+        "ns_working",
     ],
 )
 def test_every_part_of_who_asks_changes_the_digest(change: dict[str, Any]) -> None:
@@ -84,6 +86,11 @@ def test_every_part_of_who_asks_changes_the_digest(change: dict[str, Any]) -> No
         (
             _viewer(creator=PERSON, reads_as_creator=True),
             _viewer(creator=PERSON),
+        ),
+        # only the personal token signed with `live_accounts` reads its creator's accounts
+        (
+            _viewer(creator=PERSON, reads_as_creator=True, live_accounts=True, issued_at=1),
+            _viewer(creator=PERSON, reads_as_creator=True, issued_at=1),
         ),
         # a sign-in session reads mirrored documents as its subject; a root token does not
         (
@@ -114,6 +121,7 @@ def test_every_part_of_who_asks_changes_the_digest(change: dict[str, Any]) -> No
     ],
     ids=[
         "personal_token",
+        "live_accounts",
         "sign_in_session",
         "answer_token",
         "answer_mirrors",

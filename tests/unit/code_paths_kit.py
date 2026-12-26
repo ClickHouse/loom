@@ -11,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server import __version__
+from server.code.app.index import paths_apply
 from server.code.domain.extract.extractor_stamp import (
     extractor_stamp,
     language_stamps,
@@ -18,6 +19,7 @@ from server.code.domain.extract.extractor_stamp import (
 )
 from server.code.domain.index import path_snapshot as fmt
 from server.code.domain.index.repos import RepoConfig
+from server.code.domain.index.state import language_stamp_key, stage_stamp_key
 from server.core.ch import sequential_reads_active
 
 ORG, NS = "acme", "code-x"
@@ -62,6 +64,17 @@ def header(cfg: Any = None, **overrides: Any) -> fmt.PathsHeader:
     if fields.get("base_sha"):
         fields["complete"] = False
     return fmt.PathsHeader(**fields)
+
+
+def recorded_stamps(shipped: fmt.PathsHeader) -> dict[str, str]:
+    """The stamp and settings rows a complete snapshot at `shipped` records on an entry that
+    holds none, by state key."""
+    stages, families = paths_apply._stamp_rows(shipped, {})
+    return (
+        paths_apply._deciding_rows(shipped)
+        | {stage_stamp_key(s): stamp for s, stamp in stages.items()}
+        | {language_stamp_key(f): stamp for f, stamp in families.items()}
+    )
 
 
 def chunk_id(ns: str, path: str, scope: str, content: str) -> str:
@@ -222,6 +235,7 @@ STORE_ROWS: dict[str, Any] = {
             "namespace": NS,
             "tier": "treesitter",
             "edge_kind": "calls",
+            "site_ranges": [(18, 24), (26, 32)],
             "to_symbol_id": "s:mul",
             "from_symbol_id": "s:add",
             "path": PATH,
@@ -240,6 +254,7 @@ STORE_ROWS: dict[str, Any] = {
             "org": "indexer-org",
             "namespace": NS,
             "callee_name": "log",
+            "site_ranges": [(41, 47)],
             "path": PATH,
             "line": 2,
             "from_symbol_id": "s:add",

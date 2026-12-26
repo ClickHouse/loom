@@ -37,6 +37,17 @@ def _auth_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
 
 
+@pytest.fixture(autouse=True)
+def _no_private_notes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The person keeps no private notes, so a begin or a close has none of theirs to
+    take out of the run's texts."""
+
+    async def no_home(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr("server.memory.app.private_notes.home_of", no_home)
+
+
 def _person(email: str) -> AuthInfo:
     """A personal token of `email`'s, as a coding plugin holds one."""
     return AuthInfo(

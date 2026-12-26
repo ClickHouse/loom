@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import inspect
 import re
-from types import SimpleNamespace
 
 import pytest
 
@@ -287,19 +286,31 @@ def test_lean_drops_the_per_hit_bookkeeping() -> None:
 
 
 def test_conversations_section_carries_one_list() -> None:
-    """The thread hits ride under `results` alone, whichever name the search's dump gives
-    them, its coverage block is the answer's leg rather than part of the section, and a
-    failed leg answers its error with no hits."""
+    """The thread hits ride under `results` alone, not under `hits` too, its coverage block
+    is the answer's leg rather than part of the section, and a failed leg answers its
+    error with no hits."""
+    from datetime import UTC, datetime
+
+    from server.core.read_envelope import Coverage
+    from server.knowledge.api.models_conversations import (
+        ConversationSearchOutput,
+        _ConversationHit,
+    )
     from server.memory.app.loom_search.sections import failed
 
-    hit = {"conversation_id": "c", "content": "x"}
-    for name in ("results", "hits"):
-        dump = {name: [hit], "total": 1, "coverage": {"legs": []}}
-        search = SimpleNamespace(model_dump=lambda dump=dump: dict(dump))
-        assert loom_search_fanout._conversations_section(search) == {
-            "results": [hit],
-            "total": 1,
-        }
+    hit = _ConversationHit(
+        ref="session:c#1",
+        thread_id="c",
+        said="user",
+        ts=datetime(2026, 1, 2, tzinfo=UTC),
+        content_excerpt="x",
+        match="lexical",
+    )
+    hit._recorded = True
+    found = ConversationSearchOutput(hits=[hit], coverage=Coverage(complete=True, summary=""))
+    section = loom_search_fanout._conversations_section(found)
+    assert section["results"] == [hit.model_dump()]
+    assert "hits" not in section and "coverage" not in section
     down = failed("conversations", RuntimeError("down")).value
     assert down == {"error": "RuntimeError", "results": []}
 

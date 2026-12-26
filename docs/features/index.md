@@ -36,6 +36,7 @@ Loom gives agents memory, source material, and records of prior work in a namesp
 - [Tracker](tracker/overview.md) connects issues, pull requests, and CI history.
 - [Entity graph](entity-graph.md) relates entities from namespace data.
 - [Team vocabulary](team-vocabulary.md) gives a namespace's terms usage notes, code refs and aliases.
+- [Ontology files](ontology-files.md) export a namespace's vocabulary as one YAML or JSON file.
 
 ## Govern use
 
@@ -47,6 +48,7 @@ Loom gives agents memory, source material, and records of prior work in a namesp
 - [Retention and erasure](memory/retention-and-erasure.md) covers expiry and scoped deletion.
 - [Credential inventory](credentials.md) lists every stored credential to the admins who answer for it, with its age and uses and never its value.
 - [Regression suites](regression-suites.md) keep the cases a change to selected memory keys must not break, for administrators only.
+- [Deployment decision strata](memory/decision-strata.md) draw a namespace's own sample of mined decisions and documents per origin, for administrators to measure decision mining on.
 - [Audit](observability/audit.md), [cost and usage](observability/cost-and-usage.md), and [telemetry](observability/telemetry.md) show what the server did and what model calls cost.
 
 Connect via an [integration](integrations/index.md) or review activity and records in the [dashboard](dashboard.md).

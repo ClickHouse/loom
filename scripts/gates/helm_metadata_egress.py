@@ -24,7 +24,9 @@ import yaml
 
 CHART = Path(__file__).resolve().parents[2] / "deploy" / "helm" / "loom"
 METADATA = ("169.254.169.254", "fd00:ec2::254", "fd20:ce::254")
-REQUIRED = (
+# Not enough alone: a render also needs the sealing root or the operator's Secret, which
+# `required()` chooses.
+_REQUIRED = (
     "secrets.jwtSecret=" + "j" * 40,
     "publicBaseUrl=https://loom.example.com",
     "clickhouse.host=ch",
@@ -68,9 +70,9 @@ def sets(*values: str) -> tuple[str, ...]:
 
 
 def required(*args: str) -> tuple[str, ...]:
-    """The `--set` flags a render with `args` needs: REQUIRED, and the sealing root
-    unless `args` name the operator's own Secret."""
-    return sets(*REQUIRED, *(() if operator_secret(args) else (SEALING,)))
+    """The `--set` flags a render with `args` needs: the fixed values, and the sealing
+    root unless `args` name the operator's own Secret."""
+    return sets(*_REQUIRED, *(() if operator_secret(args) else (SEALING,)))
 
 
 def operator_secret(args: Sequence[str]) -> bool:

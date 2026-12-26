@@ -364,6 +364,284 @@ async def test_a_started_replica_stays_ready_while_its_requests_answer_503(monke
     assert op.json()["detail"]["code"] == "BACKEND_UNAVAILABLE"
 
 
+class _PointReads:
+    """A ClickHouse client that records each point read with the statement bound and the
+    query tag it ran under, then answers `answer` or raises it."""
+
+    def __init__(self, answer: Any) -> None:
+        self.answer = answer
+        self.reads: list[tuple[str, dict[str, Any] | None, float]] = []
+        self.tags: list[str] = []
+
+    async def query_one(self, sql: str, params: dict[str, Any] | None = None) -> Any:
+        from server.core.ch import current_query_tag, statement_timeout_var
+
+        self.reads.append((sql, params, statement_timeout_var.get()))
+        self.tags.append(current_query_tag())
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        return self.answer
+
+
+def _registered_keeper_check(monkeypatch, ch: Any) -> Any:
+    """The boot's `keeper` check reading `ch`, the only check registered."""
+    monkeypatch.setattr(settings, "ready_requires_mirrors", False)
+    boot.register_readiness_checks(ch)
+    entry = readiness._CHECKS["keeper"]
+    monkeypatch.setattr(readiness, "_CHECKS", {"keeper": entry})
+    return entry
+
+
+def test_a_lost_keeper_is_reported_and_keeps_the_replica_in_rotation(monkeypatch) -> None:
+    """Every replica shares the Keeper: a required check would take them all out of
+    rotation at once, so its loss is named and never listed in `failing`."""
+    from server.core import leases
+
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", 1.5)
+    ch = _PointReads(RuntimeError("Code: 999. Coordination error: Connection loss (keeper-0:9181)"))
+    entry = _registered_keeper_check(monkeypatch, ch)
+    assert (entry.required, entry.startup, entry.ttl_s) == (False, False, 5.0)
+
+    answer = _client().get("/v1/health/ready")
+
+    assert answer.status_code == 200
+    assert answer.json() == {
+        "ready": True,
+        "failing": [],
+        "checks": {
+            "draining": {"ok": True},
+            # Answered without a token: the error's kind, never the driver's text.
+            "keeper": {"ok": False, "reason": "RuntimeError", "required": False},
+        },
+    }
+    # One KeeperMap point read of a fixed key, under a readiness check's bound, tagged
+    # as the check's own in the query log.
+    assert ch.reads == [(leases.LOCK_HOLDER, {"name": boot.KEEPER_PROBE_KEY}, 1.5)]
+    assert ch.tags == ["readiness.keeper"]
+
+
+@pytest.mark.asyncio
+async def test_a_reported_check_holds_no_probe_once_it_has_answered(monkeypatch) -> None:
+    """A reported check cannot make the process unready, so it must not make a probe late
+    either: a prober that gives up sooner than the check's bound would count every replica
+    failed at once. Fails when a probe waits for the read of a lapsed answer, when two
+    reads run at once, or when the answer the read brings is not the next probe's."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(readiness, "time", clock)
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", 600.0)  # the parked read is not cut
+    release = asyncio.Event()
+    calls = 0
+
+    async def check() -> CheckResult:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return CheckResult(True)
+        await release.wait()  # a read that does not answer
+        return CheckResult(False, "lost")
+
+    readiness.register("keeper", check, required=False, ttl_s=5.0)
+    assert (await readiness.evaluate()).checks["keeper"] == CheckResult(True)
+
+    clock.advance(6.0)  # the answer lapsed
+    for _ in range(3):  # each probe answers at once, with the last answer
+        answer = await asyncio.wait_for(readiness.evaluate(), timeout=30.0)
+        assert answer.ready and answer.checks["keeper"] == CheckResult(True)
+    await asyncio.sleep(0)
+    assert calls == 2  # one read behind the probes
+
+    read = readiness._reads.running(readiness._CHECKS["keeper"])
+    assert read is not None
+    release.set()
+    await read
+    assert (await readiness.evaluate()).checks["keeper"] == CheckResult(False, "lost")
+    assert calls == 2  # inside its TTL again: no third read
+
+
+@pytest.mark.asyncio
+async def test_a_reported_answer_far_past_its_ttl_is_not_shown(monkeypatch) -> None:
+    """A process nothing probed for a while answers its next probe with a read, as its
+    first probe did: the last answer could be an hour old. Fails when a probe shows an
+    answer older than its TTL plus the lag, or waits for one inside the lag."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(readiness, "time", clock)
+    answers = [CheckResult(True), CheckResult(False, "lost"), CheckResult(True)]
+
+    async def check() -> CheckResult:
+        return answers.pop(0)
+
+    readiness.register("keeper", check, required=False, ttl_s=5.0)
+    assert (await readiness.evaluate()).checks["keeper"] == CheckResult(True)
+
+    clock.advance(5.0 + readiness.REPORTED_LAG_S)  # past the lag: the read's own answer
+    assert (await readiness.evaluate()).checks["keeper"] == CheckResult(False, "lost")
+
+    clock.advance(5.0 + readiness.REPORTED_LAG_S - 0.5)  # inside it: the last answer
+    assert (await readiness.evaluate()).checks["keeper"] == CheckResult(False, "lost")
+    for _ in range(10):  # until the read behind that probe has answered
+        if not answers:
+            break
+        await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert (await readiness.evaluate()).checks["keeper"] == CheckResult(True)
+    assert answers == []
+
+
+async def _turns(until: Any) -> None:
+    """Loop turns until `until()` holds, then the few more a second waiter needs."""
+    for _ in range(50):
+        if until():
+            break
+        await asyncio.sleep(0)
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_first_probes_share_one_read_and_one_that_gives_up_leaves_it(monkeypatch) -> None:
+    """The first probes of a process wait for one read between them, and a probe that
+    stops waiting leaves that read to the others. Fails when each probe starts its own
+    read, or when a probe that is cancelled takes the read down with it."""
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", 600.0)  # the parked read is not cut
+    release = asyncio.Event()
+    calls = 0
+
+    async def check() -> CheckResult:
+        nonlocal calls
+        calls += 1
+        await release.wait()
+        return CheckResult(True)
+
+    readiness.register("keeper", check, required=False, ttl_s=5.0)
+    gives_up = asyncio.create_task(readiness.evaluate())
+    stays = asyncio.create_task(readiness.evaluate())
+    await _turns(lambda: calls)
+    assert calls == 1 and not gives_up.done() and not stays.done()
+
+    gives_up.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await gives_up
+    release.set()
+    answer = await asyncio.wait_for(stays, timeout=30.0)
+    assert answer.checks["keeper"] == CheckResult(True)
+    assert calls == 1
+
+
+@pytest.mark.asyncio
+async def test_a_check_registered_again_does_not_join_the_earlier_ones_read(monkeypatch) -> None:
+    """A read belongs to the registration that started it. Fails when the first probe of
+    a check registered under the same name waits for the earlier check's read and shows
+    its answer."""
+    monkeypatch.setattr(settings, "readiness_check_timeout_s", 600.0)  # the parked read is not cut
+    release = asyncio.Event()
+    parked = False
+
+    async def earlier() -> CheckResult:
+        nonlocal parked
+        parked = True
+        await release.wait()
+        return CheckResult(False, "earlier")
+
+    async def later() -> CheckResult:
+        return CheckResult(True)
+
+    readiness.register("keeper", earlier, required=False, ttl_s=5.0)
+    first = asyncio.create_task(readiness.evaluate())
+    await _turns(lambda: parked)
+    readiness.register("keeper", later, required=False, ttl_s=5.0)
+
+    answer = await asyncio.wait_for(readiness.evaluate(), timeout=30.0)
+    assert answer.checks["keeper"] == CheckResult(True)
+    release.set()
+    assert (await first).checks["keeper"] == CheckResult(False, "earlier")
+
+
+def test_the_lite_health_reads_outlast_a_checks_bound(monkeypatch) -> None:
+    """Loom Lite's launcher and SDK read the health routes of a server whose answer may
+    take a check's bound. Fails when one of them gives up at or under the default bound:
+    a store that answers slowly would then read as no server."""
+    import urllib.request
+
+    from loom import lite as sdk_lite
+
+    from server.cli import lite
+
+    waits: list[float] = []
+
+    def launcher_get(url: str, *, timeout: float) -> tuple[int, None]:
+        waits.append(timeout)
+        return 200, None
+
+    def sdk_open(url: str, *, timeout: float) -> Any:
+        waits.append(timeout)
+        raise OSError("nothing answers")
+
+    monkeypatch.setattr(lite, "_http_get_json", launcher_get)
+    monkeypatch.setattr(urllib.request, "urlopen", sdk_open)
+    lite._running("http://127.0.0.1:9")
+    lite._readiness("http://127.0.0.1:9")
+    sdk_lite._get("http://127.0.0.1:9/v1/health")
+
+    bound = type(settings).model_fields["readiness_check_timeout_s"].default
+    assert len(waits) == 3 and all(wait > bound for wait in waits)
+
+
+@pytest.mark.asyncio
+async def test_a_checks_read_carries_its_own_tag_and_no_probes_request() -> None:
+    """Every check's statements are tagged `readiness.<name>` in the query log, whichever
+    probe or op started the read, and a reported check's read is every probe's: it runs
+    with no probe's context. Fails when a reported read inherits its starter's context, or
+    a check runs under its caller's tag."""
+    from contextvars import ContextVar
+
+    from server.core.ch import current_query_tag, query_tag
+
+    request: ContextVar[str] = ContextVar("probing_request", default="")
+    seen: dict[str, tuple[str, str]] = {}
+
+    def checked(name: str) -> Any:
+        async def check() -> CheckResult:
+            seen[name] = (current_query_tag(), request.get())
+            return CheckResult(True)
+
+        return check
+
+    readiness.register("governance_journal", checked("reported"), required=False, ttl_s=15.0)
+    readiness.register("revocation", checked("required"))
+    request.set("req-1")
+    with query_tag("ops.incidents req-1"):
+        await readiness.evaluate()
+
+    assert seen == {
+        "reported": ("readiness.governance_journal", ""),
+        "required": ("readiness.revocation", "req-1"),
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_required_check_with_a_ttl_is_still_waited_for(monkeypatch) -> None:
+    """Only a reported check is read behind the probe: a required one decides the answer,
+    so a probe that finds its answer lapsed waits for the read."""
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(readiness, "time", clock)
+    answers = [CheckResult(True), CheckResult(False, "down")]
+
+    async def check() -> CheckResult:
+        return answers.pop(0)
+
+    readiness.register("token_state", check, ttl_s=5.0)
+    assert (await readiness.evaluate()).ready
+    clock.advance(6.0)
+    assert (await readiness.evaluate()).failing == ["token_state"]
+
+
+@pytest.mark.parametrize("row", [None, {"holder": "replica-1", "stale": 0}])
+async def test_a_keeper_that_answers_passes_with_or_without_the_key(monkeypatch, row: Any) -> None:
+    """The check asks whether the Keeper answers, not who holds the key it reads."""
+    entry = _registered_keeper_check(monkeypatch, _PointReads(row))
+    assert await readiness._run(entry) == CheckResult(True)
+
+
 def test_the_app_serves_the_probes_ahead_of_the_dashboard() -> None:
     """The dashboard catch-all attaches last; the probes are API routes."""
     from server.main import app
@@ -405,6 +683,7 @@ def test_boot_registers_every_check(monkeypatch) -> None:
         "model_work_gate",
         "governance_journal",
         "restore_recovery_target",
+        "keeper",
     }
     # The two ClickHouse reads and the sealing configuration gate startup; no Postgres
     # check is registered.

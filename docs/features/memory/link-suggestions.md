@@ -43,11 +43,19 @@ model sees nothing that token could not read. A memory labelled `high` is left o
 is a new memory scoped to its session and a stored memory scoped to another session,
 branch or person than the capture's.
 
-A suggestion's reason may draw on any memory of its prompt, and every reader of its two
-memories may read it. So a prompt holds only memories every reader of every new memory can
-read: a team memory's prompt takes stored memories of any user, while a user's memory gets
-candidates only from that user's own memories. A new memory whose readers differ from
-those of the capture's first memory is left out of the prompt.
+A suggestion's reason may draw on any memory of its prompt, and every reader of its
+memory, or of a link's two memories, may read it. So a prompt holds only memories every
+reader of every new memory can read: a team memory's prompt takes stored memories of any
+user, while a user's memory gets candidates only from that user's own memories. A new
+memory whose readers differ from those of the capture's first memory is left out of the
+prompt. For the same reason a suggestion is stored with the class of its prompt:
+`imported` or `external` when a memory of it was copied from outside Loom, else `derived`.
+`memory.suggestions` names, as `source_class`, the strictest copied class of that class
+and of its memory, or a link's two memories (`imported` over `external`): `""` for a
+suggestion stored `derived` whose memories were written in Loom, and `imported` for one
+stored with no class, as an older build writes it. Over MCP the excerpts, reason and quote
+of a suggestion that names a class are fenced as copied text
+([provenance](../provenance.md#copied-text-reaching-a-model)).
 
 ## What a suggestion says
 

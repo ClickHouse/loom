@@ -119,6 +119,48 @@ def test_lockfile_selects_the_shipped_manager_and_disables_scripts(
         assert "--ignore-scripts" in command
     if tool == "pnpm":
         assert "--ignore-pnpmfile" in command
+        assert "--pm-on-fail=ignore" in command
+        assert "--config.manage-package-manager-versions=false" not in command
+        assert "--config.package-manager-strict=false" not in command
+        assert env["pnpm_config_pm_on_fail"] == "ignore"
+
+
+def test_pnpm_workspace_without_lockfile_ignores_pinned_package_manager(tmp_path: Path) -> None:
+    (tmp_path / "pnpm-workspace.yaml").write_text("packages:\n  - pkgs/*\n")
+    command, env = deps._install_command(tmp_path, tmp_path)
+    assert command[0] == "pnpm"
+    assert "--pm-on-fail=ignore" in command
+    assert "--frozen-lockfile" not in command
+    assert env == {"pnpm_config_pm_on_fail": "ignore"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("caller_env", [{}, {"pnpm_config_pm_on_fail": "download"}])
+async def test_prepare_dependencies_sets_pnpm_pm_on_fail_ignore(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller_env: dict[str, str]
+) -> None:
+    root = tmp_path / "checkout"
+    root.mkdir()
+    (root / "package.json").write_text('{"name":"smoke","packageManager":"pnpm@11.10.0"}')
+    (root / "pnpm-lock.yaml").write_text("lockfileVersion: 9\n")
+    await asyncio.to_thread(subprocess.run, ["git", "init", "-q", str(root)], check=True)
+    await asyncio.to_thread(subprocess.run, ["git", "-C", str(root), "add", "."], check=True)
+    seen: list[dict[str, str]] = []
+
+    async def fake_run_job(command: list[str], **kwargs: object) -> object:
+        seen.append(dict(kwargs["env"]))  # type: ignore[arg-type]
+
+        class _Done:
+            returncode = 0
+            stdout = b""
+
+        return _Done()
+
+    monkeypatch.setattr(deps.shutil, "which", lambda cmd, path=None: f"/bin/{cmd}")
+    monkeypatch.setattr(deps, "run_job", fake_run_job)
+    await deps.prepare_dependencies(root, (), caller_env)
+    assert len(seen) == 1
+    assert seen[0]["pnpm_config_pm_on_fail"] == "ignore"
 
 
 @pytest.mark.asyncio

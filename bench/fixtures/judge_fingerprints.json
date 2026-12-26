@@ -4,10 +4,21 @@
       "fingerprint": "jf1:713574c8f6fffca72673e6fb24d503db",
       "models": []
     },
+    "baseline_judged": {
+      "fingerprint": "jf1:f958f083f1d042b810a50fc1a5b23210",
+      "models": []
+    },
     "beam": {
       "fingerprint": "jf1:c645c695c5c739c41a3eccf6873e7d45",
       "models": [
         "gpt-4o-2024-08-06"
+      ]
+    },
+    "claim_verifier": {
+      "fingerprint": "jf1:e4f6ab14f6403b4e550c846ad92a0016",
+      "models": [
+        "claude-haiku-4-5",
+        "claude-sonnet-4-6"
       ]
     },
     "code_intel_qa": {
@@ -87,7 +98,7 @@
       ]
     },
     "vocabulary_delivery": {
-      "fingerprint": "jf1:b0249551563c87cab769ac9d6069987e",
+      "fingerprint": "jf1:c2896109e46f90e05358f8b3c67750ae",
       "models": [
         "gpt-4.1"
       ]

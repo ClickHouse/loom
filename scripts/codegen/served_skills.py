@@ -142,10 +142,11 @@ SERVED: dict[str, dict[str, Served]] = {
                     "(`loom-namespace-health`) hands you one line at session end\n"
                     "naming the critical codes (a session narrowed to one user or session gets\n"
                     "neither) — both point at `/loom-optimize`.",
-                    "run `namespace.audit`. You do not have to go looking:\n"
-                    "when the namespace is being used as an object store, a `context.pack` that\n"
-                    "reads the whole namespace carries a `namespace_health` block; one narrowed\n"
-                    "to one user or session carries none.",
+                    "run `namespace.audit`. When the namespace is being\n"
+                    "used as an object store, a `context.pack` that reads the whole namespace\n"
+                    "carries a `namespace_health` block once the server has audited it, so a\n"
+                    "pack without the block does not mean the namespace is healthy. A pack\n"
+                    "narrowed to one user or session carries none.",
                 ),
                 (" The plugin's `LOOM_PROJECT_SCOPE=tag` mode relies on this.", ""),
                 (  # no hook opens the run

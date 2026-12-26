@@ -273,6 +273,8 @@ for (const width of [375, 1024]) {
         [0, -20],
         [0, 20],
       ]) {
+        // The second card can start below the fold. Selecting a row moves the cards again.
+        await check.evaluate((el) => el.scrollIntoView({ block: "center" }));
         const box = await check.boundingBox();
         if (!box) throw new Error("the checkbox has no box");
         expect(Math.round(box.width)).toBeLessThan(44);

@@ -56,6 +56,7 @@ class _Space:
         self, key: str, value: str, *tags: str, op: str = "memory.set", **more: Any
     ) -> None:
         body = {"memory_key": key, "value": value, "tags": list(tags), "files": [FILE], **more}
+        body["wait_for_verdict"] = True  # the packs that follow read it
         assert (await self.call(op, body))["memory_id"]
 
     async def packed(self, *repos: str, query: str = QUERY, top_k: int = 5, **body: Any) -> str:
@@ -183,7 +184,9 @@ async def test_an_idea_takes_no_decided_memory_with_it(space: _Space) -> None:
     longer, same = "Cache CI in Redis with a one-day TTL", "Deploy the docs from a tag"
     await space.save("cache", "Cache CI in Redis", "decision:proposed")
     await space.save("cache_ttl", longer)
-    assert next(iter(await space.searched("Cache CI in Redis"))) == "cache"
+    # The idea is the closer match, though a search ranks it below the decided memory.
+    found = await space.searched("Cache CI in Redis")
+    assert found["cache"]["similarity"] > found["cache_ttl"]["similarity"]
     rendered = await space.packed(query="Cache CI in Redis")
     assert longer in rendered and "/cache " not in rendered
 
@@ -285,7 +288,7 @@ async def test_what_another_repository_holds_is_still_saved_for_this_one(
     async def say(key: str, text: str, *tags: str, session: str = "-") -> dict[str, Any]:
         entry = {"memory_key": key, "value": text, "tags": list(tags)}
         if op == "memory.set":
-            return await space.call(op, {**entry, "session_id": session})
+            return await space.call(op, {**entry, "session_id": session, "wait_for_verdict": True})
         return await space.call(op, {"entries": [entry], "session_id": session})
 
     said = "The billing service tests need a local Kafka broker"

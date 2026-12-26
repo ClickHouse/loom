@@ -183,7 +183,9 @@ def _stop_at(monkeypatch: pytest.MonkeyPatch, n: int, error: type[BaseException]
 def _on_leg(world: _World, applied: dict[str, Any]) -> dict[str, Any]:  # noqa: F811
     session = source_sync_recording.Session("zoom", "tok", frozenset(ZOOM_SCOPES.split()))
     src = world.sources[0]
-    source = source_sync_recording.ZoomDiscussionSource(src, session, recording_links=True)
+    source = source_sync_recording.ZoomDiscussionSource(
+        src, session, recording_links=True, fleet_reads_options=True
+    )
     return asyncio.run(source_sync_recording._links_on_leg(src, source, applied, _Run()))  # type: ignore[arg-type]
 
 
@@ -207,6 +209,10 @@ def _switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
                 "secret_policy": "",
                 "secret_allow_patterns": [],
                 "exclude_authors": ["answer_app"],
+                "bot_threads_exclude": 0,
+                "bot_threads_keep_channels": [],
+                "bot_threads_keep_authors": [],
+                "backfill_days": None,
                 "version": 1,
             }
         }

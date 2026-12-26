@@ -1,0 +1,13 @@
+{
+ "min_labels": 100,
+ "min_per_cohort": 20,
+ "agreement_lower": 0.8,
+ "wrong_recall": 0.8,
+ "undecided_max": 0.1,
+ "self_agreement": 0.9,
+ "min_j": 0.6,
+ "cohorts": [
+  "cohort-a",
+  "cohort-b"
+ ]
+}

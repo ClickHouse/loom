@@ -132,7 +132,7 @@ def _json(raw: object) -> dict[str, Any]:
         return raw
     try:
         value = json.loads(raw) if isinstance(raw, (str, bytes)) else None
-    except ValueError:
+    except (ValueError, RecursionError):  # no JSON, or nested past the parser's depth
         return {}
     return value if isinstance(value, dict) else {}
 

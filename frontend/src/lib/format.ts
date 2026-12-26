@@ -142,6 +142,22 @@ export function utcDayWords(time: string | null | undefined): string {
   return d.getUTCFullYear() === new Date().getUTCFullYear() ? day : `${day} ${d.getUTCFullYear()}`;
 }
 
+/** A time's UTC time of day, "14:05", to the second with `seconds` ("14:05:30"), and after
+ *  its day with `day` ("Dec 3, 14:05"); "" for no time or one that does not parse. */
+export function utcTime(time: string | null | undefined, { day = false, seconds = false } = {}): string {
+  const d = parseChTime(time);
+  if (!d) return "";
+  const f = fmt(`utc-clock${day ? "-day" : ""}${seconds ? "-seconds" : ""}`, {
+    ...(day && { month: "short", day: "numeric" }),
+    hour: "2-digit",
+    minute: "2-digit",
+    ...(seconds && { second: "2-digit" }),
+    hourCycle: "h23",
+    timeZone: "UTC",
+  });
+  return f.format(d);
+}
+
 function utcMonthDayYear(d: Date): string {
   return fmt("utc-month-day-year", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }).format(d);
 }
@@ -288,6 +304,9 @@ const _int = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 export function fmtInt(n: number | null | undefined): string {
   return _int.format(Number(n ?? 0));
 }
+
+/** `n` with its noun picked by count: "1 row", "1,200 rows". */
+export const fmtCount = (n: number, one: string, many = `${one}s`): string => `${fmtInt(n)} ${n === 1 ? one : many}`;
 
 /** A full local date and time for tooltips: the cached formatter, not a
  *  `Date.toLocaleString()` that builds one per row. */

@@ -2,17 +2,22 @@
 source's removal record: the configuration the call changed, in clear; the call's outcome;
 never a secret; an alias's person and address only as keyed hashes; a name the call sent
 that matched nothing stored as null, with no hash and no length. `loom.audit_log` outlives
-an erasure."""
+an erasure. A `namespace.register` row records whether the call wrote anything and whether
+it created the namespace."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
+from datetime import datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import BaseModel
 
+from server.identity.api.models import NamespaceRegisterInput, NamespaceRegisterOutput
 from server.identity.api.models_aliases import (
     AliasAddOutput,
     AliasRemoveInput,
@@ -21,6 +26,11 @@ from server.identity.api.models_aliases import (
 )
 from server.identity.api.models_org_admins import OrgAdminChangeOutput
 from server.identity.api.models_org_domains import OrgDomainRemoveOutput, OrgDomainVerifyOutput
+from server.identity.api.models_org_identity import (
+    OrgIdentitySourceOutput,
+    OrgSetIdentitySourceInput,
+    SourceName,
+)
 from server.identity.api.models_org_issuers import (
     OrgIssuer,
     OrgIssuersDeleteOutput,
@@ -40,12 +50,14 @@ from server.identity.api.models_org_sso import (
     OrgSsoSetInput,
     OrgSsoSetOutput,
 )
-from server.identity.app import org_sso, person_aliases
+from server.identity.app import attribution_settings, namespace, org_sso, person_aliases
+from server.knowledge.app.attribution_optout import Planned
 from server.live.api.models_sources import LiveSourceRemoveOutput
 from server.observability import audit
 from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 from server.settings import settings
 from server.transport import post_rows
+from tests.unit.ch_fake import RecordingCH
 
 ISSUER = "https://tokens.acme.example/users"
 JWKS = f"{ISSUER}/.well-known/jwks.json"
@@ -206,6 +218,37 @@ def _org_admin(is_org_admin: bool, changed: bool) -> OrgAdminChangeOutput:
 
 def _retention(changed: bool) -> OrgRetentionOutput:
     return OrgRetentionOutput(org="acme", retention_days=30, updated_by="lee", changed=changed)
+
+
+DIRECTORY = SourceName("team", "directory")
+OLD_DIRECTORY = SourceName("hr", "people")
+_DESIGNATE = {"namespace": "team", "name": "directory"}
+
+
+def _designating(
+    sent: dict[str, Any], designated: SourceName | None, *ended: SourceName, changed: bool
+) -> OrgSetIdentitySourceInput:
+    """A designation or a clear as its handler left it: what it designated and ended, and
+    whether it changed the designation."""
+    asked = OrgSetIdentitySourceInput(org="acme", **sent)
+    asked._written = designated, ended, changed
+    return asked
+
+
+def _designation(namespace: str | None = None, name: str | None = None) -> OrgIdentitySourceOutput:
+    return OrgIdentitySourceOutput(org="acme", namespace=namespace, name=name)
+
+
+def _designation_row(
+    clear: bool, designated: SourceName | None, *ended: SourceName, changed: bool
+) -> dict[str, Any]:
+    return {
+        "org": "acme",
+        "clear": clear,
+        "designated": None if designated is None else designated._asdict(),
+        "ended": [source._asdict() for source in ended],
+        "changed": changed,
+    }
 
 
 _ISSUER_ROW = {"org": "acme", "issuer": ISSUER, "jwks_url": JWKS, "audiences": ["api", "loom"]}
@@ -504,6 +547,41 @@ CASES = [
         _DAYS | {"changed": False},
         id="an org's default retention set to the days it stored",
     ),
+    pytest.param(
+        "org.set_identity_source",
+        _designating(_DESIGNATE, DIRECTORY, changed=True),
+        _designation(*DIRECTORY),
+        _designation_row(False, DIRECTORY, changed=True),
+        id="an identity source designated where none was",
+    ),
+    pytest.param(
+        "org.set_identity_source",
+        _designating(_DESIGNATE, DIRECTORY, changed=False),
+        _designation(*DIRECTORY),
+        _designation_row(False, DIRECTORY, changed=False),
+        id="the identity source the org already had designated again",
+    ),
+    pytest.param(
+        "org.set_identity_source",
+        _designating(_DESIGNATE, DIRECTORY, OLD_DIRECTORY, changed=True),
+        _designation(*DIRECTORY),
+        _designation_row(False, DIRECTORY, OLD_DIRECTORY, changed=True),
+        id="an identity source designated in another's place",
+    ),
+    pytest.param(
+        "org.set_identity_source",
+        _designating({"clear": True}, None, DIRECTORY, changed=True),
+        _designation(),
+        _designation_row(True, None, DIRECTORY, changed=True),
+        id="the org's identity source cleared",
+    ),
+    pytest.param(
+        "org.set_identity_source",
+        _designating({"clear": True}, None, changed=False),
+        _designation(),
+        _designation_row(True, None, changed=False),
+        id="a clear where no source was designated",
+    ),
 ]
 
 
@@ -535,6 +613,51 @@ def test_a_call_no_handler_ran_on_gives_its_row_no_subject() -> None:
     assert _subject("org.scim.revoke", {"org": "acme", "token_id": TOKEN_BODY}, revoked) == {}
     deleted = OrgSsoDeleteOutput(deleted=True, takes_effect_within_s=30.0)
     assert _subject("org.sso.delete", {"org": "acme", "connection_id": CONNECTION}, deleted) == {}
+    designation = {"org": "acme"} | _DESIGNATE
+    assert _subject("org.set_identity_source", designation, _designation(*DIRECTORY)) == {}
+
+
+# (clear, whether the call ended a designation, changed): a first designation, a repeat, a
+# replacement, a clear that ended one and a clear that ended none.
+_CHANGES = [
+    (False, False, True),
+    (False, False, False),
+    (False, True, True),
+    (True, True, True),
+    (True, False, False),
+]
+
+
+@pytest.mark.parametrize(("clear", "ends", "changed"), _CHANGES)
+async def test_a_designations_row_names_what_its_handler_wrote_not_what_the_answer_reads(
+    monkeypatch: pytest.MonkeyPatch, clear: bool, ends: bool, changed: bool
+) -> None:
+    """Fails when the handler keeps nothing of what the call designated and ended, or of
+    whether it changed the designation, for its row, or when the row names the designation
+    its answer read after the call, which a later call can have changed."""
+    from server.identity.app import org_identity as handlers
+    from server.knowledge.app import org_identity
+    from tests.unit.test_org_identity_turn import SRC
+
+    designated = dataclasses.replace(SRC, namespace="team", name="directory")
+    replaced = dataclasses.replace(SRC, namespace="hr", name="people", source_id="s0")
+    ended = (replaced,) if ends else ()
+    change = org_identity.Change(None if clear else designated, ended, changed=changed)
+    monkeypatch.setattr(handlers, "current_auth", lambda: None)
+    monkeypatch.setattr(handlers, "is_primary_session", lambda _auth: True)
+    monkeypatch.setattr(
+        org_identity, "clear" if clear else "designate", AsyncMock(return_value=change)
+    )
+    # Another call designated a source between this call's write and its answer's read.
+    later = _designation("ops", "accounts")
+    monkeypatch.setattr(handlers, "_answer", AsyncMock(return_value=later))
+    sent = {"clear": True} if clear else _DESIGNATE
+    asked = OrgSetIdentitySourceInput(org="acme", **sent)
+    answer = await handlers.handle_set_identity_source(asked)
+    old = (OLD_DIRECTORY,) if ends else ()
+    assert _subject("org.set_identity_source", asked, answer) == _designation_row(
+        clear, None if clear else DIRECTORY, *old, changed=changed
+    )
 
 
 def test_a_row_holds_no_token_and_no_source_credential() -> None:
@@ -734,3 +857,98 @@ def test_an_address_or_a_person_is_held_as_a_hash_keyed_by_the_root_secret_and_b
     monkeypatch.setattr(settings, "jwt_secret", _PINNED_SECRET + "-rotated")
     assert person_aliases.address_hmac("acme", ADDRESS) != _PINNED_ALIAS
     assert person_aliases.person_hmac("acme", PERSON) != _PINNED_PERSON
+
+
+# The org and the name the registration cases register: no other case's, since a
+# registration leaves the name's settings in this process's caches.
+REGISTRY_ORG, REGISTERED = "registry-acme", "launch"
+
+
+def _written(registry: RecordingCH) -> list[dict[str, Any]]:
+    return registry.inserted("loom.namespaces")
+
+
+@pytest.fixture
+def registry(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
+    """An org under ClickHouse alone where nobody registered `REGISTERED`, called by
+    `ACCOUNT`, who administers the namespaces it registers. The registry row is read as
+    last written: none until a call registers the name."""
+    ch = RecordingCH(strict=False)
+    ch.on("FROM loom.namespaces", lambda *_: _written(ch)[-1:])
+
+    async def is_admin(*_a: Any, **_k: Any) -> bool:
+        return True
+
+    ch.install(monkeypatch, "server.identity.app.namespace")
+    monkeypatch.setattr(namespace, "resolve_subject", lambda *_a, **_k: ACCOUNT)
+    monkeypatch.setattr(namespace, "_is_admin", is_admin)
+    return ch
+
+
+def _registering(**fields: Any) -> NamespaceRegisterInput:
+    return NamespaceRegisterInput(
+        org=REGISTRY_ORG, namespace=REGISTERED, owner_email=ACCOUNT, **fields
+    )
+
+
+async def _registration(**fields: Any) -> dict[str, Any]:
+    """The subject of the row of a `namespace.register` call, built from the answer its
+    handler gave."""
+    sent = _registering(**fields)
+    return _subject("namespace.register", sent, await namespace.handle_namespace_register(sent))
+
+
+async def test_a_registration_row_says_whether_the_call_created_the_namespace(
+    registry: RecordingCH,
+) -> None:
+    """Fails when the row of a first registration and the row of a change of a registered
+    namespace's settings hold the same `created`, so a reader of the audit log cannot
+    tell who created the namespace."""
+    first = await _registration(visibility="public")
+    assert (first["created"], first["namespace"]) == (True, REGISTERED)
+    assert first["visibility"] == "public" and len(_written(registry)) == 1
+    change = await _registration(description="the launch plans")
+    assert (change["created"], change["namespace"]) == (False, REGISTERED)
+    assert len(_written(registry)) == 2
+    # Both calls wrote the row.
+    assert (first["registered"], change["registered"]) == (True, True)
+
+
+async def test_a_dry_run_of_a_new_name_records_no_creation(registry: RecordingCH) -> None:
+    """A dry run writes nothing, so its row names no creation, and the call that then
+    registers the name records it."""
+    dry = await _registration(dry_run=True)
+    assert (dry["registered"], dry["created"]) == (False, False) and _written(registry) == []
+    assert (await _registration())["created"] is True
+
+
+async def test_a_previewed_change_sent_without_its_value_records_that_it_wrote_nothing(
+    registry: RecordingCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the row of a call that changes the opt-out list and sends no
+    `preview_sha256` reads as a write: the call answers its preview and writes nothing,
+    and its input holds `dry_run` false, so only `registered` says so."""
+
+    async def one_person_joins(*_a: Any, **_k: Any) -> attribution_settings.Change:
+        # The change as planned over a namespace with no meeting map.
+        return attribution_settings.Change(
+            Planned((), (), (), (), 0, False, "0" * 64, joining=1, leaving=0)
+        )
+
+    monkeypatch.setattr(attribution_settings, "plan", one_person_joins)
+    row = await _registration(attribution_opt_out_add=[ADDRESS])
+    assert (row["dry_run"], row["registered"], row["created"]) == (False, False, False)
+    assert row["attribution_opt_out_add"] == 1 and _written(registry) == []
+
+
+def test_a_registration_row_counts_the_opt_out_people_and_names_none() -> None:
+    """The row keeps each opt-out list as how many people it names, beside the answer's
+    two values."""
+    listed = ["Ana Ruiz <ana@other.example>", ADDRESS]
+    sent = _registering(attribution_opt_out_add=listed, dry_run=True)
+    answer = NamespaceRegisterOutput(
+        registered=False, namespace=REGISTERED, updated_at=datetime.fromisoformat(VERIFIED_AT)
+    )
+    row = _subject("namespace.register", sent, answer)
+    assert (row["attribution_opt_out_add"], row["registered"], row["created"]) == (2, False, False)
+    assert "other.example" not in json.dumps(row)

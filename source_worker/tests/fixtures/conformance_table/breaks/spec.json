@@ -1,6 +1,9 @@
 {
   "profile": {
     "reader": "table",
+    "contract": 1,
+    "access": "namespace",
+    "deletion_mode": "snapshot",
     "origin": "https://tables.example.com:8443",
     "database": "feed",
     "table": "documents",

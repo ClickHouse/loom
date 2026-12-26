@@ -8,7 +8,10 @@ values and as SQL. A read at another time judges versions by the rule in
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
+
+from server.core.datetimes import naive_utc_now, to_naive_utc
 
 # Status values a live (non-replay) read admits. Under knowledge_time a
 # 'superseded' row is admitted when its retirement postdates the anchor.
@@ -66,6 +69,14 @@ def served_status_sql(
         include_proposed=include_proposed,
     )
     return f"{_c(alias, 'status')} IN ({', '.join(repr(x) for x in statuses)})"
+
+
+def past_end(expires_at: datetime | None, valid_to: datetime | None) -> bool:
+    """Whether a row with these ends is past its expiry or its validity now, so a search
+    serves it no more: the Python twin of `reads.CURRENT_ROWS`, negated."""
+    now = naive_utc_now()
+    # A stored time is naive UTC; a version not yet written may carry its zone.
+    return any(end is not None and to_naive_utc(end) <= now for end in (expires_at, valid_to))
 
 
 # A `loom.memory` row live, not deleted and not expired: the base of the holder tests.

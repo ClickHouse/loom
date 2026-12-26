@@ -35,6 +35,10 @@ AS_AGENT_8 = {"X-Tenant": "t1", "X-Agent": "agent-8"}
 AS_ALICE = {"X-Actor": "alice@example.com"}
 
 
+# A fact's namespace and label columns as its read selects them: a plain row.
+_PLAIN = {"namespace": "ns", "label_set_id": 0, "reach_removed": []}
+
+
 @pytest.fixture
 def writers(directory: IdentityDirectory, monkeypatch: pytest.MonkeyPatch) -> IdentityDirectory:
     monkeypatch.setattr(settings, "inference_identity_headers_json", _TEMPLATES)
@@ -280,6 +284,7 @@ def test_the_profile_fold_calls_for_its_facts_newest_writer(
                     "memory_id": "fact-1",
                     "actor": f"process:{AGENT_8}",
                     "version": 20,
+                    **_PLAIN,
                 },
                 {
                     "value": "badge PIN is 4471",
@@ -287,6 +292,7 @@ def test_the_profile_fold_calls_for_its_facts_newest_writer(
                     "memory_id": "fact-2",
                     "actor": "process:sa:cell-t1:agent-7",
                     "version": 50,
+                    **_PLAIN,
                 },
             ]
 
@@ -594,7 +600,7 @@ def _structured_build(monkeypatch: pytest.MonkeyPatch, facts: list[dict[str, Any
         return None
 
     async def user_facts(**kw: Any) -> list[dict[str, Any]]:
-        return [dict(f) for f in facts]
+        return [{**_PLAIN, **f} for f in facts]
 
     async def ask(*a: Any) -> dict[str, Any]:
         seen.append(await _sent())

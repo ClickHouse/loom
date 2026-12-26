@@ -5,8 +5,10 @@ A defect these fail on: a new table whose vector column no class names, so no se
 method ever applies to it; a mapped column the schema no longer holds; a coded column
 excluded from every class; a code label's own table read as having no class; an unmapped
 or excluded column given a class instead of refused; a class that leaves out a table of
-its columns, or lists another class's; and a class whose state table differs from the
-spec its plane reads the class's slots through, or whose graph is another index's table.
+its columns, or lists another class's; a class whose state table differs from the
+spec its plane reads the class's slots through, or whose graph is another index's table
+or is read as another class's; and a class holding a request trace, whose rows record
+only that a call ran.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ import pytest
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import code_tables
 from server.core.vectors.index import classes
+from server.identity.store import namespace_census
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import MEMORY_INDEX, state_spec
 from server.settings import settings
@@ -129,4 +132,24 @@ def test_each_class_reads_its_slots_through_the_spec_of_its_state_table() -> Non
     assert graphs == {
         "loom.chunks": (DOCUMENT_INDEX.index_table,),
         "loom.memory_embeddings": (MEMORY_INDEX.index_table,),
+        **{
+            f"loom.{spec.table}": (classes.CLASS_INDEXES[spec.cls].index_table,)
+            for spec in classes.BASES.values()
+        },
     }
+    # A build names the class of its graph table, whose scan serves while it fails.
+    assert classes.graph_class(DOCUMENT_INDEX.index_table) == "documents"
+    assert classes.graph_class(MEMORY_INDEX.index_table) == "memory"
+    with pytest.raises(ValueError, match="no graph index table"):
+        classes.graph_class(DOCUMENT_INDEX.staging_table)
+
+
+def test_no_class_holds_a_table_whose_rows_record_only_that_a_call_ran() -> None:
+    """A request trace (`namespace_census.REQUEST_TRACES`), such as a latency reading on
+    `loom.events`, records that a call ran and holds no vector. The status lists a class's
+    scopes where the namespace holds a row of one of its tables (`methods.PRESENT`), so
+    such a table in a class would list a scope after any slow call of the namespace."""
+    bases = {t.base for ts in classes.CLASS_TABLES.values() for t in ts}
+    assert not bases & namespace_census.REQUEST_TRACES
+    with pytest.raises(ValueError, match="no search ranks it"):
+        classes.class_of("events")

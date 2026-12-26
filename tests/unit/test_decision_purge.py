@@ -1,7 +1,8 @@
 """`purge_decisions`: its fence, the order of its deletes, every incarnation's id, the
 history's mutation held back while entity rows remain, and edges written `deleted` only
 for keys whose rows read clean, in ClickHouse and, under Postgres, in the authority, and
-with no content send of the namespace still in flight."""
+with no content send of the namespace still in flight. Also a kept decision's proposals
+deleted only while one is stored."""
 
 from __future__ import annotations
 
@@ -813,6 +814,21 @@ async def test_residue_counts_every_incarnation_for_its_key() -> None:
     assert left == {"K": 2}
     for s in ch.calls[2:]:
         assert sorted(s.params["ids"]) == ["m1", "m2"]
+
+
+async def test_a_kept_decisions_proposals_are_deleted_only_while_one_is_stored() -> None:
+    # The first read finds one stored and the delete goes; a rerun's read finds none and
+    # sends no delete.
+    ch = RecordingCH().on("FROM loom.decision_proposals", [{"n": 1}], times=1)
+    ch.on("FROM loom.decision_proposals", [{"n": 0}])
+    key = _key("team", "decision:a")
+    for _ in range(2):
+        await store.delete_proposals(ORG, key, ["p1", "p1"], ch=ch)
+    assert len(ch.statements("SELECT count() AS n FROM loom.decision_proposals")) == 2
+    (delete,) = ch.statements("DELETE FROM loom.decision_proposals", kind="execute")
+    assert delete.params["ids"] == ["p1"] and delete.params["key"] == "decision:a"
+    await store.delete_proposals(ORG, key, [], ch=ch)
+    assert len(ch.calls) == 3
 
 
 async def test_the_postgres_delete_is_one_transaction_in_the_commits_order(

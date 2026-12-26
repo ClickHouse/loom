@@ -6,22 +6,29 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from functools import partial
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pytest
 from loom_source_worker._startup import read_token
 from loom_source_worker.loom_client import (
+    BATCH_TIMEOUT_S,
+    REQUEST_TIMEOUT_S,
     ClaimLost,
     HttpLoom,
     LoomError,
+    LoomOps,
     OpsUnavailable,
     RateLimited,
+    ToolCallerLoom,
+    claim_upload_name,
 )
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync import SyncLimits, run_turn
+from loom_source_worker.sync_types import ToolResult
 from turn_fakes import Loom, Pages, over_http, refusal
 
 ORIGIN = "https://loom.example"
@@ -142,6 +149,43 @@ async def test_a_429_is_waited_out_by_its_hint_once() -> None:
     assert waits == [7, 3, 7]
 
 
+async def test_a_bounded_put_waits_only_within_its_bound() -> None:
+    """Fails when a put bounded by `timeout_s` sends its second request with more than the
+    first and the wait left of the bound, or sits out a wait that leaves it no time: a put
+    that names an upload would outlast the turn's claim."""
+    deferred = refusal(503, "MODEL_CALL_DEFERRED", retry_after_s=7)
+    waits: list[float] = []
+    server = _Server(deferred, httpx.Response(200, json={"status": "stored"}))
+
+    put = _loom(server, lambda: "token", waits).put({"namespace": "team"}, timeout_s=50)
+    assert await put == {"status": "stored"}
+    first, second = (request.extensions["timeout"]["read"] for request in server.requests)
+    assert waits == [7] and first == 50 and 42 < second <= 43
+
+    short = _Server(deferred)
+    with pytest.raises(RateLimited):
+        await _loom(short, lambda: "token", waits).put({"namespace": "team"}, timeout_s=5)
+    assert waits == [7] and len(short.requests) == 1
+
+
+async def test_a_bounded_put_ends_by_its_bound_while_its_request_waits() -> None:
+    """Fails when a put bounded by `timeout_s` outlasts it while its request waits, as for
+    the answer to a put whose file the server extracts first: httpx bounds each wait of a
+    request alone, and the turn plans that put to end by the bound."""
+
+    async def stall(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(60)
+        return httpx.Response(200, json={"status": "stored"})
+
+    loom = HttpLoom(
+        origin=ORIGIN, org="acme", token=lambda: "token", transport=httpx.MockTransport(stall)
+    )
+    async with asyncio.timeout(5):
+        with pytest.raises(LoomError) as failed:
+            await loom.put({"namespace": "team"}, timeout_s=0.05)
+    assert str(failed.value) == "UNAVAILABLE"
+
+
 async def test_a_connection_that_fails_is_unavailable() -> None:
     """Fails when a transport error escapes as itself, with the address in its text."""
 
@@ -196,3 +240,246 @@ async def test_a_document_over_the_servers_request_cap_is_counted_and_the_turn_g
     assert (report.counts["too_large"], report.counts["failed"]) == (1, 0)
     assert (report.outcome, report.error, report.listing) == ("done", "", "complete")
     assert served.sent("commit")[-1]["counts"]["too_large"] == 1
+
+
+_TURN = {"namespace": "team", "name": "wiki", "claim": "w1.1.x"}
+_BATCH = {**_TURN, "entries": []}
+_ANSWERED = {"results": []}
+
+
+async def test_only_a_batch_carries_an_idempotency_key() -> None:
+    """Fails when a batch is sent without its key in the `Idempotency-Key` header, or
+    another op with one, or when a batch is not given as long as its op takes to answer
+    (a batch cut short would be sent again while its first call still runs)."""
+    server = _Server(
+        httpx.Response(200, json=_ANSWERED),
+        httpx.Response(200, json={"status": "stored"}),
+        httpx.Response(200, json=_NONE),
+    )
+    loom = _loom(server, lambda: "token")
+
+    assert await loom.put_batch(_BATCH, key="k:1") == _ANSWERED
+    await loom.put(_TURN)
+    await loom.claim(["pages"], ["d" * 64])
+
+    keys = [request.headers.get("Idempotency-Key") for request in server.requests]
+    assert keys == ["k:1", None, None]
+    reads = [request.extensions["timeout"]["read"] for request in server.requests]
+    assert reads == [BATCH_TIMEOUT_S, REQUEST_TIMEOUT_S, REQUEST_TIMEOUT_S]
+
+
+async def test_a_batch_whose_key_still_runs_is_asked_again_until_its_op_could_end() -> None:
+    """Fails when a 503 that says the key's first call still runs is sent again under
+    another key, is asked again faster than doubling waits (each ask spends a write of
+    the namespace's rate), gives up before that call has had as long as its op takes,
+    or is waited out for ever."""
+    running = httpx.Response(
+        503,
+        headers={"Retry-After": "1"},
+        json={"detail": {"code": "IDEMPOTENT_IN_PROGRESS", "message": "no", "in_progress": True}},
+    )
+    waits: list[float] = []
+    server = _Server(running, running, running, httpx.Response(200, json=_ANSWERED))
+
+    assert await _loom(server, lambda: "token", waits).put_batch(_BATCH, key="k:1") == _ANSWERED
+    assert waits == [1, 1, 2]
+    assert [request.headers["Idempotency-Key"] for request in server.requests] == ["k:1"] * 4
+
+    waits.clear()
+    with pytest.raises(RateLimited):
+        await _loom(_Server(*[running] * 11), lambda: "token", waits).put_batch(_BATCH, key="k:2")
+    assert waits == [1, 1, 2, 4, 8, 16, 32, 64, 52, 1]
+    assert sum(waits[:-1]) == BATCH_TIMEOUT_S
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+async def test_a_batch_whose_connection_failed_is_sent_again_with_its_key_once(
+    failures: int,
+) -> None:
+    """Fails when a keyed call whose connection failed, so its answer may be lost and
+    not its write, is not sent again with the same key after a second, is sent a third
+    time, or when a call without a key is sent again."""
+    sent: list[str | None] = []
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        sent.append(request.headers.get("Idempotency-Key"))
+        if len(sent) <= failures:
+            raise httpx.ConnectError("connection reset", request=request)
+        return httpx.Response(200, json=_ANSWERED)
+
+    waits: list[float] = []
+
+    async def sleep(seconds: float) -> None:
+        waits.append(seconds)
+
+    loom = HttpLoom(
+        origin=ORIGIN,
+        org="acme",
+        token=lambda: "token",
+        transport=httpx.MockTransport(flaky),
+        sleep=sleep,
+    )
+    if failures == 1:
+        assert await loom.put_batch(_BATCH, key="k:1") == _ANSWERED
+    else:
+        with pytest.raises(LoomError, match="^UNAVAILABLE$"):
+            await loom.put_batch(_BATCH, key="k:1")
+    assert sent == ["k:1", "k:1"] and waits == [1.0]
+
+    del sent[:]
+    with pytest.raises(LoomError, match="^UNAVAILABLE$"):
+        await loom.put(_TURN)
+    assert sent == [None]
+
+
+async def _chunks(*parts: bytes) -> AsyncIterator[bytes]:
+    for part in parts:
+        yield part
+
+
+def _uploaded(**extra: object) -> httpx.Response:
+    return httpx.Response(201, json={"upload_id": "0" * 8 + "-0000-0000-0000-" + "0" * 12, **extra})
+
+
+async def _upload(loom: LoomOps, filename: str = "Board Review 2024.MP3") -> dict[str, Any]:
+    return await loom.upload(
+        namespace="team",
+        source="recordings",
+        claim="w1.1.secret-claim",
+        filename=filename,
+        content_type="audio/mpeg",
+        sha256="a" * 64,
+        size=11,
+        chunks=_chunks(b"hello ", b"world"),
+    )
+
+
+async def test_an_upload_carries_its_claim_in_a_header_and_its_format_alone_in_the_query() -> None:
+    """Fails when the claim, a bearer secret for the turn, or the file's own name reaches
+    the request line, which an access log may record, or the body is not the chunks
+    with the size declared."""
+    bodies: list[bytes] = []
+
+    async def serve(request: httpx.Request) -> httpx.Response:
+        bodies.append(await request.aread())
+        server.requests.append(request)
+        return _uploaded()
+
+    server = _Server()
+    loom = HttpLoom(
+        origin=ORIGIN, org="acme", token=lambda: "token", transport=httpx.MockTransport(serve)
+    )
+
+    answer = await _upload(loom)
+    await _upload(loom, "notes")
+
+    assert answer["upload_id"].startswith("00000000-")
+    first, second = server.requests
+    assert first.url.path == "/v1/knowledge.upload"
+    assert dict(first.url.params) == {
+        "org": "acme",
+        "namespace": "team",
+        "filename": "original.mp3",
+        "content_type": "audio/mpeg",
+        "sha256": "a" * 64,
+        "source": "recordings",
+    }
+    assert second.url.params["filename"] == "original"
+    assert "secret-claim" not in str(first.url) and "Board" not in str(first.url)
+    assert first.headers["X-Loom-Source-Claim"] == "w1.1.secret-claim"
+    assert first.headers["Authorization"] == "Bearer token"
+    assert first.headers["Content-Length"] == "11"
+    assert "Transfer-Encoding" not in first.headers
+    assert first.headers["Content-Type"] == "application/octet-stream"
+    assert bodies == [b"hello world", b"hello world"]
+
+
+@pytest.mark.parametrize(
+    ("name", "sent"),
+    [
+        ("Board Review 2024.MP3", "original.mp3"),
+        ("deck.final.PDF", "original.pdf"),
+        ("call.transcript.json", "original.transcript.json"),
+        ("notes", "original"),
+        ("archive.", "original"),
+        ("clip.mp4?x", "original"),
+        ("name." + "x" * 17, "original"),
+        ("name.é", "original"),
+    ],
+)
+def test_a_claim_uploads_name_keeps_only_its_format(name: str, sent: str) -> None:
+    assert claim_upload_name(name) == sent
+
+
+@pytest.mark.parametrize(
+    ("answer", "kind", "code"),
+    [
+        (refusal(409, "CLAIM_LOST"), ClaimLost, "CLAIM_LOST"),
+        (refusal(413, "PAYLOAD_TOO_LARGE"), LoomError, "PAYLOAD_TOO_LARGE"),
+        (httpx.Response(413, text="<html>too large</html>"), LoomError, "PAYLOAD_TOO_LARGE"),
+        (refusal(422, "CHECKSUM_MISMATCH"), LoomError, "CHECKSUM_MISMATCH"),
+        (refusal(503, "OVERLOADED", retry_after_s=30), LoomError, "OVERLOADED"),
+        (refusal(429, "RATE_LIMITED", retry_after_s=2), RateLimited, "RATE_LIMITED"),
+        (httpx.Response(429, headers={"Retry-After": "1"}), RateLimited, "RATE_LIMITED"),
+        (
+            httpx.Response(307, headers={"Location": "https://elsewhere.example/v1/x"}),
+            LoomError,
+            "UNREADABLE",
+        ),
+        (httpx.Response(200, json={"upload_id": "x"}), LoomError, "UNREADABLE"),
+    ],
+)
+async def test_an_upload_refused_is_its_code_and_is_never_sent_again(
+    answer: httpx.Response, kind: type[LoomError], code: str
+) -> None:
+    """Fails when a refused upload is sent again, as a body read from a stream cannot be,
+    a wait is sat out, a redirect is followed, or the refusal reaches the engine as
+    another error."""
+    server = _Server(answer, _uploaded())
+    waits: list[float] = []
+    loom = _loom(server, lambda: "token", waits)
+
+    with pytest.raises(LoomError) as failed:
+        await _upload(loom)
+
+    assert type(failed.value) is kind and failed.value.code == code
+    assert len(server.requests) == 1 and waits == []
+
+
+async def test_what_the_chunks_raise_ends_the_upload_as_itself() -> None:
+    """Fails when a body the reader stopped, as for an object not as its row says,
+    reaches the engine as a failure of the server."""
+
+    class _Mismatch(Exception):
+        pass
+
+    async def stopped() -> AsyncIterator[bytes]:
+        yield b"hello "
+        raise _Mismatch
+
+    async def serve(request: httpx.Request) -> httpx.Response:
+        await request.aread()
+        return _uploaded()
+
+    loom = HttpLoom(
+        origin=ORIGIN, org="acme", token=lambda: "token", transport=httpx.MockTransport(serve)
+    )
+    with pytest.raises(_Mismatch):
+        await loom.upload(
+            namespace="team",
+            source="recordings",
+            claim="w1.1.x",
+            filename="a.mp3",
+            content_type="audio/mpeg",
+            sha256="a" * 64,
+            size=11,
+            chunks=stopped(),
+        )
+
+
+async def test_a_tool_channel_carries_no_upload() -> None:
+    async def call_tool(request: dict[str, Any]) -> ToolResult:
+        raise AssertionError("no op is sent")
+
+    with pytest.raises(OpsUnavailable, match="^NO_UPLOAD$"):
+        await _upload(ToolCallerLoom(call_tool, org="acme"))

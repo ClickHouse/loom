@@ -31,12 +31,15 @@ import {
   feedErrorText,
   feedProviderLabel,
   FILLED_BY_LABEL,
+  keptLine,
   LAST_FEED_ERROR_LABEL,
   LAST_FILLED_LABEL,
   namespaceLabel,
   namespaceState,
+  onLoom,
   operatorOwned,
   sortSources,
+  storeLine,
   templatesLine,
   trackerAnchor,
   trackerStatus,
@@ -309,6 +312,9 @@ export function RecordSourceDetails({
   manageable?: boolean;
 }) {
   const status = trackerStatus(s);
+  const kept = keptLine(s);
+  // On Loom's store, the host and database are those it keeps for switching back, if any
+  const endpoint = !onLoom(s) || !!kept;
   return (
     // biome-ignore lint/a11y/useSemanticElements: a labelled block of read-only facts, not form fields
     <div role="group" aria-label={`Tracker ${s.name}`}>
@@ -316,12 +322,17 @@ export function RecordSourceDetails({
         <MetaRow label="tracker" mono>
           {s.name}
         </MetaRow>
-        <MetaRow label="host" mono>
-          <TextClamp text={s.port ? `${s.host}:${s.port}` : s.host} reach="tooltip" mono />
-        </MetaRow>
-        <MetaRow label="database" mono>
-          {s.database || "—"}
-        </MetaRow>
+        <MetaRow label="store">{kept ? `${storeLine(s)} · ${kept}` : storeLine(s)}</MetaRow>
+        {endpoint && (
+          <MetaRow label="host" mono>
+            <TextClamp text={s.port ? `${s.host}:${s.port}` : s.host} reach="tooltip" mono />
+          </MetaRow>
+        )}
+        {endpoint && (
+          <MetaRow label="database" mono>
+            {s.database || "—"}
+          </MetaRow>
+        )}
         <MetaRow label="origin">{operatorOwned(s) ? "set up by the operator" : "added from the dashboard"}</MetaRow>
         <MetaRow
           label="state"

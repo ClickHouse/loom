@@ -10,25 +10,34 @@ inside its handler and has its own tests below."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 import server.auth.revocation as rev
-from server.auth import authz
 from server.auth import routes as auth_routes
 from server.auth.jwt import mint_token
 from server.insights.app import admin_routes as admin
 from server.insights.app import provider_routes
+from server.operations.base import Role
 from server.settings import settings
 
 ORG_SCOPED = {"/v1/admin/requests.alerts", "/v1/admin/token.mint", "/v1/admin/namespace.adopt"}
 
+
+def _request(headers: dict[str, str]) -> Request:
+    """A request with these headers, routed to no endpoint, so no gate reads a settings body."""
+    raw = [(name.lower().encode(), value.encode()) for name, value in headers.items()]
+    return Request({"type": "http", "method": "POST", "path": "/", "headers": raw})
+
+
 CALLERS: dict[str, dict[str, Any]] = {
+    "viewer": {"roles": ["viewer"]},
+    "writer": {"roles": ["writer"]},
     "namespace-admin": {"roles": ["admin"]},
     "scoped-admin": {"roles": [], "ns_roles": {"n": "admin"}},
     "scoped-platform-admin": {"roles": ["platform_admin"], "ns_roles": {"n": "admin"}},
@@ -80,7 +89,7 @@ async def test_every_admin_route_admits_only_its_authority(
     else:
         expected = admin.require_admin
     assert gates == [expected]
-    request: Any = SimpleNamespace(headers={"Authorization": f"Bearer {_token(caller)}"})
+    request = _request({"Authorization": f"Bearer {_token(caller)}"})
     allowed = caller in WIELDS_PLATFORM_ADMIN or (caller == "org-admin" and path in ORG_SCOPED)
     if allowed:
         admitted = await gates[0](request)
@@ -189,7 +198,9 @@ def test_whoami_lists_platform_admin_as_wielded_for_the_callers_the_gate_admits(
     assert ("PLATFORM_ADMIN" in body["wielded_roles"]) == (caller in WIELDS_PLATFORM_ADMIN)
 
 
-@pytest.mark.parametrize("caller", ["platform-admin", "platform-admin-session", "org-admin"])
+@pytest.mark.parametrize(
+    "caller", ["viewer", "writer", "org-admin", "platform-admin", "platform-admin-session"]
+)
 @pytest.mark.parametrize("gate", [admin.require_admin, admin.require_org_admin])
 @pytest.mark.asyncio
 async def test_a_call_acting_for_a_subject_passes_no_admin_gate(
@@ -197,17 +208,19 @@ async def test_a_call_acting_for_a_subject_passes_no_admin_gate(
 ) -> None:
     """Fails when the gate judges the bearer rather than the identity the op transports
     run the call as (`gateway.effective_auth`): acting for a subject, a trusted caller's
-    call counts as writer at every admin gate, whatever its own token holds."""
+    call passes no admin gate, whatever its own token holds. The refusal names the header
+    and no role, since the call's role is not why it is refused."""
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(settings, "trusted_callers", f"{caller}@x")
     headers = {"Authorization": f"Bearer {_token(caller)}", "X-Loom-On-Behalf-Of": "alice"}
     with pytest.raises(HTTPException) as err:
-        await gate(SimpleNamespace(headers=headers))
+        await gate(_request(headers))
     assert err.value.status_code == 403
     message = err.value.detail["message"]
-    assert "acting for another subject counts as WRITER" in message, message
-    # Dropping the header is the fix, so the refusal says nothing about the token.
-    assert authz.UNWIELDED_NOTE not in message, message
+    assert "serves no call sent with X-Loom-On-Behalf-Of" in message, message
+    # No role in either spelling; "admin" alone is the endpoint's kind, not a role.
+    roles = {r.name for r in Role} | {r.name.lower() for r in Role if r is not Role.ADMIN}
+    assert [r for r in roles if r in message] == [], message
 
 
 @pytest.mark.asyncio
@@ -219,9 +232,7 @@ async def test_the_admin_gate_ignores_the_header_of_a_bearer_no_one_trusts(
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(settings, "trusted_callers", "gateway")
     token = _token("platform-admin")
-    request: Any = SimpleNamespace(
-        headers={"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "alice"}
-    )
+    request = _request({"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "alice"})
     admitted = await admin.require_admin(request)
     assert admitted is not None
     assert (admitted.subject, admitted.impersonated_by) == ("platform-admin@x", "")
@@ -235,9 +246,7 @@ async def test_the_admin_gate_refuses_a_header_no_trusted_caller_may_send(
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(settings, "trusted_callers", "platform-admin@x")
     token = _token("platform-admin")
-    request: Any = SimpleNamespace(
-        headers={"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "group:staff"}
-    )
+    request = _request({"Authorization": f"Bearer {token}", "X-Loom-On-Behalf-Of": "group:staff"})
     with pytest.raises(HTTPException) as err:
         await admin.require_admin(request)
     assert err.value.status_code == 403
@@ -287,7 +296,7 @@ def test_auth_off_leaves_the_gates_open(monkeypatch: pytest.MonkeyPatch) -> None
     import asyncio
 
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
-    request: Any = SimpleNamespace(headers={})
+    request = _request({})
     assert asyncio.run(admin.require_admin(request)) is None
     assert asyncio.run(admin.require_org_admin(request)) is None
 

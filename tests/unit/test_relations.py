@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from server.identity.domain import relations
+from server.identity.domain import relations, type_tree
 from server.identity.domain.relations import (
     AttributeDef,
     Normalised,
@@ -33,7 +33,9 @@ SEED = index([])
 def _check(
     rel: RelationDef, others: relations.RelationIndex = SEED, *, most: int | None = 16
 ) -> Refusal | None:
-    return check_definition(rel, others, attributes_max=most)
+    return check_definition(
+        rel, relations.spelled_by(others.relations.values()), attributes_max=most
+    )
 
 
 @pytest.mark.parametrize(
@@ -144,6 +146,24 @@ def test_an_alias_another_relation_spells_is_refused_naming_it() -> None:
     assert _check(RelationDef("fixed_by", inverse="fixes_up")) == Refusal(
         "relation_alias_conflict", "name", "fixed_by", "fixes"
     )
+
+
+def test_a_clash_names_the_first_own_spelling_then_its_first_holder_by_name() -> None:
+    others = index(
+        [
+            RelationDef("z_rel", inverse="z_rel_by", aliases=("alpha",)),
+            RelationDef("b_rel", inverse="b_rel_by", aliases=("beta",)),
+            RelationDef("a_rel", inverse="a_rel_by", aliases=("beta",)),
+        ]
+    )
+    # alpha comes first among the new relation's spellings, whoever holds beta
+    both = RelationDef("new_rel", inverse="new_rel_by", aliases=("alpha", "beta"))
+    assert _check(both, others) == Refusal(
+        "relation_alias_conflict", "aliases[0]", "alpha", "z_rel"
+    )
+    # of the relations that spell beta, a_rel comes first by name
+    beta = RelationDef("new_rel", inverse="new_rel_by", aliases=("beta",))
+    assert _check(beta, others) == Refusal("relation_alias_conflict", "aliases[0]", "beta", "a_rel")
 
 
 def test_an_override_of_a_seed_relation_does_not_conflict_with_the_seed_entry() -> None:
@@ -426,6 +446,51 @@ def test_an_end_outside_the_relations_types_is_refused() -> None:
     ) == Refusal("endpoint_type", "to", "entity:error_code")
     n = normalise(SEED, "mentions", "item:page", "entity:person", "p/1", "entity:person/ada")
     assert isinstance(n, Normalised) and n.relation == "mentions"
+
+
+def test_an_entity_end_fits_a_list_naming_a_type_above_it() -> None:
+    below = {"service": frozenset({"microservice"})}
+    assert relations.allowed("entity:microservice", ("entity:service",), below)
+    assert not relations.allowed("entity:service", ("entity:microservice",), below)
+    assert not relations.allowed("entity:microservice", ("entity:service",))
+    # an item list naming a kind spelled as an entity type admits no entity end
+    assert not relations.allowed("entity:microservice", ("item:service",), below)
+    ix = replace(
+        index(
+            [
+                RelationDef(
+                    "runs_on",
+                    direction=("entity:service", "entity:host"),
+                    from_types=("entity:service",),
+                    to_types=("entity:host",),
+                )
+            ]
+        ),
+        subtypes=below,
+    )
+    stated = normalise(ix, "runs_on", "entity:host", "entity:microservice", "h", "m")
+    assert isinstance(stated, Normalised)
+    assert (stated.from_address, stated.to_address, stated.swapped) == ("m", "h", True)
+    assert normalise(ix, "runs_on", "entity:person", "entity:host", "p", "h") == Refusal(
+        "endpoint_type", "from", "entity:person"
+    )
+
+
+def test_an_end_of_the_listed_type_passes_only_as_listed_whether_or_not_it_has_a_subtype() -> None:
+    # `entity:sales_orders` and the alias `entity:deal` fold to Sales Order's keys, yet only
+    # the listed token passes for Sales Order itself, before and after it gets a subtype; a
+    # subtype passes under any spelling that finds it.
+    sales = type_tree.TypeEntry("Sales Order", "accepted", ("deal",))
+    rush = type_tree.TypeEntry("Rush Order", "accepted", parent="Sales Order")
+    listed = ("entity:sales_order",)
+    flat = type_tree.endpoint_subtypes(type_tree.build([sales]))
+    tree = type_tree.endpoint_subtypes(type_tree.build([sales, rush]))
+    for below in (flat, tree):
+        assert relations.allowed("entity:sales_order", listed, below)
+        assert not relations.allowed("entity:sales_orders", listed, below)
+        assert not relations.allowed("entity:deal", listed, below)
+    assert relations.allowed("entity:rush_orders", listed, tree)
+    assert not relations.allowed("entity:rush_orders", listed, flat)
 
 
 def test_an_item_of_unknown_kind_passes_an_item_kind_list_but_not_an_entity_one() -> None:

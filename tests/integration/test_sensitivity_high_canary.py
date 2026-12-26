@@ -19,7 +19,7 @@ import httpx
 import pytest
 
 from tests.integration._eventually import wait_until
-from tests.integration._resources import unique_org
+from tests.integration._resources import from_outside, unique_org
 
 
 def _wait(predicate: Callable[[], bool], *, timeout: float = 20.0) -> None:
@@ -34,27 +34,17 @@ _CANARY_SECRET = "sk-proj-" + uuid.uuid4().hex + uuid.uuid4().hex[:8]
 
 
 def _post(base: str, token: str, op: str, payload: dict) -> httpx.Response:
+    # The bot's token reads one namespace, and what a case writes is from outside Loom.
+    sent = from_outside(op, payload)
     with httpx.Client(base_url=base, timeout=30.0) as c:
-        return c.post(f"/v1/{op}", json=payload, headers={"Authorization": f"Bearer {token}"})
+        return c.post(f"/v1/{op}", json=sent, headers={"Authorization": f"Bearer {token}"})
 
 
 @pytest.fixture(scope="module")
-def token(mint_test_token_module):
-    return mint_test_token_module(
+def token(mint_test_token):
+    return mint_test_token(
         org=ORG, namespaces=[NAMESPACE], roles=["admin", "writer"], subject="canary"
     )
-
-
-@pytest.fixture(scope="module")
-def mint_test_token_module():
-    from server.auth.jwt import mint_token
-
-    def _mint(*, org: str, namespaces: list[str], roles: list[str], subject: str = "test") -> str:
-        return mint_token(
-            subject=subject, org=org, namespaces=namespaces, roles=roles, ttl_seconds=600
-        )
-
-    return _mint
 
 
 def test_a_high_row_is_written_without_an_embedding_row_and_the_gauge_reads_zero(
@@ -243,6 +233,14 @@ def test_payment_and_identity_numbers_are_labelled_on_write(
     got["tags"] = sorted(got.get("tags", []))
     assert {f: v for f, v in got.items() if f not in assigned} == {
         "found": True,
+        "coverage": {
+            "complete": True,
+            "legs": [{"leg": "memory", "state": "searched", "hits": 1}],
+            "sources": [],
+            "withheld": {},
+            "trimmed": {},
+            "summary": "Searched memory.",
+        },
         "unchanged": False,
         "value": value,
         "memory_type": "semantic",

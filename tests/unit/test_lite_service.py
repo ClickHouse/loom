@@ -98,8 +98,45 @@ def _args(action: str, data: Path, port: int = 7777) -> argparse.Namespace:
         stop_on_stdin_close=False,
         apply=False,
         local_llm=None,
+        move=False,
+        to_clickhouse=None,
+        to_postgres=None,
+        forget_deleted_orgs=False,
+        release_source=False,
+        abandon=False,
+        export=False,
+        out=None,
+        orgs=None,
+        namespaces=None,
         follow=True,
     )
+
+
+@pytest.mark.parametrize(
+    ("flags", "named"),
+    [
+        (["--move", "--to-clickhouse", "https://u@ch:8443"], "--move, --to-clickhouse"),
+        (["--move", "--to-postgres", "postgres://h/db"], "--move, --to-postgres"),
+        (
+            ["--export", "--out", "bundle", "--org", "a", "--namespace", "n"],
+            "--export, --out, --org, --namespace",
+        ),
+        (["--restore-cleanup", "--apply"], "--apply, --restore-cleanup"),
+        (["--move", "--release-source"], "--move, --release-source"),
+    ],
+)
+def test_a_service_refuses_the_flags_of_a_run_that_serves_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    home: Path,
+    capsys: pytest.CaptureFixture[str],
+    flags: list[str],
+    named: str,
+) -> None:
+    """A move's, an export's or a cleanup's flags before `service` would install a service
+    that serves and runs none of them."""
+    monkeypatch.setattr(service, "_manager", lambda: pytest.fail("a service was reached"))
+    assert _entrypoint.main(["lite", *flags, "service", "install"]) == 2
+    assert capsys.readouterr().err.strip() == f"Run service without {named}"
 
 
 @pytest.mark.parametrize("entry", ["clickhouse-loom-lite", "loom", "__main__.py"])

@@ -320,15 +320,21 @@ async def test_calls_inside_a_wrapped_component_are_not_declarations():
 
 
 def test_a_typeof_query_is_a_type_reference_not_a_call() -> None:
-    """`ComponentProps<typeof AIAssistedInput>` is no call:
-    read as one it puts false callers on the component; the operand of `typeof` is a
-    uses_type."""
+    """A type query is separate from runtime typeof and a JSX component reference."""
+    from scripts.scip_harness.scip_sites import Sites
+
     lines = [
-        "  nameAIAssistance: ComponentProps<typeof AIAssistedInput>['aiAssistance'];",
-        "    typeof AIAssistedInput",
-        "  return <AIAssistedInput />;",
+        "function render() {",
+        "  type Props = ComponentProps<typeof Button>;",
+        "  const value = typeof Button;",
+        "  return <Button />;",
+        "}",
     ]
-    assert c._ts_typeof_ref(lines, (0, 42, 57)) is True
-    assert c._ts_typeof_ref(lines, (1, 11, 26)) is True
-    assert c._ts_typeof_ref(lines, (2, 10, 25)) is False
-    assert c._ts_typeof_ref(None, (0, 42, 57)) is False
+    sites = Sites(lines, "tsx", 2)
+    owner = ("render", "()")
+    sites.define(_Occ([0, 9, 15]), owner)
+    for row in (1, 2, 3):
+        col = lines[row].index("Button")
+        token = sites.token([row, col, col + 6])
+        assert token is not None
+        assert sites.reference(token, type_ref=False) == ((owner, None) if row == 1 else None)

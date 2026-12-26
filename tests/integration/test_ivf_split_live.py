@@ -119,7 +119,7 @@ async def _serve(org: str, written: Written) -> None:
     with the copy walked before it: every row in the fresh tier."""
     model = get_embedder().model_name
     await index_state.write_method(DOCUMENT_INDEX, org, NS, vi.IVF, actor=ACTOR)
-    await _vector_index.copy_until_ready(org, NS, model=model)
+    await _vector_index.copy_counted(org, NS, model=model)
     matrix = np.stack(
         [_unit_mean([v for uri, v in written.items() if _subject(uri) == s]) for s in SUBJECTS]
     )

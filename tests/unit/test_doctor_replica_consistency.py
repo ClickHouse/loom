@@ -85,6 +85,7 @@ def test_the_skills_table_is_checked_and_its_guarantee_named(
     monkeypatch.setattr(doctor, "_doctor_ch_query", query)
     _, grade, detail = doctor._doctor_replica_consistency_check(SimpleNamespace())
     assert "skills" in asked[0]["tables"]
+    assert "skill_reviews" in asked[0]["tables"]
     assert grade == doctor.WARN and "loom.skills (2 replicas)" in detail
     assert "a skill save's compare-and-set and per-namespace bounds" in detail
 

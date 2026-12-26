@@ -16,6 +16,7 @@ export const NAMESPACE_FIELD_LABELS = {
   requires_approval: "Require approval for viewer (read-only) joins too",
   capture_generation_io: "Record what I search and what I store, for debugging",
   proposal_policy: "Proposals",
+  writer_proposals: "Require proposals from writers",
   memory_protection: "Protected memories",
   coverage_sweep: "Coverage sweep",
   user_corrections: "User corrections",

@@ -23,7 +23,8 @@ per sync interval, counted in this process, however many sources are asked for: 
 turn's share of the sync worker's. A prompt turn mines nothing: the source's next turn
 in the sync worker's pass mines what it wrote, and a workers pod does not count a prompt
 turn as a recent one (`source_sync._turned_lately`), so the next pass to reach the source
-runs that turn.
+runs that turn. A pass's archive import legs share `source_sync.ARCHIVE_PROMPT_LEG_MAX_S`,
+so a marker behind an import still starts within a minute.
 
 The worker stopped, or a marker lost, costs latency only: the request is
 `requested_at` in the source's sync state, which the sync worker's pass serves.
@@ -89,7 +90,11 @@ async def run_once() -> source_sync.PassResult:
     process = _PROCESS
     now = time.monotonic()
     allowed = process.allowance(now)
-    run = source_sync.Pass(budget=source_sync._budget(), left=allowed)
+    run = source_sync.Pass(
+        budget=source_sync._budget(),
+        left=allowed,
+        leg_time=source_sync.LegTime(source_sync.ARCHIVE_PROMPT_LEG_MAX_S),
+    )
     result = source_sync.PassResult()
     process.not_before = {k: at for k, at in process.not_before.items() if at > now}
     # A marker of an org that is not active on this cell stays, for a pass once it is.

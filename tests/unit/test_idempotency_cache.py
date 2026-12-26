@@ -6,13 +6,15 @@ exact scope and body; a changed body under the same key is a conflict; an
 expired row is a miss. A keyed call fails closed: a stored answer that cannot be
 read, or an in-progress claim that cannot be taken, refuses it with a retryable 503
 before the handler runs. A failed write of the answer after the handler is a no-op:
-the write has applied.
+the write has applied. Under the Postgres authority a call that stored no answer gives
+its claim up when its tail settles.
 
 The table is faked as a dict with the row semantics `check` reads.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -22,6 +24,7 @@ from pydantic import BaseModel, Field
 
 import server.core.idempotency as idem
 from server.core.errors import BackendUnavailableError
+from server.core.label_scope import ItemRef
 from server.operations.base import CREDENTIAL
 
 
@@ -83,6 +86,7 @@ async def _store(
         subject=subject,
         row_namespace=row_namespace,
         handler_checks=handler_checks or {},
+        touched_labelled=False,
     )
 
 
@@ -103,6 +107,33 @@ def test_the_row_key_differs_for_every_scope_component() -> None:
 
 def test_the_key_components_cannot_be_shifted_into_each_other() -> None:
     assert _key(org="a\x1fb", subject="c") != _key(org="a", subject="b\x1fc")
+
+
+def test_the_parties_of_a_call_are_a_key_part_no_other_part_spells() -> None:
+    """The parties a call runs through are hashed as one object keyed by claim, a part of
+    its own: one value under two claims is two keys, neither a pin nor a client key whose
+    text is that object makes the key, no party and a blank claim are the key with none,
+    and the order the claims are given in changes nothing."""
+    scope = {"org": "acme", "subject": "alice", "operation": "memory.set"}
+    plain = _key()
+    by_bot = idem.scoped_key("k1", **scope, acting_parties={"act": "sa:ci"})
+    by_caller = idem.scoped_key("k1", **scope, acting_parties={"impersonated_by": "sa:ci"})
+    assert len({plain, by_bot, by_caller}) == 3
+    assert all(len(k) == 64 for k in (by_bot, by_caller))
+
+    spelled = '{"act":"sa:ci"}'
+    assert by_bot != idem.scoped_key("k1", **scope, pinned_user=spelled)
+    for forged in (f"k1{spelled}", f'k1",{spelled}', f'k1", {spelled}'):
+        assert by_bot != idem.scoped_key(forged, **scope)
+
+    for no_party in ({}, None, {"act": ""}):
+        assert idem.scoped_key("k1", **scope, acting_parties=no_party) == plain
+    both = {"impersonated_by": "issuer", "agent_principal": "agent:a"}
+    turned = dict(reversed(both.items()))
+    assert list(both) != list(turned)
+    assert idem.scoped_key("k1", **scope, acting_parties=both) == idem.scoped_key(
+        "k1", **scope, acting_parties=turned
+    )
 
 
 async def test_the_same_caller_and_body_replay_the_stored_answer(table: _Table) -> None:
@@ -139,6 +170,31 @@ async def test_the_stored_answer_returns_the_checks_it_records(
     assert table.rows[_key()]["handler_checks"] == recorded
     got = await idem.check(_key(), idem.hash_body(BODY))
     assert got.hit is not None and got.hit.handler_checks == recorded
+
+
+async def test_the_stored_answer_returns_the_documents_it_served(table: _Table) -> None:
+    """A stored answer keeps each mirrored document its call served, which its replay
+    records again; one that served none reads back none."""
+    served = (ItemRef("acl-" + "1" * 24, "https://docs.example.com/a"),)
+    await idem.store(
+        _key(),
+        idem.hash_body(BODY),
+        "memory.set",
+        200,
+        {"version": 1},
+        org="acme",
+        subject="alice",
+        row_namespace="",
+        handler_checks={},
+        served_namespaces=[served[0].mirror],
+        served_items=served,
+        touched_labelled=False,
+    )
+    got = await idem.check(_key(), idem.hash_body(BODY))
+    assert got.hit is not None and got.hit.served_items == served
+    await _store(_key(k="k2"))
+    got = await idem.check(_key(k="k2"), idem.hash_body(BODY))
+    assert got.hit is not None and got.hit.served_items == ()
 
 
 @pytest.mark.parametrize(
@@ -300,6 +356,78 @@ async def test_a_postgres_that_cannot_answer_refuses_the_call_as_the_store_does(
         await idem.check_owned(owner, "memory.update", idem.hash_body(BODY))
     assert refused.value.status_code == 503 and refused.value.extra["retryable"] is True
     assert refused.value.extra["reason"] == "idempotency_unavailable"
+
+
+class _PgKeys:
+    """`loom.idempotency` under the Postgres authority, as `check_owned` and the release
+    of a claim read and write it: one row a key, with its state and its lease token."""
+
+    def __init__(self) -> None:
+        self.rows: dict[tuple[str, str], dict[str, Any]] = {}
+
+    async def fetchrow(self, sql: str, org: str, key: str) -> dict[str, Any] | None:
+        assert "FROM loom.idempotency" in sql and "FOR UPDATE" in sql
+        return self.rows.get((org, key))
+
+    async def fetchval(self, sql: str, org: str, key: str, *args: Any) -> int | None:
+        """The claim of a key that has no row: `running`, under token 1."""
+        assert sql.startswith("INSERT INTO loom.idempotency")
+        if (org, key) in self.rows:
+            return None
+        claimed = {"request_digest": args[2], "state": "running", "lease_token": 1}
+        self.rows[org, key] = {**claimed, "held": True, "expired": False}
+        return 1
+
+    async def execute(self, sql: str, org: str, key: str, token: int) -> str:
+        """The release: a row still `running` under `token` is deleted."""
+        assert sql.startswith("WITH gone AS (DELETE FROM loom.idempotency")
+        row = self.rows.get((org, key))
+        if row is not None and (row["state"], row["lease_token"]) == ("running", token):
+            del self.rows[org, key]
+        return "UPDATE 0"
+
+
+async def test_a_call_that_stored_no_answer_gives_up_its_claim_under_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority a keyed call claims its key's row. One that stores no
+    answer, as a call that kept a publication proof does, gives the claim up when its
+    tail settles: the same key sent while it runs is in progress, and sent after it is a
+    miss that claims the row again, so the handler runs."""
+    from contextlib import asynccontextmanager
+
+    from server.core import pg, request_tail
+    from tests.unit.cross_replica_fake import in_request
+
+    keys = _PgKeys()
+
+    @asynccontextmanager
+    async def _transaction() -> Any:
+        yield keys
+
+    async def _unfenced(conn: Any, org: str) -> bool:
+        return True
+
+    monkeypatch.setattr(pg, "transaction", _transaction)
+    monkeypatch.setattr(pg, "try_claim_lock", _unfenced)
+    monkeypatch.setattr(pg, "execute", keys.execute)
+    owner = idem.Scope(key=_key(), org="acme", subject="alice")
+    digest = idem.hash_body(BODY)
+    miss = idem.CacheResult(hit=None, conflict=False)
+
+    with in_request() as tail:
+        assert await idem.check_owned(owner, "memory.set", digest) == miss
+        assert [row["state"] for row in keys.rows.values()] == ["running"]
+        with in_request():
+            busy = await idem.check_owned(owner, "memory.set", digest)
+        assert busy.conflict and busy.in_progress
+        await request_tail.settle(tail)  # the answer starts, and nothing was stored
+    assert keys.rows == {}
+    with in_request() as tail:
+        assert await idem.check_owned(owner, "memory.set", digest) == miss
+        await request_tail.settle(tail)
+    assert keys.rows == {}
+    await asyncio.gather(*idem._releases, return_exceptions=True)  # the renewals, cancelled
 
 
 async def test_a_failed_write_never_raises_and_stores_nothing(

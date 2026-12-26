@@ -81,6 +81,16 @@ class OptionSpec:
 
 
 @dataclass(frozen=True, slots=True)
+class NumberedItems:
+    """How a kind addresses the items it numbers within a container (a repository's
+    issues): each address starts with `root` and ends in the item's number, and spells the
+    container lower-cased when `lower_cased`."""
+
+    root: str
+    lower_cased: bool = False
+
+
+@dataclass(frozen=True, slots=True)
 class KindSpec:
     kind: str
     item_types: tuple[str, ...]  # the item types a source is configured with
@@ -150,6 +160,9 @@ class KindSpec:
     # `derive_extra` (`machines.fleet_at`): two builds that derive one item under other
     # rules would each undo the other's links. 0 for none.
     links_gate: int = 0
+    # How its addresses name numbered items, which a tracker binding on Loom's store reads
+    # as its items; None for a kind whose item addresses carry no number.
+    numbered: NumberedItems | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -256,6 +269,7 @@ __all__ = [
     "KindLag",
     "KindSpec",
     "NativeDocument",
+    "NumberedItems",
     "OptionSpec",
     "PRIVATE_ACCESS",
     "Stage",

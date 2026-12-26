@@ -446,6 +446,8 @@ no model is called on the client. The body:
 - `tags` are a capture's (`captureTags` in `lib/session-memory.mjs`: `source:<client>`,
   the scope's and the line of work's), `work:<name>` when the session is bound,
   `source_role:user`, so the server reads the row as said by the person, and `save:<id>`;
+- `wait_for_verdict` is true, so the reply says whether another key already holds the text
+  or a pinned memory refuses it;
 - no `proposed`, `pinned` or `sensitivity`: the server's blacklist, sensitivity check and
   the namespace's review rule decide.
 
@@ -866,7 +868,8 @@ so a token that reads the whole namespace decides it. The queue compares
 version + 1, which an epoch-nanosecond version read as a JSON number does not show.
 `memory.health` reports `conflicted` (`conflicts_ops.conflicted_count`): the count the
 session primer's conflicts line reads, and `total` beside the Review queue's
-`open_conflicts`, cached per read scope for `LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
+`open_conflicts`, cached per read scope, credential and principal set for
+`LOOM_MEMORY_CONFLICTS_COUNT_TTL_S`.
 
 **After the response.** The probe's reads run before the write answers; the mark and
 its audit row run in a task after it (`after_write.schedule`), at most

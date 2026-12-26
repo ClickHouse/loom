@@ -82,7 +82,9 @@ async def test_an_erased_fact_sent_back_as_history_is_in_no_answer_or_step(
             return [h for h in hits if nonce in json.dumps(h)]
 
         await ok(
-            "memory.set", {"agent": "a", "user_id": user, "memory_key": key, "value": fact}, writer
+            "memory.set",
+            {"labels": [], "agent": "a", "user_id": user, "memory_key": key, "value": fact},
+            writer,
         )
         # The control: the fact was stored and its namespace's reader finds it.
         await eventually(found, description="the reader to find the stored fact")

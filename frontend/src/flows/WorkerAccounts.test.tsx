@@ -1,9 +1,10 @@
 // The Sources list's Worker accounts dialog: which profile offers what, what a connect and a
 // disconnect send, the sentence for each answer, and where a worker source is added from.
+// An enrollment's cases say the same of a connection an operator provisions.
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, render, screen, waitFor, within } from "../test/rtl";
-import type { WorkerAccountChoice, WorkerAccountsPage } from "../api/knowledgeSources";
+import type { WorkerAccountChoice, WorkerAccountsPage, WorkerEnrollResult } from "../api/knowledgeSources";
 import { ConfirmViewport } from "../components/ConfirmDialog";
 import { ApiError } from "../lib/errors";
 import { WorkerAccountsDialog } from "./WorkerAccounts";
@@ -11,6 +12,7 @@ import { WorkerAccountsDialog } from "./WorkerAccounts";
 const api = vi.hoisted(() => ({
   listWorkerAccounts: vi.fn(),
   disconnectWorkerAccount: vi.fn(),
+  enrollWorkerAccount: vi.fn(),
   workerCapabilities: vi.fn(),
   previewWorkerSource: vi.fn(),
   registerWorkerSource: vi.fn(),
@@ -20,6 +22,7 @@ const api = vi.hoisted(() => ({
 vi.mock("../api/knowledgeSources", () => ({
   listWorkerAccounts: api.listWorkerAccounts,
   disconnectWorkerAccount: api.disconnectWorkerAccount,
+  enrollWorkerAccount: api.enrollWorkerAccount,
   workerCapabilities: api.workerCapabilities,
   previewWorkerSource: api.previewWorkerSource,
   registerWorkerSource: api.registerWorkerSource,
@@ -29,6 +32,9 @@ vi.mock("../lib/navigation", () => ({ goToConnectionConsent: api.goToConnectionC
 
 const WORKER = "6f1c9a52-3d0e-4c1b-9a7e-2b8f4d5e6a10";
 const digest = (pair: string) => pair.repeat(32);
+// A connection an operator provisions, and the largest generation a store holds.
+const PROVISIONED = "0d2e4f6a-8b1c-4d3e-9f5a-7b6c5d4e3f2a";
+const LARGEST = "9223372036854775807";
 
 function profile(pair: string, over: Partial<WorkerAccountChoice> = {}): WorkerAccountChoice {
   return {
@@ -129,17 +135,165 @@ describe("the Worker accounts dialog", () => {
     expect(api.goToConnectionConsent).not.toHaveBeenCalled();
   });
 
-  it("an operator profile shows the enroll command and no connect", async () => {
-    api.listWorkerAccounts.mockResolvedValue(page([profile("b2", { authorization: "operator" })]));
+  const operator = (pair: string, over: Partial<WorkerAccountChoice> = {}) =>
+    profile(pair, { authorization: "operator", enrollment_configured: true, ...over });
+  const field = async (pair: string, name: string) => within(await row(pair)).getByRole("textbox", { name });
+
+  const enrollButton = async (pair: string) =>
+    within(await row(pair)).getByRole("button", { name: "Enroll connection" });
+
+  /** Type a connection's ID and generation into `pair`'s row. */
+  async function typeInto(pair: string, id: string, generation: string) {
+    for (const [name, text] of Object.entries({ "Connection ID": id, Generation: generation })) {
+      await userEvent.clear(await field(pair, name));
+      await userEvent.type(await field(pair, name), text);
+    }
+  }
+
+  /** Type the two values into `pair`'s row, then press Enroll connection. */
+  async function enroll(pair: string, id: string, generation: string) {
+    await typeInto(pair, id, generation);
+    await userEvent.click(await enrollButton(pair));
+  }
+
+  // Fails when the row still prints the command, offers a connect the start route refuses,
+  // or lets a press send before both values are typed.
+  it("an operator profile takes the connection's ID and generation, and shows no command and no connect", async () => {
+    api.listWorkerAccounts.mockResolvedValue(page([operator("b2")]));
     open();
     const item = await row("b2");
-    expect(item).toHaveTextContent("Your operator provisions this connection. Enroll it with:");
-    expect(item).toHaveTextContent(
-      `loom knowledge source worker-enroll --namespace docs --worker-id ${WORKER} --profile-digest ${digest("b2")} --connection-id <id> --connection-generation <n>`,
-    );
-    expect(within(item).getByRole("button", { name: "Copy the enroll command" })).toBeInTheDocument();
+    expect(item).toHaveTextContent("Your operator provisions this connection and gives you its ID and generation.");
+    const button = within(item).getByRole("button", { name: "Enroll connection" });
+    expect(button).toBeDisabled();
+    await userEvent.type(await field("b2", "Connection ID"), PROVISIONED);
+    expect(button).toBeDisabled();
+    await userEvent.type(await field("b2", "Generation"), "1");
+    expect(button).toBeEnabled();
+    // The browser offers neither value again on another visit.
+    for (const name of ["Connection ID", "Generation"]) {
+      expect(await field("b2", name)).toHaveAttribute("autocomplete", "off");
+    }
+    expect(item).not.toHaveTextContent("worker-enroll");
+    expect(within(item).queryByRole("button", { name: "Copy the enroll command" })).toBeNull();
     expect(within(item).queryByRole("button", { name: "Connect my account" })).toBeNull();
     expect(within(item).queryByRole("button", { name: "Disconnect" })).toBeNull();
+    expect(api.enrollWorkerAccount).not.toHaveBeenCalled();
+  });
+
+  // Fails when the generation passes through a number, which rounds one above 2^53, when
+  // the ID is sent with the spaces typed around it, when values typed into one row show in
+  // another, when another profile than the typed row's is named, or when the page is not
+  // read again after the account is connected.
+  it("an enrollment sends the row's profile and the typed values as text", async () => {
+    api.listWorkerAccounts
+      .mockResolvedValueOnce(page([operator("a1"), operator("b2")]))
+      .mockResolvedValue(page([operator("a1"), operator("b2", { account_linked: true, connection_id: PROVISIONED })]));
+    api.enrollWorkerAccount.mockResolvedValue({ status: "ok" });
+    open();
+    await typeInto("b2", `  ${PROVISIONED} `, LARGEST);
+    expect(await field("a1", "Connection ID")).toHaveValue("");
+    expect(await field("a1", "Generation")).toHaveValue("");
+    expect(await enrollButton("a1")).toBeDisabled();
+    await userEvent.click(await enrollButton("b2"));
+    expect(await screen.findByText("Your account is connected.")).toHaveAttribute("aria-live", "polite");
+    expect(api.enrollWorkerAccount.mock.calls).toEqual([
+      [
+        "acme",
+        "docs",
+        { workerId: WORKER, profileDigest: digest("b2"), connectionId: PROVISIONED, connectionGeneration: LARGEST },
+      ],
+    ]);
+    await waitFor(() => expect(api.listWorkerAccounts).toHaveBeenCalledTimes(2));
+    expect(await within(await row("b2")).findByText("Connected")).toBeInTheDocument();
+  });
+
+  // Fails when a press during an unanswered enrollment sends it a second time, or when a
+  // row takes a value or another change meanwhile.
+  it("an unanswered enrollment takes no second press, and no row takes a value or a change", async () => {
+    api.listWorkerAccounts.mockResolvedValue(
+      page([operator("a1"), operator("b2"), profile("c3", { account_linked: true })]),
+    );
+    let answer: (out: WorkerEnrollResult) => void = () => {};
+    api.enrollWorkerAccount.mockReturnValue(
+      new Promise<WorkerEnrollResult>((resolve) => {
+        answer = resolve;
+      }),
+    );
+    open();
+    await typeInto("b2", PROVISIONED, "7");
+    const button = await enrollButton("b2");
+    await userEvent.click(button);
+    expect(button).toBeDisabled();
+    for (const pair of ["a1", "b2"]) {
+      expect(await field(pair, "Connection ID")).toBeDisabled();
+      expect(await field(pair, "Generation")).toBeDisabled();
+    }
+    expect(within(await row("c3")).getByRole("button", { name: "Disconnect" })).toBeDisabled();
+    await userEvent.click(button);
+    answer({ status: "ok" });
+    expect(await screen.findByText("Your account is connected.")).toBeInTheDocument();
+    expect(api.enrollWorkerAccount).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a value the server's input model refuses is sent, or is refused without
+  // saying which field is wrong.
+  it("a malformed ID or generation is said under its field and not sent", async () => {
+    api.listWorkerAccounts.mockResolvedValue(page([operator("b2")]));
+    open();
+    await enroll("b2", "6f1c9a52", "1");
+    expect(await field("b2", "Connection ID")).toHaveAccessibleDescription(
+      "A connection ID looks like 6f1c9a52-3d0e-4c1b-9a7e-2b8f4d5e6a10.",
+    );
+    expect(await field("b2", "Connection ID")).toHaveAttribute("aria-invalid", "true");
+    expect(await field("b2", "Generation")).not.toHaveAttribute("aria-invalid");
+    for (const generation of ["0", "1.5", "-1", "1e3", "12345678901234567890"]) {
+      await enroll("b2", PROVISIONED, generation);
+      expect(await field("b2", "Generation")).toHaveAccessibleDescription("A generation is a whole number from 1.");
+      expect(await field("b2", "Connection ID")).not.toHaveAttribute("aria-invalid");
+    }
+    expect(api.enrollWorkerAccount).not.toHaveBeenCalled();
+  });
+
+  // Fails when a refusal reads as success, guesses which check refused, clears what the
+  // person typed, reads the page again, or sends the enrollment a second time.
+  it.each([
+    ["denied", "This connection cannot be enrolled here. Check the ID and the generation with your operator."],
+    ["overloaded", "An enrollment is still running or the worker is busy: try again in a moment."],
+    ["timeout", "The source worker did not answer in time"],
+    ["unavailable", "This profile cannot enroll accounts now."],
+    [new ApiError({ status: 404 }), "Enrolling is not available on this deployment yet."],
+    [new ApiError({ status: 503, message: "the store did not answer" }), "the store did not answer"],
+  ])("each refused enrollment is worded and keeps what was typed: %s", async (answer, words) => {
+    api.listWorkerAccounts.mockResolvedValue(page([operator("b2")]));
+    // A status the server answers, or a request that fails.
+    if (typeof answer === "string") api.enrollWorkerAccount.mockResolvedValue({ status: answer });
+    else api.enrollWorkerAccount.mockRejectedValue(answer);
+    open();
+    await enroll("b2", PROVISIONED, "7");
+    const said = await screen.findByText(words, { exact: false });
+    expect(said).toHaveAttribute("aria-live", "polite");
+    expect(screen.queryByText("Your account is connected.")).toBeNull();
+    expect(await field("b2", "Connection ID")).toHaveValue(PROVISIONED);
+    expect(await field("b2", "Generation")).toHaveValue("7");
+    expect(within(await row("b2")).getByText("Not connected")).toBeInTheDocument();
+    expect(api.enrollWorkerAccount).toHaveBeenCalledTimes(1);
+    expect(api.listWorkerAccounts).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a worker that enrolls no account takes values the server answers
+  // `unavailable` to, or when a server that sends no such field offers no way to enroll.
+  it("a worker that cannot enroll says so and takes no value, and a server that does not say shows the fields", async () => {
+    api.listWorkerAccounts.mockResolvedValue(
+      page([operator("b2", { enrollment_configured: false }), profile("d4", { authorization: "operator" })]),
+    );
+    open();
+    const off = await row("b2");
+    expect(off).toHaveTextContent("This worker cannot enroll accounts now. Ask your operator.");
+    expect(within(off).queryByRole("textbox")).toBeNull();
+    expect(within(off).queryByRole("button", { name: "Enroll connection" })).toBeNull();
+    expect(await field("d4", "Connection ID")).toBeInTheDocument();
+    expect(await field("d4", "Generation")).toBeInTheDocument();
+    expect(await row("d4")).not.toHaveTextContent("This worker cannot enroll accounts now.");
   });
 
   // Fails when the confirm leaves out what happens to the copies, or a cancel disconnects.

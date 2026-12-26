@@ -634,10 +634,23 @@ _HOLDERS: TtlCache[tuple[str, str], list[str]] = TtlCache(
     REPORT_CACHE_S, name="knowledge.unresolved_holders", maxsize=256
 )
 _HOLDER_READS: SingleFlight[tuple[str, str], list[str]] = SingleFlight()
-# (org, namespace, sources, readable namespaces, samples, complete, check time): a report's
-# cache key. Reach and the worker's cursor are read before the report, so callers with
-# different reach never share an answer and no report states a cursor newer than its counts.
-type _ReportKey = tuple[str, str, tuple[str, ...], tuple[str, ...], int, bool, datetime | None]
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ReportKey:
+    """A report's cache key. Reach and the worker's cursor are read before the report, so
+    callers with different reach never share an answer and no report states a cursor newer
+    than its counts."""
+
+    org: str
+    namespace: str
+    sources: tuple[str, ...]
+    readable: tuple[str, ...]  # the namespace and the holders the caller reads
+    samples: int
+    complete: bool  # the worker's first walk of the namespace is done
+    lap: datetime | None  # when its recheck rotation last ended a lap
+
+
 type _Reports = dict[str, KnowledgeSourceUnresolved]  # source name -> its report
 # not a setting: a memory bound on the reports the minute keeps, by about the bytes their
 # groups and samples hold; a miss only reads again
@@ -679,9 +692,16 @@ async def fill_unresolved(
     cur: Cursor[dict[str, Any]] = Cursor(cursor_key(org, namespace), {}, namespace=CURSOR_NS)
     readable, state = await asyncio.gather(_readable(org, namespace), cur.read())
     samples = int(settings.knowledge_unresolved_samples_max)
-    reports = await _reports(
-        (org, namespace, names, tuple(readable), samples, walked(state), lapped_at(state))
+    key = _ReportKey(
+        org=org,
+        namespace=namespace,
+        sources=names,
+        readable=tuple(readable),
+        samples=samples,
+        complete=walked(state),
+        lap=lapped_at(state),
     )
+    reports = await _reports(key)
     for s, entry in zip(found, entries, strict=True):
         if s.access == NAMESPACE_ACCESS:
             entry.unresolved = reports[s.name]
@@ -735,15 +755,21 @@ async def _reports(key: _ReportKey) -> _Reports:
 async def _read_reports(key: _ReportKey) -> tuple[int, _Reports]:
     """Each source's report of `key` from one `store.report`, kept with about the bytes it
     holds; zeros for a source with no check rows."""
-    org, namespace, names, readable, samples, complete, lap = key
     started = time.monotonic()
     rows = await store.report(
-        org, namespace, names, readable, samples=samples, groups=REPORT_GROUPS
+        key.org,
+        key.namespace,
+        key.sources,
+        key.readable,
+        samples=key.samples,
+        groups=REPORT_GROUPS,
     )
     by_source: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         by_source[str(row["source_name"])].append(row)
-    reports = {name: _report(by_source.get(name, []), complete, lap) for name in names}
+    reports = {
+        name: _report(by_source.get(name, []), key.complete, key.lap) for name in key.sources
+    }
     weight = sum(
         _GROUP_BYTES + sum(_SAMPLE_BYTES + len(a) for a in g.samples)
         for r in reports.values()

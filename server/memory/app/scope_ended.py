@@ -10,8 +10,10 @@ inside the scope has not ended. A row written with no session (`-`) and no `line
 names no lineage and never ends. A branch row ends when a pull request from its branch
 merged at or after the row was written, as the code namespace's PR history records it
 (only a PR whose head branch is in the repository itself), and only a code namespace the
-caller may read is asked: a branch of any other reads as never merged. Ending changes how
-a row is served and labelled, never its content or history.
+caller may read is asked: a branch of any other reads as never merged. Its branch is the
+one its label quotes, in every read that decides it (`fact_scope.branch_tag`, which
+`_labelled_pair` and the statements' `branch_tag_sql` follow). Ending changes how a row
+is served and labelled, never its content or history.
 
 `branch_merged_at` is the only read an automatic surface makes (through the request's
 line, `serve_line.current_serve_line`). The explicit reads label what ended:
@@ -212,9 +214,10 @@ async def mark_ended(
     """Set `fact_scope_ended` on each session or branch item (search hits of `namespace`
     unless they name their own, or entries of its list) that is off `line` and has
     ended, and on a search hit the label that says so: `(session ended)`, `(branch <b>
-    merged)`, or for a session that has not ended its day and goal. Whether it set a
-    label. Reads nothing when no such item is off the line; at most one runs read per
-    namespace and one merge read per code namespace."""
+    merged)` for the branch `<b>` whose merge was read (`_labelled_pair`), or for a
+    session that has not ended its day and goal. Whether it set a label. Reads nothing
+    when no such item is off the line; at most one runs read per namespace and one merge
+    read per code namespace."""
     sessions: dict[str, dict[str, list[tuple[Any, str]]]] = {}  # ns -> lineage -> items
     branches: dict[str, list[tuple[Any, tuple[str, str], datetime | None]]] = {}  # ns -> items
     for item in items:
@@ -228,7 +231,7 @@ async def mark_ended(
             lineage = fact_scope.lineage_of(tags, session)
             sessions.setdefault(ns, {}).setdefault(lineage, []).append((item, session))
         else:
-            branches.setdefault(ns, []).append((item, _branch_pair(tags), created_at))
+            branches.setdefault(ns, []).append((item, _labelled_pair(tags), created_at))
     labelled = False
     try:
         now = naive_utc_now()
@@ -330,7 +333,7 @@ async def scoped_ended(org: str, namespace: str, since: datetime) -> ScopedEnded
             if fact_scope.fact_scope_of(r.tags) == "session":
                 lineages.setdefault(r.lineage, set()).add(r.session)
             else:
-                pairs.add(_branch_pair(r.tags))
+                pairs.add(_labelled_pair(r.tags))
         runs = await _lineage_runs(org, namespace, lineages)
         merges = await _merges(org, namespace, pairs)
     except Exception as e:  # noqa: BLE001 — an unread count leaves the startup pack whole
@@ -344,14 +347,17 @@ async def scoped_ended(org: str, namespace: str, since: datetime) -> ScopedEnded
             at = ends[r.lineage]
             done = at is not None and since <= at
         else:
-            at = merges.get(_branch_pair(r.tags))
+            at = merges.get(_labelled_pair(r.tags))
             done = at is not None and since <= at and r.created_at <= at
         if done:
             ended.append(r.memory_key)
     return ScopedEnded(count=len(ended), keys=list(dict.fromkeys(ended))[:_KEYS_SHOWN])
 
 
-def _branch_pair(tags: Sequence[str]) -> tuple[str, str]:
-    """(repo tag, branch tag) of a branch row."""
-    _, repo, branch, *_ = fact_scope.scope_key(tags, "")
-    return fact_scope.REPO_PREFIX + repo, fact_scope.BRANCH_PREFIX + branch
+def _labelled_pair(tags: Sequence[str]) -> tuple[str, str]:
+    """(repo tag, branch tag) whose merge ends a branch row: its first `repo:` tag, and
+    the `branch:` tag a label quotes (`fact_scope.branch_tag`), as `ended_filter`'s
+    statement reads them. A tag with no value is the prefix alone, which names nothing
+    to look up (`_merges`)."""
+    repo = fact_scope.tag_value(tags, fact_scope.REPO_PREFIX)
+    return fact_scope.REPO_PREFIX + repo, fact_scope.branch_tag(tags) or fact_scope.BRANCH_PREFIX

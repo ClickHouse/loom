@@ -278,7 +278,8 @@ async def pi_write(
                 return False, f"update {up.code}: {up.error}", False
             verdicts[f"update:{up.data.get('conflict_verdict') or 'none'}"] += 1
             return True, "", True
-    r = await client.call("memory.set", body, timeout_s=120.0)
+    # Waits for the verdict counted here and for the vector the next dry run judges against.
+    r = await client.call("memory.set", {**body, "wait_for_verdict": True}, timeout_s=120.0)
     if not r.ok:
         return False, f"{r.code}: {r.error}", False
     verdicts[f"set:{r.data.get('conflict_verdict') or 'none'}"] += 1

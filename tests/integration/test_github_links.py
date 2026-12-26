@@ -27,9 +27,9 @@ from uuid import uuid4
 
 import pytest
 
-from server.auth import machines
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
+from server.core import instances
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.models_links import LinksRequest
@@ -76,8 +76,8 @@ def gate_open(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(item_links_write, "may_hold_rows", opened)
     monkeypatch.setattr(item_links_read, "fleet_at_cached", opened)
     monkeypatch.setattr(links_expand, "fleet_at_cached", opened)
-    monkeypatch.setattr(source_profile.machines, "fleet_state_cached", opened)
-    monkeypatch.setattr(machines, "fleet_state", opened)
+    monkeypatch.setattr(source_profile.instances, "fleet_state_cached", opened)
+    monkeypatch.setattr(instances, "fleet_state", opened)
 
 
 def _caller(org: str, subject: str, role: Role) -> AuthInfo:

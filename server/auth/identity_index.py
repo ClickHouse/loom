@@ -171,16 +171,18 @@ async def named(org: str, email: str) -> bool:
 async def holds_registry_rows(org: str) -> bool:
     """Whether `org`'s loom.namespaces holds any row, active or not. A release and a delete
     keep an account's row, so an org with one is past its first account even with none
-    active."""
-    from server.core.ch import get_client
+    active. A decision statement: JIT admits a sign-in as the owner of an org it answers
+    False for."""
+    from server.core.ch import decision_reads, get_client
 
     if pg.enabled():
         return await pg_registry.matches("org = $1", org)
     # Any version of a row will do, so no FINAL.
-    row = await get_client().query_one(
-        "SELECT 1 AS x FROM loom.namespaces WHERE org = {org:String} LIMIT 1",
-        params={"org": org},
-    )
+    with decision_reads():
+        row = await get_client().query_one(
+            "SELECT 1 AS x FROM loom.namespaces WHERE org = {org:String} LIMIT 1",
+            params={"org": org},
+        )
     return row is not None
 
 

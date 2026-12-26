@@ -1,21 +1,22 @@
 """The `ivf` method of a document namespace, on a real ClickHouse (and Postgres under the
 Postgres authority) and through the server: a namespace whose `method` row says `ivf`
-has its coded copy completed by the build's turns, run in the test's process. Below the
-scan threshold it is `ready` as one cluster, and its searches read the whole copy and
+has its coded copy, which its writes fill, clustered by the build's turns, run in the
+test's process. Below the scan threshold it is `ready` as one cluster, and its searches
+read the whole copy and
 return the rows the exact scan returns. Past it the copy is clustered, checked and
 served: a search reads the clusters nearest its query, finds the rows the exact scan
 ranks, finds a chunk written since in the fresh tier, names the probes the threshold
 cut, and answers no other principal; a user erasure deletes every centroid of the
 namespace, and the clusters train again from the rows left.
 
-A defect these fail on: a build that leaves a chunk out of the copy, drops a chunk's
-label columns, or never writes `ready`; a search of a complete copy that does not read
-it, or that returns other rows than the scan; a clustered build that never serves, a
-clustered read below the recall floor, one that misses a row written after the
-training, one whose cut probes the answer does not name, one that answers another org
-or a caller with no role on the namespace; an erasure after which an erased row is
-returned, a centroid is left or the clusters are not trained again; and a status with no `ivf` block, or
-one that does not say why the copy is read whole.
+A defect these fail on: a write that leaves a chunk out of the copy, a copy that drops a
+chunk's label columns, or a build that never writes `ready`; a search of a copy read
+whole that does not read it, or that returns other rows than the scan; a clustered
+build that never serves, a clustered read below the recall floor, one that misses a row
+written after the training, one whose cut probes the answer does not name, one that
+answers another org or a caller with no role on the namespace; an erasure after which an
+erased row is returned, a centroid is left or the clusters are not trained again; and a
+status with no `ivf` block, or one that does not say why the copy is read whole.
 
 The test writes the method row `knowledge.vector_search_set` writes for `ivf` through
 the state module. The clustered case sets the scan threshold and the rows a
@@ -43,6 +44,7 @@ from server.settings import settings
 from tests.integration import _in_process, _vector_index
 from tests.integration._eventually import eventually, overrides_adopted
 from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._vector_search import whole_scope
 
 NS = "docs"
 SUBJECTS = ("otters", "herons", "badgers", "lynxes", "marmots", "ibises", "tapirs", "gannets")
@@ -85,13 +87,6 @@ _USER_COPY_ROWS = (
     "SELECT count() AS n FROM loom.chunk_ivf "
     "WHERE org = {org:String} AND namespace = {ns:String} AND user_id = {uid:String}"
 )
-
-
-def _whole(status: dict[str, Any]) -> dict[str, Any]:
-    """The documents class's whole-namespace scope in a status answer."""
-    [docs] = [c for c in status["classes"] if c["vector_class"] == "documents"]
-    [scope] = [s for s in docs["scopes"] if s["scope"] == ""]
-    return scope
 
 
 def _documents() -> list[dict[str, str]]:
@@ -144,7 +139,7 @@ async def test_an_ivf_namespace_below_the_threshold_reads_its_whole_copy(
     assert chunks and [{**r, "cid": 0, "set_id": 0} for r in chunks] == copied
 
     status = await op("knowledge.vector_search_status")
-    scope = _whole(status)
+    scope = whole_scope(status)
     assert (scope["configured"], scope["serving"], scope["ivf"] is None) == (vi.IVF, vi.IVF, False)
     assert (scope["generation"], scope["clusters"], scope["phase"]) == (0, None, vi.READY), scope
     assert scope["reason"] == "one_cluster", scope
@@ -277,7 +272,7 @@ async def test_a_clustered_ivf_namespace_serves_through_its_clusters(
     # every row moved out of the fresh tier into one of ten clusters
     assert (spread["fresh"], spread["n"], spread["clusters"]) == (0, total, TOPICS), spread
 
-    scope = _whole(await op("knowledge.vector_search_status"))
+    scope = whole_scope(await op("knowledge.vector_search_status"))
     assert (scope["generation"], scope["clusters"], scope["phase"]) == (1, TOPICS, vi.READY)
     assert scope["recall"] >= vi.RECALL_FLOOR_METHOD, scope
     block = scope["ivf"]
@@ -339,11 +334,11 @@ async def test_a_clustered_ivf_namespace_serves_through_its_clusters(
             left = await ch.query_one(_USER_COPY_ROWS, {**params, "uid": ERASED_USER})
             assert int(left["n"]) == 0
             assert await ch.query_all(_GENERATIONS, params) == []
-        assert _whole(await op("knowledge.vector_search_status"))["generation"] == 0
+        assert whole_scope(await op("knowledge.vector_search_status"))["generation"] == 0
         async with _in_process.stores() as ch:
             await _vector_index.ivf_until_ready(org, NS)
             assert [r["generation"] for r in await ch.query_all(_GENERATIONS, params)] == [2]
-        assert _whole(await op("knowledge.vector_search_status"))["generation"] == 2
+        assert whole_scope(await op("knowledge.vector_search_status"))["generation"] == 2
 
         gone = {e["source_uri"] for e in erased}
         for entry in erased[:5]:

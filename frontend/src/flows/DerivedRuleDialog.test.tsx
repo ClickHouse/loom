@@ -133,8 +133,10 @@ describe("DerivedRuleDialog", () => {
     expect(add).toBeDisabled();
   });
 
-  it("edits a stored rule under its name, keeping its description and status", async () => {
-    open(STORED);
+  // Fails if an edit is saved over a rule changed since it was listed.
+  it("edits a stored rule under its name, keeping its description and status, over its digest", async () => {
+    const sha256 = "a".repeat(64);
+    open({ ...STORED, sha256 });
     expect(screen.queryByLabelText("Name")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Remove step 2" }));
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -143,8 +145,33 @@ describe("DerivedRuleDialog", () => {
         expect.objectContaining(scope),
         "fix_scope",
         { path: [{ relation: "fixes", direction: "out", optional: false }], project: "component" },
-        { description: "Issues a change reaches.", status: "accepted" },
+        { description: "Issues a change reaches.", status: "accepted", sha256 },
       ),
+    );
+  });
+
+  // Fails if a rule changed since it was listed is not read again: each retry would send the
+  // same digest and be refused.
+  it("re-reads the rules and says who changed one an edit was refused over", async () => {
+    vi.mocked(api.registerDerivedRule).mockRejectedValueOnce(
+      new ApiError({
+        status: 409,
+        message: "changed",
+        detail: {
+          reason: "ontology_entry_moved",
+          current_sha256: "b".repeat(64),
+          changed_by: "lee@example.com",
+          changed_at: "2026-11-03T09:00:00Z",
+        },
+      }),
+    );
+    const { closed, saved } = open({ ...STORED, sha256: "a".repeat(64) });
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(toast).toHaveBeenCalledWith(
+      expect.stringMatching(/^lee@example\.com changed fix_scope .+, after this list was read; try again/),
+      "info",
     );
   });
 

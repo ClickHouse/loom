@@ -1,10 +1,10 @@
-"""MCP serves none of an org's administration: no op that changes how the org's people
-sign in, which token issuers or mail domains it trusts or who a person is, none of those
-settings' reads, no setting of the whole org, and neither its accounts nor its repair
-queue. Each is hidden, refused by `loom_op` and by its tool name, on no listing, and still
-served over HTTP. Every op that declares the org admin's role or above, and every op of
-the `org`, `person` and `instance` groups whatever role it declares, is hidden from MCP,
-or reviewed below with why an agent calls it."""
+"""MCP serves none of an org's administration: no op that changes how the org's people sign
+in, which token issuers, mail domains or directory it trusts or who a person is, none of
+those settings' reads, no setting of the whole org, and neither its accounts nor its
+repair queue. Each is hidden, refused by `loom_op` and by its tool name, on no listing,
+and still served over HTTP. Every op that declares the org admin's role or above, and
+every op of the `org`, `person` and `instance` groups whatever role it declares, is
+hidden from MCP, or reviewed below with why an agent calls it."""
 
 from __future__ import annotations
 
@@ -31,8 +31,9 @@ from tests.unit.nesting_transports import probe
 from tests.unit.test_mcp_credential_ops_hidden import _never_run, _on_mcp
 
 # The org's admins, its sign-in connection and SCIM token, its token issuers, its mail
-# domains, a person's email aliases, the org's default retention, extraction rules and
-# model-call switch, its accounts, and its repair queue of failed projections.
+# domains, its identity source, a person's email aliases, the org's default retention,
+# extraction rules and model-call switch, its accounts, and its repair queue of failed
+# projections.
 ORG_ADMINISTRATION: tuple[str, ...] = (
     "admin.users",
     "extraction_policy.clear",
@@ -46,11 +47,13 @@ ORG_ADMINISTRATION: tuple[str, ...] = (
     "org.domain.list",
     "org.domain.remove",
     "org.domain.verify",
+    "org.identity_source",
     "org.issuers.delete",
     "org.issuers.get",
     "org.issuers.set",
     "org.scim.issue",
     "org.scim.revoke",
+    "org.set_identity_source",
     "org.set_model_calls",
     "org.set_retention",
     "org.sso.delete",

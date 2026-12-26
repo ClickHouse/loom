@@ -151,7 +151,7 @@ async def create_snapshot(
     replicated: bool = False,
 ) -> UUID:
     """Create a full-row source copy with a stable, one-based paging ordinal; an empty one
-    for a table whose twin is published empty (`EMPTY_TWIN_TABLES`).
+    for a table whose twin carries no live row (`EMPTY_TWIN_TABLES`).
 
     The coordinator journals the returned UUID only after this returns. If the
     query fails, the owned partial copy must be explicitly discarded and rebuilt.
@@ -177,7 +177,7 @@ async def create_snapshot(
     selected = _source_selection(names, schema)
     projection = f"SELECT row_number() OVER () AS {_ORDINAL}, {columns} FROM ({selected})"
     # Replicated databases require separate creation and population of replicated tables.
-    # A table whose twin is published empty copies no row.
+    # A table whose twin carries no live row copies none.
     filled = names.table not in EMPTY_TWIN_TABLES
     populate = "AS" if filled and not replicated else "EMPTY AS"
     await client.execute(

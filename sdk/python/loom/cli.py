@@ -3,7 +3,7 @@ copy-rule | proposals | review | history | corrections | reports | worklist | ho
 compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
 agent-use | rename-plan | lookup | suites | definitions | ontology | facts | learnings |
 stewardship | tasks | git-hook | session | runs | guardrails | why | pr | catch-up |
-questions | parity`:
+questions | parity | scip-upload`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -274,6 +274,7 @@ from loom import (
     cli_reports,
     cli_review,
     cli_runs,
+    cli_scip_upload,
     cli_secrets,
     cli_session,
     cli_skill,
@@ -349,6 +350,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("catch-up", cli_catch_up),
     ("questions", cli_questions),
     ("parity", cli_parity),
+    ("scip-upload", cli_scip_upload),
 )
 # Families that read their server from their own flags and are handed none: a parity
 # replay goes only to a server it was named, so no stored session is read for it.
@@ -597,19 +599,32 @@ async def _token(args: argparse.Namespace) -> Any:
             saves_to=saves_to,
             toolset=args.toolset,
             personal=args.personal,
+            live_accounts=False if args.no_live_accounts else None,
         )
     finally:
         await agent.close()
 
 
-# A minted token stands, and is shown once, whatever the server did with `--toolset`.
-_TOKEN_THEN = "the token was made without it; add ?toolset=<name> to the MCP URL above"
+# A minted token stands, and is shown once, whatever the server did with `--toolset` or
+# with a personal token's live accounts: what each field missing means for it.
+_TOKEN_THEN = {
+    "toolset": "add ?toolset=<name> to the MCP URL above",
+    "live_accounts": "it searches no connected account live; make another once the server "
+    "is upgraded",
+}
+
+
+def _token_then(fields: tuple[str, ...]) -> str:
+    """What a token minted without `fields` means, after the line that names them."""
+    made = f"the token was made without {'them' if len(fields) > 1 else 'it'}"
+    return "; ".join([made, *(_TOKEN_THEN[f] for f in fields)])
 
 
 def _run_token(args: argparse.Namespace) -> int:
-    """`loom token`: the answer as JSON. A token minted without `--toolset` is printed all
-    the same, before the line that says so; a `--personal` mint refused for how its
-    caller signed in says which credential it needs."""
+    """`loom token`: the answer as JSON. A token minted without `--toolset`, or a
+    `--personal` one without live accounts, is printed all the same, before the line that
+    says so; a `--personal` mint refused for how its caller signed in says which
+    credential it needs."""
     try:
         answer = asyncio.run(_token(args))
     except NotAppliedError as e:
@@ -617,7 +632,7 @@ def _run_token(args: argparse.Namespace) -> int:
             raise
         print(json.dumps(e.answer, indent=2, default=str))
         sys.stdout.flush()
-        print(cli_output.not_applied_line(e.fields, _TOKEN_THEN), file=sys.stderr)
+        print(cli_output.not_applied_line(e.fields, _token_then(e.fields)), file=sys.stderr)
         return 1
     except AuthInsufficient as e:
         if e.detail.get("reason") != "sign_in_required":
@@ -889,6 +904,12 @@ def _token_parser(sub: Any) -> None:
         "--personal",
         action="store_true",
         help="a My coding agent token that acts as you; needs the session `loom login` stores",
+    )
+    create.add_argument(
+        "--no-live-accounts",
+        action="store_true",
+        help="with --personal: the token never searches your connected accounts live as you "
+        "(default: it does)",
     )
     actions.add_parser("list", parents=[common], help="the tokens you made")
     revoke = actions.add_parser("revoke", parents=[common], help="end a token now")
@@ -1382,11 +1403,13 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Refuse, before the command runs, what the parser alone cannot."""
     if args.cmd == "login" and args.org == "":
         parser.error("--org needs an org")
-    if args.cmd == "login" and args.wait is not None:
-        if not args.org:
-            parser.error("--wait applies only with --org")
+    if args.cmd == "login" and args.wait is not None and not args.org:
+        parser.error("--wait applies only with --org")
+    if args.cmd in ("login", "scip-upload") and args.wait is not None:
         if not math.isfinite(args.wait) or args.wait < 0:
             parser.error("--wait is a number of seconds, 0 or more")
+    if args.cmd == "token" and getattr(args, "no_live_accounts", False) and not args.personal:
+        parser.error("--no-live-accounts applies only with --personal")
     if args.cmd != "call":
         return
     if args.list and (args.fields or args.data is not None):

@@ -211,6 +211,57 @@ def test_the_merge_keeps_the_legs_order_and_limit(mode: str) -> None:
     ]
 
 
+def _ranked(key: str, distance: float, value_distance: float) -> dict[str, Any]:
+    return {**_row(key, 1, distance, 0.5), "value_distance": value_distance}
+
+
+@pytest.mark.parametrize(
+    ("keyed_rows", "page"), [(2, ["near", "new"]), (1, ["near", "new"])], ids=["keyed", "fell"]
+)
+async def test_the_gap_leg_merges_into_the_graphs_keys_as_into_the_scan(
+    keyed_rows: int, page: list[str]
+) -> None:
+    """The gap leg runs once beside the fact leg, whichever statement serves it: the keys
+    a graph proposed, or the scan when a short page of them falls to it. Both order by the
+    value distance, so the merge cuts the same page from either."""
+    from server.core.vectors.index import domain as vi
+    from server.knowledge.app.vector_index_read import LegPlan
+    from server.memory.app.retrieval import memory_vector_leg
+
+    rows = {
+        "graph": [_ranked("near", 0.2, 0.2), _ranked("by_key", 0.1, 0.6)][:keyed_rows],
+        "scan": [_ranked("near", 0.2, 0.2), _ranked("far", 0.5, 0.5)],
+        "gap": [_ranked("new", 0.3, 0.3)],
+    }
+    asked: list[str] = []
+
+    class _CH:
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[Any]:
+            asked.append(sql)
+            return [dict(r) for r in rows[sql]]
+
+    async def plan() -> memory_vector_leg.MemoryLegPlan:
+        leg = LegPlan("n", "hnsw", count=vi.CANDIDATE_FLOOR)
+        return memory_vector_leg.MemoryLegPlan(leg, "codes_first", (("a", "u", "-", "k"),), True)
+
+    async def keyed_sql() -> str:
+        return "graph"
+
+    q = _query(gap_leg.overlay((), {}), "semantic", True)
+    got = await search._fact_rows_task(
+        _CH(),  # type: ignore[arg-type]
+        q,
+        {"internal_limit": 2},
+        "scan",
+        ("gap", None),  # type: ignore[arg-type]
+        plan=plan,
+        keyed_sql=keyed_sql,
+    )
+    assert asked.count("gap") == 1
+    assert ("scan" in asked) is (keyed_rows == 1)
+    assert [r["memory_key"] for r in got] == page
+
+
 @pytest.mark.parametrize("key_axis", [False, True])
 def test_a_documents_content_goes_in_the_tables_and_not_in_the_statement(key_axis: bool) -> None:
     """ClickHouse writes a statement's parameters into its text in system.query_log and

@@ -45,6 +45,19 @@ def test_digit_sum_from_the_stated_number() -> None:
     assert verify_digit_sum("C) 31 — no contact number in memory", q).changed is False
 
 
+def test_a_digit_count_that_is_no_ascii_number_asks_for_no_sum() -> None:
+    """Fails when the count is read with `str.isdigit` alone, which passes digits `int`
+    refuses: the question would raise where any other count that is no number leaves the
+    answer as the reader wrote it."""
+    q = _q(
+        "What is the sum of the last \u00b2 digits of the contact number for the farmer?",
+        "A) 33\nB) 30\nC) 31\nD) 36",
+    )
+    a = "C) 31 — the farmer is Mason Reed, contact 202-555-79840"
+    r = verify_digit_sum(a, q)
+    assert r.text == a and not r.changed and not r.letter
+
+
 def test_other_questions_are_left_alone() -> None:
     q = _q("What is the position of my father?", "A) Corporate Accountant\nB) Corporate Attorney")
     assert (

@@ -11,9 +11,10 @@ import {
   type TuneCodeSkip,
   type TuneProposal,
 } from "../../../api";
+import { categoryKept, removeCategory, termMoved } from "../../../api/structure";
 import { confirmAction } from "../../../components/ConfirmDialog";
 import { CopyButton } from "../../../components/CopyButton";
-import { toast, toastError, toastErrorLine } from "../../../components/Toast";
+import { toast, toastError, toastErrorLine, toastWithId } from "../../../components/Toast";
 import { Unavailable } from "../../../components/ui";
 import { GuideDialog } from "../../../flows/GuideDialog";
 import { TuneApplyDialog, tuneApplies } from "../../../flows/TuneApplyDialog";
@@ -23,6 +24,7 @@ import { callReason } from "../../../lib/callReason";
 import { canCall } from "../../../lib/canCall";
 import { humanizeError, ROLLOUT_LINE } from "../../../lib/errorWords";
 import { useStore } from "../../../lib/state";
+import { movedWords } from "../../structure/MovedNotice";
 import { draftName, ReviewChanges } from "../ReviewChanges";
 import { holdSettler } from "./cardStore";
 import * as held from "./heldRejects";
@@ -55,6 +57,10 @@ const CODE_SKIPPED: Record<TuneCodeSkip["reason"], (repo: string) => string> = {
     "No domain type qualifies: tables, views, models, messages, or types used from 5 or more places outside tests.",
 };
 
+/** What the card says once a server a release behind stored an ontology draft's write
+ *  without its precondition (`if_match_sha256` in `ignored_args`). */
+const UNCHECKED = "Saved. The server that answered is older and did not check for a change since the drafts were read.";
+
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /**
@@ -62,13 +68,17 @@ const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? on
  * control. A guide or category draft has a tick box; "Apply selected" opens the review of
  * the ticked drafts, and its confirm sends them, by id, in one namespace.tune_apply (a
  * writer's). Each draft then shows what the answer said in place of its tick box: an applied
- * guide draft can be undone, and one that changed since the read offers to read the drafts
- * again. A guide draft also opens in the guide editor on top of the guide read now. An
+ * guide draft is undone by saving the guide it replaced and an applied category draft by
+ * removing the category, each the write the answer names, and one that changed since the
+ * read offers to read the drafts again. A guide draft also opens in the guide editor on top
+ * of the guide read now. An
  * ontology draft, from memories or from code, has a tick box too, and Accept and Reject,
  * each the draft's own namespace.register_ontology write (an admin's), one draft or the
  * ticked ones at a time. An accept is sent at once; a reject is held while its Undo toast
  * shows (`heldRejects`), and sent when the toast leaves, before the card is read again, when
- * the card goes away, or as the page goes. Any other draft is copied, and its "How to apply"
+ * the card goes away, or as the page goes. Either write is refused once the namespace stores
+ * an entry of the drafted name: the draft then shows who changed it and when, and "Refresh
+ * drafts", in place of its buttons. Any other draft is copied, and its "How to apply"
  * says who applies it. The assistant applies nothing. The controls write to the namespace
  * the drafts were read in and follow the person's role there, not in the header's. The
  * outcomes are this card's state: a read again starts without them, and they are not stored
@@ -98,6 +108,9 @@ export function TuneBody({
   const [outcomes, setOutcomes] = useState<Record<string, TuneApplyResult>>({});
   const [undone, setUndone] = useState<ReadonlySet<string>>(new Set());
   const [decided, setDecided] = useState<Record<string, "Accepted" | "Rejected">>({});
+  // The drafts whose write was refused over an entry stored since the read, each with the
+  // sentence that says who changed it and when.
+  const [moved, setMoved] = useState<Record<string, string>>({});
   // The drafts whose Accept or Reject is in flight: each locks only its own buttons.
   const [deciding, setDeciding] = useState<ReadonlySet<string>>(new Set());
   // What a bulk accept says as it goes and when it ends.
@@ -144,6 +157,7 @@ export function TuneBody({
   const stale = fresh ? null : staleReason(readAt);
   const applyReason = stale ?? callReason("namespace.tune_apply", roleRead, whoami, tune.namespace);
   const guideReason = stale ?? callReason("namespace.guide_set", roleRead, whoami, tune.namespace);
+  const removeReason = stale ?? callReason("namespace.remove_category", roleRead, whoami, tune.namespace);
   const ontologyReason = stale ?? callReason("namespace.register_ontology", roleRead, whoami, tune.namespace);
 
   const applicable = tune.proposals.filter(tuneApplies);
@@ -151,7 +165,7 @@ export function TuneBody({
   const tickable = (p: TuneProposal) => !outcomes[p.id] || outcomes[p.id].status === "failed";
   const selected = applyReason ? [] : applicable.filter((p) => ticked.has(p.id) && tickable(p));
   // The ontology drafts still to decide, and the ticked ones.
-  const undecided = tune.proposals.filter((p) => p.reject && !decided[p.id]);
+  const undecided = tune.proposals.filter((p) => p.reject && !decided[p.id] && !moved[p.id]);
   const chosen = ontologyReason ? [] : undecided.filter((p) => ticked.has(p.id) && !deciding.has(p.id));
   const codeSkipped = tune.code_skipped ?? [];
   // Each code_skipped entry has its own `code: ` line in skipped, worded for the CLI and agents,
@@ -207,6 +221,50 @@ export function TuneBody({
     }
   };
 
+  /** The undo of an applied category draft: the removal its answer names, at the digest of
+   *  the description the draft registered. A category that is already gone is undone too. */
+  const undoCategory = async (p: TuneProposal, digest: string) => {
+    const name = draftName(p);
+    const ok = await confirmAction({
+      title: `Remove the category ${name} this draft registered?`,
+      confirmLabel: "Remove",
+    });
+    if (!ok) return;
+    try {
+      const r = await removeCategory(scope, name, digest);
+      setUndone((was) => new Set(was).add(p.id));
+      toast(r.removed ? "Category removed" : "The category was already removed", "ok");
+    } catch (e) {
+      const kept = categoryKept(e);
+      if (kept === "moved") toast(`${name} changed since the draft was applied; it was not removed.`, "info");
+      else if (kept) {
+        const n = kept.in_use;
+        toast(
+          `${count(n, "memory", "memories")} ${n === 1 ? "is" : "are"} filed under ${name} now; it was not removed.`,
+          "info",
+        );
+      } else toastError("Removing the category failed", e);
+    }
+  };
+
+  /** The sentence for a write refused because the namespace stored the name after the drafts
+   *  were read, which the draft then shows in place of its buttons; null for any other
+   *  failure. */
+  const refusedOverChange = (p: TuneProposal, e: unknown): string | null => {
+    const change = termMoved(e);
+    if (!change) return null;
+    const words = movedWords("ui.tune.moved", change, draftName(p));
+    setMoved((was) => ({ ...was, [p.id]: words }));
+    untick([p]);
+    return words;
+  };
+
+  /** A write a server a release behind stored without the precondition: the person is told,
+   *  once for the writes of one run. */
+  const sayUnchecked = (answer: { ignored_args?: string[] }) => {
+    if (answer.ignored_args?.includes("if_match_sha256")) toast(UNCHECKED, "info", { key: "tune-unchecked" });
+  };
+
   /** Accept one draft; with `bulk` its failure is the bulk status's to say. Null once
    *  accepted, else the failure's words. */
   const accept = async (p: TuneProposal, bulk = false): Promise<string | null> => {
@@ -214,13 +272,19 @@ export function TuneBody({
     held.release(held.draftKey(p));
     setDeciding((was) => new Set(was).add(p.id));
     try {
-      await decideOntologyDraft(p.apply);
+      sayUnchecked(await decideOntologyDraft(p.apply));
       if (!bulk) focusOutcome.current = p.id;
       setDecided((was) => ({ ...was, [p.id]: "Accepted" }));
       untick([p]);
       announceAssistant(`${draftName(p)}: Accepted`);
       return null;
     } catch (e) {
+      const changed = refusedOverChange(p, e);
+      if (changed) {
+        if (!bulk) focusOutcome.current = p.id;
+        announceAssistant(changed);
+        return changed;
+      }
       if (!bulk) toastError("Accepting the draft failed", e);
       return humanizeError(e, { bare: true });
     } finally {
@@ -267,8 +331,11 @@ export function TuneBody({
       toastId: 0,
       failed: (p, e) => {
         undecide([p]);
-        toastErrorLine(`Rejecting ${draftName(p)} failed: ${humanizeError(e, { bare: true })}`, e);
+        const changed = refusedOverChange(p, e);
+        if (changed) toastWithId(changed, "info", e);
+        else toastErrorLine(`Rejecting ${draftName(p)} failed: ${humanizeError(e, { bare: true })}`, e);
       },
+      landed: (_p, answer) => sayUnchecked(answer),
     };
     held.hold(batch);
     const said = drafts.length === 1 ? `Rejected ${draftName(drafts[0])}.` : `Rejected ${drafts.length} drafts.`;
@@ -289,20 +356,27 @@ export function TuneBody({
   };
 
   const ontologyActions = (p: TuneProposal) =>
-    decided[p.id] ? (
-      <p
-        className="text-sm font-medium text-text"
-        data-testid="tune-outcome"
-        tabIndex={-1}
-        ref={(el) => {
-          // Only when the focus was left nowhere: a person who moved on keeps their place.
-          const lost = !document.activeElement || document.activeElement === document.body;
-          if (el && focusOutcome.current === p.id && lost) el.focus();
-          if (el && focusOutcome.current === p.id) focusOutcome.current = null;
-        }}
-      >
-        {`${draftName(p)}: ${decided[p.id]}`}
-      </p>
+    decided[p.id] || moved[p.id] ? (
+      <div className="space-y-1">
+        <p
+          className="text-sm font-medium text-text"
+          data-testid="tune-outcome"
+          tabIndex={-1}
+          ref={(el) => {
+            // Only when the focus was left nowhere: a person who moved on keeps their place.
+            const lost = !document.activeElement || document.activeElement === document.body;
+            if (el && focusOutcome.current === p.id && lost) el.focus();
+            if (el && focusOutcome.current === p.id) focusOutcome.current = null;
+          }}
+        >
+          {moved[p.id] ?? `${draftName(p)}: ${decided[p.id]}`}
+        </p>
+        {moved[p.id] && (
+          <Button type="secondary" htmlType="button" onClick={onReadAgain}>
+            Refresh drafts
+          </Button>
+        )}
+      </div>
     ) : (
       <div className="flex flex-wrap items-start gap-3">
         <div className="min-w-0 max-w-full [overflow-wrap:anywhere]">
@@ -344,19 +418,22 @@ export function TuneBody({
     const r = outcomes[p.id];
     if (!r) return null;
     const changed = r.status === "refused" || r.status === "not_proposed";
-    const undoOf = r.status === "applied" && !undone.has(p.id) ? r.undo : null;
+    // An applied draft answers one undo: the guide's write, or a category's removal.
+    const undoable = r.status === "applied" && !undone.has(p.id);
+    const undoOf = undoable ? r.undo : null;
+    const removalOf = undoable ? r.undo_category : null;
+    const undoIt = undoOf
+      ? () => undo(p, undoOf.expected_revision)
+      : removalOf
+        ? () => undoCategory(p, removalOf.if_match_sha256)
+        : null;
     return (
       <div className="space-y-1" data-testid="tune-outcome" data-status={r.status}>
         <p className="text-sm font-medium text-text">{undone.has(p.id) ? "Undone" : STATUS_WORDS[r.status]}</p>
         {r.detail && <p className="text-xs text-text-muted break-words">{r.detail}</p>}
-        {undoOf && (
-          <Unavailable reason={guideReason}>
-            <Button
-              type="secondary"
-              htmlType="button"
-              onClick={() => void undo(p, undoOf.expected_revision)}
-              aria-label={`Undo ${p.title}`}
-            >
+        {undoIt && (
+          <Unavailable reason={undoOf ? guideReason : removeReason}>
+            <Button type="secondary" htmlType="button" onClick={() => void undoIt()} aria-label={`Undo ${p.title}`}>
               Undo
             </Button>
           </Unavailable>

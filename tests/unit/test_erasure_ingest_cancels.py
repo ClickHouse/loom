@@ -16,13 +16,8 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl, run
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
-_TABLES = (
-    "knowledge_uploads",
-    "knowledge_ingestions",
-    "knowledge_ingest_cancels",
-    "datasets",
-    "dataset_rows",
-)
+# Every table the step deletes from, so a table it gains is created here too.
+_TABLES = tuple(t.removeprefix("loom.") for t in steps_memory._INGESTION_TABLES)
 OTHERS_OPEN, OTHERS_DONE, OWN_OPEN, AGENTS_OPEN = (
     f"00000000-0000-0000-0000-00000000000{n}" for n in (1, 2, 3, 4)
 )
@@ -77,6 +72,7 @@ def _cancel(job_id: str) -> dict[str, Any]:
 
 def test_a_cancel_on_another_writers_open_job_outlives_its_canceller(tmp_path) -> None:
     ch = _LocalCH(tmp_path, *(ddl(t) for t in _TABLES))
+    assert ch.tables == set(steps_memory._INGESTION_TABLES)
     jobs = [_job(OTHERS_OPEN, "bob", "pending"), _job(OTHERS_DONE, "bob", "cancelled")]
     jobs += [_job(OWN_OPEN, "alice", "processing"), _job(AGENTS_OPEN, "-", "processing")]
     cancels = [_cancel(j) for j in (OTHERS_OPEN, OTHERS_DONE, OWN_OPEN, AGENTS_OPEN)]

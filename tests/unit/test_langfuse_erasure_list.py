@@ -46,6 +46,16 @@ class _JsonList(_Resp):
         return ["OK"]
 
 
+class _TooDeep(_Resp):
+    """A 200 whose JSON nests past the parser's depth."""
+
+    def __init__(self) -> None:
+        super().__init__(200)
+
+    def json(self) -> Any:
+        raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
+
+
 class _Client:
     """Scripted GET: each entry is a _Resp or an exception to raise."""
 
@@ -69,6 +79,34 @@ def backend(monkeypatch: pytest.MonkeyPatch) -> eb.LangfuseBackend:
 
 def _page(ids: list[str], total_pages: int) -> _Resp:
     return _Resp(200, {"data": [{"id": i} for i in ids], "meta": {"totalPages": total_pages}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "total",
+    ["many", [2], float("inf"), True, 1.5],
+    ids=["text", "list", "infinite", "true", "fraction"],
+)
+async def test_a_page_count_that_is_no_number_refuses_a_truncated_set(backend, total) -> None:
+    """Fails when a `meta.totalPages` that is no number raises an error that is not the
+    backend's, or is read as a number: `int` reads `true` and `1.5` as 1, which ends the
+    lookup after page 1. The lookup cannot tell whether more pages exist, which it refuses
+    with its own error, as for a page with no count."""
+    c = _Client([_page(["a", "b"], total)])
+    with pytest.raises(eb.ErasureBackendError, match="totalPages"):
+        await backend._find_trace_ids_v3(c, tags=["org:o"], user_id="", first=0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("pages", "total"), [(1, 0), (1, -1), (2, 1)])
+async def test_a_page_count_below_a_page_that_held_rows_refuses_a_truncated_set(
+    backend, pages: int, total: int
+) -> None:
+    """Fails when a `meta.totalPages` below the page just read ends the lookup there: the
+    page held rows, so the count is wrong and more may exist."""
+    c = _Client([_page([f"t{n}"], 2 if n < pages else total) for n in range(1, pages + 1)])
+    with pytest.raises(eb.ErasureBackendError, match=f"below page {pages}"):
+        await backend._find_trace_ids_v3(c, tags=["org:o"], user_id="", first=0)
 
 
 @pytest.mark.asyncio
@@ -134,8 +172,8 @@ def _health(version: str) -> _Resp:
     return _Resp(200, {"status": "OK", "version": version})
 
 
-def _obs_page(trace_ids: list[str], cursor: str | None) -> _Resp:
-    meta = {"cursor": cursor} if cursor else {}
+def _obs_page(trace_ids: list[str], cursor: Any) -> _Resp:
+    meta = {} if cursor is None else {"cursor": cursor}
     return _Resp(
         200,
         {"data": [{"id": f"o{i}", "traceId": t} for i, t in enumerate(trace_ids)], "meta": meta},
@@ -212,6 +250,7 @@ async def test_langfuse_4_lookup_refuses_a_truncated_set(backend, monkeypatch) -
         _Resp(200, {"version": "dev"}),
         _NotJson(),
         _JsonList(),
+        _TooDeep(),
     ],
 )
 async def test_an_unreadable_server_version_fails_closed(backend, resp) -> None:
@@ -219,6 +258,22 @@ async def test_an_unreadable_server_version_fails_closed(backend, resp) -> None:
     with pytest.raises(eb.ErasureBackendError, match="server version"):
         await backend.find_trace_ids(c, tags=["org:o"])
     assert len(c.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "version", ["\u00b2.1.0", pytest.param("9" * 5000 + ".0.0", id="5000 digits")]
+)
+async def test_a_major_version_that_is_no_short_ascii_number_fails_closed(backend, version) -> None:
+    """Fails when the major version is read with `str.isdigit` alone, which passes digits
+    `int` refuses and sets no length: the lookup would raise an error that is not the
+    backend's, where a version it cannot read fails the step closed. The error holds the
+    version cut as the backend cuts every upstream text it logs."""
+    c = _Client([_health(version)])
+    with pytest.raises(eb.ErasureBackendError, match="server version") as refused:
+        await backend.find_trace_ids(c, tags=["org:o"])
+    assert len(c.calls) == 1
+    assert "9" * (eb.LOG_ERROR_TEXT_LIMIT + 1) not in str(refused.value)
 
 
 @pytest.mark.asyncio
@@ -231,6 +286,76 @@ async def test_the_server_version_is_probed_once_per_backend(backend) -> None:
         "observations",
         "observations",
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version", ["3.227.0", "4.76.0"])
+@pytest.mark.parametrize(
+    "page",
+    [
+        _NotJson(),
+        _JsonList(),
+        _TooDeep(),
+        _Resp(200, {"meta": {"totalPages": 1}}),
+        _Resp(200, {"data": {}}),
+        _Resp(200, {"data": {"id": "a", "traceId": "a"}}),
+        _Resp(200, {"data": ["a"]}),
+        _Resp(200, {"data": [{"id": "a", "traceId": "a"}], "meta": ["more"]}),
+        _Resp(200, {"data": [{"id": "a", "traceId": "a"}], "meta": None}),
+    ],
+    ids=[
+        "not json",
+        "a list",
+        "too deep",
+        "no data",
+        "data an empty object",
+        "data no list",
+        "a row no object",
+        "meta no object",
+        "meta null",
+    ],
+)
+async def test_a_page_that_is_no_page_of_rows_fails_closed(backend, version, page) -> None:
+    """Fails when a lookup's 200 answer that cannot be read raises an error that is not
+    the backend's, which the erasure step reports and `prompts.evaluate` answers 502
+    for, or is read as a page with no rows, which would end the lookup as complete."""
+    c = _Client([_health(version), page])
+    with pytest.raises(eb.ErasureBackendError, match="HTTP 200 with a body that is no page of"):
+        await backend.find_trace_ids(c, tags=["org:o"])
+
+
+def test_a_page_that_is_no_page_of_rows_is_refused_naming_its_status() -> None:
+    """Fails when the refusal names a fixed 200: `prompts.evaluate` reads a score page of
+    any success status."""
+    with pytest.raises(eb.ErasureBackendError, match="score lookup → HTTP 204 with a body"):
+        eb.LangfuseBackend.read_page(_Resp(204), "score lookup")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cursor",
+    [["c1"], 0, False, [], {}],
+    ids=["a list", "zero", "false", "an empty list", "an empty object"],
+)
+async def test_langfuse_4_lookup_fails_closed_on_a_cursor_that_is_no_text(backend, cursor) -> None:
+    """Fails when a cursor that is no text and falsy (`0`, `false`, `[]`, `{}`) is read as
+    no cursor, which ends the lookup as complete with the pages after it unread."""
+    c = _Client([_health("4.76.0"), _obs_page(["t1"], cursor)])
+    with pytest.raises(eb.ErasureBackendError, match="cursor that is no text"):
+        await backend.find_trace_ids(c, tags=["org:o"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "meta", [{}, {"cursor": None}, {"cursor": ""}], ids=["absent", "null", "empty text"]
+)
+async def test_langfuse_4_lookup_ends_on_a_cursor_that_is_absent_null_or_empty(
+    backend, meta
+) -> None:
+    page = _Resp(200, {"data": [{"id": "o0", "traceId": "t1"}], "meta": meta})
+    c = _Client([_health("4.76.0"), page])
+    assert await backend.find_trace_ids(c, tags=["org:o"]) == ["t1"]
+    assert len(c.calls) == 2
 
 
 @pytest.mark.asyncio

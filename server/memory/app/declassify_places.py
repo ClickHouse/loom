@@ -1,0 +1,144 @@
+"""The writers a declassification rewrites a row through, one per table it rewrites
+(`store.declassify.TABLES`): each stores the row with its new label under the name the
+label selects, the target's derived shadow while it names a namespace and the target once
+it is empty, and retires the version under the other name, so the key keeps one current
+version. A row that moved since the selection is left as it is."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from typing import Final
+
+import server.memory.store as memory_repo
+from server.core import naming
+from server.core.ch import get_client
+from server.core.errors import ValidationError
+from server.knowledge.app import move
+from server.memory.app import labels, set_chunks, working_memory
+from server.memory.app.embed_queue import queue_written
+from server.memory.domain.labels import LabelSet
+from server.memory.domain.redaction_lineage import is_content_hash
+from server.memory.store.declassify import Selected
+from server.memory.store.pg_memory import AdmissionContendedError
+from server.memory.store.rows import next_version, version_over
+
+log = logging.getLogger(__name__)
+
+_MOVED_TEXT: Final = "the document could not be moved to {target} ({reason}); nothing of it changed"
+
+
+async def place(
+    org: str, target: str, row: Selected, label: LabelSet, landed: Callable[[], object]
+) -> None:
+    """Rewrite `row`, a selected row of `target` or its shadow, with `label`, calling
+    `landed` once its new version is stored: a moved memory row's embedding queue raises
+    after the row counts as rewritten; a failed supersede of its version under the other
+    name (`labels.supersede_other_name`), or a failed relabel of a row's vectors or chunks,
+    is logged and leaves them as they were, served to fewer readers. A row that moved
+    since the selection is left, and `landed` is not called."""
+    if row.table == "loom.memory":
+        await _memory(org, target, row, label, landed)
+    elif row.table == "loom.working_memory":
+        if await _block(org, target, row, label):
+            landed()
+    elif row.table == "loom.documents":
+        if await _document(org, target, row, label):
+            landed()
+    else:
+        raise ValueError(f"no declassify writer for {row.table}")
+
+
+async def _memory(
+    org: str, target: str, row: Selected, label: LabelSet, landed: Callable[[], object]
+) -> None:
+    """A memory row, as a copy writes one (`copy_ops.copy_one`): the heads at the key under
+    both names read with sequential consistency, the new version held to the head under
+    the name it is stored in, the version under the other name superseded. A head that
+    moved before the write refuses it (503 `ADMISSION_CONTENDED`, nothing written), so
+    the row is left. A row that stays where it is keeps its vectors and chunks,
+    relabelled; a row that moves is queued for the embedding worker, as a copy is."""
+    namespace, agent, user_id, session_id, key = row.key
+    store_in = labels.store_namespace(target, label)
+    other = naming.shadow_of(target) if store_in == target else target
+    keys = [(org, n, agent, user_id, session_id, key) for n in (store_in, other)]
+    ch = get_client()
+    heads = await memory_repo.memory_rows_by_identity_keys(
+        keys, ch=ch, sequential=True, include_tombstoned=True
+    )
+    current = heads.get((org, namespace, agent, user_id, session_id, key))
+    if current is None or current.tombstoned_at is not None or current.version != row.version:
+        return
+    head = heads.get(keys[0])
+    version = version_over(head) if head is not None else next_version()
+    new = memory_repo.build_memory_version_row(
+        current,
+        namespace=store_in,
+        version=version,
+        updated_at=memory_repo.written_now(),
+        **labels.label_columns(label),
+    )
+    try:
+        await memory_repo.insert_versions_over_heads([new], [head], ch=ch, exact=True)
+    except AdmissionContendedError:
+        return
+    landed()
+    if store_in != namespace:
+        await labels.supersede_other_name([current], "governance.declassify")
+        await queue_written([new], ch=ch)
+        return
+    mirror = {"label_set_id": label.label_set_id, "reach_removed": list(label.reach_removed)}
+    identity = keys[0]
+    try:
+        hashes = (
+            {identity: current.content_sha256} if is_content_hash(current.content_sha256) else {}
+        )
+        await memory_repo.reemit_embedding_rows_for_keys(
+            [(identity, mirror | ({"version": version} if hashes else {}))],
+            ch=ch,
+            of_content=hashes,
+        )
+    except Exception as e:  # noqa: BLE001 — the row's declassified version stands; an old label serves fewer readers
+        log.warning("declassify: vector relabel failed (non-fatal): %s", type(e).__name__)
+    await set_chunks.relabel_row_chunks(
+        current,
+        label_set_id=label.label_set_id,
+        reach_removed=label.reach_removed,
+        ch=ch,
+    )
+
+
+async def _block(org: str, target: str, row: Selected, label: LabelSet) -> bool:
+    """A working-memory block (`working_memory.relabel_block`)."""
+    namespace, agent, user_id, session_id, run_id, block_key = row.key
+    block = working_memory.BlockAt(
+        org=org,
+        namespace=target,
+        agent=agent,
+        user_id=user_id,
+        session_id=session_id,
+        run_id=run_id,
+        block_key=block_key,
+    )
+    return await working_memory.relabel_block(block, at=(namespace, row.version), label=label)
+
+
+async def _document(org: str, target: str, row: Selected, label: LabelSet) -> bool:
+    """A document: stored again in place with its chunks relabelled while its label names
+    a namespace, or moved to the target as `knowledge.move` moves one once the label is
+    empty (`move.relabel`). A document a source sync owns, or one the move leaves where it
+    is, refuses the confirm: nothing of it changed."""
+    namespace, uri = row.key
+    reason = await move.relabel(
+        org,
+        namespace,
+        uri,
+        version=row.version,
+        dst=labels.store_namespace(target, label),
+        label=labels.label_columns(label),
+    )
+    if reason == "busy":
+        return False
+    if reason:
+        raise ValidationError(_MOVED_TEXT.format(target=target, reason=reason))
+    return True

@@ -10,7 +10,9 @@ can re-read. `verify` reads it:
   `not_permitted`;
 - a shared source reads under its own credential, a connected one only for its owner,
   under the owner's own account: a connected source whose owner no longer has standing,
-  or one read other than in its owner's own sign-in session, reads `not_permitted`;
+  or one read other than in its owner's own sign-in session or under their personal
+  agent token signed with `live_accounts` (`connected_accounts.reading_subject`), reads
+  `not_permitted`;
 - a source neither shared nor connected, a kind with no reader, an address its reader
   does not bind, a copy of an earlier source of the same name and a shared source's
   mirrored copy of a kind whose reader reads no access list read `no_binding`;
@@ -213,7 +215,8 @@ async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | 
     """Why `src` cannot re-read `item`, or None when it can: `no_binding` for another
     kind, a copy written under another registration or access, or a credential that is
     neither shared nor connected; `not_permitted` for a connected source whose owner no
-    longer has standing, or one read other than in its owner's own sign-in session."""
+    longer has standing, or one read other than in its owner's own sign-in session or
+    under their personal agent token signed with `live_accounts`."""
     from server.knowledge.app import connected_accounts
 
     if (
@@ -227,7 +230,7 @@ async def _refusal(item: FreshItem, src: KnowledgeSource) -> FreshUnavailable | 
         return FreshUnavailable(reason="no_binding")
     if src.credential_mode == "connected":
         try:
-            _, subject = await connected_accounts.own_subject(current_auth())
+            _, subject = await connected_accounts.reading_subject(current_auth())
         except (AuthInsufficientError, ValidationError):
             return FreshUnavailable(reason="not_permitted")
         if subject != src.owner_subject:
@@ -313,7 +316,7 @@ async def _reread(
     )
     (res,) = await broker.run([leg], deadline, reach)
     if res.state != "searched" or not box:
-        return _done(item, _unavailable(res))
+        return _done(item, unavailable_of(res))
     return _done(item, await _fresh(item, src, box[0]), src=src)
 
 
@@ -362,20 +365,30 @@ async def _admitted(
         src.source_id,
         access,
         reader=reach.reader,
+        bound_s=source_access.membership_bound_s(src),
         bot=reach.bot,
         reads_as=src.reads_as,
+        evidence=src.group_evidence,
     )
     if admits is None:
         raise LegFailure("unavailable", "reach_unverified", breaker=False)
     return read if admits else read_item.ItemRead(state="no_access")
 
 
-def _unavailable(res: LegResult) -> FreshUnavailable:
+# Why the broker skips a leg that no retry runs: whom it would run as, or the audience.
+_NOT_PERMITTED_SKIPS: Final = frozenset({"identity", "owner", "audience"})
+
+
+def unavailable_of(res: LegResult) -> FreshUnavailable:
+    """Why a fresh read whose leg ended `res` without an answer read nothing:
+    `rate_limited` with the wait, `deadline` for a leg cut off, `not_permitted` for one
+    the caller's reach refused or skipped for whom it runs as or the audience, and
+    `unavailable` for any other."""
     if res.state == "rate_limited":
         return FreshUnavailable(reason="rate_limited", retry_after_s=res.retry_after_s)
     if res.state == "cut_off":
         return FreshUnavailable(reason="deadline")
-    if res.state == "not_found" or (res.state == "skipped" and res.reason in ("identity", "owner")):
+    if res.state == "not_found" or (res.state == "skipped" and res.reason in _NOT_PERMITTED_SKIPS):
         return FreshUnavailable(reason="not_permitted")
     return FreshUnavailable(reason="unavailable")
 

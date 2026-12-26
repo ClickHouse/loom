@@ -37,8 +37,8 @@ DEFINITIONS_NOTE, LATEST_WORD_NOTE = "DEFINITIONS OF ONE NAME:", "LATEST WORD:"
 
 @pytest.fixture(scope="module")
 def observed() -> dict[str, Any]:
-    """What each case observed, from one run of them all. The run is a second Loom
-    process on the store, so a test that takes it is marked `lite_zero_server_uuid`."""
+    """What each case observed, from one run of them all, in a second Loom process on
+    the store."""
     ch_target()
     return fixture.run_cases({name: unique_org("dispute-case") for name in fixture.CASES})
 
@@ -100,7 +100,6 @@ def _alone(reads: dict[str, dict[str, Any]]) -> None:
             assert word not in seen["text"], (op, word)
 
 
-@pytest.mark.lite_zero_server_uuid
 def test_same_scope_thirty_and_ninety_days_is_unresolved_on_every_read(
     observed: dict[str, Any],
 ) -> None:
@@ -130,7 +129,6 @@ def test_same_scope_thirty_and_ninety_days_is_unresolved_on_every_read(
     assert LATEST_WORD_NOTE in latest["system"] and DEFINITIONS_NOTE not in latest["system"]
 
 
-@pytest.mark.lite_zero_server_uuid
 def test_a_team_specific_difference_is_not_called_disputed_and_both_are_served(
     observed: dict[str, Any],
 ) -> None:
@@ -153,7 +151,6 @@ def test_a_team_specific_difference_is_not_called_disputed_and_both_are_served(
     assert DEFINITIONS_NOTE in case["reads"]["memory.ask"]["system"]
 
 
-@pytest.mark.lite_zero_server_uuid
 def test_an_inaccessible_competing_claim_reads_as_absent(observed: dict[str, Any]) -> None:
     """The competing definition is labelled `high`, and the namespace's definitions
     count it as skipped before any read. Fails when a read serves anything but `none`
@@ -177,7 +174,6 @@ def test_an_inaccessible_competing_claim_reads_as_absent(observed: dict[str, Any
     assert DEFINITIONS_NOTE not in case["reads"]["memory.ask"]["system"]
 
 
-@pytest.mark.lite_zero_server_uuid
 def test_a_narrowed_token_gets_unknown_and_no_claim(observed: dict[str, Any]) -> None:
     """The dispute a whole-namespace reader is served, read with a token narrowed to
     one user. Fails when a read of that token fails, serves no hit, serves anything
@@ -198,7 +194,6 @@ def test_a_narrowed_token_gets_unknown_and_no_claim(observed: dict[str, Any]) ->
     assert DEFINITIONS_NOTE in case["narrowed"]["memory.ask"]["system"]
 
 
-@pytest.mark.lite_zero_server_uuid
 def test_ingesting_the_same_text_twice_changes_nothing(observed: dict[str, Any]) -> None:
     """Both definitions are written again with the same text, before and after the
     pair is allowed. Fails when the second write leaves a second dispute, another
@@ -238,7 +233,6 @@ def _decided_then_edited(case: dict[str, Any], dispute: str, state: str, lead: s
         assert fixture.NINETY["body"] not in case["edited"][op]["text"], op
 
 
-@pytest.mark.lite_zero_server_uuid
 def test_an_edit_reopens_an_allowed_pair(observed: dict[str, Any]) -> None:
     """`conflicts.resolve` allows the two texts, then the other claim is edited.
     Fails when a read after the allow serves anything but `none` and `allowed` under
@@ -247,7 +241,6 @@ def test_an_edit_reopens_an_allowed_pair(observed: dict[str, Any]) -> None:
     _decided_then_edited(_case(observed, "allow_then_edit"), "none", "allowed", "BOTH APPLY with")
 
 
-@pytest.mark.lite_zero_server_uuid
 def test_a_confirmed_disagreement_reads_unresolved_with_state_confirmed_until_an_edit(
     observed: dict[str, Any],
 ) -> None:
@@ -258,7 +251,6 @@ def test_a_confirmed_disagreement_reads_unresolved_with_state_confirmed_until_an
     _decided_then_edited(case, "unresolved", "confirmed", "DISPUTED with")
 
 
-@pytest.mark.lite_zero_server_uuid
 def test_a_later_run_receives_the_resolved_revision_and_no_dispute(
     observed: dict[str, Any],
 ) -> None:
@@ -296,7 +288,6 @@ def test_a_later_run_receives_the_resolved_revision_and_no_dispute(
     _printed(case["allowed"], "BOTH APPLY with", fixture.THIRTY["body"])
 
 
-@pytest.mark.lite_zero_server_uuid
 def test_a_question_about_a_disputed_name_is_never_answered_from_a_stored_answer(
     observed: dict[str, Any],
 ) -> None:

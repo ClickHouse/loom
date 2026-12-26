@@ -9,7 +9,8 @@ import dataclasses
 import json
 import logging
 from collections.abc import Callable, Mapping
-from typing import TYPE_CHECKING, Any, Final
+from functools import cache
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from fastapi import HTTPException
 
@@ -18,12 +19,13 @@ from server.core import llm_free, request_work
 from server.core.invisible_chars import json_literal
 from server.core.naming import named, present
 from server.core.read_envelope import lists_at, value_at, with_values
-from server.memory.app import read_receipts
+from server.memory.app import read_receipts, served_reads
 from server.memory.domain import prompt_fence
 from server.observability import degradations, genai
-from server.transport import mcp_tools, reply_budget
+from server.operations.reply_shape import ReplyShape
+from server.transport import mcp_tools, reply_budget, result_labels
 from server.transport._common import http_exception_note, ledger_identity
-from server.transport.arg_check import _note, attach, search_ignored_block, served
+from server.transport.arg_check import _note, attach, ignored_block, search_ignored_block, served
 from server.transport.code_answers import with_source
 from server.transport.lean_results import (
     fit_for_assistant,
@@ -47,7 +49,7 @@ from server.transport.reply_shaping import list_form, shaped
 
 if TYPE_CHECKING:
     from server.core.idempotency import Scope
-    from server.operations.reply_shape import ReplyShape
+    from server.memory.api.models_loom_search import MemoryFilter
     from server.transport.mcp_call import _AdmittedCall
 
 log = logging.getLogger("server.transport.mcp")
@@ -226,11 +228,11 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     in the structured block and as a leading text block, is measured with the answer. The
     reading rule is due or not once for every render of the fit, and only the answer sent
     marks the session as having it."""
-    from server.memory.api.models_loom_search import SearchInput
+    from server.memory.api.models_loom_search import SearchInput, memory_filter
 
     full = result.model_dump()
     asked = call.input_obj
-    reviewed_only = isinstance(asked, SearchInput) and asked.reviewed_only
+    narrowed = memory_filter(asked) if isinstance(asked, SearchInput) else None
     ignored = search_ignored_block(call.op, call.arguments)
     if ignored:
         _note(call.op, ignored["ignored_args"])
@@ -249,7 +251,7 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
         payload: dict[str, Any], cut: mcp_tools.SearchCut | None = None
     ) -> tuple[str, dict[str, Any]]:
         return _search_blocks(
-            call, payload, ignored, instructions=rule_due, reviewed_only=reviewed_only, cut=cut
+            call, payload, ignored, instructions=rule_due, narrowed=narrowed, cut=cut
         )
 
     shown = full  # what the text `sent` rendered last was rendered from
@@ -297,6 +299,8 @@ async def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
         "isError": False,
         "structuredContent": structured,
     }
+    if meta := result_labels.search_meta(full, fitted.payload):
+        answer["_meta"] = meta
     return request_work.flag_response(answer)
 
 
@@ -306,7 +310,7 @@ def _search_blocks(
     ignored: dict[str, Any],
     *,
     instructions: bool,
-    reviewed_only: bool,
+    narrowed: MemoryFilter | None,
     cut: mcp_tools.SearchCut | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """The text and the structured block of a `loom_search` answer for `payload`, with
@@ -317,7 +321,7 @@ def _search_blocks(
         call.arguments,
         call.rl_ns,
         instructions=instructions,
-        reviewed_only=reviewed_only,
+        narrowed=narrowed,
         reads_by_address=call.reads_by_address(),
         cut=cut,
     )
@@ -345,10 +349,10 @@ def _answer_kept(
 ) -> dict[str, tuple[int, int, int]]:
     """The fit's `kept`, of the reply's lists, as the answer's, for its read receipts: a
     list the transport shortened before the fit (`shortened`, as (first, end, held):
-    `request_work.note_reply_carried`, MCP's `code.search` places or an assistant
-    connection's `namespace.worklist` rows) holds the items of what that cut left that the
-    fit kept, of every item the answer's list held, so an item the cut left out has no
-    receipt either."""
+    `request_work.note_reply_carried`, MCP's `code.search` places and lessons or an
+    assistant connection's `namespace.worklist` rows) holds the items of what that cut left
+    that the fit kept, of every item the answer's list held, so an item the cut left out has
+    no receipt either."""
     out = dict(kept)
     for path, (start, stop, held) in shortened.items():
         first, end, _ = kept.get(path, (0, stop - start, stop - start))
@@ -400,7 +404,7 @@ def _kept_hits(
     out = reply_budget.without(with_values(full, kept), left)
     if "degraded" in fitted:
         out["degraded"] = fitted["degraded"]
-    return out, mcp_tools.SearchCut(cut, left_out, shape.narrow)
+    return out, mcp_tools.SearchCut(cut, left_out, shape.narrow_for(full))
 
 
 def _clipped_text(hit: Any) -> dict[str, Any]:
@@ -408,6 +412,47 @@ def _clipped_text(hit: Any) -> dict[str, Any]:
     if not isinstance(hit, dict):
         return {}
     return {k: v for k, v in hit.items() if isinstance(v, str) and v.endswith(CLIP_MARKER)}
+
+
+def reply_adds(call: _AdmittedCall) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """What an MCP reply to `call` adds to an answer from the request before it sends it,
+    for a handler that fits its own answer (`ReplyBudget.sent_adds`), as `gates.handled`
+    and `_success_response` add it: the `include_per_item` entry of a read the request
+    counted by then (`gates._with_per_item_entry`), the audience echoed (`gates.echoed`),
+    the keys the op does not read (`ignored_block`), the request's `degraded` notes taken
+    by then, each continuation as the connection's listing names it (`render_nexts`) and
+    the notes on the request (`_with_request_notes`). Not the mentor's hint, which follows
+    from the answer: the room such a handler leaves holds it. The unknown keys are worked
+    out once, on the first answer measured."""
+    from server.transport import gates
+
+    unknown = cache(lambda: ignored_block(call.op, call.arguments))
+    places = continuation_places(call.op.name)
+    applies = "applied" in call.op.output_model.model_fields
+
+    def added(answer: dict[str, Any]) -> dict[str, Any]:
+        out = gates._with_per_item_entry(answer) if applies else answer
+        out = degradations.on_response(attach(gates.echoed(call.op, out), unknown()))
+        noted = _with_request_notes(render_nexts(out, places, call.listing), call)
+        return cast("dict[str, Any]", noted)  # each step keeps a dict a dict
+
+    return added
+
+
+def _with_request_notes(lean_dict: Any, call: _AdmittedCall) -> Any:
+    """`lean_dict` with what an MCP reply says of the request beside the answer: the
+    namespace an unknown name resolved to, the default namespace a call away from its home
+    was served under, the privacy flag of a marked call and the repository a code read is
+    about (`with_source`). A non-dict answer is returned as it is."""
+    from server.transport.namespace_resolve import RESOLVED
+
+    if not isinstance(lean_dict, dict):
+        return lean_dict
+    resolved = RESOLVED.get()
+    if resolved:
+        lean_dict = {**lean_dict, "namespace_resolved": resolved}
+    lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
+    return with_source(lean_dict, call.source)
 
 
 async def _success_response(
@@ -481,14 +526,7 @@ async def _success_response(
     )
     lean_dict = keep_coverage(op.output_model, result_dict, lean_dict)
     lean_dict = render_nexts(lean_dict, continuation_places(op.name), call.listing)
-    from server.transport.namespace_resolve import RESOLVED
-
-    resolved = RESOLVED.get()
-    if resolved and isinstance(lean_dict, dict):
-        lean_dict = {**lean_dict, "namespace_resolved": resolved}
-    if isinstance(lean_dict, dict):  # a non-home default says so
-        lean_dict = request_work.flag_response({**lean_dict, **default_namespace_note()})
-        lean_dict = with_source(lean_dict, call.source)
+    lean_dict = _with_request_notes(lean_dict, call)
     lean_dict = fit_for_assistant(op.name, lean_dict)
     # The lists the lean shape and the assistant fit shortened, read before `fit_answer`
     # narrows them by what it carries: the receipts follow what it keeps (`_answer_kept`).
@@ -500,6 +538,9 @@ async def _success_response(
         lambda payload: shaped(payload, op.name, input_obj),
         fenced=call.fenced_structured,
     )
+    # Activation has no continuation. A prefix of the rendered pack would
+    # leave out pins just before their read receipts commit.
+    whole_pack = op.name == "context.pack" and served_reads.embedding_pack()
     fitted = await fit_answer(
         op,
         handled,
@@ -513,11 +554,16 @@ async def _success_response(
             fenced=sent.fenced,
         ),
         render=lambda next_call: render_next(next_call, call.listing()),
+        shape=ReplyShape(kind="whole") if whole_pack else None,
     )
     # The receipts follow each kept hit whole, never the form it is sent as.
     kept = _answer_kept(fitted.kept, shortened)
     await read_receipts.flush_deferred(fitted.payload, dropped=fitted.dropped, kept=kept)
     text, lean_dict = sent.blocks(fitted.payload)
+    # A handler that answered from what an earlier send of the key committed says so. The
+    # label lists the items kept, read whole as the receipts read them.
+    meta = {"idempotentReplay": True} if request_work.replayed() else {}
+    meta |= result_labels.op_meta(op.name, result_dict, fitted.payload) or {}
     return request_work.flag_response(
         _ok(
             req_id,
@@ -526,8 +572,7 @@ async def _success_response(
                     "content": [{"type": "text", "text": text}],
                     "isError": False,
                     "structuredContent": lean_dict,
-                    # A handler that answered from what an earlier send of the key committed.
-                    **({"_meta": {"idempotentReplay": True}} if request_work.replayed() else {}),
+                    **({"_meta": meta} if meta else {}),
                 }
             ),
         )
@@ -560,7 +605,7 @@ def _handler_failed(
     logged with its traceback and returns guidance tied to the request id."""
     from server.core.errors import classified, handler_failure_detail
     from server.core.request_work import flag_response
-    from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure
+    from server.transport.mcp_refusals import refusal_body, refusal_text, server_failure, step_of
 
     refused = refusal_body(e)
     failure = server_failure(e) if refused is None else None
@@ -637,7 +682,7 @@ def _handler_failed(
         message = f"Loom hit an internal error while running {op.name}. {guidance}"
     else:
         message = f"{op.name} failed. {refusal_text(failure)}"
-        if failure["retryable"] and not (failure.get("next") or failure.get("instead")):
+        if failure["retryable"] and step_of(failure) is None:
             wait = failure.get("retry_after_s")
             message += " (retry later)" if wait is None else f" (retry after {wait} s)"
     return flag_response(

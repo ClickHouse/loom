@@ -19,7 +19,7 @@ Plans one org's evidence pack and writes no file; POST /v1/compliance/pack strea
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `since` | `AwareDatetime` | required | Window start, inclusive. |
 | `until` | `AwareDatetime` | required | Window end, exclusive; clamped to now. |
-| `sections` | `list[Literal['audit', 'reads_summary', 'erasures', 'canaries']]` | *(computed)* | The sections to export; default every section. |
+| `sections` | `list[Literal['audit', 'reads_summary', 'erasures', 'grants', 'bots', 'credentials', 'governance', 'residency', 'canaries']]` | *(computed)* | The sections to export; default every section. |
 | `read_rows` | `bool` | `False` | Add the read-audit rows file (reads.jsonl) after the summary; default false: the summary only. |
 
 | Output field | Type | Meaning |

@@ -346,6 +346,10 @@ async def test_committed_replay_preserves_both_occurrence_receipts() -> None:
             "memory_id": f"id-{i}",
             "version": 10 + i,
             "content_sha256": "a" * 64,
+            # the label columns of the journal's row: a plain row of `personal`
+            "has_row": True,
+            "label_set_id": None,
+            "reach_removed": None,
         }
         for i, key in enumerate(("first", "second"), start=1)
     ]

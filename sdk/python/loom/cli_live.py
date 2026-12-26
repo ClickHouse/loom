@@ -5,11 +5,14 @@
   loom live source set-spec --namespace analytics --name events --spec-file spec.json
   loom live source approve --namespace analytics --name events --digest <digest>
   loom live source list --namespace analytics
+  loom live catalogue confirm --namespace analytics --name events --operation services
   loom live query analytics/events/errors_by_service start=now-1h service=checkout
 
 Signs in with the `loom login` session (pip install clickhouse-loom). `loom live source`
-registers, checks, rotates and removes a live source and stores and approves its spec, as
-a namespace admin; its `list` and `loom live query` need a reader of the namespace. A
+registers, checks, rotates and removes a live source and stores and approves its spec, and
+`loom live catalogue confirm` confirms a held partition of one of its entity catalogues, as
+a namespace admin; `loom live source list` and `loom live query` need a reader of the
+namespace. A
 credential is read from a file, standard input or an environment variable, never from an
 argument. Each command prints the server's own words for a refusal and the fix it names.
 """
@@ -26,7 +29,7 @@ from collections.abc import Mapping, Sequence
 from types import MappingProxyType
 from typing import Any, Final
 
-from loom import cli_fields, cli_output
+from loom import cli_docs_search, cli_fields, cli_output
 from loom.cli_curator import _line, _session_options
 from loom.cli_docs import docs_session, positive
 from loom.cli_output import THEN_RETRY, utc_minute
@@ -48,8 +51,11 @@ OPS: Final[Mapping[str, str]] = MappingProxyType(
     }
 )
 QUERY_OP: Final = "live.query"
+CONFIRM_OP: Final = "live.catalogue.confirm"
 # The wire names the commands send and read; a test holds each to the generated ops.
 NAME_FIELD, ENGINE_FIELD, CREDENTIAL_FIELD = "name", "engine", "credential"
+MAPPED_ENGINE = "mapped"
+MAPPED_NO_CREDENTIAL = "mapped sources hold no credential in Loom; nothing was sent"
 SPEC_FIELD, DIGEST_FIELD, CALLS_FIELD, ROWS_FIELD = "spec", "digest", "calls", "sources"
 APPLY_FIELD, REMOVED_FIELD, DRY_RUN_FIELD, SUMMARY_FIELD = "apply", "removed", "dry_run", "summary"
 CARDS_RETIRED_FIELD = "cards_retired"
@@ -61,9 +67,45 @@ STATE_FIELD, SERVING_FIELD, CHECKS_FIELD, SENTENCE_FIELD = (
 )
 HOST_FIELD, LOGIN_FIELD, HOSTS_FIELD, MAX_AGE_FIELD = "host", "login", "hosts_added", "max_age_s"
 EXPIRES_FIELD, CHECK_OK_FIELD, PENDING_FIELD = "check_expires_at", "check_ok_at", "pending"
+CATALOGUES_FIELD, PARTITIONS_FIELD, HELD_FIELD = "catalogues", "partitions", "held"
+SOURCE_NAME_FIELD, OPERATION_FIELD, PARTITION_FIELD = "source_name", "operation", "partition"
+PREVIEW_FIELD, PREVIEW_DETAIL = "preview_sha256", "preview"
+# The `reason` of a confirmation refused for a partition that is no longer held, and for a
+# preview whose counts changed.
+NOT_HELD, PREVIEW_CHANGED = "not_held", "preview_changed"
+NOT_HELD_LINE: Final = (
+    "partition {partition} is not held (already confirmed, or its count recovered)"
+)
+# How a catalogue's one partition, `''`, is named: it declares no partition column.
+ONE_PARTITION: Final = "(one partition)"
 # The `reason` of a refusal that asks for the credential, and of a failed checklist.
 CREDENTIAL_REQUIRED: Final = "credential_required"
 CHECKLIST_REASON: Final = "checklist"
+# A source's environment tier: the add's fields, the tiers `--tier` takes (`inherit`
+# sends '', the deployment's), the list row's check, and the reason of an add refused for
+# a tier other than the deployment's.
+TIER_FIELD, TIER_REASON_FIELD, TIER_CHECK_FIELD = "tier", "tier_override_reason", "tier_check"
+TIERS: Final = ("production", "staging", "development")
+INHERIT: Final = "inherit"
+TIER_MISMATCH: Final = "tier_mismatch"
+# Printed after an add refused for a tier other than the deployment's.
+TIER_OVERRIDE_HINT: Final = (
+    'Add --tier-override-reason "<why>" (a namespace admin) to add it anyway.'
+)
+# A list row's tier check whose tier does not match the deployment's: the row's state
+# reads NOT_SERVING whatever its checks say, as the broker serves it no call.
+MISMATCH, NOT_SERVING = "mismatch", "not serving"
+# How a list row's tier reads beside the tier, by its check's state: every state but a
+# match is named, so a source that takes the deployment's tier (`inherited`) reads apart
+# from one stored with that tier, which a change of the deployment's tier would hold.
+_TIER_NOTES: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        "unchecked": " (unchecked)",
+        "inherited": " (inherited)",
+        "override": " (override)",
+        MISMATCH: " (mismatch)",
+    }
+)
 # What a refused checklist left as it was: the tab's sentences.
 REFUSED_LINES: Final[Mapping[str, str]] = MappingProxyType(
     {
@@ -79,6 +121,11 @@ AUDIENCE_LABELS: Final[Mapping[str, str]] = MappingProxyType(
     {"role:writer": "Writers and admins", "role:admin": "Admins"}
 )
 HOSTS_LINE: Final = "Approving lets this live source reach these hosts: {hosts}"
+# How a spec's diff names an entity catalogue it adds, changes or removes, as the tab does
+# (`catalogueChangeLines`).
+CATALOGUE_ADDED: Final = "New catalogue"
+CATALOGUE_CHANGED: Final = "Changed catalogue"
+CATALOGUE_REMOVED: Final = "Removed catalogue"
 # The tab's sentence for a source a re-add or rotate moved, whose approved spec waits again.
 REAPPROVE_LINE: Final = (
     "The connection changed; approve spec {digest} again to run its check on the new target"
@@ -130,10 +177,16 @@ field tokens: host=…, login=…, port:=8443, 'objects:=["logs.events"]',
 exits 2 with nothing sent, the value shown nowhere, and so does any argument that is no
 option of this command and no field of the op, a misspelt one included, since it may be
 the credential. A re-add that keeps the host and the login may leave the credential out.
-Needs a namespace admin.
+A mapped source (--engine mapped, with worker_id=… and profile_digest=…) holds no
+credential in Loom: a credential option for it exits 2 with nothing read or sent.
+--tier names the source's environment tier (inherit takes the deployment's); a tier
+other than the deployment's needs --tier-override-reason. A re-add with --tier and no
+credential option changes the tier alone: every field it leaves out keeps its stored
+value. Needs a namespace admin.
 
   loom live source add --namespace analytics --name events host=ch.example.com \\
       login=loom_reader 'objects:=["logs.events"]' --credential-file -
+  loom live source add --namespace analytics --name events --tier inherit
 
 {_EXITS} A credential given as an argument, or an argument that
 is no option and no field, also exits 2.
@@ -164,10 +217,14 @@ failed check with the statement that fixes it. Needs a namespace admin.
 """
 _LIST_HELP: Final = f"""\
 List the namespace's live sources (live.source.list): each with its engine, whether it
-serves and when its checks last passed, its host and login to a namespace admin, and each
-operation you may call with its probe state. A namespace admin also reads the spec a
-source waits to approve: who set it, what approving it changes and the command that
-approves it.
+serves and when its checks last passed, its environment tier where it has one or the
+deployment checks tiers, its host and login to a namespace admin, each operation you may
+call with its probe state, and each entity catalogue with its state, its records and when
+its last run was accepted. A namespace admin also reads each catalogue's last failure and
+held partitions, with the command that reviews one, and the spec a source waits to
+approve: who set it, what approving it changes and the command that approves it. A `TIER`
+line names each source whose tier does not match the deployment's, which serves no call,
+with the command that sets its tier.
 
 {_EXITS}
 """
@@ -192,15 +249,42 @@ with --confirm and the name again it removes it. Needs a namespace admin.
 {_EXITS} A name no source holds also exits 1 unless a card left under it would be, or
 was, retired; a --confirm that is not the name exits 2.
 """
+_CATALOGUE_HELP: Final = f"""\
+An entity catalogue refreshes the records of one entity kind from an operation of a live
+source's approved spec. A refresh that returns fewer of a partition's rows than the keep
+ratio of its last accepted count holds that partition: its previous records stay current
+until a namespace admin confirms the new count.
+
+{_EXITS}
+"""
+_CONFIRM_HELP: Final = """\
+Confirm a held partition of a live source's entity catalogue (live.catalogue.confirm).
+Without --preview-sha256 it prints the partition's accepted and proposed rows, about how
+many records the next refresh retires, and the command that confirms, and changes nothing;
+with the hash that preview printed it confirms, and the next refresh applies the new count.
+Leave --partition out for a catalogue that declares no partition column. Needs a namespace
+admin.
+
+  loom live catalogue confirm --namespace analytics --name events --operation services \\
+      --partition eu
+
+Exit 0 when the server answered, or when the partition is not held (already confirmed, or
+its count recovered); 1 when it refused, the preview changed since it was printed (the new
+one is printed), it did not answer, or it did not apply a field the command sent; 2,
+before any request, for a flag it does not know or one it needs and was not given.
+"""
 _QUERY_HELP: Final = """\
 Run one named operation of a live source (live.query) and print its rows, after its
 estimate where the source estimates or withheld the counts. Name it as
 <namespace>/<live source>/<operation>, as a catalogue hit or `loom live source list`
 shows it, with its parameters as `name=text` or `name:=json` for a typed value
-(`limit:=100`, 'services:=["checkout"]'). The server checks the parameters: a refusal
-prints its status, its reason and the fix it names, and each operation the fix suggests
-as a `try:` line with the command that runs it. --estimate-only asks for the estimate
-alone, prints it and reads no rows, and --max-rows N returns at most N rows.
+(`limit:=100`, 'services:=["checkout"]'). A composite read, named
+<namespace>/composite/<name>, prints a table of its parts, then each part's result. A
+composite read's parameters take the same forms: name:=5 sends a number, name=5 the text
+5. The server checks the parameters: a refusal prints its status, its reason and the fix
+it names, and each operation the fix suggests as a `try:` line with the command that
+runs it. --estimate-only asks for the estimate alone, prints it and reads no rows, and
+--max-rows N returns at most N rows.
 --calls-json PATH (- reads standard input) sends a JSON array of calls as written, each
 with its `op` and `params` and any other call field, in one request.
 
@@ -233,6 +317,18 @@ def add_parser(sub: Any) -> None:
     verbs = source.add_subparsers(dest="source_cmd", required=True, parser_class=SecretParser)
     add = _verb(verbs, "add", "register or change a live source", _ADD_HELP)
     add.add_argument("--engine", metavar="NAME", help="the database engine (default: the server's)")
+    add.add_argument(
+        "--tier",
+        choices=(*TIERS, INHERIT),
+        help="the source's environment tier, inherit to take the deployment's (default: the "
+        "stored one, on a first add the deployment's)",
+    )
+    add.add_argument(
+        "--tier-override-reason",
+        metavar="TEXT",
+        help="a namespace admin's reason the source serves a deployment of another tier, "
+        "recorded with who gave it and when; used only when the tiers differ",
+    )
     add_secret_options(add, what=CREDENTIAL_FIELD)
     spec = _verb(verbs, "set-spec", "store a spec for approval", _SET_SPEC_HELP)
     spec.add_argument(
@@ -250,6 +346,7 @@ def add_parser(sub: Any) -> None:
     add_secret_options(rotate, what=CREDENTIAL_FIELD)
     remove = _verb(verbs, "remove", "remove a live source", _REMOVE_HELP)
     remove.add_argument("--confirm", metavar="NAME", help="the source's name again, to remove it")
+    _add_catalogue(cmds)
     _add_query(cmds)
 
 
@@ -289,6 +386,34 @@ def _seconds(value: str) -> float:
     if not math.isfinite(seconds) or seconds < 0:
         raise argparse.ArgumentTypeError("a number of seconds, 0 or more")
     return seconds
+
+
+def _add_catalogue(cmds: Any) -> None:
+    catalogue = cmds.add_parser(
+        "catalogue",
+        help="confirm a held partition of a live source's entity catalogue",
+        description=_CATALOGUE_HELP,
+        formatter_class=_RAW,
+    )
+    verbs = catalogue.add_subparsers(dest="catalogue_cmd", required=True)
+    c = verbs.add_parser(
+        "confirm",
+        help="review and confirm a held partition",
+        description=_CONFIRM_HELP,
+        formatter_class=_RAW,
+    )
+    c.add_argument("--name", required=True, help="the live source's name")
+    c.add_argument("--operation", required=True, help="the catalogue's operation")
+    c.add_argument(
+        "--partition",
+        default="",
+        help="the held partition; leave it out for a catalogue with no partition column",
+    )
+    c.add_argument("--preview-sha256", default="", metavar="H", help="the hash the preview printed")
+    c.add_argument("--namespace", help="its namespace (default: the token's)")
+    c.add_argument("--json", action="store_true", help="print the operation's answer")
+    _session_options(c)
+    c.set_defaults(command="loom live catalogue confirm")
 
 
 def _add_query(cmds: Any) -> None:
@@ -380,8 +505,13 @@ def _source_body(args: argparse.Namespace) -> dict[str, Any]:
     `FieldError` for what it cannot send."""
     verb = args.source_cmd
     flags: dict[str, Any] = {} if verb == "list" else {NAME_FIELD: args.name}
-    if verb == "add" and args.engine:
-        flags[ENGINE_FIELD] = args.engine
+    if verb == "add":
+        if args.engine:
+            flags[ENGINE_FIELD] = args.engine
+        if args.tier is not None:
+            flags[TIER_FIELD] = "" if args.tier == INHERIT else args.tier
+        if args.tier_override_reason is not None:
+            flags[TIER_REASON_FIELD] = args.tier_override_reason
     elif verb == "approve":
         flags[DIGEST_FIELD] = args.digest
     elif verb == "set-spec":
@@ -394,10 +524,16 @@ def _source_body(args: argparse.Namespace) -> dict[str, Any]:
         if args.confirm != args.name:
             raise ValueError(f"confirm with --confirm {args.name}")
         flags[APPLY_FIELD] = True
+    tokens = getattr(args, "token_fields", None) or {}
+    given = verb == "add" and secret_given(args, what=CREDENTIAL_FIELD)
+    # A mapped source's source worker holds every upstream credential: one named for it is
+    # refused before it is read.
+    if given and MAPPED_ENGINE in (args.engine, tokens.get(ENGINE_FIELD)):
+        raise ValueError(MAPPED_NO_CREDENTIAL)
     # A re-add that keeps where and as whom the source connects keeps its credential.
-    if verb == "rotate" or (verb == "add" and secret_given(args, what=CREDENTIAL_FIELD)):
+    if verb == "rotate" or given:
         flags[CREDENTIAL_FIELD] = read_secret(args, what=CREDENTIAL_FIELD)
-    return cli_fields.with_flags(flags, getattr(args, "token_fields", None) or {})
+    return cli_fields.with_flags(flags, tokens)
 
 
 def _query_request(args: argparse.Namespace) -> tuple[list[dict[str, Any]], dict[str, Any]]:
@@ -511,10 +647,57 @@ def _field_lines(field: str, before: object, after: object, change: str) -> list
     return [f"    {field}: {_value(field, before)} -> {_value(field, after)}"]
 
 
+def _catalogue_reads(decl: Mapping[str, Any]) -> str:
+    """What an entity catalogue reads, in the Live tab's words: its key, names, attribute
+    columns and partition column."""
+    held = decl.get("columns")
+    columns: Mapping[str, Any] = held if isinstance(held, Mapping) else {}
+    names = [_line(n) for n in columns.get("names") or []]
+    attrs = columns.get("attributes")
+    pairs = (
+        [f"{_line(a)}={_line(c)}" for a, c in attrs.items()] if isinstance(attrs, Mapping) else []
+    )
+    partition = decl.get("partition_column")
+    return " · ".join(
+        [
+            f"key {_line(columns.get('key', ''))}",
+            f"names {', '.join(names)}" if names else "no names",
+            f"attributes {', '.join(pairs)}" if pairs else "no attributes",
+            f"partition column {_line(partition)}" if partition else "one partition",
+        ]
+    )
+
+
+def catalogue_lines(changes: object) -> list[str]:
+    """The entity catalogues approving a spec adds, changes (each field before and after)
+    or removes, in the Live tab's words."""
+    lines: list[str] = []
+    for change in changes if isinstance(changes, list) else []:
+        if not isinstance(change, Mapping):
+            continue
+        op = _line(change.get("operation", ""))
+        was, now = change.get("before"), change.get("after")
+        before: Mapping[str, Any] = was if isinstance(was, Mapping) else {}
+        after: Mapping[str, Any] = now if isinstance(now, Mapping) else {}
+        kind = change.get("change")
+        if kind == "added":
+            to = _line(after.get("entity_kind", ""))
+            lines.append(f"  {CATALOGUE_ADDED}: {op} -> {to} · {_catalogue_reads(after)}")
+        elif kind == "removed":
+            lines.append(f"  {CATALOGUE_REMOVED}: {op} -> {_line(before.get('entity_kind', ''))}")
+        else:
+            lines.append(f"  {CATALOGUE_CHANGED}: {op}")
+            for field in map(str, change.get("fields") or []):
+                was_v, now_v = _value(field, before.get(field)), _value(field, after.get(field))
+                lines.append(f"    {_line(field)}: {was_v} -> {now_v}")
+    return lines
+
+
 def diff_lines(diff: Mapping[str, Any]) -> list[str]:
     """What approving a spec changes, as the Live tab shows it: each operation added,
     changed (marked when it widens its audience) or removed, then its fields, the audience
-    and the statement first, each value before and after; then a changed card text."""
+    and the statement first, each value before and after; then a changed card text, then
+    each entity catalogue added, changed or removed."""
     lines: list[str] = []
     for change in diff.get("changes") or []:
         if not isinstance(change, Mapping):
@@ -542,7 +725,7 @@ def diff_lines(diff: Mapping[str, Any]) -> list[str]:
             lines.append(
                 f"    {field}: {_value(field, old.get(field))} -> {_value(field, new.get(field))}"
             )
-    return lines
+    return lines + catalogue_lines(diff.get("catalogue_changes"))
 
 
 def _hosts_line(hosts: object) -> list[str]:
@@ -597,13 +780,44 @@ def _pending_lines(
     return lines
 
 
+def _tier_cell(check: object) -> str:
+    """A list row's tier: `<tier>` for a match, else `<tier> (<state>)` (`_TIER_NOTES`);
+    '' for a row with no tier check."""
+    if not isinstance(check, Mapping):
+        return ""
+    return f"  tier {_line(check.get(TIER_FIELD))}{_TIER_NOTES.get(str(check.get('state')), '')}"
+
+
+def _tier_line(
+    args: argparse.Namespace, namespace: str, name: str, check: Mapping[str, Any]
+) -> str:
+    """The `TIER` line of a source whose tier does not match the deployment's, with the
+    commands that set its tier."""
+    words = ["loom", "live", "source", "add", "--namespace", namespace, "--name", name]
+    session = cli_output.session_words(args)
+    tier = str(check.get(TIER_FIELD))
+    inherit = cli_output.printed_command([*words, "--tier", INHERIT], session)
+    override = cli_output.printed_command(
+        [*words, "--tier", tier, "--tier-override-reason", "<why>"], session
+    )
+    return (
+        f"TIER {_line(name)}: tier {_line(tier)} does not match this "
+        f"{_line(check.get('deployment_tier'))} deployment; not serving. Set the tier with "
+        f"`{inherit}` (or `{override}`, a namespace admin)."
+    )
+
+
 def list_lines(args: argparse.Namespace, namespace: str, answer: Mapping[str, Any]) -> list[str]:
-    """One line per live source: its engine, whether it serves and when its checks last
-    passed (when they expired, for a stale one); then its host and login when the answer
-    shows them, one line per operation with its probe state, and a namespace admin's
-    pending spec."""
-    lines = []
+    """One line per live source: its engine, whether it serves (NOT_SERVING for one whose
+    tier does not match the deployment's), when its checks last passed (when they expired,
+    for a stale one) and its tier where the answer carries its check; then its host and
+    login when the answer shows them, one line per operation with its probe state, and a
+    namespace admin's pending spec. After them, a `TIER` line (`_tier_line`) per source
+    whose tier does not match the deployment's."""
+    lines, held = [], []
     for row in answer.get(ROWS_FIELD) or []:
+        check = row.get(TIER_CHECK_FIELD)
+        mismatch = isinstance(check, Mapping) and check.get("state") == MISMATCH
         state = row.get(SERVING_FIELD) or row.get(STATE_FIELD) or "-"
         if state == "stale":
             when = f"check expired at {utc_minute(row.get(EXPIRES_FIELD))}"
@@ -613,15 +827,108 @@ def list_lines(args: argparse.Namespace, namespace: str, answer: Mapping[str, An
             age = _age(passed) if passed else "-"
             when = "last passing check " + ("-" if age == "-" else f"{age} ago")
         name, engine = _line(row.get(NAME_FIELD)), _line(row.get("engine") or "-")
-        lines.append(f"{name}  {engine}  {_line(state)}  {when}")
+        shown = NOT_SERVING if mismatch else state
+        lines.append(f"{name}  {engine}  {_line(shown)}  {when}{_tier_cell(check)}")
+        if mismatch:
+            held.append(_tier_line(args, namespace, str(row.get(NAME_FIELD, "")), check))
         if row.get(HOST_FIELD) or row.get(LOGIN_FIELD):
             where = (_line(row.get(field) or "-") for field in (HOST_FIELD, LOGIN_FIELD))
             lines.append(f"  {'  '.join(where)}")
         for op in row.get("operations") or []:
             lines.append(f"  {_line(op.get('address'))}  probe {_line(op.get('probe_state'))}")
+        lines += catalogue_state_lines(
+            args, namespace, str(row.get(NAME_FIELD, "")), row.get(CATALOGUES_FIELD)
+        )
         if isinstance(pending := row.get(PENDING_FIELD), Mapping):
             lines += _pending_lines(args, namespace, row, pending)
-    return lines or ["No live sources."]
+    return [*lines, *held] or ["No live sources."]
+
+
+def _count(value: object) -> str:
+    return str(value) if isinstance(value, int) and not isinstance(value, bool) else "-"
+
+
+def partition_label(partition: str) -> str:
+    """A catalogue partition as a line names it: `ONE_PARTITION` for `''`."""
+    return _line(partition) if partition else ONE_PARTITION
+
+
+def confirm_command(
+    args: argparse.Namespace,
+    namespace: str,
+    name: str,
+    operation: str,
+    partition: str,
+    digest: str = "",
+) -> str:
+    """The `loom live catalogue confirm` of a held partition: its preview, or with
+    `digest` its confirmation. A catalogue's one partition, `''`, takes no --partition."""
+    words = ["loom", "live", "catalogue", "confirm", "--namespace", namespace, "--name", name]
+    words += cli_output.option("--operation", operation)
+    if partition:
+        words += cli_output.option("--partition", partition)
+    if digest:
+        words += cli_output.option("--preview-sha256", digest)
+    return cli_output.printed_command(words, cli_output.session_words(args))
+
+
+def catalogue_state_lines(
+    args: argparse.Namespace, namespace: str, name: str, cards: object
+) -> list[str]:
+    """One line per entity catalogue of a live source: its operation, its kind, its
+    state, its records and when its last run was accepted. A namespace admin's answer
+    also carries the last failure's sentence and each held partition, with the command
+    that previews its confirmation."""
+    lines: list[str] = []
+    for card in cards if isinstance(cards, list) else []:
+        if not isinstance(card, Mapping):
+            continue
+        operation = str(card.get(OPERATION_FIELD, ""))
+        accepted = card.get("last_accepted_at")
+        age = _age(accepted) if accepted else "-"
+        lines.append(
+            f"  catalogue {_line(operation)} -> {_line(card.get('entity_kind') or '-')}  "
+            f"{_line(card.get('state') or '-')}  {_count(card.get('rows'))} rows  "
+            f"accepted {'-' if age == '-' else f'{age} ago'}"
+        )
+        if card.get("last_error_text"):
+            lines.append(f"    error: {_line(card['last_error_text'])}")
+        for part in card.get(PARTITIONS_FIELD) or []:
+            held = part.get(HELD_FIELD) if isinstance(part, Mapping) else None
+            if not isinstance(held, Mapping):
+                continue
+            partition = str(part.get("name") or "")
+            review = confirm_command(args, namespace, name, operation, partition)
+            lines.append(
+                f"    held {partition_label(partition)}: {_count(held.get('accepted'))} accepted, "
+                f"{_count(held.get('proposed'))} proposed, since "
+                f"{utc_minute(held.get('first_held_at'))}; review with `{review}`"
+            )
+    return lines
+
+
+def preview_lines(
+    args: argparse.Namespace, namespace: str, preview: Mapping[str, Any]
+) -> list[str]:
+    """What confirming a held partition accepts: its accepted and proposed rows, about
+    how many records the next refresh retires, and the command that confirms it."""
+    digest = str(preview.get(PREVIEW_FIELD) or "")
+    command = confirm_command(args, namespace, args.name, args.operation, args.partition, digest)
+    return [
+        f"partition {partition_label(args.partition)} of {_line(args.operation)}: "
+        f"{_count(preview.get('accepted_rows'))} accepted, "
+        f"{_count(preview.get('proposed_rows'))} proposed; the next refresh retires about "
+        f"{_count(preview.get('would_retire'))} records",
+        f"confirm with `{command}`",
+    ]
+
+
+def confirmed_lines(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
+    return [
+        f"partition {partition_label(args.partition)} of {_line(args.operation)} confirmed: "
+        f"{_count(answer.get('proposed_rows'))} rows accepted; the catalogue refreshes at the "
+        "worker's next check"
+    ]
 
 
 def remove_lines(
@@ -755,6 +1062,88 @@ def cut_line(call: Mapping[str, Any]) -> str:
     return line + f" ({_line(status)}" + (f": {_line(reason)})" if reason else ")")
 
 
+# ---------------------------------------------------------------- a composite read's call
+
+# The call entry's field that names the composite a call ran.
+COMPOSITE_FIELD: Final = "composite"
+_PART_COLUMNS: Final = ("PART", "KIND", "STATUS", "REASON", "MS")
+PART_CUT: Final = "result cut to fit the reply"
+
+
+def part_table_lines(call: Mapping[str, Any]) -> list[str]:
+    """A composite call's parts, one a line: its id, kind, status, reason (`-` for none)
+    and milliseconds."""
+    parts = [p for p in call.get("parts") or () if isinstance(p, Mapping)]
+    rows = [
+        {
+            "PART": p.get("id"),
+            "KIND": p.get("kind"),
+            "STATUS": p.get("status"),
+            "REASON": p.get("reason") or "-",
+            "MS": p.get("elapsed_ms") or 0,
+        }
+        for p in parts
+    ]
+    return table_lines({"columns": list(_PART_COLUMNS), "rows": rows})
+
+
+def search_part_lines(result: Mapping[str, Any], home: str) -> list[str]:
+    """A search part's document hits as `loom docs search` prints them, then a count of
+    each other section's hits, which --json prints."""
+    lines: list[str] = []
+    for name, section in result.items():
+        hits = section.get("results") if isinstance(section, Mapping) else None
+        if not isinstance(hits, list):
+            continue
+        if name == "knowledge":
+            shown = (h for h in hits if isinstance(h, Mapping))
+            lines += [text for hit in shown for text in cli_docs_search.hit_lines(hit, home, False)]
+        elif hits:
+            lines.append(f"{_line(name)}: {len(hits)} hits; --json prints them")
+    return lines
+
+
+def fetch_part_lines(result: Mapping[str, Any]) -> list[str]:
+    """A fetch part's documents, each address and title (or `not found`), then each
+    linked item: its address, title and state."""
+    items = result.get("items")
+    lines: list[str] = []
+    for item in items if isinstance(items, list) else [result]:
+        if isinstance(item, Mapping):
+            found = _line(item.get("title") or "") if item.get("found") else "not found"
+            lines.append(f"{_line(item.get('source_uri') or '')}\t{found}")
+    graph = result.get("graph")
+    for node in (graph.get("nodes") if isinstance(graph, Mapping) else None) or ():
+        if isinstance(node, Mapping) and (node.get("hop") or 0) >= 1:
+            named = (node.get("address"), node.get("title") or "", node.get("state"))
+            lines.append("  -> " + "\t".join(_line(v) for v in named))
+    return lines
+
+
+def composite_lines(call: Mapping[str, Any], home: str) -> list[str]:
+    """A composite call's part table, then each part under `== <part> (<kind>)
+    <status>`, through the printer of its op's own call: a search's hits, a fetch's
+    documents and links, a query's or a live call's rows. A part with no result prints its
+    reason, or that its result was cut to fit the reply."""
+    lines = part_table_lines(call)
+    for part in call.get("parts") or ():
+        if not isinstance(part, Mapping):
+            continue
+        head = (part.get("id"), part.get("kind"), part.get("status"))
+        lines += ["", "== {} ({}) {}".format(*(_line(v) for v in head))]
+        result = part.get("result")
+        if not isinstance(result, Mapping):
+            why = PART_CUT if part.get("truncated") else part.get("reason") or part.get("status")
+            lines.append(_line(why))
+        elif part.get("kind") == "search":
+            lines += search_part_lines(result, home)
+        elif part.get("kind") == "fetch":
+            lines += fetch_part_lines(result)
+        elif result.get("columns") is not None:
+            lines += table_lines(result)
+    return lines
+
+
 # ---------------------------------------------------------------- the calls
 
 
@@ -775,8 +1164,9 @@ def _settled(code: int, answer: Mapping[str, Any], sent: Sequence[str], *, stand
 
 def _refused(args: argparse.Namespace, op: str, body: Mapping[str, Any], e: LoomError) -> int:
     """A refused request, exit 1 (`cli_output.refused_call`), printing the checks that failed
-    when the refusal carries them (a failed checklist, or an approval's failed check), and
-    the credential options when the server asks for a credential the command did not send."""
+    when the refusal carries them (a failed checklist, or an approval's failed check), the
+    credential options when the server asks for a credential the command did not send, and
+    `TIER_OVERRIDE_HINT` after an add refused for a tier other than the deployment's."""
     checks = e.detail.get(CHECKS_FIELD)
     # A refused checklist says first what it left as it was, as the Live tab does.
     left = REFUSED_LINES.get(getattr(args, "source_cmd", None) or "")
@@ -790,6 +1180,8 @@ def _refused(args: argparse.Namespace, op: str, body: Mapping[str, Any], e: Loom
     code = cli_output.refused_call(args.command, op, e, what=what, json_out=args.json, lines=lines)
     if e.detail.get("reason") == CREDENTIAL_REQUIRED and CREDENTIAL_FIELD not in body:
         print(f"{args.command}: {hint(CREDENTIAL_FIELD)}", file=sys.stderr)
+    if op == OPS["add"] and e.detail.get("reason") == TIER_MISMATCH:
+        print(f"{args.command}: {TIER_OVERRIDE_HINT}", file=sys.stderr)
     return code
 
 
@@ -821,6 +1213,51 @@ async def _source(args: argparse.Namespace, base_url: str | None, body: dict[str
     return _settled(code, answer, list(body), stands=stands)
 
 
+def _confirm_refused(args: argparse.Namespace, namespace: str, e: LoomError) -> int:
+    """A refused confirmation: exit 0 with `NOT_HELD_LINE` for a partition that is not
+    held, since what the command asked for is done or no longer needed; otherwise 1, with
+    the new preview and its command when the preview changed."""
+    reason = e.detail.get("reason")
+    if reason == NOT_HELD:
+        if args.json:
+            print(json.dumps({"code": e.code, **e.detail}, indent=2, default=str))
+        else:
+            print(NOT_HELD_LINE.format(partition=partition_label(args.partition)))
+        return EXIT_OK
+    preview = e.detail.get(PREVIEW_DETAIL)
+    lines: list[str] = []
+    if reason == PREVIEW_CHANGED and isinstance(preview, Mapping):
+        lines = preview_lines(args, namespace, preview)
+    return cli_output.refused_call(
+        args.command, CONFIRM_OP, e, what="changed", json_out=args.json, lines=lines
+    )
+
+
+async def _confirm(args: argparse.Namespace, base_url: str | None) -> int:
+    body: dict[str, Any] = {
+        SOURCE_NAME_FIELD: args.name,
+        OPERATION_FIELD: args.operation,
+        PARTITION_FIELD: args.partition,
+    }
+    if args.preview_sha256:
+        body[PREVIEW_FIELD] = args.preview_sha256
+    async with docs_session(args, base_url) as agent:
+        namespace = str(agent.namespace)
+        try:
+            answer = await agent.call(CONFIRM_OP, body)
+        except NotAppliedError:
+            raise
+        except LoomError as e:
+            return _confirm_refused(args, namespace, e)
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    elif answer.get("confirmed"):
+        _say(sys.stdout, confirmed_lines(args, answer))
+    else:
+        _say(sys.stdout, preview_lines(args, namespace, answer))
+    return _settled(EXIT_OK, answer, list(body), stands=bool(answer.get("confirmed")))
+
+
 def _print_call(
     command: str,
     call: Mapping[str, Any],
@@ -835,9 +1272,12 @@ def _print_call(
     error. Exit 1 for a call that answered no rows. Every answered run carries its
     estimate: a call sent `estimate_only` prints it alone, and another prints it before
     its rows only where the source estimates or withheld the counts, so a source that
-    never estimates prints no line on a run."""
+    never estimates prints no line on a run. A composite call prints its parts
+    (`composite_lines`) instead of rows."""
     served = call.get("status") in SERVED
     estimate = call.get("estimate")
+    # A composite call that ran its parts: their table and results, and no cut line.
+    composite = isinstance(call.get(COMPOSITE_FIELD), Mapping) and call.get("parts") is not None
     if text:
         lines = [f"{_line(call.get('id', ''))}:"] if titled else []
         shown = isinstance(estimate, Mapping) and (
@@ -845,7 +1285,9 @@ def _print_call(
         )
         if shown:
             lines.append(estimate_line(call))
-        if served and not estimate_only and call.get("columns") is not None:
+        if composite:
+            lines += composite_lines(call, str(call.get("op") or "").split("/", 1)[0])
+        elif served and not estimate_only and call.get("columns") is not None:
             lines += table_lines(call)
         if call.get("hint"):
             lines.append(_line(call["hint"]))
@@ -855,7 +1297,7 @@ def _print_call(
         named = f"{command}: {_line(call.get('id', ''))}" if titled else command
         _say(sys.stderr, refusal_lines(named, call, session))
         return EXIT_REFUSED
-    if cut := cut_line(call):
+    if not composite and (cut := cut_line(call)):
         sys.stdout.flush()
         print(cut, file=sys.stderr)
     return EXIT_OK
@@ -904,6 +1346,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run `loom live`."""
     if args.live_cmd == "query":
         return _run_query(args, base_url)
+    if args.live_cmd == "catalogue":
+        return asyncio.run(_confirm(args, base_url))
     try:
         body = _source_body(args)
     except (ValueError, cli_fields.FieldError) as e:

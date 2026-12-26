@@ -100,6 +100,10 @@ class Vocabulary:
 @pytest.fixture
 def vocab(monkeypatch: pytest.MonkeyPatch) -> Vocabulary:
     _dead_other_sections(monkeypatch)
+    # No advice: a cold pack would leave it out as not ready and the next one serve it, so
+    # two packs of one test would differ by its legs.
+    monkeypatch.setattr(settings, "namespace_health_ttl_seconds", 0)
+    monkeypatch.setattr(settings, "mentor_ttl_seconds", 0)
     monkeypatch.setattr(settings, "vocabulary_section_tokens", 250)
     # The plan's bound and the memories' wait are wall time on the pack's loop, which the
     # other sections' first imports in a test can hold for seconds.

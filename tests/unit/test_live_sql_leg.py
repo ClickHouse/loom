@@ -323,6 +323,23 @@ async def test_a_source_that_is_not_ready_is_registration_refused(
     assert engine.legs == []
 
 
+async def test_a_source_held_for_its_tier_runs_no_statement(
+    caller: ScriptedReach,
+    rows: dict[Any, SourceRow],
+    engine: SqlEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an ad hoc statement reaches a source whose tier differs from the
+    deployment's with no override for the pair."""
+    monkeypatch.setattr(settings, "environment_tier", "staging")
+    rows[("team", "events")] = replace(rows[("team", "events")], tier="production")
+    call = await _ask(source="team/events", sql=COUNT)
+    assert (call.status, call.reason) == ("unavailable", "tier_mismatch")
+    assert call.rewrite == {"text": outcomes.TIER_MISMATCH.format(name="events")}
+    assert (call.generated, call.statement_digest) == (True, digests.statement_digest(COUNT))
+    assert engine.legs == []
+
+
 @pytest.mark.parametrize(
     "call",
     [

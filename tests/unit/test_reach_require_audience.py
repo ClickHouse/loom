@@ -12,8 +12,9 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines, reach, sharing
+from server.auth import reach, sharing
 from server.auth.bot_flags import BotFlags
+from server.core import instances
 from server.core.errors import AudienceRequestError, AudienceRequiredError
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport import gates
@@ -43,7 +44,7 @@ def members(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return True
 
     monkeypatch.setattr(sharing, "groups_with_members", _groups)
-    monkeypatch.setattr(machines, "fleet_at_cached", _fleet)
+    monkeypatch.setattr(instances, "fleet_at_cached", _fleet)
     return reads
 
 

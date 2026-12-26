@@ -76,6 +76,7 @@ class EdgesMixin(CodeRepoBase):
                 argMax(from_qualified_name, version) AS from_qualified_name,
                 argMax(to_qualified_name, version) AS to_qualified_name,
                 argMax(confidence, version) AS confidence,
+                argMax(site_ranges, version) AS site_ranges,
                 argMax(indexed_commit, version) AS indexed_commit,
                 argMax(created_at, version) AS created_at,
                 -- NOT `AS version`: aliasing the aggregate to the source
@@ -114,6 +115,7 @@ class EdgesMixin(CodeRepoBase):
                     argMax(from_qualified_name, version) AS from_qualified_name,
                     argMax(to_qualified_name, version) AS to_qualified_name,
                     argMax(confidence, version) AS confidence,
+                    argMax(site_ranges, version) AS site_ranges,
                     argMax(indexed_commit, version) AS indexed_commit,
                     argMax(created_at, version) AS created_at,
                     max(version) AS max_version,
@@ -188,6 +190,7 @@ class EdgesMixin(CodeRepoBase):
                     argMax(call_text, version) AS call_text,
                     argMax(disposition, version) AS disposition,
                     argMax(candidates, version) AS candidates,
+                    argMax(site_ranges, version) AS site_ranges,
                     argMax(indexed_commit, version) AS indexed_commit,
                     argMax(created_at, version) AS created_at,
                     max(version) AS max_version,
@@ -270,6 +273,7 @@ class EdgesMixin(CodeRepoBase):
                 argMax(call_text, version) AS call_text,
                 argMax(disposition, version) AS disposition,
                 argMax(candidates, version) AS candidates,
+                argMax(site_ranges, version) AS site_ranges,
                 argMax(indexed_commit, version) AS indexed_commit,
                 argMax(created_at, version) AS created_at,
                 max(version) AS max_version,
@@ -436,10 +440,9 @@ class EdgesMixin(CodeRepoBase):
         6-column key and reads them once; no FINAL, the same argMax/HAVING
         discipline as live_call_misses_for_path. An optional path list
         restricts that slice before limiting it. `limit` bounds a hub name
-        (`parse`, `execute`) that thousands of sites declined — the rows
-        beyond it are not lost, their paths re-resolve when the paths
-        themselves change. `production_only` leaves out the test paths before the
-        limit, as `edges_for_symbols` does."""
+        (`parse`, `execute`) that thousands of sites declined. The dependents
+        pass pages the remaining paths separately. `production_only` leaves out
+        the test paths before the limit, as `edges_for_symbols` does."""
         if not names or paths == []:
             return []
         path_sql = "AND path IN {paths:Array(String)}" if paths is not None else ""
@@ -453,6 +456,7 @@ class EdgesMixin(CodeRepoBase):
                 argMax(call_text, version) AS call_text,
                 argMax(disposition, version) AS disposition,
                 argMax(candidates, version) AS candidates,
+                argMax(site_ranges, version) AS site_ranges,
                 argMax(indexed_commit, version) AS indexed_commit,
                 argMax(created_at, version) AS created_at,
                 max(version) AS max_version,
@@ -479,6 +483,28 @@ class EdgesMixin(CodeRepoBase):
             r["namespace"] = ns
         return rows
 
+    async def live_miss_paths_for_names(
+        self, org: str, ns: str, names: list[str], *, after: str, limit: int
+    ) -> list[str]:
+        """Paths still declining one of the closure step's names, in cursor order."""
+        rows = await self._ch.query_all(
+            """
+            SELECT DISTINCT path
+            FROM (
+                SELECT path
+                FROM loom.code_call_sites_unresolved
+                WHERE org = {org:String} AND namespace = {ns:String}
+                  AND callee_name IN {names:Array(String)} AND path > {after:String}
+                GROUP BY callee_name, path, line, from_symbol_id
+                HAVING argMax(tombstoned_at IS NULL, version) = 1
+            )
+            ORDER BY path
+            LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "names": names, "after": after, "limit": limit},
+        )
+        return [str(row["path"]) for row in rows]
+
     async def live_edges_to_symbols(
         self,
         org: str,
@@ -488,45 +514,49 @@ class EdgesMixin(CodeRepoBase):
         tier: str = "treesitter",
         edge_kinds: list[str] | None = None,
         max_confidence: float | None = None,
+        after: str = "",
         limit: int = 5000,
     ) -> list[dict[str, Any]]:
-        """Live edges INTO `symbol_ids` from any path — the reverse lookup the
-        dependents set needs for a target this commit tombstoned or made
-        ambiguous. (org, namespace, tier, to_symbol_id) is
-        the sort-key prefix, so this is the same key read code.callers
-        makes; `max_confidence` (compared in Float32, the column's type)
-        keeps only the repo-wide name grade when asked."""
+        """One row per path with a live edge into the given batch of targets.
+        Filter on the latest confidence per edge before grouping by path. The
+        dependents pass resumes after a path even if its repair retires every
+        edge that selected it."""
         if not symbol_ids:
             return []
         kinds = edge_kinds or ["calls"]
-        conf_sql = "AND confidence <= {maxc:Float32}" if max_confidence is not None else ""
-        rows = await self._ch.query_all(
+        conf_sql = (
+            "AND argMax(confidence, version) <= {maxc:Float32}"
+            if max_confidence is not None
+            else ""
+        )
+        return await self._ch.query_all(
             f"""
-            SELECT tier, edge_kind, to_symbol_id, from_symbol_id, path, line,
-                   argMax(to_qualified_name, version) AS to_qualified_name,
-                   argMax(confidence, version) AS confidence,
-                   argMax(tombstoned_at IS NULL, version) AS is_live
-            FROM loom.code_edges
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND tier = {{tier:String}}
-              AND to_symbol_id IN {{ids:Array(String)}}
-              AND edge_kind IN {{kinds:Array(String)}}
-            GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
-            HAVING is_live = 1 {conf_sql}
-            ORDER BY path, line
+            SELECT DISTINCT path
+            FROM (
+                SELECT path
+                FROM loom.code_edges
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND tier = {{tier:String}}
+                  AND to_symbol_id IN {{ids:Array(String)}}
+                  AND edge_kind IN {{kinds:Array(String)}}
+                  AND path > {{after:String}}
+                GROUP BY tier, edge_kind, to_symbol_id, from_symbol_id, path, line
+                HAVING argMax(tombstoned_at IS NULL, version) = 1 {conf_sql}
+            )
+            ORDER BY path
             LIMIT {{limit:UInt32}}
             """,
             {
                 "org": org,
                 "ns": ns,
                 "tier": tier,
-                "ids": symbol_ids[:1000],
+                "ids": symbol_ids,
                 "kinds": kinds,
+                "after": after,
                 "limit": int(limit),
                 **({"maxc": float(max_confidence)} if max_confidence is not None else {}),
             },
         )
-        return rows
 
     async def edges_for_symbols(
         self,
@@ -540,6 +570,7 @@ class EdgesMixin(CodeRepoBase):
         min_confidence: float = 0.0,
         per_match: int | None = None,
         with_revision: bool = False,
+        with_sites: bool = False,
         tests_only: bool = False,
         production_only: bool = False,
         caller_revision: str = "",
@@ -583,6 +614,9 @@ class EdgesMixin(CodeRepoBase):
         On the ClickHouse repository about 12% of parser call edges sit at
         0.6, and those are where `parse`/`check`-style name collisions live;
         graph expansion that ignores edge confidence ranks worse.
+
+        `with_sites` returns up to 32 invocation ranges for a flow witness.
+        A 33rd entry distinguishes overflow from an older row without evidence.
 
         `tests_only` filters call-site paths before LIMIT so production callers
         cannot crowd out test examples. `caller_revision` reads live incoming
@@ -628,6 +662,9 @@ class EdgesMixin(CodeRepoBase):
         revision_sql = (
             ", toString(argMax(indexed_commit, version)) AS indexed_commit" if with_revision else ""
         )
+        sites_sql = (
+            ", argMax(arraySlice(site_ranges, 1, 33), version) AS site_ranges" if with_sites else ""
+        )
         tests_sql = "AND match(path, {test_path_pattern:String})" if tests_only else ""
         if production_only:
             tests_sql = "AND NOT match(path, {test_path_pattern:String})"
@@ -648,6 +685,7 @@ class EdgesMixin(CodeRepoBase):
                    argMax(to_qualified_name, version) AS to_qualified_name,
                    argMax(confidence, version) AS confidence,
                    argMax(tombstoned_at IS NULL, version) AS is_live{revision_sql}{own_sql}
+                   {sites_sql}
             FROM loom.code_edges
             WHERE org = {{org:String}} AND namespace = {{ns:String}}
               AND {match_col} IN {{ids:Array(String)}}
@@ -827,23 +865,29 @@ class EdgesMixin(CodeRepoBase):
     ) -> dict[str, int]:
         """The call sites of live `calls` edges at `min_confidence` or above, either tier,
         from the first EDGE_READ_IDS_MAX `source_ids`, per target id: the `limit` most
-        called targets, most first. A site both tiers record, at one file and line,
-        counts once. Callees match `from_symbol_id` on the `by_from` projection, as
+        called targets, most first. At one target and line take the largest observed
+        multiplicity across tiers and owners, counting a line-only relation once.
+        Callees match `from_symbol_id` on the `by_from` projection, as
         `edges_for_symbols` reads them: no FINAL and no predicate ahead of the id."""
         if not source_ids:
             return {}
         rows = await self._ch.query_all(
             """
-            SELECT to_symbol_id, uniqExact(path, line) AS sites
+            SELECT to_symbol_id, sum(at_line) AS sites
             FROM (
-                SELECT tier, to_symbol_id, from_symbol_id, path, line,
-                       argMax(tombstoned_at IS NULL, version) AS is_live,
-                       argMax(confidence, version) AS confidence
-                FROM loom.code_edges
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND from_symbol_id IN {ids:Array(String)} AND edge_kind = 'calls'
-                GROUP BY tier, to_symbol_id, from_symbol_id, path, line
-                HAVING is_live = 1 AND confidence >= {minc:Float32}
+                SELECT to_symbol_id, path, line, greatest(1, max(observed)) AS at_line
+                FROM (
+                    SELECT tier, to_symbol_id, from_symbol_id, path, line,
+                           argMax(tombstoned_at IS NULL, version) AS is_live,
+                           argMax(length(site_ranges), version) AS observed,
+                           argMax(confidence, version) AS confidence
+                    FROM loom.code_edges
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND from_symbol_id IN {ids:Array(String)} AND edge_kind = 'calls'
+                    GROUP BY tier, to_symbol_id, from_symbol_id, path, line
+                    HAVING is_live = 1 AND confidence >= {minc:Float32}
+                )
+                GROUP BY to_symbol_id, path, line
             )
             GROUP BY to_symbol_id
             ORDER BY sites DESC, to_symbol_id

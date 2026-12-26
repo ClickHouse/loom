@@ -48,7 +48,7 @@ def salvage_objects(text: str, key: str) -> list[dict[str, object]] | None:
             break
         try:
             obj, i = decoder.raw_decode(candidate, i)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # cut, or nested past the parser's depth
             break
         if isinstance(obj, dict):
             objs.append(obj)

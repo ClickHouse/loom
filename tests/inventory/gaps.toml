@@ -153,6 +153,10 @@
 "setting:extraction_queue_interval_seconds" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:insights_agents_connected_ttl_s" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:knowledge_bm25_corpus_ttl_s" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
+"setting:knowledge_entity_resolution_behind_interval_seconds" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
+"setting:knowledge_entity_resolution_interval_seconds" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
+"setting:knowledge_extractor_audit_min_labels" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
+"setting:knowledge_identity_nesting_max_depth" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:knowledge_mode_advice_cache_repeat_share" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:knowledge_mode_advice_demote_min_cost_usd" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:knowledge_mode_advice_demote_reads_per_week" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
@@ -218,7 +222,6 @@
 "setting:memory_search_digest_descent_k" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_search_digest_descent_top_m" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_search_entity_summaries_top_n" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
-"setting:memory_search_fact_codes_fetch_multiplier" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_search_fallback_max_llm_calls" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_search_fallback_max_vector_queries" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:memory_search_graph_seed_recent_max" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
@@ -257,6 +260,7 @@
 "setting:otel_environment" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:otel_exporter_otlp_endpoint" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
 "setting:otel_service_name" = { owner = "platform", reason = "No test names this setting or its LOOM_ env var." }
+"setting:pg_content_key_retire_interval_s" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:profile_consolidation_cooldown_seconds" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:profile_consolidation_interval_seconds" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }
 "setting:profile_consolidation_label" = { owner = "memory", reason = "No test names this setting or its LOOM_ env var." }

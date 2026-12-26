@@ -261,6 +261,146 @@ expression can recover source from its qualified argument. It reports
 `resolved_by: file_argument` for a named file or `repository_argument` for a
 repository lookup. When several test calls are close together, Loom prefers
 examples from different source windows when it can verify their excerpts.
+
+To cite lines in a definition, pass `"source_mode":"numbered"` to
+`code.symbol` or `code.edit_context`. For example, request
+`{"name":"src/cart.py:80","source_mode":"numbered","token_budget":600}`.
+Each line of `definitions[].body` and `read_sources[].body` starts with
+its one-based file line number and a tab. The text after the tab keeps
+its indentation. Empty lines keep their numbers. A window starts at its
+own `start_line`. The estimate includes the prefixes. A class skeleton
+has no physical line mapping and stays unnumbered. The default `inline`
+keeps raw bodies. A flow always numbers its source previews.
+MCP clients can find `source_mode` in the `loom_op` help for each operation.
+
+In a numbered bundle with at least three implementations of the same
+method, Loom keeps the first body in request or result order. Other
+implementations get signature cards with a `next` lookup for the full
+definition. This requires current compiler overrides of one base.
+A second compiler base keeps that implementation in full even if its
+other base is unavailable. A failed check keeps all bodies. The check
+covers at most 64 definitions and stops at 64 override edges. Normal
+budget limits still apply. A batch selects names by the cost of their
+numbered bodies before shortening siblings. If the cards would cost
+more, a capped batch keeps the bodies.
+
+To trace a call between two known definitions in one indexed namespace, send
+`{"name":"src/orders.py:start","flow_to":"src/store.py:write","token_budget":1200}`.
+Both endpoints accept a name, `path:symbol` or `path:line`. Use one `name`
+without `names`, `clues`, `diff` or `at_commit`. This request returns
+`flow` and leaves `definitions` empty. It reads the index without calling a
+model or retrieving history or memory.
+
+- On `status: found`, follow `hops` in order. Each hop links the caller and
+  callee IDs in `symbols` and names the call's path, line, tier and confidence.
+  `shortest: true` means shortest among the eligible static calls. Each call
+  needs an exact compiler binding or a parser binding with confidence at
+  least 0.8 and a matching call expression in the caller's current source.
+  For repeated calls with the same name on a line, the walk checks the
+  spacing and length of every invocation against the indexed byte ranges.
+  It stops at incomplete evidence or more than 32 such calls on one line. If an unchanged parser chunk
+  predates the file revision, Loom checks the range in the indexed Git blob.
+  A `source_unverified` boundary means Loom could not verify the call in
+  current source. A parser match can still name the wrong target. Coverage
+  is a lower bound.
+- On `no_path` or `limit`, inspect `frontier` and `boundaries`. The latter lists
+  up to eight possible dispatch sites and gaps in the evidence. A literal key
+  can help locate the missing implementation. Neither status proves absence.
+  The walk stops at six hops, 512 symbol IDs, 2,048 edge rows or 24 source
+  spans. `stop` names a bound that cut the read. A deadline returns
+  `status: deadline`.
+- For `ambiguous` or `missing_endpoint`, qualify the indicated endpoint.
+  `same_endpoint` indicates a single definition. On `drift`, check `stop`.
+  The index can lack a published head or change during the read. Loom checks
+  the generation, head and repair queues before the walk and again after
+  checking the files it read. Before returning a path it also checks the
+  definitions on that path, the complete outgoing calls of each caller and
+  the compiler freshness marks it consulted. This catches a change during
+  the walk even if the file hashes and head stay fixed. The check shares
+  the edge limit. If it cannot fit, Loom returns `limit` without the path.
+  The definition check uses the files on the path to catch new compiler
+  IDs at the same span. At 3,584 function rows it withholds the path with
+  `node_limit`. The checks cover only the selected path.
+  `repair_pending` means callers can still change at the same commit.
+  `repair_state_unread` means Loom could not check for pending repairs.
+  Retry against a settled index.
+
+`flow.head` names the indexed head. Each symbol gives its own file's
+`indexed_commit`. Its `source` prefixes each physical line with its one-based
+line number and a tab. Use `code.read` with that commit as `expected_commit`
+for raw text or `omitted_lines`. `include_related_source: false` limits
+numbered source to the starting definition. Compiler overrides of a method
+on the path appear separately as `siblings`. Three or more implementations
+of one method get signatures only outside the path. A flow with no positive
+`token_budget` uses 2,000 estimated tokens. If the evidence alone exceeds
+the budget, the error gives the minimum.
+
+When your editor must read the working file before editing, pass
+`"source_mode":"local_read"` on a single edit or flow. For example, send
+`{"name":"src/cart.py:80","source_mode":"local_read","token_budget":600}`.
+The reply keeps signatures, sites and available test evidence. It omits
+definition bodies, related bodies and numbered flow previews. Test examples
+and dynamic dispatch sites can still include excerpts.
+
+A verified single target gives an inclusive `edit_budget.read_lines` pair
+centered on the edit with up to three lines of context on either side.
+Check the local file against `edit_budget.indexed_commit` before relying
+on these line numbers. An unverified target has no recommended range.
+A flow keeps the hop lines and file revisions. Use `source_mode: inline`
+(the default) to request the bodies. A batch or diff accepts `inline` or `numbered`.
+Enable the option on clients once each serving build supports it.
+
+For one `name` or `clues` lookup, a positive `token_budget` counts the entire
+operation result as compact JSON, estimated at four characters per token.
+For example, request `{"name":"src/cart.py:80","token_budget":600}`.
+The default of zero keeps the ordinary answer. The estimate covers the result
+before transport metadata. An explicit lower `reply_chars` also limits the
+estimate. The transport can still cut a reply under its own ceiling.
+
+For a single complete definition with an indexed revision, a
+`granularity: window` body contains whole source lines around the resolved
+line, verified clue or declaration. Its `start_line` and `end_line` identify
+the delivered lines. `edit_budget.omitted_lines` lists the remaining inclusive
+line pairs. To continue, call `code.read` with the definition's `path`, those
+pairs as `ranges` and `edit_budget.indexed_commit` as `expected_commit`.
+The read refuses a mismatched or unavailable file revision. Resolve the edit
+again if the file changed. The check applies to each requested range and
+cannot be used with a prefix bundle.
+
+For one edit with a positive budget or `source_mode: local_read`, Loom looks
+up lessons only after it verifies a single definition. It checks links at
+the file revision and keeps reviewed guidance marked `follow_if_applicable`
+for that symbol or a verified forwarding caller. Changed dependencies,
+unresolved disputes and undecided proposals keep a lesson out. A changed
+dependency on any current link of the memory excludes the lesson, even
+on another symbol or when the answer cannot name the dependency. On
+trunk, the link check must still cover the edit's revision when guidance
+is read. A definition of a term requires a completed
+dispute check in a single readable lesson namespace. A read spanning several
+namespaces leaves that check unknown. A lesson read that runs out of
+time sets `lessons_unread` on the target. Use `code.symbol` for the wider
+set of lessons and their review or recheck instructions.
+
+The window keeps up to three lines on each side before spending the rest on
+test examples, tests, callers, callees, related source, lessons and descriptions.
+Loom tries up to eight rows per list in retrieval order when space is tight.
+If the closest test does not fit, Loom first removes the optional caller
+excerpt at `via.context`, then the test excerpt. The test and caller locations
+and evidence remain. `edit_budget.omitted.example_contexts` counts the withheld
+excerpts. If the site alone cannot fit, Loom tries the next site.
+`edit_budget.omitted` counts withheld rows or blocks. Remaining room expands
+the window. An ambiguous result, several definitions or a body without a
+verified extent cannot be cut to a single window. If required evidence exceeds
+the allowance, the error gives the estimate for a sufficient budget. Narrow
+the request or raise both limits as needed.
+
+A retained chunk can predate the file's latest edit. Loom checks the retained
+definition against the current indexed file before offering a continuation.
+If the file cannot be verified, `edit_budget.source_unverified` is true and
+Loom cannot offer a window. A mismatch refuses the request. During a rolling
+upgrade, check the revision on the read result too. An older replica may
+ignore `expected_commit`.
+
 When direct examples are absent, edit context can show tests that reach the
 definition through one indexed caller. Such examples carry `evidence:
 indirect_call` and a `via` source location. Loom ranks at most 50 candidate call
@@ -356,13 +496,15 @@ the 256 names a response lists.
   another `diff` of those files' hunks, which takes up to the bound of files and reads
   each definition once.
 - Cut to `token_budget`: a positive `token_budget` caps the estimated tokens of the
-  definitions and candidates answered, in the diff's order, a definition two reads return
-  counted once. The first read is answered whatever its size, so a name sent back always
+  definitions and candidates answered, in the diff's order. A definition shared by two
+  reads counts once. Its cost includes the merged caller and callee details and the
+  first available test link result. A read that exceeds the budget adds no evidence
+  to earlier definitions. The first read is answered whatever its size, so a name sent back always
   gets an answer. The answer ends at the first read after it that does not fit, and the
   reads past it are listed in `names_not_read` with the others. Caller lessons and read
   sources are not counted (`include_related_source: false` leaves the read sources out),
   and every read up to the bound still runs. A `names` batch takes `token_budget` the
-  same way; with `name` or `clues` it is refused. A name past the cut that shares a kept
+  same way. A name past the cut that shares a kept
   name's read and has no candidates is answered with that read's definitions; the other
   names past the cut are listed in `names_not_read`.
 
@@ -454,6 +596,14 @@ locations. The same retained-source reader backs `code.enclosing`, including typ
 and document-section fallback. The Python index keeps decorators in their
 owning function's source chunk, so a hit inside a decorator can return the
 complete definition. No token budget is imposed on these grep bodies.
+
+When a matching chunk ends in a recognized continuation note, Loom can read
+the source lines from the verified Git blob at the indexed revision. If the
+read fails or exceeds the scan budget, the response reports partial coverage.
+A literal must still occur inside a candidate chunk. A search can miss text
+across a chunk boundary. A final fragment without a marker can show only
+the retained part of the line. A cursor created with a different line mapping
+can return a partial page. Start a new search for complete results.
 
 `code.grep(context_lines=3)` adds up to three source lines on either side of
 each match in `contexts`. Each window gives its path, inclusive source line
@@ -601,6 +751,12 @@ d = await agent.code.symbol("QuotaLimiter::check", uses_brief=True, include_body
 located = await agent.code.enclosing(["src/quota/limiter.py:88", "src/api/routes.py:140"])
 ```
 
+When locating a definition, set `include_relationships=false` on `code.symbol` to
+skip citing documents, the type hierarchy, registrations and call counts.
+Filtering or sorting by fan-in still reads the counts. The `lead`, `uses` and
+`neighbours` options are independent. Python's `agent.code.file_selection` skips
+these relationships and keeps the definition spans, hashes and ambiguity flag.
+
 Set `example_context_lines` on `code.symbol` to return retained source around each
 usage example alongside the definition. Where the source is available, the
 example's `context` contains `commit`, `start_line`, `end_line` and `text`.
@@ -619,6 +775,123 @@ no site.
 (rg `-g`), `langs` (rg `-t`), `pattern` (constrains both legs to chunks containing it),
 `bodies: "none"` (spans and signatures only, the cheapest answer), `token_budget`,
 `expand` (one LLM hop to bridge wording to identifiers) and `cursor` for the next page.
+
+A client that still sees inline source can pass `delivered_ranges` to
+`code.search` through HTTP or the SDK. Send at most 16 ranges. Each has a
+repository-relative `path`, inclusive `start_line` and `end_line` (1-based,
+at most 2,000 lines), the checkout's Git head in `commit` and the file's Git
+blob ID in `blob_sha`. Both IDs take 40 lowercase hexadecimal characters.
+
+- Include only lines the current session still sees. A pointer, a truncated
+  body or a search hit alone cannot establish that. Omit the ranges on
+  edits, compaction, a workspace or session change, an explicit recheck,
+  or any doubt about visibility. The default is an empty list. The compact
+  plugin option `LOOM_PROMPT_OVERLAP` keeps its ranges local and applies
+  its own preference once.
+- Search checks the published head and live file metadata for candidate
+  paths. Within the same active-file priority, a result can move down one
+  slot if discounting its score by 5% times the fraction of lines already
+  visible puts it below its neighbor. Overlapping lines count once.
+  Reported scores stay the same. Exact lookups, named definitions, reranked
+  results, partial answers, `fresh` searches and searches across repositories
+  skip this preference.
+- `retrieval_work.delivered_ranges`, `overlap_units` and `overlap_swaps` count
+  distinct verified ranges, candidates with covered lines and moves. If
+  verification cannot finish, `overlap_unavailable` is 1 and search skips the
+  preference. A failed read, a head that moves during the check or a check
+  past its own time bound is listed in `degraded` as
+  `code_index: overlap_unavailable`. The request's `deadline_ms` names its cut
+  in `partial_reason` instead: `visible ranges skipped` when no time is left to
+  start the check, `visible ranges cut at the deadline` once it started. A
+  request with ranges skips the shared response memo. The event ledger
+  excludes the ranges from its argument digest. Repeat the same set with the
+  same caller for a cursor. Start a new search if visibility or the head
+  changes.
+
+Pass `focus_paths: ["src/cart/submit.py"]` to `code.search` or `code.grep`
+through HTTP or the SDK to favor files active in the current task. Send up to
+20 repository-relative paths. Include the same set with a cursor. Omit it
+when starting a new task or rechecking without this preference.
+
+- Search can move a result by one slot across a score gap under 5%. It
+  prefers a listed file, then a file in its immediate directory. It leaves
+  symbol and file lookups, named definitions, reranked results, history
+  anchors, fan-in ordering and searches across repositories alone.
+  `retrieval_work.focus_paths` and `focus_swaps` count distinct hints and moves
+  when the preference ran. A focused search skips the shared response memo.
+- Grep checks listed files, their immediate directories and other files in
+  that order within the fetched chunk pool. This applies to one literal or
+  regular expression in matches mode. A batch keeps its pattern coverage
+  order. A file outside the scanned pool cannot gain a slot.
+- Paths are hints for this request. They cannot grant access, fetch a file
+  outside the search scope or suppress a match. Select paths from the active
+  checkout. A returned path alone does not establish that the agent read it.
+
+For a question about several functions, try `connectivity: "support"` on
+`code.search`. It counts independent matches that reach each candidate through
+one or two calls in either direction. It discounts hubs. Before blending with
+search rank, it favors supported functions on the shortest directed routes
+between matches over a shared neighbor such as a logging helper. Routes use
+only the sampled graph and span at most four calls. A result with `via: "connectivity"` came
+from the graph alone. Its rank is a relevance signal. Use `code.callers` or
+`code.callees` to check the direction and sites.
+
+The default is `"off"`. The `"pagerank"` and `"weighted"` options run personalized
+PageRank on the same candidates with uniform or tier-weighted edges. Each uses
+25 iterations and a restart probability of 0.25. All three options bypass the
+response memo. Repeat the same option with a cursor. The walk requires two
+distinct query terms on separate definitions in one namespace. It chooses
+functions named in full before matching parts of other names. A common
+word such as `for` cannot by itself match a part of a function name. Each
+partial match must add a term that earlier partial matches did not cover.
+The walk preserves the original rank within each group of starting points. Explicitly resolved
+definitions and selected starting functions named in full take their slots
+before other candidates compete. Among the first eight hits, a definition
+indexed as a skeleton, such as a type, constant or macro, can also keep a slot
+when the question spells its compound name in full. For example, `packet reader`
+can match both `PacketReader` and `PACKET_READER`. Only one gets a slot.
+The literal spelling wins, then the original rank breaks ties. Skeletons do
+not start walks. The walk skips exact
+lookup routes, recognized file mentions, filtered searches other than `path_prefix`,
+fan-out, fan-in sorting or filtering, abstentions and results a reranker already
+ordered.
+
+A Python function hit can start at a decorator above the definition. The
+walk accepts that earlier line only when a live chunk for the same symbol
+at the file's indexed revision spans the definition and starts on that
+line. Call sites still have to lie inside the definition itself.
+
+The walk starts from at most eight definitions. It admits at most 256 nodes,
+1,024 call sites and 32 neighbors per node. When callers and callees together
+exceed 32 neighbors, the walk samples them, favoring query matches and
+connecting functions. Each direction also has a limit of 32 sites per
+function. When the first hop exceeds that limit, the search keeps its original
+order. On the second hop, the walk can rank on a sample even when several
+sites call the same neighbor. Every sampled page reports `partial` with the
+sampling reason.
+The walk reads callers and callees concurrently only when both per-symbol
+limits fit its remaining site budget. It looks up each symbol's source extent
+once per walk. Before scoring, it reads the live file records for both hops
+in one batch and checks each extent against its file's revision and line count.
+It makes at most 16 read attempts through Loom's ClickHouse client,
+including its retries. Each read can scan up to 250,000 rows and 32 MB.
+The walk gets 150 ms or the remaining request budget less 50 ms for the page,
+whichever is shorter. A truncated batch, exceeded budget, failed read, stale binding
+or pending dependency repair leaves the search order intact and sets `partial`
+with a reason on every page. The walk checks the versions of the indexed head,
+compiler watermarks, name table, shipment and repair counters at both ends.
+If any changed, even at the same commit, the page keeps the search order.
+`retrieval_work` gives the seed, node, edge and compiler edge counts, read
+attempts and elapsed milliseconds. A parser-only result can rank when the
+compiler tier is absent. The walk requires a live source extent and a call
+confidence of at least 0.8.
+
+A `code.search` query that is only a file path or a file name (`src/quota/limiter.py`,
+`limiter.py`) answers with that file's first `top_k` definitions, or its text when it
+defines nothing, and one that is a `path:line` with the innermost definition around the
+line, or the text around a line in no definition. It abstains with `no_match` when the
+index holds no text for the file or `exclude_unit_ids` names all of it. `code.outline`
+lists every definition of a file.
 
 For `code.search` and `code.grep` in matches mode, pass the returned `next_cursor` as
 `cursor` with the original search arguments to get the next page. Omit `cursor`
@@ -658,9 +931,62 @@ Small finite budgets prioritize result heads over optional risk annotations.
 For a Compose installation, put the variable in the `.env` file beside `compose.yaml`
 and recreate the server container after changing it.
 
+### Find files by path
+
+When you only need file names, pass `{"query":"where does the queue process jobs","bodies":"paths","top_k":8}`
+to `code.search`. Loom takes the first hit per file from the top eight hits in
+rank order, up to five files. Compact MCP returns a `path` per hit and keeps
+the search status and trace. HTTP and `explain: true` keep the hit locations.
+The token budget pays for the location cards. No source verification runs.
+
+Like a preview, the list takes one namespace and no cursor. History can
+contribute hits. The list omits the history section and risk annotations,
+and skips the shared reply cache. Request `include_lessons: true`
+for related lessons. Use `bodies: "auto"` to page the ranking.
+
+### Preview files
+
+To locate implementation files in one namespace, call `code.search` with
+`{"query":"where does the queue process jobs","bodies":"preview","top_k":8}`.
+The reply takes the first hit per file from the ranked page, up to three
+files in rank order. For a plain question about an implementation, a Python
+function that forwards a call to an earlier method can give up its slot.
+Both must have the same name and matching documentation. The next distinct
+file on the page must contain a method on a class the question names, and
+its location must fit the budget. In that case `retrieval_work.preview_delegates`
+is 1. Explicit lookups and reranked results keep their order.
+
+Each hit keeps its original `path`, `start_line` and `end_line`.
+Use those fields with `code.read` for the full span. The `next` hint names
+the file's `expected_commit` when a preview was verified. An unchanged file
+can have an older revision than the index head in `as_of`. For an exact
+symbol match, the definition's revision must match the file's revision
+before Loom quotes source.
+
+When every file in a preview of two or more files has the same verified
+revision, the compact MCP reply gives the shared read hint once in
+`defaults.next`. Use a hit's own `next` when present. With different revisions
+or a missing preview, each hit keeps its own hint. HTTP and `explain: true`
+always keep the hint on each hit.
+
+Each `body` shows up to three lines from the start of the hit. A one-based
+file line number and a tab precede the original text. Loom skips lines
+longer than 144 characters. It checks the indexed blob in the local Git
+mirror and starts no clone. The checks share a two-million-byte limit and
+take at most half a second within the search deadline. If source cannot
+be verified or fit, the location remains with `elided: true`. The token
+budget pays for locations first, then one line per file at a time. A
+file's preview stops when the next line exceeds the remaining budget.
+
+Previews omit risk annotations, the history section and the shared reply
+cache. Pass `include_lessons: true` to request related lessons. A preview
+takes no cursor, namespace list or repository group. A note flags omitted
+results. Use `bodies: "auto"` for the regular page and its cursor.
+
 ### Search replies over MCP
 
-Over MCP a `code.search` reply lists places unless the call passes `bodies: "auto"`.
+Over MCP a `code.search` reply lists places unless the call passes
+`bodies: "auto"`, `bodies: "paths"` or `bodies: "preview"`.
 A place has `path`, `start_line`, `end_line`, `symbol`, `kind`, a `reason` and up to
 two matching `lines` of at most 120 characters:
 
@@ -687,6 +1013,8 @@ two matching `lines` of at most 120 characters:
   `lessons` when memories are linked to it, `lessons_unread` when the read of them did
   not finish, and `namespace` in a search across repositories. They count toward the
   budget.
+- When listing places, MCP skips the reads for per-result risk annotations and
+  callees by default. The search still reports `retrieval_risk` and `retrieval_confidence`.
 - The places fit 600 tokens by the server's estimate of four characters a token.
   Matching lines leave the last places first, then the last places leave and
   `has_more` is true. A call's `token_budget` replaces the 600; `0` is no limit.
@@ -936,8 +1264,30 @@ call sites that may call the function: those the resolver declined, and in JavaS
 TypeScript and Python those that send an event or a signal the function handles
 (`reason: "same_event"`). `code.callees` lists there the calls of the function that the
 resolver declined, and the functions that handle an event or a signal it sends.
-`include_ambiguous: false` leaves the block out. Read `epistemic` and `causes` on the answer
+For a named emitter, the [event match](../../architecture/code-index-architecture.md#registrations-in-an-answer)
+requires the same module and name. If Loom cannot identify an emitter at the requested
+function, `note` gives the first unresolved site and the count of other such sites.
+`include_ambiguous: false` leaves the block and that note out. Read `epistemic` and `causes` on the answer
 ([overview.md](overview.md#reading-an-answer)).
+
+`code.callers`, `code.callees` and `code.impact` show where the queried functions
+can dispatch work dynamically. `code.verify` checks the subject and the last
+callees visited when a `calls` or `reaches` claim has no path. It checks the
+subject of an `unused` claim when the index has no caller.
+
+Each `boundaries` entry gives the owning symbol ID (`owner`), `path`, one-based
+`line`, a one-line `snippet` of up to 200 characters and the dispatch `form`.
+The forms are `computed_call`, `dynamic_import`, `reflection` and `keyed_dispatch`.
+For example, `table["paid"]()` gives the key `paid`. With `table[event]()` the
+`key` is empty. Sites suggest where to look. They leave edges, counts and
+verdicts unchanged.
+
+The scan reads up to four current indexed function bodies, starting with
+the requested functions. It shows up to eight sites and counts additional
+sites it found in `boundaries_more`. It skips overlays, impact summaries
+and bodies it cannot verify or parse within the request budget.
+Missing sites leave `boundaries` off the wire. This can happen even when
+a dynamic call exists.
 
 `code.symbol` and `code.callers` list in `registrations` where a function is put in a table,
 handed to an event emitter or added to a list, in C, C++, JavaScript, TypeScript and Python:
@@ -1526,7 +1876,14 @@ most 12,000 effective over MCP.
 
 `code.ask` uses `code_ask_token_budget` when the request omits a budget; the setting
 defaults to `0`. An explicit request value of `0` overrides a finite deployment cap.
-Attached file lessons use `code_result_lessons_tokens`, also unlimited by default.
+Attached file lessons use `code_result_lessons_tokens`, also unlimited by default. A
+`code.search` call's `token_budget` caps its lessons too: they take at most what its page
+leaves of it, or over MCP, for a call that lists places (no `bodies: "auto"`), what its
+places leave of it, and `lessons_left_out` counts the others. The lessons an answer lists
+beside its rows take only the room the rest of the reply leaves: a reply with no room for
+all of them holds the first that fit and counts the others in `lessons_left_out` when it has
+room for that too, so they never fail a call. A task briefing's lessons are instead the
+items its cut pages, and a symbol's are fitted to its own budget.
 The internal code grounding reads for memory questions likewise default to no token cap.
 
 For search and grep matches, a file with a lesson linked to a returned definition

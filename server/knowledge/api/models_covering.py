@@ -172,13 +172,17 @@ class HookDocumentRow(CoveringRow):
 class HookMarkRow(BaseModel):
     """An open mark of the repository document read."""
 
+    # The document's class when its text was copied from outside Loom (`imported`,
+    # `external`), '' for Loom's own: a reply that fences copied text reads it.
+    source_class: str = ""
     location: Annotated[str, CONTENT]
     section: Annotated[str, CONTENT]
     section_path: Annotated[list[str], CONTENT] = Field(default_factory=list)
     section_ordinal: int = 1
     # The section's current trunk hash (its parse record).
     section_sha256: str
-    # `  - <location>: <note>`.
+    # `  - <location>: <note>`, a decision's text the note quotes fenced as data on the
+    # line.
     line: Annotated[str, CONTENT]
     # `  - <location>`: the line once the session's document budget is spent.
     short_line: Annotated[str, CONTENT]

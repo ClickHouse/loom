@@ -23,6 +23,9 @@ NO_TOKEN = "local"
 
 # The org each agent's code ops name (`code_org`), as `take_identity` resolved it.
 _CODE_ORGS: weakref.WeakKeyDictionary[Agent, str] = weakref.WeakKeyDictionary()
+# The org of each agent's token's default namespace, as the server answered it
+# (`default_namespace_org`).
+_DEFAULT_NAMESPACE_ORGS: weakref.WeakKeyDictionary[Agent, str] = weakref.WeakKeyDictionary()
 
 
 async def take_identity(
@@ -71,6 +74,13 @@ async def take_default_namespace(agent: Agent, cmd: str) -> None:
     error, as `take_identity` takes it: for a command that asks only once it uses it."""
     claims = agent.transport.token_claims()
     await _take_default(agent, cmd, claims, asks=True, switches=False, quiet=False)
+
+
+def default_namespace_org(agent: Agent) -> str:
+    """The org of the default namespace the server answered for `agent`'s token when
+    `_take_default` asked for it: '' when it did not ask, or the token has none. Where it
+    is not `agent.org`, the command took no default namespace."""
+    return _DEFAULT_NAMESPACE_ORGS.get(agent, "")
 
 
 def code_org(agent: Agent) -> str:
@@ -131,6 +141,8 @@ async def _take_default(
     except AuthInsufficient:  # a token the route does not serve, such as an end user's
         why = "this token may not ask the server for its default namespace"
     answered = str(answer.get("org") or "")
+    # The route names an org for a token with no default namespace too: record none then.
+    _DEFAULT_NAMESPACE_ORGS[agent] = answered if answer.get("namespace") else ""
     switched = switches and bool(answered) and answered != agent.org
     if switched:
         agent.org = answered
@@ -160,7 +172,10 @@ def _no_default(answer: Mapping[str, Any], org: str, asked: str) -> str:
     if not org:
         return "the server names no org for this token"
     if org != asked:
-        return f"this token's default namespace is in org {org}, not {asked}"
+        # The org is answered for a token with no default namespace too.
+        if answer.get("namespace"):
+            return f"this token's default namespace is in org {org}, not {asked}"
+        return "this token has no default namespace"
     readable = [str(ns) for ns in answer.get("readable") or []]
     if readable:
         return f"this token has no default namespace (it reads {', '.join(readable)})"

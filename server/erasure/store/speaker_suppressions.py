@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from server.core import governance_journal
-from server.core.ch import sequential_reads
+from server.core.ch import decision_reads, sequential_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.mutations import delete_scoped
@@ -26,11 +26,13 @@ _ACTIVE = (
     " name_sha256, title_token_sha256, retitled_sha256, selected, kept_titles, retitle_later,"
     " state, created_at, uid_sha256, added_sha256, form_sha256, unit_sha256, limited"
 )
-_EVERY = f"{_ACTIVE}, decision_reach, include_naming_decisions, counts"
-# What a listed entry answers: never a hash of the person, only how many upstream ids.
+# `version` too: an entry's next version is stamped past the row it is built from.
+_EVERY = f"{_ACTIVE}, decision_reach, include_naming_decisions, counts, version"
+# What a listed entry answers: never a hash of the person, only how many upstream ids, and
+# the address hashes of the documents it keeps out whole, which the list counts.
 _LISTED = (
     "entry_id, toString(erasure_id) AS erasure_id, reference, counts, retitle_later,"
-    " created_at, length(uid_sha256) AS upstream_ids"
+    " created_at, length(uid_sha256) AS upstream_ids, added_sha256, limited"
 )
 
 
@@ -128,6 +130,24 @@ async def active_entries(
         )
 
 
+async def created_at_of(
+    org: str, namespace: str, entry_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, datetime]:
+    """When each active entry of `entry_ids` was created, by id: an id with no active row
+    (an entry removed since) is absent. Reads no hash of the person."""
+    ids = sorted(set(entry_ids))
+    if not ids:
+        return {}
+    with sequential_reads():
+        rows = await (ch or _default_client()).query_all(
+            f"SELECT entry_id, created_at FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND state = 'active'"
+            " AND entry_id IN {ids:Array(String)} LIMIT {n:UInt32}",
+            {"org": org, "ns": namespace, "ids": ids, "n": len(ids)},
+        )
+    return {str(r["entry_id"]): r["created_at"] for r in rows}
+
+
 async def entries_erased_whole_at(
     org: str, namespace: str, address_sha256: str, *, limit: int, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
@@ -145,6 +165,78 @@ async def entries_erased_whole_at(
             " AND has(added_sha256, {at:String}))"
             " ORDER BY created_at, entry_id LIMIT {cap:UInt32}",
             {"org": org, "ns": namespace, "at": address_sha256, "cap": limit},
+        )
+
+
+async def entries_erased_whole_among(
+    org: str,
+    namespace: str,
+    address_sha256s: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """`entries_erased_whole_at` for several documents in one statement: the active
+    entries that erased any of the documents at `address_sha256s` whole, in creation
+    order, at most `limit`. A batch of writes reads the entries once."""
+    with sequential_reads():
+        return await (ch or _default_client()).query_all(
+            f"SELECT {_ACTIVE} FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND state = 'active' AND entry_id IN ("
+            f" SELECT entry_id FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND state = 'active'"
+            " AND hasAny(added_sha256, {at:Array(String)}))"
+            " ORDER BY created_at, entry_id LIMIT {cap:UInt32}",
+            {"org": org, "ns": namespace, "at": sorted(set(address_sha256s)), "cap": limit},
+        )
+
+
+async def email_hashes_held(
+    org: str, hashes: Sequence[str], *, ch: _CHClient | None = None
+) -> set[str]:
+    """Of `hashes` (`person_hash(org, "email", ...)`), those an entry of any namespace of
+    the org holds, in any state: an erased person's addresses, which a mail source's
+    personal-mailbox guard refuses. Every version of an entry holds the same hashes, so the
+    answer needs no latest one. One decision statement, read past every committed write."""
+    wanted = sorted(set(hashes))
+    if not wanted:
+        return set()
+    with sequential_reads(), decision_reads():
+        rows = await (ch or _default_client()).query_all(
+            "SELECT DISTINCT arrayJoin(arrayIntersect(email_sha256, {h:Array(String)})) AS h"
+            f" FROM {TABLE} WHERE org = {{org:String}}"
+            " AND hasAny(email_sha256, {h:Array(String)})",
+            {"org": org, "h": wanted},
+        )
+    return {str(r["h"]) for r in rows}
+
+
+async def entries_holding(
+    org: str,
+    namespace: str,
+    address_sha256s: Sequence[str],
+    *,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The namespace's active entries that hold any of the documents at
+    `address_sha256s`, oldest first, at most `limit`: each with the hashes its
+    `added_sha256` holds (`whole_hits`, the document kept out whole) and those its
+    `unit_sha256` holds (`unit_hits`, the person's turns kept out of it). Never a hash of
+    the person."""
+    if not address_sha256s:
+        return []
+    with sequential_reads():
+        return await (ch or _default_client()).query_all(
+            "SELECT entry_id, created_at,"
+            " arrayFilter(h -> has(added_sha256, h), {at:Array(String)}) AS whole_hits,"
+            " arrayFilter(h -> has(unit_sha256, h), {at:Array(String)}) AS unit_hits"
+            f" FROM {TABLE} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND state = 'active'"
+            " AND (hasAny(added_sha256, {at:Array(String)})"
+            " OR hasAny(unit_sha256, {at:Array(String)}))"
+            " ORDER BY created_at, entry_id LIMIT {cap:UInt32}",
+            {"org": org, "ns": namespace, "at": sorted(set(address_sha256s)), "cap": limit},
         )
 
 
@@ -205,7 +297,8 @@ def _next_version(
 ) -> dict[str, Any]:
     """The next version of `row` (every column `entry` read, carried as read), its
     identity the namespace's, with `changes` applied: a column a later release reads is
-    carried with no change here."""
+    carried with no change here. Under FINAL the higher version wins, so it passes the
+    row's own even on a server whose clock is behind the one that wrote it."""
     return {
         **row,
         "org": org,
@@ -215,7 +308,7 @@ def _next_version(
         "session_id": "-",
         "erasure_id": uuid.UUID(str(row["erasure_id"])),
         **changes,
-        "version": time.time_ns(),
+        "version": max(time.time_ns(), int(row["version"]) + 1),
     }
 
 
@@ -227,13 +320,45 @@ async def mark_removed(
     removed = _next_version(
         org, namespace, row, state="removed", removed_by=by, removed_at=naive_utc_now_ms()
     )
-    await _write(removed, ch)
+    await _write(removed, ch, stored=row)
 
 
-async def _write(row: dict[str, Any], ch: _CHClient | None) -> None:
+async def remove_address(
+    org: str,
+    namespace: str,
+    row: Mapping[str, Any],
+    address_sha256: str,
+    *,
+    by: str,
+    ch: _CHClient | None = None,
+) -> None:
+    """The next version of `row` (as `entry` read it) without one `added_sha256` hash,
+    every other column carried: the document at that address is stored again at its next
+    sync. A limited entry left holding no address ends in the same version, `removed` by
+    `by`, now."""
+    added = [h for h in row["added_sha256"] if h != address_sha256]
+    changes: dict[str, Any] = {"added_sha256": added}
+    if row["limited"] and not added and not row["unit_sha256"]:
+        changes |= {"state": "removed", "removed_by": by, "removed_at": naive_utc_now_ms()}
+    await _write(_next_version(org, namespace, row, **changes), ch, stored=row)
+
+
+async def _write(
+    row: dict[str, Any], ch: _CHClient | None, *, stored: Mapping[str, Any] | None = None
+) -> None:
+    """Insert `row` through `governed_write`. `stored` is the entry's row as `entry`'s
+    sequential read just returned it, which every next version is built from, compared
+    instead of a read of its own; that read selects no org or namespace, so the row's are
+    its key. A new entry has none, and `governed_write` reads the key itself."""
     client = ch or _default_client()
+    held = (
+        None if stored is None else [{**stored, "org": row["org"], "namespace": row["namespace"]}]
+    )
     await governance_journal.governed_write(
-        TABLE, [row], lambda: client.insert(TABLE, [row], settings=_INSERT_SETTINGS)
+        TABLE,
+        [row],
+        lambda: client.insert(TABLE, [row], settings=_INSERT_SETTINGS),
+        stored=held,
     )
 
 
@@ -286,10 +411,12 @@ __all__ = [
     "active_entries",
     "delete_entries_by_namespace",
     "dropped_counts",
+    "entries_erased_whole_among",
     "entries_erased_whole_at",
     "entry",
     "entry_ids",
     "insert_entry",
     "mark_removed",
     "page",
+    "remove_address",
 ]

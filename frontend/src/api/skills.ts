@@ -1,6 +1,5 @@
 // The skills client, behind the `api.ts` barrel: the catalog of the skills a server holds,
-// the check of a folder against its package rules, and the four writes of a namespace's
-// skill: a save of a draft, a fork of another namespace's skill, a delete and a decision.
+// folder checks, skill drafts, reviews and publication.
 import { post } from "../api";
 import type { Coverage, Identity, RequestOpts } from "../api";
 
@@ -262,6 +261,9 @@ export interface SkillDetail {
   evidence_withheld?: boolean;
   /** With `history`, every act recorded on the skill, oldest first. */
   history?: SkillHistoryEntry[];
+  approvals?: { actor: string; admin: boolean; at: string }[];
+  can_approve?: boolean;
+  can_publish_approved?: boolean;
   /** Of a read at a record time: when the answered revision became the published one. */
   recorded_at?: string | null;
   /** Of a read at a record time: `current` when the revision published then is the
@@ -288,6 +290,7 @@ export interface SkillGetOpts {
   includeFiles?: boolean;
   /** Answer the runs and memories the answered revision names as what it was built from. */
   includeEvidence?: boolean;
+  includeReviews?: boolean;
 }
 
 /** POST /v1/skill.get: one skill with its files listed, or with `path` that one file's
@@ -307,6 +310,7 @@ export async function getSkill(
       ...(opts.path ? { path: opts.path } : {}),
       ...(opts.revision ? { revision: opts.revision } : {}),
       ...(opts.history ? { history: true } : {}),
+      ...(opts.includeReviews ? { include_reviews: true } : {}),
       ...(opts.includeFiles ? { include_files: true } : {}),
       ...(opts.includeEvidence ? { include_evidence: true } : {}),
       ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
@@ -344,7 +348,7 @@ export function revisionText(detail: SkillDetail): { content: string; files: Ski
 export async function getLatestSkill(
   id: Pick<Identity, "org" | "namespace">,
   name: string,
-  opts: Pick<SkillGetOpts, "includeFiles" | "includeEvidence"> & RequestOpts = {},
+  opts: Pick<SkillGetOpts, "includeFiles" | "includeEvidence" | "includeReviews"> & RequestOpts = {},
 ): Promise<SkillDetail> {
   const skill = { name, kind: "team" as const };
   const first = await getSkill(id, skill, { ...opts, history: true });
@@ -481,6 +485,9 @@ export interface SkillSaveResponse {
   name: string;
   /** The revision stored, or the skill's latest when nothing was stored. */
   revision: number;
+  /** On an unchanged save the server returns the latest state and the checked files' hash. */
+  revision_state?: string;
+  content_sha256?: string;
   /** Every rule that refused the save: a package rule, or a bound of the namespace. */
   refusals: SkillNote[];
   current: SkillCurrent | null;
@@ -574,6 +581,24 @@ export async function deleteSkill(
     { org: id.org, namespace: id.namespace, name, revision },
     opts.signal,
   );
+}
+
+/** Record a review, or publish the revision an administrator approved. */
+export async function reviewSkill(
+  id: Pick<Identity, "org" | "namespace">,
+  name: string,
+  revision: number,
+  approvedSha256: string,
+  action: "approve" | "publish",
+) {
+  return post<{ revision: number; admin_approved: boolean; published: boolean }>("/v1/skill.review", {
+    org: id.org,
+    namespace: id.namespace,
+    name,
+    revision,
+    approved_sha256: approvedSha256,
+    action,
+  });
 }
 
 /** A decision on a namespace's skill: publish the revision whose files hash to

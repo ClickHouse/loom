@@ -10,6 +10,9 @@ count its rows twice. The reads by item (a derive's owned-set diff, a fetch's fa
 search page's hit facets) go to `document_facet_items`, one keyed read for many items; a
 fetch that explains its facets, or whose answer leaves part of the text out, also reads
 the item's derivation record.
+
+A facet row copies its item head's label set and removals, so a facet count read through
+`label_scope.where` leaves out the items a reader may not read.
 """
 
 from __future__ import annotations
@@ -57,12 +60,14 @@ COLUMNS: Final = (
     "actor",
     "source_class",
     "version",
+    "label_set_id",
+    "reach_removed",
 )
 
 
 def facet_row(item: ItemRef, writer: Writer, v: FacetValue, *, version: int) -> dict[str, Any]:
     """One version of the value `v` of `item`, at its revision, with `writer`'s identity
-    tuple, `actor` and `source_class`."""
+    tuple, `actor` and `source_class`, and the item head's label columns."""
     return {
         "org": item.org,
         "namespace": item.namespace,
@@ -85,6 +90,7 @@ def facet_row(item: ItemRef, writer: Writer, v: FacetValue, *, version: int) -> 
         "actor": writer.actor,
         "source_class": writer.source_class,
         "version": version,
+        **item.label_columns(),
     }
 
 

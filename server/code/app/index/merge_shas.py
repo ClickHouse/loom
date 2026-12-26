@@ -15,6 +15,7 @@ from typing import Any
 
 from server.code.app.index import gitrepo
 from server.code.domain.index.blame_range import landed_pr_of, sha_text
+from server.code.domain.index.git_history import git_lines
 from server.observability import degradations
 from server.settings import settings
 
@@ -34,7 +35,7 @@ def parse_landed(log_text: str, wanted: set[int]) -> dict[int, str]:
     """`git log --format=%H%x09%s` → {pr_number: sha} for the wanted PRs a subject lands,
     newest first (a PR landed twice, e.g. after a revert, keeps its latest landing)."""
     out: dict[int, str] = {}
-    for line in (log_text or "").splitlines():
+    for line in git_lines(log_text):
         sha, tab, subject = line.partition("\t")
         if not tab or not _SHA40_RE.match(sha):
             continue

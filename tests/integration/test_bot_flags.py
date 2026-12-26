@@ -6,16 +6,16 @@ server both read, carrying the claim a bot's row gives it:
 
 - a token carrying a flag this build does not enforce is refused 503 `bot_flags_pending`
   with a 30-second retry before anything is read or any ledger row written, on HTTP and
-  MCP;
+  on MCP, where a call needs a bearer and where it needs none;
 - a grants-only bot's read of a restricted namespace it holds admin on is answered as one
   of a namespace that does not exist, its ledger row names the refusal, and it writes no
   read receipt; it grants and revokes for persons up to its maximum role, and every other
   call is refused 403 `grants_only`, which its ledger row names too;
 - a strict bot acting for a person reads only what that person may read, within its own
   roles, a repository included;
-- `public` is no grant subject and no name self-signup gives, and a grant an older
-  account of that handle holds stays its person's, through their verified email, until
-  it is revoked.
+- `public` holds no grant on a plain namespace and is no name self-signup gives, and a
+  grant an older account of that handle holds stays its person's, through their verified
+  email, until it is revoked.
 
 The server counts each refusal in `loom.auth.refusals`, a counter of its own process:
 tests/unit/test_request_metrics.py reads it."""
@@ -27,7 +27,7 @@ import json
 import sys
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -68,6 +68,15 @@ _PENDING = {
 
 def _hex() -> str:
     return uuid.uuid4().hex[:8]
+
+
+@pytest.fixture(scope="module")
+def signed_in() -> Iterator[str]:
+    """A server a bot signs in to, on the suite's stores and signing secret: `/oauth/token`
+    is mounted only where there is something to sign in to, which the suite's own server,
+    with auth off, has not."""
+    with loom_server("bot-flags", {"LOOM_AUTH_REQUIRED": "true"}) as url:
+        yield url
 
 
 def _stores[T](base: str, call: Callable[[Any], Awaitable[T]]) -> T:
@@ -251,7 +260,12 @@ def _audited(ch_client: Any, org: str, actor: str, op: str) -> list[dict[str, An
 
 @pytest.mark.parametrize("flags", list(_PENDING.values()), ids=list(_PENDING))
 def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
-    control_plane_url: str, mint_test_token: Mint, tmp_path: Path, ch_client: Any, flags: BotFlags
+    control_plane_url: str,
+    signed_in: str,
+    mint_test_token: Mint,
+    tmp_path: Path,
+    ch_client: Any,
+    flags: BotFlags,
 ) -> None:
     """Fails when a bot whose flag this build cannot enforce is served, wider than its
     flag allows, refused in a way a client drops its token for, or refused after a
@@ -262,7 +276,7 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
         await register_rows(ch, [_namespace(org, ns)])
         return await _saved_bot(org, {ns: "writer"}, flags, tmp_path)
 
-    token = _issued(base, _stores(base, seed), tmp_path)
+    token = _issued(signed_in, _stores(base, seed), tmp_path)
     assert _claim(token) == bot_flags.to_claim(bot_flags.from_row(bot_flags.to_row(flags)))
     writer = mint_test_token(org=org, namespaces=[ns], roles=["writer"])
     at = {"org": org, "namespace": ns}
@@ -275,17 +289,23 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
         ("assistant.ask", {"question": "when is the launch?"}),
     ):
         refused.append(f"flags-{uuid.uuid4().hex}")
-        r = _post(base, token, op, {**at, **body}, request_id=refused[-1])
+        # The bot calls the server it signed in to, one process: the barrier below orders
+        # that process's ledger rows.
+        r = _post(signed_in, token, op, {**at, **body}, request_id=refused[-1])
         assert r.status_code == 503, r.text[:300]
         assert r.headers["Retry-After"] == "30"
         detail = r.json()["detail"]
         assert (detail["code"], detail["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
         assert "launch moved" not in r.text
-        m = _mcp(base, token, op, {**at, **body})
-        assert m.status_code == 503 and m.headers["Retry-After"] == "30", m.text[:300]
-        data = m.json()["error"]["data"]
-        assert (data["code"], data["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending")
-    who = _whoami(base, token)
+        # On MCP too: the server the bot signed in to, and the suite's, which may admit a call
+        # without a bearer.
+        for server in (signed_in, base):
+            m = _mcp(server, token, op, {**at, **body})
+            said = (server, m.text[:300])
+            assert m.status_code == 503 and m.headers["Retry-After"] == "30", said
+            data = m.json()["error"]["data"]
+            assert (data["code"], data["reason"]) == ("AUTH_UNAVAILABLE", "bot_flags_pending"), said
+    who = _whoami(signed_in, token)
     assert who.status_code == 503 and who.headers["Retry-After"] == "30"
 
     def ledgered(ids: list[str]) -> list[str]:
@@ -295,17 +315,17 @@ def test_a_flag_this_server_does_not_enforce_is_refused_before_any_read(
         ).result_rows
         return [r[0] for r in rows]
 
-    # The server writes ledger rows in the order its calls end, so once a later call's
-    # row is in, a row a refused call wrote would be too.
+    # A process writes ledger rows in the order its calls end, so once the row of a later
+    # call to the same server is in, a row a refused call wrote would be too.
     later = f"flags-{uuid.uuid4().hex}"
     read = {**at, "agent": "itest", "memory_key": "fact/1"}
-    assert _post(base, writer, "memory.get", read, request_id=later).status_code == 200
+    assert _post(signed_in, writer, "memory.get", read, request_id=later).status_code == 200
     wait_until(lambda: ledgered([later]) or None, max_wait=30, description="a later row")
     assert ledgered(refused) == []
 
 
 def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
-    control_plane_url: str, mint_test_token: Mint, tmp_path: Path, ch_client: Any
+    control_plane_url: str, signed_in: str, mint_test_token: Mint, tmp_path: Path, ch_client: Any
 ) -> None:
     """Fails when a grants-only bot's read of a namespace it holds admin on is answered
     apart from one of a namespace that does not exist, when it is served any call but the
@@ -327,7 +347,7 @@ def test_a_grants_only_bot_reads_nothing_and_calls_no_other_op(
         return names
 
     names = _stores(base, seed)
-    granter, twin = (_issued(base, name, tmp_path) for name in names)
+    granter, twin = (_issued(signed_in, name, tmp_path) for name in names)
     assert _claim(granter) == {"grants_only": True, "grants_only_max_role": "viewer"}
     assert _claim(twin) is None
     fact = {"org": org, "namespace": held, "agent": "itest", "memory_key": "fact/1"}
@@ -693,8 +713,11 @@ def test_the_fleet_reports_bot_flags_enforced(
     assert r.json()["bot_flags"] == "enforced"
 
 
-def test_public_is_no_grant_subject(control_plane_url: str, mint_test_token: Mint) -> None:
-    """Fails when a grant is written under the reserved subject `public`."""
+def test_public_holds_no_grant_on_a_plain_namespace(
+    control_plane_url: str, mint_test_token: Mint
+) -> None:
+    """Fails when a grant is written under `public` on a namespace that is not a shared
+    collection, the one place a public grant is held."""
     base, org, ns = control_plane_url, unique_org("bot-public"), f"team-{_hex()}"
     _stores(base, lambda ch: register_rows(ch, [_namespace(org, ns)]))
     admin = mint_test_token(org=org, namespaces=[ns], roles=["admin"])
@@ -706,7 +729,7 @@ def test_public_is_no_grant_subject(control_plane_url: str, mint_test_token: Min
             {"org": org, "namespace": ns, "subject": subject, "role": "viewer"},
         )
         assert r.status_code == 422, r.text[:300]
-        assert r.json()["detail"]["reason"] == "public_reserved"
+        assert "shared collections only" in r.json()["detail"]["message"], r.text[:300]
     grants = _stores(base, lambda ch: stored_grants(ch, org))
     assert "public" not in {str(g["subject"]).lower() for g in grants}
 

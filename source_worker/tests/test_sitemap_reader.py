@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -20,6 +20,7 @@ import httpx
 import pytest
 from loom_source_worker import service_backend, sync_main
 from loom_source_worker.budget import observation
+from loom_source_worker.loom_client import DOCUMENT_TURNS
 from loom_source_worker.readers import sitemap
 from loom_source_worker.readers.sitemap import AGENT, SitemapSite, robots_allows, robots_rules
 from loom_source_worker.service_backend import Profile, ServiceBackend, parse_profile
@@ -77,18 +78,23 @@ def _paragraphs(count: int) -> list[bytes]:
 
 
 class _Held(Loom):
-    """`Loom` that keeps what a turn sent it: each copy's revision, the checkpoint and
-    the copies a commit retired."""
+    """`Loom` that keeps what a turn sent it: each copy's revision, the checkpoint, the
+    copies a commit retired and the turns that kept the cursor since it moved, of which a
+    claim allows three."""
 
     def __init__(self) -> None:
         super().__init__(reader="sitemap", due=10**6)
         self.copies: dict[str, str] = {}
         self.checkpoint = ""
         self.retired: list[str] = []
+        self.held = 0
 
-    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
-        answer = await super().claim(readers, digests)
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
+        answer = await super().claim(readers, digests, kinds)
         answer["source"]["checkpoint"] = self.checkpoint
+        answer["source"]["cursor_hold_left"] = max(0, 3 - self.held)
         return answer
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -106,6 +112,9 @@ class _Held(Loom):
 
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         self._record("commit", arguments)
+        if arguments["checkpoint"] != self.checkpoint:
+            self.held = 0
+        self.held += arguments.get("held", False)
         self.checkpoint = arguments["checkpoint"]
         gone = [seen["document_id"] for seen in arguments["observations"]]
         self.retired += [held for held in gone if self.copies.pop(held, None) is not None]
@@ -983,10 +992,11 @@ async def test_the_backend_closes_the_transport_a_sitemap_profile_built(
 
 
 async def test_an_origin_outage_resumes_from_the_checkpoint() -> None:
-    """Fails when a turn the origin fails does not end `rate_limited` or
-    `upstream_unavailable`, when the turn after it lists again what the checkpoint
-    passed, when the import of 200 pages does not complete, or when a copy is retired
-    on the way."""
+    """Fails when a page the origin fails does not cost its page alone and keep the
+    cursor for the next turn, when the origin's rate limit does not end the turn
+    `rate_limited`, when the turn after either lists again what the checkpoint passed,
+    when the import of 200 pages does not complete, or when a copy is retired on the
+    way."""
     files = {f"/guide/page-{number:03}": _text(number) for number in range(200)}
     paths = sorted(files)
     site = Site(
@@ -1001,21 +1011,22 @@ async def test_an_origin_outage_resumes_from_the_checkpoint() -> None:
             },
         }
     )
-    # Three fetches in the middle of the import fail, each in its own turn.
+    # Three fetches of one page in the middle of the import fail, each in its own turn.
     site.answers["/guide/page-090"] = [
         httpx.Response(503),
         httpx.Response(503, headers={"retry-after": "60"}),
         httpx.Response(503),
     ]
     loom = _Held()
-    errors: list[str] = []
+    ended: list[tuple[str, bool, dict[str, int]]] = []
     resumed_at: list[str] = []
 
     for _ in range(12):
         del site.requests[:]
         started = loom.checkpoint
-        report = await _turn(loom, site)
-        errors.append(report.error)
+        # Forty uploads a turn: the import spans the turns the failures fall in.
+        report = await _turn(loom, site, documents_per_turn=40)
+        ended.append((report.error, report.held, report.failed_reasons))
         assert report.retired == 0 and loom.retired == []
         if started:
             resumed_at.append(started)
@@ -1026,12 +1037,13 @@ async def test_an_origin_outage_resumes_from_the_checkpoint() -> None:
         if report.listing == "complete":
             break
 
-    assert [error for error in errors if error] == [
-        "upstream_unavailable",
-        "rate_limited",
-        "upstream_unavailable",
+    failed = {"upstream_unavailable": 1}
+    assert [(error, held, reasons) for error, held, reasons in ended if error or held] == [
+        ("", True, failed),
+        ("rate_limited", False, {}),
+        ("", True, failed),
     ]
-    # Each failed turn left the checkpoint its last landed page set, and the turns
+    # Each of those turns left the checkpoint its last landed page set, and the turns
     # after it went on from there: page 90 is in the second file.
     assert resumed_at[:4] == ['{"file":1,"entry":0,"listed":50}'] * 4
     assert sorted(loom.copies) == paths and report.listing == "complete"

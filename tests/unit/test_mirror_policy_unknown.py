@@ -59,6 +59,9 @@ class HistoryRows:
                 n=999 if self.alternative else 1,
                 anchor_ts=None if self.alternative else _NOW,
                 left_ts=_NOW if self.alternative else None,
+                # The leaf compares arguments, so its statement counts the rows whose
+                # arguments are withheld; this history holds none.
+                withheld=0,
             )
         ]
 

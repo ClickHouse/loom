@@ -174,7 +174,7 @@ _WRITER = (
 
 # Metadata only: no memory value, document text, prompt, query or request
 # argument is granted. The event views derive two values from a row's argument map
-# (`_DERIVED`), never content: a count, and the exception class name the ledger
+# (`DERIVED_EVENT_COLUMNS`), never content: a count, and the exception class name the ledger
 # stores. A question about content goes through memory.search, memory.ask or
 # knowledge.search, which apply their own scope and sensitivity rules. Every table
 # here is deleted from by the erasure saga or listed in the census as holding no
@@ -231,7 +231,7 @@ READ_SLO_CLASSES = ("read", "search", "code")
 
 # The event views' columns computed from the masked projection, which reads a marked
 # row's `args` as empty and its `success` as false.
-_DERIVED: dict[str, str] = {
+DERIVED_EVENT_COLUMNS: dict[str, str] = {
     # The items a served read's reply carried (`out_served_n`, `event_args.SERVED_LISTS`),
     # else a bulk read's found keys, else whether a read of one item found it; NULL where
     # no count is recorded (docs/architecture/assistant.md, "The analysis op").
@@ -622,7 +622,10 @@ def scope_policies_sql(db: str, names: SettingNames, key: bytes) -> dict[str, st
 def event_views_sql(db: str, names: SettingNames, key: bytes, event_columns: str) -> list[str]:
     """Project signed, masked events without giving the analyst a physical table grant."""
     selected = ", ".join(
-        f"{_DERIVED[c.name]} AS {c.name}" if c.name in _DERIVED else c.name for c in _EVENT_COLUMNS
+        f"{DERIVED_EVENT_COLUMNS[c.name]} AS {c.name}"
+        if c.name in DERIVED_EVENT_COLUMNS
+        else c.name
+        for c in _EVENT_COLUMNS
     )
     scope = policy_filter(names, key)
     public_namespace = not_reserved_sql()

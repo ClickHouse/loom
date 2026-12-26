@@ -45,6 +45,9 @@ decision_record = Operation(
     # A coding plugin records a decision its person made in the session, as memory.set is
     # dual-use: deployment session protection admits the call.
     session_content=True,
+    # Only the server sets a people field's basis: one sent is served unread, never refused
+    # as a misspelled `decision_maker`, `owner` or `due`.
+    discarded_args=frozenset({"decision_maker_basis", "owner_basis", "due_basis"}),
 )
 
 decision_precedents = Operation(

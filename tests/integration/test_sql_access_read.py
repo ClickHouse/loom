@@ -215,6 +215,8 @@ async def test_a_restricted_namespace_answers_no_grants(
         "granted_at": now,
         "granted_by": "alice",
         "revoked_at": None,
+        "expires_at": None,
+        "reason": "",
         "version": 1,
         "status": "active",
     }

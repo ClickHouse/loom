@@ -208,6 +208,43 @@ describe("the Live tab", () => {
     expect(time).toHaveAttribute("datetime", "2026-11-01T10:00:00.000Z");
   });
 
+  // Fails when a source held for its tier reads Ready in its State cell, which no call is
+  // served on, or its detail leaves out the override a namespace admin recorded.
+  it("says a source held for its tier is not serving, and shows an override's reason", async () => {
+    answer(
+      liveRow({
+        serving: "ready",
+        tier: "production",
+        tier_check: { state: "mismatch", tier: "production", deployment_tier: "staging" },
+      }),
+      liveRow({
+        name: "metrics",
+        tier: "production",
+        tier_check: {
+          state: "override",
+          tier: "production",
+          deployment_tier: "staging",
+          override: {
+            tier: "production",
+            deployment_tier: "staging",
+            by: "human:admin@example.com",
+            at: "2026-12-01T10:00:00Z",
+            reason: "a read-only replica",
+          },
+        },
+      }),
+    );
+    tab();
+    const held = await rowOf("events");
+    expect(held.querySelectorAll("td")[2]).toHaveTextContent(
+      "Not serving: tier production does not match this staging deployment.",
+    );
+    const overridden = await rowOf("metrics");
+    expect(overridden.querySelectorAll("td")[2]).toHaveTextContent("Ready");
+    await userEvent.click(within(overridden).getByRole("button", { name: "metrics" }));
+    expect(screen.getByText("Override reason: a read-only replica")).toBeInTheDocument();
+  });
+
   // Fails when the Outcomes cell words a key its own way instead of Health → Sources'.
   it("words the outcomes as Health → Sources does, with every key in its title", async () => {
     const outcomes = { searched: 120, "unavailable:breaker_open": 4 };

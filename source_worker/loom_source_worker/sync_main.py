@@ -1,12 +1,14 @@
 """Run the document worker as a service: claim the sources assigned to a service
-account, one turn at a time, until the process is told to stop.
+account, up to `turn_concurrency` turns at once, until the process is told to stop.
 
 The process listens to nothing and keeps no state: its settings, its profiles and its
 token are files an operator mounts, and a turn that stops anywhere is resumed by the
 next claim from the checkpoint the server holds. A person reads a source's status in
 Loom; the process logs one line a turn. `loom-source-sync qualify` proves a profile's
-capability words and exits (`conformance.cli`), and `loom-source-sync spec-check` checks
-a read mapping, a service profile or both offline (`spec_check`).
+capability words and exits (`conformance.cli`), `loom-source-sync spec-check` checks
+a read mapping, a service profile or both offline (`spec_check`), and
+`loom-source-sync table-check` checks that a table profile's table and user meet the
+table contract (`table_check`).
 """
 
 from __future__ import annotations
@@ -18,7 +20,7 @@ import logging
 import os
 import random
 import signal
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
@@ -26,14 +28,14 @@ from typing import Annotated, Any
 import httpx
 from pydantic import Field
 
-from . import spec_check
+from . import spec_check, table_check
 from ._startup import StartupError, Strict, read_file, read_token, tls_roots
-from ._syntax import canonical, https_origin, loads_once, visible_ascii
+from ._syntax import ProfileRefused, canonical, https_origin, loads_once, visible_ascii
 from .conformance import cli as conformance_cli
 from .field_profile import FieldsSpec
-from .loom_client import HttpLoom, LoomOps
-from .service_backend import Profile, ServiceBackend, load_profiles
-from .sync import SyncLimits, run_turn
+from .loom_client import DOCUMENT_TURNS, HttpLoom, LoomOps
+from .service_backend import Profile, ServiceBackend, load_profiles, reader_classes
+from .sync import Resting, SyncLimits, run_turn
 from .sync_binding import SyncBackend
 
 # The variable that names the settings file.
@@ -42,8 +44,8 @@ _CONFIG_BYTES = 64 * 1024
 # A wait is this fraction longer at most, so workers started together spread out.
 JITTER = 0.1
 _SERVE_HELP = (
-    f"Claim the sources assigned to a service account and sync them, one turn at a time, "
-    f"until told to stop. The settings file is the one {CONFIG_VARIABLE} names."
+    f"Claim the sources assigned to a service account and sync them, up to turn_concurrency "
+    f"turns at once, until told to stop. The settings file is the one {CONFIG_VARIABLE} names."
 )
 _CHECK_HELP = (
     "print each approved profile's digest and file name, with how many paths its field "
@@ -66,7 +68,14 @@ class _Settings(Strict):
     # The longest wait between two claims, in seconds.
     poll_seconds: Annotated[int, Field(ge=15, le=3600)] = 60
     # The uploads one turn sends at most.
-    documents_per_turn: Annotated[int, Field(ge=1, le=1000)] = 40
+    documents_per_turn: Annotated[int, Field(ge=1, le=10_000)] = 500
+    # The uploads one batch carries at most, to a server that takes batches.
+    batch_entries: Annotated[int, Field(ge=1, le=500)] = 500
+    # The turns this process runs at once, each claiming its own source.
+    turn_concurrency: Annotated[int, Field(ge=1, le=16)] = 1
+    # How long one upstream call of a mapped reader waits at most, in seconds: the
+    # connection, the answer's headers and every piece of its body.
+    call_timeout_seconds: Annotated[int, Field(ge=1, le=120)] = 30
 
 
 class _Stopped(Exception):
@@ -90,20 +99,54 @@ class _UntilStopped:
             raise _Stopped
         return self._loom
 
-    async def claim(self, readers: list[str], digests: list[str]) -> dict[str, Any]:
-        return await self._go().claim(readers, digests)
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Sequence[str] = DOCUMENT_TURNS
+    ) -> dict[str, Any]:
+        return await self._go().claim(readers, digests, kinds)
 
     async def stored(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().stored(arguments)
 
-    async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
-        return await self._go().put(arguments)
+    async def put(
+        self, arguments: dict[str, Any], *, timeout_s: float | None = None
+    ) -> dict[str, Any]:
+        return await self._go().put(arguments, timeout_s=timeout_s)
+
+    async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        return await self._go().put_identities(arguments)
+
+    async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]:
+        return await self._go().put_batch(arguments, key=key)
 
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().commit(arguments)
 
     async def renew(self, arguments: dict[str, Any]) -> dict[str, Any]:
         return await self._go().renew(arguments)
+
+    async def upload(
+        self,
+        *,
+        namespace: str,
+        source: str,
+        claim: str,
+        filename: str,
+        content_type: str,
+        sha256: str,
+        size: int,
+        chunks: AsyncIterator[bytes],
+    ) -> dict[str, Any]:
+        # An upload the process is ended inside ends short: the server stores none of it.
+        return await self._go().upload(
+            namespace=namespace,
+            source=source,
+            claim=claim,
+            filename=filename,
+            content_type=content_type,
+            sha256=sha256,
+            size=size,
+            chunks=chunks,
+        )
 
 
 def parse_settings(raw: bytes) -> _Settings:
@@ -124,12 +167,21 @@ def parse_settings(raw: bytes) -> _Settings:
         raise StartupError("invalid sync settings") from None
 
 
-def _backend(settings: _Settings) -> tuple[dict[str, Profile], ServiceBackend]:
-    """The profiles of the settings' directory and their backend. A file that is no
-    profile, and a profile its reader does not admit, stop the process."""
+def _backend(settings: _Settings, stop: asyncio.Event) -> tuple[dict[str, Profile], ServiceBackend]:
+    """The profiles of the settings' directory and their backend, whose mapped readers'
+    waits for their pace end when `stop` is set. A file that is no profile, and a
+    profile its reader does not admit, stop the process; one that breaks its table
+    contract names its file, the rule's keys and the rule's code."""
     try:
         profiles = load_profiles(Path(settings.profiles_dir))
-        return profiles, ServiceBackend(profiles.values())
+        classes = reader_classes(
+            call_timeout_s=settings.call_timeout_seconds, sleep=partial(_sit_out, stop)
+        )
+        return profiles, ServiceBackend(profiles.values(), classes)
+    except ProfileRefused as refused:
+        if refused.code is None:
+            raise StartupError("invalid reader profile") from None
+        raise StartupError(f"invalid reader profile {refused} ({refused.code})") from None
     except (OSError, ValueError, TypeError, OverflowError, RecursionError):
         raise StartupError("invalid reader profile") from None
 
@@ -143,37 +195,62 @@ async def serve(
     limits: SyncLimits,
     poll_seconds: int,
     stop: asyncio.Event,
+    turn_concurrency: int = 1,
     jitter: Callable[[], float] = random.random,
     wait: Callable[[asyncio.Event, float], Awaitable[None]] | None = None,
+    clock: Callable[[], float] | None = None,
 ) -> None:
-    """Run turns until `stop` is set, one at a time. After a turn that ended, the next
-    claim follows at once; when nothing is due, or the server paced the turn, the loop
-    waits what the answer asked, `poll_seconds` at most; after anything else it waits
-    `poll_seconds`. `jitter` answers a number from 0 to 1, and `wait` waits for `stop`
-    for some seconds."""
+    """Run `turn_concurrency` lanes of turns until `stop` is set, each lane one turn at
+    a time. Each claim is for a source of its own: the server's turn lease holds a
+    source to one claim. After a turn that ended, the lane's next claim follows at
+    once; when nothing is due, or the server paced the turn, the lane waits what the
+    answer asked, `poll_seconds` at most; after anything else it waits `poll_seconds`.
+    A profile whose reader's own pace ended a turn that a turn claimed sooner could not
+    go on from (`sync.TurnReport.paced_until`) is left out of every lane's claims until
+    that pace lets its next request start (`sync.Resting`), so the other profiles'
+    sources are claimed meanwhile; when nothing else is due, the lane waits for the
+    first profile left out to be back. `jitter` answers a number from 0 to 1, drawn for
+    each wait so that lanes spread out, `wait` waits for `stop` for some seconds, and
+    `clock` reads the running loop's time, which a reader's deadline and pace are read
+    on."""
     wait = wait or _wait
+    clock = clock or asyncio.get_running_loop().time
     guarded = _UntilStopped(loom, stop)
-    while not stop.is_set():
-        pause = float(poll_seconds)
-        # A claim names at least one profile digest: without a profile nothing is sent.
-        if digests:
-            try:
-                report = await run_turn(
-                    guarded,
-                    backend,
-                    readers=readers,
-                    digests=digests,
-                    limits=limits,
-                    now=asyncio.get_running_loop().time,
-                    sleep=partial(_sit_out, stop),
-                )
-            except _Stopped:
-                return
-            if report.outcome == "done" and not report.retry_after_s:
-                continue
-            if report.outcome in ("none", "done") and report.retry_after_s > 0:
-                pause = min(pause, float(report.retry_after_s))
-        await wait(stop, pause * (1 + JITTER * jitter()))
+    resting = Resting()
+
+    async def lane() -> None:
+        while not stop.is_set():
+            pause = float(poll_seconds)
+            claimable = resting.claimable(digests, clock())
+            idle = True  # no source of a claimable profile is due
+            # A claim names at least one profile digest: without one nothing is sent.
+            if claimable:
+                try:
+                    report = await run_turn(
+                        guarded,
+                        backend,
+                        readers=readers,
+                        digests=claimable,
+                        limits=limits,
+                        now=clock,
+                        sleep=partial(_sit_out, stop),
+                    )
+                except _Stopped:
+                    return
+                resting.note(report)
+                if report.outcome == "done" and not report.retry_after_s:
+                    continue
+                if report.outcome in ("none", "done") and report.retry_after_s > 0:
+                    pause = min(pause, float(report.retry_after_s))
+                idle = report.outcome == "none"
+            back = resting.first_back()
+            if idle and back is not None:
+                pause = min(pause, max(back - clock(), 0.0))
+            await wait(stop, pause * (1 + JITTER * jitter()))
+
+    async with asyncio.TaskGroup() as lanes:
+        for _ in range(turn_concurrency):
+            lanes.create_task(lane())
 
 
 async def _wait(stop: asyncio.Event, seconds: float) -> None:
@@ -184,8 +261,8 @@ async def _wait(stop: asyncio.Event, seconds: float) -> None:
 
 
 async def _sit_out(stop: asyncio.Event, seconds: float) -> None:
-    """Wait the seconds an op's answer asked for. A stop ends the wait and the op, which
-    is not sent again."""
+    """Wait the seconds an op's answer or a reader's pace asked for. A stop ends the
+    wait and the op or request, which is not sent again."""
     await _wait(stop, seconds)
     if stop.is_set():
         raise _Stopped
@@ -234,9 +311,13 @@ async def _run(
             backend,
             readers=backend.readers,
             digests=backend.digests,
-            limits=SyncLimits(documents_per_turn=settings.documents_per_turn),
+            limits=SyncLimits(
+                documents_per_turn=settings.documents_per_turn,
+                batch_entries=settings.batch_entries,
+            ),
             poll_seconds=settings.poll_seconds,
             stop=stop,
+            turn_concurrency=settings.turn_concurrency,
         )
     finally:
         await loom.aclose()
@@ -264,6 +345,7 @@ def parser() -> argparse.ArgumentParser:
     commands = entry.add_subparsers(dest="command", metavar="command")
     conformance_cli.add_parser(commands)
     spec_check.add_parser(commands)
+    table_check.add_parser(commands)
     return entry
 
 
@@ -285,7 +367,8 @@ def main() -> None:
         except (KeyError, OSError):
             raise StartupError(f"{CONFIG_VARIABLE} names no settings file") from None
         settings = parse_settings(raw)
-        profiles, backend = _backend(settings)
+        stop = asyncio.Event()
+        profiles, backend = _backend(settings, stop)
         if args.check:
             # What an administrator approves: each profile's digest, by its file.
             # Every line is built first, so a profile refused here prints none.
@@ -293,7 +376,6 @@ def main() -> None:
             for line in lines:
                 print(line)
             return
-        stop = asyncio.Event()
         asyncio.run(_run(settings, _loom(settings, stop), backend, stop))
     except StartupError as error:
         raise SystemExit(f"loom-source-sync: {error}") from None

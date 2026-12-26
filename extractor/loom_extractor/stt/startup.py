@@ -93,8 +93,14 @@ def _check_word_times(turns: Sequence[dict[str, Any]], reference: Sequence[dict[
         for i, j in pairs
         if (h := hyp[j][1]) is not None and (r := ref[i][1]) is not None
     ]
-    if not errors or statistics.median(errors) > TIME_TOLERANCE_S:
-        raise _failed("word_times is declared but word times are off the reference")
+    off = "word_times is declared but word times are off the reference"
+    if not errors:
+        raise _failed(f"{off}: no word of the clip matched")
+    if (median := statistics.median(errors)) > TIME_TOLERANCE_S:
+        raise _failed(
+            f"{off}: the median start error of the {len(errors)} of {len(ref)} reference "
+            f"words that matched is {median:.2f} s, over {TIME_TOLERANCE_S} s"
+        )
 
 
 def _check_confidence(turns: Sequence[dict[str, Any]]) -> None:
@@ -157,8 +163,11 @@ def check_capabilities(config: Config, declared: Declared) -> Declared:
         _check_confidence(turns)
     hyp = scoring.words(" ".join(t["text"] for t in turns))
     ref = scoring.words(" ".join(t["text"] for t in reference))
-    if scoring.word_errors(ref, hyp) > MAX_WORD_ERRORS:
-        raise _failed("the bundled clip's words are too far from its reference")
+    if (rate := scoring.word_errors(ref, hyp)) > MAX_WORD_ERRORS:
+        raise _failed(
+            "the bundled clip's words are too far from its reference: "
+            f"a word error rate of {rate:.2f}, over {MAX_WORD_ERRORS}"
+        )
     if abs(done.seconds - CLIP_SECONDS) > SECONDS_TOLERANCE:
         raise _failed(f"the bundled clip decoded to {done.seconds:.1f} s, not {CLIP_SECONDS:.0f} s")
     return declared

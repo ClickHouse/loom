@@ -19,9 +19,22 @@ import jwt as pyjwt
 import pytest
 from fastapi.testclient import TestClient
 
-from server.auth import aliases, consent, fail_closed, login, machines, oauth, revocation, scim
+from server.auth import (
+    aliases,
+    authz,
+    consent,
+    fail_closed,
+    login,
+    machines,
+    namespace_labels,
+    oauth,
+    revocation,
+    scim,
+    working,
+)
+from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthUnavailable, TokenError, verify_token
-from server.core import ch
+from server.core import ch, instances
 from server.core.errors import BackendTimeoutError, BackendUnavailableError, OverloadedError
 from server.observability import metrics
 from server.settings import settings
@@ -59,6 +72,10 @@ class Bed:
         self.unreadable_accounts = False
         self.unprovisioned = False
         self.ceiling = {"support": "writer", "faq": "viewer", "ops": "writer"}
+        self.labels: dict[str, namespace_labels.NamespaceLabelFacts] = {}
+        self.label_reads: list[str] = []
+        self.restricted: set[str] = set()
+        self.restricted_unread = False
         self.consent_reads = 0
         self.outcomes: list[str] = []
         self.audit: list[tuple[str, dict[str, Any]]] = []
@@ -125,15 +142,30 @@ def bed(monkeypatch: pytest.MonkeyPatch, auth_attempts: Any) -> Bed:
         b.audit.append((event, kw))
         return ""
 
+    async def label_settings(
+        org: str, names: Any
+    ) -> dict[str, namespace_labels.NamespaceLabelFacts]:
+        names = list(names)
+        b.label_reads += names
+        return {n: b.labels.get(n, namespace_labels.NamespaceLabelFacts()) for n in names}
+
+    async def may_be_restricted(org: str, namespace: str) -> bool:
+        if b.restricted_unread:  # as the gate's own: noted, and read as restricted
+            fail_closed.note_unreadable()
+            return True
+        return namespace in b.restricted
+
     monkeypatch.setattr(oauth, "store", MemoryOAuthStore())
     monkeypatch.setattr(settings, "oauth_issuer", "http://testserver")
     monkeypatch.setattr(settings, "auth_delegation_enabled", True)
     monkeypatch.setattr(machines, "get", get)
     monkeypatch.setattr(machines, "live_roles", live_roles)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(consent, "_by_key", by_key)
     monkeypatch.setattr(consent, "creator_account_active", account_active)
     monkeypatch.setattr(consent.audit, "emit", emit)
+    monkeypatch.setattr(namespace_labels, "settings_of", label_settings)
+    monkeypatch.setattr(authz, "may_be_restricted", may_be_restricted)
     monkeypatch.setattr(revocation, "subjects_revoked", subjects_revoked)
     monkeypatch.setattr(scim, "refuses_subject", refuses_subject)
     monkeypatch.setattr(metrics, "record_delegation", lambda *, outcome: b.outcomes.append(outcome))
@@ -279,6 +311,108 @@ def test_a_token_holds_no_role_above_the_one_the_consent_records(bed: Bed) -> No
     assert claims["ns_roles"] == {"support": "viewer", "faq": "viewer"}
     bed.ceiling = {"ops": "writer"}
     assert "bot's roles" in _refused(_exchange(bed, _grant(bed)))
+
+
+def test_a_working_namespace_of_the_bot_is_in_its_own_claim_beside_the_consent(bed: Bed) -> None:
+    # `ops` is not in the consent, but it works for the bot and carries a default label.
+    bed.labels["ops"] = namespace_labels.NamespaceLabelFacts(
+        default_label=("faq",), working_for=("helpdesk",)
+    )
+    claims = _decode(_exchange(bed, _grant(bed)).json()["access_token"])
+    # The consent's entries alone are `ns_roles`; only the working rule reads `ns_working`.
+    assert claims["ns_roles"] == {"support": "writer", "faq": "viewer"}
+    assert claims["ns_working"] == {"ops": "writer"}
+    # One read of the label settings for every role of the bot.
+    assert sorted(bed.label_reads) == ["faq", "ops", "support"]
+    bed.bot["read_only"] = True
+    auth = verify_token(_exchange(bed, _grant(bed)).json()["access_token"])
+    assert dict(auth.ns_roles) == {"support": "viewer", "faq": "viewer"}
+    assert dict(auth.working_roles) == {"ops": "viewer"}
+
+
+def test_a_working_namespace_the_consent_records_lower_takes_the_bots_role(bed: Bed) -> None:
+    """A person who reads the working namespace at viewer approves it at viewer; the bot
+    still writes there at its own role in their runs."""
+    bed.consent = replace(bed.consent, roles=(("support", "writer"), ("ops", "viewer")))
+    bed.labels["ops"] = namespace_labels.NamespaceLabelFacts(
+        default_label=("support",), working_for=("helpdesk",)
+    )
+    claims = _decode(_exchange(bed, _grant(bed)).json()["access_token"])
+    assert claims["ns_roles"] == {"support": "writer", "ops": "viewer"}
+    assert claims["ns_working"] == {"ops": "writer"}
+
+
+def test_the_bot_admin_role_on_its_working_namespace_is_capped_at_writer(bed: Bed) -> None:
+    bed.ceiling = {"support": "writer", "ops": "admin"}
+    bed.labels["ops"] = namespace_labels.NamespaceLabelFacts(
+        default_label=("support",), working_for=("helpdesk",)
+    )
+    claims = _decode(_exchange(bed, _grant(bed)).json()["access_token"])
+    assert claims["ns_roles"] == {"support": "writer"}
+    assert claims["ns_working"] == {"ops": "writer"}
+
+
+@pytest.mark.parametrize(
+    "facts, restricted",
+    [
+        # Another bot's working namespace.
+        (namespace_labels.NamespaceLabelFacts(default_label=("faq",), working_for=("x",)), False),
+        # No default label: not a working namespace.
+        (namespace_labels.NamespaceLabelFacts(working_for=("helpdesk",)), False),
+        # A restricted namespace never is.
+        (
+            namespace_labels.NamespaceLabelFacts(default_label=("faq",), working_for=("helpdesk",)),
+            True,
+        ),
+    ],
+)
+def test_a_namespace_that_is_not_the_bots_working_namespace_stays_out_of_the_token(
+    bed: Bed, facts: namespace_labels.NamespaceLabelFacts, restricted: bool
+) -> None:
+    bed.labels["ops"] = facts
+    if restricted:
+        bed.restricted.add("ops")
+    claims = _decode(_exchange(bed, _grant(bed)).json()["access_token"])
+    assert claims["ns_roles"] == {"support": "writer", "faq": "viewer"}
+    assert "ns_working" not in claims
+
+
+def test_unreadable_label_state_refuses_the_exchange_as_unavailable(
+    bed: Bed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def unreadable(org: str, names: Any) -> Any:
+        raise namespace_labels.LabelStateUnavailable("label state unread")
+
+    monkeypatch.setattr(namespace_labels, "settings_of", unreadable)
+    r = _exchange(bed, _grant(bed))
+    assert r.status_code == 503, r.text
+    assert "access_token" not in r.json()
+
+
+class _UnreadRegistry:
+    async def is_repository(
+        self, org: str, namespace: str, *, self_service_off_too: bool = False
+    ) -> bool:
+        raise ClassificationUnavailable("the repository registry could not be read")
+
+
+@pytest.mark.parametrize("unread", ["the repository registry", "the restricted set"])
+def test_an_unread_classification_refuses_the_exchange_with_a_retry(
+    bed: Bed, monkeypatch: pytest.MonkeyPatch, unread: str
+) -> None:
+    """A working namespace it cannot classify is never left out of a token in silence: the
+    token would read it as missing until it expires."""
+    bed.labels["ops"] = namespace_labels.NamespaceLabelFacts(
+        default_label=("faq",), working_for=("helpdesk",)
+    )
+    if unread == "the restricted set":
+        bed.restricted_unread = True
+    else:
+        monkeypatch.setattr(working, "directory", _UnreadRegistry)
+    r = _exchange(bed, _grant(bed))
+    assert (r.status_code, r.json()["error"]) == (503, "temporarily_unavailable"), r.text
+    assert "access_token" not in r.json()
+    assert bed.outcomes == ["unavailable"] and bed.audit == []
 
 
 def test_a_code_and_a_refresh_grant_are_never_bearers(bed: Bed) -> None:
@@ -729,7 +863,7 @@ def test_until_every_replica_binds_them_a_bound_token_answers_503_and_spends_not
     async def fleet_at_cached(migration: int) -> bool:
         return fleet["binds"] or migration != consent.CONSENT_AUDIENCES_MIGRATION
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     bed.consent = replace(bed.consent, audiences=("group:eng",))
     code = bed.code()
     for r in (_exchange(bed, _grant(bed)), _redeem(bed, code)):
@@ -855,7 +989,7 @@ def members(bed: Bed, monkeypatch: pytest.MonkeyPatch) -> Members:
             )
         }
 
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(login, "resolve_identity_for_email", resolve)
     monkeypatch.setattr(aliases, "canonical_subject", canonical)
     monkeypatch.setattr(aliases, "aliases_of", aliases_of)

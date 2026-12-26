@@ -69,9 +69,14 @@ class _Provider:
     provider = "primary"
 
     def __init__(
-        self, model: str = _LLM, served: str = "primary", *, fails: int = 0, later_in: int = _IN
+        self,
+        model: str = _LLM,
+        *,
+        fails: int = 0,
+        later_in: int = _IN,
+        text: str = "Returns a number.",
     ) -> None:
-        self.model, self.served = model, served
+        self.model, self.text = model, text
         self.fails = fails  # the first calls that raise and report nothing
         self.later_in = later_in  # the input tokens of every call after the first
         self.calls = self.in_flight = self.most_in_flight = 0
@@ -87,7 +92,7 @@ class _Provider:
             raise RuntimeError("provider unavailable")
         tokens_in = _IN if nth == 1 else self.later_in
         cost_accumulator.report_llm(self.model, tokens_in, _OUT)
-        return LLMResult("Returns a number.", tokens_in, _OUT, self.served, self.model)
+        return LLMResult(self.text, tokens_in, _OUT, self.provider, self.model)
 
 
 class _Embedder:
@@ -176,8 +181,8 @@ class DescribeBoundsTest(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_limit_counts_a_call_that_stored_no_description(self) -> None:
-        # a reply the fallback's fake client served is dropped, and its call was still made
-        provider = _Provider(served="fake")
+        # an empty reply stores no description, and its call was still made
+        provider = _Provider(text="")
         _, summary, _ = await self._run(provider, limit=4)
         self.assertEqual(provider.calls, 4)
         self.assertEqual(self._described(), 0)

@@ -218,7 +218,7 @@ async def _issue_edges(source: Any, org: str, tracker_ns: str, number: int) -> l
     the graph read fails (the range and the scan still stand on their own)."""
     from server.tracker.domain.namespaces import ref_of
 
-    repos = source.repos()
+    repos = await source.repos()
     # Refs name the tracker's own repositories; there is no fallback to the deployment's.
     refs = [ref_of(r, number) for r in repos]
     if not refs:

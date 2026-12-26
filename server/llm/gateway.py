@@ -514,8 +514,8 @@ async def _identity_token() -> str:
         workload = await asyncio.to_thread(Path(settings.inference_workload_token_file).read_text)
         return workload.strip()
     if not keyring.loaded() or keyring.stale():
-        # A CLI command calling models (`loom reembed`) runs no refresh loop, and
-        # a server's first model call can come before the loop's first read.
+        # `loom reembed` runs no keyring refresh loop, and a server's first model
+        # call can come before the loop's first read.
         await keyring.refresh()
     return signed_identity_token()
 

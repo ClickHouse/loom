@@ -25,6 +25,8 @@ from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
 ALICE, BOB, ADMIN = "sa:retract-alice", "sa:retract-bob", "sa:retract-admin"
+# The key every case seeds; `labels: []`, as the bot that writes it has read nothing.
+_RUNNER = {"memory_key": "ci/runner", "labels": []}
 
 
 async def _ok(c: httpx.AsyncClient, token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
@@ -56,7 +58,7 @@ async def test_a_runs_credit_is_retracted_per_principal_and_once(
         r = await c.post("/v1/run.get", json={**base, "run_id": "r"})
         if r.status_code == 200:
             pytest.skip("the server does not enforce auth")
-        await _ok(c, alice, "memory.set", {**base, "memory_key": "ci/runner", "value": "drifted"})
+        await _ok(c, alice, "memory.set", {**base, **_RUNNER, "value": "drifted"})
         run_id = (await _ok(c, alice, "run.begin", {**base, "goal": "fix CI"}))["run_id"]
         done = await _ok(
             c,
@@ -161,7 +163,7 @@ async def test_a_run_bound_outcome_and_a_window_of_own_labels_are_retracted(
         r = await c.post("/v1/run.get", json={**base, "run_id": "r"})
         if r.status_code == 200:
             pytest.skip("the server does not enforce auth")
-        await _ok(c, alice, "memory.set", {**base, "memory_key": "ci/runner", "value": "drifted"})
+        await _ok(c, alice, "memory.set", {**base, **_RUNNER, "value": "drifted"})
         run_id = (await _ok(c, alice, "run.begin", {**base, "goal": "fix CI"}))["run_id"]
         outcome = {**base, "memory_key": "ci/runner", "outcome": "used"}
         bound = await c.post(
@@ -215,7 +217,7 @@ async def test_an_admin_retracts_a_run_the_ledger_never_held(
         r = await c.post("/v1/run.get", json={**base, "run_id": "r"})
         if r.status_code == 200:
             pytest.skip("the server does not enforce auth")
-        await _ok(c, alice, "memory.set", {**base, "memory_key": "ci/runner", "value": "drifted"})
+        await _ok(c, alice, "memory.set", {**base, **_RUNNER, "value": "drifted"})
         bound = await c.post(
             "/v1/memory.outcome",
             json={**base, "memory_key": "ci/runner", "outcome": "used"},
@@ -276,7 +278,7 @@ async def test_a_persons_erasure_takes_them_off_their_labels_and_the_fold_still_
         if r.status_code == 200:
             pytest.skip("the server does not enforce auth")
         # A service's memory: the person's erasure leaves it, for the fold to read.
-        await _ok(c, alice, "memory.set", {**base, "memory_key": "ci/runner", "value": "drifted"})
+        await _ok(c, alice, "memory.set", {**base, **_RUNNER, "value": "drifted"})
         run_id = (await _ok(c, rita, "run.begin", {**base, "goal": "fix CI"}))["run_id"]
         complete = {"run_id": run_id, "status": "completed", "memories_used": ["ci/runner"]}
         await _ok(c, rita, "run.complete", {**base, **complete})

@@ -6,12 +6,14 @@ view of the people named."""
 
 from __future__ import annotations
 
+import dataclasses
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
 
 from server.core.errors import BadConfigError
+from server.knowledge.domain import media
 from server.knowledge.domain import recording_scope as rs
 from server.knowledge.domain import sources as domain
 
@@ -30,7 +32,39 @@ def _scope(**config: Any) -> rs.RecordingScope:
             "unknown config key 'host' and 1 more",
         ),
         ({"provider": "meet", "ids": ["123456789"]}, "config.provider: one of zoom"),
-        ({"provider": "zoom", "scope": "account"}, "config.scope: one of ids, users"),
+        ({"provider": "zoom", "scope": "everyone"}, "config.scope: one of ids, users, account"),
+        ({"provider": "zoom", "scope": "account"}, "config.audience: an account scope names"),
+        (
+            {"provider": "zoom", "scope": "account", "audience": "everyone"},
+            "config.audience: one of namespace, participants",
+        ),
+        (
+            {
+                "provider": "zoom",
+                "scope": "account",
+                "audience": "namespace",
+                "audience_groups": [],
+            },
+            "config.audience_groups: only a participants audience",
+        ),
+        (
+            {
+                "provider": "zoom",
+                "scope": "account",
+                "audience": "participants",
+                "audience_groups": [f"team{n}@example.com" for n in range(21)],
+            },
+            "a list of at most 20 group emails",
+        ),
+        (
+            {
+                "provider": "zoom",
+                "scope": "account",
+                "audience": "participants",
+                "audience_groups": ["team@example.com", "not a group"],
+            },
+            "config.audience_groups[1]: not a group email",
+        ),
         (
             {"provider": "zoom", "scope": "users", "users": USERS, "ids": ["123456789"]},
             "config.ids: only an ids scope",
@@ -61,6 +95,18 @@ def _scope(**config: Any) -> rs.RecordingScope:
             "config.users[1]: not a",
         ),
         (
+            {"provider": "zoom", "ids": ["123456789"], "transcripts": "meeting"},
+            "config.transcripts: one of all, cloud",
+        ),
+        (
+            {"provider": "zoom", "ids": ["123456789"], "summaries": "yes"},
+            "config.summaries: true or false",
+        ),
+        (
+            {"provider": "zoom", "ids": ["123456789"], "transcribe": 1},
+            "config.transcribe: true or false",
+        ),
+        (
             {"provider": "zoom", "scope": "users", "users": USERS, "exclude_users": USERS},
             "config.exclude_users: it leaves out every user in config.users",
         ),
@@ -74,6 +120,40 @@ def _scope(**config: Any) -> rs.RecordingScope:
 def test_a_config_is_refused_by_its_first_wrong_field(config: dict[str, Any], message: str) -> None:
     with pytest.raises(BadConfigError, match=message.replace("[", r"\[").replace("]", r"\]")):
         rs.parse(config)
+
+
+def test_an_account_without_an_audience_is_refused_by_its_reason() -> None:
+    with pytest.raises(BadConfigError) as refused:
+        rs.parse({"provider": "zoom", "scope": "account", "exclude_users": ["u-grace"]})
+    assert refused.value.to_detail()["reason"] == "audience_required"
+
+
+def test_an_account_keeps_its_audience_and_its_groups_once_lower_cased() -> None:
+    scope, _ = rs.parse(
+        {
+            "provider": "zoom",
+            "scope": "account",
+            "audience": "participants",
+            "audience_groups": ["Team@Example.com", "team@example.com", "leads@example.com"],
+            "exclude_users": ["u-grace"],
+        }
+    )
+    assert (scope.scope, scope.audience) == ("account", "participants")
+    assert rs.stored(scope) == {
+        "provider": "zoom",
+        "scope": "account",
+        "exclude_users": ["u-grace"],
+        "audience": "participants",
+        "audience_groups": ["leads@example.com", "team@example.com"],
+    }
+    whole = rs.parse({"provider": "zoom", "scope": "account", "audience": "namespace"})[0]
+    assert rs.stored(whole) == {"provider": "zoom", "scope": "account", "audience": "namespace"}
+    # A users scope read by the namespace keeps no audience, as it did before one existed.
+    assert "audience" not in rs.stored(_scope(audience="namespace"))
+    assert rs.stored(_scope(audience="participants"))["audience"] == "participants"
+    # An ids scope read by attendees is no longer the id list an older build reads.
+    ids = rs.parse({"provider": "zoom", "ids": ["123456789"], "audience": "participants"})[0]
+    assert not rs.is_id_list(rs.stored(ids))
 
 
 def test_a_refusal_never_echoes_a_person() -> None:
@@ -145,6 +225,57 @@ def test_the_gate_is_the_highest_marker_of_the_keys_sent() -> None:
         == rs.RECORDING_SCOPE_MIGRATION
     )
     assert rs.gate_of({"provider": "zoom", "ids": ["1"], "participants_notified": False}) == 0
+    # The content options wait for their own marker, and only at a value other than the
+    # default.
+    plain = {"provider": "zoom", "ids": ["123456789"]}
+    assert rs.gate_of(plain | {"transcripts": "all", "summaries": False}) == 0
+    assert rs.gate_of(plain | {"transcripts": "cloud"}) == rs.RECORDING_CONTENT_MIGRATION
+    assert rs.gate_of(plain | {"summaries": True}) == rs.RECORDING_CONTENT_MIGRATION
+    users = {"provider": "zoom", "scope": "users", "users": USERS, "summaries": True}
+    assert rs.gate_of(users) == max(rs.RECORDING_CONTENT_MIGRATION, rs.RECORDING_SCOPE_MIGRATION)
+    # An account scope and a participants audience wait for the audience marker.
+    account = {"provider": "zoom", "scope": "account", "audience": "namespace"}
+    assert rs.gate_of(account) == rs.RECORDING_AUDIENCE_MIGRATION
+    assert rs.RECORDING_AUDIENCE_MIGRATION > rs.RECORDING_SCOPE_MIGRATION
+    users = {"provider": "zoom", "scope": "users", "users": USERS}
+    assert rs.gate_of(users | {"audience": "namespace"}) == rs.RECORDING_SCOPE_MIGRATION
+    assert rs.gate_of(users | {"audience": "participants"}) == rs.RECORDING_AUDIENCE_MIGRATION
+    groups = {"audience": "participants", "audience_groups": ["team@example.com"]}
+    assert rs.gate_of(users | groups) == rs.RECORDING_AUDIENCE_MIGRATION
+    # Transcription waits for the marker of the build that transcribes a source's media.
+    assert rs.gate_of(plain | {"transcribe": False}) == 0
+    assert rs.gate_of(plain | {"transcribe": True}) == media.SOURCE_MEDIA_MIGRATION
+    assert media.SOURCE_MEDIA_MIGRATION > rs.RECORDING_AUDIENCE_MIGRATION
+
+
+def test_the_content_options_are_kept_off_their_defaults_on_every_scope() -> None:
+    ids = rs.parse({"provider": "zoom", "ids": ["123456789"], "transcripts": "all"})[0]
+    assert rs.stored(ids) == {"provider": "zoom", "ids": ["123456789"]}
+    both = rs.parse(
+        {"provider": "zoom", "ids": ["123456789"], "transcripts": "cloud", "summaries": True}
+    )[0]
+    assert (both.transcripts, both.summaries) == ("cloud", True)
+    kept = rs.stored(both)
+    assert kept == {
+        "provider": "zoom",
+        "ids": ["123456789"],
+        "transcripts": "cloud",
+        "summaries": True,
+    }
+    # A build before the scope must not read it as an id list.
+    assert not rs.is_id_list(kept)
+    assert rs.stored_or_none(kept) == both
+    assert rs.stored(_scope(summaries=True)) == {
+        "provider": "zoom",
+        "scope": "users",
+        "users": USERS,
+        "summaries": True,
+    }
+    transcribed = rs.parse({"provider": "zoom", "ids": ["123456789"], "transcribe": True})[0]
+    assert transcribed.transcribe
+    assert rs.stored(transcribed) == {"provider": "zoom", "ids": ["123456789"], "transcribe": True}
+    assert rs.stored_or_none(rs.stored(transcribed)) == transcribed
+    assert "transcribe" not in rs.stored(_scope(transcribe=False))
 
 
 def test_what_widens_the_notice() -> None:
@@ -157,6 +288,28 @@ def test_what_widens_the_notice() -> None:
     assert not rs.widens(narrow, _scope(users=USERS[:1]))
     assert not rs.widens(narrow, _scope(exclude_users=["u-grace"]))
     assert not rs.widens(_scope(backfill_days=60), narrow)
+    # Copying the summaries copies more of each meeting than the notice said.
+    assert rs.widens(narrow, _scope(summaries=True))
+    assert not rs.widens(_scope(summaries=True), narrow)
+    assert not rs.widens(narrow, _scope(transcripts="cloud"))
+    # Transcribing a meeting's audio copies meetings the notice said were not copied.
+    assert rs.widens(narrow, _scope(transcribe=True))
+    assert not rs.widens(_scope(transcribe=True), narrow)
+    # An account reads everyone but the excluded users.
+    account = rs.parse(
+        {"provider": "zoom", "scope": "account", "audience": "namespace", "exclude_users": USERS}
+    )[0]
+    assert rs.widens(narrow, account)
+    assert rs.widens(account, _scope())
+    assert not rs.widens(account, _scope(users=["alan@example.com"]))
+    assert rs.widens(account, dataclasses.replace(account, exclude_users=frozenset(USERS[:1])))
+    # One group more shows each copy to more readers.
+    attendees = _scope(audience="participants", audience_groups=["team@example.com"])
+    assert rs.widens(
+        attendees,
+        _scope(audience="participants", audience_groups=["team@example.com", "all@example.com"]),
+    )
+    assert not rs.widens(attendees, _scope(audience="participants"))
 
 
 def test_the_windows_of_a_listing_cover_its_days_newest_first_a_month_at_most() -> None:
@@ -255,6 +408,10 @@ def test_the_audit_and_the_notice_name_no_person() -> None:
     assert audited["users"]["count"] == 2 and len(audited["users"]["sha256"]) == 64
     assert audited["exclude_users"]["count"] == 1
     assert "ada" not in str(audited) and "grace" not in str(audited)
+    # A group is any email, so a person's address may stand for one.
+    attendees = rs.stored(_scope(audience="participants", audience_groups=["ada@example.com"]))
+    audited = rs.audit_config(attendees)
+    assert audited["audience_groups"]["count"] == 1 and "ada" not in str(audited)
     assert rs.audit_config({"provider": "zoom", "ids": ["123456789"]}) == {
         "provider": "zoom",
         "ids": ["123456789"],
@@ -265,6 +422,32 @@ def test_the_audit_and_the_notice_name_no_person() -> None:
     # It counts the people read: an excluded user is not one of them.
     notice = rs.notice_text(_scope(exclude_users=["u-grace"]), namespace_title="Engineering")
     assert "by the 1 person this source names" in notice
+    assert "summary" not in notice
+    summaries = rs.notice_text(_scope(summaries=True), namespace_title="Engineering")
+    assert "The meeting store's AI-written summary of each meeting is copied too." in summaries
+    assert rs.TRANSCRIBE_NOTICE not in notice
+    transcribed = rs.notice_text(_scope(transcribe=True), namespace_title="Engineering")
+    assert rs.TRANSCRIBE_NOTICE in transcribed
+    assert "Every reader of the namespace can read the copies." in notice
+
+
+def test_the_notice_of_an_attendees_audience_says_who_reads_each_copy() -> None:
+    namespace = "Every reader of the namespace can read the copies."
+    attendees = rs.notice_text(_scope(audience="participants"), namespace_title="Engineering")
+    assert "Only each meeting's attendees can read its copy." in attendees
+    assert namespace not in attendees
+    grouped = rs.notice_text(
+        _scope(audience="participants", audience_groups=["team@example.com"]),
+        namespace_title="Engineering",
+    )
+    assert (
+        "Only each meeting's attendees can read its copy, and the members of the groups this "
+        "source names once Loom holds their membership." in grouped
+    )
+    assert "team@example.com" not in grouped and namespace not in grouped
+    account = rs.parse({"provider": "zoom", "scope": "account", "audience": "namespace"})[0]
+    whole = rs.notice_text(account, namespace_title="Engineering")
+    assert "by everyone in the account" in whole and namespace in whole
 
 
 def test_the_config_digest_follows_the_kept_config_alone() -> None:

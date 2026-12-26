@@ -32,10 +32,13 @@ from loom_source_worker.conformance.harness import CapabilityResult, Stage, Subj
 from loom_source_worker.conformance.spec import WORDS, Conformance
 from loom_source_worker.conformance.watermark import STEPS
 from loom_source_worker.mapping import load
-from loom_source_worker.readers.mcp_mapped import MappedReader
+from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.service_backend import ServiceBackend, parse_profile
 from loom_source_worker.sync_types import (
     FacetOut,
+    IdentityGroup,
+    IdentityPage,
+    IdentityUser,
     LinkOut,
     Listed,
     Page,
@@ -152,21 +155,19 @@ def _at(text: str) -> datetime:
 
 
 class ScriptedIdentities:
-    """An identity reader that answers the lists it was given."""
+    """An identity reader that answers the lists it was given: one page of the users,
+    each with its id as its verified email, then one of the groups."""
 
     def __init__(self, listed: Mapping[str, Any]) -> None:
-        self._users = list(listed["users"])
-        self._groups = list(listed["groups"])
-        self._memberships = [(user, group) for user, group in listed["memberships"]]
+        self._users = tuple(IdentityUser(u, email=u, email_verified=True) for u in listed["users"])
+        members: dict[str, list[str]] = {group: [] for group in listed["groups"]}
+        for user, group in listed["memberships"]:
+            members.setdefault(group, []).append(user)
+        self._groups = tuple(IdentityGroup(g, members=tuple(m)) for g, m in members.items())
 
-    async def users(self, *, deadline: float) -> list[str]:
-        return list(self._users)
-
-    async def groups(self, *, deadline: float) -> list[str]:
-        return list(self._groups)
-
-    async def memberships(self, *, deadline: float) -> list[tuple[str, str]]:
-        return list(self._memberships)
+    async def identities(self, *, deadline: float) -> AsyncIterator[IdentityPage]:
+        yield IdentityPage(users=self._users)
+        yield IdentityPage(groups=self._groups)
 
 
 class ScriptedOperation:
@@ -269,7 +270,7 @@ def subject(pair: Path, backend: list[ServiceBackend] | None = None, **changed: 
             assert upstream is not None, "the tests read no upstream live"
             caller = upstream.caller(faults)
             scope = upstream.scope or spec["scope"]
-            return MappedReader(mapping, caller, items=[], scope=scope, now=upstream.now)
+            return mcp_reader(mapping, caller, items=[], scope=scope, now=upstream.now)
 
     elif "scripted" in spec:
         flags = spec["scripted"]

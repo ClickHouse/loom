@@ -102,7 +102,9 @@ def world(monkeypatch) -> dict[str, Any]:
         bot = state["bots"].get(name)
         return bot if bot and (bot["active"] or not active_only) else None
 
-    async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
+    async def save(
+        m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+    ) -> None:
         state["bots"][m["name"]] = {**m, "active": active}
 
     async def is_active(org: str, namespace: str, **kw: Any) -> bool:
@@ -413,7 +415,9 @@ def _save_outlives_its_claim(world, monkeypatch) -> None:
     which cuts the change off once the save has answered."""
     from server.auth import grant_claims
 
-    async def slow(m: machines.Machine, *, by: str, active: bool = True) -> None:
+    async def slow(
+        m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+    ) -> None:
         world["bots"][m["name"]] = {**m, "active": active}
         await asyncio.sleep(0.6)
 
@@ -422,7 +426,9 @@ def _save_outlives_its_claim(world, monkeypatch) -> None:
 
 
 def _save_raises(world, monkeypatch) -> None:
-    async def lost(m: machines.Machine, *, by: str, active: bool = True) -> None:
+    async def lost(
+        m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+    ) -> None:
         world["bots"][m["name"]] = {**m, "active": active}  # it landed; its answer did not
         raise RuntimeError("ClickHouse away after the insert")
 
@@ -461,6 +467,32 @@ def test_a_save_that_raised_says_the_bot_may_be_saved_and_fails_closed(
     cut = existed and not refused
     assert world["revoked"] == ([("sa:triage", "bot replaced")] if cut else [])
     assert ("bot triage: its old tokens are not cut off" in caplog.text) is left
+
+
+@pytest.mark.parametrize("existed", [False, True])
+def test_a_save_that_finds_its_name_in_another_org_is_sent_again_and_cuts_nothing(
+    world, monkeypatch, existed: bool
+) -> None:
+    """A Postgres save that finds the name in another org than the one the create read (an
+    absorb landed it since) writes nothing, so the create raises its retry as itself: no
+    cutoff, no audit, and never the unfinished save, which says the bot may be saved."""
+    if existed:
+        asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
+    before = len(world["audited"])
+    replaced: list[str | None] = []
+
+    async def landed_elsewhere(
+        m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+    ) -> None:
+        replaced.append(replaces)
+        raise machines.moved(m["name"])
+
+    monkeypatch.setattr(machines, "save", landed_elsewhere)
+    with pytest.raises(machines.Moved, match="moved to another org; send this again"):
+        asyncio.run(account_admin.create_bot(_bot(["triage=viewer"]), by="ops", replace=True))
+    assert replaced == (["acme"] if existed else [None])
+    assert world["revoked"] == []
+    assert world["audited"][before:] == []
 
 
 @pytest.mark.parametrize("late", [_save_outlives_its_claim, _release_outlives_the_bound])
@@ -503,7 +535,9 @@ def test_a_save_never_runs_past_its_claims(world, monkeypatch) -> None:
     answered: list[str] = []
     claims = MemoryClaims()
 
-    async def slow(m: machines.Machine, *, by: str, active: bool = True) -> None:
+    async def slow(
+        m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+    ) -> None:
         world["bots"][m["name"]] = {**m, "active": active}
         await asyncio.sleep(5)
         answered.append(m["name"])
@@ -538,7 +572,9 @@ def test_the_shutdown_drain_waits_for_a_replace_cancelled_in_its_save(world, mon
     async def scenario() -> tuple[list[str], list[Any]]:
         landed, answer = asyncio.Event(), asyncio.Event()
 
-        async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
+        async def save(
+            m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+        ) -> None:
             world["bots"][m["name"]] = {**m, "active": active}
             landed.set()
             await answer.wait()  # committed; its answer is on its way
@@ -621,7 +657,9 @@ def test_a_replace_cancelled_again_and_again_once_saved_cuts_off_and_audits(
     async def scenario() -> list[str]:
         landed, cutting, held = asyncio.Event(), asyncio.Event(), asyncio.Event()
 
-        async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
+        async def save(
+            m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+        ) -> None:
             world["bots"][m["name"]] = {**m, "active": active}
             landed.set()
             await held.wait()  # committed; its answer is on its way
@@ -805,7 +843,9 @@ def test_a_token_minted_from_the_old_row_during_a_replace_is_revoked(world, monk
     asyncio.run(account_admin.create_bot(_bot(["triage=writer"]), by="ops", replace=False))
     save, read_during_save = machines.save, []
 
-    async def slow_save(m: machines.Machine, *, by: str, active: bool = True) -> None:
+    async def slow_save(
+        m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+    ) -> None:
         read_during_save.append(int(time.time()))  # `since` of a request now
         await save(m, by=by, active=active)
 
@@ -914,7 +954,9 @@ def test_the_shutdown_drain_waits_for_a_disable_cancelled_in_its_save(world, mon
         landed, answer = asyncio.Event(), asyncio.Event()
         rows: list[str] = []
 
-        async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
+        async def save(
+            m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+        ) -> None:
             world["bots"][m["name"]] = {**m, "active": active}
             landed.set()
             await answer.wait()  # committed; its answer is on its way
@@ -949,7 +991,9 @@ def test_a_disable_cancelled_while_its_save_answers_is_audited(world, monkeypatc
         landed, answer = asyncio.Event(), asyncio.Event()
         rows: list[str] = []
 
-        async def save(m: machines.Machine, *, by: str, active: bool = True) -> None:
+        async def save(
+            m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+        ) -> None:
             world["bots"][m["name"]] = {**m, "active": active}
             landed.set()
             await answer.wait()  # committed; its answer is on its way
@@ -1369,7 +1413,9 @@ def test_a_bot_holds_its_namespaces_from_their_check_to_its_save(
         seen.append(sorted(held))
         return await is_active(org, namespace, **kw)
 
-    async def saved(m: machines.Machine, *, by: str, active: bool = True) -> None:
+    async def saved(
+        m: machines.Machine, *, by: str, active: bool = True, replaces: str | None = None
+    ) -> None:
         seen.append(sorted(held))
         await save(m, by=by, active=active)
 

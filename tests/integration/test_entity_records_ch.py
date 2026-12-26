@@ -18,8 +18,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import machines
-from server.core import keyed_hash
+from server.core import instances, keyed_hash
 from server.core.keyed_hash import contains_contact
 from server.erasure.store import steps_memory
 from server.knowledge.app import item_links_write
@@ -52,7 +51,7 @@ def writable(monkeypatch: pytest.MonkeyPatch) -> None:
     async def opened(*_: Any) -> bool:
         return True
 
-    monkeypatch.setattr(machines, "fleet_at_cached", opened)
+    monkeypatch.setattr(instances, "fleet_at_cached", opened)
     monkeypatch.setattr(item_links_write, "links_open", opened)
     monkeypatch.setattr(keyed_hash, "_label_keys", {})
     keyed_hash.set_entity_key(b"k" * keyed_hash.ENTITY_KEY_BYTES)

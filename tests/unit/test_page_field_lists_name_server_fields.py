@@ -4,26 +4,17 @@ of a TypeScript interface the server row does not have, say). Every page constan
 
 from __future__ import annotations
 
-import json
-import re
-from pathlib import Path
-
 from server.code.api import models_repos as code
 from server.insights.api import models_audit
 from server.knowledge.api import models_conversations as conversations
 from server.knowledge.api import models_knowledge as knowledge
 from server.memory.api import models_crud as memory_crud
 from server.tasks.api import models_run as run
-
-_ROOT = Path(__file__).resolve().parents[2]
+from tests.unit._page_lists import page_list
 
 
 def _const(path: str, name: str) -> set[str]:
-    src = (_ROOT / path).read_text()
-    i = src.index(f"{name} = [")
-    body = src[i + len(f"{name} = [") : src.index("];", i)]
-    body = re.sub(r"//[^\n]*", "", body)
-    return set(json.loads("[" + body.strip().rstrip(",") + "]"))
+    return set(page_list(path, name))
 
 
 def test_every_page_field_list_is_a_subset_of_its_row_model() -> None:
@@ -40,7 +31,12 @@ def test_every_page_field_list_is_a_subset_of_its_row_model() -> None:
         ("frontend/src/views/RepoDocumentsPanel.tsx", "FIELDS", knowledge._KnowledgeListEntry),
         (
             "frontend/src/views/memoryListReads.ts",
-            "MEMORIES_LIST_FIELDS",
+            "LIVE_LIST_FIELDS",
+            memory_crud._MemoryListEntry,
+        ),
+        (
+            "frontend/src/views/memoryListReads.ts",
+            "WITH_RESTORE_FIELDS",
             memory_crud._MemoryListEntry,
         ),
     ]

@@ -8,7 +8,7 @@ import { parseChTime } from "./chTime";
 export const PRIVATE_TAG = "private-to:";
 /** Beside a bulk action's count of rows. */
 export const NOT_INCLUDED = "Private notes are not included.";
-const WHO_READS_IT = "Your team cannot read it. Your organisation's admins can.";
+const WHO_READS_IT = "With Private on, your team cannot read the note. Your organisation's admins can.";
 const NO_SIGN_IN = "Everyone who can reach this server reads everything on it, so a note here cannot be private.";
 const UNKNOWN = "This server did not say whether it can keep a note private. Reload the page to ask again.";
 

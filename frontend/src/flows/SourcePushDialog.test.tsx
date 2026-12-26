@@ -1,17 +1,22 @@
-import { cleanup, render, screen, waitFor } from "../test/rtl";
+import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axeViolations } from "../test/axe";
 import * as api from "../api/sourcePush";
 import type { PushStatus } from "../api/sourcePush";
+import { ApiError } from "../lib/errors";
+import { NotAppliedError } from "../lib/notApplied";
 import { SourcePushDialog } from "./SourcePushDialog";
 
-vi.mock("../api/sourcePush", () => ({
+vi.mock("../api/sourcePush", async (importActual) => ({
+  ...(await importActual<typeof import("../api/sourcePush")>()),
   sourcePushStatus: vi.fn(),
   configureSourcePush: vi.fn(),
   confirmSourcePush: vi.fn(),
 }));
 const source = { org: "org", namespace: "docs", name: "source" };
+// What an admin types: no value shaped like a real secret is tracked.
+const TYPED = "whsec_typed-in-the-dialog";
 const disabled: PushStatus = {
   enabled: true,
   status: "disabled",
@@ -55,7 +60,7 @@ describe("SourcePushDialog", () => {
     vi.mocked(api.confirmSourcePush).mockResolvedValue({ ...pending, provider: "linear", status: "active" });
     render(<SourcePushDialog {...source} kind="linear" onClose={() => {}} />);
     await user.click(await screen.findByRole("button", { name: "Start setup" }));
-    expect(api.configureSourcePush).toHaveBeenCalledWith(source, true);
+    expect(api.configureSourcePush).toHaveBeenCalledWith(source, true, "provider");
     expect(await screen.findByText(pending.callback_url)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Refresh" })).toHaveFocus();
     // The field's description names the events the webhook needs.
@@ -172,5 +177,101 @@ describe("SourcePushDialog", () => {
     finishInitial(disabled);
     await waitFor(() => expect(screen.getByText("Waiting for verification")).toBeInTheDocument());
     expect(screen.queryByRole("button", { name: "Start setup" })).toBeNull();
+  });
+
+  it("offers the Signing choice only where a kind takes more than one scheme", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.configureSourcePush).mockResolvedValue(pending);
+    const { unmount } = render(<SourcePushDialog {...source} kind="linear" onClose={() => {}} />);
+    const group = await screen.findByRole("radiogroup", { name: "Signing" });
+    expect(
+      within(group)
+        .getAllByRole("radio")
+        .map((r) => r.getAttribute("aria-label")),
+    ).toEqual(["The provider's own signing", "Standard Webhooks"]);
+    expect(await axeViolations(document.body)).toEqual([]);
+    await user.click(within(group).getByRole("radio", { name: "Standard Webhooks" }));
+    await user.click(screen.getByRole("button", { name: "Start setup" }));
+    expect(api.configureSourcePush).toHaveBeenCalledWith(source, true, "standard_webhooks");
+    unmount();
+    // A chat source takes Standard Webhooks alone: one line, no choice.
+    vi.mocked(api.configureSourcePush).mockClear();
+    const chat = render(<SourcePushDialog {...source} kind="slack" onClose={() => {}} />);
+    expect(await screen.findByText("Signing: Standard Webhooks")).toBeInTheDocument();
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Start setup" }));
+    expect(api.configureSourcePush).toHaveBeenCalledWith(source, true, "standard_webhooks");
+    chat.unmount();
+    // A notion source keeps the provider's scheme and shows no Signing group.
+    render(<SourcePushDialog {...source} kind="notion" onClose={() => {}} />);
+    expect(await screen.findByRole("button", { name: "Start setup" })).toBeInTheDocument();
+    expect(screen.queryByText(/Signing/)).toBeNull();
+  });
+
+  it("starts a new setup for an obsolete one with the scheme it had", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.sourcePushStatus).mockResolvedValue({
+      ...disabled,
+      status: "obsolete",
+      provider: "linear",
+      scheme: "standard_webhooks",
+    });
+    vi.mocked(api.configureSourcePush).mockResolvedValue(pending);
+    render(<SourcePushDialog {...source} kind="linear" onClose={() => {}} />);
+    const group = await screen.findByRole("radiogroup", { name: "Signing" });
+    expect(within(group).getByRole("radio", { name: "Standard Webhooks" })).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Start setup" }));
+    expect(api.configureSourcePush).toHaveBeenCalledWith(source, true, "standard_webhooks");
+  });
+
+  it("says so when the server set up the provider's scheme in place of Standard Webhooks", async () => {
+    const user = userEvent.setup();
+    const labels = { scheme: "Standard Webhooks signing" };
+    vi.mocked(api.configureSourcePush).mockRejectedValue(
+      new NotAppliedError("knowledge.source.push_configure", ["scheme"], { labels }),
+    );
+    render(<SourcePushDialog {...source} kind="slack" onClose={() => {}} />);
+    await user.click(await screen.findByRole("button", { name: "Start setup" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Not applied by this server: Standard Webhooks signing. Try again after the upgrade.",
+    );
+  });
+
+  it("sends a Standard Webhooks secret once and never shows it", async () => {
+    const user = userEvent.setup();
+    const standard = { ...pending, provider: "slack", scheme: "standard_webhooks" };
+    vi.mocked(api.sourcePushStatus).mockResolvedValue(standard);
+    vi.mocked(api.confirmSourcePush).mockResolvedValue({ ...standard, status: "active" });
+    render(<SourcePushDialog {...source} kind="slack" onClose={() => {}} />);
+    expect(await screen.findByText(standard.callback_url)).toBeInTheDocument();
+    const field = screen.getByLabelText("Signing secret (whsec_…)", { exact: true });
+    expect(field).toHaveAttribute("type", "password");
+    expect(field).toHaveAccessibleDescription(/the whsec_ secret it shows/);
+    await user.type(field, TYPED);
+    expect(await axeViolations(document.body)).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Enable push" }));
+    expect(api.confirmSourcePush).toHaveBeenCalledTimes(1);
+    expect(api.confirmSourcePush).toHaveBeenCalledWith(source, standard, TYPED);
+    expect(await screen.findByText("Active")).toBeInTheDocument();
+    expect(screen.queryByDisplayValue(TYPED)).toBeNull();
+    expect(document.body.textContent).not.toContain(TYPED);
+  });
+
+  it("shows the server's refusal of a secret and clears the field", async () => {
+    const user = userEvent.setup();
+    const standard = { ...pending, provider: "slack", scheme: "standard_webhooks" };
+    const sentence = "the signing secret must be a whsec_ value of 24 to 64 bytes";
+    vi.mocked(api.sourcePushStatus).mockResolvedValue(standard);
+    vi.mocked(api.confirmSourcePush).mockRejectedValue(
+      new ApiError({ status: 422, code: "VALIDATION_FAILED", message: sentence }),
+    );
+    render(<SourcePushDialog {...source} kind="slack" onClose={() => {}} />);
+    const label = "Signing secret (whsec_…)";
+    await user.type(await screen.findByLabelText(label, { exact: true }), TYPED);
+    await user.click(screen.getByRole("button", { name: "Enable push" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(sentence);
+    expect(document.body.textContent).not.toContain(TYPED);
+    // Still on the confirm step, with the field empty for the next try.
+    expect(screen.getByLabelText(label, { exact: true })).toHaveValue("");
   });
 });

@@ -33,6 +33,7 @@ from server.knowledge.app import (
     writes,
 )
 from server.knowledge.domain import convert
+from server.knowledge.domain.source_passes import LISTED_ITEMS
 from server.knowledge.domain.sources import (
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
@@ -412,7 +413,10 @@ def test_a_full_listing_retires_a_page_the_store_reports_gone(world: _Store) -> 
 def test_a_lost_page_or_database_writes_the_rest_and_retires_nothing(
     world: _Store, lost: str, status: int
 ) -> None:
+    """Fails when a lost page or database retires a document or counts as an item the
+    turn listed whole (`listed_items`, the listing's progress)."""
     _run()
+    assert _detail(world)[LISTED_ITEMS] == [f"page:{PAGE}", f"database:{DB}"]
     world.rows = [ROW2]
     world.pages[ROW1] = {**world.pages[ROW1], "in_trash": True}
     path = f"/databases/{DB}" if lost == "database" else f"/pages/{PAGE}"
@@ -422,6 +426,8 @@ def test_a_lost_page_or_database_writes_the_rest_and_retires_nothing(
     assert len(world.docs) == 3 and world.audits == []
     assert _detail(world)["status"] == "failed" and f"http_{status}" in _detail(world)["error"]
     assert world.states["wiki"]["state_value"] == stamp
+    kept = f"page:{PAGE}" if lost == "database" else f"database:{DB}"
+    assert _detail(world)[LISTED_ITEMS] == [kept]
 
 
 def test_a_database_in_the_trash_retires_nothing(world: _Store) -> None:
@@ -449,6 +455,8 @@ def test_an_incomplete_result_writes_what_it_listed_and_retires_nothing(world: _
     world.incomplete = True
     _run(full=True)
     assert len(world.docs) == 3 and _detail(world)["error"] == "listing: incomplete result"
+    # A database whose listing came back incomplete is not one the turn listed whole.
+    assert _detail(world)[LISTED_ITEMS] == [f"page:{PAGE}"]
 
 
 def test_one_page_s_trouble_waits_or_gives_up_on_that_page_alone(world: _Store) -> None:

@@ -79,7 +79,8 @@ async def _ok(c: httpx.AsyncClient, me: dict[str, str], op: str, **body: Any) ->
 
 
 async def _set(c: httpx.AsyncClient, me: dict[str, str], key: str, value: str) -> None:
-    await _ok(c, me, "memory.set", agent=AGENT, memory_key=key, value=value)
+    fact = {"agent": AGENT, "memory_key": key, "value": value}
+    await _ok(c, me, "memory.set", **fact, wait_for_verdict=True)
 
 
 async def _document(ch: Any, me: dict[str, str], key: str, *, agent: str = AGENT) -> dict[str, Any]:

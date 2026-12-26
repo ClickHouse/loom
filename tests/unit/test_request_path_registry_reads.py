@@ -305,7 +305,7 @@ async def test_under_postgres_note_registered_puts_nothing_and_drops_the_entry(
     assert _sent(seams) == [CLASS, CLASS]
 
     # A first write whose versioned upsert wrote nothing: an explicit row stands.
-    async def _not_registered(org: str, namespace: str, ch: Any) -> bool:
+    async def _not_registered(org: str, namespace: str, *, ch: Any = None) -> bool:
         return False
 
     async def _unused(*args: Any, **kwargs: Any) -> bool:
@@ -314,7 +314,7 @@ async def test_under_postgres_note_registered_puts_nothing_and_drops_the_entry(
     async def _wrote_nothing(*args: Any, **kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(namespace_autoregister, "_registered", _not_registered)
+    monkeypatch.setattr(namespace_rows, "registered", _not_registered)
     monkeypatch.setattr(directory.IdentityDirectory, "in_use", _unused)
     monkeypatch.setattr(namespace_rows, "write", _wrote_nothing)
     namespace_autoregister.forget_all()

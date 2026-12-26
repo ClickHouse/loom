@@ -105,6 +105,7 @@ def stored(
         "target_user_id": target.user_id if target else "-",
         "reason": "one rests on the other",
         "quote": "rests on the other" if target else "",
+        "source_class": "derived",
         "said_by": "user",
         "owners": [ANA],
         "capture_id": "c-1",
@@ -210,6 +211,7 @@ class World:
                 version=h.version,
                 sensitivity="normal",
                 text="",
+                source_class="",
             )
             for h in self.heads.values()
             if h.memory_key in keys and row_in_read_scope(scope, h.user_id, h.session_id)

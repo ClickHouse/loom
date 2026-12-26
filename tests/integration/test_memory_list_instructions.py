@@ -14,7 +14,7 @@ from typing import Any
 from tests.integration._resources import unique_org
 from tests.integration.test_instructions import AGENT, _marker, _ok, _post, _Repo
 
-# The fields the dashboard's Memories page names (frontend MEMORIES_LIST_FIELDS, in part).
+# The fields the dashboard's Memories page names (frontend LIVE_LIST_FIELDS, in part).
 PAGE_FIELDS = ["memory_key", "value", "tags"]
 
 

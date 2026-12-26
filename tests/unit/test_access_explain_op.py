@@ -30,9 +30,11 @@ from server.knowledge.app import access_explain as ae
 from server.knowledge.app import copy_freshness
 from server.knowledge.domain.access_list import AccessList, to_json
 from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.group_cap import ALL_READERS, CAP_GROUP
 from server.knowledge.domain.serving import Serving
 from server.knowledge.domain.sources import KnowledgeSource, mirror_uri
 from server.operations.base import Role, grant_rank
+from tests.unit._group_read import answered
 from tests.unit.code_fixtures import repo_config
 
 ORG, NS, ITEM = "acme", "docs", "runbooks/restart.md"
@@ -130,10 +132,11 @@ def world(monkeypatch):
             if (ns, sid) in w.listings
         ]
 
-    async def group_members(org, groups):
-        return [
-            dict(m) for m in w.members if (m["namespace"], m["source_id"], m["group"]) in groups
-        ]
+    async def group_members(org, groups, emails):
+        return answered(
+            [m for m in w.members if (m["namespace"], m["source_id"], m["group"]) in groups],
+            emails,
+        )
 
     async def resolve_reader(org, principal):
         # As the resolver answers: an address no account ties to is itself, with nothing
@@ -163,6 +166,9 @@ def world(monkeypatch):
     monkeypatch.setattr(ae, "current_auth", lambda: w.auth)
     monkeypatch.setattr(ae.settings, "knowledge_source_acl_stale_seconds", 3600)
     monkeypatch.setattr(ae.settings, "knowledge_source_worker_copies_enabled", False)
+    # A deployment that serves connected and crawl sources.
+    monkeypatch.setattr(ae.settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(type(ae.settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(ae.settings, "platform_admins", "")
     monkeypatch.setattr(ae.org_admins, "admins", w.admins)
     monkeypatch.setattr(ae, "directory", lambda: w.directory)
@@ -395,6 +401,94 @@ async def test_group_evidence_is_judged_by_its_read_time(world):
     )
 
 
+@pytest.mark.parametrize(
+    ("declared", "reads"),
+    [
+        ("", False),
+        ('{"mode":"org","authoritative_directory":false}', True),
+    ],
+)
+async def test_a_source_declaring_org_evidence_is_explained_by_the_orgs_rows(
+    world, declared, reads
+):
+    """Fails when a source that declares `group_evidence: org` is explained by its own
+    memberships, which leave Ana out, rather than the org identity source's, which the
+    read admits her by; or when a source that declares nothing is explained by the org's."""
+    world.sources = [_source(SHARED, group_evidence=declared)]
+    world.copy(SHARED, AccessList(groups=("g-eng",)))
+    own = {
+        "namespace": MIRROR,
+        "source_id": SHARED,
+        "group": "g-eng",
+        "members": ["bob@example.com"],
+        "read_at": NOW - timedelta(minutes=1),
+        "deleted": False,
+    }
+    world.members = [
+        own,
+        {**own, "namespace": "", "source_id": "org-identity", "members": ["ana@example.com"]},
+    ]
+    codes = ["namespace_grant", "listed_group"] if reads else ["namespace_grant", "not_listed"]
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=reads, codes=codes
+    )
+
+
+async def test_the_cap_is_answered_only_for_a_person_the_over_cap_row_names(world):
+    """Fails when a person whose membership is only stale, judged with an over-cap row read
+    as long ago that names nobody, is told the cap holds them, or when a person the row
+    names is told anything else."""
+    world.copy(SHARED, AccessList(groups=(ENG,)))
+    old, fresh = NOW - timedelta(hours=2), NOW - timedelta(minutes=1)
+    member = {
+        "namespace": MIRROR,
+        "source_id": SHARED,
+        "group": ENG,
+        "members": ["ana@example.com"],
+        "read_at": old,
+        "deleted": False,
+    }
+    cap = {**member, "group": CAP_GROUP, "members": []}
+    stale = KnowledgeAccessExplainOutput(
+        reads=False, codes=["namespace_grant", "membership_stale", "not_listed"]
+    )
+    world.members = [member, cap]
+    assert await explain("ana@example.com") == stale
+    # A membership read since is no fresher than the over-cap row it is judged with.
+    world.members = [{**member, "read_at": fresh}, cap]
+    assert await explain("ana@example.com") == stale
+    named = {**cap, "read_at": fresh, "members": ["ana@example.com"]}
+    world.members = [{**member, "read_at": fresh}, named]
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=False, codes=["namespace_grant", "group_cap_exceeded", "not_listed"]
+    )
+
+
+async def test_an_over_cap_row_of_every_reader_is_answered_as_unknown_for_a_member(world):
+    """Fails when the over-cap row that stands in before a source's first count, or after
+    a count that failed, is answered as naming a group member, admits them by the group,
+    or is answered for a person no listed group holds."""
+    world.copy(SHARED, AccessList(groups=(ENG,)))
+    fresh = NOW - timedelta(minutes=1)
+    member = {
+        "namespace": MIRROR,
+        "source_id": SHARED,
+        "group": ENG,
+        "members": ["ana@example.com"],
+        "read_at": fresh,
+        "deleted": False,
+    }
+    everyone = {**member, "group": CAP_GROUP, "members": [ALL_READERS]}
+    world.members = [member, everyone]
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=False, codes=["namespace_grant", "group_cap_unknown", "not_listed"]
+    )
+    world.members = [{**member, "members": ["bob@example.com"]}, everyone]
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=False, codes=["namespace_grant", "not_listed"]
+    )
+
+
 async def test_a_list_past_its_bound_or_unread_admits_nobody(world):
     world.copy(SHARED, AccessList(emails=("ana@example.com",)))
     world.listings[(MIRROR, SHARED)] = NOW - timedelta(hours=2)
@@ -435,9 +529,57 @@ async def test_a_crawl_listing_of_an_earlier_generation_is_stale(world, monkeypa
     )
 
 
+@pytest.mark.parametrize("off", ["mirrored_sources", "sign_in"])
+async def test_a_connected_or_crawl_copy_is_withheld_while_the_deployment_stops_it(
+    world, monkeypatch, off: str
+):
+    """A read drops a connected or crawl source's copies while mirrored sources are off
+    (`source_access._eligible_sources`), and every mirrored copy while sign-in is off
+    (`source_access._reads_mirrors`), whatever their lists say; explain answers them as it
+    does, and a shared mirror's copy, which a read still serves with the setting off, by
+    its list."""
+    world.auth = PLATFORM_ADMIN
+    crawl = "33333333-3333-4333-8333-333333333333"
+    world.sources = [
+        _source(SHARED),
+        _source(PERSONAL, owner="lee", mode="connected"),
+        _source(crawl, mode="crawl"),
+    ]
+    registration = SimpleNamespace(source_id=crawl, access="mirrored", crawl_generation=3)
+    monkeypatch.setattr(ae.source_store, "latest_source", AsyncMock(return_value=registration))
+    read = world.listings_read.side_effect
+
+    async def listings(org, pairs):
+        crawled = {"namespace": MIRROR, "source_id": crawl, "started_at": NOW}
+        return [*await read(org, pairs), {**crawled, "crawl_generation": 3}]
+
+    world.listings_read.side_effect = listings
+    listed = AccessList(emails=("ana@example.com",))
+    world.copy(PERSONAL, listed)
+    world.copy(crawl, listed)
+    served = KnowledgeAccessExplainOutput(reads=True, codes=["namespace_grant", "listed_email"])
+    assert await explain("ana@example.com") == served
+
+    if off == "sign_in":
+        monkeypatch.setattr(type(ae.settings), "auth_actually_required", lambda self: False)
+    else:
+        monkeypatch.setattr(ae.settings, "knowledge_mirrored_sources_enabled", False)
+    withheld = KnowledgeAccessExplainOutput(reads=False, codes=["namespace_grant", "copy_withheld"])
+    assert await explain("ana@example.com") == withheld
+    world.copy(SHARED, listed)
+    shared = (
+        withheld
+        if off == "sign_in"
+        else KnowledgeAccessExplainOutput(
+            reads=True, codes=["namespace_grant", "copy_withheld", "listed_email"]
+        )
+    )
+    assert await explain("ana@example.com") == shared
+
+
 async def test_an_assigned_copy_is_judged_by_its_own_lists_read_time(world, monkeypatch):
     world.sources = [_source(SHARED, mode="worker", worker_subject="sa:fleet:scout")]
-    registration = SimpleNamespace(source_id=SHARED, access="mirrored")
+    registration = SimpleNamespace(source_id=SHARED, access="mirrored", identity_stream=False)
     monkeypatch.setattr(ae.source_store, "latest_source", AsyncMock(return_value=registration))
     monkeypatch.setattr(ae, "decode_assigned_source", lambda source: ("config", ()))
     monkeypatch.setattr(ae, "assigned_bound_s", lambda config: 600)
@@ -454,6 +596,40 @@ async def test_an_assigned_copy_is_judged_by_its_own_lists_read_time(world, monk
     assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
         reads=False, codes=["namespace_grant", "list_stale"]
     )
+
+
+async def test_an_assigned_copys_group_is_read_only_while_the_identity_stream_is_on(
+    world, monkeypatch
+):
+    """Fails when a membership of an assigned source whose identity stream is off admits
+    a person, or is read at all, or when one of a source with the stream on does not."""
+    world.sources = [_source(SHARED, mode="worker", worker_subject="sa:fleet:scout")]
+    registration = SimpleNamespace(source_id=SHARED, access="mirrored", identity_stream=False)
+    monkeypatch.setattr(ae.source_store, "latest_source", AsyncMock(return_value=registration))
+    monkeypatch.setattr(ae, "decode_assigned_source", lambda source: ("config", ()))
+    monkeypatch.setattr(ae, "assigned_bound_s", lambda config: 600)
+    checked = (NOW - timedelta(minutes=5)).isoformat()
+    world.copy(SHARED, AccessList(groups=(ENG,), checked_at=checked))
+    member = {
+        "namespace": MIRROR,
+        "source_id": SHARED,
+        "group": ENG,
+        "members": ["ana@example.com"],
+        "read_at": NOW - timedelta(minutes=1),
+        "deleted": False,
+    }
+    world.members = [member, {**member, "group": CAP_GROUP, "members": []}]
+
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=False, codes=["namespace_grant", "not_listed"]
+    )
+    world.group_members.assert_not_awaited()
+
+    registration.identity_stream = True
+    assert await explain("ana@example.com") == KnowledgeAccessExplainOutput(
+        reads=True, codes=["namespace_grant", "listed_group"]
+    )
+    world.group_members.assert_awaited_once()
 
 
 async def test_a_bot_reads_only_an_open_list(world):
@@ -902,7 +1078,7 @@ async def test_a_mirrored_copy_is_judged_by_its_list_while_the_namespace_copy_is
     until it is retired, and keeps a copy in the mirror, which a read serves by its list.
     Fails when explain withholds the mirrored copy too, or counts the namespace's."""
     world.sources = [_source(ASSIGNED, mode="worker", worker_subject="sa:fleet:scout")]
-    registration = SimpleNamespace(source_id=ASSIGNED, access="mirrored")
+    registration = SimpleNamespace(source_id=ASSIGNED, access="mirrored", identity_stream=False)
     monkeypatch.setattr(ae.source_store, "latest_source", AsyncMock(return_value=registration))
     monkeypatch.setattr(ae, "decode_assigned_source", lambda source: ("config", ()))
     monkeypatch.setattr(ae, "assigned_bound_s", lambda config: 600)

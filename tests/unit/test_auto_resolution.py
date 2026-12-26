@@ -371,7 +371,7 @@ async def test_the_real_store_reports_what_its_insert_wrote_before_the_mirror_fa
 
 def _version_row(row, **overrides):
     """A version row as the store builds it: the identity columns and the overrides."""
-    ident = {"namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
+    ident = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
     return {**ident, "memory_key": row.memory_id, "memory_id": row.memory_id, **overrides}
 
 
@@ -437,7 +437,7 @@ async def test_the_real_store_reports_nothing_when_its_insert_fails(monkeypatch)
         raise RuntimeError("insert down")
 
     monkeypatch.setattr(lifecycle, "heads_by_ids_for_write", heads_from(get_by_id))
-    monkeypatch.setattr(lifecycle, "build_memory_version_row", lambda row, **o: dict(o))
+    monkeypatch.setattr(lifecycle, "build_memory_version_row", _version_row)
     monkeypatch.setattr(lifecycle, "insert_memory_versions", insert)
     tracker = ar.RetirementTracker()
     victims = [{"memory_id": "ok", "superseded_by": "n1"}]
@@ -1044,7 +1044,9 @@ async def test_a_deferred_mark_with_every_peer_retired_says_if_the_row_moved(
     from server.memory.app.conflicts import mark_peers_conflicted
 
     rows = {
-        "n1": SimpleNamespace(status=status, conflict_with=[], content_sha256=sha),
+        "n1": SimpleNamespace(
+            status=status, conflict_with=[], content_sha256=sha, redacted_at=None
+        ),
         "q": SimpleNamespace(status="superseded", conflict_with=[], content_sha256="q"),
     }
 

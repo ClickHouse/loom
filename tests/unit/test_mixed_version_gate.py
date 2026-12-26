@@ -7,7 +7,7 @@ import json
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Final
 
 import pytest
 
@@ -606,6 +606,77 @@ def test_each_build_lists_an_empty_query_by_a_link_filter_or_refuses_it(
         assert set(body) - {"org", "namespace", "sections", "top_k"} == {"query", "not_linked"}
 
 
+@pytest.mark.parametrize(
+    ("reads_refs", "answer", "failures"),
+    [
+        (True, "same", 0),
+        (True, "reversed", 2),
+        (True, "expired", 2),
+        (True, "ignored", 2),
+        (True, "empty", 2),
+        (False, "expired", 0),
+        (False, "same", 2),
+        (False, "empty", 2),
+        (False, "expired_with_hits", 2),
+        (False, "ignored", 0),
+    ],
+)
+def test_parked_document_pages_require_the_answer_for_the_base_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reads_refs: bool, answer: str, failures: int
+) -> None:
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    if reads_refs:
+        reader = tmp_path / "server/memory/app/loom_search/parked.py"
+        reader.parent.mkdir(parents=True)
+        reader.touch()
+    chunks = [{"source_uri": "report", "chunk_idx": i} for i in range(8)]
+
+    class Replica:
+        tree = tmp_path
+
+        def __init__(self, base: bool) -> None:
+            self.base = base
+            self.pages: list[str] = []
+
+        def call(self, _token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+            if op == "knowledge.add":
+                return {}
+            if "reply_chars" in body:
+                return {"cut": {"next": {"arguments": {"page": "handle"}}}}
+            hits = chunks
+            result: dict[str, Any] = {}
+            if "page" in body:
+                assert body["page"] == "handle"
+                self.pages.append(op)
+                hits = chunks[6:]
+                if self.base:
+                    if answer == "ignored":
+                        result["ignored_args"] = ["page"]
+                    if answer.startswith("expired"):
+                        expired = {"abstain_code": "page_expired"}
+                        result = expired if op == "knowledge.search" else {"memory": expired}
+                    if answer in {"expired", "empty"}:
+                        hits = []
+                    if answer == "reversed":
+                        hits = hits[::-1]
+            if op == "knowledge.search":
+                return {**result, "results": hits}
+            return {**result, "knowledge": {"results": hits}}
+
+    old, new = Replica(True), Replica(False)
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    memory_pages: list[str] = []
+    monkeypatch.setattr(
+        scenario, "memory_page_across", lambda _scope, token: memory_pages.append(token)
+    )
+    scenario.parked_pages_across()
+    assert len(scenario.failures) == failures
+    assert new.pages == ["knowledge.search", "search.query"]
+    budgetless = not reads_refs and answer == "ignored"
+    assert old.pages == (["knowledge.search"] if budgetless else new.pages)
+    assert memory_pages == ([] if budgetless else ["token"])
+
+
 class _Catalog:
     """A replica of N serving a catalogue of three pushed sets, one a page under any
     budget, each page's cursor the index of the next set; `knows_cursor` False answers
@@ -1118,6 +1189,339 @@ def test_n_adds_no_recording_source_by_scope_until_every_process_runs_the_migrat
     assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
 
 
+# A base build's archive import models: a job that answers a preview hash, and an input
+# that takes a confirm.
+_ARCHIVE_JOB = 'class Job(BaseModel):\n    preview_sha256: str = Field("")\n'
+_ARCHIVE_CONFIRMS = _ARCHIVE_JOB + 'class Input(BaseModel):\n    confirm: str = Field("")\n'
+_CONFIRM_REFUSED = (
+    422,
+    {"code": "UNKNOWN_ARGUMENT", "ignored_args": ["confirm", "preview_sha256"]},
+)
+
+
+@pytest.mark.parametrize(
+    ("models", "base", "asked", "failures"),
+    [
+        pytest.param(_ARCHIVE_JOB, _CONFIRM_REFUSED, True, 0, id="refused-by-a-build-without-it"),
+        pytest.param(_ARCHIVE_JOB, (409, {"code": "PRECONDITION_FAILED"}), True, 1, id="served"),
+        pytest.param(
+            _ARCHIVE_JOB,
+            (422, {"code": "UNKNOWN_ARGUMENT", "ignored_args": []}),
+            True,
+            1,
+            id="unnamed",
+        ),
+        pytest.param(_ARCHIVE_CONFIRMS, _CONFIRM_REFUSED, False, 0, id="base-confirms"),
+        pytest.param(None, _CONFIRM_REFUSED, False, 0, id="base-without-the-op"),
+    ],
+)
+def test_a_confirm_reaching_a_base_build_without_it_starts_nothing(
+    tmp_path,
+    models: str | None,
+    base: tuple[int, dict[str, object]],
+    asked: bool,
+    failures: int,
+) -> None:
+    """Fails when the check is skipped beside a base build whose job answers a preview hash
+    but whose input takes no confirm, when it runs beside one that takes a confirm, or
+    when such a base build's answer to a confirm is anything but 422 `UNKNOWN_ARGUMENT`
+    naming preview_sha256."""
+    if models is not None:
+        path = tmp_path / "server" / "knowledge" / "api" / "models_archive_import.py"
+        path.parent.mkdir(parents=True)
+        path.write_text(models)
+    sent: list[dict[str, object]] = []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (build, op) == ("N-1", "knowledge.source.import_archive")
+        sent.append(body)
+        return base
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path)}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.archive_confirm_waits_for_its_fields()
+
+    assert len(scenario.failures) == failures, scenario.failures
+    assert bool(sent) == asked
+    if sent:
+        assert sent[0]["confirm"] == "gate-chat" and sent[0]["preview_sha256"] == "0" * 64
+
+
+_FEEDBACK_TABLE = "442_answer_feedback.sql"
+_MISSING = (404, {"code": "RESOURCE_NOT_FOUND"})
+# What a base build without the op answers it with.
+_NOT_SERVED: tuple[int, dict[str, object]] = (404, {})
+# How N refuses an ask whose asker holds no grant on the home namespace: the answer's
+# token is delegated from the asker's and carries the namespace on the asker's grant.
+_NO_READ = '403 {"detail":{"code":"AUTH_INSUFFICIENT","reason":"no_read"}}'
+
+
+def _fake_mint(
+    _org: str,
+    _ns: str,
+    role: str = "admin",
+    subject: str = "sa:mixed-version",
+    person: bool = False,
+    **_kw: object,
+) -> str:
+    """A token that names its subject, role and kind, in place of a signed one."""
+    return f"{subject}|{role}|{'person' if person else 'service'}"
+
+
+@pytest.mark.parametrize(
+    ("carried", "fault", "failures"),
+    [
+        pytest.param((), "", 0, id="waits-for-the-fleet"),
+        # The unrecorded answer is recorded, and so takes a label once N-1 stops.
+        pytest.param((), "records-beside-n-1", 2, id="records-beside-n-1"),
+        pytest.param((), "serves-the-label", 1, id="serves-a-label-beside-n-1"),
+        pytest.param((), "never-records", 1, id="never-records"),
+        pytest.param((), "refuses-the-label", 1, id="refuses-the-askers-label"),
+        pytest.param((), "refuses-the-grant", 1, id="refuses-the-askers-grant"),
+        pytest.param((_FEEDBACK_TABLE,), "", 0, id="base-carries-the-table"),
+        pytest.param((_FEEDBACK_TABLE,), "never-records", 1, id="unrecorded-beside-the-table"),
+    ],
+)
+def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_migration(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, carried: tuple[str, ...], fault: str, failures: int
+) -> None:
+    """Fails when N records an answer or serves a label beside a replica of a base build
+    without the table, or when, within REOPEN_WAIT_S of the base build's stop, N records no
+    answer, refuses its asker's label or takes a label on the run it left unrecorded.
+    Beside a base build that carries the table, N records at once and the base build is
+    never stopped. N's record gate counts the base build, restarted when it began serving,
+    only from N's next beat, so an answer asked before then would be recorded. N refuses
+    an ask, 403 `no_read`, from an asker who holds no grant on the gate's namespace, such
+    as the gate's own token: the case asks and labels as a person it granted viewer there,
+    and a refused grant is a failure with nothing asked."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", _fake_mint)
+    beat = 10.0
+    steps: list[str] = []
+    recorded: set[str] = set()
+    # Each subject's grant on the gate's namespace, and the tokens that asked and labelled.
+    granted: dict[str, str] = {}
+    askers: set[str] = set()
+    labellers: set[str] = set()
+    fleet = SimpleNamespace(stopped_at=None)
+    scenario = object.__new__(mixed_version.Scenario)
+
+    def below() -> bool:
+        """Whether N's fleet in memory holds the base build without the table."""
+        if carried:
+            return False
+        if fleet.stopped_at is None:
+            return clock.t >= beat
+        return clock.t < fleet.stopped_at + beat
+
+    def call(
+        build: str, op: str, body: dict[str, object], token: str | None = None
+    ) -> dict[str, object]:
+        assert build == "N"
+        assert (body["org"], body["namespace"]) == ("org", "mixed")
+        caller = token or scenario.token
+        if op == "grants.create":
+            # N writes a grant for an admin of the namespace only.
+            if fault == "refuses-the-grant" or caller.split("|")[1] != "admin":
+                raise AssertionError(f"N {op}: 403 {{}}")
+            steps.append("grant")
+            granted[str(body["subject"])] = str(body["role"])
+            return dict(body)
+        assert op == "assistant.ask"
+        subject = caller.split("|")[0]
+        if subject not in granted:
+            raise AssertionError(f"N {op}: {_NO_READ}")
+        steps.append("ask")
+        run_id = f"assistant-{len(steps):032x}"
+        askers.add(caller)
+        kept = fault != "never-records" and (fault == "records-beside-n-1" or not below())
+        if kept:
+            recorded.add(run_id)
+        return {
+            "run_id": run_id,
+            "completion": {"feedback_recorded": kept, "feedback_note_chars": 2000 * kept},
+        }
+
+    def answer(
+        build: str, op: str, body: dict[str, object], token: str | None = None
+    ) -> tuple[int, dict[str, object]]:
+        assert op == "assistant.feedback.submit"
+        assert (body["org"], body["label"]) == ("org", "wrong")
+        steps.append(f"label {build}")
+        labellers.add(token or scenario.token)
+        if build == "N-1":
+            return _NOT_SERVED
+        # The label's gate reads the fleet from the store, which drops a stopped process.
+        if not carried and fleet.stopped_at is None and fault != "serves-the-label":
+            return _ROLLOUT
+        if body["run_id"] not in recorded:
+            return _MISSING
+        return (403, {"code": "AUTH_INSUFFICIENT"}) if fault == "refuses-the-label" else (200, {})
+
+    def stop() -> None:
+        steps.append("stop")
+        fleet.stopped_at = clock.t
+
+    base = SimpleNamespace(
+        tree=tmp_path, serving_since=0.0, stop=stop, start=lambda: steps.append("start")
+    )
+    scenario.builds = {"N-1": base}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.token = mixed_version.mint("org", "mixed")
+    scenario.call = call  # type: ignore[method-assign,assignment]
+    scenario.answer = answer  # type: ignore[method-assign,assignment]
+    scenario.answer_feedback_waits_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if fault == "refuses-the-grant":
+        assert steps == []
+        assert scenario.failures == [
+            "N grants gate-labeller@example.com a read of the gate's namespace"
+        ]
+        return
+    # Every ask and every label comes from the one granted viewer.
+    (asker,) = askers
+    assert granted == {asker.split("|")[0]: "viewer"} and asker.endswith("|viewer|person")
+    assert labellers == {asker}
+    if carried:
+        assert "stop" not in steps
+        return
+    assert steps[:5] == ["grant", "label N", "label N-1", "ask", "stop"] and steps[-1] == "start"
+    assert clock.t <= mixed_version.BEAT_READ_S + mixed_version.REOPEN_WAIT_S + 2
+
+
+_PEOPLE_GATE = "445_person_decision_versions_gate.sql"
+_OWNED = {"owner": "Ana Ruiz", "owner_basis": "asserted"}
+_IGNORED = {"memory_key": "k0", "ignored_args": ["owner"]}
+_KEPT = {"seed_decision": {"realized_outcome": "shipped", **_OWNED}}
+
+
+@pytest.mark.parametrize(
+    ("carried", "known", "old", "refused", "stored", "seed", "failures"),
+    [
+        pytest.param(False, False, _IGNORED, _ROLLOUT, {}, {}, 0, id="refused-beside-n-1"),
+        pytest.param(False, False, _IGNORED, (200, {}), {}, {}, 1, id="served-beside-n-1"),
+        pytest.param(
+            False, False, _IGNORED, (503, {**_ROLLOUT[1], "reason": "busy"}), {}, {}, 1, id="busy"
+        ),
+        pytest.param(
+            False,
+            False,
+            {"memory_key": "k0", "people": {"owner": "Ana Ruiz"}},
+            _ROLLOUT,
+            {},
+            {},
+            1,
+            id="n-1-stores-the-owner",
+        ),
+        pytest.param(
+            False,
+            False,
+            AssertionError("decision.record: 422"),
+            _ROLLOUT,
+            {},
+            {},
+            1,
+            id="n-1-refuses-the-owner",
+        ),
+        pytest.param(True, False, _IGNORED, _ROLLOUT, _OWNED, _KEPT, 0, id="base-carries-the-gate"),
+        pytest.param(True, True, {}, _ROLLOUT, _OWNED, _KEPT, 0, id="base-knows-the-fields"),
+        pytest.param(
+            True,
+            False,
+            _IGNORED,
+            _ROLLOUT,
+            {**_OWNED, "owner_basis": "reviewed"},
+            _KEPT,
+            1,
+            id="another-basis",
+        ),
+        pytest.param(
+            True,
+            False,
+            _IGNORED,
+            _ROLLOUT,
+            _OWNED,
+            {"seed_decision": {"realized_outcome": "shipped"}},
+            1,
+            id="outcome-drops-the-owner",
+        ),
+    ],
+)
+def test_n_stores_an_owner_only_beside_a_base_build_that_judges_it_in_an_erasure(
+    tmp_path,
+    carried: bool,
+    known: bool,
+    old: dict[str, object] | AssertionError,
+    refused: tuple[int, dict[str, object]],
+    stored: dict[str, object],
+    seed: dict[str, object],
+    failures: int,
+) -> None:
+    """Fails when a base build without the people fields stores an owner or does not name
+    it in `ignored_args`, when N answers an owner beside a base build without the person
+    erasure's decision migration other than 503 `OVERLOADED` `rollout_incomplete` with a
+    30-second retry, or, beside one that carries it, when N does not store the owner
+    `asserted` or the base build's outcome of N's record drops it. A base build that has
+    the people fields is not asked to ignore an owner."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    (migrations / "298_decision_lineage.sql").write_text("SELECT 1;\n")
+    if carried:
+        (migrations / _PEOPLE_GATE).write_text("SELECT 1;\n")
+    if known:
+        models = tmp_path / "server" / "memory" / "api" / "models_decision.py"
+        models.parent.mkdir(parents=True)
+        models.write_text("class EvidenceRef:\n    pass\n")
+    sent: list[tuple[str, str, dict[str, object]]] = []
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        sent.append((build, op, body))
+        assert (body["org"], body["namespace"]) == ("org", "mixed")
+        if (build, op) == ("N-1", "decision.record"):
+            if isinstance(old, AssertionError):
+                raise old
+            return old
+        if op == "decision.record":
+            return {"memory_key": "k1", "people": stored if "owner" in body else {}}
+        if op == "memory.chain":
+            assert (body["memory_key"], body["direction"]) == ("k1", "why")
+            return seed
+        assert (build, op, body["memory_key"]) == ("N-1", "decision.outcome", "k1")
+        return {"updated": True}
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (build, op, body["owner"]) == ("N", "decision.record", "Ana Ruiz")
+        return refused
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.decision_people_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    asked = [(build, op) for build, op, _ in sent]
+    assert (("N-1", "decision.record") in asked) is not known
+    if carried:
+        assert asked[-3:] == [
+            ("N", "decision.record"),
+            ("N-1", "decision.outcome"),
+            ("N", "memory.chain"),
+        ]
+    else:
+        assert asked[-1] == ("N", "decision.record") and "owner" not in sent[-1][2]
+
+
 @pytest.mark.parametrize(
     ("known", "old_serves", "old_status", "failures"),
     [
@@ -1444,6 +1848,93 @@ def test_n_stores_provenance_only_once_n_1_stops(
     assert clock.t <= mixed_version.REOPEN_WAIT_S + mixed_version.FLEET_CACHE_S + 2
 
 
+class _SeedLayerBuilds:
+    """N and N-1 over one namespace's vocabulary: N refuses a seed relation's first row
+    503 `rollout_incomplete` until its `open_after`-th call past N-1's stop (from the first
+    call when `early`), then stores `follows` for a register and `unused` for Stop using,
+    or `accepted` for both when `accepts`; N-1 lists the rows N stored beside an own term.
+    `steps` lists the stops, starts and N's calls."""
+
+    def __init__(self, *, open_after: int, early: bool = False, accepts: bool = False) -> None:
+        self.open_after, self.early, self.accepts = open_after, early, accepts
+        self.stopped = False
+        self.past_stop = 0
+        self.rows: dict[str, str] = {}
+        self.steps: list[str] = []
+
+    def stop(self) -> None:
+        self.stopped = True
+        self.steps.append("stop")
+
+    def start(self) -> None:
+        self.stopped = False
+        self.steps.append("start")
+
+    def answer(self, build: str, op: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        assert build == "N"
+        self.steps.append(op)
+        self.past_stop += self.stopped
+        if not (self.early or (self.stopped and self.past_stop >= self.open_after)):
+            return _ROLLOUT
+        stored = "follows" if op == "namespace.register_ontology" else "unused"
+        self.rows[str(body["name"])] = "accepted" if self.accepts else stored
+        return 200, {}
+
+    def call(self, build: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        assert (build, op) == ("N-1", "namespace.list_ontology")
+        assert (body["origin"], body["status"]) == ("namespace", None)
+        rows = [{"name": name, "status": status} for name, status in self.rows.items()]
+        return {"entries": [*rows, {"name": "closes", "status": "accepted"}]}
+
+
+@pytest.mark.parametrize(
+    ("carried", "world", "failures"),
+    [
+        # Refused beside N-1, and twice more until the fleet read drops N-1.
+        pytest.param(False, {"open_after": 3}, 0, id="waits-for-the-fleet"),
+        # Two refusals missing, and rows stored beside N-1.
+        pytest.param(False, {"open_after": 1, "early": True}, 3, id="beside-n-1"),
+        # Neither call served within the wait, and no row for N-1 to serve.
+        pytest.param(False, {"open_after": 10_000}, 3, id="never-reopens"),
+        pytest.param(False, {"open_after": 1, "accepts": True}, 1, id="accepted"),
+        pytest.param(True, {"open_after": 1}, 0, id="base-carries-it"),
+    ],
+)
+def test_n_stores_a_seed_relations_row_only_once_n_1_stops(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: bool,
+    world: dict[str, Any],
+    failures: int,
+) -> None:
+    """Fails when N stores a seed relation's row beside a replica of N-1, stores none
+    within REOPEN_WAIT_S of N-1's stop, or stores a status N-1 reads as accepted. N-1
+    starts again before its read, and nothing is asked beside a base build that carries
+    the layer gate migration."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    if carried:
+        (migrations / "398_ontology_layer_gate.sql").write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    builds = _SeedLayerBuilds(**world)
+    scenario = object.__new__(mixed_version.Scenario)
+    base = SimpleNamespace(tree=tmp_path, stop=builds.stop, start=builds.start)
+    scenario.builds = {"N-1": base}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = builds.answer  # type: ignore[method-assign,assignment]
+    scenario.call = builds.call  # type: ignore[method-assign,assignment]
+    scenario.seed_layers_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert builds.steps == []
+        return
+    refused = ["namespace.register_ontology", "namespace.set_inherited_ontology", "stop"]
+    assert (builds.steps[:3], builds.steps[-1]) == (refused, "start")
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
+
+
 class _WithdrawalBuilds:
     """N and N-1 as the withdrawal case meets them, over one key's head and the texts
     refused. N-1 answers a `memory.delete_version` that carries `withdraw_version` with
@@ -1579,6 +2070,164 @@ def test_a_withdrawal_is_refused_by_both_builds_until_n_1_stops(
     assert builds.steps[-2:] == ["N memory.set", "start"]
     if not failed:
         assert builds.past_stop == 3 and builds.refused == set()
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + mixed_version.FLEET_CACHE_S + 2
+
+
+class _LabelledBlockBuilds:
+    """N and N-1 over one working-memory key. N-1 stores a block under the target, naming
+    `labels` in `ignored_args` unless `applies`. N reports `write_labels` pending while N-1
+    serves (unless `early`) and refuses a labelled block 503 `rollout_incomplete` until its
+    `open_after`-th call past N-1's stop (from the first call when `early`), then stores it
+    in the shadow and tombstones the target's row at the same version, the target's row
+    left live unless `retires`. A get on N serves the newest live row of both names, on
+    N-1 the target's; a render on N-1 lists every live row. `steps` lists the stops, starts
+    and calls."""
+
+    def __init__(
+        self,
+        *,
+        open_after: int = 3,
+        early: bool = False,
+        applies: bool = False,
+        retires: bool = True,
+    ) -> None:
+        self.open_after, self.early = open_after, early
+        self.applies, self.retires = applies, retires
+        self.serving = True
+        self.past_stop = 0
+        self.version = 0
+        # namespace -> (live, version, content)
+        self.rows: dict[str, tuple[bool, int, str]] = {}
+        self.steps: list[str] = []
+
+    def stop(self) -> None:
+        self.serving = False
+        self.steps.append("stop")
+
+    def start(self) -> None:
+        self.serving = True
+        self.steps.append("start")
+
+    def _store(self, namespace: str, content: str) -> None:
+        self.version += 1
+        self.rows[namespace] = (True, self.version, content)
+
+    def answer(
+        self, build: str, op: str, body: dict[str, Any], token: str | None = None
+    ) -> tuple[int, dict[str, Any]]:
+        assert (build, op, token) == ("N", "working_memory.set", "token")
+        assert body["labels"][0].startswith("blocks-r1-")
+        self.steps.append(f"{build} {op}")
+        if self.serving and not self.early:
+            return _ROLLOUT
+        if not self.serving:
+            self.past_stop += 1
+            if self.past_stop < self.open_after:
+                return _ROLLOUT
+        target = str(body["namespace"])
+        self._store(f"{target}~derived", str(body["content"]))
+        if self.retires and target in self.rows:
+            self.rows[target] = (False, self.version, self.rows[target][2])
+        return 200, {}
+
+    def call(
+        self, build: str, op: str, body: dict[str, Any], token: str | None = None
+    ) -> dict[str, Any]:
+        self.steps.append(f"{build} {op}")
+        if op == "ops.capabilities":
+            return {"write_labels": "pending" if self.serving and not self.early else "enforced"}
+        assert token == "token"
+        target = str(body["namespace"])
+        if op == "working_memory.set":
+            assert build == "N-1" and body["labels"]
+            self._store(target, str(body["content"]))
+            return {"version": self.version, "ignored_args": [] if self.applies else ["labels"]}
+        live = {ns: row for ns, row in self.rows.items() if row[0]}
+        if op == "working_memory.render":
+            assert build == "N-1" and "block_key" not in body
+            return {"blocks": [{"block_key": "notes", "content": row[2]} for row in live.values()]}
+        assert op == "working_memory.get" and body["block_key"] == "notes"
+        names = [target] if build == "N-1" else [target, f"{target}~derived"]
+        rows = sorted((row[1], row[2]) for ns, row in live.items() if ns in names)
+        return {"found": True, "content": rows[-1][1]} if rows else {"found": False}
+
+    def block_heads(self, namespace: str) -> list[tuple[str, bool, int]]:
+        names = (namespace, f"{namespace}~derived")
+        return [(ns, row[0], row[1]) for ns, row in sorted(self.rows.items()) if ns in names]
+
+
+@pytest.mark.parametrize(
+    ("carried", "given", "failed"),
+    [
+        # Refused beside N-1, and twice more until the fleet read drops N-1.
+        pytest.param((), {}, [], id="waits-for-the-fleet"),
+        pytest.param(
+            (), {"applies": True}, ["N-1 stores a block sent with labels"], id="n-1-applies-them"
+        ),
+        pytest.param(
+            (),
+            {"early": True},
+            ["N reports write labels pending", "while N-1 serves", "N stores nothing"],
+            id="stored-beside-n-1",
+        ),
+        pytest.param(
+            (),
+            {"open_after": 10_000},
+            ["N stores the block in the shadow", "N serves the labelled block", "N-1 reads"],
+            id="never-stored-once-n-1-stops",
+        ),
+        pytest.param(
+            (),
+            {"retires": False},
+            ["N stores the block in the shadow", "N-1 reads"],
+            id="the-target-row-stays-live",
+        ),
+        pytest.param(("408_working_memory_labels_gate.sql",), {}, [], id="base-carries-it"),
+    ],
+)
+def test_a_labelled_block_waits_for_every_build_to_read_the_shadow(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    given: dict[str, Any],
+    failed: list[str],
+) -> None:
+    """Fails when the block case passes a base build that applies `labels` to a block, an N
+    that reports labels enforced or stores a labelled block beside N-1, or stores none in
+    the shadow within the wait after N-1's stop, or a block whose target row stays live
+    beside its shadow row, so N-1 reads its own earlier text. N-1 starts again before its
+    reads, and nothing is asked beside a base build that carries the gate."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "token")
+    builds = _LabelledBlockBuilds(**given)
+    base = SimpleNamespace(tree=tmp_path, stop=builds.stop, start=builds.start)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": base}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.call = builds.call  # type: ignore[method-assign]
+    scenario.answer = builds.answer  # type: ignore[method-assign]
+    scenario.block_heads = builds.block_heads  # type: ignore[method-assign]
+    scenario.labelled_blocks_wait_for_the_fleet()
+    assert len(scenario.failures) == len(failed), scenario.failures
+    for what, failure in zip(failed, scenario.failures, strict=True):
+        assert what in failure
+    if carried:
+        assert builds.steps == []
+        return
+    assert builds.steps[:4] == [
+        "N-1 working_memory.set",
+        "N ops.capabilities",
+        "N working_memory.set",
+        "stop",
+    ]
+    assert builds.steps[-3:] == ["start", "N-1 working_memory.get", "N-1 working_memory.render"]
+    if not failed:
+        assert builds.past_stop == 3
     assert clock.t <= mixed_version.REOPEN_WAIT_S + mixed_version.FLEET_CACHE_S + 2
 
 
@@ -2874,11 +3523,327 @@ def test_a_card_write_is_checked_as_the_base_build_holds_the_card_table(
         assert inserted == []
 
 
+_TIER_FIELDS = ["tier", "tier_override_reason"]
+
+
+@pytest.mark.parametrize(
+    ("carried", "ignored", "answers", "shown", "failures"),
+    [
+        # Refused beside N-1, and once more until the fleet read drops N-1.
+        pytest.param(
+            (), _TIER_FIELDS, [_ROLLOUT, _ROLLOUT, (200, {})], "production", 0, id="waits"
+        ),
+        pytest.param((), ["tier"], [_ROLLOUT, (200, {})], "production", 1, id="n-1-names-one"),
+        pytest.param((), _TIER_FIELDS, [(200, {})], "production", 1, id="stored-beside-n-1"),
+        pytest.param(
+            (), _TIER_FIELDS, [_ROLLOUT, (200, {})], "", 1, id="not-stored-once-n-1-stops"
+        ),
+        pytest.param(("424_knowledge_source_tier.sql",), [], [], "", 0, id="base-stores-one"),
+    ],
+)
+def test_n_stores_no_source_tier_until_every_process_runs_the_migration(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    ignored: list[str],
+    answers: list[tuple[int, dict[str, object]]],
+    shown: str,
+    failures: int,
+) -> None:
+    """Fails when N-1 stores a card write that sends `tier` and `tier_override_reason`
+    without naming both in `ignored_args`, when N stores a source's tier beside a replica
+    of a base build whose rewrite of the row drops it, when its refusal is not 503
+    `OVERLOADED` `rollout_incomplete` with a 30-second retry, when it stores none once
+    that replica stops, or when the source the check wrote is left active."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    queued, steps, inserted = list(answers), [], []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (build, op, body["tier"]) == ("N", "knowledge.source.update", "production")
+        return queued.pop(0) if len(queued) > 1 else queued[0]
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        if op == "knowledge.source.update":
+            assert build == "N-1" and body["description"] and body["tier_override_reason"]
+            assert body["tier"] == "production"
+            steps.append("N-1")
+            return {"ignored_args": ignored}
+        assert (build, op) == ("N", "knowledge.source.inspect")
+        return {"tier": shown} if "stop" in steps and shown else {}
+
+    def sql(_port: int, query: str) -> str:
+        inserted.append(json.loads(query.splitlines()[1]))
+        return ""
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[dict-item]
+        "N-1": SimpleNamespace(
+            tree=tmp_path, stop=lambda: steps.append("stop"), start=lambda: steps.append("start")
+        )
+    }
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.call = call  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    scenario.source_tier_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert steps == [] and inserted == []
+        return
+    assert steps == ["N-1", "stop", "start"]
+    assert [row["active"] for row in inserted] == [True, False]
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
+
+
+_CHECKLIST = (422, {"code": "VALIDATION_FAILED", "reason": "checklist"})
+_UNKNOWN_FIELD = (422, {"code": "VALIDATION_FAILED"})
+
+
+@pytest.mark.parametrize(
+    ("carried", "old", "failures"),
+    [
+        pytest.param((), _CHECKLIST, 0, id="n-1-ignores-the-fields"),
+        pytest.param((), _UNKNOWN_FIELD, 1, id="n-1-refuses-the-fields"),
+        pytest.param(("404_live_source_tier.sql",), _CHECKLIST, 0, id="base-stores-one"),
+    ],
+)
+def test_n_stores_no_live_source_tier_until_every_process_runs_the_migration(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    old: tuple[int, dict[str, object]],
+    failures: int,
+) -> None:
+    """Fails when N-1 answers a live source add that sends `tier` and
+    `tier_override_reason` otherwise than the same add without them, or when N's tiered
+    add is not refused with a 503 `OVERLOADED` `rollout_incomplete` beside N-1 and does
+    not reach the checklist once N-1 stops."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in ("290_live_sources.sql", *carried):
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    steps: list[str] = []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert op == "live.source.add"
+        steps.append(build)
+        if build == "N-1":
+            return old if "tier_override_reason" in body else _CHECKLIST
+        if "tier" not in body or "stop" in steps:
+            return _CHECKLIST
+        return _ROLLOUT
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        assert (build, op) == ("N", "live.source.list")
+        return {"sources": []}
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[dict-item]
+        "N-1": SimpleNamespace(
+            tree=tmp_path, stop=lambda: steps.append("stop"), start=lambda: steps.append("start")
+        )
+    }
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.live_tier_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert steps == []
+        return
+    assert steps == ["N-1", "N-1", "N", "N", "stop", "N", "start"]
+
+
+_UNFURL = {"hosts": ["docs.example.com"]}
+_BUSY = (503, {"code": "OVERLOADED", "retry_after_s": 30, "reason": "overloaded"})
+
+
+@pytest.mark.parametrize(
+    ("carried", "ignored", "answers", "shown", "failures"),
+    [
+        # Refused beside N-1, and once more until the fleet read drops N-1.
+        pytest.param((), ["unfurl"], [_ROLLOUT, _ROLLOUT, (200, {})], True, 0, id="waits"),
+        pytest.param((), [], [_ROLLOUT, (200, {})], True, 1, id="n-1-names-nothing"),
+        pytest.param((), ["unfurl"], [(200, {})], True, 1, id="stored-beside-n-1"),
+        pytest.param((), ["unfurl"], [_BUSY, (200, {})], True, 1, id="refused-otherwise"),
+        pytest.param((), ["unfurl"], [_ROLLOUT, (200, {})], False, 1, id="not-stored-after"),
+        pytest.param(("432_unfurl.sql",), [], [], False, 0, id="base-stores-one"),
+    ],
+)
+def test_n_stores_no_unfurl_option_until_every_process_runs_the_migration(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    ignored: list[str],
+    answers: list[tuple[int, dict[str, object]]],
+    shown: bool,
+    failures: int,
+) -> None:
+    """Fails when N-1 stores a card write that sends `unfurl` without naming it in
+    `ignored_args`, when N stores an option beside N-1 or refuses it with anything but 503
+    `OVERLOADED` `rollout_incomplete` with a 30-second retry, when it stores none once N-1
+    stops, when the source the check wrote is left active, or when anything is sent beside
+    a base build that carries the migration."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    queued, steps, inserted = list(answers), [], []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert (build, op, body["unfurl"]) == ("N", "knowledge.source.update", _UNFURL)
+        return queued.pop(0) if len(queued) > 1 else queued[0]
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        if op == "knowledge.source.update":
+            assert build == "N-1" and body["unfurl"] == _UNFURL and body["description"]
+            steps.append("N-1")
+            return {"ignored_args": ignored}
+        assert (build, op) == ("N", "knowledge.source.inspect")
+        return {"unfurl": _UNFURL} if "stop" in steps and shown else {}
+
+    def sql(_port: int, query: str) -> str:
+        inserted.append(json.loads(query.splitlines()[1]))
+        return ""
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[dict-item]
+        "N-1": SimpleNamespace(
+            tree=tmp_path, stop=lambda: steps.append("stop"), start=lambda: steps.append("start")
+        )
+    }
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.call = call  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    scenario.unfurl_option_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert steps == [] and inserted == []
+        return
+    assert steps == ["N-1", "stop", "start"]
+    assert [row["active"] for row in inserted] == [True, False]
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
+
+
+@pytest.mark.parametrize(
+    ("carried", "kept", "ignores", "failures"),
+    [
+        pytest.param((), True, True, [], id="carried"),
+        pytest.param(
+            (),
+            False,
+            True,
+            [
+                "N-1's metadata edit of a document keeps its quoted pages",
+                "N reads the quoted page after N-1's metadata edit",
+                "N-1's text write carries the quoted pages over text they are not bound to",
+            ],
+            id="metadata-edit-drops",
+        ),
+        pytest.param(
+            (), True, False, ["N reads no quoted page over N-1's other text"], id="n-reads-them"
+        ),
+        pytest.param(("432_unfurl.sql",), True, True, [], id="base-stores-them"),
+    ],
+)
+def test_n_1_carries_a_documents_quoted_pages_through_its_writes(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    kept: bool,
+    ignores: bool,
+    failures: list[str],
+) -> None:
+    """Fails when N-1's metadata edit drops a document's `unfurl_json` and the gate passes,
+    when N reads sections N-1's text write carried over other text and the gate passes,
+    or when anything is sent beside a base build that carries the migration. The store
+    keeps each version's text, `unfurl_json` and hash; N reads the sections over the
+    newest text (`Sections.from_json`), or, where it `ignores` none, every section the
+    newest row holds."""
+    from server.core.hashing import sha256_text
+    from server.knowledge.domain.unfurl import Sections
+
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    rows: list[dict[str, Any]] = []  # the document's versions, the newest last
+
+    def stored(content: str, unfurl_json: str) -> dict[str, object]:
+        rows.append(
+            {
+                "version": len(rows) + 1,
+                "content": content,
+                "unfurl_json": unfurl_json,
+                "content_sha256": sha256_text(content),
+            }
+        )
+        return {}
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        newest = rows[-1] if rows else {"content": "", "unfurl_json": ""}
+        if op == "knowledge.get":
+            assert build == "N"
+            raw = str(newest["unfurl_json"])
+            if not raw:
+                return {}
+            if ignores:
+                sections = Sections.from_json(raw, str(newest["content"]))
+                urls = [s.url for s in sections.sections] if sections is not None else []
+            else:
+                urls = [s["url"] for s in json.loads(raw)["sections"]]
+            return {"unfurled": {"sections": [{"url": u} for u in urls]}}
+        if op == "knowledge.add":  # a text write carries the column it does not know
+            return stored(str(body["content"]), str(newest["unfurl_json"]))
+        assert (build, op) == ("N-1", "knowledge.update_metadata")
+        return stored(str(newest["content"]), str(newest["unfurl_json"]) if kept else "")
+
+    def sql(_port: int, query: str, params: dict[str, str] | None = None) -> str:
+        assert params is not None
+        if query.startswith("INSERT"):  # the sections over the row N stored
+            stored(str(rows[-1]["content"]), params["raw"])
+            return ""
+        newest = rows[-1]
+        return json.dumps(
+            {
+                "version": str(newest["version"]),
+                "unfurl_json": newest["unfurl_json"],
+                "content_sha256": newest["content_sha256"],
+            }
+        )
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path)}  # type: ignore[dict-item]
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 1
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = call  # type: ignore[method-assign]
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    scenario.unfurl_sections_across()
+    assert scenario.failures == failures
+    assert len(rows) == (0 if carried else 4)
+
+
 _CLAIM = "knowledge.source.worker.claim"
 _ASSIGN = "knowledge.source.worker_assign"
 
 
-@pytest.mark.parametrize("case", ["qualification_across", "put_dates_across"])
+@pytest.mark.parametrize(
+    "case",
+    ["qualification_across", "put_dates_across", "put_batch_across", "api_version_hold_across"],
+)
 @pytest.mark.parametrize(
     ("claimed", "failures", "skipped", "turn"),
     [
@@ -2887,9 +3852,13 @@ _ASSIGN = "knowledge.source.worker_assign"
         # A claim it refuses another way is a failure, not a build without the op.
         pytest.param(403, 1, "", [], id="claim-refused"),
         pytest.param(
-            {"server_features": ["contract_v2", "put_dates"]}, 0, "N-1 lists", [], id="base-knows"
+            {"server_features": ["contract_v2", "put_dates", "put_batch", "api_version_hold"]},
+            0,
+            "N-1 lists",
+            [],
+            id="base-knows",
         ),
-        # One that serves the claim and lists neither word is checked: the turn starts
+        # One that serves the claim and lists none of the words is checked: the turn starts
         # with N's assignment, which this stub refuses.
         pytest.param({"server_features": []}, 1, "", [("N", _ASSIGN)], id="base-lists-neither"),
     ],
@@ -3376,7 +4345,7 @@ def test_each_build_applies_a_recheck_or_names_it_in_ignored_args(
     assert sdk == [(op, 3) for op in asked]
 
 
-_CHECKED = {"label_checked": True, "label_unchecked_reason": ""}
+_CHECKED = {"label_checked": True}
 
 
 @pytest.mark.parametrize(
@@ -4027,6 +4996,60 @@ def test_the_sync_write_runs_in_the_builds_tree_and_reads_its_last_line(
     compile(mixed_version.SYNC_WRITE, "sync_write", "exec")
 
 
+def test_the_sync_write_is_set_up_as_a_server_before_it_writes(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A sync write stamps its rows through the seams `server.wiring.wire` fills, and lists
+    the repository registry (`catalog_tags.trunk_repo_tag`), which refuses until the
+    process has read it. A server does both before it serves, so the gate's process of
+    its own does both before the write."""
+    import sys
+    from contextlib import asynccontextmanager
+
+    from server import wiring
+    from server.code.app.index import repo_registry
+    from server.code.domain.index import repos
+    from server.knowledge.app import item_links_write, source_sync
+    from server.knowledge.store import sources
+    from server.settings import settings
+    from tests.integration import _in_process
+
+    monkeypatch.setattr(settings, "code_self_service_enabled", True)
+    monkeypatch.setattr(repos, "_registry_loaded", False)
+    # The script sets this hook; the original comes back after the test.
+    monkeypatch.setattr(
+        item_links_write, "record_links_deferred", item_links_write.record_links_deferred
+    )
+
+    async def read_registry(*_args: object, **_kw: object) -> bool:
+        monkeypatch.setattr(repos, "_registry_loaded", True)
+        return True
+
+    @asynccontextmanager
+    async def stores() -> Any:
+        yield None
+
+    async def get_source(org: str, namespace: str, name: str) -> object:
+        return SimpleNamespace(org=org, namespace=namespace, name=name)
+
+    wired: list[bool] = []
+
+    async def write_document(*_args: object, **_kw: object) -> bool:
+        assert wired == [True], "the process is not wired"
+        repos.configured_repos()  # refuses while the registry is unread
+        return True
+
+    monkeypatch.setattr(wiring, "wire", lambda: wired.append(True))
+    monkeypatch.setattr(repo_registry, "read_registry", read_registry)
+    monkeypatch.setattr(_in_process, "stores", stores)
+    monkeypatch.setattr(sources, "get_source", get_source)
+    monkeypatch.setattr(source_sync, "write_document", write_document)
+    uri = "https://tracker.example.com/acme/62"
+    monkeypatch.setattr(sys, "argv", ["-c", "org", "ns", "gate-keys", uri, "error 62"])
+    exec(compile(mixed_version.SYNC_WRITE, "sync_write", "exec"), {"__name__": "__main__"})
+    assert json.loads(capsys.readouterr().out.splitlines()[-1]) == {"wrote": True, "deferred": 0}
+
+
 @pytest.mark.parametrize(
     ("carried", "rows", "base_answer", "failures"),
     [
@@ -4174,7 +5197,11 @@ _UNSUPPORTED = (422, {"reason": "entity_address_unsupported", "field": "entity"}
             2,
             id="base-asks-a-retry",
         ),
-        pytest.param(_UNSUPPORTED, (200, {}), True, 0, 0, id="base-carries-the-table"),
+        pytest.param(_UNSUPPORTED, (200, {}), True, 0, 1, id="base-carries-the-table"),
+        pytest.param(
+            _UNSUPPORTED, (422, {"reason": "kind_unknown"}), True, 0, 1, id="n-reads-its-kinds"
+        ),
+        pytest.param(_UNSUPPORTED, _ROLLING_OUT, True, 1, 1, id="n-waits-beside-the-table"),
     ],
 )
 def test_n_refuses_decisions_on_entity_addresses_while_a_base_without_the_pairs_table_serves(
@@ -4186,7 +5213,8 @@ def test_n_refuses_decisions_on_entity_addresses_while_a_base_without_the_pairs_
     asked_n: int,
 ) -> None:
     """Fails when N reads before its fleet gate or an N-1 that refuses entity addresses
-    asks for a retry; skips N where N-1 carries the entity pairs migration."""
+    asks for a retry, and when N still refuses a dry run beside an N-1 that carries the
+    entity pairs migration."""
     migrations = tmp_path / "schemas" / "migrations"
     migrations.mkdir(parents=True)
     if pairs_table:
@@ -4207,6 +5235,46 @@ def test_n_refuses_decisions_on_entity_addresses_while_a_base_without_the_pairs_
     assert {op for _, op, _ in asked} == {"entity.decide"}
     assert [b["dry_run"] for build, _, b in asked if build == "N"] == [True, False][:asked_n]
     assert all(b["entity"].startswith("entity:service/") for _, _, b in asked)  # type: ignore[union-attr]
+
+
+_SWITCH_UNSUPPORTED = (422, {"reason": "store_switch_unsupported", "field": "store"})
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "failures"),
+    [
+        pytest.param(_SWITCH_UNSUPPORTED, (404, {}), 0, id="base-refuses"),
+        pytest.param((200, {}), (404, {}), 0, id="base-switches-printed"),
+        pytest.param(
+            (422, {"reason": "store_switch_unsupported", "retry_after_s": 30}),
+            (404, {}),
+            1,
+            id="base-asks-a-retry",
+        ),
+        pytest.param(_SWITCH_UNSUPPORTED, _SWITCH_UNSUPPORTED, 1, id="n-refuses-too"),
+    ],
+)
+def test_a_base_without_tracker_store_switching_refuses_the_switch_without_a_retry(
+    old: tuple[int, dict[str, object]], new: tuple[int, dict[str, object]], failures: int
+) -> None:
+    """Fails when an N-1 that refuses the switch asks for a retry, or when N refuses it as
+    such an N-1 does."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.org, scenario.failures = "org", []
+    asked: list[tuple[str, str, dict[str, object]]] = []
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        asked.append((build, op, body))
+        return old if build == "N-1" else new
+
+    scenario.answer = answer  # type: ignore[method-assign,assignment]
+    scenario.tracker_store_switch_across()
+    assert len(scenario.failures) == failures
+    assert [(build, op) for build, op, _ in asked] == [
+        ("N-1", "tracker.source.set_mapping"),
+        ("N", "tracker.source.set_mapping"),
+    ]
+    assert all(body["store"] == "loom" for _, _, body in asked)
 
 
 _REPOSITORY_FIELDS = (
@@ -4284,3 +5352,838 @@ def test_no_pulls_item_is_sent_to_a_base_build_without_the_kind_or_that_takes_it
     scenario.failures = []
     scenario.github_pulls_across()
     assert scenario.failures == [] and why in capsys.readouterr().out
+
+
+class _Costs:
+    """A build answering the cost check: one priced-at-nothing op of each poll's
+    `operation`, the inserted row of four models as N splits it or as N-1 reads it whole,
+    and a budget status whose `partial` it answers only when `says_partial`. It keeps
+    every `cost.summary` body it was sent."""
+
+    def __init__(self, tree: Path, *, base: bool, says_partial: bool) -> None:
+        self.tree, self.base, self.says_partial = tree, base, says_partial
+        self.polls: list[dict[str, Any]] = []
+
+    def call(self, _token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        if op == "memory.set":
+            return {}
+        if op == "cost.budget_status":
+            status: dict[str, Any] = {"over_cap": False}
+            if self.says_partial:
+                status |= {"partial": True, "unpriced_ops": 1}
+            return status
+        assert op == "cost.summary"
+        self.polls.append(body)
+        if body.get("operation") != "memory.ask":
+            return {"rows": [{"model": "", "ops": 1}], "total_ops": 1}
+        if self.base:
+            return {"rows": [{"model": "model-large"}], "total_ops": 1, "total_cost_usd": 0.03}
+        costs = {"model-large": 0.024, "embed-small": 0.004, "model-small": 0.002}
+        rows = [{"model": m, "cost_usd": c, "unpriced_ops": 0} for m, c in costs.items()]
+        rows.append({"model": "model-unlisted", "cost_usd": 0, "unpriced_ops": 1})
+        return {"rows": rows, "total_ops": 1, "total_unpriced_ops": 1}
+
+
+# What a base tree's models_cost.py holds: BudgetStatusOutput with or without
+# `partial`, no such class, or no file.
+_STATUS_MODELS = {
+    "declared": "class BudgetStatusOutput(BaseModel):\n    over_cap: bool = False\n"
+    "    partial: bool = False\n",
+    "undeclared": "class BudgetStatusOutput(BaseModel):\n    over_cap: bool = False\n",
+    "no-class": "class BudgetStatusInput(ReplyResume):\n    namespace: str\n",
+    "no-file": None,
+}
+
+
+@pytest.mark.parametrize(
+    ("models", "says", "failures"),
+    [
+        pytest.param("declared", True, 0, id="declared-and-partial"),
+        pytest.param("undeclared", False, 0, id="undeclared-and-absent"),
+        pytest.param("declared", False, 1, id="declared-but-absent"),
+        pytest.param("undeclared", True, 1, id="undeclared-but-partial"),
+        pytest.param("no-class", False, 0, id="no-status-class-and-absent"),
+        pytest.param("no-file", False, 0, id="moved-models-and-absent"),
+    ],
+)
+def test_the_cost_check_polls_its_operation_and_reads_partial_as_the_base_declares_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    models: str,
+    says: bool,
+    failures: int,
+) -> None:
+    """Fails when a poll leaves out `operation`: the fake answers it with the one row it
+    gives any other operation, which has no `cost_usd`, so the gate's read raises
+    KeyError. Fails too when a base build's budget status is not judged by whether its
+    `BudgetStatusOutput` declares `partial`; a base whose models file holds no such
+    class, or is elsewhere, is read as one that does not."""
+    monkeypatch.setattr(mixed_version, "mint", lambda _org, _ns: "token")
+    monkeypatch.setattr(mixed_version, "sql", lambda *_args, **_kwargs: "")
+    path = tmp_path / "server" / "insights" / "api" / "models_cost.py"
+    path.parent.mkdir(parents=True)
+    if (text := _STATUS_MODELS[models]) is not None:
+        path.write_text(text)
+    old = _Costs(tmp_path, base=True, says_partial=says)
+    new = _Costs(tmp_path, base=False, says_partial=True)
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.cost_by_model_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    polls = new.polls + old.polls
+    assert [p["operation"] for p in new.polls] == ["memory.set", "memory.set", "memory.ask"]
+    assert [p["operation"] for p in old.polls] == ["memory.ask"]
+    assert all(p["agent"].startswith("cost_") for p in polls)
+
+
+_DRY_RUN: Final = (200, {"revoked": False, "dry_run": True})
+_UNKNOWN: Final = (422, {"detail": {"code": "UNKNOWN_ARGUMENT"}})
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "failures"),
+    [
+        pytest.param(_UNKNOWN, _DRY_RUN, 0, id="refused-by-n-1"),
+        pytest.param(_DRY_RUN, _DRY_RUN, 0, id="served-by-n-1"),
+        pytest.param(
+            (422, {"detail": {"code": "VALIDATION_ERROR"}}), _DRY_RUN, 1, id="refused-otherwise"
+        ),
+        # A build that ignores the key revokes the grant: the answer and both lists fail.
+        pytest.param((200, {"revoked": True}), _DRY_RUN, 3, id="revoked-by-n-1"),
+        # N has the key: a refusal of it is a regression, whatever its code.
+        pytest.param(_DRY_RUN, _UNKNOWN, 1, id="refused-by-n"),
+    ],
+)
+def test_a_revoke_dry_run_is_refused_or_answered_as_one_and_revokes_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    base: tuple[int, dict[str, object]],
+    head: tuple[int, dict[str, object]],
+    failures: int,
+) -> None:
+    """Fails when N answers a revoke dry run with other than a dry run's answer, when N-1
+    answers it with other than 422 UNKNOWN_ARGUMENT or a dry run's answer, or when the
+    grant is not listed active on both builds after."""
+    revoked: list[bool] = []
+    subject = "gate-reader@example.com"
+
+    def post(url: str, **kwargs: object) -> SimpleNamespace:
+        assert url.endswith("/v1/grants.revoke") and kwargs["json"]["dry_run"] is True  # type: ignore[index]
+        status, body = base if url.startswith("http://base") else head
+        if body.get("revoked"):
+            revoked.append(True)
+        return SimpleNamespace(status_code=status, json=lambda: body, text=str(body))
+
+    class Build:
+        def __init__(self, url: str) -> None:
+            self.url = url
+
+        def call(self, _token: str, op: str, _body: dict) -> dict:
+            if op == "grants.list":
+                return {"rows": [] if revoked else [{"subject": subject, "status": "active"}]}
+            return {}
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_args, **_kwargs: "token")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": Build("http://base"), "N": Build("http://head")}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.revoke_dry_run_across()
+    assert len(scenario.failures) == failures, scenario.failures
+
+
+@pytest.mark.parametrize(
+    ("base", "stored", "failures"),
+    [
+        pytest.param("withholds", "removal", 0, id="both-withhold"),
+        pytest.param("serves", "removal", 1, id="n-1-keeps-serving"),
+        pytest.param("hides-all", "removal", 1, id="n-1-hides-the-holder-too"),
+        pytest.param("withholds", "none", 1, id="no-removal-stored"),
+    ],
+)
+def test_a_removal_lapses_on_both_builds_after_a_revoke(
+    monkeypatch: pytest.MonkeyPatch, base: str, stored: str, failures: int
+) -> None:
+    """Fails when a build serves the row to a reader of the place alone after N revoked
+    `everyone` on the collection it was written from, withholds it from a reader of the
+    collection, or N stored the row without a removal of the collection."""
+    revoked: list[bool] = []
+
+    def mint(org: str, ns: object, role: object = "admin", subject: str = "", **_: object) -> str:
+        return subject
+
+    class Build:
+        def __init__(self, behaviour: str) -> None:
+            self.behaviour = behaviour
+
+        def call(self, token: str, op: str, body: dict) -> dict:
+            if op == "grants.revoke":
+                revoked.append(True)
+            if op != "memory.list":
+                return {}
+            reader = token.startswith("gate-reader-")
+            shown = not revoked or (
+                self.behaviour == "serves" or (not reader and self.behaviour != "hides-all")
+            )
+            return {"entries": [{"memory_key": "lapse_plan"}] if shown else []}
+
+    def sql(port: int, query: str, params: dict[str, str] | None = None, **_: object) -> str:
+        assert params is not None
+        return f"col-{params['ns']}#0:everyone" if stored == "removal" else ""
+
+    monkeypatch.setattr(mixed_version, "mint", mint)
+    monkeypatch.setattr(mixed_version, "sql", sql)
+    monkeypatch.setattr(mixed_version, "GRANT_WAIT_S", 0.0)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": Build(base), "N": Build("withholds")}  # type: ignore[dict-item]
+    scenario.org, scenario.ch_port, scenario.failures = "org", 0, []
+    scenario.removal_lapse_across()
+    assert revoked == [True]
+    assert len(scenario.failures) == failures, scenario.failures
+
+
+_AUDIENCE_GATE = "325_audience_gate.sql"
+_RESERVED = (422, {"detail": {"code": "VALIDATION_FAILED", "reason": "public_reserved"}})
+_UNKNOWN_ARGUMENT = (422, {"detail": {"code": "UNKNOWN_ARGUMENT"}})
+_GATED = (
+    503,
+    {"detail": {"code": "OVERLOADED", "reason": "rollout_incomplete", "retry_after_s": 30}},
+)
+_PREVIEW = (200, {"granted": False, "preview": {"preview_sha256": "a" * 64}})
+# A dry run's record as N stores it, one that tells a reader the caller's places, one that
+# tells it the rows counted inside the caller's read scope, one that tells it the
+# documents counted under the caller's removal entries, and one that holds the hash N
+# answered unkeyed.
+_OPENED = '{"counts": {"items_without_removals": 3, "feeding_sources": []}, "preview_hmac": "b"}'
+_PLACES = '{"counts": {"items_without_removals": 3, "lapsed_withheld": [{"namespace": "col-w"}]}}'
+_ROWS = '{"counts": {"items_without_removals": 3, "rows_readable": 4}, "preview_hmac": "b"}'
+_ITEMS = '{"counts": {"items_without_removals": 3, "items_readable": 4}, "preview_hmac": "b"}'
+_HASHED = '{"counts": {"items_without_removals": 3}, "preview_sha256": "' + "a" * 64 + '"}'
+
+
+@pytest.mark.parametrize(
+    ("carried", "base", "head", "child_served", "record", "failures", "confirmed"),
+    [
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            _OPENED,
+            0,
+            True,
+            id="gated",
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _RESERVED),
+            None,
+            True,
+            _OPENED,
+            1,
+            True,
+            id="child-served",
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            _PLACES,
+            1,
+            True,
+            id="record-tells-places",
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            _ROWS,
+            1,
+            True,
+            id="record-counts-in-the-read-scope",
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            _ITEMS,
+            1,
+            True,
+            id="record-counts-under-the-removal-entries",
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            _HASHED,
+            1,
+            True,
+            id="record-holds-the-hash",
+        ),
+        pytest.param(
+            (_AUDIENCE_GATE,),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            None,
+            False,
+            None,
+            1,
+            True,
+            id="no-record",
+        ),
+        pytest.param((), (_RESERVED, _UNKNOWN_ARGUMENT), _GATED, False, None, 0, False, id="waits"),
+        pytest.param(
+            (), (_RESERVED, _UNKNOWN_ARGUMENT), _PREVIEW, False, None, 1, False, id="no-wait"
+        ),
+        pytest.param(
+            (),
+            (_RESERVED, _UNKNOWN_ARGUMENT),
+            (503, {"detail": {**_GATED[1]["detail"], "retry_after_s": 1}}),  # type: ignore[dict-item]
+            False,
+            None,
+            1,
+            False,
+            id="retry",
+        ),
+        pytest.param(
+            (),
+            ((200, {"granted_at": "now"}), (200, {})),
+            _GATED,
+            False,
+            None,
+            2,
+            False,
+            id="granted",
+        ),
+        pytest.param((), (_PREVIEW, _PREVIEW), None, False, None, 0, False, id="base-has-the-path"),
+    ],
+)
+def test_a_grant_to_public_is_refused_by_the_base_build_and_opens_no_child_there(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    base: tuple[tuple[int, dict[str, object]], tuple[int, dict[str, object]]],
+    head: tuple[int, dict[str, object]] | None,
+    child_served: bool,
+    record: str | None,
+    failures: int,
+    confirmed: bool,
+) -> None:
+    """Fails when the base build answers a grant to public, or its dry run, with anything
+    but a refusal, when N answers the dry run beside a base build without the audience
+    gate with anything but the 30-second `rollout_incomplete` refusal, when the base
+    build serves the child of a collection N granted to public to that audience, or when
+    its `audit.list` answers no dry run record, or one that tells the caller's places, the
+    rows counted inside its read scope or the documents counted under its removal entries,
+    or holds the hash N answered."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    confirms: list[dict[str, object]] = []
+
+    def post(url: str, *, json: dict, **_: object) -> SimpleNamespace:
+        op = url.rsplit("/", 1)[1]
+        if op == "knowledge.search":
+            assert url.startswith("http://base") and json["audience"] == "public"
+            namespace = str(json["namespace"])
+            child = namespace.endswith("-child")
+            tag = namespace.removeprefix("col-mixed-public-").removesuffix("-child")
+            if child and not child_served:
+                status, body = 403, {"detail": {"code": "AUTH_INSUFFICIENT"}}
+            else:
+                hit = {"source_uri": f"gate://public-{tag}/{'c' if child else 'p'}"}
+                status, body = 200, {"results": [hit]}
+        elif op == "audit.list":
+            assert url.startswith("http://base") and json["event_type"] == "grants.public_preview"
+            status, body = 200, {"rows": [{"subject": record}] if record else []}
+        else:
+            assert op == "grants.create" and json["subject"] == "public"
+            if url.startswith("http://base"):
+                status, body = base[1] if json.get("dry_run") else base[0]
+            else:
+                assert head is not None and json.get("dry_run") is True
+                status, body = head
+        return SimpleNamespace(status_code=status, json=lambda: body)
+
+    class Build:
+        def __init__(self, url: str) -> None:
+            self.url, self.tree = url, tmp_path
+
+        def call(self, _token: str, op: str, body: dict) -> dict:
+            assert self.url == "http://head"
+            if op == "grants.create":
+                if body.get("dry_run"):
+                    return dict(_PREVIEW[1])
+                confirms.append(body)
+            return {}
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_args, **_kwargs: "token")
+    monkeypatch.setattr(mixed_version, "GRANT_WAIT_S", 0.0)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": Build("http://base"), "N": Build("http://head")}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.public_grant_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert [c.get("preview_sha256") for c in confirms] == (["a" * 64] if confirmed else [])
+
+
+@pytest.mark.parametrize(
+    ("answers", "failures"),
+    [
+        pytest.param({}, 0, id="each-answers-missing"),
+        pytest.param({"N-1": {"found": True, "source_uri": "entity:gate_kind/absent"}}, 1),
+        pytest.param({"N": {"found": False, "entity_record": {"key": "absent"}}}, 1),
+        pytest.param({"N": AssertionError("knowledge.get -> 500")}, 1, id="refused"),
+    ],
+)
+def test_entity_address_across_checks_each_build_answers_found_false(
+    answers: dict[str, Any], failures: int
+) -> None:
+    """Fails when a build that answers an entity address no record answers otherwise than
+    `found: false` with no record, or that refuses the read, passes the check."""
+    asked: list[tuple[str, str, str]] = []
+
+    def call(build: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        asked.append((build, op, body["source_uri"]))
+        got = answers.get(build, {"found": False, "source_uri": body["source_uri"]})
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(), "N": SimpleNamespace()}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.entity_address_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert asked == [
+        ("N-1", "knowledge.get", "entity:gate_kind/absent"),
+        ("N", "knowledge.get", "entity:gate_kind/absent"),
+    ]
+
+
+_ECHOED = {"namespaces_read": ["mixed"], "namespaces_unread_count": 1}
+_AUDIENCE_REFUSED = "assistant_audience_unsupported"
+
+
+def _answer_sets_scenario(
+    tree: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    replies: dict[str, dict[str, object]],
+    outcomes: dict[str, str],
+    *,
+    base_refuses_audience: bool = True,
+) -> tuple[Any, list[tuple[str, object]]]:
+    """A scenario whose builds answer each chat request with `replies[url]` and whose
+    Python SDK, asked of the base build, ends as `outcomes` says for what it named; and
+    the chat requests sent."""
+    api, app = tree / "server" / "assistant" / "api", tree / "server" / "assistant" / "app"
+    api.mkdir(parents=True)
+    app.mkdir(parents=True)
+    (api / "models.py").write_text("class AskOptions: ...\n")
+    (app / "runtime.py").write_text(
+        f"reason={_AUDIENCE_REFUSED!r}\n" if base_refuses_audience else ""
+    )
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_kw: "token")
+    asked: list[tuple[str, object]] = []
+
+    def post(url: str, **kwargs: object) -> SimpleNamespace:
+        asked.append((url, kwargs["json"]))
+        return SimpleNamespace(status_code=200, json=lambda: replies[url.split("/v1/")[0]])
+
+    async def asked_of_base(_token: str, **named: object) -> str:
+        (field,) = named
+        return outcomes[field]
+
+    monkeypatch.setattr(mixed_version.httpx, "post", post)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[dict-item]
+        "N-1": SimpleNamespace(tree=tree, url="http://old"),
+        "N": SimpleNamespace(tree=tree, url="http://n"),
+    }
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = lambda *_a, **_kw: {}  # type: ignore[method-assign]
+    scenario.asked_of_base = asked_of_base  # type: ignore[method-assign]
+    return scenario, asked
+
+
+_APPLIED_NOWHERE = {"namespaces": "not_applied:namespaces", "audience": _AUDIENCE_REFUSED}
+
+
+@pytest.mark.parametrize(
+    ("base_reply", "n_reply", "outcomes", "failures"),
+    [
+        pytest.param(
+            {"choices": []}, _ECHOED, _APPLIED_NOWHERE, 0, id="base-ignores-the-loom-object"
+        ),
+        pytest.param(_ECHOED, _ECHOED, _APPLIED_NOWHERE, 1, id="base-echoes-a-set"),
+        pytest.param({"choices": []}, {"choices": []}, _APPLIED_NOWHERE, 1, id="n-echoes-no-set"),
+        pytest.param(
+            {"choices": []},
+            _ECHOED,
+            {**_APPLIED_NOWHERE, "namespaces": ""},
+            1,
+            id="sdk-takes-the-answer",
+        ),
+    ],
+)
+def test_answer_sets_across_checks_what_each_build_answers(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    base_reply: dict[str, object],
+    n_reply: dict[str, object],
+    outcomes: dict[str, str],
+    failures: int,
+) -> None:
+    """Fails when N's chat answer does not echo the home namespace read and the name it
+    left out, when a base build that does not read the `loom` object echoes a set, or
+    when the Python SDK takes the base build's answer as applied."""
+    replies = {"http://n": n_reply, "http://old": base_reply}
+    scenario, asked = _answer_sets_scenario(tmp_path, monkeypatch, replies, outcomes)
+    scenario.answer_sets_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    assert [url for url, _ in asked] == [
+        "http://n/v1/assistant/chat/completions",
+        "http://old/v1/assistant/chat/completions",
+    ]
+    assert all(body["loom"]["namespaces"][0].startswith("absent-") for _, body in asked)  # type: ignore[index]
+
+
+@pytest.mark.parametrize(
+    ("base_refuses_audience", "audience", "failures"),
+    [
+        pytest.param(True, _AUDIENCE_REFUSED, 0, id="base-refuses-the-header"),
+        pytest.param(True, "not_applied:audience", 1, id="base-answers-the-audience"),
+        pytest.param(False, "not_applied:audience", 0, id="older-base-answers-without-the-echo"),
+        pytest.param(False, "", 1, id="sdk-takes-an-older-base-answer"),
+    ],
+)
+def test_answer_sets_across_checks_that_the_base_build_answers_no_text_for_an_audience(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    base_refuses_audience: bool,
+    audience: str,
+    failures: int,
+) -> None:
+    """The SDK sends an audience in the header too: a base build that refuses an audience
+    must refuse it before the answer starts, and one older than that refusal must leave
+    the SDK raising `NotAppliedError`."""
+    replies: dict[str, dict[str, object]] = {"http://n": _ECHOED, "http://old": {"choices": []}}
+    outcomes = {**_APPLIED_NOWHERE, "audience": audience}
+    scenario, _ = _answer_sets_scenario(
+        tmp_path, monkeypatch, replies, outcomes, base_refuses_audience=base_refuses_audience
+    )
+    scenario.answer_sets_across()
+    assert len(scenario.failures) == failures, scenario.failures
+
+
+def test_answer_sets_across_asks_nothing_of_a_base_build_that_reads_the_loom_object(
+    tmp_path,
+) -> None:
+    models = tmp_path / "server" / "assistant" / "api" / "models.py"
+    models.parent.mkdir(parents=True)
+    models.write_text("namespaces_read: list[str] | None = None\n")
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path)}  # type: ignore[dict-item]
+    scenario.failures = []
+    scenario.answer_sets_across()
+    assert scenario.failures == []
+
+
+_LOCATED = {"entries": [{"entry": "gdrive:mixed-version-check", "matches": []}]}
+# How a build call reports a refusal: the build, the op and the status first.
+_ABSENT = AssertionError("N-1 knowledge.source.locate: 404 {}")
+_FAILED = AssertionError("N-1 knowledge.source.locate: 500 {}")
+
+
+@pytest.mark.parametrize(
+    ("new", "old", "failures"),
+    [
+        pytest.param(_LOCATED, _ABSENT, 0, id="absent"),
+        pytest.param(_LOCATED, _LOCATED, 0, id="served"),
+        pytest.param(_LOCATED, _FAILED, 1, id="failed"),
+        pytest.param(_LOCATED, {"entries": []}, 1, id="served-empty"),
+        pytest.param({"entries": []}, _ABSENT, 1, id="n-empty"),
+    ],
+)
+def test_a_link_check_answers_on_n_and_404_or_the_same_on_the_base_build(
+    new: dict, old: dict | AssertionError, failures: int
+) -> None:
+    """Fails when N does not answer each entry, or when a base build refuses the op with
+    anything but 404 or serves it with other entries."""
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+
+    def call(build: str, op: str, body: dict) -> dict:
+        assert op == "knowledge.source.locate" and body["entries"] == ["gdrive:mixed-version-check"]
+        answer = new if build == "N" else old
+        if isinstance(answer, AssertionError):
+            raise answer
+        return answer
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.link_check_across()
+    assert len(scenario.failures) == failures
+
+
+_VECTORS_IN_COPY = "441_chunk_vectors_in_copy.sql"
+
+
+@pytest.mark.parametrize(
+    ("carried", "counts", "failures"),
+    [
+        # Both tables beside N-1, then in both once more until the fleet read drops N-1.
+        pytest.param((), ["3 3 3", "3 3 3", "3 3 0"], 0, id="waits-for-the-fleet"),
+        pytest.param((), ["3 3 0", "3 3 0"], 1, id="dropped-beside-n-1"),
+        pytest.param((), ["3 3 3", "3 3 3"], 1, id="kept-once-n-1-stops"),
+        pytest.param((), ["3 3 3", "2 3 0"], 1, id="a-copy-row-missing"),
+        pytest.param((_VECTORS_IN_COPY,), ["3 3 3"], 0, id="base-carries-the-migration"),
+    ],
+)
+def test_n_stores_chunk_vectors_in_the_copy_alone_once_every_process_runs_the_migration(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    counts: list[str],
+    failures: int,
+) -> None:
+    """Fails when a document N adds beside a replica of a base build without the
+    migration stores a chunk's vector in its copy row alone, when one it adds within
+    REOPEN_WAIT_S of the base build's stop still stores it in loom.chunks too, or when a
+    chunk with a vector has no copy row. The base build starts again after, and the last
+    count repeats."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda org, ns, **_: f"token:{ns}")
+    queued, steps, uris = list(counts), [], []
+
+    def counted(port: int, query: str, params: dict[str, object]) -> str:
+        assert "FROM loom.chunk_ivf" in query and "arrayExists(x -> x != 0, embedding)" in query
+        assert params["uri"] == uris[-1]
+        return queued.pop(0) if len(queued) > 1 else queued[0]
+
+    def call(build: str, op: str, body: dict[str, object], token: str | None = None) -> dict:
+        assert (op, token, body["namespace"]) == (
+            "knowledge.add",
+            "token:mixed-vectors",
+            "mixed-vectors",
+        )
+        steps.append(build)
+        uris.append(str(body["source_uri"]))
+        return {}
+
+    monkeypatch.setattr(mixed_version, "sql", counted)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[dict-item]
+        "N-1": SimpleNamespace(
+            tree=tmp_path, stop=lambda: steps.append("stop"), start=lambda: steps.append("start")
+        )
+    }
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 0
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.chunk_vectors_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert steps == []
+        return
+    assert steps[:2] == ["N", "stop"] and steps[-1] == "start"
+    assert len(set(uris)) == len(uris)
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + 2
+
+
+@pytest.mark.parametrize(
+    ("ignored", "refused", "served", "failures"),
+    [
+        pytest.param(["assistant_default_namespaces"], _ROLLOUT, [], 0, id="older"),
+        pytest.param([], _ROLLOUT, [], 1, id="silent"),
+        pytest.param(["assistant_default_namespaces"], (200, {}), ["mixed"], 2, id="written"),
+    ],
+)
+def test_a_default_answer_set_waits_for_the_fleet(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    ignored: list[str],
+    refused: tuple[int, dict[str, object]],
+    served: list[str],
+    failures: int,
+) -> None:
+    """Fails when N-1 drops the field silently, when N writes it beside N-1, or when N
+    serves a set N-1's write did not store; every call carries the scenario's own
+    namespace and token."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": SimpleNamespace(tree=tmp_path), "N": None}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    monkeypatch.setattr(mixed_version, "mint", lambda org, ns: f"token:{org}:{ns}")
+    sent: list[tuple[str, str, str | None]] = []
+
+    def call(build: str, op: str, body: dict[str, object], token: str | None = None):
+        sent.append((build, op, token))
+        assert body["namespace"] == "mixed-answers"
+        if op == "namespace.register":
+            return {"ignored_args": ignored}
+        return {"found": True, "assistant_default_namespaces": served}
+
+    def answer(build: str, op: str, body: dict[str, object], **kwargs: object):
+        sent.append((build, op, kwargs.get("token")))  # type: ignore[arg-type]
+        assert body["assistant_default_namespaces"] == ["mixed"]
+        return refused
+
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.answer = answer  # type: ignore[method-assign]
+    scenario.answer_defaults_across()
+    assert len(scenario.failures) == failures, scenario.failures
+    token = "token:org:mixed-answers"
+    assert sent == [
+        ("N-1", "namespace.register", token),
+        ("N", "namespace.register", token),
+        ("N", "namespace.get", token),
+    ]
+    # A base build that carries the migration is at it: nothing is asked.
+    (migrations / "443_namespace_answer_defaults.sql").write_text("SELECT 1;\n")
+    sent.clear()
+    scenario.answer_defaults_across()
+    assert sent == []
+
+
+_METHOD_HITS: Final = [{"source_uri": "gate://methods/3", "distance": 0.56}]
+_STRAY_HITS: Final = [{"source_uri": "gate://methods/1", "distance": 0.61}]
+
+
+class _MethodBuild:
+    """A build of the vector methods case. Its tree carries the migration that stores
+    chunk vectors in the copy alone when `carries`; it reads the stored `ivf` row through
+    the clusters when `clusters`, else by the scan, and by the scan `lag` seconds after
+    N's `brute_force` set, as its cached method state ages out (never when `lag` is
+    None). Its clustered read returns a row brute force does not when `stray`. Its status
+    holds a block per vector class when `blocks`, else a base build's flat method."""
+
+    def __init__(
+        self,
+        tree: Path,
+        clock: ManualClock,
+        sets: list[float],
+        *,
+        carries: bool,
+        clusters: bool,
+        lag: float | None = 0.0,
+        blocks: bool = True,
+        stray: bool = False,
+    ) -> None:
+        (tree / "schemas" / "migrations").mkdir(parents=True)
+        if carries:
+            (tree / "schemas" / "migrations" / _VECTORS_IN_COPY).write_text("SELECT 1;\n")
+        self.tree, self.clock, self.sets = tree, clock, sets
+        self.clusters, self.lag, self.blocks, self.stray = clusters, lag, blocks, stray
+        self.searched_at: list[float] = []
+
+    def _status(self) -> dict[str, Any]:
+        from server.core.vectors.index.classes import VECTOR_CLASSES
+
+        if not self.blocks:
+            return {"method": "brute_force"}
+        whole = {"scope": "", "configured": "ivf", "source": "override", "phase": "queued"}
+        return {
+            "classes": [
+                {"vector_class": c, "scopes": [whole] if c == "documents" else []}
+                for c in VECTOR_CLASSES
+            ]
+        }
+
+    def _method(self) -> str:
+        if self.sets and self.lag is not None and self.clock.t >= self.sets[0] + self.lag:
+            return "brute_force"
+        return "ivf" if self.clusters else "brute_force"
+
+    def call(self, _token: str, op: str, body: dict[str, Any]) -> dict[str, Any]:
+        assert body["namespace"] == "mixed-methods"
+        if op == "knowledge.bulk_add":
+            return {"written": [e["source_uri"] for e in body["entries"]]}
+        if op == "knowledge.vector_search_status":
+            return self._status()
+        if op == "knowledge.vector_search_set":
+            self.sets.append(self.clock.t)
+            return {"changed": True}
+        assert op == "knowledge.search"
+        self.searched_at.append(self.clock.t)
+        method = "brute_force" if body.get("brute_force") else self._method()
+        hits = _STRAY_HITS if self.stray and method == "ivf" else _METHOD_HITS
+        return {"results": hits, "vector_methods": [method]}
+
+
+_N_1_CLUSTERS: Final = "N-1 searches a namespace whose stored method is ivf through its clusters"
+_N_1_SCAN: Final = "N-1 searches a namespace whose stored method is ivf by the scan"
+_N_CLUSTERS: Final = "N searches a namespace whose stored method is ivf through its clusters"
+_N_1_AFTER: Final = "N-1 searches by the scan after N's brute_force set"
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "failures"),
+    [
+        # Both builds serve `ivf`: clusters before the set, the scan once N-1's cache ages.
+        pytest.param({"carries": True, "clusters": True, "lag": 30.0}, {}, [], id="both-ivf"),
+        pytest.param(
+            {"carries": False, "clusters": False, "blocks": False}, {}, [], id="base-scans"
+        ),
+        pytest.param({"carries": False, "clusters": False}, {}, [], id="base-blocks-scans"),
+        pytest.param(
+            {"carries": True, "clusters": False}, {}, [_N_1_CLUSTERS], id="base-scans-ivf"
+        ),
+        pytest.param({"carries": False, "clusters": True}, {}, [_N_1_SCAN], id="base-ivf-unserved"),
+        pytest.param(
+            {"carries": True, "clusters": True}, {"clusters": False}, [_N_CLUSTERS], id="n-scans"
+        ),
+        pytest.param(
+            {"carries": True, "clusters": True}, {"stray": True}, [_N_CLUSTERS], id="n-other-rows"
+        ),
+        pytest.param(
+            {"carries": True, "clusters": True, "lag": None}, {}, [_N_1_AFTER], id="base-stays"
+        ),
+    ],
+)
+def test_each_build_searches_a_stored_ivf_method_as_its_tree_serves_it(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    base: dict[str, Any],
+    head: dict[str, Any],
+    failures: list[str],
+) -> None:
+    """Fails when a build whose tree carries the migration that stores chunk vectors in
+    the copy alone searches a stored `ivf` namespace other than through its clusters,
+    when an earlier build does not scan it, when either ranks other rows than a brute
+    force search, or when N-1 still reads the clusters one state cache period after N's
+    `brute_force` set. N-1 is searched again until its cache ages out."""
+    from server.core.vectors.index.domain import STATE_CACHE_SECONDS
+
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda *_a, **_k: "token")
+    monkeypatch.setattr(
+        mixed_version,
+        "sql",
+        lambda _port, query, _params: "codes_first" if "argMax" in query else "",
+    )
+    sets: list[float] = []
+    old = _MethodBuild(tmp_path / "base", clock, sets, **base)
+    new = _MethodBuild(
+        tmp_path / "head", clock, sets, **{"carries": True, "clusters": True, **head}
+    )
+    scenario = mixed_version.Scenario(old, new, new, 0)  # type: ignore[arg-type]
+    scenario.vector_methods_across()
+    assert scenario.failures == failures
+    # The poll sleeps 2 s after a deadline check that passed.
+    assert clock.t <= STATE_CACHE_SECONDS + 5 + 2
+    if base.get("lag"):
+        # N-1 is searched again until it names the scan, and no more.
+        assert old.searched_at[-1] == sets[0] + base["lag"]

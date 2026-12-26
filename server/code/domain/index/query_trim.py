@@ -1,13 +1,12 @@
 """A long question is asked with its rarest words and its first page.
 
 An issue-shaped question arrives as the issue body: the template's headings ("Company or
-project name", "Describe what's wrong", "_No response_") come first, the subject comes
-after them, and the reproducer's URL hashes come last. The lexical leg's token list is
-the FIRST 32 lexemes in first-seen order (code_search/), so on such a question the
-headings and the prose stopwords take the slots, the subject words past position 32
-never reach the gate, and the `multiSearchAny` gate admits about half of the corpus
-(44–56 % of 267k chunks on the four longest questions of one consumer's week; the rarest
-32 of the same words admit 7–33 %).
+project name", "Describe what's wrong", "_No response_") come first, the subject comes after
+them, and the reproducer's URL hashes come last. The lexical leg's token list is the FIRST
+32 lexemes in first-seen order, so on such a question the headings and the prose stopwords
+take the slots, the subject words past position 32 are never looked up, and the rows holding
+any of the first 32 are about half of the corpus (44–56% of 267k chunks on the four longest
+questions of one consumer's week; for the rarest 32 of the same words, 7–33%).
 
 This module is the plan for such a question, pure and unit-testable:
 
@@ -25,7 +24,7 @@ This module is the plan for such a question, pure and unit-testable:
 * `search_text` is what a deployment can search with in place of a long report
   (`code_search_report_prose`): its prose (`prose`), without the pasted
   reproducer and form scaffolding. The rarest words of a report read whole are
-  the reporter's own variable names, and they take the gate's slots from the
+  the reporter's own variable names, and they take the leg's slots from the
   words that name the subject.
 
 Nothing here changes a question whose tokenizer output fits the cap: the search
@@ -226,7 +225,7 @@ def is_noise_token(tok: str) -> bool:
 def select_rarest(
     tokens: list[str], df: dict[str, int], k: int, keep: frozenset[str] = frozenset()
 ) -> list[str]:
-    """The `k` tokens the lexical gate keeps, in their first-seen order:
+    """The `k` tokens the lexical leg looks up, in their first-seen order:
     identifier forms first (always), then prose tokens the corpus knows by
     ascending df (ties by position), then noise and unknown tokens (df 0),
     which fill remaining slots only when nothing better is left."""
@@ -258,7 +257,7 @@ def plan(
     code_search_query_max_tokens) <= 0 turns the trim off;
     otherwise a question whose tokenizer output exceeds it is stripped of
     boilerplate, its vector text is the cleaned first page, and its lexical
-    gate will take the rarest `min(max_tokens, LEXICAL_TOKEN_CAP)` tokens
+    leg will look up the rarest `min(max_tokens, LEXICAL_TOKEN_CAP)` tokens
     once the corpus statistics arrive (select_rarest). `work` receives the
     disclosure counters only when the trim is active."""
     lexical_query = query if not extra_terms else query + " " + " ".join(extra_terms)

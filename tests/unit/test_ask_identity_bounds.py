@@ -39,7 +39,7 @@ def _input(**kw: Any) -> SimpleNamespace:
         session_id=None,
         run_id=None,
         session_ids=[],
-        query="where does bernard arnault live",
+        query="where does sabine morvaux live",
     )
     base.update(kw)
     return SimpleNamespace(**base)
@@ -100,10 +100,10 @@ def test_identity_where_leaves_out_rows_a_lapsed_removal_hides(
 
 
 def test_bridge_read_is_bounded_to_the_callers_user(ch: _CH) -> None:
-    asyncio.run(bridge_rows_by_key(_input(), "Bernard Arnault"))
+    asyncio.run(bridge_rows_by_key(_input(), "Sabine Morvaux"))
     [(sql, params)] = ch.calls
     assert "user_id = {user_id:String}" in sql and params["user_id"] == "u1"
-    assert "agent = {agent:String}" in sql and params["pat"] == r"%bernard\_arnault%"
+    assert "agent = {agent:String}" in sql and params["pat"] == r"%sabine\_morvaux%"
 
 
 def test_mask_and_trust_reads_are_bounded_to_the_callers_user(ch: _CH) -> None:
@@ -124,7 +124,7 @@ def test_mask_and_trust_reads_are_bounded_to_the_callers_user(ch: _CH) -> None:
 def test_shared_scope_ask_issues_no_private_read(ch: _CH) -> None:
     shared = _input(scope="shared")
     hits = [SimpleNamespace(memory_key="k", source="chunk"), SimpleNamespace(memory_key="k2")]
-    assert asyncio.run(bridge_rows_by_key(shared, "Bernard Arnault")) == []
+    assert asyncio.run(bridge_rows_by_key(shared, "Sabine Morvaux")) == []
     assert asyncio.run(supersession.superseded_rows_for_pool(shared, hits)) == []
     assert asyncio.run(reader._trusted_in_pool(shared, hits)) == []
     assert ch.calls == []

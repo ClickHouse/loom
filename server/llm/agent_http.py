@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import re
 from collections.abc import AsyncGenerator, Iterator, Sequence
 from typing import Any, ClassVar, Final
 
@@ -16,7 +17,6 @@ from server.core.errors import AssistantUpstreamError
 from server.core.provider_keys import provider_key
 from server.llm import customer, gateway, traits
 from server.llm.agent import (
-    EFFORT_PROVIDERS,
     CitationSpan,
     SearchResult,
     ToolCall,
@@ -39,8 +39,15 @@ _ERROR_BODY_S = 5.0  # not a setting: the call's timeout bounds each read, not a
 # The beta the anthropic route's provider-side clearing of old tool results needs.
 _CONTEXT_MANAGEMENT_BETA: Final = "context-management-2025-06-27"
 # The fields of an answer's request a model may refuse, by route: the reasoning effort's,
-# on each route of `EFFORT_PROVIDERS`.
+# on each route of `EFFORT_PROVIDERS`. The anthropic route's thinking is learned apart.
 _OPTIONAL: Final = {"anthropic": ("output_config",), "openai": ("reasoning",)}
+# A 400 whose subject is the thinking field: its message starts with it, in any case and
+# perhaps quoted ("thinking.type: ...", "`thinking` is not supported ...", "Adaptive
+# thinking ..."). One that names it later, as a replayed block's ("messages.1.content.0:
+# Invalid signature in thinking block"), refuses something else and leaves thinking on.
+_THINKING_REFUSED_RE: Final = re.compile(
+    r"\s*[`'\"]?(?:adaptive[`'\"]?\s+)?thinking\b", re.IGNORECASE
+)
 
 
 def _clearing() -> dict[str, Any]:
@@ -180,9 +187,9 @@ class HTTPAgentModel:
         """The request's URL, headers and body for `turn`, and the search results its body
         sends, in the order the provider counts them. A turn with its tools off keeps the
         tool list and asks for no tool call, on the routes that take a tool choice. The
-        turn's reasoning effort goes in the anthropic and openai routes' own fields, unless
-        the model refused them, and its clearing of old tool results on the anthropic
-        route; the other routes send neither."""
+        turn's reasoning effort goes in the anthropic and openai routes' own fields, and its
+        thinking in the anthropic route's, unless the model refused them, and its clearing
+        of old tool results on the anthropic route; the other routes send none of them."""
         who = await customer.require()
         anthropic = self.provider == "anthropic"
         root = (
@@ -233,14 +240,15 @@ class HTTPAgentModel:
             }
             if turn.tools_off:
                 body["tool_choice"] = {"type": "none"}
-            # The one-shot client's field and the fields it learned the model refuses. No
-            # `thinking` is sent: a model that reasons by default goes on doing so, and the
-            # effort bounds what it spends.
-            if turn.effort and traits.traits(self.model).refused.isdisjoint(
-                ("output_config", "output_config.effort")
-            ):
+            # The one-shot client's field and the fields it learned the model refuses.
+            refused = traits.traits(self.model).refused
+            if turn.effort and refused.isdisjoint(("output_config", "output_config.effort")):
                 body["output_config"] = {"effort": turn.effort}
                 turn.effort_sent = turn.effort
+            # `thinking` only when the answer asks for it: a model that reasons by default
+            # goes on doing so without it, and the effort bounds what it spends.
+            if turn.thinking and "thinking" not in refused:
+                body["thinking"] = {"type": turn.thinking}
             if turn.clear_tool_results:
                 body["context_management"] = _clearing()
                 headers["anthropic-beta"] = _CONTEXT_MANAGEMENT_BETA
@@ -294,7 +302,7 @@ class HTTPAgentModel:
         url, headers, body, results = await self._request(messages, tools, max_tokens, turn)
         client = get_model_client()
         with recording(f"{self.provider}:assistant"), _local_server(self.provider, url):
-            turn.sent = True
+            turn.mark_sent()
             async with model_stream(
                 client,
                 "POST",
@@ -401,8 +409,15 @@ async def _note_refusal(
     (OpenAI's `error.param`), read from a bounded prefix. Not its message, which can quote
     part of the key, and nothing to the caller. A 400 also teaches what the model does not
     take of the request `sent`, which carried the reasoning effort `effort`
-    (`traits.learn_refusal`). The request is not sent again, so an effort the model takes
-    none of is left out of later answers, and one out of its range fails only this one."""
+    (`traits.learn_refusal`), on a route of `_OPTIONAL`; a field learned is logged. The
+    request is not sent again, so an effort the model takes none of is left out of later
+    answers, and one out of its range fails only this one. `thinking` is learned only from
+    a refusal whose subject it is (`_THINKING_REFUSED_RE`). Any other refusal goes to
+    `traits.learn_refusal`, so one that names the effort's field (`output_config`,
+    `reasoning`) or quotes `output_config`'s `effort` key, and quotes no effort level, is
+    learned as a refusal of the effort, which lasts until a restart; one it learns nothing
+    from, of a request that asked for thinking, says so in the log, as thinking may be its
+    cause."""
     data: Any = None
     with contextlib.suppress(ValueError, UnicodeError):
         data = json.loads(await _body_prefix(response))
@@ -419,8 +434,26 @@ async def _note_refusal(
         response.status_code,
         json.dumps(fields)[:300],
     )
-    if response.status_code == 400 and provider in EFFORT_PROVIDERS:
-        traits.learn_refusal(model, data, sent, _OPTIONAL[provider], effort, resend=False)
+    if response.status_code == 400 and provider in _OPTIONAL:
+        message = error.get("message") if isinstance(error, dict) else None
+        refused = traits.traits(model).refused
+        before = set(refused)
+        # A refusal of thinking is learned as itself: no effort rule reads it first.
+        if "thinking" in sent and isinstance(message, str) and _THINKING_REFUSED_RE.match(message):
+            refused.add("thinking")
+        elif not traits.learn_refusal(model, data, sent, _OPTIONAL[provider], effort, resend=False):
+            if "thinking" in sent:
+                log.warning(
+                    "the %s model %s refused a request that asked for thinking, which it may "
+                    "not take: LOOM_ASSISTANT_THINKING is for the models the assistant "
+                    "guide lists",
+                    provider,
+                    model,
+                )
+        for name in sorted(refused - before):
+            log.warning(
+                "the %s model %s refuses %s: later answers leave it out", provider, model, name
+            )
 
 
 class ChatCompletionsStream:
@@ -698,8 +731,13 @@ class AnthropicStream:
             self.blocks[index] = None
         elif kind == "tool_use" and not block.get("input"):
             self.blocks[index] = ToolCall(str(block["id"]), str(block["name"]), "")
-        elif kind == "thinking" and not block.get("thinking") and not block.get("signature"):
-            self.blocks[index] = {"type": "thinking", "thinking": "", "signature": ""}
+        elif (
+            kind == "thinking"
+            and (thought := self._reasoning(block.get("thinking") or "")) is not None
+            and (signature := self._reasoning(block.get("signature") or "")) is not None
+        ):
+            # What the start carries is kept, and the block's deltas append to it.
+            self.blocks[index] = {"type": "thinking", "thinking": thought, "signature": signature}
         elif kind == "redacted_thinking" and (data := self._reasoning(block.get("data"))):
             self.blocks[index] = {"type": "redacted_thinking", "data": data}
         else:

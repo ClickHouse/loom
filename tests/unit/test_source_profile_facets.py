@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import threading
 from collections import Counter
+from collections.abc import Mapping
 from typing import Any
 
 import pytest
@@ -30,6 +32,7 @@ from server.knowledge.domain.sources import (
     sync_shown,
 )
 from server.knowledge.store import document_facets
+from server.memory.app.log_once import LogOnce
 from server.settings import settings
 from tests.unit.source_profile_world import SOURCE, ProfileWorld
 from tests.unit.source_profile_world import profile_world as profile_world  # the fixture
@@ -234,27 +237,63 @@ def test_a_duration_of_two_datetime_fields_and_a_valid_pattern_pass() -> None:
 # ---- the compiled patterns ----
 
 
-def test_compiled_patterns_are_cached_by_the_class_digest_and_a_bad_one_is_left_out(
-    caplog: pytest.LogCaptureFixture,
+async def _compiled(stored: StoredProfile) -> Mapping[str, Any]:
+    """The facet rules of `stored` compiled for a derive of the source `docs`."""
+    return await source_profile.compiled_facets(stored, org=ORG, namespace=NS, name="docs")
+
+
+async def test_compiled_patterns_are_cached_by_the_class_digest_and_a_bad_one_is_left_out(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source_profile._FACET_COMPILED.clear()
+    monkeypatch.setattr(source_profile, "_FACETS_UNLOADABLE_LOGGED", LogOnce())
     good = StoredProfile(_profile(facets=[SEV, TEAM]), 1)
-    first = source_profile.compiled_facets(good)
+    first = await _compiled(good)
     assert list(first) == ["sev"]
-    assert source_profile.compiled_facets(StoredProfile(good.profile, 2)) is first
-    assert source_profile.compiled_facets(StoredProfile(_profile(facets=[TEAM]), 1)) == {}
+    assert await _compiled(StoredProfile(good.profile, 2)) is first
+    assert await _compiled(StoredProfile(_profile(facets=[TEAM]), 1)) == {}
     # a stored pattern this build cannot load (a later build's syntax) is skipped, logged
+    # once per digest by the org and source that met it, as the extractors are
     bad = {**SEV, "id": "later", "rule": {"kind": "capture", "pattern": "(?=x)"}}
     stored_bad = StoredProfile(_profile(facets=[bad]), 1)
-    assert source_profile.compiled_facets(stored_bad, source="id-docs") == {}
-    assert "rules=later" in caplog.text and "(?=x)" not in caplog.text
+    for _ in range(2):  # the second past the cache's entry
+        source_profile._FACET_COMPILED.clear()
+        assert await _compiled(stored_bad) == {}
+    logged = [
+        r.getMessage() for r in caplog.records if "facet patterns not loaded" in r.getMessage()
+    ]
+    assert len(logged) == 1 and f"org={ORG} source={NS}/docs" in logged[0]
+    assert "rules=later" in logged[0] and "(?=x)" not in caplog.text
 
 
-def test_a_wave_compiles_each_pattern_and_path_map_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fails when a path map's lookup is built for each item: every item would pay for
-    each match of the map, up to 32,768 of them, however few paths it holds."""
+async def test_facet_patterns_compile_off_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a check's or a derive's compile of the facet patterns runs on the event
+    loop: up to `knowledge_facet_rules_per_source_max` compiles of milliseconds each."""
+    loop_thread = threading.get_ident()
+    compiled_on: list[int] = []
+    real = source_profile.compile_caller_regex
+
+    def counted(pattern: str, **kw: Any) -> Any:
+        compiled_on.append(threading.get_ident())
+        return real(pattern, **kw)
+
+    monkeypatch.setattr(source_profile, "compile_caller_regex", counted)
+    source_profile._FACET_COMPILED.clear()
+    stored_profile = StoredProfile(_profile(facets=[SEV, TEAM]), 1)
+    assert list(await _compiled(stored_profile)) == ["sev"]
+    assert compiled_on and loop_thread not in compiled_on
+    compiled_on.clear()
+    await source_profile.validate_all(ORG, NS, stored_profile.profile, kind="web")
+    assert compiled_on and loop_thread not in compiled_on
+
+
+async def test_a_wave_compiles_each_pattern_and_map_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a path, label or title tag map's lookup is built for each item, or its
+    entries tested one by one: every item would pay for each match of the map, up to
+    32,768 of them, however few texts it holds."""
     compiled: list[str] = []
     real, real_lookup = source_profile.compile_caller_regex, facets.path_lookup
+    real_map = facets.map_lookup
 
     def counted(pattern: str, **kw: Any) -> Any:
         compiled.append(pattern)
@@ -264,8 +303,13 @@ def test_a_wave_compiles_each_pattern_and_path_map_once(monkeypatch: pytest.Monk
         compiled.append(rule.entries[0].value)
         return real_lookup(rule)
 
+    def counted_map(entries: Any) -> facets.MapLookup:
+        compiled.append(entries[0].value)
+        return real_map(entries)
+
     monkeypatch.setattr(source_profile, "compile_caller_regex", counted)
     monkeypatch.setattr(facets, "path_lookup", counted_lookup)
+    monkeypatch.setattr(facets, "map_lookup", counted_map)
     source_profile._FACET_COMPILED.clear()
     rules = [
         {**SEV, "id": f"s{i}", "field": f"s{i}", "rule": {**SEV["rule"], "pattern": f"S{i}"}}
@@ -281,20 +325,32 @@ def test_a_wave_compiles_each_pattern_and_path_map_once(monkeypatch: pytest.Monk
             "entries": [{"match": ["src/billing/"], "value": "billing"}],
         },
     }
-    stored_profile = StoredProfile(_profile(facets=[*rules, component]), 1)
-    item = FacetInput("", "", {"files": ["src/billing/pay.py"]}, ())
+    area = {
+        "id": "area",
+        "field": "area",
+        "type": "keyword",
+        "rule": {
+            "kind": "label_map",
+            "entries": [{"match": ["area:"], "prefix": True, "value": "payments"}],
+        },
+    }
+    stored_profile = StoredProfile(_profile(facets=[*rules, component, area]), 1)
+    item = FacetInput("", "", {"files": ["src/billing/pay.py"], "labels": ["area:pay"]}, ())
     for _ in range(100):  # each item of a wave reads the profile's compiled rules
         got = facets.extract(
             item,
             stored_profile.profile.facets,
             limit=64,
-            compiled=source_profile.compiled_facets(stored_profile),
+            compiled=await _compiled(stored_profile),
         )
-        assert [(v.field, v.value) for v in got.values] == [("component", "billing")]
-    assert compiled == ["S0", "S1", "S2", "billing"]
+        assert [(v.field, v.value) for v in got.values] == [
+            ("component", "billing"),
+            ("area", "payments"),
+        ]
+    assert compiled == ["S0", "S1", "S2", "billing", "payments"]
 
 
-def test_the_contributor_scans_the_text_for_code_once_and_skips_it(
+async def test_the_contributor_scans_the_text_for_code_once_and_skips_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     scans: list[str] = []
@@ -317,7 +373,7 @@ def test_the_contributor_scans_the_text_for_code_once_and_skips_it(
         metadata={"team": "billing"},
         profile=stored_profile,
         writer_is_sync=True,
-        facet_compiled=source_profile.compiled_facets(stored_profile),
+        facet_compiled=await _compiled(stored_profile),
         facet_limit=64,
     )
     got = facet_rules.facets_contributor(inp).facets
@@ -330,7 +386,10 @@ def test_the_contributor_scans_the_text_for_code_once_and_skips_it(
     ]
     scans.clear()
     no_capture = StoredProfile(_profile(facets=[TEAM]), 1)
-    facet_rules.facets_contributor(dataclasses.replace(inp, profile=no_capture))
+    compiled = await _compiled(no_capture)
+    facet_rules.facets_contributor(
+        dataclasses.replace(inp, profile=no_capture, facet_compiled=compiled)
+    )
     assert scans == []
 
 
@@ -385,11 +444,20 @@ def _contributed(rules: list[dict[str, Any]], text: str, **over: Any) -> Any:
         metadata={},
         profile=stored_profile,
         writer_is_sync=True,
-        facet_compiled=source_profile.compiled_facets(stored_profile),
-        facet_limit=64,
-        **over,
+        facet_compiled=source_profile._compile_facets(stored_profile.profile)[0],
+        **{"facet_limit": 64, **over},
     )
     return facet_rules.facets_contributor(inp)
+
+
+def test_a_derive_input_without_the_facet_bound_is_refused() -> None:
+    """Fails when an input built without its per-item bound runs the facet rules: each
+    value would count `cap` and none be written, silently."""
+    with pytest.raises(ValueError, match="per-item bound"):
+        _contributed([TEAM], "text", facet_limit=None)
+    # A profile with no facet rule runs none, so it needs no bound.
+    empty = _contributed([], "text", facet_limit=None).facets
+    assert empty is not None and empty.values == []
 
 
 def test_a_heading_the_text_hides_opens_no_section() -> None:
@@ -487,6 +555,8 @@ async def test_a_derive_writes_each_facet_row_and_an_unchanged_item_writes_none(
         "actor": row.actor,
         "source_class": "derived",
         "version": team["version"],
+        "label_set_id": row.label_set_id,
+        "reach_removed": row.reach_removed,
     }
     assert json.loads(written["severity"]["explain"]) == {"input": "text", "span": [9, 10]}
     record = links.record(row.source_uri)
@@ -511,7 +581,7 @@ async def test_a_github_copy_takes_its_kind_s_default_facets_after_the_source_s_
     async def behind(_: int) -> bool:
         return False  # the kind's link gate reads closed: its facet rules apply alone
 
-    monkeypatch.setattr(source_profile.machines, "fleet_state_cached", behind)
+    monkeypatch.setattr(source_profile.instances, "fleet_state_cached", behind)
     state = {
         "id": "review-state",
         "field": "state",
@@ -581,12 +651,14 @@ async def test_a_stored_rule_of_a_later_kind_is_counted_and_its_values_kept(
 
 
 async def test_a_declaration_reads_no_facet_and_a_pushed_item_writes_none(links: Store) -> None:
+    """A pushed item with no derivation record held no facet value, since only a derive
+    writes one, under the record it wrote first: its write reads none."""
     item = ItemRef(ORG, NS, "kb://docs/a.md", revision=1)
     await item_links_write.assert_links(item, (), asserters="person:ada", writer=PERSON)
     assert links.facet_reads == 0
     pushed = doc("kb://docs/p.md", tags=(), actor="ada@example.com")
     await item_links_write.on_wave([stored(pushed)])
-    assert links.facets == []
+    assert links.facets == [] and links.facet_reads == 0
 
 
 async def test_a_profile_without_facet_rules_tombstones_the_items_facets(links: Store) -> None:
@@ -603,8 +675,9 @@ async def test_an_item_no_source_writes_loses_its_facets(links: Store) -> None:
     _store_profile(links, _profile(facets=[TEAM]))
     await item_links_write.on_wave([stored(row)])
     took = row.model_copy(update={"tags": [], "actor": "ada@example.com", "revision": 2})
+    reads = links.facet_reads
     await item_links_write.unsourced(ORG, NS, [took])
-    assert links.live_facet_values(row.source_uri) == {}
+    assert links.live_facet_values(row.source_uri) == {} and links.facet_reads == reads + 1
 
 
 async def test_a_source_removal_tombstones_its_items_facets(links: Store) -> None:
@@ -815,7 +888,9 @@ def test_the_sync_state_keeps_the_turns_facet_counts_and_a_mirror_shows_none() -
         FacetResult([value], Counter({"team:enum_unknown": 2}), Counter({"version": 1}))
     )
     detail: dict[str, Any] = {}
-    source_sync._record_turn(detail, source_sync.TurnResult(links=tally), "2026-12-01T09:00:00Z")
+    source_sync._record_turn(
+        detail, source_sync.TurnResult(links=tally), "2026-12-01T09:00:00Z", transcribing=False
+    )
     shown = sync_of(json.dumps(detail))
     assert shown["facet_rules"] == {
         "team": {"written": 1, "dropped": 2, "unmatched": 0},

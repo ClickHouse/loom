@@ -302,6 +302,11 @@ async def test_refs_read_together_read_the_fanout_reach_labels_and_deletes_once(
     assert [w[2:4] for w in world.windows] == [("s", (2, 4, 40)), ("t", (9,))]
     assert world.threads_read == 2
     assert world.deletable_asked == [({("home", "s")}, (ME,))]
+    # Whether the namespace records conversations, by which a page labels its turns.
+    assert [o._recorded for o in out[:2]] == [False, False]
+    world.own = False
+    [again] = await app.read_turns_around("o", "home", refs[:1], window=0, max_chars=2000)
+    assert again._recorded
 
 
 async def test_refs_of_many_sessions_read_a_few_sessions_at_a_time(

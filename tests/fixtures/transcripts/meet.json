@@ -1,0 +1,74 @@
+{
+  "transcript": {
+    "name": "conferenceRecords/example-record/transcripts/example-transcript",
+    "state": "FILE_GENERATED",
+    "startTime": "2026-03-02T09:30:04.120Z",
+    "endTime": "2026-03-02T09:31:10Z",
+    "docsDestination": {
+      "document": "example-transcript-document",
+      "exportUri": "https://docs.google.com/document/d/example-transcript-document/view"
+    }
+  },
+  "participants": [
+    {
+      "name": "conferenceRecords/example-record/participants/1003",
+      "earliestStartTime": "2026-03-02T09:29:40.512Z",
+      "latestEndTime": "2026-03-02T09:31:12Z",
+      "phoneUser": { "displayName": "+1 555-***-**42" }
+    },
+    {
+      "name": "conferenceRecords/example-record/participants/1002",
+      "earliestStartTime": "2026-03-02T09:29:10.004Z",
+      "latestEndTime": "2026-03-02T09:31:11.250Z",
+      "anonymousUser": { "displayName": "Ben Ode" }
+    },
+    {
+      "name": "conferenceRecords/example-record/participants/1001",
+      "earliestStartTime": "2026-03-02T09:28:55.871Z",
+      "latestEndTime": "2026-03-02T09:31:10.900Z",
+      "signedinUser": { "user": "users/1001", "displayName": "Ana Ruiz" }
+    }
+  ],
+  "transcriptEntries": [
+    {
+      "name": "conferenceRecords/example-record/transcripts/example-transcript/entries/1",
+      "participant": "conferenceRecords/example-record/participants/1001",
+      "text": "Thanks for joining. The vendor sent the revised quote this morning.",
+      "languageCode": "en-US",
+      "startTime": "2026-03-02T09:30:05.250Z",
+      "endTime": "2026-03-02T09:30:09.100Z"
+    },
+    {
+      "name": "conferenceRecords/example-record/transcripts/example-transcript/entries/2",
+      "participant": "conferenceRecords/example-record/participants/1001",
+      "text": "It is under the cap.",
+      "languageCode": "en-US",
+      "startTime": "2026-03-02T09:30:09.400Z",
+      "endTime": "2026-03-02T09:30:12Z"
+    },
+    {
+      "name": "conferenceRecords/example-record/transcripts/example-transcript/entries/3",
+      "participant": "conferenceRecords/example-record/participants/1002",
+      "text": "By how much?",
+      "languageCode": "en-US",
+      "startTime": "2026-03-02T09:30:11.873400Z",
+      "endTime": "2026-03-02T09:30:13.120Z"
+    },
+    {
+      "name": "conferenceRecords/example-record/transcripts/example-transcript/entries/4",
+      "participant": "conferenceRecords/example-record/participants/1001",
+      "text": "About four percent.",
+      "languageCode": "en-US",
+      "startTime": "2026-03-02T09:30:13.600Z",
+      "endTime": "2026-03-02T09:30:15.010Z"
+    },
+    {
+      "name": "conferenceRecords/example-record/transcripts/example-transcript/entries/5",
+      "participant": "conferenceRecords/example-record/participants/1003",
+      "text": "Sorry, I joined late. Could you repeat the total?",
+      "languageCode": "en-US",
+      "startTime": "2026-03-02T09:30:20.123456789Z",
+      "endTime": "2026-03-02T09:30:22.500Z"
+    }
+  ]
+}

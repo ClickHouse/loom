@@ -1,6 +1,9 @@
 """The SDK's audience helpers: a scope that names who will read every answer and requires
 its echo, a bot's membership check kept for the exact member set, the choice of audience,
-and the note that tells the asker when sources were left out."""
+the note that tells the asker when sources were left out, and `within` and `postable`,
+which keep only what an audience may see: `public` everywhere, `internal` inside the org,
+a group or person label only for that audience, and nothing else, a missing label
+included."""
 
 from __future__ import annotations
 
@@ -19,11 +22,16 @@ from loom import (
     AuthInsufficient,
     Datapack,
     NotAppliedError,
+    Postable,
     SyncAgent,
     asker_note,
     choose_audience,
+    postable,
+    within,
 )
 from loom.audience import MAX_MEMBERSHIP_CACHE_S, MembershipCheck
+from loom.knowledge import _hit
+from loom.memory import MemorySearchResult, _parse_search_hit
 
 GROUP = "group:eng"
 
@@ -70,6 +78,7 @@ def test_the_note_is_the_one_sentence_a_chat_app_shows() -> None:
     [
         ({"withheld": {"audience": 3}}, True),
         ({"withheld": {"label": 1, "audience": 0}}, True),
+        ({"withheld": {"audience": True}}, False),
         (
             {
                 "withheld": {},
@@ -176,9 +185,9 @@ def _refused(reason: str) -> httpx.Response:
 
 
 def _streamed_routes(req: httpx.Request) -> httpx.Response:
-    """The two streamed routes as the server answers them: the evidence pack takes no
-    audience and refuses one 403 `audience_unsupported`; the assistant's chat reads it and
-    refuses it 403 `assistant_audience_unsupported` while it cannot keep an answer to one."""
+    """The two streamed routes as a server a release behind answers them: the evidence
+    pack takes no audience and refuses one 403 `audience_unsupported`; the assistant's
+    chat reads it and refuses it 403 `assistant_audience_unsupported`."""
     audience = (req.headers.get("X-Loom-Audience") or "").strip()
     if req.url.path == "/v1/compliance/pack":
         if audience:
@@ -380,3 +389,191 @@ async def test_the_guide_flow_answers_under_the_group_only_when_everyone_is_in(
         note = reader.coverage.asker_note(reply)
     assert (audience, note) == (chosen, WITHHELD_FOR_AUDIENCE)
     assert seen[-1].headers["X-Loom-Audience"] == chosen
+
+
+WITHIN = [
+    ("public", "public", True),
+    ("public", "group:eng", True),
+    ("internal", "everyone", True),
+    ("internal", "group:eng", True),
+    ("internal", "user:p@example.com", True),
+    ("internal", "public", False),
+    ("group:eng", "group:eng", True),
+    (" Group:Eng ", "group:eng", True),
+    ("group:eng", " GROUP:ENG ", True),
+    ("group:eng", "group:ops", False),
+    ("group:eng", "everyone", False),
+    ("user:p@example.com", "User:P@Example.com", True),
+    ("user:p@example.com", "user:p", False),
+    ("members", "group:eng", False),
+    ("personal", "user:p", False),
+    ("restricted:vault", "group:eng", False),
+    ("item_access", "everyone", False),
+    ("labelled", "group:eng", False),
+    ("unknown", "public", False),
+    ("", "everyone", False),
+    (None, "everyone", False),
+]
+
+
+@pytest.mark.parametrize(("label", "audience", "expected"), WITHIN)
+def test_within(label: str | None, audience: str, expected: bool) -> None:
+    assert within(label, audience) is expected
+
+
+@pytest.mark.parametrize("audience", ["", "  ", "group:", "user:", "team", "self"])
+def test_an_audience_of_no_known_form_is_refused(audience: str) -> None:
+    with pytest.raises(ValueError, match="audience"):
+        within("public", audience)
+    with pytest.raises(ValueError, match="audience"):
+        postable([], audience)
+
+
+def _search_answer() -> dict[str, Any]:
+    """A `search.query` answer over MCP: the knowledge section states its shared label
+    once, a `members` memory hit names none, and the live section serves an operation's
+    row beside its hits."""
+    return {
+        "memory": {
+            "results": [
+                {"memory_key": "a", "audience_label": "group:eng"},
+                {"memory_key": "b"},
+            ],
+            "private_results": [{"memory_key": "n", "audience_label": "personal"}],
+        },
+        "knowledge": {"audience_label": "internal", "results": [{"ref": "d1"}, {"ref": "d2"}]},
+        "conversations": {"results": [{"ref": "s#1", "audience_label": "public"}]},
+        "profile": {"results": [{"label": "role", "audience_label": "personal"}]},
+        "tracker": {
+            "results": [{"number": 1, "audience_label": "group:eng"}],
+            "nearest": [{"number": 2, "audience_label": "group:ops"}],
+        },
+        "catalog": {
+            "results": [
+                {"ref": "card:wiki", "audience_label": "group:eng"},
+                {"ref": "card:wiki/search", "type": "operation", "audience_label": "item_access"},
+            ]
+        },
+        "live": {
+            "results": [{"id": "x", "audience_label": "personal"}],
+            "op_results": [{"op": "team/wiki/search", "id": "r1"}],
+        },
+        "coverage": {"complete": True, "legs": []},
+    }
+
+
+def test_a_search_answer_splits_every_hit_of_every_section() -> None:
+    """Fails when a hit of any section or list is in neither part: the caller's private
+    notes, a catalogue card, a live hit or an operation's row would read as postable by
+    their absence from `refused`."""
+    answer = _search_answer()
+    split = postable(answer, "Group:Eng")
+    assert isinstance(split, Postable)
+    m, k, c, p, t, cards, live = (
+        answer[s]
+        for s in ("memory", "knowledge", "conversations", "profile", "tracker", "catalog", "live")
+    )
+    assert split.kept == [
+        m["results"][0],
+        *k["results"],
+        *c["results"],
+        t["results"][0],
+        cards["results"][0],
+    ]
+    assert split.refused == [
+        m["results"][1],
+        *m["private_results"],
+        *p["results"],
+        t["nearest"][0],
+        cards["results"][1],
+        *live["results"],
+        *live["op_results"],
+    ]
+    assert postable(answer, "everyone").kept == [*k["results"], *c["results"]]
+
+
+def test_a_row_of_a_live_sources_operation_never_reads_its_sections_label() -> None:
+    row = {"op": "team/wiki/search", "id": "r1"}
+    section = {"audience_label": "public", "results": [{"id": "x"}], "op_results": [row]}
+    split = postable({"live": section}, "public")
+    assert split.kept == section["results"] and split.refused == [row]
+
+
+def test_a_knowledge_search_answer_splits_its_documents_and_its_live_hits() -> None:
+    """The answer's label is its documents'; its live hits read their own."""
+    live = [{"id": "x", "audience_label": "personal"}, {"id": "y"}]
+    answer = {
+        "audience_label": "internal",
+        "results": [{"ref": "d1"}, {"ref": "d2"}],
+        "live": {"results": live, "sources": []},
+    }
+    split = postable(answer, "everyone")
+    assert split.kept == answer["results"] and split.refused == live
+
+
+def test_an_answer_in_table_form_is_refused_whole() -> None:
+    """Fails when an answer asked with `format: "table"`, whose hits are rows, splits into
+    two empty lists: nothing refused would read as nothing to refuse."""
+    table = {"columns": ["ref"], "rows": [["d1"]], "constants": {}}
+    for answer in ({"knowledge": table, "memory": {"results": []}}, table):
+        with pytest.raises(ValueError, match="table"):
+            postable(answer, "everyone")
+
+
+def test_a_list_of_hits_or_items_splits_by_each_label() -> None:
+    items = [
+        {"ref": "d1", "audience_label": "user:p@example.com"},
+        {"ref": "d2", "audience_label": "internal"},
+        {"ref": "d3", "audience_label": "public"},
+        {"ref": "d4", "audience_label": "members"},
+        {"ref": "d5"},
+    ]
+    split = postable(items, "User:P@Example.com")
+    assert split.kept == items[:3] and split.refused == items[3:]
+    assert postable(items, "user:p").kept == items[1:3]
+
+
+def test_an_answer_read_under_a_person_audience_is_postable_to_it_whole() -> None:
+    answer = {
+        "results": [
+            {"memory_key": "a", "audience_label": "user:p@example.com"},
+            {"memory_key": "b", "audience_label": "internal"},
+        ],
+        "taken_up_results": [{"memory_key": "c", "audience_label": "public"}],
+    }
+    assert postable(answer, "User:P@Example.com").refused == []
+
+
+def test_an_answer_from_a_server_that_labels_no_memory_hit_refuses_each() -> None:
+    hits = [{"memory_key": "a", "content_excerpt": "x"}, {"memory_key": "b"}]
+    answer = {"memory": {"results": hits}, "knowledge": {"results": []}}
+    split = postable(answer, "everyone")
+    assert split.kept == [] and split.refused == hits
+
+
+def test_a_memory_search_result_of_the_sdk_splits_every_hit_it_holds() -> None:
+    base = {"memory_type": "semantic", "content_excerpt": "x", "distance": 0.1, "similarity": 0.9}
+    shown = _parse_search_hit({**base, "memory_key": "a", "audience_label": "group:eng"})
+    older = _parse_search_hit({**base, "memory_key": "b"})
+    taken = _parse_search_hit({**base, "memory_key": "c", "audience_label": "public"})
+    note = _parse_search_hit({**base, "memory_key": "n", "audience_label": "personal"})
+    assert (shown.audience_label, older.audience_label) == ("group:eng", "unknown")
+    result = MemorySearchResult([shown, older], taken_up_results=(taken,), private_results=(note,))
+    split = postable(result, "group:eng")
+    assert split.kept == [shown, taken] and split.refused == [older, note]
+
+
+def test_knowledge_search_hits_of_the_sdk_split_by_their_labels() -> None:
+    base = {"chunk_idx": 0, "content": "x", "tags": [], "distance": 0.1, "similarity": 0.9}
+    shown = _hit({**base, "source_uri": "a", "audience_label": "internal"})
+    older = _hit({**base, "source_uri": "b"})
+    written = _hit(
+        {**base, "source_uri": "c", "audience_label": "members", "machine_authored": True}
+    )
+    assert (shown.audience_label, older.audience_label, written.machine_authored) == (
+        "internal",
+        "unknown",
+        True,
+    )
+    split = postable([shown, older, written], "group:eng")
+    assert split.kept == [shown] and split.refused == [older, written]

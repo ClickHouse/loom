@@ -148,6 +148,7 @@ def test_the_turn_map_is_stored_at_the_document_s_key_and_reads_back(
         "participants": json.dumps(people),
         "participant_emails": [],
         "speaker_keys": [f"uid:notion:{ANA['id']}", f"uid:notion:{BOT['id']}"],
+        "person_keys": [],  # the map holds no verified identity of either participant
         "confidence_available": 0,
         "turn_speaker": ["", ""],
         "turn_speaker_ref": [0, 1],

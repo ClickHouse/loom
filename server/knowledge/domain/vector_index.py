@@ -18,6 +18,9 @@ DOCUMENT_INDEX: Final = IndexSpec(
     migration=155,  # tests/unit/test_vector_index_state.py ties it to the file
     worker="knowledge_vector_index",
     state_in_postgres=True,
+    staging_table="loom.chunk_vectors_staging",
+    staging_migration=444,  # tests/unit/test_vector_staging_structure.py ties it to the file
+    stamped_migration=448,  # tests/unit/test_vector_index_retention.py ties it to the file
 )
 
 # Provisional, until a measurement on a corpus of production size pins them.
@@ -38,9 +41,11 @@ INDEX_NOT_WRITTEN: Final = (
     "document vector search method to brute_force."
 )
 
-# What an index row copies from the chunk row it mirrors: the key and the identity
-# columns. `actor` and `source_class` stay in `loom.chunks`, where every read that
-# returns a chunk takes them from.
+# What an index row copies from the chunk row it mirrors: the key, the identity columns
+# and `created_at`, which the index table's TTL reads as the chunks' TTL does, so the two
+# rows expire together. `actor` and `source_class` stay in `loom.chunks`, where every
+# read that returns a chunk takes them from. The retention stamps are the target
+# namespace's, which `ch.insert` sets.
 INDEX_COLUMNS: Final = (
     "org",
     "namespace",
@@ -52,6 +57,7 @@ INDEX_COLUMNS: Final = (
     "user_id",
     "session_id",
     "embedding",
+    "created_at",
 )
 
 # A chunk's key in a namespace's index: its address, its position and its ingestion.
@@ -81,16 +87,16 @@ def worn(counts: Mapping[str, int], state: IndexState) -> bool:
 ChunkKey = tuple[str, str, int, int]
 
 
-def nearest_unretired(
-    candidates: Iterable[Mapping[str, Any]], keep: int
-) -> tuple[dict[ChunkKey, float], bool]:
+def nearest_unretired[R: Mapping[str, Any]](
+    candidates: Iterable[R], keep: int
+) -> tuple[dict[ChunkKey, R], bool]:
     """Of a candidate read's rows, nearest first: the first `keep` keys whose version
-    is not flagged retired, each once with its distance, and whether more such keys
-    followed them."""
-    nearest: dict[ChunkKey, float] = {}
+    is not flagged retired (a row with no flag is live), each once with its first row,
+    and whether more such keys followed them."""
+    nearest: dict[ChunkKey, R] = {}
     more = False
     for row in candidates:
-        if row["retired"]:
+        if row.get("retired"):
             continue
         key = (
             str(row["namespace"]),
@@ -103,7 +109,7 @@ def nearest_unretired(
         if len(nearest) == keep:
             more = True
             break
-        nearest[key] = float(row["distance"])
+        nearest[key] = row
     return nearest, more
 
 

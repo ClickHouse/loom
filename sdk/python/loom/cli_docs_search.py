@@ -5,7 +5,7 @@ first, with the stored session.
       [--until DATE] [--date modified|created] [--folder PREFIX ...] [--source NAME ...]
       [--exact TEXT [--whole]] [--order relevance|recent]
       [--machine-authored demote|include|exclude] [--cursor C] [--rerank NAME]
-      [--reply-chars N] [--page HANDLE] [--explain] [--namespace NS] [--org O]
+      [--reply-chars N] [--page HANDLE] [--explain] [--namespace NS[,NS ...]] [--org O]
       [--server URL] [--profile P] [--json] [name=value ...]
 
   loom docs search 'token validation'
@@ -16,6 +16,7 @@ first, with the stored session.
   loom docs search 'release notes' --order recent
   loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>
   loom docs search 'token validation' --rerank none
+  loom docs search 'token validation' --namespace docs,docs-internal
   loom docs search 'token validation' --top-k 20 --reply-chars 4000
   loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>
   loom docs search 'refund policy' --machine-authored exclude
@@ -33,13 +34,13 @@ indented, the first lines of the passage. `--explain` adds a line of the hit's s
 address of another namespace is `knowledge:<namespace>/<source_uri>`, which `loom docs
 cat` reads.
 
-After the hits, `ranked by:` names what ranked them: a namespace's vector index or the
-exact scan (brute force) with why an indexed namespace was scanned, what ranked the
-words, and the reranker, or the server's sentence for a reranker it skipped (`Rerank
-skipped: timed out.`), when the fused order was served instead. `--rerank` names the
-reranker (a builtin or an endpoint an admin configured; `none` turns the default off).
-`brute_force=true` ranks by the exact scan where a namespace has an index. A page
-ordered by date ends with `more: --cursor <cursor>` when another follows.
+After the hits, `ranked by:` names what ranked them: a namespace's vector index or a
+scan (brute force) with why a namespace was scanned rather than read by its method, what
+ranked the words, and the reranker, or the server's sentence for a reranker it skipped
+(`Rerank skipped: timed out.`), when the fused order was served instead. `--rerank`
+names the reranker (a builtin or an endpoint an admin configured; `none` turns the
+default off). `brute_force=true` ranks every namespace by the exact scan, whatever its
+method. A page ordered by date ends with `more: --cursor <cursor>` when another follows.
 An answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with
 that `--page` prints the passages it left out, in their order, each read again under your
 access now. When the answer is not complete (a source behind, a part of the search that
@@ -59,7 +60,10 @@ first second, `--until` to its last; `--date created` compares them with when ea
 was created at its source, leaving out a document whose source does not say. `--order
 recent` lists by words alone in any mode, and the server names that in its answer. By
 default the search also reads your other namespaces: `namespace_scope=this` keeps to
-`--namespace` and, for a collection, the collections inside it, and `namespaces=<ns>`
+`--namespace` and, for a collection, the collections inside it. A comma-separated
+`--namespace docs,docs-internal` searches those namespaces alone: the search acts in the
+first and sends the others as `namespaces` (`--namespace docs,` sends `docs`), so a
+`namespaces=` token beside it is refused. Beside one `--namespace`, `namespaces=<ns>`
 names the others to read. `loom docs grep` matches a pattern line by line and ranks
 nothing.
 
@@ -195,14 +199,18 @@ def add_search_parser(actions: Any, common: argparse.ArgumentParser) -> None:
         help="the passages an answer cut to --reply-chars left out: the page it printed",
     )
     p.add_argument("--explain", action="store_true", help="print each passage's scores")
-    p.set_defaults(tokens_op=SEARCH_OP)
+    # `namespaces`: the names a comma-separated `--namespace` sends as `namespaces`
+    # (`cli_docs.split_namespace`).
+    p.set_defaults(tokens_op=SEARCH_OP, namespaces=[])
 
 
 def _search_body(args: argparse.Namespace, agent: Agent) -> dict[str, Any]:
     """The search's body: the fields the flags set and the tokens, each name given once
     (`FieldError` otherwise). `--order` sets `order` for both of its values, so a token
     of that name is refused beside either; `relevance`, the default, is then sent as no
-    field. `--whole`, `--source` and `--date` send their field only when given."""
+    field. `--whole`, `--source` and `--date` send their field only when given, and a
+    `--namespace` list sends the names after its first as `namespaces`, or its one name
+    when no other is left (`cli_docs.split_namespace`)."""
     flags: dict[str, Any] = {
         "org": agent.org,
         "namespace": agent.namespace,
@@ -215,6 +223,7 @@ def _search_body(args: argparse.Namespace, agent: Agent) -> dict[str, Any]:
         "contains": args.exact,
         "contains_whole": True if args.whole else None,
         "sources": args.source,
+        "namespaces": args.namespaces or None,
         "date": args.date,
         "cursor": args.cursor,
         "order": args.order,
@@ -470,11 +479,11 @@ def coverage_lines(answer: Mapping[str, Any], *, record_time: bool) -> list[str]
 
 
 def rank_line(answer: Mapping[str, Any], *, recent: bool) -> str:
-    """`ranked by: ...`: what ranked the vector leg and why an indexed namespace was
-    scanned, what ranked the words, the reranker or the server's sentence for one it
-    skipped, and that a tie of the words was cut by meaning. A method or a reason this
-    build has no words for is printed as sent. With none of them: that the order is by
-    date for `recent`, else "" (a server that names no method)."""
+    """`ranked by: ...`: what ranked the vector leg and why a namespace was ranked by a
+    scan rather than by its method, what ranked the words, the reranker or the server's
+    sentence for one it skipped, and that a tie of the words was cut by meaning. A method
+    or a reason this build has no words for is printed as sent. With none of them: that
+    the order is by date for `recent`, else "" (a server that names no method)."""
     parts: list[str] = []
     if methods := answer.get("vector_methods") or []:
         reasons = ", ".join(

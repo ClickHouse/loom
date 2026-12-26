@@ -154,6 +154,49 @@ async def test_bulk_set_with_ttl(control_plane_url: str) -> None:
     assert entry["expires_at"] is not None
 
 
+@pytest.mark.parametrize("method", ["bulk", "point", "merge"])
+async def test_a_restatement_keeps_the_capture_timer(
+    control_plane_url: str, ch_client, method: str
+) -> None:
+    from loom import Agent
+
+    ns = f"mb-{uuid.uuid4().hex[:6]}"
+    async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
+        saved = await a.call("observe.record", {"tool_name": "Read", "demote_after_capture": True})
+        key = saved["memory_key"]
+        assert saved["capture_demote_days"] is not None
+        before = await a.call("memory.get", {"memory_key": key})
+        # An explicit sensitivity writes a version even on a byte-identical bulk entry.
+        entry = dict(
+            memory_key=key, value=before["value"], memory_type="episodic", sensitivity="low"
+        )
+        if method == "point":
+            await a.call("memory.set", dict(entry, classify=False))
+        elif method == "bulk":
+            await a.memory.bulk_set([entry])
+        else:
+            # The first entry merges with a peer. Its expiry must not reach the second.
+            peer = dict(memory_key="peer", value=before["value"], memory_type="semantic")
+            await a.call("memory.set", dict(peer, classify=False, wait_for_verdict=True))
+            first = dict(peer, memory_key=key, ttl_seconds=60)
+            batch = await a.memory.bulk_set([first, entry])
+            assert batch["written"][0]["conflict_verdict"] == "merge"
+        after = await a.call("memory.get", {"memory_key": key})
+        assert after["version"] > before["version"]
+        assert after["value"] == before["value"]
+
+    async def revision():
+        return ch_client.query(
+            "SELECT capture_demote_days, expires_at FROM loom.memory FINAL "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND agent = 'w' "
+            "AND memory_key = {key:String} AND version = {version:UInt64}",
+            parameters={"org": ORG, "ns": ns, "key": key, "version": int(after["version"])},
+        ).result_rows
+
+    rows = await eventually(revision, description="the restated observation")
+    assert rows == [(saved["capture_demote_days"], None)]
+
+
 @pytest.mark.asyncio
 async def test_bulk_set_per_entry_ttl_on_embedding_mirror(
     control_plane_url: str, ch_client
@@ -256,9 +299,7 @@ async def test_an_append_only_bulk_write_keeps_every_entry(
     async with Agent(
         org=ORG, namespace=ns, agent="w", base_url=control_plane_url, api_key=token
     ) as a:
-        await a.namespaces.register(
-            owner_email="t@example.com", default_conflict_policy="append_only"
-        )
+        await a.namespaces.register(owner_email="", default_conflict_policy="append_only")
         await a.memory.set(memory_key="run/0", value=text(0), memory_type="semantic")
         out = await a.memory.bulk_set(
             [

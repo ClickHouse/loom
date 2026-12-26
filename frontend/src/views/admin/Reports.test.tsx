@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../../api";
+import { listAnswerFeedback } from "../../api/answerFeedback";
 import { getReport, listReports, type ReportDetail, type ReportList, type ReportRow } from "../../api/reports";
 import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
@@ -14,6 +15,11 @@ vi.mock("../../api/reports", () => ({
   foldReports: vi.fn(),
   getReport: vi.fn(),
   submitReport: vi.fn(),
+}));
+// The Answers view lists the labelled answers: none.
+vi.mock("../../api/answerFeedback", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/answerFeedback")>()),
+  listAnswerFeedback: vi.fn(async () => ({ items: [], next_cursor: "" })),
 }));
 // The opened report lists its corrections: none.
 vi.mock("../../api/corrections", () => ({ listCorrections: vi.fn(async () => ({ items: [] })) }));
@@ -96,9 +102,26 @@ const chip = (name: string) => screen.getByRole("button", { name });
 /** The words of a row's Item cell: its open button, the third cell's content. */
 const item = (tr: HTMLElement) => within(within(tr).getAllByRole("cell")[2]).getByRole("button").textContent;
 
+/** The Review queue's counts, with `n` answer reports waiting. */
+function answerReportsWait(n: number) {
+  act(() => {
+    useStore.setState({
+      reviewWork: {
+        "acme/team": { counts: { answer_report: { n, capped: false, settleRole: "admin" } }, hidden: [], unknown: [] },
+      },
+    });
+  });
+}
+const ANSWERS_AT_X = `${QUEUE}?tab=reports&reports_view=answers&answer_run=x`;
+const views = () => screen.findByRole("group", { name: "Reports view" });
+const pressed = async (name: string) =>
+  expect(within(await views()).getByRole("button", { name })).toHaveAttribute("aria-pressed", "true");
+const lastAnswersAsk = () => vi.mocked(listAnswerFeedback).mock.calls.at(-1)?.[0];
+
 beforeEach(() => {
   window.history.replaceState(null, "", TAB);
   resetNamespaceRoleCache();
+  vi.mocked(listAnswerFeedback).mockClear();
   vi.mocked(listReports).mockReset();
   vi.mocked(getReport).mockReset();
   vi.mocked(listReports).mockResolvedValue(LIST);
@@ -106,7 +129,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  useStore.setState({ whoami: null, myNamespaces: null, inspectedMemoryKey: null });
+  useStore.setState({ whoami: null, myNamespaces: null, inspectedMemoryKey: null, reviewWork: {} });
 });
 
 describe("the Reports tab", () => {
@@ -472,9 +495,25 @@ describe("the Reports tab", () => {
       .getAllByRole("row")
       .slice(1)
       .map(item);
-    expect(items).toEqual(["No target", "A document that is not shown to you", "handbook/refunds.md"]);
-    // Each is still the row's open button.
-    expect(screen.getByRole("button", { name: "No target" })).toHaveAttribute("data-focus-key", "report:rep-none");
+    expect(items).toEqual(["Read report", "A document that is not shown to you", "handbook/refunds.md"]);
+    expect(getReport).not.toHaveBeenCalled();
+    const read = screen.getByRole("button", { name: "Read report" });
+    expect(read).toHaveAttribute("data-focus-key", "report:rep-none");
+    vi.mocked(getReport).mockResolvedValue({
+      found: true,
+      report: {
+        ...detail("rep-none"),
+        kind: "missing",
+        target_kind: "",
+        target_key: "",
+        problem: "How do I file a refund?",
+      },
+    });
+    await userEvent.click(read);
+    const dialog = within(await screen.findByRole("dialog", { name: "Problem report" }));
+    const question = await dialog.findByText("How do I file a refund?");
+    expect(dialog.getByText("No memory or document linked")).toBeVisible();
+    expect(question).toAppearBefore(dialog.getByRole("button", { name: "Take" }));
   });
 
   // Fails on any violation, such as a chip group with no name or a row button with no
@@ -536,5 +575,101 @@ describe("the Reports tab", () => {
     await userEvent.click(screen.getByText("Show 50 more"));
     await waitFor(() => expect(opens()).toHaveLength(100));
     expect(listReports).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when Answers is offered below admin, or its name leaves out the reports waiting.
+  it("offers Answers to an admin alone, named with the answer reports waiting", async () => {
+    answerReportsWait(2);
+    seed("admin");
+    render(<ReportsPanel />);
+    await table();
+    expect(within(await views()).getByRole("button", { name: "Answers (2 waiting)" })).toBeVisible();
+    cleanup();
+    seed("writer");
+    render(<ReportsPanel />);
+    await table();
+    expect(within(await views()).queryByRole("button", { name: /^Answers/ })).toBeNull();
+  });
+
+  // Fails when the address or `startView` does not open Answers, the address's answer is
+  // not its filter, or the report list is read while Answers shows.
+  it("opens Answers from the address on its answer, and from startView, reading no reports", async () => {
+    answerReportsWait(2);
+    window.history.replaceState(null, "", ANSWERS_AT_X);
+    seed("admin");
+    render(<ReportsPanel />);
+    await pressed("Answers (2 waiting)");
+    await waitFor(() => expect(lastAnswersAsk()).toMatchObject({ run_id: "x" }));
+    expect(screen.getByRole("button", { name: "Remove the answer filter" })).toBeVisible();
+    cleanup();
+    window.history.replaceState(null, "", TAB);
+    render(<ReportsPanel startView="answers" />);
+    await pressed("Answers (2 waiting)");
+    await waitFor(() => expect(lastAnswersAsk()).toMatchObject({ open_only: true }));
+    expect(listReports).not.toHaveBeenCalled();
+    // List drops the view from the address and reads the reports; Answers writes it.
+    await userEvent.click(within(await views()).getByRole("button", { name: "List" }));
+    expect(await table()).toBeVisible();
+    expect(query("reports_view")).toBeNull();
+    await userEvent.click(within(await views()).getByRole("button", { name: "Answers (2 waiting)" }));
+    expect(query("reports_view")).toBe("answers");
+    expect(listReports).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a worklist link followed while the list shows, as from the docked Ask AI,
+  // leaves the panel on the list: the Review queue keeps the panel mounted.
+  it("shows Answers on a link's answer without remounting", async () => {
+    seed("admin");
+    render(<ReportsPanel />);
+    await table();
+    const group = await views();
+    act(() => {
+      window.history.pushState(null, "", ANSWERS_AT_X);
+      useStore.setState((st) => ({ navSeq: st.navSeq + 1 }));
+    });
+    await pressed("Answers");
+    await waitFor(() => expect(lastAnswersAsk()).toMatchObject({ run_id: "x" }));
+    expect(await views()).toBe(group);
+  });
+
+  // Fails when the boot's rewrite of the address, on a reload or a copied link, drops the
+  // Answers view or its answer.
+  it("keeps Answers and its answer through the boot's rewrite of the address", async () => {
+    seed("admin");
+    window.history.replaceState(null, "", ANSWERS_AT_X);
+    act(() => useStore.getState().bootView("admin:review_queue"));
+    expect([query("tab"), query("reports_view"), query("answer_run")]).toEqual(["reports", "answers", "x"]);
+    render(<ReportsPanel />);
+    await pressed("Answers");
+    await waitFor(() => expect(lastAnswersAsk()).toMatchObject({ run_id: "x" }));
+  });
+
+  // Fails when a run left in the address by Runs filters the answers `startView` opens.
+  it("opens startView's Answers on Waiting with no run a Runs address left", async () => {
+    answerReportsWait(2);
+    window.history.replaceState(null, "", `${QUEUE}?run=r1`);
+    seed("admin");
+    render(<ReportsPanel startView="answers" />);
+    await pressed("Answers (2 waiting)");
+    await waitFor(() => expect(lastAnswersAsk()).toMatchObject({ open_only: true }));
+    expect(lastAnswersAsk()).not.toHaveProperty("run_id");
+    expect(screen.queryByRole("button", { name: "Remove the answer filter" })).toBeNull();
+  });
+
+  // Fails when Answers outlives a `startView` that no longer asks for it, or leaves when
+  // the address names it.
+  it("goes back to the list once startView no longer asks for Answers", async () => {
+    seed("admin");
+    const view = render(<ReportsPanel startView="answers" />);
+    await pressed("Answers");
+    view.rerender(<ReportsPanel />);
+    await pressed("List");
+    expect(await table()).toBeVisible();
+    cleanup();
+    window.history.replaceState(null, "", `${TAB}&reports_view=answers`);
+    const named = render(<ReportsPanel startView="answers" />);
+    await pressed("Answers");
+    named.rerender(<ReportsPanel />);
+    await pressed("Answers");
   });
 });

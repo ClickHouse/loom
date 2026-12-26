@@ -323,7 +323,13 @@ async def _publish(
         mirror_sync.note(result, mirror_sync._HELD_BACK[held_back], first=True)
         return
     async with crawl_authority.current(source).publication_guard(fresh=True):
-        await crawl_publication.groups(source, expansion, started, maximum=authority.bounds.groups)
+        await crawl_publication.groups(
+            source,
+            expansion,
+            started,
+            maximum=authority.bounds.groups,
+            cap=int(settings.knowledge_identity_max_groups_per_reader),
+        )
         await mirror_store.record_listing(
             source.org,
             source.mirror,

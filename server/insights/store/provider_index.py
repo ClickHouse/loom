@@ -4,9 +4,11 @@ The catalogue has no fixed-width index. Emptying it removes the refresh markers
 along with the old vectors, so the next governance pass rebuilds it from the cards.
 
 `loom.chunk_vectors` and `loom.memory_vectors` hold copies of `loom.chunks` and
-`loom.memory_embeddings` vectors under a vector index of one width, so they get no
-rebuild twin. At publication their rows, which are the old model's, are removed, and
-each index is declared for the new width (`server/core/schema/vector_index_ddl.py`):
+`loom.memory_embeddings` vectors under a vector index of one width, each vector class's
+`loom.<class>_hnsw` holds copies of its base tables' vectors, and so do the staging
+tables a build fills before it moves the parts into them, so they get no rebuild twin.
+At publication their rows, which are the old model's, are removed, and each index is
+declared for the new width (`server/core/schema/vector_index_ddl.py`):
 ClickHouse refuses every insert of another width.
 
 Each statement is decided by what the table holds and declares, so a publication
@@ -17,7 +19,6 @@ that is empty and already declared for the new width gets no statement at all.
 from server.core import governance_journal
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema import vector_index_ddl
-from server.memory.domain.vector_index import INDEX_SPECS
 
 
 def truncate(table: str) -> str:
@@ -43,8 +44,7 @@ async def reset_derived_index(dimensions: int, *, ch: _CHClient | None = None) -
     the table renames beside it."""
     wanted = vector_index_ddl.index_type(dimensions)
     client = ch or _default_client()
-    for spec in INDEX_SPECS:
-        table = spec.index_name
+    for table in vector_index_ddl.INDEX_TABLES:
         await _empty(table, client)
         declared = await client.query_one(
             vector_index_ddl.DECLARED, {"table": table, "name": vector_index_ddl.INDEX_NAME}

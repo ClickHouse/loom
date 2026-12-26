@@ -636,11 +636,11 @@ def test_a_full_page_and_a_walk_that_ended_name_no_resume(
     ("filters", "walk"),
     [
         ({"opener": "human:ann", "states": ["open"]}, "opened_by = $3"),
-        ({"plan_states": ["awaiting_review"]}, pg_corrections._WAITING),
-        ({"plan_states": ["partly_applied", "awaiting_review"]}, pg_corrections._WAITING),
-        ({"states": ["open"]}, pg_corrections._WAITING),
-        ({"states": ["open"], "interrupted": True}, pg_corrections._WAITING),
-        ({"interrupted": True}, pg_corrections._WAITING),
+        ({"plan_states": ["awaiting_review"]}, pg_corrections.WAITING),
+        ({"plan_states": ["partly_applied", "awaiting_review"]}, pg_corrections.WAITING),
+        ({"states": ["open"]}, pg_corrections.WAITING),
+        ({"states": ["open"], "interrupted": True}, pg_corrections.WAITING),
+        ({"interrupted": True}, pg_corrections.WAITING),
         ({"plan_states": ["applied", "awaiting_review"]}, "TRUE"),
         ({"states": ["open", "closed"]}, "TRUE"),
         ({"interrupted": False}, "TRUE"),
@@ -673,7 +673,7 @@ def test_a_reports_corrections_are_read_through_its_index_up_to_the_cap(
     # More name it than the cap: the waiting walk reads it as one more filter.
     page, sent = _listing(monkeypatch, [1, [], [_row(1)]], report_id="r1", states=["open"])
     walk = sent[1][0]
-    assert pg_corrections._WAITING in walk and "w WHERE state = ANY($4::text[])" in walk
+    assert pg_corrections.WAITING in walk and "w WHERE state = ANY($4::text[])" in walk
     assert "report_ids @> ARRAY[$5]::text[]" in walk and page.resume is None
 
 
@@ -684,7 +684,7 @@ def test_a_filter_no_row_can_hold_reads_nothing(monkeypatch: pytest.MonkeyPatch)
 
 def test_the_reads_write_the_waiting_index_and_the_lists_columns_as_their_sources() -> None:
     sql = MIGRATION.read_text()
-    assert f"WHERE {pg_corrections._WAITING[1:-1]};" in sql
+    assert f"WHERE {pg_corrections.WAITING[1:-1]};" in sql
     states = ", ".join(f"'{s}'" for s in sorted(rules.RESUMED_PLAN_STATES))
     assert pg_corrections._RESUMED == f"plan_state IN ({states})"
     assert pg_corrections.LIST_COLUMNS == corrections_store.LIST_COLUMNS

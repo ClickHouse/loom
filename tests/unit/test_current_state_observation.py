@@ -171,3 +171,102 @@ async def test_undated_event_omits_as_of_label() -> None:
     assert hits[0].valid_at == ""
     assert "as of" not in hits[0].content_excerpt
     assert "current" in hits[0].content_excerpt
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored", "verified", "served"),
+    [
+        ("asserted", 0, ""),
+        ("", 0, "imported"),
+        ("imported", 1, "imported"),
+        ("external", 1, "external"),
+        ("external", 0, "external"),
+    ],
+)
+async def test_an_observation_names_the_copied_class_of_its_row_and_its_attestation(
+    stored: str, verified: int, served: str
+) -> None:
+    """The observation repeats its row's text, so it names the copied class of the row's
+    (`imported` for a row that names none) and whether the row is `external` with no
+    attestation live, which memory.ask's probation reads: an attested `external` row's
+    observation speaks, an unattested one's is held."""
+    from server.memory.app.search.assemble import _summary_hit_to_wire
+    from server.memory.domain.probation import is_probationary
+
+    ch = StubCH(
+        returns=[
+            {
+                "memory_key": "vendor_price",
+                "content_excerpt": "$12",
+                "source_class": stored,
+                "verified": verified,
+                "event_date": "2024-05-01",
+                "distance": 0.2,
+            }
+        ]
+    )
+    (hit,) = await fetch_current_state_observation(
+        ch,
+        org="o",
+        namespace="ns",
+        agent="bot",
+        user_id="u",
+        query_vec=[0.1],
+        embedding_model="m",
+        entity_filter=["vendor"],
+    )
+    ((sql, _),) = ch.calls
+    assert "source_class, verified, event_date" in sql
+    wire = _summary_hit_to_wire("ns", hit)
+    held = stored == "external" and not verified
+    assert (wire.source, wire.source_class, wire._repeats_unattested_external) == (
+        "observation",
+        served,
+        held,
+    )
+    assert is_probationary(wire) is held
+
+
+@pytest.mark.asyncio
+async def test_the_quoted_row_of_a_derived_shadow_goes_to_the_runs_record() -> None:
+    """The hit quotes a row under no key of its own: the row's shadow and label set are
+    noted where the leg reads it, so the run's next write takes the label, and the hit
+    keeps the row's identity, namespace and label columns, which a parked page tests its
+    reader against."""
+    from server.core import request_work
+
+    ch = StubCH(
+        returns=[
+            {
+                "namespace": "ns~derived",
+                "agent": "bot",
+                "user_id": "u",
+                "session_id": "s1",
+                "memory_key": "user_current_employer",
+                "version": 3,
+                "label_set_id": 7,
+                "reach_removed": ["finance#0:default_label"],
+                "content_excerpt": "ACME Corp",
+                "event_date": "2024-05-01",
+                "distance": 0.23,
+            }
+        ]
+    )
+    with request_work.collect_served() as served:
+        (hit,) = await fetch_current_state_observation(
+            ch,
+            org="o",
+            namespace="ns",
+            agent="bot",
+            user_id="u",
+            query_vec=[0.1],
+            embedding_model="m",
+            entity_filter=["acme"],
+        )
+    assert hit.source == "observation"
+    assert served.label_sets == {("ns~derived", 7)} and served.namespaces == {"ns"}
+    assert (hit.identity, hit.row_namespace) == (("bot", "u", "s1"), "ns~derived")
+    assert hit.label == (7, ("finance#0:default_label",), ())
+    (sql, _), *_ = ch.calls
+    assert "agent, user_id, session_id" in sql and "reach_removed" in sql

@@ -134,7 +134,7 @@ def agent_mode(env: Mapping[str, str] | None = None) -> bool:
 
 
 # What a call that declared no session protection says after an answer of `denied` or
-# `unavailable`.
+# `unavailable`, or a refusal with `SESSION_PROTECTION_REQUIRED`.
 UNDECLARED_HINT = (
     "This call declared no session protection (its output is not a terminal, it runs as a "
     "workload agent, or LOOM_SESSION_PROTECTION holds another value). A host that enforces "
@@ -573,6 +573,21 @@ def error_line(status: int, reason: str, raw: bytes) -> str:
     return detail_line(status, reason, detail)
 
 
+def refusal_code(raw: bytes) -> str:
+    """The `code` of Loom's error envelope; '' for any other body."""
+    try:
+        detail = json.loads(raw or b"{}").get("detail")
+    except (ValueError, AttributeError):
+        return ""
+    return str(detail.get("code") or "") if isinstance(detail, dict) else ""
+
+
+def undeclared_hint(code: str) -> str:
+    """`UNDECLARED_HINT` for a refusal with `code` of a call that declared no session
+    protection and needed it; '' for any other code, and for a call that declared."""
+    return UNDECLARED_HINT if code == "SESSION_PROTECTION_REQUIRED" and not declares() else ""
+
+
 def shed_wait_s(status: int, raw: bytes) -> float | None:
     """The seconds to wait before sending once more a call the server's request pool
     refused before it ran: a 429 `SERVER_BUSY` that names the call's `criticality`, which
@@ -612,10 +627,10 @@ def detail_line(status: int, reason: str, detail: Any) -> str:
     reads `<first field>: <why>`, escaped, then `; and <n> more not listed` for the
     list's other entries and the errors the server counted without listing
     (`errors_more`); the count follows the cut. The field names each segment whole or
-    not at all: a segment that would take it past `LINE_PLACE_CHARS` escaped ends it at
-    its parent, and a note after the field says so, as does the note a listed message
-    ends with (`line_place`), so the cut falls in `why`. A first entry that says nothing
-    leaves the detail's own message."""
+    not at all: a key, field name or label that would take it past `LINE_PLACE_CHARS`
+    escaped ends it at its parent, and an index never ends it. A note after the field
+    says so, as does the note a listed message ends with (`line_place`), so the cut falls
+    in `why`. A first entry that says nothing leaves the detail's own message."""
     code, message, more = "", "", ""
     listed: Any = None
     left_out: Any = None
@@ -656,19 +671,20 @@ def _shown(text: object) -> str:
     return "".join(c if c.isprintable() else repr(c)[1:-1] for c in str(text))
 
 
-def notes(answer: object) -> list[str]:
+def notes(answer: object, reported: Sequence[str] = ()) -> list[str]:
     """What a command that words an answer prints on standard error after its output:
     `not applied by the server: <name>, <name>` when the answer's `ignored_args` names a
-    field, each name with the field the server guessed for it, then `degraded: <entry>`
-    for each entry of its `degraded`, in the answer's order. No line for an answer that
-    is not an object or holds neither list."""
+    field other than those of `reported`, which the command reports itself
+    (`refuse_unapplied`), each name with the field the server guessed for it, then
+    `degraded: <entry>` for each entry of its `degraded`, in the answer's order. No line
+    for an answer that is not an object or holds neither list."""
     held = answer if isinstance(answer, Mapping) else {}
     ignored, degraded, guesses = (held.get(k) for k in ("ignored_args", "degraded", "did_you_mean"))
     guesses = guesses if isinstance(guesses, Mapping) else {}
     lines = []
-    if isinstance(ignored, list) and ignored:
+    if isinstance(ignored, list) and (others := [name for name in ignored if name not in reported]):
         shown = []
-        for name in ignored:
+        for name in others:
             guess = guesses.get(name) if isinstance(name, str) else None
             shown.append(_shown(name) + (f" (did you mean {_shown(guess)}?)" if guess else ""))
         lines.append(f"not applied by the server: {', '.join(shown)}")
@@ -677,14 +693,14 @@ def notes(answer: object) -> list[str]:
     return lines
 
 
-def print_notes(*answers: object) -> None:
-    """After a command's output, on standard error: the lines of `notes` for each of
-    `answers`, in order, each line once. A command calls it for the answers whose content
-    it printed in words, and not when standard output is the answer itself as JSON, which
-    holds both keys."""
+def print_notes(*answers: object, reported: Sequence[str] = ()) -> None:
+    """After a command's output, on standard error: the lines `notes` makes of each of
+    `answers` with `reported`, in order, each line once. A command calls it for the
+    answers whose content it printed in words, and not when standard output is the
+    answer itself as JSON, which holds both keys."""
     # A script reads standard output alone, and reads it whole before these lines.
     sys.stdout.flush()
-    for note in dict.fromkeys(line for answer in answers for line in notes(answer)):
+    for note in dict.fromkeys(line for answer in answers for line in notes(answer, reported)):
         print(note, file=sys.stderr)
 
 
@@ -1114,7 +1130,11 @@ def count_notes(answer: object) -> None:
 # never read as a successful op.
 
 
-def _headers(token: str) -> dict[str, str]:
+def json_headers(token: str) -> dict[str, str]:
+    """The headers of a client command's JSON request: the token's, and the session
+    protection when the call declares it. A command with an HTTP client of its own that may
+    declare starts from these; the ones that send no declaration are listed in
+    docs/architecture/document-sources.md."""
     h = {"Content-Type": "application/json"}
     if token:
         h["Authorization"] = f"Bearer {token}"
@@ -1251,21 +1271,21 @@ def _ask(
 
 def get_json(url: str, token: str, timeout: float = 5.0) -> tuple[int, dict[str, Any]]:
     """GET `url`. An error status still carries its JSON body."""
-    return _ask(url, _headers(token), None, timeout)
+    return _ask(url, json_headers(token), None, timeout)
 
 
 def post_json(
     url: str, body: dict[str, Any], token: str, timeout: float = 90.0
 ) -> tuple[int, dict[str, Any]]:
     """POST `body` as JSON to `url`."""
-    return _ask(url, _headers(token), json.dumps(body).encode("utf-8"), timeout)
+    return _ask(url, json_headers(token), json.dumps(body).encode("utf-8"), timeout)
 
 
 def post_bytes(
     url: str, data: bytes, token: str, timeout: float = 90.0
 ) -> tuple[int, dict[str, Any]]:
     """POST `data` as the raw body (`knowledge.upload`, which takes a file's bytes)."""
-    headers = {**_headers(token), "Content-Type": "application/octet-stream"}
+    headers = {**json_headers(token), "Content-Type": "application/octet-stream"}
     return _ask(url, headers, data, timeout)
 
 

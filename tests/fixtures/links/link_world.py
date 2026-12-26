@@ -5,7 +5,8 @@
 alone, as FINAL reads, a retracted one with the time it was retracted), the aliases, the
 document heads, the reader's reach, the mirrored sources it is admitted to, the source
 kinds and the extractor versions the reader's scope serves strong (none unless a test sets
-`downgraded`), every other `extractor:` row served as a lead. `install` patches them in.
+`downgraded`), every other `extractor:` row served as a lead. `install` patches them in,
+and `install_cause_read` the bisect's cause read too.
 `end_rows` keeps each key's order, its position and its `as_of` terms as the statement
 does (with `last_first`, it sends each page's rows last first, an order a `UNION ALL` may
 send them in), and records every page it answers; `head_columns` records the addresses of
@@ -47,6 +48,11 @@ AT = datetime(2026, 12, 1, 12, 0)
 FOLLOW_MAX = 200  # the pages `LinkWorld.follow` reads before it fails as never ending
 
 
+async def _every_replica(_migration: int) -> bool:
+    """The fleet gate with every replica past the migration."""
+    return True
+
+
 @dataclass
 class Head:
     """A document's newest row, as a head read answers it."""
@@ -58,7 +64,8 @@ class Head:
     revision: int = 1
     deleted: bool = False
     reach_removed: tuple[str, ...] = ()
-    source_class: str = ""
+    # A writer's own document, unless a case gives it another class or none.
+    source_class: str = "asserted"
     actor: str = ""
 
     def row(self) -> dict[str, Any]:
@@ -124,6 +131,12 @@ class LinkWorld:
     entities: dict[str, Any] = field(default_factory=dict)
     # the mentions of each `entity_read.resolve_links` call
     entity_calls: list[list[Any]] = field(default_factory=list)
+    # record address -> the namespace of the record a read of it serves the reader
+    records: dict[str, str] = field(default_factory=dict)
+    # record address -> the live call its kind binds; any other binds none
+    live: dict[str, Any] = field(default_factory=dict)
+    # the addresses of each `entity_read.live_calls` call
+    live_reads: list[list[str]] = field(default_factory=list)
 
     # --- what the world holds ---------------------------------------------------------
 
@@ -349,9 +362,6 @@ class LinkWorld:
         """Patch the stores and the caller of a links read with this world's."""
         read = item_links_read
 
-        async def every_replica(_migration: int) -> bool:
-            return True
-
         async def scope(org: str, targets: Iterable[str] | None) -> LabelScope:
             return LabelScope(targets=tuple(sorted(targets or ())))
 
@@ -363,8 +373,14 @@ class LinkWorld:
             self.entity_calls.append(list(links))
             return [self.entities.get(m.address, read.entity_read.UNRESOLVED) for m in links]
 
-        monkeypatch.setattr(read, "fleet_at_cached", every_replica)
+        monkeypatch.setattr(read, "fleet_at_cached", _every_replica)
+
+        async def live_calls(org: str, addresses: Sequence[str]) -> dict[str, Any]:
+            self.live_reads.append(list(addresses))
+            return {a: self.live[a] for a in addresses if a in self.live and a in self.records}
+
         monkeypatch.setattr(read.entity_read, "resolve_links", resolve_links)
+        monkeypatch.setattr(read.entity_read, "live_calls", live_calls)
         monkeypatch.setattr(read, "load_relations", self.load_relations)
         monkeypatch.setattr(link_audits, "downgrade_for", downgrade_for)
         monkeypatch.setattr(read, "namespaces_to_search", self.namespaces_to_search)
@@ -378,6 +394,16 @@ class LinkWorld:
         monkeypatch.setattr(read.store, "end_rows", self.end_rows)
         monkeypatch.setattr(read.store, "alias_rows", self.alias_rows)
         monkeypatch.setattr(read.store, "owned_alias_addresses", self.owned_alias_addresses)
+
+    def install_cause_read(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """`install`, and the bisect's cause read (`bisect_causes`) on this world: the
+        relation registry whose derived rule names it skips, and every replica reading the
+        link tables."""
+        from server.code.app import bisect_causes
+
+        self.install(monkeypatch)
+        monkeypatch.setattr(bisect_causes, "load_relations", self.load_relations)
+        monkeypatch.setattr(bisect_causes, "fleet_at_cached", _every_replica)
 
     # --- a read -------------------------------------------------------------------------
 
@@ -426,7 +452,8 @@ class LinkWorld:
             links=links,
         )
         readable = [(n, u) for n, u in named if n == ns or n in self.reach]
-        return _dumped(await item_links_read.read_item_links(inp, readable, call={}), room)
+        walk = await item_links_read.read_item_links(inp, readable, call={}, records={})
+        return _dumped(walk, room)
 
     async def call(self, arguments: Mapping[str, Any], *, room: Any = None) -> dict[str, Any]:
         """The graph a `next` call answers."""

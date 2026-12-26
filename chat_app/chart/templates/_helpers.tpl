@@ -79,7 +79,7 @@ serves one replica, so embedded refuses more. */}}
 telemetry export the chart decides. */}}
 {{- define "loom-chat-app.config" -}}
 {{- $cfg := deepCopy (.Values.config | default dict) -}}
-{{- range list "loom.key_file" "loom.token_file" "platform.credential_files" "store.dsn_file" "store.embedded_file" "readiness.status_file" "telemetry.service_name" "telemetry.otlp_endpoint" "delegation.enabled" "delegation.state_key_file" -}}
+{{- range list "loom.key_file" "loom.token_file" "platform.credential_files" "store.dsn_file" "store.embedded_file" "readiness.status_file" "ui.home_markdown_file" "telemetry.service_name" "telemetry.otlp_endpoint" "delegation.enabled" "delegation.state_key_file" -}}
 {{- $parts := splitList "." . -}}
 {{- if hasKey (get $cfg (index $parts 0) | default dict) (index $parts 1) -}}
 {{- fail (printf "config.%s is set by the chart from its values" .) -}}
@@ -111,6 +111,12 @@ telemetry export the chart decides. */}}
 {{- $_ := set $telemetry "otlp_endpoint" .Values.telemetry.otlpEndpoint -}}
 {{- range $section, $value := dict "loom" $loom "platform" $platform "store" $store "readiness" $readiness "telemetry" $telemetry -}}
 {{- $_ := set $cfg $section $value -}}
+{{- end -}}
+{{- /* Without a welcome file the section stays the values' own, as delegation's does. */ -}}
+{{- if .Values.homeMarkdown -}}
+{{- $ui := get $cfg "ui" | default dict -}}
+{{- $_ := set $ui "home_markdown_file" "/etc/loom-chat-app/home.md" -}}
+{{- $_ := set $cfg "ui" $ui -}}
 {{- end -}}
 {{- /* With delegation off the section stays the values' own, so the config is one a
 build without delegation also loads during a rolling update. */ -}}

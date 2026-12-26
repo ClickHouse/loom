@@ -1,12 +1,13 @@
 """`erasure.suppressions_list` and `erasure.suppressions_remove` over the production
 tables on clickhouse-local: entries newest first with what each kept out (from the
 namespace's `speaker.suppressed` audit rows), Find by email by the email's hash, cursors
-bound to the namespace and the email, the requester only where `saga_visible` admits the
-caller, and a removal that writes the entry's next version so the suppressor no longer
-applies it."""
+bound to the namespace and the email, the requester only where `saga_view` admits the
+caller, the documents each entry keeps out whole, a removal that writes the entry's next
+version so the suppressor no longer applies it, and one that lets one document back."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -19,21 +20,28 @@ import pytest
 from server.auth import context as auth_context
 from server.auth import sharing
 from server.auth.jwt import AuthInfo
+from server.core import ch as ch_core
+from server.core import label_scope
 from server.core.errors import NotFoundError, ValidationError
+from server.core.label_scope import LabelScope
 from server.erasure.api.models_speaker import (
     ErasureSuppressionsListInput,
     ErasureSuppressionsRemoveInput,
 )
 from server.erasure.app import speaker_entries, suppressions
+from server.erasure.domain import keep_out
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import ledger
 from server.erasure.store import speaker_suppressions as store
-from server.knowledge.app import suppression
+from server.knowledge.app import document_state, source_locate, suppression
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.app.suppression import SUPPRESSED_EVENT
+from server.observability import degradations
 from server.observability.audit import audit_row
 from server.operations.base import Role
+from server.settings import settings
 from tests.unit import speaker_world as sw
+from tests.unit.claims_fake import memory_claims
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.code_fixtures import repo_config
 
@@ -183,7 +191,13 @@ class _TypedCH(KeptCH):
 async def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     """Ana's entry (Dec 3) and Ben's (Dec 5), Ana's drops in three documents (one of them
     in the mirror), and both erasures' ledger rows; an org admin calls."""
-    ch = _TypedCH(tmp_path, ddl("speaker_suppressions"), ddl("audit_log"), ddl("erasure_requests"))
+    ch = _TypedCH(
+        tmp_path,
+        ddl("speaker_suppressions"),
+        ddl("audit_log"),
+        ddl("erasure_requests"),
+        ddl("documents"),
+    )
     await ch.insert(
         store.TABLE,
         [
@@ -206,6 +220,7 @@ async def kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> KeptCH:
     )
     await ch.insert("loom.erasure_requests", [_ledger(ANA, [NS]), _ledger(BEN, [NS, "vault"])])
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
+    memory_claims(monkeypatch)  # a Remove's claim on the entry, without a lease table
     monkeypatch.setattr(auth_context, "current_auth", _auth)
 
     async def _hidden(org: str) -> list[str]:
@@ -362,7 +377,7 @@ async def test_a_scope_the_parser_refuses_serves_its_requester_to_an_org_admin_i
 ) -> None:
     """Fails when the requester of an erasure whose stored scope the parser refuses is
     served by the caller's role alone, or decided as one whose namespaces the parser reads:
-    as `saga_visible` serves such an erasure, an org-wide admin reads it through a view
+    as `saga_view` serves such an erasure, an org-wide admin reads it through a view
     that reaches every namespace it holds, or, when they cannot be read, through a view
     that hides nothing. An admin of a namespace it names reads it under no view. A cut view
     serves no requester, a parsable erasure's included, and marks the answer once."""
@@ -502,3 +517,146 @@ async def test_a_writes_content_test_reads_only_the_active_entries_that_erased_i
     assert await erased(at, "vault") == []
     await _remove(ANA_ENTRY, ANA_ENTRY)
     assert await erased(at) == [BEN_ENTRY]
+
+
+def _document(uri: str, *, deleted: bool = False) -> dict[str, Any]:
+    return {
+        "org": ORG,
+        "namespace": NS,
+        "source_uri": uri,
+        "content": "",
+        "version": 1,
+        "superseded_at": "2026-12-08 08:00:00" if deleted else None,
+    }
+
+
+async def test_the_list_counts_the_documents_an_entry_keeps_out_whole(kept: KeptCH) -> None:
+    """Each entry's added address is counted while the namespace stores no live document at
+    it: none, or a deleted one; once a live document is stored there it is not. A limited
+    entry says what it keeps out; neither answer names an address or its hash."""
+    out = {e.entry_id: e for e in (await _list()).entries}
+    assert out[ANA_ENTRY].documents_held_out == out[BEN_ENTRY].documents_held_out == 1
+    assert out[ANA_ENTRY].limited_to_added_rows is True
+    assert out[ANA_ENTRY].limited_line == keep_out.LIMITED_LINE
+    await kept.insert("loom.documents", [_document("gdrive://f/5", deleted=True)])
+    assert {e.documents_held_out for e in (await _list()).entries} == {1}
+    await kept.insert("loom.documents", [_document("gdrive://f/5") | {"version": 2}])
+    answered = await _list()
+    assert {e.documents_held_out for e in answered.entries} == {0}
+    assert address_sha256("gdrive://f/5") not in answered.model_dump_json()
+    assert "gdrive://f/5" not in answered.model_dump_json()
+
+
+async def test_a_document_the_label_condition_hides_counts_as_one_not_stored(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A live document at an entry's added address that carries a removal the caller does
+    not hold answers as an address that holds nothing, as Check a link answers it: the
+    count confirms no document the caller cannot read. Once the caller holds the removal,
+    the document is stored."""
+    removal = "vault#1:everyone"
+    unheld = {NS: (removal,)}
+
+    async def load(_org: str, targets: tuple[str, ...] | None) -> LabelScope:
+        return LabelScope(targets=targets, unheld=dict(unheld))
+
+    monkeypatch.setattr(label_scope, "_loader", load)
+    at = address_sha256("gdrive://f/5")
+    await kept.insert("loom.documents", [_document("gdrive://f/5") | {"reach_removed": [removal]}])
+    assert {e.documents_held_out for e in (await _list()).entries} == {1}
+    assert await document_state.stored_at(ORG, NS, [at]) == frozenset()
+    unheld.clear()
+    assert {e.documents_held_out for e in (await _list()).entries} == {0}
+    assert await document_state.stored_at(ORG, NS, [at]) == {at}
+
+
+async def test_a_held_out_count_that_cannot_be_read_leaves_the_entries_listed(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The count runs under its own short bound; one that fails or runs past it answers the
+    page without the count, noted in `degraded` and logged, so the entries and their Remove
+    stay."""
+    bounds: list[float] = []
+
+    async def stored_at(org: str, namespace: str, hashes: Any) -> frozenset[str]:
+        bounds.append(ch_core.class_timeout_s("read"))
+        raise TimeoutError
+
+    monkeypatch.setattr(document_state, "stored_at", stored_at)
+    degradations.begin()
+    out = await _list()
+    assert {e.entry_id: e.documents_held_out for e in out.entries} == {
+        ANA_ENTRY: None,
+        BEN_ENTRY: None,
+    }
+    assert bounds == [settings.erasure_held_out_read_s]
+    [note] = degradations.current()
+    assert note.startswith("erasure.suppressions_list: held_out_unread")
+    [logged] = [r for r in caplog.records if r.name == suppressions.__name__]
+    assert logged.levelname == "WARNING" and logged.exc_info is not None
+
+
+async def test_the_held_out_count_runs_beside_the_page_under_one_deadline(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The count is read while the page's other reads run, and one deadline covers all its
+    statements: a count still waiting past it answers None, noted, and what each entry kept
+    out is still read."""
+    counting = asyncio.Event()
+    dropped_counts = store.dropped_counts
+
+    async def dropped_once_the_count_runs(*args: Any) -> Any:
+        await asyncio.wait_for(counting.wait(), 5)  # a count read after these never sets it
+        return await dropped_counts(*args)
+
+    async def stored_at(org: str, namespace: str, hashes: Any) -> frozenset[str]:
+        counting.set()
+        await asyncio.sleep(60)
+        return frozenset()
+
+    monkeypatch.setattr(store, "dropped_counts", dropped_once_the_count_runs)
+    monkeypatch.setattr(document_state, "stored_at", stored_at)
+    monkeypatch.setattr(settings, "erasure_held_out_read_s", 0.05)
+    degradations.begin()
+    out = {e.entry_id: e for e in (await _list()).entries}
+    assert {e.documents_held_out for e in out.values()} == {None}
+    assert out[ANA_ENTRY].turns_dropped > 0
+    [note] = degradations.current()
+    assert note.startswith("erasure.suppressions_list: held_out_unread")
+
+
+async def test_letting_one_document_back_drops_its_hash_and_keeps_the_entry(
+    kept: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The entry's next version holds every column it held but the one address; the
+    document's content test no longer finds this entry, the other entry still holds it,
+    and the person's words stay out of the documents the entry keeps them out of."""
+
+    async def resolve_entry(org: str, namespace: str, given: str) -> source_locate.Resolved:
+        return source_locate.Resolved((("drive", "gdrive://f/5"),), "", ())
+
+    monkeypatch.setattr(source_locate, "resolve_entry", resolve_entry)
+    read = f"SELECT * FROM {store.TABLE} FINAL WHERE entry_id = {{id:String}}"
+    [before] = await kept.query_all(read, {"id": ANA_ENTRY})
+    link = "https://drive.example.com/f/5"
+    out = await suppressions.handle_erasure_suppressions_remove(
+        ErasureSuppressionsRemoveInput(
+            org=ORG, namespace=NS, entry_id=ANA_ENTRY, confirm=link, address=link
+        )
+    )
+    assert (out.removed, out.returns, out.address) == (True, suppressions.LET_BACK, "gdrive://f/5")
+    [row] = await kept.query_all(read, {"id": ANA_ENTRY})
+    assert (row["added_sha256"], row["state"]) == ([], "active")
+    unchanged = row.keys() - {"added_sha256", "version"}
+    assert {c: row[c] for c in unchanged} == {c: before[c] for c in unchanged}
+    at = address_sha256("gdrive://f/5")
+    held = await store.entries_erased_whole_at(ORG, NS, at, limit=10)
+    assert [r["entry_id"] for r in held] == [BEN_ENTRY]
+    # Asked again, the entry no longer keeps the address out.
+    with pytest.raises(ValidationError) as again:
+        await suppressions.handle_erasure_suppressions_remove(
+            ErasureSuppressionsRemoveInput(
+                org=ORG, namespace=NS, entry_id=ANA_ENTRY, confirm=link, address=link
+            )
+        )
+    assert again.value.to_detail()["reason"] == "address_not_kept_out"

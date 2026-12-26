@@ -70,6 +70,7 @@ async def handle_memory_brief(input: MemoryBriefInput) -> MemoryBriefOutput:
     brief = MemoryBriefOutput(
         query=input.query,
         answer=out.answer,
+        source_class=out.source_class if out.answer else "",
         abstained=bool(out.abstain),
         grounding=getattr(out, "grounding", "") or "",
         evidence=evidence,

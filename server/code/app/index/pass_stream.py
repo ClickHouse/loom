@@ -114,7 +114,11 @@ class CommitStream:
         from server.code.app.index import gitrepo
         from server.code.app.index.denylist import load_denylist
         from server.code.app.index.ingest import ingest_file, tombstone_file
-        from server.code.app.index.packs import build_pr_pack, estimate_tokens
+        from server.code.app.index.packs import (
+            build_pr_pack,
+            estimate_tokens,
+            tracker_on_loom_store,
+        )
         from server.code.store.index import build_row
         from server.embedding.embedder import get_embedder
         from server.observability.budget import namespace_over_cap
@@ -150,7 +154,11 @@ class CommitStream:
             "tombstone_file": tombstone_file,
             "embed_reuse_from": cfg.embed_reuse_from,
             "denylist": await load_denylist(cfg, self.head, gitrepo.show_file),
-            "build_brief": _brief_builder(cfg),
+            # A brief that reads a binding on Loom's store (its tracker, history and blame
+            # sections) answers its caller alone and is never stored: it is built on read
+            "build_brief": None
+            if await tracker_on_loom_store(cfg.org, cfg.namespace)
+            else _brief_builder(cfg),
         }
 
     async def step(self, clock: Any = None) -> bool | None:

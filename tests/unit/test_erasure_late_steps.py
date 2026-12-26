@@ -123,6 +123,37 @@ def test_query_history_registration_leaves_with_its_namespace(monkeypatch) -> No
 
 @pytest.mark.parametrize(
     ("namespace", "scope"),
+    [("a", "namespace = {ns:String}"), (["a", "b"], "namespace IN {ns:Array(String)}")],
+    ids=["one namespace", "a list"],
+)
+def test_composite_reads_leave_with_their_namespace(namespace: Any, scope: str) -> None:
+    """Every version of the namespace's composite reads is counted and deleted by the
+    namespace alone, whatever its state, with no FINAL, so an approved one serves no card
+    and no digest the audit log keeps can be approved again. Its place in the saga is in
+    `test_erasure_step_order.py` (`NS_TRACE`)."""
+    ch = _StubCH(count=2)
+    assert asyncio.run(ledger_steps.delete_composites_by_namespace("o", namespace, ch=ch)) == 2
+    assert _tables(ch) == ["loom.knowledge_composites"]
+    [(counted, _)] = ch.counts
+    [(sql, params)] = ch.commands
+    assert " DELETE" in sql
+    for statement in (counted, sql):
+        assert f"org = {{org:String}} AND {scope}" in statement
+        assert "state " not in statement and " FINAL" not in statement
+    assert (params["org"], params["ns"]) == ("o", namespace)
+
+
+def test_the_census_leaves_composite_reads_to_their_step() -> None:
+    """The table is the step's alone: the census does not count it, and
+    `NO_MEMORY_CONTENT` does not list it."""
+    assert erasure_census.STEP_ONLY_TABLES["knowledge_composites.delete"] == (
+        "loom.knowledge_composites",
+    )
+    assert "loom.knowledge_composites" not in erasure_census.NO_MEMORY_CONTENT
+
+
+@pytest.mark.parametrize(
+    ("namespace", "scope"),
     [
         ("a", "(namespace = {ns:String} OR from_namespace = {ns:String})"),
         (["a", "b"], "(namespace IN {ns:Array(String)} OR from_namespace IN {ns:Array(String)})"),
@@ -165,7 +196,7 @@ def test_copy_rules_leave_with_their_destination_and_with_their_source(
             ["loom.learnings_supporters", "loom.learnings_queue"],
         ),
         (ledger_steps.delete_namespace_guides_by_namespace, ["loom.namespace_guides"]),
-        (ledger_steps.delete_skills_by_namespace, ["loom.skills"]),
+        (ledger_steps.delete_skills_by_namespace, ["loom.skill_reviews", "loom.skills"]),
         (
             ledger_steps.delete_knowledge_suites_by_namespace,
             [
@@ -725,11 +756,13 @@ def test_the_sagas_run_every_late_step_in_the_scope_that_owns_it(
 
 
 @pytest.mark.parametrize("prefix", ["", "pg_"])
-def test_a_users_or_a_sessions_run_reads_step_moves_the_orgs_watermark_of_recorded_reads(
+def test_every_run_reads_step_moves_the_orgs_watermark_of_recorded_reads(
     monkeypatch: pytest.MonkeyPatch, prefix: str
 ) -> None:
     """A process remembers the reads it recorded, so it would skip a read whose row the
-    step deleted: each step moves the org's watermark, even when the delete found no row."""
+    step deleted: each step moves the org's watermark, even when the delete found no row.
+    A namespace's step does too: a read after its new incarnation stores a row this step
+    deletes, and a mirror or a shadow has no incarnation."""
     from server.core import grant_cache
     from server.memory.domain.run_reads import ERASED_KIND
 
@@ -746,12 +779,18 @@ def test_a_users_or_a_sessions_run_reads_step_moves_the_orgs_watermark_of_record
 
     monkeypatch.setattr(grant_cache, "changed", changed)
     monkeypatch.setattr(saga_steps, "folded_spellings", spellings)
-    for name in ("delete_run_reads_by_user", "delete_run_reads_by_session"):
-        monkeypatch.setattr(ledger_steps, name, none)
-        monkeypatch.setattr(steps_pg, f"delete_pg_{name.removeprefix('delete_')}", none)
+    for by in ("user", "session", "namespace"):
+        monkeypatch.setattr(ledger_steps, f"delete_run_reads_by_{by}", none)
+        monkeypatch.setattr(steps_pg, f"delete_pg_run_reads_by_{by}", none)
+    monkeypatch.setattr(steps_pg, "delete_pg_run_read_items_by_namespace", none)
     step = f"{prefix}run_reads.delete"
     by_user = dict(saga_steps._LATE_STEPS_USER)[step]
     by_session = dict(saga_steps.SESSION_STEPS)[step]
+    by_namespace = dict(saga_steps._LATE_STEPS_NS)
     asyncio.run(by_user("o", "alice"))
     asyncio.run(by_session("o", "team", "s1"))
-    assert moved == [("o", ERASED_KIND), ("o", ERASED_KIND)]
+    asyncio.run(by_namespace[step]("o", "team"))
+    assert moved == [("o", ERASED_KIND)] * 3
+    if prefix:
+        asyncio.run(by_namespace["pg_run_read_items.delete"]("o", ["team", "mirror"]))
+        assert moved == [("o", ERASED_KIND)] * 4

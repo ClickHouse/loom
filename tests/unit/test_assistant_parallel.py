@@ -20,7 +20,7 @@ from server.llm import agent as model
 from server.observability import provider_budget
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from tests.unit._assistant_script import ScriptedModel, Turn
+from tests.unit._assistant_script import ScriptedModel, Turn, unlabelled
 from tests.unit.clock_fake import ManualClock, idle_time
 
 ABSTAIN = "Nothing stored in Loom answers this."
@@ -119,7 +119,7 @@ def _answer(
     scripted = ScriptedModel([Turn(calls=calls), ABSTAIN])
     monkeypatch.setattr(runtime, "_afford", afford)
     monkeypatch.setattr(model, "model_for", lambda *_: scripted)
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
 
     async def scenario() -> Ran:
         loop = asyncio.get_running_loop()

@@ -1,9 +1,10 @@
 // A summary page built from two documents, marked when one of them changes, then rebuilt.
 // Run against a Loom with a model provider:  LOOM_BASE_URL=… LOOM_API_KEY=… node index.mjs
-import { Datapack, LoomError } from "@clickhouse/loom";
+import { Datapack } from "@clickhouse/loom";
 
 const org = process.env.LOOM_ORG ?? "dev";
-const namespace = process.env.LOOM_NAMESPACE ?? `ts-example-${Math.random().toString(16).slice(2, 8)}`;
+const named = process.env.LOOM_NAMESPACE || undefined;
+const namespace = named ?? `ts-example-${Math.random().toString(16).slice(2, 8)}`;
 const pack = new Datapack(org, namespace, { consumer: "ts-example" }); // LOOM_BASE_URL / LOOM_API_KEY from env
 const bot = pack.agent("docs-assistant");
 
@@ -40,11 +41,12 @@ async function build(expectedRevision) {
   });
 }
 
-await pack.client
-  .callRaw("namespace.register", { org, namespace, owner_email: "example@loom.test", kind: "bench" })
-  .catch((e) => {
-    if (!(e instanceof LoomError)) throw e;
-  });
+// Register the example's new namespace. A namespace LOOM_NAMESPACE names exists already:
+// registering it would write "" over its owner. "" registers no owner, which a server
+// that requires a token accepts.
+if (named === undefined) {
+  await pack.client.callRaw("namespace.register", { org, namespace, owner_email: "", kind: "bench" });
+}
 
 try {
   for (const [uri, [title, content]] of Object.entries(sources)) await bot.call("knowledge.add", { source_uri: uri, title, content });

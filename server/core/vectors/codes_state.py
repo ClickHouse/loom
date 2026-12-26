@@ -45,6 +45,7 @@ from typing import Any
 from server.core.ch_names import database
 from server.core.schema.vector_codec_ddl import (
     CODEC_SETTINGS_SQL,
+    CODED_BEFORE,
     CODED_TABLES,
     CodecSettings,
     codec_width,
@@ -118,10 +119,12 @@ def _table(column: str) -> str:
 
 
 def written_by_served_model(table: str) -> bool:
-    """One of Loom's own coded tables that no label routes elsewhere: the served
-    model writes it, and a model change rebuilds it at the new width."""
+    """One of Loom's own coded tables, or one an earlier install coded
+    (`CODED_BEFORE`), that no label routes elsewhere: the served model writes it, and a
+    model change rebuilds it at the new width."""
     table = _qualify(table)
-    return table.split(".", 1)[1] in CODED_TABLES and not vector_dim_for_table(table)
+    name = table.split(".", 1)[1]
+    return (name in CODED_TABLES or name in CODED_BEFORE) and not vector_dim_for_table(table)
 
 
 def stored_width(table: str, column: str) -> int | None:

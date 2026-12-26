@@ -210,11 +210,12 @@ async def active_spec(reg: Registration) -> Spec | None:
 def serving_state(
     reg: Registration | SourceRow, now: datetime
 ) -> tuple[ServingState, datetime | None]:
-    """Whether `reg` answers at `now`, and until when its last passing check stands
-    (`check_expires_at`: that check plus `live_registration_check_max_age_s`; None with no
-    passing check). A pending or refused registration reads its check state, any state
-    this build does not know reads refused, and a ready one past its check's age, or with
-    no passing check, reads `stale`."""
+    """Whether `reg`'s checks let it answer at `now`, and until when its last passing check
+    stands (`check_expires_at`: that check plus `live_registration_check_max_age_s`; None
+    with no passing check). A pending or refused registration reads its check state, any
+    state this build does not know reads refused, and a ready one past its check's age, or
+    with no passing check, reads `stale`. One held for its tier
+    (`registration_tiers.held`) answers nothing, whatever this reads."""
     if isinstance(reg, SourceRow):
         state, passed = reg.check_state, instant(reg.check_ok_at)
     else:
@@ -291,12 +292,20 @@ def invalidate(org: str, namespace: str, name: str) -> None:
 
 
 @asynccontextmanager
-async def writing(org: str, namespace: str, *, wait_s: float = 0.0) -> AsyncIterator[None]:
-    """Hold the claim that orders every write of the namespace's registrations. An
-    admin's write refuses at once while another holds it; a worker's write waits up to
-    `WRITE_WAIT_S`, since the namespace's registrations share the claim."""
+async def writing(
+    org: str, namespace: str, *, wait_s: float = 0.0, settle_writes: bool = False
+) -> AsyncIterator[None]:
+    """Hold the claim that orders every write of the namespace's registrations, and each
+    entity kind's live binding to one of their operations. An admin's write refuses at
+    once while another holds it; a worker's write waits up to `WRITE_WAIT_S`, since the
+    namespace's registrations share the claim. `settle_writes`, for a write the next
+    holder's check must not miss: an insert the server has not answered keeps the claim
+    until it can no longer land (`leases.holding`)."""
     async with leases.holding(
-        f"live.sources/{org}/{namespace}", ttl_s=_CLAIM_TTL_S, wait_s=wait_s
+        f"live.sources/{org}/{namespace}",
+        ttl_s=_CLAIM_TTL_S,
+        wait_s=wait_s,
+        settle_writes=settle_writes,
     ) as held:
         if not held:
             raise OverloadedError("live sources are being changed", retry_after_s=1)

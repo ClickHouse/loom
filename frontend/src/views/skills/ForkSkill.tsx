@@ -28,6 +28,7 @@ import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { isSelectableNamespace } from "../../lib/namespace";
 import { roleOnNamespace, useNamespaceRoleRead, type NamespaceRoleRead } from "../../lib/namespaceRole";
 import { NOTE_ON_FORK } from "../../lib/skillWords";
+import { pickNamespace } from "../../lib/pickNamespace";
 import { useIdentity, useStore } from "../../lib/state";
 import { inline } from "../assistant/AnswerText";
 import { checkNote, NoteField } from "./NoteField";
@@ -73,8 +74,9 @@ export function forkReason(
   whoami: WhoAmI | null,
   targets: string[],
 ): string | null {
-  if (skill.kind === "builtin") return "A built-in skill is not forked: add a skill of your own beside it.";
-  if (skill.state !== "published") return "Only a published skill is forked.";
+  if (skill.kind === "builtin") return "Built-in skills are already available across namespaces.";
+  if (skill.state !== "published")
+    return "Only published skills can be copied here. For a draft, switch namespaces and import its folder.";
   if (!whoami || read.loading) return "Your namespaces are still loading.";
   if (read.rows === null) return "Your namespaces could not be read. Reload the page.";
   if (targets.length === 0) return "You write no other namespace.";
@@ -192,7 +194,7 @@ export function ForkSkillDialog({
   const nothing = `Nothing to fork: ${target}/${name} already holds this text and records this original.`;
 
   const reason = !target
-    ? "Pick the namespace to fork into."
+    ? "Choose a destination namespace."
     : source === null
       ? "Still reading the original."
       : "missing" in source
@@ -227,9 +229,12 @@ export function ForkSkillDialog({
       } else if (!answer.written) {
         setOutcome({ kind: "nothing" });
       } else {
-        const line = draftSavedLine(`Forked ${name} into ${target} as a draft`, answer, target);
+        const line = draftSavedLine(`Copied ${name} into ${target} as a draft`, answer, target);
         toast(line, "ok", { durationMs: errorToastMs(line) });
-        if (!fixed) navigate("skills", { query: { skill: `${target}/${name}`, revision: String(answer.revision) } });
+        if (!fixed) {
+          if (target !== identity.namespace) pickNamespace(target);
+          navigate("skills", { query: { skill: `${target}/${name}`, revision: String(answer.revision) } });
+        }
         onClose(true, false);
       }
     } catch (e) {
@@ -245,18 +250,17 @@ export function ForkSkillDialog({
       onOpenChange={(o) => {
         if (!o && !busy) onClose(false, moved || behind);
       }}
-      title={`Fork ${name} to another namespace`}
+      title={`Copy ${name} to another namespace`}
       className="w-full max-w-[560px]"
     >
       <div className="space-y-3 text-sm">
         <p className="m-0 wrap-anywhere">
-          A fork is a copy of the published text of{" "}
+          Copy the published files of{" "}
           <span className="font-mono">
             {from}/{name}
-          </span>
-          , saved as a draft in{" "}
-          {fixed ? <span className="font-mono">{fixed.namespace}</span> : "the namespace you pick"}. It records where it
-          came from.
+          </span>{" "}
+          as a draft in {fixed ? <span className="font-mono">{fixed.namespace}</span> : "the namespace you pick"}. The
+          original stays in place. Later changes are separate.
         </p>
         {source === null && <Loading label="Reading the original" layout="inline" />}
         {source && "missing" in source && <Alert role="status" state="info" text={NO_REVISION} />}
@@ -282,7 +286,7 @@ export function ForkSkillDialog({
             // An answer in flight is about the namespace it was sent to.
             disabled={busy}
             placeholder="Select a namespace…"
-            triggerProps={{ "aria-label": "Namespace to fork into" }}
+            triggerProps={{ "aria-label": "Destination namespace" }}
           >
             {targets.map((t) => (
               <Select.Item key={t} value={t}>
@@ -310,12 +314,12 @@ export function ForkSkillDialog({
             {behind && !records && (
               <p className="m-0 wrap-anywhere">
                 {target}/{name} {shown ? `is at revision ${shown} now` : "holds no revision now"}, and its page showed
-                revision {expected}. A fork made from revision {expected} saves nothing.
+                revision {expected}. A copy made from revision {expected} saves nothing.
               </p>
             )}
             {forked && latest && !sameText && !behind && (
               <p className="m-0 wrap-anywhere">
-                {target} already holds {name}: the fork becomes its next draft and replaces{" "}
+                {target} already holds {name}: the copy becomes its next draft and replaces{" "}
                 {lowerFirst(revisionLine(shown, latest.author ?? "", savedAt(latest, shown)))}. Lines {target} added are
                 removed; add them back in the draft before review.
               </p>
@@ -353,9 +357,9 @@ export function ForkSkillDialog({
                 {outcome.kind === "conflict" &&
                   `${target}/${name} ${
                     outcome.now ? `is at revision ${outcome.now} now` : "holds no revision now"
-                  }, and this fork was made from revision ${outcome.sent}. Nothing was saved.`}
+                  }, and this copy was made from revision ${outcome.sent}. Nothing was saved.`}
                 {outcome.kind === "refused" &&
-                  `The fork was not saved. ${outcome.refusals.map((r) => r.message).join(" ")}`}
+                  `The copy was not saved. ${outcome.refusals.map((r) => r.message).join(" ")}`}
                 {outcome.kind === "nothing" && nothing}
                 {outcome.kind === "error" && inline(humanizeError(outcome.error))}
               </span>
@@ -369,7 +373,7 @@ export function ForkSkillDialog({
         </Button>
         <Unavailable reason={reason}>
           <BusyButton type="primary" htmlType="button" busy={busy} onClick={() => void send()}>
-            Fork
+            Copy
           </BusyButton>
         </Unavailable>
       </ModalFooter>
@@ -399,7 +403,7 @@ export function ForkSkillButton({
     <>
       <Unavailable reason={reason}>
         <Button type="secondary" htmlType="button" iconLeft="share-network" onClick={() => setOpen(true)}>
-          Fork to another namespace…
+          Copy to namespace…
         </Button>
       </Unavailable>
       {open && <ForkSkillDialog original={original} onClose={() => setOpen(false)} />}

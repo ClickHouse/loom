@@ -111,18 +111,21 @@ class ConversationAppendOutput(BaseModel):
     # Server time of this call; the message's timestamp when it was written.
     ts: datetime
     # False when recording is off, a new import is older than the namespace's retention,
-    # or the turn was deleted, before this call or while it ran.
+    # or the turn was deleted before this call or, for an import, while it ran.
     stored: bool = True
     # "" (written), "duplicate" (this msg_id already landed and is live; stored=True),
     # "logging_disabled" or "deleted" (stored=False).
     reason: Literal["", "duplicate", "logging_disabled", "deleted"] = ""
-    # True when the turn holds a search vector after this call (written now, or already
-    # there on a duplicate); false when it is not stored or has none.
+    # True when the turn holds a search vector after this call: an import's, written now, or
+    # one already there on a duplicate; false when it is not stored or has none yet.
     indexed: bool = False
-    # "embed_failed": no vector under the current embedder (the embed raised or did not
-    # finish; a re-sent conversation.import within retention embeds it); "high_sensitivity"
-    # or "role" (system or tool turn): never embedded; "" otherwise.
-    not_indexed: Literal["", "embed_failed", "high_sensitivity", "role"] = ""
+    # "pending": an appended turn's vector is built after this answer, and conversation
+    # search finds the turn by meaning once it lands (a turn left without one is embedded by
+    # a worker); "embed_failed": no vector under the current embedder (the embed raised, the
+    # org's model calls are switched off, the turn holds another model's vector, or the
+    # worker no longer reaches it; a re-sent conversation.import within retention embeds
+    # it); "high_sensitivity" or "role" (system or tool turn): never embedded; "" otherwise.
+    not_indexed: Literal["", "pending", "embed_failed", "high_sensitivity", "role"] = ""
 
 
 class ConversationSaveMessageInput(BaseModel):
@@ -505,6 +508,9 @@ class ConversationGetOutput(AudienceEcho):
     # Whether the caller may delete this session with `conversation.delete`: an admin of
     # the namespace, or every row of the session is the caller's. The delete checks again.
     deletable: bool = False
+    # Private, on a `ref` read: the namespace records conversations, so every reader of the
+    # namespace may read the turns; elsewhere only the session's writers may.
+    _recorded: bool = False
 
 
 class ConversationListInput(ReplyResume, PerItemInput, AudienceInput):
@@ -657,6 +663,9 @@ class _ConversationHit(BaseModel):
     # Whether the caller may delete this hit's session with `conversation.delete`: an admin
     # of its namespace, or every row of the session is the caller's. The delete checks again.
     deletable: bool = False
+    # Private: the hit's namespace records conversations, so every reader of the namespace
+    # may read the turn; elsewhere only the session's writers may (`session_reach`).
+    _recorded: bool = False
 
 
 class ConversationSearchOutput(AudienceEcho):

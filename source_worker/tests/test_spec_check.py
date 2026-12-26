@@ -370,13 +370,80 @@ def test_a_profile_is_checked_by_its_format_and_its_reader() -> None:
 
     unknown = {**_SITEMAP, "reader": "pages"}
     (finding,) = _profile_findings(unknown)
-    assert finding == Finding("$.reader", "this worker runs the readers sitemap, table", "invalid")
+    runs = "this worker runs the readers http_mapped, mcp_mapped, sitemap, table"
+    assert finding == Finding("$.reader", runs, "invalid")
     extra = {**_SITEMAP, "sitemap_paths": ["/sitemap.xml"]}
     del extra["max_pages"]
     assert [f.line() for f in _profile_findings(extra)] == [
         "$.max_pages: Field required (missing)",
         "$.sitemap_paths: Extra inputs are not permitted (invalid)",
     ]
+
+
+def test_a_mapped_profiles_mapping_is_checked_as_a_mapping_file() -> None:
+    """Fails when a finding in the mapping a mapped profile holds is not named at its key
+    under `$.mapping`, when the finding of one call hides another's, when a budget
+    refusal loses its key path, when the profile reads the mapping's free text or its
+    field profile as a credential and misses one written in a request, when a reader
+    written as a list stops the check, or when a `conformance` block inside the mapping,
+    which a service never qualifies, passes."""
+    profile = {"reader": "http_mapped", "origin": "https://pages.example.com"}
+    assert _profile_findings({**profile, "mapping": _mapping()}) == []
+    claiming = {**profile, "mapping": _mapping(conformance={"words": ["listing"]})}
+    claims = "a mapped profile claims its words at $.conformance, not in its mapping"
+    assert _profile_findings(claiming) == [Finding("$", claims, "invalid")]
+    # A reader that is no name is the profile's own finding, not a stop of the check.
+    listed = {**profile, "reader": ["http_mapped"], "mapping": _mapping()}
+    assert _profile_findings(listed) == [
+        Finding("$.reader", "a profile names its reader", "invalid")
+    ]
+    held = _mapping()
+    held["fetch"]["http"]["retry"] = 2
+    del held["list"]["complete"]
+    assert [f.line() for f in _profile_findings({**profile, "mapping": held})] == [
+        "$.mapping.fetch.http.retry: Extra inputs are not permitted (invalid)",
+        "$.mapping.list.complete: Field required (missing)",
+    ]
+    held = _mapping()
+    held["fetch"]["text_path"] = "$..body"
+    assert _profile_findings({**profile, "mapping": held}) == [
+        Finding("$.mapping.fetch.text_path", BUDGET["expressions"], "budget:expressions")
+    ]
+    held = _mapping(
+        error_states=[
+            {
+                "matcher": {"is_error": True, "text_prefix": "Bearer token expired"},
+                "state": "needs_reconnect",
+            }
+        ],
+        fields={
+            "keep": ["id", "title", "body", "url", "updated_at", "user"],
+            "redact": {"user.api_key": "drop"},
+        },
+    )
+    assert _profile_findings({**profile, "mapping": held}) == []
+    held["fetch"]["http"]["headers"] = {"X-Api-Key": _CANARY}
+    (finding,) = _profile_findings({**profile, "mapping": held})
+    assert (finding.path, finding.code) == (
+        "$.mapping.fetch.http.headers.X-Api-Key",
+        "credential_inline",
+    )
+
+
+def test_a_mapping_whose_calls_mix_the_transports_is_refused() -> None:
+    """Fails when a mapping whose listing calls a tool and whose fetch is an HTTP request
+    passes the checks: no reader runs it, and a host would leave it out after an
+    operator approved and mounted it."""
+    mixed = _mapping()
+    del mixed["list"]["http"]
+    cursor = {"token": {"$value": "cursor"}}
+    mixed["list"].update(
+        tool="list", definition_sha256="0" * 64, arguments=cursor, changed_since=False
+    )
+    mixes = "every call of a mapping is a tool call, or every one an HTTP request"
+    assert _mapping_findings(mixed) == [Finding("$", mixes, "invalid")]
+    profile = {"reader": "http_mapped", "origin": "https://pages.example.com", "mapping": mixed}
+    assert _profile_findings(profile) == [Finding("$.mapping", mixes, "invalid")]
 
 
 def test_a_field_profile_is_checked_as_the_worker_loads_it(
@@ -485,6 +552,38 @@ def test_a_key_a_field_profile_does_not_have_is_named_by_its_object(
     out, err = capsys.readouterr()
     assert out == f"{path}: $.fields: {refused} (invalid)\n"
     assert _CANARY not in out + err
+
+
+def test_a_table_profile_that_breaks_its_contract_is_named_by_the_rule() -> None:
+    """Fails when a table profile that breaks its contract is not one finding with the
+    rule's code at the key the rule refuses, whether the rule reads the profile's own
+    keys or its columns, or at `$` for a rule over several keys."""
+    table = json.loads((_FIXTURES / "conformance_table" / "meets" / "spec.json").read_text())
+    profile = table["profile"]
+    assert _profile_findings({**profile, "deletion_mode": "feed"}) == [
+        Finding("$.deletion_mode", "deletion_mode feed is reserved", "deletion_mode_reserved")
+    ]
+    assert _profile_findings({**profile, "deletion_mode": "column"}) == [
+        Finding(
+            "$.columns.deleted",
+            "deletion_mode column maps a deleted column",
+            "deleted_column_missing",
+        )
+    ]
+    for key, where, code in (
+        ("contract", "$.contract", "contract_missing"),
+        ("access", "$.access", "access_mode_missing"),
+    ):
+        unmarked = {name: value for name, value in profile.items() if name != key}
+        assert [(f.path, f.code) for f in _profile_findings(unmarked)] == [(where, code)]
+    columns = {**profile["columns"], "acl_emails": "acl_emails"}
+    assert [(f.path, f.code) for f in _profile_findings({**profile, "columns": columns})] == [
+        ("$", "acl_columns_present")
+    ]
+    lagged = {**profile, "permission_lag_s": 3600}
+    assert [(f.path, f.code) for f in _profile_findings(lagged)] == [
+        ("$.permission_lag_s", "permission_lag_present")
+    ]
 
 
 def test_a_profiles_conformance_block_is_checked_by_its_keys() -> None:

@@ -1,16 +1,18 @@
 """What an assistant answer is doing, as steps a person follows: one per tool call, plus
 the host's own steps, each with a phase and a one-line label. A label is built only from
-catalogue source names a search resolved, the title of the document a read returned and
-fixed words per op and per corpus, never from the model's text or a result's body. A
-query's step also shows the statement it ran, never its rows. Pure: authenticated calls
-and receipts belong to the app layer (docs/architecture/assistant.md#steps)."""
+catalogue source names a search resolved, the title of the document a read returned, the
+titles of the approved operations a live request ran and fixed words per op and per
+corpus, never from the model's text or a result's body. A query's step also shows the
+statement it ran, never its rows. Pure: authenticated calls and receipts belong to the app
+layer (docs/architecture/assistant.md#steps)."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final, Literal
 
+from server.assistant.domain import live_cites
 from server.assistant.domain.citations import query_statement
 from server.assistant.domain.searched import page_handle, skips_documents
 
@@ -77,6 +79,7 @@ PHASE_BY_OP: Final[Mapping[str, Phase]] = {
     "memory.aggregate": "counting",
     "insights.query": "counting",
     "knowledge.query": "counting",
+    "live.query": "querying",
 }
 
 # The fixed words of each op's step, for a call whose label names nothing it read.
@@ -118,6 +121,7 @@ LABEL_BY_OP: Final[Mapping[str, str]] = {
     "memory.aggregate": "Counting memories",
     "insights.query": "Running a SQL query",
     "knowledge.query": "Counting documents",
+    "live.query": "Running a live operation",
 }
 
 # A failed step's words: its phase alone, never what it asked for.
@@ -184,14 +188,33 @@ def declaration_step(op: str, *, ok: bool, duration_ms: int) -> Step:
     return Step(op, ok, "model_tool", duration_ms, "charting", label)
 
 
+def unnamed(step: Step) -> Step:
+    """`step` naming nothing it read, as an answer held for the outbound screen shows it:
+    a step that ran an op labelled with the op's fixed words, and no statement. A host
+    step and a failed one name nothing already."""
+    if step.ok and step.op in LABEL_BY_OP:
+        return replace(step, label=LABEL_BY_OP[step.op], statement=None)
+    return replace(step, statement=None)
+
+
 def _label(op: str, arguments: Mapping[str, Any], result: Mapping[str, Any]) -> str:
     if skips_documents(op, arguments) and (corpora := _corpora(arguments["sections"])):
         return _fit("Searching ", corpora)
     if op in _SOURCE_NAMED_OPS and (names := _source_names(arguments)):
         return _fit("Searching ", names)
-    if op == "knowledge.get" and (title := _clean(result.get("title"))):
+    if op == "knowledge.get" and (title := clean(result.get("title"))):
         return _fit("Reading ", [title])
+    if op == live_cites.LIVE_OP and (titles := _call_titles(result)):
+        return _fit("Running ", titles)
     return LABEL_BY_OP[op]
+
+
+def _call_titles(result: Mapping[str, Any]) -> list[str]:
+    """The `title` of each call of a live result, in order and each once: the title of
+    its approved operation, which the host added (`live_cites.annotate`); [] when a call
+    has none, so a label never names some calls and hides the rest."""
+    titles = [clean(call.get("title")) for call in live_cites.calls(result)]
+    return list(dict.fromkeys(titles)) if titles and all(titles) else []
 
 
 def _source_names(arguments: Mapping[str, Any]) -> list[str]:
@@ -200,7 +223,7 @@ def _source_names(arguments: Mapping[str, Any]) -> list[str]:
     raw = arguments.get("sources")
     if not isinstance(raw, list) or page_handle(arguments):
         return []
-    return list(dict.fromkeys(name for s in raw if (name := _clean(s))))
+    return list(dict.fromkeys(name for s in raw if (name := clean(s))))
 
 
 def _corpora(sections: list[object]) -> list[str]:
@@ -209,7 +232,7 @@ def _corpora(sections: list[object]) -> list[str]:
     return list(dict.fromkeys(_CORPUS_WORDS[s] for s in named))
 
 
-def _clean(value: object) -> str:
+def clean(value: object) -> str:
     """`value` as one line of printable text: every run of whitespace one space, any other
     unprintable character (a control or format character) dropped; "" for a non-string."""
     if not isinstance(value, str):

@@ -61,6 +61,7 @@ describe("guardedWrite", () => {
     expect(writerLabel("process:sa:reporter-a1b2c3")).toBe("sa:reporter-a1b2c3 (agent)");
     expect(writerLabel("worker:knowledge-source-sync")).toBe("a document source's sync");
     expect(writerLabel("worker:code-repo-documents")).toBe("the code index, from a repository's Markdown file");
+    expect(writerLabel("worker:live-schema-cards")).toBe("a live source's schema cards");
     expect(writerLabel("worker:structured-profile")).toBe("Loom (structured-profile)");
     expect(writerLabel("")).toBe("");
   });

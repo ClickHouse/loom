@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Request } from "@playwright/test";
 import { violations } from "./axe";
-import { installApi, NAMESPACE } from "./fixtures";
+import { installApi, NAMESPACE, namespaceInfo, posted } from "./fixtures";
 
 // The Ask AI panel's chat, opened from its launcher, against a fake chat route: the answer
 // arrives as the server-sent chunks `POST /v1/assistant/chat/completions` streams (OpenAI's
@@ -8,7 +8,8 @@ import { installApi, NAMESPACE } from "./fixtures";
 // envelope. The answer carries every Markdown form the chat draws, a table wider than a
 // phone, HTML and an image that must stay text, and citations, each drawn as its number;
 // the checked ones follow in its Sources, led by the same numbers, from the stream's last
-// `loom.citations` event.
+// `loom.citations` event, which also says what the answer read. The namespace has no
+// default answer set, so each question names none besides it.
 
 const SCREENSHOT = process.env.ASSISTANT_CHAT_SCREENSHOT;
 
@@ -55,27 +56,69 @@ const CITATIONS = [
   },
 ];
 
-/** The answer as the route streams it: a few chunks, usage, its checked citations, then the end. */
-function streamed(text: string): string {
+/** A bar chart over a query result the answer ran, as a `loom.chart` event carries one. */
+const CHART = {
+  title: "Invoices by month",
+  mark: "bar",
+  x: "month",
+  y: "invoices",
+  color: null,
+  receipt: "sha256:ab12/40",
+  points: 3,
+  lower_bound: false,
+  spec: {
+    $schema: "https://vega.github.io/schema/vega-lite/v5.json",
+    title: "Invoices by month",
+    data: {
+      values: [
+        { x: "2026-01", y: 120 },
+        { x: "2026-02", y: 95 },
+        { x: "2026-03", y: 140 },
+      ],
+    },
+    mark: { type: "bar" },
+    encoding: {
+      x: { field: "x", type: "ordinal", sort: null, title: "month" },
+      y: { field: "y", type: "quantitative", title: "invoices" },
+    },
+  },
+};
+
+/** The answer as the route streams it: a few chunks, usage, its charts, its checked citations,
+ *  then the end. */
+function streamed(text: string, charts: object[] = []): string {
   const pieces = text.match(/[\s\S]{1,40}/g) ?? [];
   const events = pieces.map((p) => ({ id: "chatcmpl-1", choices: [{ index: 0, delta: { content: p } }] }));
   events.push({ id: "chatcmpl-1", choices: [], usage: { prompt_tokens: 900, completion_tokens: 120 } } as never);
-  events.push({ object: "loom.citations", id: "chatcmpl-1", choices: [], citations: CITATIONS } as never);
+  for (const chart of charts) events.push({ object: "loom.chart", id: "chatcmpl-1", choices: [], chart } as never);
+  events.push({
+    object: "loom.citations",
+    id: "chatcmpl-1",
+    choices: [],
+    citations: CITATIONS,
+    namespaces_read: [NAMESPACE],
+    namespaces_unread_count: 0,
+  } as never);
   return `${events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("")}data: [DONE]\n\n`;
 }
 
-/** A page with the panel open on an empty chat: readiness reports the assistant ready, and
- *  the Ask AI button opens it. */
+/** A page with the panel open on an empty chat: readiness reports the assistant ready, the
+ *  Ask AI button opens it, and its Reads chip has read the namespace's settings, so a
+ *  question names the set the chip shows. */
 async function openChat(page: Page) {
   await installApi(page);
   await page.route("**/v1/health/ready", (r) =>
     r.fulfill({ status: 200, json: { ready: true, checks: { assistant: { ok: true, required: false } } } }),
+  );
+  await page.route("**/v1/namespace.get", (route) =>
+    route.fulfill({ json: namespaceInfo(String(posted(route).namespace)) }),
   );
   await page.goto("/memories");
   await expect(page.locator("main h1").first()).toBeVisible();
   await expect(launcher(page)).toBeVisible();
   await launcher(page).click();
   await expect(page.getByRole("textbox", { name: "Question" })).toBeFocused();
+  await expect(panel(page).getByRole("button", { name: /^Reads:/ })).toHaveText(`Reads: ${NAMESPACE}`);
 }
 
 const launcher = (page: Page) => page.locator('[data-focus-key="assistant-launcher"]');
@@ -116,6 +159,7 @@ for (const width of [1400, 375]) {
       expect(request.postDataJSON()).toEqual({
         stream: true,
         messages: [{ role: "user", content: `${ON_MEMORIES}How does billing run?` }],
+        loom: { namespaces: [] },
       });
 
       await expect(chat.locator("strong", { hasText: "Billing" })).toBeVisible();
@@ -149,6 +193,30 @@ for (const width of [1400, 375]) {
       expect(await violations(page)).toEqual([]);
       if (SCREENSHOT && width === 1400) await panel(page).screenshot({ path: SCREENSHOT });
     });
+
+    test("an answer's chart draws its text at 10 px or more", async ({ page }) => {
+      await openChat(page);
+      await page.route("**/v1/assistant/chat/completions", (r) =>
+        r.fulfill({
+          status: 200,
+          contentType: "text/event-stream",
+          body: streamed("Invoices rose in March.", [CHART]),
+        }),
+      );
+      await ask(page, "How many invoices a month?");
+      const figure = conversation(page).getByRole("figure");
+      await expect(figure.getByRole("img", { name: "Bar chart of invoices by month, 3 points." })).toBeVisible();
+      // The size each label is drawn at on the page: its font size times the drawing's scale.
+      const sizes = await figure
+        .locator("svg text")
+        .evaluateAll((texts) =>
+          texts.map(
+            (t) => parseFloat(getComputedStyle(t).fontSize) * ((t as SVGGraphicsElement).getScreenCTM()?.a ?? 0),
+          ),
+        );
+      expect(sizes.length).toBeGreaterThan(0);
+      expect(Math.min(...sizes)).toBeGreaterThanOrEqual(10);
+    });
   });
 }
 
@@ -171,6 +239,7 @@ test("each turn sends the whole conversation", async ({ page }) => {
       { role: "assistant", content: "Answer 1.", speaker: "assistant" },
       { role: "user", content: `${ON_MEMORIES}Since when?` },
     ],
+    loom: { namespaces: [] },
   });
 });
 

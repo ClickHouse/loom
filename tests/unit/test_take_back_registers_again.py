@@ -31,6 +31,7 @@ KEPT = {
     "retention_lengthened_at": LATER - timedelta(days=9),
     "review_policy": "on",
     "memory_protection": "people",
+    "writer_proposals": "required",
     "clean_up_auto": "misleading",
     "daily_cost_cap_usd": 5.0,
     "daily_user_cost_cap_usd": 1.0,

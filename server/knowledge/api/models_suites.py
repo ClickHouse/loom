@@ -333,9 +333,10 @@ class KnowledgeSuitesSubmitResultsInput(BaseModel):
     # One entry for every case of the revision, each case once.
     outcomes: list[SuiteCaseOutcome] = Field(min_length=1, max_length=200)
     # What produced the outcomes, at most 16 pairs: a key of 1 to 32 lower-case letters,
-    # digits and `_`, a value of at most 128 characters. `model` is required; `grader`,
-    # `trials` and `candidate_read` are the other documented keys. The audit log records
-    # the keys, never a value.
+    # digits and `_`, a value of at most 128 characters. `model` is required. `grader`,
+    # `trials`, `candidate_read`, `tier` (`ci` or `release`) and `judge` (the judge
+    # fingerprint, required when `tier` is `release`) are the other documented keys. The
+    # audit log records the keys, never a value.
     config: dict[str, str] = Field(max_length=16, fail_fast=True)
 
     @model_validator(mode="after")

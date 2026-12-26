@@ -43,6 +43,11 @@ const FILE_LABELS: Record<Section | "reads", string> = {
   reads_summary: "Read receipts, summarized by day",
   reads: "Read receipts, one per line",
   erasures: "Erasures",
+  grants: "Grants",
+  bots: "Bots and delegations",
+  credentials: "Credentials",
+  governance: "Sources, retention and legal holds",
+  residency: "Where the data is kept",
   canaries: "Security canary checks",
 };
 

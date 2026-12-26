@@ -12,6 +12,8 @@ export const DIAGRAM_CAUSE_WORDS: Record<string, string> = {
   external_calls: "calls into code outside the index are not drawn",
   ctor_edges_absent: "constructor calls are not recorded",
   scip_stale_files: "compiler data is older than some files",
+  repair_pending: "files that depend on a changed file may still have old links",
+  repair_state_unread: "whether links still need repair could not be checked",
   truncated: "cut to fit",
   contract_match: "edges between repositories come from matched contracts",
   cross_repo_not_searched: "other repositories of a group were not searched",

@@ -19,7 +19,6 @@ from server.core import label_scope, pg
 from server.core.ch import get_client, statement_timeout, stops_when_cut
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import as_valid_unicode, hash_text
-from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.read_envelope import current_budget
 from server.core.repo_base import query_all_sliced
 from server.core.request_work import note_document_section
@@ -45,7 +44,7 @@ from server.memory.app.decision_trust import (
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.instruction_hide import drop_stated_rows, present_refs
 from server.memory.app.read_receipts import note_selected
-from server.memory.app.search import user_contradicted
+from server.memory.app.search import dispute_mark, user_contradicted
 from server.memory.app.serve_line import (
     current_serve_line,
     drop_out_of_line,
@@ -55,6 +54,7 @@ from server.memory.app.serve_line import (
 from server.memory.app.upstream import RowRef, row_flags
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import (
+    check_flags,
     code_change,
     fact_scope,
     fix_record,
@@ -65,8 +65,14 @@ from server.memory.domain import (
     served_label,
     session_change,
 )
-from server.memory.domain.check_flags import check_lines
-from server.memory.domain.context_layout import author_label
+from server.memory.domain.context_layout import (
+    DisputeItem,
+    ListedDispute,
+    author_label,
+    dispute_item_line,
+    dispute_of,
+    listed_disputes,
+)
 from server.memory.domain.decision_schema import (
     CONSTRAINT_TAG,
     DECISION_TAG,
@@ -78,11 +84,12 @@ from server.memory.domain.decision_schema import (
 from server.memory.domain.fact_scope import ServeLine
 from server.memory.domain.files import names_file
 from server.memory.domain.memory_types import KEY_IDENTIFIED_TYPES
+from server.memory.domain.provenance import copied_of, fenced_class
 from server.memory.domain.request_repo import current_request_client
 from server.memory.domain.trust import row_verification
 from server.memory.domain.use_guidance import guidance_for_row
 from server.memory.store import reads as memory_reads
-from server.memory.store.sql import FILE_LISTING_VISIBLE
+from server.memory.store.sql import FILE_LISTING_VISIBLE, INDEX_SET_CAP
 from server.observability import degradations
 from server.observability.budget_shape import note_budget_shape
 from server.settings import settings
@@ -183,42 +190,65 @@ _ORDER_BY = f"""
 ORDER BY has(tags, '{CONSTRAINT_TAG}') DESC, pinned DESC, confidence DESC, updated_at DESC
 """
 _ORDER = f"{_ORDER_BY}LIMIT {{lim:UInt32}}\n"
-# What a read keeps of its namespaces' rows: those naming the file, or those its code
-# links name.
-_NAMING_FILE = f"  AND arrayExists(f -> {_FILE_MATCH}, files)"
-_LINKED = "  AND memory_id IN {linked:Array(UUID)}"
+# The tail of a read's statement: which of its namespaces' rows it keeps, their order and
+# their limit. `_naming_file` keeps those naming the file; this, those its code links name.
+_LINKED = f"  AND memory_id IN {{linked:Array(UUID)}}{_ORDER}"
 _ROW_NAMESPACE = ", CAST(namespace AS String) AS row_namespace"
+# Rows that name no repository, or one the request's `repo:` tags name.
+_IN_REPO = (
+    "(NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
+    "OR hasAny(tags, {repo_tags:Array(String)}))"
+)
 
 
-def _namespace_sql(names: str, kept: str) -> str:
-    """The caller's namespace's rows `kept` keeps (`_NAMING_FILE` or `_LINKED`), under
-    `names`, its namespace condition (`label_scope.where`)."""
-    return f"{_select(names)}{kept}{_ORDER}"
+def _naming_file(keys: str, order: str = _ORDER) -> str:
+    """The statement's tail for the rows that name the file, of the keys under `keys`, the
+    namespace names alone (`label_scope.key_sql`) with the read's tag terms, ordered and
+    limited by `order`. `FINAL` reads each selected column of every row in scope before it
+    filters on `files`, so the keys of the rows that name the file are read first, without
+    `FINAL`, from `files`, the sort key and the columns `keys` tests, and the merged read
+    takes only those keys. A key is kept when any of its versions names the file, so the
+    merged read judges each kept key's newest version on its whole condition, the label's
+    terms included. Past `INDEX_SET_CAP` keys, the set filters the merged read without
+    pruning it."""
+    return (
+        f"  AND arrayExists(f -> {_FILE_MATCH}, files)\n"
+        "  AND (org, namespace, agent, user_id, session_id, memory_key) IN (\n"
+        "    SELECT org, namespace, agent, user_id, session_id, memory_key FROM loom.memory\n"
+        f"    WHERE org = {{org:String}} AND {keys} AND arrayExists(f -> {_FILE_MATCH}, files))"
+        f"{order}{INDEX_SET_CAP}\n"
+    )
 
 
-def _own_sql(names: str, kept: str) -> str:
+def _namespace_sql(names: str, tail: str) -> str:
+    """The caller's namespace's rows under `names`, its namespace condition
+    (`label_scope.terms`), the statement ended by `tail`: which rows it keeps, their order
+    and their limit (`_naming_file` or `_LINKED`)."""
+    return f"{_select(names)}{tail}"
+
+
+def _own_sql(names: str, tail: str) -> str:
     """The caller's other namespaces in one statement, under `names`, their namespace
-    condition: the rows `kept` keeps that the caller wrote there, under any spelling of
-    their principal; every row only for a call with no principal on a deployment with auth
-    off, where `any_actor` says so. Otherwise no spelling reads nothing."""
+    condition, the statement ended by `tail` (`_naming_file` or `_LINKED`): the rows it
+    keeps that the caller wrote there, under any spelling of their principal; every row only
+    for a call with no principal on a deployment with auth off, where `any_actor` says so.
+    Otherwise no spelling reads nothing."""
     mine = f"{names} AND ({{any_actor:UInt8}} = 1 OR actor IN {{actors:Array(String)}})"
-    return f"{_select(mine, _ROW_NAMESPACE)}{kept}{_ORDER}"
+    return f"{_select(mine, _ROW_NAMESPACE)}{tail}"
 
 
-def _taken_up_sql(names: str) -> str:
+def _taken_up_sql(names: str, keys: str) -> str:
     """The namespaces the caller took up, or the home of their private notes, in one
     statement, under `names`, the condition on which of their rows are read, each with the
-    row bound of its own: every writer's rows, as a team's are read. A row tagged for a
-    repository is that repository's alone, so it is read only for a request that carries
-    its tag, never for one that names none; a row with no `repo:` tag is read by its
-    path."""
-    repo = (
-        f"{names} AND (NOT arrayExists(t -> startsWith(t, 'repo:'), tags) "
-        "OR hasAny(tags, {repo_tags:Array(String)}))"
-    )
+    row bound of its own: every writer's rows, as a team's are read. `keys` is their
+    namespace names alone with the private-note term, for the read of the keys first
+    (`_naming_file`); the repository term is added to both. A row tagged for a repository is
+    that repository's alone, so it is read only for a request that carries its tag, never
+    for one that names none; a row with no `repo:` tag is read by its path."""
+    order = f"{_ORDER_BY}LIMIT {{lim:UInt32}} BY namespace\n"
     return (
-        f"{_select(repo, _ROW_NAMESPACE)}{_NAMING_FILE}"
-        f"{_ORDER_BY}LIMIT {{lim:UInt32}} BY namespace\n"
+        f"{_select(f'{names} AND {_IN_REPO}', _ROW_NAMESPACE)}"
+        f"{_naming_file(f'{keys} AND {_IN_REPO}', order)}"
     )
 
 
@@ -429,18 +459,22 @@ def _body(
     whole: bool,
     fence: bool,
     text_chars: int | None = None,
+    dispute: str = "",
 ) -> str:
     """The row's label and its served text (`served_label.text` of the decoded value) on
     one line, the text capped unless the row prints whole (`whole` lets a decision or
     constraint do so), and at `text_chars` whatever `whole` says when that is given
     (`listing_line`), a fix record's capped line behind its lead (`_fix_lead`); a
-    decision's source follows it whole, so the citation still resolves through
-    knowledge.get. The label, and after it what the row names of a replaced decision
-    (`replaced_names.lead`), are added after the cut, so no cut takes them. With `fence`, the
-    text of a row copied from outside Loom, and a decision's source after it, are fenced on
-    the line after the lead (`_fenced_on_line`), with what it names of a replaced decision
-    opening the fenced text: the mark quotes names that writers chose. At `text_chars` the
-    cut takes such a row's text and source together, which its writer sized."""
+    decision's source follows it, whole unless a listing cuts a copied row's (below), so
+    the citation still resolves through knowledge.get. The label, after it what the row
+    names of a replaced decision (`replaced_names.lead`), and then `dispute`, the lead
+    that names another definition of a disputed definition's name
+    (`ListedDispute.lead`), are added after the cut, so no cut takes them. With `fence`,
+    the text of a row copied from outside Loom, and a decision's source after it, are
+    fenced on the line after the lead (`_fenced_on_line`), with what it names of a
+    replaced decision opening the fenced text: the mark quotes names that writers chose.
+    At `text_chars` the cut takes such a row's text and source together, which its
+    writer sized."""
     mtype = str(hit.get("memory_type") or "")
     value = served_label.text(value_text(hit), st.stage, mtype, json_text=False)
     # Only a line break would break the one-line-per-row layout; spaces stay as cited.
@@ -461,13 +495,15 @@ def _body(
     if fenced:
         text = _fenced_on_line(text + cited, " ".join(lead.split()), names)
         names = cited = ""
-    return served_label.lead(st.printed) + names + text + cited
+    dispute_lead = f"{dispute} " if dispute else ""
+    return served_label.lead(st.printed) + names + dispute_lead + text + cited
 
 
 def _copied(hit: Mapping[str, Any]) -> bool:
     """Whether the row was copied from outside Loom (`UNTRUSTED_CLASSES`): an import, or a
-    row read back from an upstream, such as a merged PR description."""
-    return hit.get("source_class") in UNTRUSTED_CLASSES
+    row read back from an upstream, such as a merged PR description. A row that stores no
+    class, or one this build does not know, counts as copied (`provenance.copied_of`)."""
+    return bool(copied_of(str(hit.get("source_class") or "")))
 
 
 def _fenced_on_line(text: str, lead: str, names: str = "") -> str:
@@ -531,6 +567,7 @@ def _team_line(
     decision: bool,
     fence: bool,
     text_chars: int | None = None,
+    checks: int | None = None,
 ) -> str:
     """`- Team rule (by alice, 3 days ago) [constraint]: … [id: key]`
     — who wrote it and when, so a wrong rule is attributable and removable;
@@ -543,7 +580,8 @@ def _team_line(
     alice, …)`, and its value is cut at the line length, a decision or constraint included:
     the request did not name the namespace, and the line's id and namespace read the row.
     A private note of the caller's prints so too, headed `Your note (…)`.
-    `fence` fences a copied row's text and `text_chars` cuts it (`_body`)."""
+    `fence` fences a copied row's text, `text_chars` cuts it (`_body`) and `checks` keeps
+    the first of its check lines (`_with_checks`)."""
     named = bool(hit.get("taken_up"))
     ns = _one_line(str(hit.get("namespace") or ""), _NAMED_KEY_CHARS)
     parts = [
@@ -569,14 +607,19 @@ def _team_line(
     head = f"{kind} ({who})" if who else kind
     marks = _marker(hit, show_decision=False) + _status_notes(hit, decision=decision)
     body = _body(hit, st, decision=decision, whole=not named, fence=fence, text_chars=text_chars)
-    return _with_checks(f"- {head}{marks}: {body} [id: {hit['memory_key']}]", hit)
+    line = f"- {head}{marks}: {body} [id: {hit['memory_key']}]"
+    return _with_checks(line, hit, fence=fence, checks=checks)
 
 
-def _with_checks(line: str, hit: dict[str, Any]) -> str:
+def _with_checks(line: str, hit: dict[str, Any], *, fence: bool, checks: int | None = None) -> str:
     """A row's line, then under it one `Check …` line for each text of a meeting
-    decision that no person checked (`check_flags.check_lines`): the row prints with them
-    or is left out with them."""
-    return "\n".join([line, *(f"  {c}" for c in check_lines(hit.get("check_flags") or ()))])
+    decision that no person checked (`check_flags.check_lines`), the first `checks` of
+    them when it is set: the row prints with them or is left out with them. With `fence`,
+    a check line fences the words it quotes and the term it suggests on the line, whatever
+    the row's class."""
+    flags = hit.get("check_flags") or ()
+    said = check_flags.check_lines(flags, fence=fence)[:checks]
+    return "\n".join([line, *(f"  {c}" for c in said)])
 
 
 def _removal_footer(hits: list[dict[str, Any]], home: str) -> str:
@@ -644,6 +687,10 @@ def _whole_left_out_line(left: list[dict[str, Any]], home: str) -> str:
     )
 
 
+# What the block prints of the dispute of a row that has none to show.
+_NO_DISPUTE = ListedDispute()
+
+
 def _row_line(
     h: dict[str, Any],
     now: datetime,
@@ -653,12 +700,20 @@ def _row_line(
     whole: bool = True,
     fence: bool,
     text_chars: int | None = None,
+    checks: int | None = None,
+    dispute: ListedDispute = _NO_DISPUTE,
 ) -> str:
-    """A row's line in the block; `fence` fences a copied row's text and `text_chars` cuts
-    it (`_body`)."""
+    """A row's line in the block; `fence` fences a copied row's text, `text_chars` cuts it
+    (`_body`) and `checks` keeps the first of its check lines (`_with_checks`). `dispute`
+    is what the block prints of a disputed definition's dispute (`_disputes`): its text
+    starts with the lead, its line ends with the note, and the other claims' lines follow
+    its check lines. Only a row of the caller's namespace has one, so a team line takes
+    none."""
     decision = _is_decision(h)
     if _is_team(h, home):
-        return _team_line(h, now, st, decision=decision, fence=fence, text_chars=text_chars)
+        return _team_line(
+            h, now, st, decision=decision, fence=fence, text_chars=text_chars, checks=checks
+        )
     # A refuted or set-aside row prints no `[decision]` marker: its label says what it is.
     marks = _marker(h, show_decision=decision and not st.not_current)
     marks += _status_notes(h, decision=decision)
@@ -667,8 +722,55 @@ def _row_line(
         marks += f" (superseded by {_key_named(newer)})"
     # An out-of-date row the caller did not write names its writer: it is theirs to fix.
     by = author_label([writer]) if (writer := _event(h).get("writer")) else ""
-    body = _body(h, st, decision=decision, whole=whole, fence=fence, text_chars=text_chars)
-    return _with_checks(f"- {_own_name(h, home)}{marks}{by}: {body}", h)
+    body = _body(
+        h,
+        st,
+        decision=decision,
+        whole=whole,
+        fence=fence,
+        text_chars=text_chars,
+        dispute=dispute.lead,
+    )
+    row = f"- {_own_name(h, home)}{marks}{by}: {body}{dispute.note}"
+    # The row, its check lines, then its other claims' lines. Check lines belong to a
+    # meeting decision and other claims to a definition, so no row prints both.
+    line = _with_checks(row, h, fence=fence, checks=checks)
+    return "\n".join([line, *dispute.items])
+
+
+def _claim_line(claim: DisputeItem, read: bool) -> str:
+    """Another claim of a disputed definition as the block prints it under that
+    definition's row (`dispute_item_line`): indented as a check line is, its body on one
+    line and cut as a row's text is, a cut one ending with `…`. A body copied from
+    outside Loom is fenced as data under a nonce drawn from it, as a copied row's text
+    is (`_fenced_on_line`)."""
+    nonce = prompt_fence.new_nonce(claim.body) if claim.copied else None
+    return "  " + dispute_item_line(claim, body_chars=_LINE_CHARS, read=read, nonce=nonce)
+
+
+def _disputes(
+    hits: list[dict[str, Any]], home: str, room: int, opening: _Opening
+) -> tuple[list[ListedDispute], _Opening]:
+    """What the block prints of the disputes of the rows it prints (`hits`), by row, as a
+    search text prints them (`listed_disputes`), and `opening` with the line on the
+    fence markers once another claim's line fences its body. `room` is what the rows
+    left of `token_budget`: the other claims' lines are printed inside it, the first
+    fenced one with what that line adds. Only a row of the caller's namespace `home`
+    can be a claim of its definitions, and of those the row that is the claim's memory:
+    a row saved for one agent, user or session under a claim's key is told from it by
+    its memory id."""
+    fenced = _RowMark("", "", False, True, "")
+    listed = listed_disputes(
+        [
+            ("" if _elsewhere(h, home) else str(h["memory_key"]), dispute_of(h.get("use_guidance")))
+            for h in hits
+        ],
+        ids=[str(h.get("memory_id") or "") for h in hits],
+        room=room,
+        line=_claim_line,
+        fence=opening.growth(fenced),
+    )
+    return listed, opening.with_row(fenced) if any(d.copied for d in listed) else opening
 
 
 def _key_named(hit: dict[str, Any]) -> str:
@@ -685,8 +787,9 @@ def _own_name(hit: dict[str, Any], home: str) -> str:
     return f'{key} (namespace "{_one_line(str(hit["namespace"]), _NAMED_KEY_CHARS)}")'
 
 
-# The shortest cut of a copied row's text that its listing line prints after Loom's labels:
-# room for a fix record's lead (`_FIX_LEAD_CHARS`), which no cut reaches into, and some text.
+# The shortest cut of a row's text that its listing line prints after Loom's labels when it
+# fences text: room for a fix record's lead (`_FIX_LEAD_CHARS`), which no cut reaches into,
+# and some text.
 _LISTING_TEXT_MIN = _FIX_LEAD_CHARS + 30
 
 
@@ -695,27 +798,37 @@ def listing_line(hit: dict[str, Any], *, chars: int) -> str:
     or constraint: for a listing over several files that keeps its own budget. On every
     transport, a row copied from outside Loom has its text, and what it names of a replaced
     decision, fenced as data after Loom's labels and warnings, as the block prints it
-    (`_fenced_on_line`), at the longest cut, at most the block's, of the text and a
-    decision's source together (`_body`) that keeps the line within `chars`, so a reader's
-    cut there never takes the closing marker. Only when Loom's own labels leave those less
-    than `_LISTING_TEXT_MIN` is the line fenced whole (`prompt_fence.fenced_line`). Any
-    other line is left as it is."""
+    (`_fenced_on_line`), and a check line under a row fences the words it quotes and the
+    term it suggests (`_with_checks`). A line that fences text is fit within `chars`, so a
+    reader's cut there never takes a closing marker: it keeps the most of its check lines,
+    the last dropped first, that fit beside the shortest cut of its text
+    (`_LISTING_TEXT_MIN`), then the longest cut, at most the block's, of the text and a
+    decision's source together (`_body`) that keeps it within `chars`. When Loom's own
+    labels leave less than `_LISTING_TEXT_MIN` beside no check line, a row whose own line
+    fences nothing (one written in Loom) prints that line, which a cut leaves no marker
+    of, and only a copied row's line is fenced whole (`prompt_fence.fenced_line`)."""
     home = str(hit.get("namespace") or "")
     now, st = naive_utc_now(), _stage_of(hit)
 
-    def line(cut: int | None, *, fence: bool) -> str:
-        return _row_line(hit, now, home, st, whole=False, fence=fence, text_chars=cut)
+    def line(cut: int | None, checks: int | None = None, *, fence: bool = True) -> str:
+        return _row_line(
+            hit, now, home, st, whole=False, fence=fence, text_chars=cut, checks=checks
+        )
 
-    if not _copied(hit):
-        return line(None, fence=False)
+    if not prompt_fence.has_fence(full := line(None)):
+        return full
+    said = len(check_flags.check_lines(hit.get("check_flags") or ()))
+    fit = (k for k in range(said, -1, -1) if len(line(_LISTING_TEXT_MIN, k)) <= chars)
+    if (kept := next(fit, None)) is None:
+        if not prompt_fence.has_fence(bare := line(None, 0)):
+            return bare
+        return prompt_fence.fenced_line("content", line(None, fence=False), chars)
     # A line grows with its text's cut: the longest cut whose line fits.
     low, high = _LISTING_TEXT_MIN, _LINE_CHARS
     while low < high:
         mid = (low + high + 1) // 2
-        low, high = (mid, high) if len(line(mid, fence=True)) <= chars else (low, mid - 1)
-    if len(fitted := line(low, fence=True)) <= chars:
-        return fitted
-    return prompt_fence.fenced_line("content", line(None, fence=False), chars)
+        low, high = (mid, high) if len(line(mid, kept)) <= chars else (low, mid - 1)
+    return line(low, kept)
 
 
 class _RowMark(NamedTuple):
@@ -724,7 +837,7 @@ class _RowMark(NamedTuple):
     state: str  # the code state its line shows (`_shown_state`)
     label: str  # the label its line prints (`_Stage.printed`), "" for none
     names_writer: bool  # its line names its writer (`_names_writer`)
-    copied: bool  # its line fences its text (`_copied`)
+    fences: bool  # its lines fence text (`prompt_fence.has_fence`)
     names: str  # what it says of a replaced decision (`replaced_names.lead`), "" for none
 
 
@@ -733,8 +846,8 @@ class _Opening:
     """The lines a block prints for the rows printed: after its header, what was compared
     for the code states they show (`code_change.compared`) and the legend of the labels
     they carry (`served_label.legend`), with the writer clause once a labelled row names
-    its writer; after its rows, the line that says what the fence markers mean once a row
-    copied from outside Loom prints (`note`)."""
+    its writer; after its rows, the line that says what the fence markers mean once a
+    printed row's lines fence text (`note`)."""
 
     states: frozenset[str] = frozenset()
     labels: frozenset[str] = frozenset()
@@ -755,7 +868,7 @@ class _Opening:
             self.states | {mark.state},
             (self.labels | {mark.label}) if mark.label else self.labels,
             self.writer_shown or (bool(mark.label) and mark.names_writer),
-            self.fenced or mark.copied,
+            self.fenced or mark.fences,
             self.names or mark.names,
         )
 
@@ -767,9 +880,10 @@ class _Opening:
         return [line for line in (code_change.compared(self.states), legend) if line]
 
     def note(self) -> list[str]:
-        """The line after the rows when one fences its text (`prompt_fence.UNTRUSTED_NOTE`).
-        It follows them and leads none: a file hook that leaves out a line it was given may
-        take the line after the header that is no row for what was compared."""
+        """The line after the rows when one's lines fence text, a copied row's text or only
+        a check line's words and suggested term (`prompt_fence.UNTRUSTED_NOTE`). It follows
+        them and leads none: a file hook that leaves out a line it was given may take the
+        line after the header that is no row for what was compared."""
         return [prompt_fence.UNTRUSTED_NOTE] if self.fenced else []
 
     def chars(self) -> int:
@@ -896,17 +1010,28 @@ def render_block(
     either, or needs more of it, pays for it from its own budget or ceiling. What a row says
     of a replaced decision, and its part of the legend, no row pays for. The text of a
     row copied from outside Loom (`_copied`) is fenced as data on its line
-    (`_fenced_on_line`), on every transport, since the coding plugins' file hook prints the
-    block as served over HTTP, where nothing else fences it. The line that says what the
-    markers mean follows the rows, before the closing lines, paid for as the lines after
-    the header are: from the budget or the ceiling of the row that first brings a fence,
-    and outside both for a taken-up row.
+    (`_fenced_on_line`), and so are the words any row's check lines quote and the terms
+    they suggest (`_with_checks`), on every transport, since the coding plugins' file
+    hook prints the block as served over HTTP, where nothing else fences it. The line that
+    says what the markers mean follows the rows, before the closing lines, paid for as the
+    lines after the header are: from the budget or the ceiling of the row that first
+    brings a fence, and outside both for a taken-up row.
     The rows of the namespaces the caller took up and their private notes (`taken_up`)
     are laid out apart: the other rows keep every line, and every closing line, they have
     without them. Each prints on one capped line after the others' and before the closing
     lines, outside `token_budget` and never left out, so it is counted on the header and on
     no closing line; the removal footer is chosen over the team rows of both kinds. A row
-    that a row of the other kind supersedes names it (`_tied`)."""
+    that a row of the other kind supersedes names it (`_tied`).
+    A definition of the caller's namespace that is left in disagreement with another
+    of its name prints as a search text prints it (`listed_disputes`): its text starts
+    with the lead when the other definition is a row of the block too or is printed
+    under an earlier row, and otherwise the other claims follow its line, one indented
+    line each, in the room the rows left under `token_budget`. A claim that does not
+    fit there is left out, and the definition's line then ends with the read that lists
+    every claim and the note that not all may be shown, as it does when its dispute
+    object is incomplete. The rows are chosen without any of this, so a dispute costs no
+    row its line: the leads and the note print past `token_budget` when the rows left
+    less than they need."""
     if not hits:
         return "", 0, False
     now, printed = now or naive_utc_now(), [] if shown is None else shown
@@ -922,7 +1047,9 @@ def render_block(
             # Outside the budget and the sentence on what was compared, but its label and
             # its fence are explained as any other's; its head names its writer.
             opening = opening.with_row(
-                _RowMark("", st.printed, True, _copied(h), replaced_names.lead(h))
+                _RowMark(
+                    "", st.printed, True, prompt_fence.has_fence(taken[-1]), replaced_names.lead(h)
+                )
             )
     footer = _removal_footer(hits, home)
     text = _block_text(path, lines, taken, left_out, whole_left, opening, footer, home)
@@ -942,13 +1069,14 @@ def _laid_out(
     prints, each added to `printed` with its line; how many its "… more" line counts; the
     decisions and constraints left out at the ceiling; and the lines the printed rows need
     (`_Opening`). The removal footer whose room is kept is the one these rows alone
-    have."""
+    have. The rows are chosen and charged without what a disputed definition's line says
+    of its dispute, which is added to the lines of the rows printed (`_disputes`)."""
     budget_chars = token_budget * CHARS_PER_TOKEN
     whole_chars = settings.memory_for_file_whole_tokens * CHARS_PER_TOKEN
     # `first` rows are before the caller's rows from elsewhere: what is reserved and
     # charged for them is what it is without the rows after them.
     first = sum(not h.get("own") for h in hits)
-    lines: list[str] = []  # the rows printed
+    kept: list[int] = []  # the rows printed, by their place in `hits`
     footer = _removal_footer(hits, home)
     # Each line after the header adds its length and the newline before it.
     used = len(_header(path, first)) + (len(footer) + 1 if footer else 0)
@@ -962,10 +1090,10 @@ def _laid_out(
             _shown_state(h),
             st.printed,
             _names_writer(h, home, st),
-            _copied(h),
+            prompt_fence.has_fence(row),
             replaced_names.lead(h),
         )
-        for h, st in zip(hits, stages, strict=True)
+        for h, st, row in zip(hits, stages, rows, strict=True)
     ]
     # No "… more" line can appear when every budgeted row fits, with the lines they need
     # (`_Opening`), and no decision or constraint left out at the ceiling takes older
@@ -1007,13 +1135,23 @@ def _laid_out(
             # Without the newer row above it, the row it supersedes would read as current.
             hidden.update(_older_ids(h))
             continue
-        lines.append(row)
-        printed.append(h | {"line": row})  # `shown` when given: the rows the block prints
+        kept.append(i)
         opening = opening.with_row(marks[i])
         if budgeted[i]:
             used += cost
         else:
             whole_used += cost
+    # What the rows left of the budget, beside the "… more" line when one prints.
+    room = budget_chars - used - (len(_more_line(path, left_out)) + 1 if left_out else 0)
+    listed, opening = _disputes([hits[i] for i in kept], home, room, opening)
+    lines = [
+        _row_line(hits[i], now, home, stages[i], whole=i < first, fence=True, dispute=dispute)
+        if dispute != _NO_DISPUTE
+        else rows[i]
+        for i, dispute in zip(kept, listed, strict=True)
+    ]
+    # `shown` when given: the rows the block prints, each with what is printed under it.
+    printed.extend(hits[i] | {"line": line} for i, line in zip(kept, lines, strict=True))
     return lines, left_out, whole_left, opening
 
 
@@ -1035,9 +1173,11 @@ def _supersede_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     it is linked to: another writer may hold a row under the same key). No new state: both
     stay live until the older's author or a maintainer removes it, or a verdict retires it. Two
     key-identified rows (decisions, definitions) never pair: such a row's key is its identity,
-    so one cross-linked to another is a second row, not a newer version. A row's peer is
-    looked up in its own namespace: a restored namespace keeps the ids, so `rows` can hold
-    the same pair once a namespace."""
+    so one cross-linked to another is a second row, not a newer version. Nor does a pinned
+    row under a newer one nobody pinned: a new key close to a pinned rule is flagged
+    conflicted with it after its answer (`set_after_answer`), and the pin keeps the rule
+    standing. A row's peer is looked up in its own namespace: a restored namespace keeps the
+    ids, so `rows` can hold the same pair once a namespace."""
     by_id = {(r.get("namespace"), str(r.get("memory_id"))): r for r in rows if r.get("memory_id")}
     newer_of: dict[int, list[dict[str, Any]]] = {}
     for r in rows:
@@ -1054,6 +1194,8 @@ def _supersede_order(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 new, old = r, peer
             else:
                 new, old = peer, r
+            if old.get("pinned") and not new.get("pinned"):
+                continue
             ids = new.setdefault("supersedes_ids", [])
             if str(old.get("memory_id")) in ids:
                 continue  # the pair again, seen from its other row
@@ -1121,10 +1263,10 @@ async def _rows_for(
         "include_source_links": int(include_source_links),
         **fact_scope.in_line_params(line),
     }
-    names = await label_scope.where(params, org=input.org, targets=[namespace])
+    names, keys = await label_scope.terms(params, org=input.org, targets=[namespace])
     ch = get_client()
     found, read = await asyncio.gather(
-        ch.query_all(_namespace_sql(names, _NAMING_FILE), params), linked
+        ch.query_all(_namespace_sql(names, _naming_file(keys)), params), linked
     )
     links_of = read or {}
     if include_source_links:
@@ -1454,15 +1596,16 @@ async def _read_own(
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
     }
-    names = await label_scope.where(params, org=input.org, targets=mine)
-    names = " AND ".join([names, *record_kinds.private_where("", params)])
+    names, keys = await label_scope.terms(params, org=input.org, targets=mine)
+    private = record_kinds.private_where("", params)
+    names, keys = (" AND ".join([scope, *private]) for scope in (names, keys))
     ch = get_client()
     # The memory and link statements end on ClickHouse at the bound the wait for them has.
     # The namespaces and the principal are resolved above, outside the scope: their loads
     # are shared with other requests.
     with statement_timeout(_OWN_ROWS_SECONDS):
         found, links = await asyncio.gather(
-            ch.query_all(_own_sql(names, _NAMING_FILE), params), _linked(input, path, mine)
+            ch.query_all(_own_sql(names, _naming_file(keys)), params), _linked(input, path, mine)
         )
         links_of = links or {}
         ids = sorted(m for m, held in links_of.items() if {a["state"] for a in held} != {"missing"})
@@ -1599,11 +1742,12 @@ async def _read_taken_up(
         "include_source_links": 0,
         **fact_scope.in_line_params(line),
     }
-    names = await label_scope.where(params, org=input.org, targets=namespaces)
-    names = " AND ".join([names, *record_kinds.private_where(private_tag, params)])
+    names, keys = await label_scope.terms(params, org=input.org, targets=namespaces)
+    private = record_kinds.private_where(private_tag, params)
+    names, keys = (" AND ".join([scope, *private]) for scope in (names, keys))
     # The statement ends on ClickHouse at the bound the wait for it has.
     with statement_timeout(_TAKEN_UP_SECONDS):
-        found = await get_client().query_all(_taken_up_sql(names), params)
+        found = await get_client().query_all(_taken_up_sql(names, keys), params)
     # One row a key in a namespace, the best first, as the request's own rows are told
     # apart: the statement answers them in the block's order.
     best: dict[tuple[str, str], dict[str, Any]] = {}
@@ -1652,7 +1796,7 @@ def _hit(r: dict[str, Any], input: MemoryForFileInput) -> _MemoryForFileHit:
         supersedes_kind=r.get("supersedes_kind") or "",
         matched_files=[str(f) for f in (r.get("matched_files") or [])],
         source_resource_id=str(r.get("source_resource_id") or ""),
-        source_class=str(r.get("source_class") or ""),
+        source_class=fenced_class(str(r.get("source_class") or "")),
         verification=row_verification(r),
         code_state=r.get("code_state", ""),
         use_guidance=r["use_guidance"],
@@ -1705,8 +1849,10 @@ async def guided_file_rows(
     *,
     local_code_changes: set[str] | None = None,
     unchecked: frozenset[str] = frozenset(),
+    verified_at: tuple[str, str] | None = None,
     want: frozenset[str] = GUIDANCE_WIRE,
     names: bool = False,
+    namespace: str = "",
 ) -> dict[str, TrustFields]:
     """Project guidance from visible memory revisions, independently of their path links,
     and set each out-of-date row's `event` (`guidance_event_flags`) and the newest
@@ -1715,12 +1861,24 @@ async def guided_file_rows(
     code state vouches for it. A decision's trust fields, the ones `want` names and
     those its guidance is decided with, are read beside the guidance reads: answered by
     memory_id. `names` also sets on each row its marks of a replaced decision
-    (`names_replaced`), which a listing of standing guidance has no legend for."""
+    (`names_replaced`), which a listing of standing guidance has no legend for.
+    `namespace` is the one the read addresses: a definition saved for the whole of it
+    reads its dispute as a search hit does (`dispute_mark.row_marks`), beside the other
+    reads. With none, as for rows read across namespaces, a definition reads `unknown`.
+    Under a caller's cut (a code answer's lessons read) the comparison takes at most
+    half of what is left (`dispute_mark.row_marks`), so one that is late reads `unknown`
+    and the rows are still served."""
     noted = {id(row): _noted(row) for row in rows} if names else {}
     # Nested: `gather` is typed for six awaitables at most.
-    (code_states, source_states, flags, upstream, trust, marked), _ = await asyncio.gather(
+    (
+        (code_states, source_states, flags, upstream, trust, replaced),
+        _,
+        marks,
+    ) = await asyncio.gather(
         asyncio.gather(
-            guidance_code_states(org, rows),
+            guidance_code_states(org, rows, verified_at=verified_at)
+            if verified_at
+            else guidance_code_states(org, rows),
             guidance_source_states(org, rows),
             guidance_event_flags(org, [_with_status(row) for row in rows]),
             row_flags(org, rows, op="memory.for_file"),
@@ -1730,9 +1888,10 @@ async def guided_file_rows(
             ),
         ),
         _set_procedure_fields(org, rows),
+        dispute_mark.row_marks(org, namespace, rows),
     )
-    for row, state, source_state, flag, (upstream_state, changed) in zip(
-        rows, code_states, source_states, flags, upstream, strict=True
+    for row, state, source_state, flag, (upstream_state, changed), mark in zip(
+        rows, code_states, source_states, flags, upstream, marks, strict=True
     ):
         if (
             local_code_changes
@@ -1745,8 +1904,8 @@ async def guided_file_rows(
         row["event"] = flag
         row["upstream_change"] = changed
         if named := noted.get(id(row)):
-            row["names_replaced"] = marked.get(named.ref)
-        row["use_guidance"] = guidance_for_row(
+            row["names_replaced"] = replaced.get(named.ref)
+        guidance = guidance_for_row(
             row,
             code_state=state,
             source_state=source_state,
@@ -1759,6 +1918,7 @@ async def guided_file_rows(
             ),
             discussion=facts_of(trust.get(str(row.get("memory_id")))),
         )
+        row["use_guidance"] = dispute_mark.marked(guidance, mark)
     return trust
 
 
@@ -1813,8 +1973,10 @@ async def listing_rows(
     is then missing). No undecided, refuted or set-aside row is listed, nor a row kept for
     one session, branch or person. Values are complete so the reader can apply its own
     output budget. `whole_only` keeps decisions and constraints (typed `decision`, or
-    tagged `decision` or `constraint`). `include_source_links` carries private checked link
-    metadata for callers that match the listing to retained source windows."""
+    tagged `decision` or `constraint`), for a reader that prints their lines and serves
+    no guidance: no definition among them is compared, and each reads `unknown`.
+    `include_source_links` carries private checked link metadata for callers that match
+    the listing to retained source windows."""
     path = repo_relative(input.path)
     rows, skipped, _dropped = await _merged_rows(
         input,
@@ -1831,7 +1993,7 @@ async def listing_rows(
         include_source_links=include_source_links,
     )
     rows = [r for r in rows if memory_stage.row_stage(r) != "undecided" and _standing(r)]
-    await guided_file_rows(input.org, rows)
+    await guided_file_rows(input.org, rows, namespace="" if whole_only else input.namespace)
     # A code answer prints its lessons from these rows: a lesson's receipt takes the
     # revision noted here. Each row carries its namespace.
     note_selected(input.namespace, rows)
@@ -1945,7 +2107,11 @@ async def handle_memory_for_file(input: MemoryForFileInput) -> MemoryForFileOutp
     notes, _stated = drop_stated_rows(notes, refs)
     served = rows + notes
     trust = await guided_file_rows(
-        input.org, served, want=declared_trust_fields(_MemoryForFileHit), names=True
+        input.org,
+        served,
+        want=declared_trust_fields(_MemoryForFileHit),
+        names=True,
+        namespace=input.namespace,
     )
     # The rows the answer carries, past the head filter (`current_file_rows`): a row it
     # dropped has no receipt. Each row carries its namespace.

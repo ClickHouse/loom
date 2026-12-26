@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import functools
 import getpass
 import hashlib
 import json
@@ -27,7 +28,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from server import __version__
 from server.cli._apply import add_apply_flags
@@ -38,11 +39,13 @@ from server.core.backup_groups import (
     DESTINATION_RE,
     FULL_EVERY,
     GROUPS,
+    LAYOUT,
     PATH_RE,
     RESTORE_PREFIX,
     RUNNING_STALE,
     BackupPath,
     Group,
+    Restore,
     backup_path,
     backup_statement,
     destination,
@@ -92,11 +95,14 @@ SERIAL_SCHEDULE: Final = (
 _NOT_IN_BACKUP = re.compile(r"Table (\S+) not found in backup")
 _DIFFERENT_TABLE = re.compile(r"While checking table (\S+)\. ")
 _NO_VOLUME = re.compile(r"No such volume `([^`]+)`")
-# The settings the migrations shape a table's definition from. A restore's migrate reads
-# them from its own environment, and `RESTORE` refuses a table whose definition differs.
+# What the migrations shape a table's definition from. A restore's migrate reads it from
+# its own environment and ClickHouse user, and `RESTORE` refuses a table whose definition
+# differs.
 DEFINITION_SETTINGS: Final = (
     "LOOM_EMBEDDING_DIM (the width of the vector tables), LOOM_KNOWLEDGE_TEXT_INDEX_MERGES "
-    "(the merge settings of loom.chunks) and LOOM_CH_REPLICATED_MERGETREE (the table engine)"
+    "(the merge settings of loom.chunks), LOOM_CH_REPLICATED_MERGETREE (the table engine) "
+    "and whether the ClickHouse user may turn on enable_quantized_codec and "
+    "allow_suspicious_codecs (the codec of the vector tables)"
 )
 
 
@@ -719,6 +725,12 @@ def restore_refusal(pairs: Sequence[tuple[str, str]]) -> tuple[dict[Group, Backu
             return {}, (
                 f"{RESTORE_PREFIX}--from {group}={path}: the path holds a {found.group} backup"
             )
+        if found.layout > LAYOUT:
+            return {}, (
+                f"{RESTORE_PREFIX}--from {group}={path}: the path names backup layout "
+                f"{found.layout}, newer than this build's {LAYOUT}: restore with a Loom build "
+                "that writes it"
+            )
         if found.group in parsed:
             return {}, f"{RESTORE_PREFIX}--from names {group} twice"
         parsed[found.group] = found
@@ -790,6 +802,14 @@ def _next_steps(parsed: dict[Group, BackupPath]) -> list[str]:
     return lines
 
 
+def _restore_of(parsed: dict[Group, BackupPath]) -> Restore:
+    """Where the restore of `parsed` takes each table from, by the layout each path names.
+    Both paths hold a moved table when the path of the group it joined names that move's
+    layout or a later one, as in every set this build writes, and the restore takes it
+    from that path; otherwise only the path of the group it was in first holds it."""
+    return Restore({g: p.layout for g, p in parsed.items()})
+
+
 def _ledger_cuts(parsed: dict[Group, BackupPath]) -> dict[Group, datetime]:
     """Per group, the time after which an entry of the retention ledgers, backed up with
     the content group, may record a write that the restored rows of the group's tables
@@ -844,8 +864,9 @@ def restore_groups(
         print(
             f"loom migrate failed after the restore. The database is complete at migration "
             f"head {head}, with its views running. Run loom migrate again. If a migration's "
-            f"precheck refused: with the Loom build whose newest migration is {head}, run the "
-            "step above, then serve; upgrade once the precheck's condition holds",
+            f"precheck refused: with a Loom build whose newest migration is {head} and that "
+            "reads every restored path, run the step above, then serve; upgrade once the "
+            "precheck's condition holds",
             file=sys.stderr,
         )
         return 1
@@ -871,17 +892,18 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
     )
     on_shared = "on a Replicated or Shared database"
     codecs = f"with {CODEC_SETTING} = 1 and {CHAIN_SETTING} = 1 where this user may turn them on"
+    restore = _restore_of(parsed)
     print(f"would run: loom migrate --target {head}")
     print(
         f"would send, for each refreshable view: {stop} loom.<view> ({coordinated_stop} "
         f"{on_shared}), then wait until none refreshes"
     )
     for group, p in parsed.items():
-        tables = tables_of(group, existing)
+        tables = restore.tables(group, existing)
         dest = destination(settings.backup_destination, p.path)
         for table in tables:
             print(f"would send: {truncate_statement(table)}")
-        if copies := structure_copies(_reshaped(tables)[0], "<id>"):
+        if copies := structure_copies(_reshaped(tables).tables, "<id>"):
             restore_id = f"loom-restore-{group}-<id>-structure"
             print(
                 f"would send: {structure_statement(copies, dest, restore_id=restore_id)}, {codecs}"
@@ -898,8 +920,8 @@ def _print_plan(parsed: dict[Group, BackupPath], head: int) -> None:
             print("would record each restored running row of loom.backup_points as failed")
     cuts = ", ".join(f"{g} {iso_utc_ms(t)}" for g, t in _ledger_cuts(parsed).items())
     print(
-        f"would reset each retention ledger entry written after the cut of its table's group "
-        f"({cuts}), so the workers apply it again"
+        f"would reset each retention ledger entry written after the cut of the group its "
+        f"table was restored from ({cuts}), so the workers apply it again"
     )
     print(
         f"would send, for each refreshable view: {start} loom.<view> ({coordinated_start} "
@@ -1018,13 +1040,14 @@ async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
     # under (`vector_codec_ddl`): each one this user may turn on.
     codec = CodecSettings.from_rows(await ch.query_all(CODEC_SETTINGS_SQL))
     coded = {name: 1 for name in (CODEC_SETTING, CHAIN_SETTING) if codec.settable(name)}
+    restore = _restore_of(parsed)
     with (
         pg_mirrors.publishing(),
         governance_journal.ungoverned("a restore writes back the rows a backup held"),
         governance_journal.not_journalled("backup.restore"),
     ):
         for group, p in parsed.items():
-            tables = tables_of(group, existing)
+            tables = restore.tables(group, existing)
             for table in tables:
                 await _truncate(ch, table)
             code = await _restore_group(ch, cluster, group, p, tables, coded)
@@ -1034,7 +1057,7 @@ async def _restore_tables(ch: Any, parsed: dict[Group, BackupPath]) -> int:
                 now = await _server_now(ch)
                 for running in await backup_points.open_running(ch=ch):
                     await _record_end(running, "restored copy", now, ch)
-        await retention_state.reset_after_restore(ch, _ledger_cuts(parsed))
+        await retention_state.reset_after_restore(ch, _ledger_cuts(parsed), restore)
     for view in views:
         await ch.execute(f"{start} loom.{view}")
     return 0
@@ -1107,13 +1130,13 @@ async def _take_backup_definitions(
     none did. Their definitions alone are restored into copies. A table the source kept
     without the block-number columns, which the restore's migrate created with them, is
     exchanged for its copy, and the restored deployment rewrites its parts on a restamp as
-    the source did (`retention_state.lightweight_tables`). Every other table takes its
+    the source did (`retention_state.restamp_patches`). Every other table takes its
     copy's TTL. The copies are dropped."""
     from server.core.schema.block_columns import LACKING_SQL
     from server.storage import retention_overrides
 
-    reshaped, layouts = _reshaped(tables)
-    copies = structure_copies(reshaped, run)
+    reshaped = _reshaped(tables)
+    copies = structure_copies(reshaped.tables, run)
     if not copies:
         return ""
     restore_id = f"loom-restore-{group}-{run}-structure"
@@ -1121,9 +1144,10 @@ async def _take_backup_definitions(
         statement = structure_statement(copies, dest, restore_id=restore_id)
         if error := await _restore_error(ch, cluster, statement, restore_id, coded):
             return error
-        names = [copies[t].removeprefix("loom.") for t in layouts]
-        params = {"db": database(), "tables": names}
-        lacking = {f"loom.{r['name']}" for r in await ch.query_all(LACKING_SQL, params=params)}
+        lacking: set[str] = set()
+        if names := [copies[t].removeprefix("loom.") for t in reshaped.layouts]:
+            params = {"db": database(), "tables": names}
+            lacking = {f"loom.{r['name']}" for r in await ch.query_all(LACKING_SQL, params=params)}
         for table, copy in copies.items():
             if copy in lacking:
                 await ch.execute(f"EXCHANGE TABLES {table} AND {copy}")
@@ -1138,17 +1162,35 @@ async def _take_backup_definitions(
             await ch.execute(f"DROP TABLE IF EXISTS {copy} SYNC")
 
 
-def _reshaped(tables: list[str]) -> tuple[list[str], list[str]]:
-    """The tables of `tables` whose definition a running deployment may change apart from
-    the migrations, then those of them a migration sets the block-number columns on, which
-    a table that held rows keeps its layout without (`server/core/schema/block_columns.py`).
-    The others are those whose TTL the retention settings set."""
+class _Reshaped(NamedTuple):
+    """The tables of a group whose definition a running deployment may change apart from
+    the migrations (`tables`): those a migration sets the block-number columns on
+    (`layouts`), which a table that held rows keeps its layout without
+    (`server/core/schema/block_columns.py`), and those whose TTL the retention settings
+    set."""
+
+    tables: list[str]
+    layouts: list[str]
+
+
+@functools.cache
+def _layout_tables() -> frozenset[str]:
+    """The tables a migration sets the block-number columns on, read from the migration
+    files once a process."""
     from server.core.schema.block_columns import declared_tables
+
+    return frozenset(f"loom.{t}" for t in declared_tables())
+
+
+def _reshaped(tables: list[str]) -> _Reshaped:
     from server.storage.retention_overrides import TARGETS
 
-    layouts = {f"loom.{t}" for t in declared_tables()}
+    layouts = _layout_tables()
     ttls = {t.table for t in TARGETS}
-    return [t for t in tables if t in layouts or t in ttls], [t for t in tables if t in layouts]
+    return _Reshaped(
+        tables=[t for t in tables if t in layouts or t in ttls],
+        layouts=[t for t in tables if t in layouts],
+    )
 
 
 async def _restore_error(

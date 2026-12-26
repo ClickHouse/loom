@@ -28,7 +28,9 @@ other settings also moves.
   half, and each live delegation a person gave a bot.
 - **Tracker sources.** Each tracker source, with its fed namespaces as its uses. A source
   in contract mode also names its feed's credentials, which the operator who runs the feed
-  keeps and Loom never reads, and the feed's last run.
+  keeps and Loom never reads, and the feed's last run. A binding on Loom's store is listed
+  only while it keeps the credential of the external database it switched from, for
+  switching back, and names no feed.
 
 A sealed value the reseal walks but that is no credential (a crawl's checked claim, an
 account's address, a rebuild's progress, a sign-in session's refresh token, a held span or

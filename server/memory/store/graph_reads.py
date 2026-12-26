@@ -458,3 +458,24 @@ def sharing_memories_sql(*, supported: bool = False) -> str:
           AND ent IN (SELECT arrayJoin([entity_a, entity_b]) FROM backed WHERE held_own)
         GROUP BY memory_key ORDER BY length(shared) DESC, memory_key LIMIT {{lim:UInt32}}
         """
+
+
+# The classes of the versions under each key of `{keys:Array(String)}` in the namespace,
+# the memories `sharing_memories_sql` lists: a shared entity is a name their rows hold, and
+# the graph keeps no class. Every version counts, a deleted or replaced one too, since the
+# graph can still hold a name an older version held: `loom.memory_versions` keeps each one
+# (its sort key ends in `version`), where `loom.memory` merges an identity's versions into
+# its newest. As the past-time ladder (`past_time._LADDER_SQL`), the identities that hold a
+# key come from the table's `by_key` projection, and their versions from its own order.
+KEY_CLASSES_SQL = """
+        SELECT memory_key, groupUniqArray(source_class) AS classes
+        FROM loom.memory_versions
+        PREWHERE org = {org:String} AND namespace = {ns:String}
+          AND (agent, user_id, session_id, memory_key) IN (
+              SELECT agent, user_id, session_id, memory_key
+              FROM loom.memory_versions
+              WHERE org = {org:String} AND namespace = {ns:String}
+                AND memory_key IN {keys:Array(String)}
+          )
+        GROUP BY memory_key
+        """

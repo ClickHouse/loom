@@ -9,9 +9,14 @@ import { useRestingOn } from "../../lib/useRestingOn";
 import { toast, toastError } from "../../components/Toast";
 import { ChoiceGroup } from "../../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
-import { ListTime } from "../../components/ui/ListTime";
 
 type Policy = "canonical" | "newest";
+
+/** Copies can be seconds apart. The date alone cannot explain the choice. */
+function WrittenAt({ time }: { time?: string | null }) {
+  const stamp = parseChTime(time)?.toISOString();
+  return stamp ? <time dateTime={stamp}>{stamp.replace("T", " ").replace(/(?:\.000)?Z$/, " UTC")}</time> : null;
+}
 
 function plan(group: MemoryDuplicateCluster, policy: Policy) {
   const original = {
@@ -179,11 +184,10 @@ export function DuplicateReview({
                 }
               />
               <div className="min-w-0 break-all">
-                <strong>Keep {keep.memory_key}</strong> · {keep.agent}{" "}
-                {keep.created_at && <ListTime time={keep.created_at} quiet />}
+                <strong>Keep {keep.memory_key}</strong> · {keep.agent} <WrittenAt time={keep.created_at} />
                 {remove.map((m) => (
                   <div className="text-text-muted" key={m.memory_id}>
-                    Delete {m.memory_key} · {m.agent} {m.created_at && <ListTime time={m.created_at} quiet />}
+                    Delete {m.memory_key} · {m.agent} <WrittenAt time={m.created_at} />
                   </div>
                 ))}
               </div>

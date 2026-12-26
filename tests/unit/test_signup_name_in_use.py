@@ -43,7 +43,7 @@ class _CH:
             return {"in_use": 1} if p.get("ns") in self.used else None
         if "count()" in sql:
             return {"n": 0}
-        if "FROM loom.namespaces FINAL" in sql and p.get("ns") in self.registered:
+        if "AS present FROM loom.namespaces" in sql and p.get("ns") in self.registered:
             return {"owner": "someone", "x": 1}
         return None
 
@@ -303,6 +303,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.blob_uploads",  # beside loom.document_blobs rows
         "loom.memory_usage_events",  # a request's use of a memory, beside loom.memory rows
         "loom.code_answers",  # its own predicate: an answer cache quoting loom.memory rows
+        "loom.answer_feedback",  # its own predicate: an answer's record, by any namespace read
         "loom.document_anchors",  # beside loom.documents rows, ordered by code namespace
         "loom.document_mark_events",  # beside loom.documents rows, ordered by repository
         "loom.decision_sources",  # its own predicate: a decision's edges, by either namespace
@@ -315,6 +316,7 @@ def test_the_lookup_leaves_out_only_the_tables_it_names() -> None:
         "loom.address_aliases",  # beside loom.address_alias_owners rows, ordered by alias
         "loom.link_audit_labels",  # its own predicate: a sample, by either namespace
         "loom.run_reads",  # read back only by run key: no read serves it to the name's owner
+        "loom.label_item_sets",  # its own predicate: a label's items, by their mirror
     }
     assert {"loom.memory", "loom.documents", "loom.chunks", "loom.code_chunks"} <= read
 
@@ -558,6 +560,27 @@ def test_a_task_inbox_the_name_owns_marks_it_in_use() -> None:
     assert not _in_use(_local_ch(inbox.format(version=1, deleted=0), gone))
 
 
+_COMPOSITE = (
+    "INSERT INTO loom.knowledge_composites (org, namespace, name, digest, state, set_at, version)"
+    " VALUES ('dev', 'team', 'c', '{digest}', {state}, now64(3), {version})"
+)
+
+
+@needs_clickhouse
+def test_a_composite_counts_by_each_digests_newest_state() -> None:
+    """A composite version not removed would reach the name's next admin; the newest row of
+    a digest decides, and a removed newer digest leaves an older superseded one counting."""
+
+    def _row(digest: str, state: str, version: int) -> str:
+        return _COMPOSITE.format(digest=digest, state=f"'{state}'", version=version)
+
+    assert not _in_use(_local_ch(_row("d1", "approved", 1), _row("d1", "removed", 2)))
+    assert _in_use(_local_ch(_row("d1", "removed", 1), _row("d1", "pending", 2)))
+    # d1 set, d2 set (d1 superseded), d2 discarded: d1's digest is in the audit log and can be
+    # approved again.
+    assert _in_use(_local_ch(_row("d1", "superseded", 2), _row("d2", "removed", 3)))
+
+
 @needs_clickhouse
 def test_a_tracker_source_feeding_the_name_marks_it_in_use() -> None:
     """A self-service source outlives its creator's grant and keeps feeding its
@@ -608,6 +631,9 @@ def test_another_subjects_live_grant_holds_back_the_owners_completion() -> None:
             " VALUES ('dev', 'team', 'kim', {flag}, 1)",
             ("false", "true"),
         ),
+        (_COMPOSITE.format(digest="d1", state="{flag}", version=1), ("'approved'", "'removed'")),
+        (_COMPOSITE.format(digest="d1", state="{flag}", version=1), ("'pending'", "'removed'")),
+        (_COMPOSITE.format(digest="d1", state="{flag}", version=1), ("'superseded'", "'removed'")),
         (
             "INSERT INTO loom.sso_links (email, org, namespace, linked, version)"
             " VALUES ('kim@x.test', 'dev', 'team', {flag}, 1)",

@@ -74,8 +74,8 @@ describe("a document's row menu", () => {
     });
     render(<Documents />);
     await userEvent.click(await screen.findByRole("button", { name: "Actions for Refunds" }));
-    await userEvent.click(await screen.findByRole("menuitem", { name: "Stewardship…" }));
-    return screen.findByRole("dialog", { name: `Stewardship · ${URI}` });
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Owners & review dates…" }));
+    return screen.findByRole("dialog", { name: `Owner & review date · ${URI}` });
   };
 
   // Fails when the menu has no entry, when the dialog reads a memory under the document's
@@ -83,8 +83,8 @@ describe("a document's row menu", () => {
   it("opens the stewardship of that document", async () => {
     const calls = stubNetwork();
     const box = await dialog();
-    expect(box).toHaveTextContent("Who answers for this document, and how often it is reviewed.");
-    await waitFor(() => expect(box).toHaveTextContent("No steward is assigned."));
+    expect(box).toHaveTextContent("Choose who checks this document for accuracy and how often.");
+    await waitFor(() => expect(box).toHaveTextContent("No review owner is assigned."));
     const read = calls.filter(([op]) => op === "stewardship.get").map(([, body]) => body);
     expect(read).toHaveLength(1);
     expect(read[0]).toMatchObject({ org: ORG, namespace: NS, target_kind: "document", target_key: URI });
@@ -113,7 +113,7 @@ describe("a document's row menu", () => {
     const box = await dialog();
     await userEvent.click(await within(box).findByRole("button", { name: "Open the document" }));
     expect(await screen.findByRole("dialog", { name: "Refunds" })).toBeVisible();
-    expect(screen.queryByRole("dialog", { name: `Stewardship · ${URI}` })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: `Owner & review date · ${URI}` })).toBeNull();
     const address = new URLSearchParams(window.location.search);
     expect(address.get("collection")).toBe(COLLECTION);
     expect(address.get("doc")).toBe(URI);

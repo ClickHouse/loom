@@ -5,7 +5,8 @@ prints for them (docs/architecture/discussion-contract.md).
 
 A document's map is read by the key of the row the read answers, so a page always
 describes the text served beside it; a cited text's map by the revision the text was
-read as. Participant emails go to the namespace's admins only.
+read as. Participant emails go to the namespace's admins only; each participant that holds
+person keys is served the person address the reader's reach gives it.
 
 A recording source's link is served only while its source's `recording_links` switch is
 on (`links_allowed`): a read checks the switch, so turning it off takes the links out of
@@ -19,12 +20,15 @@ import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime
+from itertools import batched
 from typing import TYPE_CHECKING, Any, Literal
 
-from server.auth import authz
+from server.auth import authz, reach
 from server.auth.authz import Role
 from server.core import cursor_envelope
+from server.core.background import gather_or_cancel
 from server.core.ch import own_write_reads
+from server.core.error_summary import error_summary
 from server.knowledge.api.models_citations import CitationAnswer
 from server.knowledge.api.models_discussion import (
     DiscussionDocument,
@@ -42,7 +46,9 @@ from server.knowledge.domain.source_controls import ControlsUnreadable, decode_c
 from server.knowledge.domain.sources import json_object
 from server.knowledge.store import discussion_turns, source_controls
 from server.knowledge.store import sources as sources_store
+from server.memory.app import person_identity
 from server.memory.domain.context_layout import escape_data, label_part
+from server.memory.domain.person_identity import IDENTITIES_MAX, PersonIdentity
 from server.memory.domain.served_label import TURN_SPEAKERS_SHOWN
 from server.observability import degradations
 from server.settings import settings
@@ -61,9 +67,11 @@ INCLUDE_TURNS_WITH_CHARS = (
 )
 TURNS_CURSOR_ALONE = "turns_cursor needs include_turns: true"
 # The budget shapes of a meeting or chat document's read (OP_SHAPE_BUDGETS_P99_MS): its
-# turn map's header read after the row's, and a page of turns.
+# turn map's header read after the row's, a page of turns, and either with the person
+# lookup of its keyed participants after the map's read.
 DISCUSSION_SHAPE = "discussion"
 TURNS_SHAPE = "turns"
+PERSONS_SHAPE = "persons"
 _LAST_TURN = 1_000_000  # not a setting: past any map's turn count; a cursor past the end reads none
 _RECORDING = "recording"
 
@@ -173,12 +181,20 @@ async def document_discussion(
     *,
     include_turns: bool,
     start: int = 0,
+    persons: bool,
+    holders: person_identity.HoldersMemo | None = None,
 ) -> DiscussionDocument | None:
     """The meeting or chat fields of `row`'s revision from `tm`, its turn map as
     `turn_map_of` read it (with its turns for `include_turns`); with `include_turns`, the
-    page of its turns from index `start` (`turns_start`). None for a document that is no
+    page of its turns from index `start` (`turns_start`) and where each turn a program
+    wrote sits (`_machine_spans`), on the page or not. None for a document that is no
     meeting or chat; `section` with no turns for one whose revision has no map (`tm`
-    None)."""
+    None). With `persons`, the participants that hold person keys are served their person
+    addresses (`_persons`, which does not raise), and an answer that looked any up is
+    marked `_persons_read`, for its caller to price it as PERSONS_SHAPE in the request's
+    context; a read whose `fields` leave the discussion out passes False and looks up
+    none. `holders` is the memo of the call of several documents the read is an item of,
+    None for a read of one."""
     kind = kind_of(row)
     if not kind:
         return None
@@ -193,25 +209,72 @@ async def document_discussion(
         )
     page = tm.turns[start : start + discussion.TURNS_PAGE] if include_turns else ()
     after = start + len(page)
-    admin = bool(tm.emails()) and bool(await authz.row_reach(org, row.namespace, Role.ADMIN))
-    return DiscussionDocument(
+    admin = (
+        bool(tm.emails())
+        and not reach.narrowed()
+        and bool(await authz.row_reach(org, row.namespace, Role.ADMIN))
+    )
+    keyed = [i for i, p in enumerate(tm.participants) if p.person_keys] if persons else []
+    if keyed:
+        link, found = await gather_or_cancel(
+            _row_link(org, row, tm), _persons(org, tm, keyed, holders)
+        )
+        assert isinstance(link, str) and isinstance(found, list)
+    else:  # no person to look up: the link alone, in this task
+        link, found = await _row_link(org, row, tm), [None] * len(tm.participants)
+    answer = DiscussionDocument(
         kind=kind,
         title=row.title,
         topic=tm.topic,
         item_time=tm.item_time,
-        recording_link=await _row_link(org, row, tm) or None,
+        recording_link=link or None,
         recording_files=tm.recording_files,
         time_precision=tm.time_precision,
         confidence_available=tm.confidence_available,
         low_confidence_spans=_spans_in(tm, page[0].char_start, page[-1].char_end) if page else [],
         participants=[
-            DiscussionParticipant(name=p.name, email=(p.email or None) if admin else None)
-            for p in tm.participants
+            DiscussionParticipant(
+                name=p.name, email=(p.email or None) if admin else None, person=person
+            )
+            for p, person in zip(tm.participants, found, strict=True)
         ],
         turns=[wire_turn(t) for t in page],
         next_turns_cursor=_cursor(row, after) if include_turns and after < len(tm.turns) else None,
         transcribed_by=by,
     )
+    if include_turns:  # in the stored text's offsets, which a read without turns may cut
+        answer._machine_spans = tuple(
+            (t.char_start, t.char_end) for t in tm.turns if tm.author_of(t)[1] is True
+        )
+    answer._persons_read = bool(keyed)
+    return answer
+
+
+async def _persons(
+    org: str,
+    tm: discussion.TurnMap,
+    keyed: Sequence[int],
+    holders: person_identity.HoldersMemo | None,
+) -> list[str | None]:
+    """The person address for the reader (`person_identity.addresses`, through the call's
+    `holders` memo when it has one) of each participant of `tm` at an index of `keyed`,
+    those holding person keys, in chunks of IDENTITIES_MAX; None for any other. A failed
+    lookup serves every person null and notes `person_unread`: the field is optional, and
+    the discussion it rides on is served without it."""
+    out: list[str | None] = [None] * len(tm.participants)
+    try:
+        for chunk in batched(keyed, IDENTITIES_MAX):
+            found = await person_identity.addresses(
+                org,
+                [PersonIdentity(tm.participants[i].person_keys) for i in chunk],
+                holders=holders,
+            )
+            for i, address in zip(chunk, found, strict=True):
+                out[i] = address
+    except Exception as e:  # noqa: BLE001 — a person lookup must not fail a discussion read
+        degradations.partial("knowledge.get", "person_unread", error_summary(e))
+        return [None] * len(tm.participants)
+    return out
 
 
 def transcribed_by_out(by: media.TranscribedBy | None) -> TranscribedByOut | None:
@@ -350,11 +413,13 @@ def _cited(turn_map: discussion.TurnMap, span: CitedSpan) -> tuple[discussion.Tu
 
 def _with_authors(hit: _SearchHit, turn_map: discussion.TurnMap, span: CitedSpan, cap: int) -> None:
     """`hit`'s `locator` naming one author per passage the hit cites (`authors_of`), the
-    first `cap`, and how many there are; unchanged for a hit that cites no turn."""
+    first `cap`, and how many there are, and whether a program wrote one of those passages
+    (`machine_authored`); unchanged for a hit that cites no turn."""
     if cited := _cited(turn_map, span):
         authors, total = discussion.authors_of(cited, cap)
         listed = [a.model_dump() for a in authors]
         hit.locator = {**(hit.locator or {}), "authors": listed, "authors_total": total}
+        hit.machine_authored = any(turn_map.author_of(t)[1] is True for t in cited)
 
 
 def hit_discussion(
@@ -444,7 +509,8 @@ async def attach_discussion(
     recording source's map holds a link, the reads of `links_allowed`. A search hit with
     no link takes its document's (a Meet export's Drive file) and, a meeting's, its
     recording's; a search hit's `locator` also names the author of each passage it cites,
-    up to `knowledge_hit_authors_max`. With `narrow`, a narrowed search hit names the
+    up to `knowledge_hit_authors_max`, and the hit says whether a program wrote one
+    (`machine_authored`). With `narrow`, a narrowed search hit names the
     turns of its sentence window. A failed read raises: an answer without its speakers
     would misstate who said the text."""
     placed = [(h, s) for h in hits if (s := _span_of(h, narrow=narrow)) is not None]
@@ -556,6 +622,7 @@ __all__ = [
     "INCLUDE_TURNS_WITH_CHARS",
     "INCLUDE_TURNS_WITH_LINES",
     "LOW_CONFIDENCE_LEAD",
+    "PERSONS_SHAPE",
     "TURNS_CURSOR_ALONE",
     "TURNS_SHAPE",
     "attach_discussion",

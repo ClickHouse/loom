@@ -28,6 +28,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import batched
 
+from server.core import audit_label
 from server.core.background import bounded_gather
 from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.api.models_anchors import (
@@ -452,6 +453,7 @@ async def _audit_new_hidden(ctx: WriteContext) -> None:
             "revision": row.revision,
             "passages": sorted(arrived),
             "reasons": sorted(reasons),
+            **audit_label.subject_field(row),
         },
     )
 

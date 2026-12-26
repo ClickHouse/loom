@@ -315,8 +315,9 @@ function Answer({
   sessionReads: boolean;
   reach: Reach;
 }) {
-  // One state for a request of another namespace, one that never was and one that served
-  // nothing here: the server answers them alike.
+  // One state for a request of another namespace, one that never was, one that served
+  // nothing here and one whose receipts are not the reader's to list: the server answers
+  // them alike.
   if (listing.request && (!answer.found || answer.items.length === 0)) {
     return (
       <div className="space-y-2">

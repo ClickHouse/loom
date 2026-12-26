@@ -8,6 +8,7 @@ the directory and the account lookup are faked."""
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import itertools
 import time
@@ -19,39 +20,19 @@ import pytest
 from fastapi import HTTPException
 
 from server.auth import authz, context, delegation, fail_closed, revocation, sharing
-from server.auth.delegation import DEFAULT_TTL_DAYS, delegate
+from server.auth.delegation import DEFAULT_TTL_DAYS, NothingToDelegate, delegate
 from server.auth.directory import ClassificationUnavailable
 from server.auth.jwt import AuthInfo, AuthorizationClaims, TokenError, mint_token, verify_token
 from server.core import grant_cache
 from server.core.principals import EVERYONE, PUBLIC
 from server.operations.base import Role, grant_rank
 from tests.unit.delegation_tokens import CONSENT, delegation_token
+from tests.unit.restricted_directory import RESTRICTED, RestrictedDirectory
 
 ORG, OTHER = "o", "other"
 # Taken before tests/unit/conftest.py stubs it out for the fakes that have no store.
 _REFUSE_A_REVOKED_PARENT = delegation._refuse_a_revoked_parent
-RESTRICTED = "r-secret"
 DAY = 86400
-
-
-class _Directory:
-    async def is_restricted(self, org: str, ns: str) -> bool:
-        return ns == RESTRICTED
-
-    async def restricted_set(self, org: str) -> frozenset[str]:
-        return frozenset({RESTRICTED})
-
-    def config_classification(self, org: str, ns: str) -> str:
-        return "restricted" if ns == RESTRICTED else "standard"
-
-    def code_entry(self, org: str, ns: str) -> None:
-        return None
-
-    async def trunk_of(self, org: str, namespace: str) -> str:
-        return ""  # no branch takes a trunk's readers
-
-    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
-        return {}
 
 
 class _CH:
@@ -94,8 +75,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return [subject]
 
     monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
-    monkeypatch.setattr(authz, "directory", lambda: _Directory())
-    monkeypatch.setattr(context, "directory", lambda: _Directory())
+    monkeypatch.setattr(authz, "directory", lambda: RestrictedDirectory())
+    monkeypatch.setattr(context, "directory", lambda: RestrictedDirectory())
     monkeypatch.setattr(delegation, "creator_account_active", account_active)
     monkeypatch.setattr(delegation, "creator_best_grant", best_grant)
     monkeypatch.setattr("server.auth.aliases.subject_aliases", aliases)
@@ -147,6 +128,89 @@ async def _child(parent: AuthInfo, requested: dict[str, str | None], **kw: Any) 
         is_service_account=kw.pop("is_service_account", True),
     )
     return verify_token(d.mint(kw.pop("subject", "sa:bot")))
+
+
+@pytest.mark.asyncio
+async def test_skip_refused_leaves_a_refused_name_out_and_refuses_when_none_is_left(
+    world,
+) -> None:
+    """A name the creator holds nothing on is refused by default and left out under
+    `skip_refused`; with nothing left to delegate, the refusal stands, typed so the
+    caller can tell it from a refusal of the parent."""
+    asked: dict[str, str | None] = {"a": "viewer", "c": "viewer", "b": "viewer"}
+    with pytest.raises(HTTPException) as refused:
+        await delegate(
+            _login(),
+            org=ORG,
+            requested=asked,
+            scoped=True,
+            ttl_seconds=60,
+            is_service_account=False,
+        )
+    assert "'c'" in refused.value.detail["message"]
+    kept = await delegate(
+        _login(),
+        org=ORG,
+        requested=asked,
+        scoped=True,
+        ttl_seconds=60,
+        is_service_account=False,
+        skip_refused=True,
+    )
+    assert kept.namespaces == ["a", "b"]
+    assert kept.ns_roles == {"a": "viewer", "b": "viewer"}
+    with pytest.raises(NothingToDelegate) as nothing:
+        await delegate(
+            _login(),
+            org=ORG,
+            requested={"c": "viewer"},
+            scoped=True,
+            ttl_seconds=60,
+            is_service_account=False,
+            skip_refused=True,
+        )
+    assert nothing.value.status_code == 403
+    assert nothing.value.detail == {
+        "code": "AUTH_INSUFFICIENT",
+        "message": "cannot delegate access to any of the requested namespaces",
+    }
+
+
+@pytest.mark.asyncio
+async def test_the_creator_s_grants_are_read_side_by_side_within_their_bound(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A child over many namespaces reads the creator's grant on each side by side, never
+    more than the bound at once, and keeps request order; a read that failed leaves the
+    namespace out and stays noted for the caller, as a read in line does."""
+    names = [f"n{i}" for i in range(3 * delegation._GRANT_READS_AT_ONCE)]
+    running = most = 0
+
+    async def grant_role_for(org: str, ns: str, subject: str) -> Role | None:
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0)
+        running -= 1
+        if ns == "n3":
+            fail_closed.note_unreadable()
+            return None
+        return Role.WRITER
+
+    monkeypatch.setattr(authz, "grant_role_for", grant_role_for)
+    fail_closed.reset()
+    kept = await delegate(
+        _login(),
+        org=ORG,
+        requested=dict.fromkeys(names, "viewer"),
+        scoped=True,
+        ttl_seconds=60,
+        is_service_account=False,
+        skip_refused=True,
+    )
+    assert kept.namespaces == [n for n in names if n != "n3"]
+    assert most == delegation._GRANT_READS_AT_ONCE
+    assert fail_closed.unreadable()
 
 
 @pytest.mark.asyncio
@@ -287,7 +351,7 @@ async def test_an_answer_for_a_delegation_token_reads_as_the_person_and_ends_wit
     ttl = settings.auth_delegation_token_ttl_s
     parent = verify_token(_delegation_token(ttl_seconds=ttl))
     await runtime.authorize(parent, ORG, "a")
-    raw = await runtime.answer_token(parent, ORG, "a")
+    raw, _ = await runtime.answer_token(parent, ORG, ("a",), ["a"])
     answer = verify_token(raw)
     assert (answer.act, answer.delegation_id) == ("sa:helpdesk", CONSENT)
     assert answer.ceiling_bound and answer.reads_as_creator and reader_subject(answer) == "alice"
@@ -501,7 +565,7 @@ async def test_an_unreadable_classification_keeps_the_token_role_cap(world, monk
     mint stays inside the parent token's role, as the gate would."""
     world["grants"][(ORG, "a", "alice")] = Role.ADMIN
 
-    class _Down(_Directory):
+    class _Down(RestrictedDirectory):
         async def is_restricted(self, org: str, ns: str) -> bool:
             raise ClassificationUnavailable("down")
 
@@ -540,6 +604,85 @@ async def test_a_restricted_namespace_outside_ns_write_is_read_only(world) -> No
     assert await _reaches(child, RESTRICTED)
     assert not await _reaches(child, RESTRICTED, Role.WRITER)
     assert await _reaches(child, "a", Role.WRITER)
+
+
+async def _highest(token: AuthInfo, ns: str) -> Role | None:
+    """The highest grant role the real gate admits `token` at on `ns`."""
+    held = None
+    for role in (Role.VIEWER, Role.WRITER, Role.ADMIN):
+        if await _reaches(token, ns, role):
+            held = role
+    return held
+
+
+@pytest.mark.asyncio
+async def test_a_group_consent_token_at_admin_holds_writer_at_most_on_a_restricted_namespace(
+    world,
+) -> None:
+    """Fails when a group consent's token, which carries the bot's role (here `admin`),
+    administers a restricted namespace where the member holds a direct admin grant: the
+    member's own sign-in holds `writer` there, and a token acting for a person never holds
+    more. On a standard namespace the same token keeps `admin`, and a primary token, as
+    `loom mint-token --subject alice --org o --namespace-role r-secret=admin` mints it,
+    keeps its own `admin` on the restricted one: the cap is on tokens acting for a person,
+    not on an operator's."""
+    world["grants"][(ORG, RESTRICTED, "alice")] = Role.ADMIN
+    world["grants"][(ORG, "a", "alice")] = Role.ADMIN
+    token = verify_token(
+        delegation_token(
+            "alice",
+            ORG,
+            ns_roles={RESTRICTED: "admin", "a": "admin"},
+            parents=[CONSENT, "f" * 32],
+            delegation_group="support-team",
+        )
+    )
+    assert (token.creator, token.delegation_group) == ("alice", "support-team")
+    assert not await _reaches(token, RESTRICTED, Role.ADMIN)
+    assert await _highest(token, RESTRICTED) == Role.WRITER
+    assert await _highest(token, "a") == Role.ADMIN
+    operator = verify_token(
+        mint_token(
+            subject="alice",
+            org=ORG,
+            namespaces=[RESTRICTED],
+            roles=[],
+            ns_roles={RESTRICTED: "admin"},
+            is_service_account=False,
+            jti="op-1",
+        )
+    )
+    assert not operator.creator
+    assert await _highest(operator, RESTRICTED) == Role.ADMIN
+
+
+@pytest.mark.asyncio
+async def test_a_consent_recorded_at_admin_holds_writer_once_the_namespace_is_restricted(
+    world, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when restricting a namespace leaves a person's consent, recorded at `admin`
+    while the namespace was standard (`consent.offered`), administering it: a consent is
+    not narrowed when the namespace is restricted, so the gate caps the token's own role."""
+    from server.auth import consent, machines
+
+    world["grants"][(ORG, "b", "alice")] = Role.ADMIN
+
+    async def live_roles(m: Any) -> list[tuple[str, str]]:
+        return [("b", "admin")]
+
+    monkeypatch.setattr(machines, "live_roles", live_roles)
+    recorded = await consent.offered({"name": "helpdesk", "org": ORG}, _login())
+    assert recorded == [("b", "admin")]
+    token = verify_token(delegation_token("alice", ORG, ns_roles=dict(recorded)))
+    assert await _highest(token, "b") == Role.ADMIN
+
+    class _BRestricted(RestrictedDirectory):
+        async def is_restricted(self, org: str, ns: str) -> bool:
+            return ns in (RESTRICTED, "b")
+
+    monkeypatch.setattr(authz, "directory", lambda: _BRestricted())
+    assert not await _reaches(token, "b", Role.ADMIN)
+    assert await _highest(token, "b") == Role.WRITER
 
 
 @pytest.mark.asyncio
@@ -908,6 +1051,8 @@ async def test_a_claim_release_disables_the_creator(monkeypatch: pytest.MonkeyPa
                 "granted_by": "alice",
                 "revoked_at": None,
                 "status": "active",
+                "expires_at": None,
+                "reason": "",
             }
         ],
     )

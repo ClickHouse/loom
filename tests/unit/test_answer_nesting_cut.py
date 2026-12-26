@@ -1,6 +1,7 @@
 """An answer nested deeper than the encoder writes is served cut and noted: every array
 and object below level 116 of the answer is null, `degraded` lists `answer: nesting_cut`,
-and the handler's result is not changed. Any other answer is the dump it always was."""
+and the handler's result is not changed. Any other answer is served as its dump, less an
+empty `degraded`."""
 
 from __future__ import annotations
 
@@ -120,7 +121,7 @@ def test_an_answer_holding_a_value_too_deep_to_encode_is_served_cut(
         assert body["degraded"] == [_NOTE]
         assert depth_of(body) == _CUT_AT
         assert set(body) - {"degraded"} <= set(shallow)  # MCP leaves out empty fields
-    assert set(bodies[0]) - {"degraded"} == set(shallow)
+    assert set(bodies[0]) == set(shallow) | {"degraded"}
     # The handler's result is the object it returned, holding the value whole.
     assert env["held"][real] is answer and depth_of(value) == 300
     assert env["ran"] == [real] * 3
@@ -139,8 +140,11 @@ def test_an_answer_the_encoder_writes_is_its_dump_with_no_note(
         served_answer, served_dump = arg_check.served(answer)
         assert served_answer is answer and json.dumps(served_dump) == json.dumps(dumped)
         assert degradations.current() == []
+        # A response nothing degraded carries no `degraded` key (`degradations.on_response`),
+        # though an answer model that declares the field dumps it empty.
+        whole = {k: v for k, v in dumped.items() if k != "degraded" or v}
         over_http = env["wired"].post(env["ops"][real], IDENT)
-        assert over_http.status_code == 200 and json.dumps(over_http.json()) == json.dumps(dumped)
+        assert over_http.status_code == 200 and json.dumps(over_http.json()) == json.dumps(whole)
 
 
 @pytest.mark.parametrize("real", ["memory.get", "run.reliance"])

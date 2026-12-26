@@ -457,13 +457,20 @@ async def test_diagnostic_logger_failure_cannot_replace_the_privacy_refusal(monk
 
 
 @pytest.mark.parametrize("operation", [store.enabled, store.ensure])
-async def test_a_proof_that_timed_out_or_found_no_slot_is_unreadable(operation, monkeypatch):
-    """Fails when a proof that read nothing is classed with a refusal of what was read,
-    or when distrusted evidence, a connection failure, the client's statement deadline or
-    a lost coordination session stops being that constant refusal."""
+async def test_a_proof_the_store_did_not_answer_is_unreadable(operation, monkeypatch):
+    """Fails when a proof that read nothing is classed with a refusal of what was read:
+    one out of time, with no pool slot, with a connection that was refused or dropped,
+    past the client's statement deadline, or whose coordination session the client's
+    reconnect ended. Or when distrusted evidence stops being that constant refusal."""
     for error in (
         TimeoutError("private timeout"),
         OverloadedError("every ClickHouse connection of this process is busy; retry shortly"),
+        ConnectionError("private peer"),
+        OperationalError("Network Error: private peer"),
+        BackendUnavailableError("private reconnect"),
+        # The client's own statement deadline, which is not a `TimeoutError`.
+        BackendTimeoutError("private statement", statement_class="read", timeout_s=2),
+        CoordinationSessionLost(),
     ):
         world = KeeperWorld()
         monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=error))
@@ -475,39 +482,56 @@ async def test_a_proof_that_timed_out_or_found_no_slot_is_unreadable(operation, 
 
     distrusted = KeeperWorld()
     distrusted.fault = "wrong_engine"
-    worlds = [distrusted]
+    with pytest.raises(store.LatchUnavailable) as refused:
+        await operation(ch=distrusted)
+    assert type(refused.value) is store.LatchUnavailable
+    assert not distrusted.enabled and not distrusted.leases
+
+
+async def test_a_latch_write_the_store_did_not_answer_is_unreadable(monkeypatch):
+    """Fails when `ensure`'s latch write, the one statement of a proof sent on the request
+    pool, answers as a set latch when it found no pool slot, when the client's reconnect
+    gave up or when it ran past the client's deadline; or when a write ClickHouse refused
+    turns retryable."""
     for error in (
-        ConnectionError("private peer"),
-        OperationalError("Network Error: private peer"),
+        OverloadedError("every ClickHouse connection of this process is busy; retry shortly"),
         BackendUnavailableError("private reconnect"),
-        # The client's own statement deadline, which is not a `TimeoutError`.
-        BackendTimeoutError("private statement", statement_class="read", timeout_s=2),
-        CoordinationSessionLost(),
+        BackendTimeoutError("private statement", statement_class="write", timeout_s=2),
     ):
         world = KeeperWorld()
-        monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=error))
-        worlds.append(world)
-    for world in worlds:
-        with pytest.raises(store.LatchUnavailable) as refused:
-            await operation(ch=world)
-        assert type(refused.value) is store.LatchUnavailable
-        assert not world.enabled and not world.leases
+        monkeypatch.setattr(world, "execute", AsyncMock(side_effect=error))
+        with pytest.raises(store.LatchUnreadable):
+            await store.ensure(ch=world)
+        assert world.calls == ["head"] and not world.enabled
+
+    refused_write = KeeperWorld()
+    refusal = DatabaseError("Code: 497. DB::Exception: Not enough privileges")
+    monkeypatch.setattr(refused_write, "execute", AsyncMock(side_effect=refusal))
+    with pytest.raises(store.LatchUnavailable) as refused:
+        await store.ensure(ch=refused_write)
+    assert type(refused.value) is store.LatchUnavailable
+    assert refused_write.calls == ["head"] and not refused_write.enabled
 
 
 @pytest.mark.parametrize("operation", [store.enabled, store.ensure])
-async def test_a_statement_clickhouse_was_too_busy_to_run_is_unreadable(operation, monkeypatch):
-    """Fails when ClickHouse short of shared memory, or at its limit of queries, answers
-    as a set latch because the statement ran inside a coordination session, where the
-    error stays the driver's; or when the statement's own memory limit, or a state of the
-    latch's own store, turns retryable."""
-    for busy in (
+async def test_a_statement_clickhouse_could_not_run_now_is_unreadable(operation, monkeypatch):
+    """Fails when a ClickHouse state that clears by itself (short of shared memory, at
+    its limit of queries, Keeper lost, a read-only table, an insert of unknown status)
+    answers as a set latch because the statement ran inside a coordination session, where
+    the error stays the driver's; or when the statement's own memory limit turns
+    retryable."""
+    for passing in (
         "Code: 241. DB::Exception: (total) memory limit exceeded: private detail",
         "Code: 241. DB::Exception: Memory limit (for user) exceeded: private detail",
         "Code: 241. DB::Exception: User memory limit exceeded: private detail",
         "Code: 202. DB::Exception: Too many simultaneous queries. Maximum: 100",
+        "Code: 225. DB::Exception: Cannot use any of provided ZooKeeper nodes",
+        "Code: 999. DB::Exception: Session expired",
+        "Code: 242. DB::Exception: Table is in readonly mode",
+        "Code: 319. DB::Exception: Unknown status, client must retry",
     ):
         world = KeeperWorld()
-        monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=DatabaseError(busy)))
+        monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=DatabaseError(passing)))
         with pytest.raises(
             store.LatchUnreadable, match="^Session protection state could not be confirmed$"
         ):
@@ -517,10 +541,6 @@ async def test_a_statement_clickhouse_was_too_busy_to_run_is_unreadable(operatio
     for own in (
         "Code: 241. DB::Exception: Query memory limit exceeded: private detail",
         "Code: 241. DB::Exception: Memory limit (for query) exceeded: private detail",
-        "Code: 225. DB::Exception: Cannot use any of provided ZooKeeper nodes",
-        "Code: 999. DB::Exception: Session expired",
-        "Code: 242. DB::Exception: Table is in readonly mode",
-        "Code: 319. DB::Exception: Unknown status, client must retry",
     ):
         world = KeeperWorld()
         monkeypatch.setattr(world, "query_one", AsyncMock(side_effect=DatabaseError(own)))
@@ -559,6 +579,18 @@ async def test_ensure_never_takes_an_enabled_proofs_absence(monkeypatch):
     # The `set` that write confirmed answers the next `ensure` that asks for it.
     await store.ensure(ch=world, reuse_kept=True)
     assert world.counts["set"] == 1 and not world.leases
+
+
+async def test_an_ensure_closes_the_absence_an_enabled_proof_kept(monkeypatch):
+    """Fails when `enabled` answers from an absence kept before this process's own `ensure`
+    wrote the latch: the process that makes a mirror would admit beside it."""
+    monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
+    world = KeeperWorld()
+    assert not await store.enabled(ch=world)
+    await store.ensure(ch=world)
+    heads = world.counts["head"]
+    assert await store.enabled(ch=world)
+    assert world.counts["head"] == heads and world.kept_answers["enabled"].answer == "set"
 
 
 async def test_known_positive_latch_needs_no_barrier_or_cleanup():

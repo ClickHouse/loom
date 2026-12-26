@@ -68,6 +68,10 @@ class MemoryBriefOutput(AudienceEcho):
     query: str = ""
     # The answer `memory.ask` synthesised from the memories; '' when none.
     answer: str = ""
+    # `memory.ask`'s `source_class` of the answer: `imported` or `external` when a record
+    # it was built from was copied from outside Loom, so a reader treats it as data; ''
+    # when every one was written in Loom, or there is no answer.
+    source_class: str = ""
     # True when `memory.ask` abstained: the memories did not answer it.
     abstained: bool = False
     # "memory" = every sentence from the memories; "mixed" = an inferred /

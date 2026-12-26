@@ -6,6 +6,7 @@
 import { useState } from "react";
 import { listAuditLog, parseAuditSubject, type AuditEntry, type ConflictRow } from "../../api";
 import { useAbortableEffect } from "../../lib/hooks";
+import { queueReadSignal } from "./queueReadSignal";
 
 export const RESTATES_EVENT = "memory.restates_flagged";
 
@@ -98,23 +99,58 @@ function sameIds(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((id, i) => id === b[i]);
 }
 
-/** The namespace's restate flags, read once per visit and reload. A reload keeps the
- *  flags on screen until it answers, as the queue keeps its rows; another namespace
- *  starts with none. A failed read gives none: the rows keep the generic decisions. */
-export function useRestates(org: string, namespace: string, reload: number): Restates {
-  const [restates, setRestates] = useState<{ scope: string; restates: Restates } | null>(null);
-  const scope = `${org}/${namespace}`;
+function flaggedRevision(row: ConflictRow): string {
+  return JSON.stringify([
+    row.memory_id,
+    row.version_text || row.version,
+    row.content_sha256,
+    row.conflict_with,
+    !!row.conflict_with_hidden,
+  ]);
+}
+
+/** An empty page needs no audit read. A refresh can keep the flags for the
+ *  same revisions until the new evidence arrives. A failed read gives none. */
+export function useRestates(
+  org: string,
+  namespace: string,
+  reload: number,
+  rows: ConflictRow[] | null,
+  newFlags = 0,
+): Restates | null {
+  const [restates, setRestates] = useState<{
+    scope: string;
+    reload: number;
+    checked: Set<string>;
+    restates: Restates;
+  } | null>(null);
+  // A newly flagged revision can require different actions even when the
+  // rest of the page was already loaded. Wait for its evidence.
+  const scope = `${org}/${namespace}/${newFlags}`;
+  const hasRows = rows === null ? null : rows.length > 0;
   useAbortableEffect(
     (signal, live) => {
-      listAuditLog({ org, namespace }, { limit: 500, event_type: RESTATES_EVENT, fields: ["ts", "subject"], signal })
+      if (rows === null) return;
+      if (rows.length === 0) {
+        if (live()) setRestates(null);
+        return;
+      }
+      const checked = new Set(rows.map(flaggedRevision));
+      listAuditLog(
+        { org, namespace },
+        { limit: 500, event_type: RESTATES_EVENT, fields: ["ts", "subject"], signal: queueReadSignal(signal) },
+      )
         .then((page) => {
-          if (live()) setRestates({ scope, restates: restatesFrom(page.rows) });
+          if (live()) setRestates({ scope, reload, checked, restates: restatesFrom(page.rows) });
         })
         .catch(() => {
-          if (live()) setRestates({ scope, restates: NO_RESTATES });
+          if (live()) setRestates({ scope, reload, checked, restates: NO_RESTATES });
         });
     },
-    [scope, reload],
+    [scope, reload, hasRows],
   );
-  return restates?.scope === scope ? restates.restates : NO_RESTATES;
+  if (hasRows === false) return NO_RESTATES;
+  if (restates?.scope !== scope) return null;
+  if (reload !== restates.reload && rows?.some((row) => !restates.checked.has(flaggedRevision(row)))) return null;
+  return restates.restates;
 }

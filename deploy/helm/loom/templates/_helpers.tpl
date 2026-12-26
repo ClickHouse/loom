@@ -1181,6 +1181,13 @@ for the workers. */}}
 replicas. A group's env takes the code index's settings, the shard ones excepted. */ -}}
 {{- $group := .group | default dict -}}
 {{- $over := dict -}}
+{{- if and .faultProxy (include "loom.faultProxy" $) }}
+{{- /* ClickHouse through the pod's own sidecar, in plain HTTP on its loopback port; the
+sidecar opens TLS to the service. */}}
+{{- $_ := set $over "LOOM_CH_HOST" "127.0.0.1" }}
+{{- $_ := set $over "LOOM_CH_PORT" (toString $.Values.faultProxy.clickhousePort) }}
+{{- $_ := set $over "LOOM_CH_SECURE" "false" }}
+{{- end }}
 {{- if $group.name }}
 {{- $_ := set $over "LOOM_CODE_SHARD_GROUP" $group.name }}
 {{- range $k, $v := $group.env }}
@@ -1308,28 +1315,155 @@ replicas. A group's env takes the code index's settings, the shard ones excepted
 
 {{/* The bundled ClickHouse starts with the release: wait for it rather than
 crash-loop. An external ClickHouse is up already. */}}
-{{- define "loom.waitForDevClickhouse" -}}
+{{- define "loom.devClickhouseWait" -}}
 {{- if .Values.devClickhouse.enabled }}
+- name: wait-for-clickhouse
+  image: {{ include "loom.image" . }}
+  imagePullPolicy: {{ .Values.image.pullPolicy }}
+  command:
+    - python
+    - -c
+    - |
+      import time, urllib.request
+      while True:
+          try:
+              urllib.request.urlopen("http://{{ include "loom.chHost" . }}:8123/ping", timeout=3)
+              break
+          except OSError:
+              time.sleep(2)
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { cpu: 100m, memory: 64Mi }
+  securityContext:
+    {{- toYaml .Values.securityContext | nindent 4 }}
+{{- end }}
+{{- end }}
+
+{{- define "loom.waitForDevClickhouse" -}}
+{{- with include "loom.devClickhouseWait" . }}
 initContainers:
-  - name: wait-for-clickhouse
-    image: {{ include "loom.image" . }}
-    imagePullPolicy: {{ .Values.image.pullPolicy }}
-    command:
-      - python
-      - -c
-      - |
-        import time, urllib.request
-        while True:
-            try:
-                urllib.request.urlopen("http://{{ include "loom.chHost" . }}:8123/ping", timeout=3)
-                break
-            except OSError:
-                time.sleep(2)
-    resources:
-      requests: { cpu: 10m, memory: 32Mi }
-      limits: { cpu: 100m, memory: 64Mi }
-    securityContext:
-      {{- toYaml .Values.securityContext | nindent 6 }}
+  {{- . | nindent 2 }}
+{{- end }}
+{{- end }}
+
+{{/* The init containers of a web or workers pod (`sidecars`): the wait for the bundled
+ClickHouse, then the fault proxy sidecars. */}}
+{{- define "loom.initContainers" -}}
+{{- $items := list -}}
+{{- with include "loom.devClickhouseWait" .root }}{{ $items = append $items . }}{{ end -}}
+{{- with include "loom.faultProxySidecars" .root }}{{ $items = append $items . }}{{ end -}}
+{{- if $items }}
+initContainers:
+{{- range $items }}
+  {{- . | trim | nindent 2 }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{/* The faultProxy block, checked: "true" when on, "" when off. A release upgraded with
+--reuse-values from a chart without the block has none, so the values the block's defaults
+give are checked too. */}}
+{{- define "loom.faultProxy" -}}
+{{- $f := .Values.faultProxy | default dict -}}
+{{- if $f.enabled -}}
+{{- if not (dig "image" "repository" "" $f) }}{{ fail "faultProxy.enabled needs faultProxy.image.repository: the sidecar image deploy/fault-proxy/Dockerfile builds" }}{{ end -}}
+{{- if not (or (dig "image" "tag" "" $f) (dig "image" "digest" "" $f)) }}{{ fail "faultProxy.enabled needs faultProxy.image.tag or faultProxy.image.digest: the image built at the run's commit" }}{{ end -}}
+{{- if not $f.clickhousePort }}{{ fail "faultProxy.enabled needs faultProxy.clickhousePort: a --reuse-values upgrade from a chart without the block keeps none, so upgrade with --reset-then-reuse-values" }}{{ end -}}
+{{- if not $f.controlUrl }}{{ fail "faultProxy.enabled needs faultProxy.controlUrl: the gate's control endpoint the sidecars poll" }}{{ end -}}
+{{- if not (dig "tokenSecret" "name" "" $f) }}{{ fail "faultProxy.enabled needs faultProxy.tokenSecret.name: a sidecar starts only with the token" }}{{ end -}}
+{{- if not (dig "tokenSecret" "key" "" $f) }}{{ fail "faultProxy.enabled needs faultProxy.tokenSecret.key: a --reuse-values upgrade from a chart without the block keeps none, so upgrade with --reset-then-reuse-values" }}{{ end -}}
+{{- if not $f.gateServiceAccount }}{{ fail "faultProxy.enabled needs faultProxy.gateServiceAccount: the account the gate's Job runs as" }}{{ end -}}
+true
+{{- end -}}
+{{- end }}
+
+{{/* The fault proxy sidecars of a web or workers pod: native sidecars (restartPolicy
+Always) that start before Loom and leave a Job built from the pod template free to end.
+ClickHouse's always, Postgres's with postgres.host set. */}}
+{{- define "loom.faultProxySidecars" -}}
+{{- if include "loom.faultProxy" . }}
+{{- $f := .Values.faultProxy }}
+{{- $dev := .Values.devClickhouse.enabled }}
+{{- $pg := include "loom.postgres" . | fromYaml }}
+{{- $ch := printf "%s:%v" (include "loom.chHost" .) (ternary 8123 .Values.clickhouse.port $dev) }}
+{{- include "loom.faultProxySidecar" (dict "root" . "f" $f "group" "ch" "listen" $f.clickhousePort "upstream" $ch "tls" (ternary false .Values.clickhouse.secure $dev)) }}
+{{- if $pg.host }}
+{{- /* The hosts file maps the Postgres name to the pod itself: the sidecar asks DNS. */}}
+{{- include "loom.faultProxySidecar" (dict "root" . "f" $f "group" "pg" "listen" $pg.port "upstream" (printf "%s:%v" $pg.host $pg.port) "tls" false "resolver" "resolv.conf") }}
+{{- end }}
+{{- end }}
+{{- end }}
+
+{{- define "loom.faultProxySidecar" -}}
+{{- $ := .root }}
+{{- $f := .f }}
+- name: fault-proxy-{{ .group }}
+  {{- if $f.image.digest }}
+  image: {{ printf "%s@%s" $f.image.repository $f.image.digest }}
+  {{- else }}
+  image: {{ printf "%s:%s" $f.image.repository (toString $f.image.tag) }}
+  {{- end }}
+  imagePullPolicy: IfNotPresent
+  restartPolicy: Always
+  command: [python, -m, scripts.gates.fault_proxy_sidecar]
+  env:
+    - name: FAULT_PROXY_GROUP
+      value: {{ .group | quote }}
+    - name: FAULT_PROXY_LISTEN_PORT
+      value: {{ .listen | toString | quote }}
+    - name: FAULT_PROXY_UPSTREAM
+      value: {{ .upstream | quote }}
+    - name: FAULT_PROXY_TLS
+      value: {{ .tls | toString | quote }}
+    {{- with .resolver }}
+    - name: FAULT_PROXY_RESOLVER
+      value: {{ . | quote }}
+    {{- end }}
+    - name: FAULT_PROXY_POLL_URL
+      value: {{ $f.controlUrl | quote }}
+    - name: FAULT_PROXY_TOKEN_FILE
+      value: /etc/fault-proxy/token
+    - name: POD_NAME
+      valueFrom:
+        fieldRef:
+          fieldPath: metadata.name
+  # Loom starts once the sidecar listens. It listens on loopback, which a tcpSocket probe
+  # (the pod's IP) does not reach.
+  startupProbe:
+    exec:
+      command: [python, -c, "import socket; socket.create_connection(('127.0.0.1', {{ .listen }}), 1)"]
+    periodSeconds: 1
+    failureThreshold: 60
+  resources:
+    {{- toYaml $f.resources | nindent 4 }}
+  securityContext:
+    {{- toYaml $.Values.securityContext | nindent 4 }}
+  volumeMounts:
+    - name: fault-proxy-token
+      mountPath: /etc/fault-proxy
+      readOnly: true
+{{- end }}
+
+{{/* With the sidecars, Loom dials Postgres under the provider's name at the pod itself,
+so the certificate check and SNI keep that name. */}}
+{{- define "loom.faultProxyHostAliases" -}}
+{{- $pg := include "loom.postgres" . | fromYaml -}}
+{{- if and (include "loom.faultProxy" .) $pg.host }}
+hostAliases:
+  - ip: 127.0.0.1
+    hostnames: [{{ $pg.host | quote }}]
+{{- end }}
+{{- end }}
+
+{{- define "loom.faultProxyVolume" -}}
+{{- if include "loom.faultProxy" . }}
+{{- $f := .Values.faultProxy }}
+- name: fault-proxy-token
+  secret:
+    secretName: {{ $f.tokenSecret.name | quote }}
+    items:
+      - key: {{ $f.tokenSecret.key | quote }}
+        path: token
 {{- end }}
 {{- end }}
 

@@ -11,7 +11,7 @@ and each page reads about its own rows. In-process; skips without LOOM_CH_HOST."
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import datetime
 from typing import Any
 
@@ -19,6 +19,7 @@ import pytest
 
 from server.core import boot_copies
 from server.core.ch import get_client, query_tag
+from tests.integration._eventually import eventually
 
 # What a read opens depends on the release: before 26.8 a read in key order with a LIMIT
 # reads the first granule of every part it opens.
@@ -58,6 +59,40 @@ async def table(ch_client: Any) -> AsyncIterator[str]:
         yield name
     finally:
         ch_client.command(f"DROP TABLE IF EXISTS {name} SYNC")
+
+
+# A page's reads by the statement's shape: the partition count, the probe and the FINAL read.
+READ_KINDS: tuple[tuple[str, Callable[[str], bool]], ...] = (
+    ("partitions", lambda q: "count() AS n" in q),
+    ("probes", lambda q: "count() AS n" not in q and " FINAL " not in q),
+    ("finals", lambda q: " FINAL " in q),
+)
+
+
+async def _logged(ch: Any, tag: str, expected: int) -> list[dict[str, Any]]:
+    """The finished statements tagged `tag`, in the order they ran, once the query log holds
+    `expected` of them: a statement's QueryFinish row can land after its answer did, so a
+    single flush after the walk can miss the last page's reads."""
+    last: list[dict[str, Any]] = []
+
+    async def every_read() -> bool:
+        nonlocal last
+        await ch.execute("SYSTEM FLUSH LOGS query_log")
+        last = await ch.query_all(
+            "SELECT query, read_rows, ProfileEvents['SelectedParts'] AS parts "
+            "FROM system.query_log "
+            "WHERE type = 'QueryFinish' AND startsWith(log_comment, {tag:String}) "
+            "ORDER BY event_time_microseconds",
+            params={"tag": tag},
+        )
+        return len(last) >= expected
+
+    try:
+        await eventually(every_read, description=f"{expected} tagged reads in the query log")
+    except AssertionError as e:
+        kinds = {kind: sum(marker(r["query"]) for r in last) for kind, marker in READ_KINDS}
+        raise AssertionError(f"{e}: the log holds {len(last)}, by kind {kinds}") from e
+    return last
 
 
 def _seed(ch_client: Any, table: str, org: str) -> set[tuple[str, int]]:
@@ -108,14 +143,7 @@ async def test_each_page_reads_its_own_rows_and_the_walk_takes_each_live_block_o
             seen += [(f"{r['namespace']}/{r['block_key']}", int(r["version"])) for r in rows]
             if after is None:
                 break
-        await ch.execute("SYSTEM FLUSH LOGS query_log")
-        logged = await ch.query_all(
-            "SELECT query, read_rows, ProfileEvents['SelectedParts'] AS parts "
-            "FROM system.query_log "
-            "WHERE type = 'QueryFinish' AND startsWith(log_comment, {tag:String}) "
-            "ORDER BY event_time_microseconds",
-            params={"tag": tag},
-        )
+        logged = await _logged(ch, tag, 3 * pages)
     finally:
         await ch.disconnect()
 
@@ -124,14 +152,7 @@ async def test_each_page_reads_its_own_rows_and_the_walk_takes_each_live_block_o
     # A page holds 1,000 stored rows, and every version of its last key; the large
     # namespace's tail ends a page of its own.
     assert stored // 1100 < pages <= stored // boot_copies.PAGE + 2
-    reads = {
-        kind: [r for r in logged if marker(r["query"])]
-        for kind, marker in (
-            ("partitions", lambda q: "count() AS n" in q),
-            ("probes", lambda q: "count() AS n" not in q and " FINAL " not in q),
-            ("finals", lambda q: " FINAL " in q),
-        )
-    }
+    reads = {kind: [r for r in logged if marker(r["query"])] for kind, marker in READ_KINDS}
     assert [len(v) for v in reads.values()] == [pages] * 3
     # The partition read counts the parts' rows from their metadata: a row per part.
     assert max(int(r["read_rows"]) for r in reads["partitions"]) <= SMALL + 2
@@ -197,12 +218,7 @@ async def test_an_unpartitioned_table_is_walked_a_page_at_a_time(ch_client: Any)
             seen += [(r["memory_key_a"], int(r["allowed_at"])) for r in rows]
             if after is None:
                 break
-        await ch.execute("SYSTEM FLUSH LOGS query_log")
-        logged = await ch.query_all(
-            "SELECT query, read_rows FROM system.query_log "
-            "WHERE type = 'QueryFinish' AND startsWith(log_comment, {tag:String})",
-            params={"tag": tag},
-        )
+        logged = await _logged(ch, tag, 2 * pages)
     finally:
         await ch.disconnect()
         ch_client.command(f"DROP TABLE IF EXISTS {table} SYNC")
@@ -210,7 +226,8 @@ async def test_an_unpartitioned_table_is_walked_a_page_at_a_time(ch_client: Any)
     assert sorted(seen) == sorted(live)
     stored = LARGE + LARGE // 3
     assert stored // 1100 < pages <= stored // boot_copies.PAGE + 1
-    assert not [r for r in logged if "count() AS n" in r["query"]]
+    # No partition read, and a probe and a FINAL read a page.
+    assert [len([r for r in logged if m(r["query"])]) for _, m in READ_KINDS] == [0, pages, pages]
     assert len(logged) == 2 * pages
     # Each read adds at most a few granules per part to its page's rows.
     assert max(int(r["read_rows"]) for r in logged) < stored // 5

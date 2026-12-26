@@ -6,7 +6,7 @@ from time import monotonic, time_ns
 from typing import Any
 from uuid import UUID
 
-from server.core import embedding_space
+from server.core import embedding_space, instances
 from server.core.secrets_at_rest import seal, unseal
 from server.insights.app.provider_barrier import (
     SHUTDOWN_RETIRE_S,
@@ -25,6 +25,7 @@ from server.insights.domain.provider_views import RebuildView
 from server.insights.store.provider_configuration import configurations, write_configuration
 from server.insights.store.provider_lock import ConfigurationLockUnavailable, configuration_lock
 from server.insights.store.provider_views import capture_rebuild_views
+from server.knowledge.domain.vector_copy import VECTORS_IN_COPY_MIGRATION
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -127,6 +128,12 @@ async def coordinate_once(rows: list[dict[str, Any]]) -> None:
             log.warning("provider participant sweep failed: %s", repr(e)[:200])
     candidate = pending_configuration(rows)
     if candidate is None:
+        return
+    # A build before `VECTORS_IN_COPY_MIGRATION` publishes the coded copy of the document
+    # vectors empty, and this build reads every namespace's vectors from it. While one
+    # serves, this process neither acknowledges a change nor runs its steps, so an older
+    # coordinator, whose barrier waits for every participant, cannot run them either.
+    if not await instances.fleet_at_cached(VECTORS_IN_COPY_MIGRATION):
         return
     transition = UUID(str(candidate["config_id"]))
     if not await acknowledge_drain(transition) or candidate["state"] == "failed":

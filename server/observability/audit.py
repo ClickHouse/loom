@@ -14,6 +14,7 @@ import hmac
 import json
 import logging
 import re
+from collections.abc import Iterable
 from datetime import UTC, date, datetime
 from enum import Enum
 from types import UnionType
@@ -23,10 +24,12 @@ from urllib.parse import urlsplit, urlunsplit
 from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 
+from server.core import audit_label
 from server.core.background import TaskSet
 from server.core.ch import get_client
 from server.core.ch_writes import batched_insert_settings, unawaited_insert_settings
 from server.core.hashing import sha256_value
+from server.core.logging_config import request_id_var
 from server.core.repo_base import _CHClient
 from server.observability import pg_pipeline
 from server.observability.instance import stamp_row
@@ -35,23 +38,39 @@ from server.settings import settings
 
 log = logging.getLogger(__name__)
 
-# Rows of the `emit`, `emit_unawaited` and `emit_many` writes that raised since this
-# process started, by event type. The server names every event type (an op name or one of
-# its own events), so the map is bounded and names no tenant.
+# Rows of the `emit`, `emit_unawaited` and `emit_many` writes that raised since this process
+# started, of the `memory.set` receipts that were not acknowledged
+# (`set_commit._audit_set_receipt`), and of the `memory.set.verdict` rows whose peers could
+# not be read (`set_after_answer._audit_verdict`), by event type. The server names every
+# event type (an op name or one of its own events), so the map is bounded and names no
+# tenant.
 _dropped: dict[str, int] = {}
 
 
-def _count_dropped(event_type: str, rows: int) -> None:
+def count_dropped(event_type: str, rows: int) -> None:
+    """Count `rows` audit rows of `event_type` this process could not write. `event_type`
+    is a name the server chose, never a request's value: `/v1/health` prints the counted
+    types to a caller with no token. `emit_strict` counts nothing, since it raises to a
+    caller that answers for the row. The writer of a `memory.set` receipt under the
+    ClickHouse authority, whose memory row is stored by then, counts the receipt here, and
+    the verdict step a `memory.set.verdict` row whose peers it could not read."""
     _dropped[event_type] = _dropped.get(event_type, 0) + rows
 
 
 def stats() -> dict[str, Any]:
-    """Rows of this process's fail-open audit writes that raised, in total and by event
-    type, for `/v1/health` (the `audit_writes_dropped` problem and `?include=events`) and
-    `loom.audit.dropped`. An upper bound on the rows missing (an insert that raised may
-    have landed, and a failed `memory.auto_supersede` record is owed to the projection
-    repair, which writes it), except an op's row a ClickHouse server queued and then
-    failed to flush, which only `system.asynchronous_insert_log` records."""
+    """Rows of this process's fail-open audit writes that raised, of its `memory.set`
+    receipts that were not acknowledged after their row was stored, and of its
+    `memory.set.verdict` rows whose peers could not be read, in total and by event type, for
+    `/v1/health` (the `audit_writes_dropped` problem and `?include=events`) and
+    `loom.audit.dropped`. An upper bound on the rows missing (an insert that raised may have
+    landed, and a failed `memory.auto_supersede` record is owed to the projection repair,
+    which writes it), except an op's row a ClickHouse server queued and then failed to
+    flush, which only `system.asynchronous_insert_log` records, a `memory.set` receipt that
+    was never sent (its row's own insert raised after the row landed, or its write failed or
+    was cancelled before the receipt), a `memory.set.verdict` row whose step failed or was
+    cancelled after its verdict landed, which its `set.verdict` drop counts, and the record
+    of a `namespace.restore` that raised after its rows were restored, which a retry
+    writes."""
     by_event_type = dict(_dropped)
     return {"dropped": sum(by_event_type.values()), "by_event_type": by_event_type}
 
@@ -111,11 +130,14 @@ async def emit(
     namespace: str,
     actor: str,
     subject: dict[str, Any] | list[Any] | str | None = None,
-    request_id: str = "",
+    request_id: str | None = None,
     ts: datetime | None = None,
     consumer: str | None = None,
 ) -> str:
     """Write one audit row. Returns the row_hash. Never raises (errors logged).
+
+    `request_id`: None reads the id of the request the row is written in
+    (`audit_row`).
 
     `consumer`: the client the request spoke for; None reads
     the request-scoped value the transport published, so every audit row a
@@ -133,7 +155,7 @@ async def emit(
             consumer=consumer,
         )
     except Exception as e:  # fail open: an audit write never fails the op it records
-        _count_dropped(event_type, 1)
+        count_dropped(event_type, 1)
         log.exception("audit.emit failed for event_type=%s: %s", event_type, e)
         return ""
 
@@ -145,7 +167,7 @@ async def emit_strict(
     namespace: str,
     actor: str,
     subject: dict[str, Any] | list[Any] | str | None = None,
-    request_id: str = "",
+    request_id: str | None = None,
     ts: datetime | None = None,
     consumer: str | None = None,
     ch: _CHClient | None = None,
@@ -168,6 +190,28 @@ async def emit_strict(
     return str(row["row_hash"])
 
 
+async def emit_strict_each(
+    event_type: str,
+    *,
+    org: str,
+    namespaces: Iterable[str],
+    actor: str,
+    subject: dict[str, Any] | list[Any] | str | None = None,
+    request_id: str | None = None,
+) -> None:
+    """`emit_strict` of one event in each of `namespaces`, at one time and in one insert, so
+    its rows land together or none does: for a change that holds in all of them at once."""
+    ts = datetime.now(UTC)
+    rows = [
+        audit_row(event_type, org, ns, actor, subject, request_id=request_id, ts=ts)
+        for ns in namespaces
+    ]
+    if not rows:
+        return
+    await get_client().insert("loom.audit_log", rows, settings=batched_insert_settings())
+    pg_pipeline.record_insert("audit_log", len(rows))
+
+
 # The op audit rows chDB is writing in tasks of this process (`emit_unawaited`).
 _unawaited = TaskSet()
 # not a setting: a backstop for a stalled store, past which a call waits for its row
@@ -181,7 +225,7 @@ async def emit_unawaited(
     namespace: str,
     actor: str,
     subject: dict[str, Any] | list[Any] | str | None = None,
-    request_id: str = "",
+    request_id: str | None = None,
 ) -> None:
     """`emit` for an op's audit row, which the call does not wait to land. A ClickHouse
     server answers once the row is in its async insert queue and writes it with the next
@@ -189,10 +233,11 @@ async def emit_unawaited(
     inserted in a task; with `_UNAWAITED_TASKS_MAX` tasks in flight the call waits for its
     row, so a stalled store grows no backlog. Never raises."""
     try:
-        # Built here, in the request, whose context gives the token and consumer stamps.
+        # Built here, in the request, whose context gives the token and consumer stamps
+        # and, when none is passed, the request's id.
         row = audit_row(event_type, org, namespace, actor, subject, request_id=request_id)
     except Exception as e:  # fail open: an audit write never fails the op it records
-        _count_dropped(event_type, 1)
+        count_dropped(event_type, 1)
         log.exception("audit.emit_unawaited failed for event_type=%s: %s", event_type, e)
         return
     if settings.storage == "chdb" and len(_unawaited) < _UNAWAITED_TASKS_MAX:
@@ -206,7 +251,7 @@ async def _insert_unawaited(row: dict[str, Any]) -> None:
         await get_client().insert("loom.audit_log", [row], settings=unawaited_insert_settings())
         pg_pipeline.record_insert("audit_log", 1)
     except Exception as e:  # fail open: an audit write never fails the op it records
-        _count_dropped(row["event_type"], 1)
+        count_dropped(row["event_type"], 1)
         log.exception("audit.emit_unawaited failed for event_type=%s: %s", row["event_type"], e)
 
 
@@ -226,7 +271,7 @@ async def emit_many(
     namespace: str,
     actor: str,
     subjects: list[dict[str, Any]],
-    request_id: str = "",
+    request_id: str | None = None,
     wait: bool = True,
 ) -> None:
     """`emit` for several subjects of one event, in one insert. Never raises. `wait=False`
@@ -244,7 +289,7 @@ async def emit_many(
             await get_client().insert("loom.audit_log", rows, settings=unawaited_insert_settings())
         pg_pipeline.record_insert("audit_log", len(rows))
     except Exception as e:  # fail open: an audit write never fails the op it records
-        _count_dropped(event_type, len(subjects))
+        count_dropped(event_type, len(subjects))
         log.exception("audit.emit_many failed for event_type=%s: %s", event_type, e)
 
 
@@ -535,14 +580,25 @@ def audit_row(
     actor: str,
     subject: dict[str, Any] | list[Any] | str | None,
     *,
-    request_id: str = "",
+    request_id: str | None = None,
     ts: datetime | None = None,
     consumer: str | None = None,
 ) -> dict[str, Any]:
     """One audit row, hashed over its time, event, scope, actor, subject and request; the
-    build, consumer and token stamps sit outside the hash. A subject whose keys `sort_keys`
-    cannot order (mixed str and int) raises TypeError to the caller."""
+    build, consumer and token stamps sit outside the hash. The subject carries the labels of
+    the rows it names (`audit_label.stored_subject`). A subject whose keys `sort_keys`
+    cannot order (mixed str and int) raises TypeError to the caller.
+
+    `request_id`: None reads the id the transport bound for the request this row is
+    written in (`request_ids.bind_request`: an op call and the routes that bind one),
+    which a follow-up task of the request keeps, and '' where none is bound, as in a
+    worker's loop or a sign-in route. A value passed is kept as it is, '' included: a
+    caller that names another id, or none, says so."""
+    if request_id is None:
+        # Read before the canonical payload: the hash covers it.
+        request_id = request_id_var.get() or ""
     ts_norm = _normalize_ts(ts or datetime.now(UTC))
+    subject = audit_label.stored_subject(org, namespace, subject)
     subject_json = json.dumps(subject if subject is not None else {}, sort_keys=True, default=str)
     canonical = {
         "ts": _ts_canonical_form(ts_norm),

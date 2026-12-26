@@ -430,6 +430,32 @@ async def test_a_source_retraction_tombstones_its_items_rows_and_runs_once(
     assert await _counts(ch) == before
 
 
+async def test_a_source_retractions_facet_tombstones_take_their_items_label(
+    tmp_path: Path,
+) -> None:
+    """The item-keyed facet copy holds no label column: a source retraction's facet
+    tombstone takes its item's label columns from the item's record, as the derive wrote
+    them from the owner head."""
+    ch = item_link_rows.kept(tmp_path)
+    await _source_world(ch)
+    labelled = {"label_set_id": 7, "reach_removed": ["ops#5:public"]}
+    await _seed(
+        ch, "item_derivations", [{**derivation(D, version=2, source_name="docs"), **labelled}]
+    )
+    await _retract(ch)
+    facets = await _newest(
+        ch,
+        "document_facets",
+        "org, namespace, field, value, source_uri",
+        "source_uri, actor, label_set_id, reach_removed",
+    )
+    assert sorted(
+        (f["source_uri"], int(f["label_set_id"]), tuple(f["reach_removed"]))
+        for f in facets
+        if f["actor"] == REMOVER
+    ) == [(D, 7, ("ops#5:public",)), (E, 0, ())]
+
+
 async def test_the_class_term_owns_what_owns_owns(tmp_path: Path) -> None:
     asserters = ("board:o/7", "board:o/70", "field:x", "person:alice", "person:alice2")
     prefixes = ("board:o/7", "field:", "person:alice")

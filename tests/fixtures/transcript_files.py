@@ -26,6 +26,7 @@ RECIPE_OF = {
     "assemblyai-identified.json": "assemblyai",
     "whisperx.json": "whisper",
     "ami-es2002b-whisper.json": "whisper",
+    "meet.json": "meet",
 }
 VTT = (
     "zoom.vtt",
@@ -34,6 +35,8 @@ VTT = (
     "webvtt.vtt",
     "whisperx.vtt",
     "ami-es2002b-whisper.vtt",
+    "zoom-recording.vtt",
+    "teams-recording.vtt",
 )
 OUTPUTS = (*RECIPE_OF, *VTT)
 

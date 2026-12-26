@@ -27,7 +27,7 @@ from server.auth import (
     pg_sso_links,
     revocation,
 )
-from server.core import cell, ch, pg, pg_grants, pg_registry
+from server.core import cell, ch, pg, pg_grants, pg_registry, principals
 from server.core.datetimes import as_aware_utc
 from server.core.grant_sql import VERIFIED_EMAIL_SQL
 from server.core.scim_tokens import tokens
@@ -197,12 +197,17 @@ WHERE n.org = $1 AND n.active
   AND ({pg_registry.equals(_OWNER, "$2")}
        OR ({pg_registry.equals(_CONTACT, "$2")} AND {pg_grants.VERIFIED_EMAIL}))
 LIMIT 2"""
+# One probe per address (`pg_registry.each_spelling`).
 _PG_HOLDER = f"""SELECT DISTINCT
     CASE WHEN octet_length({_OWNER}) <= $3::bigint THEN {_OWNER} ELSE '' END AS owner,
     octet_length({_OWNER}) > $3::bigint AS oversized
-FROM loom.namespaces AS n
-WHERE n.org = $1 AND n.active
-  AND {pg_registry.equals_any(_CONTACT, "$2::text[]")} AND {pg_grants.VERIFIED_EMAIL}
+FROM {pg_registry.each_spelling("$2::text[]")} AS s
+CROSS JOIN LATERAL (
+    SELECT n.owner_email FROM loom.namespaces AS n
+    WHERE n.org = $1 AND n.active
+      AND {pg_registry.equals(_CONTACT, "s.spelling")} AND {pg_grants.VERIFIED_EMAIL}
+    OFFSET 0
+) AS n
 LIMIT 2"""
 _WITHIN = "count(*) <= $3::bigint AND coalesce(sum(octet_length(n.contact_email)), 0) <= $4::bigint"
 _PG_CONTACTS = f"""SELECT count(*) AS account_count,
@@ -297,7 +302,7 @@ class _Decision:
     async def ancestors(self, subject: str) -> list[str]:
         from server.auth import service_accounts
 
-        name = subject.lower().removeprefix("sa:").partition(":")[0]
+        name = principals.bot_of(subject.lower())
         if not name:
             raise _Refused
         if pg.enabled():

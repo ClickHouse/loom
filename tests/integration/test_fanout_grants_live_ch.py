@@ -81,6 +81,8 @@ def _grant(
         "role": "viewer",
         "granted_by": "owner",
         "revoked_at": datetime.now(UTC).replace(tzinfo=None, microsecond=0) if revoked else None,
+        "expires_at": None,
+        "reason": "",
         "version": 1,
         "status": status,
     }

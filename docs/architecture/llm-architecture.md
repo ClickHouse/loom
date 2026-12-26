@@ -2,8 +2,9 @@
 
 Loom uses pluggable embedders and model clients configured through server settings.
 The embedder (`server/embedding/`) turns text into vectors. The one-shot synthesis
-client (`server/llm/client.py`) can use a deterministic fake when an API key is missing;
-configured workload-token credentials still apply. An embedder without its key never
+client (`server/llm/client.py`) uses a deterministic fake when the main model's API key is
+missing, and refuses the calls of any other model without its key; configured
+workload-token credentials still apply. An embedder without its key never
 falls back: the server and workers refuse to start. Native Bedrock uses deployment AWS
 credentials and Vertex AI uses Google Application Default Credentials. Both propagate
 credential failures. The native assistant uses a separate
@@ -239,8 +240,9 @@ side as its share of the CPUs, and every file in flight feeds them
 ([code index operations](../operations/code-index-operations.md#first-index)). A model
 with a token budget declines those streams and keeps one inference at a time, on the
 process's share of the CPUs, and a backfill that names no worker count starts no worker
-for it. A server process keeps one session whose inference holds every thread the
-process has.
+for it. A server process keeps one session with up to one thread per CPU in its share.
+On arm64 macOS, `local:bge-small` (also `local`) uses at most four threads per session.
+Larger thread pools can slow down both short queries and document batches.
 
 ### Protocol and paths
 
@@ -280,10 +282,10 @@ query lane where the pin sets one (`fit_search_query` in `server/embedding/bound
   the startup probe) has no org to scope by and skips the cache: a worker's identity
   carries the org of the row it last worked on, which is no scope for the next text.
   Batch entries use a separate key over the raw text, so the paths never serve each
-  other. A cache failure falls through to the provider. The local embedder reads it too:
-  an inference holds every ONNX thread the process has, so the sections of one
-  `context.pack` and the legs of one search that embed the same query at the same
-  moment run one. Its entries are keyed by the model's alias and pinned revision. With
+  other. A cache failure falls through to the provider. The local embedder reads the cache
+  too. The sections of one `context.pack` and the legs of one search that embed the same
+  query at the same moment share one inference. The cache keys include the model's alias
+  and pinned revision. With
   `LOOM_EMBEDDING_CACHE_SHARED` on, a first-seen query costs it one read of
   `loom.embedding_cache` before the inference and one insert after it.
 - **Batches.** An OpenAI request carries up to 2,000 inputs and 300,000 tokens, counted
@@ -720,9 +722,9 @@ tool-use path.
 (`POST <LOOM_OPENAI_BASE_URL>/responses`); the `local` client calls chat completions
 (`server/llm/chat_completions.py`), which every OpenAI-compatible model server speaks.
 Each owns its request and reply; the retries, the bearer and customer headers, the
-learned request shape, the generation span, provider health (`openai:responses`,
-`local:chat`), the cost report and the content capture are one call in
-`server/llm/openai.py`. A Responses request:
+learned request shape, the `llm.<stage>` span and its request spans, provider
+health (`openai:responses`, `local:chat`), the cost report and the content capture are
+one call in `server/llm/openai.py`. A Responses request:
 
 - sends the system prompt as a `developer` message before the user message, not as
   `instructions`: a `json_object` format needs the word "json" in an input message;
@@ -872,10 +874,22 @@ them. `LOOM_LLM_ANTHROPIC_EFFORT` sends a thinking effort to Claude models.
   attempt, and the second model is still asked, with no time left for its retries. Each
   hand-over is logged and counted (`loom.llm.fallback`), and the result names the model
   that answered and counts that model's tokens alone; replies the primary was billed for
-  before it failed are in the cost ledger. Fallbacks do not chain.
-- **Missing API key.** An OpenAI or Anthropic client without its key uses the fake
-  (`_build_llm_client`), logged at WARNING, unless configured workload-token
-  authentication supplies credentials. Native Bedrock credential failures propagate instead.
+  before it failed are in the cost ledger. Fallbacks do not chain. A model that has its
+  key gets no fallback whose provider has no key, or a fake one: the fallback is left out
+  with a WARNING, and calls fail as with none set.
+- **Missing API key.** Without its key, unless configured workload-token authentication
+  supplies credentials, an OpenAI or Anthropic main model runs on the fake
+  (`_build_llm_client`), and so does every other model without its key. While the main
+  model is real, the client of another model without its key is `KeylessLLMClient`: each
+  call raises `LLMKeyMissing`, answered 503 `PROVIDER_REFUSED` with the variable to set,
+  and is never handed to the fallback model. Both are logged at WARNING. A job that skips
+  the fake skips such a model too, and `memory.ask` runs without a cheap or mid tier whose
+  model has no key, so the strong tier answers. Native Bedrock credential failures
+  propagate instead. The reason: the fake echoes its prompt, and on a server with a real
+  model that echo would be stored beside real answers as an extracted memory, a merged
+  memory, a title or a cached answer, and the captured session behind it marked done. A
+  refused call stores nothing: the work waits for the key, or the caller reads its name.
+  The cost is that a job whose model has no key stops, which health lists.
 - **One identity refused.** With identity headers set, an answer from a gateway host that
   `LOOM_INFERENCE_IDENTITY_REFUSALS_JSON` lists is the gateway refusing the call's identity or
   asking it to wait ([identity headers](#identity-headers)): never retried, never handed to the
@@ -1093,7 +1107,9 @@ identity rather than read as the provider down.
 The fakes let tests run offline and CI stay deterministic; the fake LLM also lets a
 keyless install boot. Do not serve from them. Every fake is visible:
 
-- An LLM that falls back for a missing key logs a WARNING; the embedder never falls back.
+- A main model that runs on the fake for a missing key logs a WARNING. While it has its
+  key, the fake answers for no other model, unless a setting names the fake for a job. The
+  embedder never falls back.
 - `/v1/health` and the dashboard show a `problems` entry: `fake_embedder`, `fake_llm`,
   `llm_key_missing`, `job_model_key_missing:<setting>` (a job whose own model has no key
   while the main model has its own: a warn, or info for a ranking, whatever
@@ -1427,8 +1443,9 @@ counts that model's tokens alone; the primary's billed replies are in the ledger
 reply is reported as it is read, before the call sends again: an assistant answer's tool
 budget settles a charge on the latest send, so each reply settles the send that bought
 it. A call that fails after a billed reply, because its re-send was refused or ran out of
-retries, has already reported that reply. A generation span's cost is the sum of the
-ledger rows of the requests it covers, also on a call that failed. An unlisted model
+retries, has already reported that reply. Each request is a generation span of its own
+whose cost is its ledger row, also on a call that failed, so a call's generation spans
+add up to what the ledger books for it. An unlisted model
 contributes a zero cost estimate and logs one warning. Missing embedding usage also
 leaves the numeric ledger incomplete. These zeros do not establish zero provider spend.
 

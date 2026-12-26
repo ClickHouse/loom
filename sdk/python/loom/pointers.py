@@ -230,6 +230,12 @@ _LOCAL = _js(
     re.I,
 )
 _CHAT = _js(r"^(?:thanks(?:,? that(?:'s| is) all)?|thank you|hello|hi|good morning)[.!\s]*$", re.I)
+_CONTINUATION = _js(
+    r"^(?:(?:yes|ok(?:ay)?),? )?(?:please )?(?:continue|proceed|resume|go ahead|keep going)"
+    r"(?: (?:where you left off|(?:with )?the (?:same|current) task))?"
+    r"(?:,? (?:please|and let me know when done))?[.!]?$",
+    re.I,
+)
 # "Which change made X …", "when did X start …": answered from history, not from code.
 _HISTORY = _js(
     r"\b(which|what)\s+(change|commit|pr|pull request|release|version)\b|\bwhen did\b"
@@ -278,11 +284,14 @@ _MEMORY = (
 
 def _is_searched(prompt: str) -> bool:
     """Whether the hook answers `prompt` with a pointer search. Not a short prompt, a
-    slash command, a host's notice that a background task ended, thanks, a task over
+    slash command, a host's notice, thanks, a bare continuation, a task over
     supplied text only, a literal search, a task about uncommitted work, a question
     about history or saved memory, or a question about one named definition."""
     trimmed = prompt.strip(_WS_CHARS)
     if _units(trimmed) < MIN_PROMPT_CHARS or trimmed.startswith(("/", _HOST_NOTICE)):
+        return False
+    # search_query can strip a second sentence that names the next task.
+    if _CONTINUATION.search(_SPACES.sub(" ", trimmed)):
         return False
     asked = search_query(trimmed)
     if any(p.search(asked) for p in (_SELF_CONTAINED, _LITERAL, _LOCAL, _CHAT, _HISTORY)):
@@ -585,6 +594,15 @@ def _names_file(text: str, path: str) -> bool:
     base = segments[-1]
     lone = f"{_WORD}./-"
     return has(lone, r"\./" + re.escape(base)) or ("." in base and has(lone, re.escape(base)))
+
+
+def implementation_path(path: str) -> bool:
+    """Source candidates for a question that names no test or document."""
+    if path.lower().endswith((".pyi", ".d.ts", ".d.mts", ".d.cts")):
+        return False
+    return not _TEST_PATH.search(path) and not any(
+        pattern.search(path) for pattern in (*_DOCUMENTS, *_NOT_SOURCE)
+    )
 
 
 def _is_place(unit: Mapping[str, Any], *, tests: bool, docs: bool, text: str) -> bool:

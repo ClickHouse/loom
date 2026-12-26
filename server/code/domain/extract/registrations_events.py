@@ -24,20 +24,21 @@ from typing import Any
 
 from server.code.domain.extract.edges_treesitter import _fallback_caller
 from server.code.domain.extract.lang_python import module_scope
+from server.code.domain.extract.lang_typescript import _with_decorators
 from server.code.domain.extract.lang_typescript_nodes import _is_function_like, _unwrap
 from server.code.domain.extract.package_keys import py_import_bindings, ts_import_bindings
 from server.code.domain.extract.py_receivers import PyReceiverTyper
-from server.code.domain.extract.registrations import MAX_KEY, Registration
+from server.code.domain.extract.registrations import (
+    CONDITIONAL_RECEIVER,
+    MAX_KEY,
+    OBSERVER_METHODS,
+    Registration,
+)
 from server.code.domain.extract.spans import last_span_at
 from server.code.domain.extract.treesitter import ParsedFile, node_text
 from server.code.domain.extract.ts_receivers import _FUNCTION_NODES, ReceiverTyper
 
 _ON = frozenset({"on", "once", "addListener", "prependListener", "addEventListener"})
-# methods that take the handler and name no event
-_ADDERS = frozenset({
-    "subscribe", "observe", "watch", "listen", "register", "addObserver", "addHandler",
-    "addCallback", "onChange", "add_listener", "add_callback", "add_observer", "add_handler",
-})  # fmt: skip
 _LIST_ADDS = frozenset({"push", "unshift", "append", "insert", "add"})
 _SIGNAL_SENDS = frozenset({"send", "send_robust"})
 # a library's types: two objects of one need not be the same
@@ -69,7 +70,8 @@ _PY_VALUES = ("const", "type", "class")  # and of a Python module's other names
 _MAX_CONTAINER = 80
 _DOTTED = re.compile(r"[\w$#]+(?:\s*\??\.\s*[\w$#]+)*")
 _WORD = re.compile(r"[\w$]+")
-_DOT = re.compile(r"\s*\??\.\s*")
+# what `_DOTTED` allows beside a dot, dropped from a name it matches whole
+_AROUND_DOT = re.compile(r"[\s?]+")
 _EXPORTS = re.compile(r"^(?:module\.)?exports\.")
 _EXTENSION = re.compile(r"\.(?:d\.ts|[cm]?[jt]sx?|vue|svelte|astro|pyi?|ipynb)$")
 
@@ -79,8 +81,10 @@ def _sites(methods: frozenset[str]) -> re.Pattern[bytes]:
     return re.compile(rf"[.@]\s*({'|'.join(sorted(methods))})(?=\s*[(<])".encode())
 
 
-_JS_SITES = _sites(_ON | _ADDERS | _LIST_ADDS | {"emit", "forEach"})
-_PY_SITES = _sites(_ON | _ADDERS | _LIST_ADDS | _SIGNAL_SENDS | {"emit", "connect", "receiver"})
+_JS_SITES = _sites(_ON | OBSERVER_METHODS | _LIST_ADDS | {"emit", "dispatchEvent", "forEach"})
+_PY_SITES = _sites(
+    _ON | OBSERVER_METHODS | _LIST_ADDS | _SIGNAL_SENDS | {"emit", "connect", "receiver"}
+)
 _JS_LOOPS = re.compile(
     rb"for\s*(?:await\s*)?\(\s*(?:const|let|var)\s+([\w$]+)\s+of\s+[\w$.#]+\s*\)"
 )
@@ -89,6 +93,8 @@ _PY_LOOPS = re.compile(rb"for\s+(\w+)\s+in\s+[\w.]+\s*:")
 # no two matches share a line
 _PY_IMPORT = re.compile(r"import[^\S\n]*(?:\([^()]*\))?[^\n]*")
 
+_BLOCKS = frozenset({"block", "statement_block", "module", "program"})
+_EXITS = re.compile(rb"\b(?:return|throw|raise)\b")
 _JS_CALLED = "(call_expression function: (identifier) @called)"
 _PY_CALLED = "(call function: (identifier) @called)"
 # the names the functions of a tree bind: `@defined` where it can be a symbol of the file
@@ -199,6 +205,48 @@ def _token(kind: str, name: str) -> str:
     return f"{kind}:{name}" if len(name) <= MAX_KEY else ""
 
 
+def _conditional_child(parent: Any, child: Any) -> bool:
+    """Whether reaching the parent still leaves a choice of running this child."""
+    kind = parent.type
+    if kind in ("if_statement", "ternary_expression"):
+        return bool(child != parent.child_by_field_name("condition"))
+    if kind == "conditional_expression":  # Python: consequence, condition, alternative
+        parts = [p for p in parent.named_children if p.type != "comment"]
+        return len(parts) != 3 or child != parts[1]
+    if kind in ("boolean_operator", "binary_expression", "augmented_assignment_expression"):
+        operator = parent.child_by_field_name("operator")
+        return child == parent.child_by_field_name("right") and (
+            kind == "boolean_operator"
+            or operator is not None
+            and operator.type in ("&&", "||", "??", "&&=", "||=", "??=")
+        )
+    if kind in ("while_statement", "for_statement", "for_in_statement"):
+        return child in (
+            parent.child_by_field_name("body"),
+            parent.child_by_field_name("increment"),
+        )
+    if kind == "try_statement":
+        return child.type in ("catch_clause", "except_clause", "else_clause")
+    return kind in ("switch_case", "switch_default", "case_clause")
+
+
+def _catches_all(statement: Any) -> bool:
+    """A typed Python handler might let the exception through."""
+    return statement.child_by_field_name("handler") is not None or any(
+        child.type == "except_clause" and child.child_by_field_name("value") is None
+        for child in statement.named_children
+    )
+
+
+def _optional_member(member: Any) -> bool:
+    """An optional access before the registration can skip it, one on its result cannot."""
+    while member.type == "member_expression":
+        if any(c.type in ("optional_chain", "?.") for c in member.children):
+            return True
+        member = _object(member)
+    return False
+
+
 def event_facts(pf: ParsedFile, path: str) -> Iterator[Registration]:
     return _File(pf, path).facts()
 
@@ -213,6 +261,7 @@ class _File:
         # a scope node's id -> the names it binds, each with the qualified name of the
         # symbol it is there, '' for any other value and None for a `global` of Python
         self._bound: defaultdict[int, dict[str, str | None]] = defaultdict(dict)
+        self._guarded: dict[int, bool] = {}
         self._fields: dict[int, dict[str, bool]] = {}  # a class node's id -> `_read_fields`
 
     def _captures(self, pattern: str, node: Any) -> dict[str, list[Any]]:
@@ -229,7 +278,7 @@ class _File:
         if node.end_byte - node.start_byte > MAX_KEY:
             return ""  # a literal or a chain of calls: its text is not read
         written = self._text(node)
-        return _DOT.sub(".", written) if _DOTTED.fullmatch(written) else ""
+        return _AROUND_DOT.sub("", written) if _DOTTED.fullmatch(written) else ""
 
     def _around(self, node: Any) -> Iterator[Any]:
         """The scopes and the classes around `node`, innermost first."""
@@ -290,26 +339,104 @@ class _File:
         if not arguments:
             return
         first = arguments[0]
-        if method in _ON:
-            key = self._literal(first) if len(arguments) > 1 else ""
-            if key and (handler := self._function(arguments[1])):
-                yield self._event("on", key, line, handler, receiver)
+        if method == "dispatchEvent":
+            key = self._dispatch_name(first)
+            yield self._event("dispatch", key, line, self._dispatch_scope(named), receiver)
+        elif method in _ON and len(arguments) > 1:
+            key = self._literal(first)
+            target = not self._python and method == "addEventListener"
+            if not key and not target:
+                return
+            handler = self._function(arguments[1])
+            # A local closure without a symbol has a registration site but no link.
+            if (
+                handler
+                or target
+                and _unwrap(arguments[1]).type
+                in ("identifier", "arrow_function", "function_expression")
+            ):
+                yield self._event(
+                    "listen" if target else "on",
+                    key,
+                    line,
+                    handler,
+                    receiver,
+                    optional=_optional_member(named.parent),
+                )
         elif method == "emit":
             if key := self._literal(first):
                 yield self._event("emit", key, line, self._caller(line), receiver)
-        elif method in _ADDERS:
+        elif method in OBSERVER_METHODS:
             if handler := self._function(first):
-                yield self._event("on", f"{method}()", line, handler, receiver)
+                yield self._event(
+                    "on",
+                    f"{method}()",
+                    line,
+                    handler,
+                    receiver,
+                    optional=_optional_member(named.parent),
+                )
         elif method in _LIST_ADDS:
             # `insert` takes a position first
+            optional = _optional_member(named.parent)
             for value in arguments if method in ("push", "unshift") else arguments[-1:]:
-                yield from self._list_add(receiver, value, line)
+                yield from self._list_add(receiver, value, line, optional=optional)
         elif method == "forEach":
             if _is_function_like(first) and (parameters := _parameters(_unwrap(first))):
                 yield from self._list_calls(receiver, parameters[0], _unwrap(first))
         elif method == "connect" and (signal := self._signal(receiver)):
             if handler := self._function(first):
                 yield self._event("on", signal, line, handler, receiver)
+
+    def _dispatch_scope(self, node: Any) -> str:
+        """A nested closure or a second function on the line can have a different owner."""
+        owner = self._outer_of(node)
+        if owner is None:
+            return self._path
+        if owner.type not in _FUNCTION_NODES:
+            return ""
+        # Match the span and binding used by the symbol extractor. A named
+        # expression has its own inner name, but its variable names the symbol.
+        declared = owner.parent if owner.parent.type in _HOLDERS else owner
+        named = declared.child_by_field_name(_HOLDERS.get(declared.type, "name"))
+        if named is None:
+            return ""
+        if declared.type == "variable_declarator":
+            siblings = declared.parent.named_children
+            if sum(n.type == "variable_declarator" for n in siblings) == 1:
+                declared = declared.parent
+        if declared.parent.type == "export_statement":
+            declared = declared.parent
+        elif declared.parent.type == "class_body":
+            declared = _with_decorators(declared)
+        symbol = self._symbols.get((self._text(named), _line(declared)), "")
+        return symbol if symbol in self._functions else ""
+
+    def _dispatch_name(self, value: Any) -> str:
+        """Only an inline construction with an unshadowed Event or CustomEvent."""
+        node = _unwrap(value)
+        if node.type != "new_expression" or not node.child_by_field_name("arguments"):
+            return ""
+        constructor = node.child_by_field_name("constructor")
+        if constructor is None or constructor.type != "identifier":
+            return ""
+        name = self._text(constructor)
+        if (
+            name not in ("Event", "CustomEvent")
+            or name in self._top
+            or self._is_imported(name)
+            or self._local(constructor, name) is not None
+            or f"{module_scope(self._path)}::{name}" in self._functions
+        ):
+            return ""
+        # A named expression binds its name only inside the expression.
+        for scope in self._around(constructor):
+            if scope.type in ("class", "function_expression", "function", "generator_function"):
+                local = scope.child_by_field_name("name")
+                if local is not None and self._text(local) == name:
+                    return ""
+        arguments = _arguments(node)
+        return self._literal(arguments[0]) if arguments else ""
 
     def _keyword(self, call: Any, name: str) -> list[Any]:
         """The value of the keyword argument `name`."""
@@ -340,12 +467,72 @@ class _File:
             if emitter is not None:
                 yield self._event("on", key, line, handler, emitter)
 
-    def _event(self, role: str, key: str, line: int, symbol: str, emitter: Any) -> Registration:
+    def _event(
+        self, role: str, key: str, line: int, symbol: str, emitter: Any, *, optional: bool = False
+    ) -> Registration:
         # only the head is read: each call of a long chain has the whole text before it here
         start = emitter.start_byte
         head = self._source[start : min(emitter.end_byte, start + 8 * _MAX_CONTAINER)]
         written = " ".join(head.decode("utf-8", "ignore").split())[:_MAX_CONTAINER]
-        return Registration(role, key, line, symbol, written, self._tokens(emitter))
+        receiver = self._tokens(emitter)
+        if role in ("on", "listen") and (optional or self._conditional(emitter)):
+            receiver = CONDITIONAL_RECEIVER + receiver
+        return Registration(role, key, line, symbol, written, receiver)
+
+    @cached_property
+    def _first_exit(self) -> dict[int, int]:
+        """Block id to the end of its first statement that can skip later siblings."""
+        first: dict[int, int] = {}
+        # One walk per shared ancestor and kind of exit. A handler can catch a
+        # throw but never a return. A finally block runs before either escapes.
+        seen: set[tuple[int, bool]] = set()
+        node_at = self._root.descendant_for_byte_range
+        for match in _EXITS.finditer(self._source):
+            keyword = node_at(*match.span())
+            if keyword.type not in ("return", "throw", "raise"):
+                continue
+            node = keyword.parent
+            if node is None or node.type != f"{keyword.type}_statement":
+                continue
+            thrown = keyword.type != "return"
+            while (node.id, thrown) not in seen:
+                seen.add((node.id, thrown))
+                parent = node.parent
+                if parent is None or parent.type in self._scopes:
+                    break
+                if (
+                    thrown
+                    and parent.type == "try_statement"
+                    and node == parent.child_by_field_name("body")
+                    and _catches_all(parent)
+                ):
+                    break
+                if parent.type in _BLOCKS:
+                    first[parent.id] = min(first.get(parent.id, node.end_byte), node.end_byte)
+                node = parent
+        return first
+
+    def _conditional(self, node: Any) -> bool:
+        """A branch outside the function controls its creation, not the call inside it."""
+        # Registrations in one block or call chain share the walk up the tree.
+        passed = []
+        while node.id not in self._guarded:
+            passed.append(node.id)
+            parent = node.parent
+            if parent is None or parent.type in self._scopes:
+                guarded = False
+                break
+            if _conditional_child(parent, node) or (
+                parent.type in _BLOCKS
+                and node.start_byte >= self._first_exit.get(parent.id, parent.end_byte)
+            ):
+                guarded = True
+                break
+            node = parent
+        else:
+            guarded = self._guarded[node.id]
+        self._guarded.update(dict.fromkeys(passed, guarded))
+        return guarded
 
     def _signal(self, node: Any) -> str:
         """The key of a signal, by its name in its own module; '' for what is none."""
@@ -379,11 +566,15 @@ class _File:
         origin = self._origin(node, name)
         return (f"[]{origin[1]}", _token("module", "#".join(origin))) if origin else ("", "")
 
-    def _list_add(self, held: Any, value: Any, line: int) -> Iterator[Registration]:
+    def _list_add(
+        self, held: Any, value: Any, line: int, *, optional: bool
+    ) -> Iterator[Registration]:
         node, name = self._reference(value)
         key, token = self._list(held) if name else ("", "")
         if not key:
             return
+        if optional or self._conditional(held):
+            token = CONDITIONAL_RECEIVER + token
         if handler := self._function(value):
             yield Registration("list_add", key, line, handler, receiver=token)
         elif node.type == "identifier" and (taker := self._taker(node, name)):
@@ -432,8 +623,12 @@ class _File:
 
     @cached_property
     def _symbols(self) -> dict[tuple[str, int], str]:
-        """A symbol's name and first line -> its qualified name."""
-        return {(s.name, s.start_line): s.qualified_name for s in self._pf.symbols}
+        """A name and first line identify a symbol only when unique in the file."""
+        symbols: dict[tuple[str, int], str] = {}
+        for symbol in self._pf.symbols:
+            key = symbol.name, symbol.start_line
+            symbols[key] = "" if key in symbols else symbol.qualified_name
+        return symbols
 
     def _reference(self, value: Any) -> tuple[Any, str]:
         """The node and the text of the `f`, `this.h` or `Class.h` that `value` is, or that

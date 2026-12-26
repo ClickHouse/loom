@@ -5,16 +5,19 @@ from __future__ import annotations
 
 from typing import Any
 
+from server.code.api.models_search import CodeDeliveredRange
+from server.code.app.read import PreviewReader
+from server.code.app.search import delivery, preview_index
 from server.code.app.search.calibrate import _calibrate
 from server.code.app.search.fusion import _fuse
 from server.code.app.search.gather import _gather_legs
-from server.code.app.search.history import _serve_history_anchors
+from server.code.app.search.preview_delegation import preview_terms
 from server.code.app.search.priors import _is_long, asks_for_docs, asks_for_tests
 from server.code.app.search.rank import _rank_units
 from server.code.app.search.rerank import _cause_stage
 from server.code.app.search.routes import _route_before_legs
-from server.code.app.search.serve import _abstain_no_hits, _explain_score, _serve_page
-from server.code.app.search.state import CodeSearchResult, _model_name
+from server.code.app.search.serve import _explain_score, _serve_page, _serve_unfused
+from server.code.app.search.state import CodeSearchResult, _model_name, _SearchState
 from server.code.app.search.vector import _resolve_vector_arm
 from server.code.app.search.window import _order_window
 from server.code.app.search_legs import resolve_deadline_ms
@@ -48,28 +51,40 @@ def _asks(text: str) -> tuple[bool, bool]:
     return asks_for_tests(text), asks_for_docs(text)
 
 
+def _uses_preview_index(st: _SearchState, bodies: str, vector_model: str) -> bool:
+    return (
+        settings.storage == "chdb"
+        and bodies == "preview"
+        and st.run_lexical
+        and not st.constrained
+        and st.result.budget is None
+        and not st.result.path_prefix
+        and not vector_model
+        and st.model == settings.embedding_model
+    )
+
+
 async def search(
     repo: CodeRepo,
     org: str,
     ns: str,
     *,
     query: str,
-    # the text `query` opens, for the definition leg, a long report's prose and the cause
-    # sentence; "" = the query
+    # The source report for the definition leg, prose and cause. Defaults to the query.
     report: str = "",
     top_k: int = 5,
     token_budget: int = 0,
     path_prefix: str = "",
-    # the caller's seen-set: dropped from the fused list after fusion and
-    # before diversification (pushing NOT IN into the legs saves nothing)
+    # Drop seen units between fusion and diversification.
     exclude_unit_ids: list[str] | None = None,
     user_recent_dirs: list[str] | None = None,
+    focus_paths: list[str] | None = None,
+    delivered_ranges: list[CodeDeliveredRange] | None = None,
     rerank_endpoint: str = "",
     embedder: Any = None,
     abstain_threshold: float = 0.30,
     noise_floor: float = 0.22,
-    # the cosine of a confident hit for this embedder; with `abstain_threshold`, the
-    # scale `retrieval_confidence` reads the vector leg's best cosine on
+    # The upper end of the embedder's cosine scale for retrieval confidence.
     confident_similarity: float = 0.62,
     extra_terms: list[str] | None = None,
     bodies: str = "auto",
@@ -78,6 +93,7 @@ async def search(
     scope: SearchScope | None = None,
     pattern_max_files: int | None = None,
     kind_prior: str | None = None,
+    connectivity: str = "off",
     legs: str | None = None,
     track_path: str = "",
     pr_leg_before: Any = None,
@@ -90,17 +106,16 @@ async def search(
     risk_prefetch: Any = None,
     # The request's budget, started by the handler; else one from `deadline_ms`
     budget: code_deadline.Budget | None = None,
+    preview_reader: PreviewReader | None = None,
 ) -> CodeSearchResult:
-    # The label the legs read: the embedder's model name, or a request override so a
-    # bench can read a twin label written beside the live one under the same (org,
-    # namespace) — a disjoint ORDER BY range, so neither arm reads the other's granules.
+    # A model override selects its own ORDER BY range within the namespace.
     model = embedding_model or _model_name(embedder)
     result = CodeSearchResult(
+        preview_reader=preview_reader,
+        path_prefix=path_prefix,
         budget=budget or code_deadline.start(resolve_deadline_ms(deadline_ms)),
     )
-    # A request-named second vector model. Its embedder is resolved here (allow-listed
-    # by the deployment) and used by the vector leg only; every other read keeps the
-    # served model's label.
+    # Only the vector leg can use a second model from the deployment's allowlist.
     vec_embedder, shortlist_n, default_vm = _resolve_vector_arm(
         vector_model,
         vector_shortlist,
@@ -136,6 +151,8 @@ async def search(
     if st is None:
         return result
     # ---- route 2: hybrid ----------------------------------------------------
+    if _uses_preview_index(st, bodies, vector_model):
+        repo = await preview_index.prepare(repo, org, ns, model)
     await _gather_legs(
         repo,
         org,
@@ -153,17 +170,17 @@ async def search(
         extra_terms=extra_terms,
         pr_leg_before=pr_leg_before,
         llm_legs=llm_legs,
+        location_mode=bodies if rerank_endpoint == "none" and not track_path else "",
     )
     fused, fusion_kind = _fuse(st)
-    if not fused and st.history_units:
-        _serve_history_anchors(st, top_k=top_k, token_budget=token_budget, bodies=bodies)
-        return result
     if not fused:
-        await _abstain_no_hits(
+        await _serve_unfused(
             repo,
             org,
             ns,
             st,
+            top_k=top_k,
+            bodies=bodies,
             abstain_threshold=abstain_threshold,
             token_budget=token_budget,
             track_path=track_path,
@@ -194,6 +211,8 @@ async def search(
             min_fan_in=min_fan_in,
             sort_by=sort_by,
             kind_prior=kind_prior,
+            connectivity=connectivity,
+            path_prefix=path_prefix,
             risk_prefetch=risk_prefetch,
             rerank_endpoint=rerank_endpoint,
             user_recent_dirs=user_recent_dirs,
@@ -210,7 +229,14 @@ async def search(
             sort_by=sort_by,
             min_fan_in=min_fan_in,
             exclude_unit_ids=exclude_unit_ids,
+            focus_paths=focus_paths,
+            delivered_ranges=(
+                delivered_ranges if delivered_ranges and delivery.eligible(asked, report) else None
+            ),
         )
+        plain = not (focus_paths or delivered_ranges or user_recent_dirs or exclude_unit_ids)
+        if bodies == "preview" and sort_by == "score" and not min_fan_in and plain:
+            result.preview_terms = preview_terms(st, asked, report)
         section_tokens = await _serve_page(
             repo,
             org,
@@ -223,8 +249,7 @@ async def search(
             track_path=track_path,
             embedder=embedder,
         )
-        # after the page: the sentence is of the picks the reply carries, and only for a
-        # word the window kept
+        # Explain only the picks the page kept.
         await _cause_stage(as_sent, ranked, st)
     _explain_score(
         st,

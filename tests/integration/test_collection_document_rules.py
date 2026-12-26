@@ -13,13 +13,16 @@ from typing import Any
 import httpx
 import pytest
 
+from tests.integration._eventually import ACL_OPS, acl_change_adopted
 from tests.integration._resources import unique_org
 
 Call = Callable[..., httpx.Response]
 
 
 def _caller(base: str, org: str, token: str) -> Call:
-    """POST /v1/<op> as `token` in `org`; a 429 is the test's own pace, waited out."""
+    """POST /v1/<op> as `token` in `org`; a 429 is the test's own pace, waited out. A
+    grant or collection change is waited out too: the next call may reach another web
+    process, which reads it at its next poll."""
 
     def call(op: str, **body: Any) -> httpx.Response:
         for _ in range(30):
@@ -30,8 +33,10 @@ def _caller(base: str, org: str, token: str) -> Call:
                 timeout=60,
             )
             if r.status_code != 429:
-                return r
+                break
             time.sleep(float(r.json()["detail"].get("retry_after_s") or 1))
+        if op in ACL_OPS and r.status_code == 200:
+            acl_change_adopted()
         return r
 
     return call

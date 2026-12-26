@@ -668,3 +668,43 @@ def test_optional_work_counts_only_the_unreserved_slots_as_free(
     monkeypatch.setattr(settings, "ch_pool_maxsize", 8)
     monkeypatch.setattr(settings, "ch_pool_wait_ms", 100)
     assert ch.pool_has_room(6) and not ch.pool_has_room(7)
+
+
+async def test_optional_work_finds_room_in_the_postgres_pool_only_with_a_free_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Optional work beside a request's reads starts only when a pooled connection is
+    free. Fails when it is told there is room in a pool whose places are all taken,
+    where its wait would stand ahead of the reads sent after it, or none in a pool with
+    a free place."""
+    monkeypatch.setattr(settings, "pg_pool_max_size", 2)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 100)
+    pool, leave = FakePool(), asyncio.Event()
+    assert pg.pool_has_room(2) and not pg.pool_has_room(3)
+    held = [asyncio.create_task(_connection(pool, "busy", leave))]
+    await asyncio.sleep(0.01)
+    assert pg.pool_has_room(1) and not pg.pool_has_room(2)
+    held.append(asyncio.create_task(_connection(pool, "busy", leave)))
+    await asyncio.sleep(0.01)
+    assert not pg.pool_has_room(1)
+    leave.set()
+    await asyncio.gather(*held)
+    assert pg.pool_has_room(2)
+
+
+@pytest.mark.usefixtures("reserve")
+async def test_optional_work_leaves_the_reserved_postgres_connections_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The reserve is kept for the orgs that hold little. Fails when optional work is
+    told there is room once only reserved connections are free."""
+    monkeypatch.setattr(settings, "pg_pool_max_size", 2)
+    monkeypatch.setattr(settings, "pg_statement_timeout_ms", 100)
+    pool, leave = FakePool(), asyncio.Event()
+    noisy = [asyncio.create_task(_connection(pool, "noisy", leave)) for _ in range(2)]
+    await asyncio.sleep(0.01)
+    assert pg.pool_reading()["in_use"] == 2 and pg.pool_reading()["max"] == 4
+    assert not pg.pool_has_room(1)
+    leave.set()
+    await asyncio.gather(*noisy)
+    assert pg.pool_has_room(1)
