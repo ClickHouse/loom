@@ -272,6 +272,33 @@ this filter, so the choice shows rows only for a search:
   memory, says "Reviews could not be checked, so no memory is shown." and offers **Retry**.
   A search that failed offers **Retry** too.
 
+The **Entity type** filter of Memories keeps the memories naming an entity of an accepted
+type or a subtype ([memories of one entity type](memory/search-and-ask.md#memories-of-one-entity-type)).
+Its options are the namespace's accepted types in tree order, a subtype named as a kind
+of its parent ("microservice, a kind of service"), read when it is first opened; with
+none accepted it says so and links to **Structure**. The type stays in the address, so a
+reload keeps it, and a namespace switch clears it. The bar holds it on a page of 1,140 px
+or more; a narrower one holds it in the row the **Filters** button opens. Like
+**Verified by another person**, the search applies it:
+
+- **No search typed.** The list shows no row and reads "Search to see memories naming an
+  entity of type" and the type.
+- **A search.** The list holds the ranked hits that pass, with no keyword matches and no
+  pages. When the type was checked on the ranked results alone the page says fewer
+  results may show, and when some hits could not be checked it says they were left out.
+- **Nothing passes.** "No memory here names an entity of type" and the type, with **Clear
+  filter**.
+- **A type no longer accepted.** A line under the filter says so; pick another or clear it.
+  A pending type's line says an admin accepts it in **Settings → Structure**. A search that
+  left the namespace out, as only another namespace it read accepts the type, says the
+  type is not accepted here in place of the empty list's words.
+- **Not applied.** A server a release behind names the field in `ignored_args`: the page
+  shows none of its hits, says "This server did not apply the Entity type filter; try
+  again after its upgrade." and offers **Retry**.
+
+**Another time** is unavailable while a type is picked, and the past list shows the
+filter off: a search at another time takes no type.
+
 A Memories search whose answer is missing a part shows "Part of this answer is missing:"
 over one line for each cause, above the hits it did find. Recall, the Documents page's **Find a
 passage** and the [Ask AI panel](#ask-ai)'s **Worklist** card show the same notice. The

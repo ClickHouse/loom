@@ -9222,6 +9222,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "entries[].valid_to": "valid_to_written",
     },
     "memory.search": {
+        "entity_type": "",
         "exclude_tags": "",
         "since": "",
         "tags_every": "",
@@ -9280,6 +9281,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "contains": "",
         "contains_whole": "",
         "date": "",
+        "entity_type": "",
         "exclude": "",
         "exclude_tags": "",
         "expand": "",
@@ -39798,6 +39800,7 @@ class MemorySearchInput(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    entity_type: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -39910,6 +39913,7 @@ class MemorySearchBody(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    entity_type: NotRequired[Optional[str]]
     coverage: NotRequired[Literal["summary", "full"]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
@@ -39969,11 +39973,20 @@ class MemorySearchOutput(TypedDict, total=False):
     fallback_rounds_used: NotRequired[int]
     fallback_budget_exhausted: NotRequired[bool]
     fallback_elapsed_ms: NotRequired[int]
+    type_check: NotRequired[Optional["TypeCheck"]]
     retrieval_plan: NotRequired[str]
     retrieval_cost_estimate: NotRequired[dict[str, Any]]
     retrieval_work: NotRequired[dict[str, Any]]
     pending_extraction: NotRequired[int]
     derived_aggregate: NotRequired[Optional[dict[str, Any]]]
+
+
+class TypeCheck(TypedDict, total=False):
+    "How a search's `entity_type` was applied."
+
+    ranked_only: NotRequired[list[str]]
+    skipped: NotRequired[list[str]]
+    partial: NotRequired[bool]
 
 
 class MemorySearchTraceInput(TypedDict, total=False):
@@ -40087,6 +40100,7 @@ class MemorySearchTraceInput(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    entity_type: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -40201,6 +40215,7 @@ class MemorySearchTraceBody(TypedDict, total=False):
     stated_dates_only: NotRequired[bool]
     since: NotRequired[Optional[str]]
     until: NotRequired[Optional[str]]
+    entity_type: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -47111,6 +47126,7 @@ class SearchQueryInput(TypedDict, total=False):
     live: NotRequired[bool]
     live_deadline_ms: NotRequired[Optional[int]]
     reviewed_only: NotRequired[bool]
+    entity_type: NotRequired[Optional[str]]
     include_scoped: NotRequired[bool]
     include_superseded: NotRequired[bool]
     page: NotRequired[str]
@@ -47189,6 +47205,7 @@ class SearchQueryBody(TypedDict, total=False):
     live: NotRequired[bool]
     live_deadline_ms: NotRequired[Optional[int]]
     reviewed_only: NotRequired[bool]
+    entity_type: NotRequired[Optional[str]]
     include_scoped: NotRequired[bool]
     include_superseded: NotRequired[bool]
     page: NotRequired[str]

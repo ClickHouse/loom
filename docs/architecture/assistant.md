@@ -149,8 +149,8 @@ present one, which a restricted namespace or a collection admits only where the 
 holds a grant. An ask is admitted where its answer can read, and refused before any
 model spend elsewhere. A request that presents a token keeps the delegated path. In
 open mode MCP serves a request whose bearer fails verification as one with no token,
-but it refuses an answer token or one delegated from one: served with no token, a tool
-call would read any namespace it names.
+but it refuses a bearer it cannot check yet, and an answer token or one delegated from
+one: served with no token, a tool call would read any namespace it names.
 
 The active mirrored-source registrations of every namespace of the answer's set mark the
 answer before budget, context or model work; an answer under a narrowed audience reads

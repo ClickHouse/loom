@@ -201,10 +201,12 @@ class SetCH:
 @pytest.mark.asyncio
 async def test_a_type_set_is_none_past_its_bound() -> None:
     f = resolve(TREE, "n", "service")
-    rows = [{"namespace": "n", "entity": "checkout"}]
+    rows = [{"namespace": "n", "entities": ["checkout"]}]
     assert await type_filter.entity_set(SetCH(rows), "o", "n", f) == {"checkout"}
-    many = [{"namespace": "n", "entity": f"e{i}"} for i in range(type_filter.TYPE_SET_MAX + 1)]
+    many = [{"namespace": "n", "entities": [f"e{i}" for i in range(type_filter.TYPE_SET_MAX + 1)]}]
     assert await type_filter.entity_set(SetCH(many), "o", "n", f) is None
+    # A namespace with none of the type's entities has no row.
+    assert await type_filter.entity_set(SetCH([]), "o", "n", f) == frozenset()
     with pytest.raises(BackendUnavailableError):
         await type_filter.entity_set(SetCH(RuntimeError("TIMEOUT")), "o", "n", f)
 
