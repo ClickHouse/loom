@@ -32,13 +32,13 @@ from server.settings import Settings
 from server.transport.mcp_tools import listed_tool_names
 from tests.unit._docs_tables import cells, section, table
 from tests.unit._docs_tables import code_spans as spans_in
+from tests.unit._migration_example import EXAMPLE
 from tests.unit.cli_commands import console_faults
 from tests.unit.markdown_links import FENCE, HEADING, links
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs/guides/migrate-agent-framework.md"
 HEADLESS = ROOT / "docs/guides/headless-bots.md"
-EXAMPLE = ROOT / "sdk/python/examples/migrate_agent_framework.py"
 TS_SDK = ROOT / "sdk/typescript/src"
 # Where the TypeScript Agent takes a constructor option: its own options, or its client's.
 TS_OPTIONS = ("AgentOptions", "TransportOptions")

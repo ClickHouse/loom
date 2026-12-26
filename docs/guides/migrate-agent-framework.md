@@ -288,8 +288,8 @@ counts no item. A headless run whose answer would go to the asker alone raises
 [`migrate_agent_framework.py`](../../sdk/python/examples/migrate_agent_framework.py), holds
 these helpers and the imports.
 
-**Surface:** `identity.members_in`, `ops.capabilities`, `agent.with_audience`,
-`agent.audience.check_members`, `agent.coverage.asker_note` and
+**Surface:** `search.query`, `identity.members_in`, `ops.capabilities`,
+`agent.with_audience`, `agent.audience.check_members`, `agent.coverage.asker_note` and
 `identity_members_in_per_minute`.
 
 ## 12. Write under labels
@@ -447,11 +447,11 @@ quotes or names the person
 ([a person's words and items across sources](../features/memory/retention-and-erasure.md#a-persons-words-and-items-across-sources)).
 An answer stored with only its run, or with `derived_from_run`, is not found.
 
-**Surface:** `run.begin` (`parent_run`), `memory.set`, `memory.pin` and
-`knowledge.upsert` (`labels`, `derived_from`, `derived_from_run`, `derived_from_complete`,
-`label_checked`, `label_unchecked_reason`, `input_namespaces`), the working-memory writes
-(the same fields but `derived_from`), `memory.link`, and `require_write_labels` and
-`coalesce_sets`.
+**Surface:** `run.begin` (`parent_run`), `knowledge.search`, `memory.set`, `memory.pin`
+and `knowledge.upsert` (`labels`, `derived_from`, `derived_from_run`,
+`derived_from_complete`, `label_checked`, `label_unchecked_reason`, `input_namespaces`),
+the working-memory writes (the same fields but `derived_from`), `merged_into_key` in the
+`memory.set` answer, `memory.link`, and `require_write_labels` and `coalesce_sets`.
 
 ## What stays with the framework
 
@@ -514,85 +514,87 @@ Follow each reply's `cut.next` until `complete` is true and the `range` ends at
 
 ## Ops and settings this guide names
 
-| Name                             | Kind    | Where                 | Steps   |
-| -------------------------------- | ------- | --------------------- | ------- |
-| `knowledge.source.list`          | op      | `loom_op`             | 1       |
-| `search.query`                   | op      | `loom_search`         | 2, 3, 7 |
-| `knowledge.get`                  | op      | `loom_fetch`          | 2, 7    |
-| `live.query`                     | op      | `loom_query`          | 2, 4    |
-| `insights.query`                 | op      | `loom_op`             | 3       |
-| `knowledge.query`                | op      | `loom_op`             | 3       |
-| `live.source.add`                | op      | —                     | 4       |
-| `live.source.set_spec`           | op      | `loom_op`             | 4       |
-| `live.source.approve`            | op      | —                     | 4       |
-| `live.source.list`               | op      | `loom_op`             | 4       |
-| `memory.import`                  | op      | `loom_op`             | 5, 12   |
-| `memory.consolidate`             | op      | `loom_op`             | 5       |
-| `memory.consolidate_apply`       | op      | `loom_op`             | 5       |
-| `knowledge.upsert`               | op      | `loom_op`             | 6, 12   |
-| `identity.members_in`            | op      | `loom_op`             | 11      |
-| `ops.capabilities`               | op      | `loom_op`             | 11, 12  |
-| `run.begin`                      | op      | `loom_op`             | 12      |
-| `memory.set`                     | op      | `loom_memory_set`     | 12      |
-| `memory.pin`                     | op      | `loom_op`             | 12      |
-| `memory.bulk_set`                | op      | —                     | 12      |
-| `memory.link`                    | op      | `loom_op`             | 12      |
-| `knowledge.add`                  | op      | `loom_op`             | 12      |
-| `working_memory.set`             | op      | `loom_op`             | 12      |
-| `working_memory.append`          | op      | `loom_op`             | 12      |
-| `working_memory.replace`         | op      | `loom_op`             | 12      |
-| `mcp_reply_max_chars`            | setting | —                     | 2       |
-| `mcp_toolset`                    | setting | —                     | 2       |
-| `identity_members_in_per_minute` | setting | —                     | 11      |
-| `agent.tools`                    | SDK     | Python and TypeScript | 2       |
-| `agent.client.knowledge.upsert`  | SDK     | Python                | 6       |
-| `agent.with_audience`            | SDK     | Python and TypeScript | 11      |
-| `agent.audience.check_members`   | SDK     | Python and TypeScript | 11      |
-| `agent.coverage.asker_note`      | SDK     | Python and TypeScript | 11      |
-| `membership_cache_s`             | SDK     | Python and TypeScript | 11      |
-| `require_write_labels`           | SDK     | Python and TypeScript | 12      |
-| `coalesce_sets`                  | SDK     | Python                | 12      |
-| `loom memory import`             | command | SDK CLI               | 5       |
-| `loom memory consolidate`        | command | SDK CLI               | 5       |
-| `loom bot create`                | command | server CLI            | 8, 11   |
-| `loom token create`              | command | SDK CLI               | 8       |
-| `loom parity run`                | command | SDK CLI               | 9, 10   |
-| `cut.next`                       | field   | `knowledge.get`       | 2, 7    |
-| `query`                          | field   | `search.query`        | 3       |
-| `top_k`                          | field   | `search.query`        | 3       |
-| `sources`                        | field   | `search.query`        | 3       |
-| `kinds`                          | field   | `search.query`        | 3       |
-| `tags`                           | field   | `search.query`        | 3       |
-| `order`                          | field   | `search.query`        | 3       |
-| `match`                          | field   | `search.query`        | 3       |
-| `contains`                       | field   | `search.query`        | 3       |
-| `contains_whole`                 | field   | `search.query`        | 3       |
-| `since`                          | field   | `search.query`        | 3       |
-| `until`                          | field   | `search.query`        | 3       |
-| `date`                           | field   | `search.query`        | 3       |
-| `bodies`                         | field   | `search.query`        | 3       |
-| `collapse_documents`             | field   | `search.query`        | 3       |
-| `fields`                         | field   | `search.query`        | 3       |
-| `format`                         | field   | `search.query`        | 3       |
-| `source_uri`                     | field   | `knowledge.get`       | 3       |
-| `chars`                          | field   | `knowledge.get`       | 3       |
-| `lines`                          | field   | `knowledge.get`       | 3       |
-| `doc_sets`                       | field   | `insights.query`      | 3       |
-| `body_total`                     | field   | `knowledge.get`       | 7       |
-| `range`                          | field   | `knowledge.get`       | 7       |
-| `complete`                       | field   | `knowledge.get`       | 7       |
-| `coverage.withheld`              | field   | `search.query`        | 7       |
-| `coverage.legs`                  | field   | `search.query`        | 7       |
-| `audience`                       | field   | `ops.capabilities`    | 11      |
-| `write_labels`                   | field   | `ops.capabilities`    | 12      |
-| `parent_run`                     | field   | `run.begin`           | 12      |
-| `labels`                         | field   | `memory.set`          | 12      |
-| `derived_from`                   | field   | `memory.set`          | 12      |
-| `derived_from_run`               | field   | `memory.set`          | 8, 12   |
-| `derived_from_complete`          | field   | `memory.set`          | 12      |
-| `label_checked`                  | field   | `memory.set`          | 12      |
-| `label_unchecked_reason`         | field   | `memory.set`          | 12      |
-| `input_namespaces`               | field   | `memory.set`          | 12      |
+| Name                             | Kind    | Where                 | Steps       |
+| -------------------------------- | ------- | --------------------- | ----------- |
+| `knowledge.source.list`          | op      | `loom_op`             | 1           |
+| `search.query`                   | op      | `loom_search`         | 2, 3, 7, 11 |
+| `knowledge.get`                  | op      | `loom_fetch`          | 2, 7        |
+| `live.query`                     | op      | `loom_query`          | 2, 4        |
+| `insights.query`                 | op      | `loom_op`             | 3           |
+| `knowledge.query`                | op      | `loom_op`             | 3           |
+| `live.source.add`                | op      | —                     | 4           |
+| `live.source.set_spec`           | op      | `loom_op`             | 4           |
+| `live.source.approve`            | op      | —                     | 4           |
+| `live.source.list`               | op      | `loom_op`             | 4           |
+| `memory.import`                  | op      | `loom_op`             | 5, 12       |
+| `memory.consolidate`             | op      | `loom_op`             | 5           |
+| `memory.consolidate_apply`       | op      | `loom_op`             | 5           |
+| `knowledge.upsert`               | op      | `loom_op`             | 6, 12       |
+| `identity.members_in`            | op      | `loom_op`             | 11          |
+| `ops.capabilities`               | op      | `loom_op`             | 11, 12      |
+| `run.begin`                      | op      | `loom_op`             | 12          |
+| `knowledge.search`               | op      | `loom_op`             | 12          |
+| `memory.set`                     | op      | `loom_memory_set`     | 12          |
+| `memory.pin`                     | op      | `loom_op`             | 12          |
+| `memory.bulk_set`                | op      | —                     | 12          |
+| `memory.link`                    | op      | `loom_op`             | 12          |
+| `knowledge.add`                  | op      | `loom_op`             | 12          |
+| `working_memory.set`             | op      | `loom_op`             | 12          |
+| `working_memory.append`          | op      | `loom_op`             | 12          |
+| `working_memory.replace`         | op      | `loom_op`             | 12          |
+| `mcp_reply_max_chars`            | setting | —                     | 2           |
+| `mcp_toolset`                    | setting | —                     | 2           |
+| `identity_members_in_per_minute` | setting | —                     | 11          |
+| `agent.tools`                    | SDK     | Python and TypeScript | 2           |
+| `agent.client.knowledge.upsert`  | SDK     | Python                | 6           |
+| `agent.with_audience`            | SDK     | Python and TypeScript | 11          |
+| `agent.audience.check_members`   | SDK     | Python and TypeScript | 11          |
+| `agent.coverage.asker_note`      | SDK     | Python and TypeScript | 11          |
+| `membership_cache_s`             | SDK     | Python and TypeScript | 11          |
+| `require_write_labels`           | SDK     | Python and TypeScript | 12          |
+| `coalesce_sets`                  | SDK     | Python                | 12          |
+| `loom memory import`             | command | SDK CLI               | 5           |
+| `loom memory consolidate`        | command | SDK CLI               | 5           |
+| `loom bot create`                | command | server CLI            | 8, 11       |
+| `loom token create`              | command | SDK CLI               | 8           |
+| `loom parity run`                | command | SDK CLI               | 9, 10       |
+| `cut.next`                       | field   | `knowledge.get`       | 2, 7        |
+| `query`                          | field   | `search.query`        | 3           |
+| `top_k`                          | field   | `search.query`        | 3           |
+| `sources`                        | field   | `search.query`        | 3           |
+| `kinds`                          | field   | `search.query`        | 3           |
+| `tags`                           | field   | `search.query`        | 3           |
+| `order`                          | field   | `search.query`        | 3           |
+| `match`                          | field   | `search.query`        | 3           |
+| `contains`                       | field   | `search.query`        | 3           |
+| `contains_whole`                 | field   | `search.query`        | 3           |
+| `since`                          | field   | `search.query`        | 3           |
+| `until`                          | field   | `search.query`        | 3           |
+| `date`                           | field   | `search.query`        | 3           |
+| `bodies`                         | field   | `search.query`        | 3           |
+| `collapse_documents`             | field   | `search.query`        | 3           |
+| `fields`                         | field   | `search.query`        | 3           |
+| `format`                         | field   | `search.query`        | 3           |
+| `source_uri`                     | field   | `knowledge.get`       | 3           |
+| `chars`                          | field   | `knowledge.get`       | 3           |
+| `lines`                          | field   | `knowledge.get`       | 3           |
+| `doc_sets`                       | field   | `insights.query`      | 3           |
+| `body_total`                     | field   | `knowledge.get`       | 7           |
+| `range`                          | field   | `knowledge.get`       | 7           |
+| `complete`                       | field   | `knowledge.get`       | 7           |
+| `coverage.withheld`              | field   | `search.query`        | 7           |
+| `coverage.legs`                  | field   | `search.query`        | 7           |
+| `audience`                       | field   | `ops.capabilities`    | 11          |
+| `write_labels`                   | field   | `ops.capabilities`    | 12          |
+| `parent_run`                     | field   | `run.begin`           | 12          |
+| `labels`                         | field   | `memory.set`          | 12          |
+| `derived_from`                   | field   | `memory.set`          | 12          |
+| `derived_from_run`               | field   | `memory.set`          | 8, 12       |
+| `derived_from_complete`          | field   | `memory.set`          | 12          |
+| `label_checked`                  | field   | `memory.set`          | 12          |
+| `label_unchecked_reason`         | field   | `memory.set`          | 12          |
+| `input_namespaces`               | field   | `memory.set`          | 12          |
+| `merged_into_key`                | field   | `memory.set`          | 12          |
 
 `Where` is the MCP tool an op is listed as on `?toolset=core+context` (`loom_op` when the
 listing leaves it to `loom_op`, `—` when MCP does not serve it), the op whose input or

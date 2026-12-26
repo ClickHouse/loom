@@ -26,10 +26,11 @@ from loom import Agent, NotAppliedError, ValidationError
 
 from server.core.errors import DerivationPendingError
 from tests.integration._eventually import eventually
-from tests.integration._migration_guide import Refusing, Spy, load_example
+from tests.integration._migration_guide import Refusing, Spy
 from tests.integration.label_world import BASE_URL, World
 from tests.integration.label_world import labelled_reads as labelled_reads
 from tests.integration.label_world import world as world
+from tests.unit._migration_example import load_example
 
 pytestmark = [pytest.mark.slow, pytest.mark.asyncio, pytest.mark.usefixtures("labelled_reads")]
 

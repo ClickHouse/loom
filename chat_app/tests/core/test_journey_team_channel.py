@@ -24,6 +24,7 @@ from typing import Any
 
 import httpx
 import pytest
+from conftest import Clock
 from fake_loom import ABSENT, FakeLoom
 from loom import Agent
 from loom.audience import WITHHELD_FOR_AUDIENCE
@@ -69,16 +70,6 @@ def load_example() -> ModuleType:
     sys.modules[spec.name] = module  # a dataclass reads the module that defines it
     spec.loader.exec_module(module)
     return module
-
-
-class Monotonic:
-    """A monotonic clock a test moves forward."""
-
-    def __init__(self) -> None:
-        self.now = 1000.0
-
-    def __call__(self) -> float:
-        return self.now
 
 
 class Sink:
@@ -154,7 +145,7 @@ async def test_a_team_channel_answer_never_shows_what_only_the_member_reads(
         state = await check.check_once()
         assert state.ready
         assert [(w.name, w.detail) for w in state.warnings] == [("audience_map_public", PUBLIC)]
-        mono = Monotonic()
+        mono = Clock()
         directory = audience.Directory(platform, cfg.audience, clock=mono)
         runner = Runner(
             cfg, store, platform, client, check.current, holder="replica-a", directory=directory

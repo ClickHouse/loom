@@ -28,8 +28,9 @@ from server.knowledge.domain.discussion import Participant
 from server.knowledge.store import sources as sources_store
 from tests.integration import _in_process, _speakers
 from tests.integration._eventually import eventually
-from tests.integration._migration_guide import load_example, served_call
+from tests.integration._migration_guide import served_call
 from tests.integration._resources import unique_org
+from tests.unit._migration_example import load_example
 
 pytestmark = pytest.mark.slow
 

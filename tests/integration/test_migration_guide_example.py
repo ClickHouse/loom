@@ -29,11 +29,11 @@ from tests.integration._migration_guide import (
     blocks,
     call,
     guide_world,
-    load_example,
     mcp_tool,
     report_body,
 )
 from tests.unit._docs_tables import section
+from tests.unit._migration_example import load_example
 
 pytestmark = pytest.mark.slow
 

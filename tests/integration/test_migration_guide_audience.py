@@ -33,9 +33,9 @@ from tests.integration._migration_guide import (
     Refusing,
     Spy,
     conversation_world,
-    load_example,
     served_call,
 )
+from tests.unit._migration_example import load_example
 
 pytestmark = pytest.mark.slow
 

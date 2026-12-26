@@ -24,7 +24,7 @@ import httpx
 import pytest
 from loom import Agent, ValidationError
 
-from tests.integration._migration_guide import load_example
+from tests.unit._migration_example import load_example
 
 MODULE = "migrate_agent_framework_example"
 

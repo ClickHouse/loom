@@ -18,16 +18,13 @@ passes it through."""
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import re
-import sys
 import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from types import ModuleType
 from typing import Any
 
 import httpx
@@ -40,7 +37,6 @@ from tests.unit._docs_tables import section as page_section
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE_PAGE = "docs/guides/migrate-agent-framework.md"
 GUIDE = ROOT / GUIDE_PAGE
-EXAMPLE = ROOT / "sdk/python/examples/migrate_agent_framework.py"
 WORKED_EXAMPLE = "## Worked example"
 # The report's length: a reply of 4,000 characters serves it in several pages.
 REPORT_CHARS = 12_000
@@ -55,17 +51,6 @@ class GuideWorld:
     namespace: str
     agent: str
     token: str
-
-
-def load_example(name: str) -> ModuleType:
-    """The example file as the module `name`, registered under it: a dataclass reads the
-    module that defines it."""
-    spec = importlib.util.spec_from_file_location(name, EXAMPLE)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
 
 
 def guide_world(base: str, mint_test_token: Any) -> GuideWorld:
