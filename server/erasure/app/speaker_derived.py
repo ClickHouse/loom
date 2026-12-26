@@ -24,7 +24,8 @@ figure but its mirror line's) or `kept` (no basis on its sources, neither quotin
 person's words there nor naming them now). A document linked to a mirror whose copies the
 search read only up to its bound, other than to a copy it matched, is per-item by that
 mirror with no address (`_past_bound`). A `per_item` row covers no added row of its key
-(`speaker_added`), and neither does a `mirrored` one an earlier build recorded
+(`speaker_added`), nor does one built only from copies (`FROM_COPIES`), which a
+confirmation that leaves their lines keeps, or a `mirrored` one an earlier build recorded
 (`MIRRORED`). The extractor's decisions are their own kind and never a derived row here.
 
 **Confirmation** (`speaker.derived`, after `speaker.decisions`). Each recorded row is
@@ -112,9 +113,14 @@ HIDDEN_PER_ITEM: Final = "per_item"
 # as any row built from copies. This build's preview judges a copy as a listed item and
 # records no row in this state.
 MIRRORED: Final = "mirrored"
+# The key a recorded row's value sets true when every source of the row is one of the
+# person's copies behind a mirror line, whatever its state: a confirmation that leaves
+# their lines keeps it, so it covers no added row of its key (`speaker_added`).
+FROM_COPIES: Final = "from_copies"
 # The states of a recorded row that covers no added row of its key, which reads then as a
 # key the preview never recorded: the requester learns nothing of a row the per-item check
-# hides, or that no check ran for.
+# hides, and a row built only from copies (`mirrored`, like one marked FROM_COPIES) leaves
+# the requester's added row to be erased whatever lines the confirmation includes.
 NOT_COVERING: Final = (HIDDEN_PER_ITEM, MIRRORED)
 WAIT_ERASE, WAIT_SCRUB = waits_store.DERIVED_SCOPES
 # A wait row's revisions, in its `decision_keys`: the judged head of an erase, or the
@@ -205,6 +211,12 @@ class _Found:
     # The items whose lists decide who sees it (`per_item_rows.row_items`): none unless
     # it is per-item.
     per_item: tuple[ItemRef, ...] = ()
+
+    @property
+    def from_copies(self) -> bool:
+        """Whether every source is one of the person's copies behind a mirror line, which
+        only a confirmation that includes their lines erases."""
+        return all(is_mirror_name(ns) for ns, _uri in self.sources)
 
     @property
     def basis(self) -> Basis | None:
@@ -532,25 +544,26 @@ async def finish_blocks(
 ) -> dict[str, BlockRows]:
     """Every block's derived rows, once every block has ended, by block namespace. A
     document that is one of the person's listed items in any block is rewritten, never
-    erased as derived, one of their copies behind a mirror line in reach goes with its line,
-    and a decision any block found is left to the decision step: all are dropped. `own`
-    holds the listed documents and the copies found as derived rows, and the copies each
-    block's search from its lines matched (`PreviewFinder.mirrored`) join them. A document
-    linked past a search's bound is per-item by its mirror (`_past_bound`). A row several
-    blocks found is judged on all their sources, listed and counted in the first of them by
-    namespace, and recorded in each, so a confirmation that leaves one of their namespaces
-    out still judges it. A row's basis counts the person's copies behind a mirror line among
-    its sources as listed items, since a confirmation that includes their line erases them;
-    one with no basis is `kept`, in no figure. A per-item row with a basis that the
-    request's per-item check does not admit (`_per_item_admitted`, a page of rows at a time;
-    one stored in a mirror never is) is `per_item`: in no figure of a block, counted only on
-    the mirror line `line_of` picks of `lines` (the mirror codes in reach), and on none when
-    none holds its items. Any other row with a basis is `outside` when its namespace, a
-    shadow row's target, is outside the erasure's reach (`in_reach`, the widest the request
-    may carry, as `_in_reach` reads the request's), `hidden` (counted in `more`) where the
-    caller may not read it, and listed up to LISTED_MAX of each kind a block, the rest
-    `past_cap`. Every row is recorded with its basis, which the export serves, and every
-    per-item row with its line."""
+    erased as derived, one of their copies behind a mirror line in reach goes with its line
+    (or, naming them by a name alone, is left as it is), and a decision any block found is
+    left to the decision step: all are dropped. `own` holds the listed documents and the
+    copies found as derived rows, and the copies each block's search from its lines matched
+    (`PreviewFinder.mirrored`) join them. A document linked past a search's bound is
+    per-item by its mirror (`_past_bound`). A row several blocks found is judged on all
+    their sources, listed and counted in the first of them by namespace, and recorded in
+    each, so a confirmation that leaves one of their namespaces out still judges it. A row's
+    basis counts the person's copies behind a mirror line among its sources as listed items,
+    since a confirmation that includes their line erases them; one with no basis is `kept`,
+    in no figure. A per-item row with a basis that the request's per-item check does not
+    admit (`_per_item_admitted`, a page of rows at a time; one stored in a mirror never is)
+    is `per_item`: in no figure of a block, counted only on the mirror line `line_of` picks
+    of `lines` (the mirror codes in reach), and on none when none holds its items. Any other
+    row with a basis is `outside` when its namespace, a shadow row's target, is outside the
+    erasure's reach (`in_reach`, the widest the request may carry, as `_in_reach` reads the
+    request's), `hidden` (counted in `more`) where the caller may not read it, and listed up
+    to LISTED_MAX of each kind a block, the rest `past_cap`. Every row is recorded with its
+    basis, which the export serves, every per-item row with its line, and one built only
+    from copies with FROM_COPIES, which covers no added row of its key."""
     decisions = set().union(*(f.decisions for f in finders))
     own = set(own).union(*(f.mirrored for f in finders))
     merged: dict[str, _Found] = {}
@@ -618,6 +631,8 @@ async def finish_blocks(
         }
         if f.per_item:
             recorded |= {PER_ITEM_MARK: True, LINE: line}
+        if f.from_copies:
+            recorded[FROM_COPIES] = True
         value = dumps(recorded)
         for ns in blocks_of[key]:
             out[ns].record.append((speaker_items.PREVIEW_DERIVED, ns, key, value))
@@ -629,35 +644,33 @@ async def finish_blocks(
 # ============================================================
 
 
-async def holds_derived(org: str, preview_id: str, namespaces: Sequence[str]) -> bool:
-    """Whether the preview record holds a derived row other than a decision, in any state,
-    in any of `namespaces`: one statement. A kept or outside row counts too: the step
-    scrubs a kept row's earlier versions and counts an outside one. A decision statement:
-    a short answer lets a replica without the step run the saga."""
+async def holds_derived(org: str, scope: scopes.SpeakerScope) -> bool:
+    """Whether the preview record of `scope` holds a derived row other than a decision, in
+    any state, in any of its namespaces: one statement. A kept or outside row counts too:
+    the step scrubs a kept row's earlier versions and counts an outside one. A decision
+    statement: a short answer lets a replica without the step run the saga."""
     with decision_reads():
         return await speaker_items.preview_holds(
-            org, preview_id, speaker_items.PREVIEW_DERIVED, namespaces, sm.DERIVED_KINDS
+            org, scope.preview_id, speaker_items.PREVIEW_DERIVED, scope.namespaces, sm.DERIVED_KINDS
         )
 
 
-async def holds_per_item(
-    org: str, preview_id: str, namespaces: Sequence[str], mirrors: Sequence[str]
-) -> bool:
-    """Whether the preview record holds a per-item derived row, in any state, in any of
-    `namespaces`, or a copy of the person's behind one of the mirror lines the request
-    includes (`mirrors`; `MIRROR_STATE`), which a build before PERSON_PER_ITEM_MIGRATION
-    never takes as a source of the rows built from it: two statements at most. A copy
-    behind a line the request leaves is no source on either build. Decision statements,
-    as `holds_derived`."""
+async def holds_per_item(org: str, scope: scopes.SpeakerScope) -> bool:
+    """Whether the preview record of `scope` holds a per-item derived row, in any state, in
+    any of its namespaces, or a copy of the person's behind one of the mirror lines it
+    includes (`MIRROR_STATE`), which a build before PERSON_PER_ITEM_MIGRATION never takes
+    as a source of the rows built from it: two statements at most. A copy behind a line
+    the request leaves is no source on either build. Decision statements, as
+    `holds_derived`."""
     with decision_reads():
         return await speaker_items.preview_holds(
             org,
-            preview_id,
+            scope.preview_id,
             speaker_items.PREVIEW_DERIVED,
-            namespaces,
+            scope.namespaces,
             sm.DERIVED_KINDS,
             flag=PER_ITEM_MARK,
-        ) or await speaker_items.preview_holds_copies(org, preview_id, mirrors)
+        ) or await speaker_items.preview_holds_copies(org, scope.preview_id, scope.included_mirrors)
 
 
 # ============================================================
@@ -1553,6 +1566,7 @@ hold_waits.RELEASE_RUNNERS[WAIT_SCRUB] = hold_waits.ReleaseRunner(run=release_sc
 
 
 __all__ = [
+    "FROM_COPIES",
     "ITEM",
     "KEPT_KEY",
     "LINE",

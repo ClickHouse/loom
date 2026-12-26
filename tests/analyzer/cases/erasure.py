@@ -860,7 +860,8 @@ async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
     preview record a confirmation reads (its marker, then its documents by address), what
     its rollout gate reads (a per-item derived row, a copy of the person's), and what a
     person export reads of it (the markers of its namespaces, the namespaces that hold a
-    derived row, the keys it holds in a state that covers or with the per-item mark)."""
+    derived row, the keys it holds as a row that covers, in a covering state and not built
+    only from copies, or with the per-item mark)."""
     from server.erasure.store import speaker_items as store
 
     at = datetime(2026, 12, 3, 10, 12)
@@ -876,7 +877,9 @@ async def _speaker_items(ch: RecordingCH, c: dict[str, Any]) -> None:
     derived = store.PREVIEW_DERIVED
     await store.preview_holds(ORG, _ID, derived, ["n"], ("document",), flag="per_item", ch=ch)
     await store.preview_holds_copies(ORG, _ID, ["acl-0123456789abcdef01234567"], ch=ch)
-    await store.preview_keys(ORG, _ID, derived, ["k"], except_states=("per_item",), ch=ch)
+    await store.preview_keys(
+        ORG, _ID, derived, ["k"], except_states=("per_item",), except_flag="from_copies", ch=ch
+    )
     await store.preview_keys(ORG, _ID, derived, ["k"], flag="per_item", ch=ch)
 
 

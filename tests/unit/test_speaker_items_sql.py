@@ -1,12 +1,13 @@
 """The preview record's key read (`speaker_items.preview_keys`) and its read of the
 person's copies (`preview_holds_copies`), run as real SQL on clickhouse-local: the keys a
 record holds as a kind in any namespace, with states left out none recorded in one of
-them, and with a flag only those whose value sets it; and whether a record holds a copy
-under one of the mirrors asked.
+them, with a flag left out none whose value sets it, and with a flag only those whose
+value sets it; and whether a record holds a copy under one of the mirrors asked.
 
 A defect these fail on: a key of another kind or another record answered, a key recorded
-in a state left out or without the flag answered, or a copy of another record or another
-mirror, or a row of another kind in the copies' state, found."""
+in a state left out, with the flag left out or without the flag asked answered, or a copy
+of another record or another mirror, or a row of another kind in the copies' state,
+found."""
 
 from __future__ import annotations
 
@@ -86,6 +87,25 @@ async def test_the_keys_a_record_holds_with_a_flag_set(tmp_path: Path) -> None:
     keys = ["hidden", "shown", "plain", "unset", "elsewhere"]
     found = await speaker_items.preview_keys(ORG, PREVIEW, derived, keys, flag="per_item", ch=ch)  # type: ignore[arg-type]
     assert found == {"hidden", "shown"}
+    left = await speaker_items.preview_keys(
+        ORG,
+        PREVIEW,
+        derived,
+        keys,
+        except_flag="per_item",
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert left == {"plain", "unset"}
+    both = await speaker_items.preview_keys(
+        ORG,
+        PREVIEW,
+        derived,
+        keys,
+        except_states=("listed",),
+        except_flag="per_item",
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert both == set()
 
 
 async def test_a_record_holds_a_copy_by_its_state_on_a_document_row_of_a_mirror(

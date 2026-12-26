@@ -823,16 +823,20 @@ async def test_a_row_is_judged_against_the_sources_its_confirmation_erases(
     assert m.tombstoned is (action == "erase")
 
 
+@pytest.mark.parametrize("include_naming", [False, True])
 async def test_a_row_built_from_a_copy_naming_the_person_by_a_name_alone_is_kept(
-    d: DerivedWorld,
+    d: DerivedWorld, include_naming: bool
 ) -> None:
     """A copy behind an included line whose turn map names the person by a name alone
     holds a namesake's words as far as the erasure knows: the preview records no run of
-    them, and the copy as stored now gives none, so a row quoting them is kept."""
-    run = _run(d, mirrors={MIRROR: "include"}, names=["Ana Ruiz"])
+    them, and the copy as stored now gives none, so it is no source the request erases and
+    a row quoting them is kept, even one that names the person with
+    `include_naming_decisions` (a record an earlier build wrote lists such a copy among a
+    row's sources)."""
+    run = _run(d, mirrors={MIRROR: "include"}, names=["Ana Ruiz"], include_naming=include_naming)
     unmapped = Participant("Ana Ruiz", "", "")
     d.world.add(sw.meeting(COPY, [("Ana Ruiz", SHIP)], (unmapped, sw.BEN), ns=MIRROR))
-    m = d.memo("notes/ship", f"Decided: {SHIP}")
+    m = d.memo("notes/ship", f"Ana Ruiz decided: {SHIP}")
     d.preview_row(dw.memo_key(m), "memory", WIKI, [(MIRROR, COPY)], state="per_item", line=MIRROR)
     await speaker_derived.step(run)
     assert d.items()[dw.memo_key(m)]["action"] == "keep" and not m.tombstoned

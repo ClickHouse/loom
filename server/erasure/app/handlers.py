@@ -259,11 +259,7 @@ async def require_derived_rollout(input: ErasureRequestInput) -> None:
     decision (a kept row's earlier versions are scrubbed too), waits for the step that
     judges them (`PERSON_DERIVED_MIGRATION`): a build before it would resume the saga
     without `speaker.derived` and pass its census with the rows left."""
-    await _require_preview_rollout(
-        input,
-        PERSON_DERIVED_MIGRATION,
-        lambda org, scope: speaker_derived.holds_derived(org, scope.preview_id, scope.namespaces),
-    )
+    await _require_preview_rollout(input, PERSON_DERIVED_MIGRATION, speaker_derived.holds_derived)
 
 
 async def require_per_item_rollout(input: ErasureRequestInput) -> None:
@@ -274,13 +270,7 @@ async def require_per_item_rollout(input: ErasureRequestInput) -> None:
     (`PERSON_PER_ITEM_MIGRATION`): a build before it would count the row in the receipt's
     derived figures, record it outside its reach for any admin to list, and keep a row
     built from a copy its request includes."""
-    await _require_preview_rollout(
-        input,
-        PERSON_PER_ITEM_MIGRATION,
-        lambda org, scope: speaker_derived.holds_per_item(
-            org, scope.preview_id, scope.namespaces, scope.included_mirrors
-        ),
-    )
+    await _require_preview_rollout(input, PERSON_PER_ITEM_MIGRATION, speaker_derived.holds_per_item)
 
 
 async def require_reference_rollout() -> None:

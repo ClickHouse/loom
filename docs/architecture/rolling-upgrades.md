@@ -21100,26 +21100,27 @@ in ClickHouse as before.
      matched under its mirror (a `preview_doc` row in the state `mirror` and a
      `preview_runs` row with the keyed runs of their words there), judges a row's basis
      on its copies as on listed items, and records a row built only from copies `listed`,
-     `per_item` or `kept` rather than `mirrored`; N's `speaker.suppress` copies the run
-     rows of each mirror the request includes into the saga, and N's `speaker.derived`
-     erases a row built from a copy behind an included line that quotes the person
-     there. N-1 (at 433) takes no copy for a source it erases and would keep that row,
-     so N's gate also holds a record with a `mirror` row under a mirror the request
-     includes, while a row built from a copy is per-item and holds it already. A copy
-     behind a line the request leaves is no source on either build. N-1 reads no
-     `mirror` row (its record reads go by the scope's namespaces, and it copies no
-     mirror's rows) and judges a row N recorded
-     `listed` or `kept` against its listed items alone. N reads a row N-1 recorded
-     `mirrored` as any row built from copies, judged with its copies at the
-     confirmation, and lets it cover no added row, as N-1 does, since no per-item check
-     ran for it. N's export applies the request's `include_per_item` to its
+     `per_item` or `kept` with the mark `from_copies` rather than `mirrored`; N's
+     `speaker.suppress` copies the run rows of each mirror the request includes into the
+     saga, and N's `speaker.derived` erases a row built from a copy behind an included
+     line that quotes the person there. N-1 (at 433) takes no copy for a source it erases
+     and would keep that row, so N's gate also holds a record with a `mirror` row under a
+     mirror the request includes, while a row built from a copy is per-item and holds it
+     already. A copy behind a line the request leaves is no source on either build. N-1
+     reads no `mirror` row (its record reads go by the scope's namespaces, and it copies
+     no mirror's rows) and judges a row N recorded `listed` or `kept` against its listed
+     items alone. N reads a row N-1 recorded `mirrored` as any row built from copies,
+     judged with its copies at the confirmation, and lets it cover no added row, as N-1
+     does, nor a row it marks `from_copies`: a confirmation that leaves the copies' lines
+     keeps such a row, so the requester's added row of its key is erased by
+     `speaker.added`. N's export applies the request's `include_per_item` to its
      `derived_rows`, `decisions` and `added_rows` (false or `"own"` serves no per-item
      row); N-1's ignores the field and serves the per-item rows its checks admit. No
-     write stores a label that carries items yet. A row stored in a mirror can exist while
-     N-1 runs, and N-1 has no gate: a confirmation
-     sent to an N-1 replica counts such a row as any derived row. The new answer and
-     status fields (`mirrors[].derived` on the preview, `mirror_lines[].derived` on
-     `erasure.status`, `mirror_lines` on `erasure.list`) are additions an N-1 client
+     write stores a label that carries items yet. A row stored in a mirror can exist
+     while N-1 runs, and N-1 has no gate: a confirmation sent to an N-1 replica counts
+     such a row as any derived row. The new answer and status fields (`mirrors[].derived`
+     on the preview, `mirror_lines[].derived` on `erasure.status`, `mirror_lines` on
+     `erasure.list`) are additions an N-1 client
      ignores. A rollback keeps the columns, which N-1 writes with their defaults and never
      reads, and N-1 reads none of the per-item marks: its `outside_rows.listed` and `counts`
      filter on no `per_item`, so its preview lists and counts the rows N recorded with
@@ -21133,9 +21134,12 @@ in ClickHouse as before.
      rows N recorded through a copy to any admin of their namespace; and its identifier
      search covers an added row with any recorded derived row of its key, so a key N
      recorded `per_item` reads `covered_by_selection`, which tells the requester the
-     preview recorded a row hidden from them. A rollback from 436 to 433 keeps a row built
-     only from copies that N's saga had not judged yet, and leaves the `mirror` rows and
-     the saga's copied run rows unread until the record's TTL.
+     preview recorded a row hidden from them. A rollback from 436 to 433 keeps a row
+     built only from copies that N's saga had not judged yet, leaves the `mirror` rows
+     and the saga's copied run rows unread until the record's TTL, and reads no
+     `from_copies` mark: a key N recorded built only from copies reads
+     `covered_by_selection` to a later call of N-1's identifier search, and its
+     confirmation keeps both rows.
      `tests/unit/test_speaker_derived_step.py` checks the confirmation's gate,
      `tests/unit/test_speaker_preview.py` the preview's,
      `tests/integration/test_speaker_erasure_per_item.py` a confirmation refused while a

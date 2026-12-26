@@ -896,7 +896,8 @@ async def test_a_row_built_only_from_a_copy_is_judged_on_the_copy_and_hidden_on_
     item: each quotes the person's words there, which a confirmation that includes the
     line erases, so each is judged on the copy as on a listed item. Per-item by the copy,
     each is hidden and counted on the line for a requester the copy's list does not
-    admit, and listed for one it admits."""
+    admit, and listed for one it admits, and marked as built only from copies, so it
+    covers no added row of its key."""
     _carrying(fake, "notes/ship", 9, COPY)
     fake.page("wiki://acme/notes", f"Summary: {SAID}", COPY.source_uri, item_ns=MIRROR)
     older = fake.memo("notes/older", f"Decided: {SAID}", ns=SHADOW, label=5)
@@ -914,11 +915,13 @@ async def test_a_row_built_only_from_a_copy_is_judged_on_the_copy_and_hidden_on_
         )
         assert (value["per_item"], value["line"]) == (True, MIRROR)
         assert value["sources"] == [[MIRROR, COPY.source_uri]]
+        assert value[speaker_derived.FROM_COPIES] is True
     assert fake.checks == [[COPY]]
     fake.admitted = {COPY}
     listed = await _finish_mirrored(fake, {COPY.source_uri: _hashes(SAID)})
     assert len(listed.listed) == 3 and listed.lines == {}
-    assert {v["state"] for v in _recorded(listed).values()} == {"listed"}
+    for value in _recorded(listed).values():
+        assert (value["state"], value[speaker_derived.FROM_COPIES]) == ("listed", True)
 
 
 async def test_a_row_is_judged_against_the_copies_its_label_carries_alone(fake: Fake) -> None:
@@ -980,6 +983,7 @@ async def test_a_row_quoting_only_a_copy_beside_a_listed_item_quotes_the_person(
     assert [(r.key, r.basis) for r in rows.listed] == [("wiki://acme/notes", "quotes")]
     [value] = _recorded(rows).values()
     assert (value["state"], value["basis"]) == ("listed", "quotes")
+    assert speaker_derived.FROM_COPIES not in value  # its listed item covers an added row
 
 
 async def test_a_listed_row_is_recorded_with_the_basis_it_is_listed_with(fake: Fake) -> None:

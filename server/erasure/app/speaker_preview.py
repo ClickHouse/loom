@@ -1173,8 +1173,10 @@ async def _copies_found(
     """The documents the blocks found as derived rows, stored in a mirror behind a line of
     `answered`, whose turn map names the person as that line's block keys them: copies of
     theirs the bounded search from the line (`_mirrored`) did not match, past its bound or
-    while it waits for the fleet, which go with their line as the copies it matched do,
-    whatever the bound. Read a page of a mirror at a time."""
+    while it waits for the fleet, which are dropped from the derived rows whatever the
+    bound. One that ties the person by an email or an id goes with its line, as the copies
+    the search matched do; one that names them by a name alone is left as it is
+    (`speaker_saga.plan_document`). Read a page of a mirror at a time."""
     block_of: dict[str, str] = {}  # mirror code -> the first answered block with its line
     for b in answered:
         for m in b.mirrors:

@@ -528,17 +528,19 @@ class Resolver:
 
 async def _covering(org: str, preview_id: str, keys: Sequence[str]) -> set[str]:
     """Of `keys`, those the preview recorded as a derived row or a decision, except in a
-    state of `speaker_derived.NOT_COVERING`: a row the per-item check hides, whose cover
-    would tell the requester it was recorded, or one an earlier build recorded `mirrored`
-    with no such check. An added row of such a key reads as one the preview never
-    recorded. A row built from the person's copies behind a mirror line covers one as any
-    other: the confirmation judges it with its copies when it includes their line."""
+    state of `speaker_derived.NOT_COVERING` or built only from the person's copies behind a
+    mirror line (`speaker_derived.FROM_COPIES`): a row the per-item check hides, whose
+    cover would tell the requester it was recorded, or one a confirmation that leaves the
+    copies' lines keeps, which would keep the requester's added row with it. An added row
+    of such a key reads as one the preview never recorded, which `speaker.added` erases
+    whatever lines the request includes."""
     return await speaker_items.preview_keys(
         org,
         preview_id,
         speaker_items.PREVIEW_DERIVED,
         keys,
         except_states=speaker_derived.NOT_COVERING,
+        except_flag=speaker_derived.FROM_COPIES,
     )
 
 
@@ -882,20 +884,22 @@ async def recorded_per_item(org: str, preview_id: str, rows: Sequence[Row]) -> s
     per-item derived row (`speaker_derived.PER_ITEM_MARK`), in any state: one built from
     the person's copies behind a mirror line, which an export that admits no per-item row
     leaves out. An added row is never stored in a mirror or a shadow (`_reads`). One read
-    of the record a form field's worth of keys."""
+    of the record a form field's worth of keys, a decision statement: a short answer
+    serves a row the export leaves out."""
     keys: dict[str, tuple[str, str]] = {}
     for ns, key, v in rows:
         if v.get("kind") == "document":
             keys[derived_rows.document_key(ns, key)] = (ns, key)
         else:
             keys.update((k, (ns, key)) for k in _derived_keys(_memory_at(ns, v)[0]))
-    found = await speaker_items.preview_keys(
-        org,
-        preview_id,
-        speaker_items.PREVIEW_DERIVED,
-        list(keys),
-        flag=speaker_derived.PER_ITEM_MARK,
-    )
+    with ch.decision_reads():
+        found = await speaker_items.preview_keys(
+            org,
+            preview_id,
+            speaker_items.PREVIEW_DERIVED,
+            list(keys),
+            flag=speaker_derived.PER_ITEM_MARK,
+        )
     return {keys[k] for k in found}
 
 

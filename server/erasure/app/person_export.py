@@ -321,7 +321,9 @@ def _text_bytes(row: Mapping[str, Any]) -> int:
 async def _record_rows(p: Person, kind: str, after: Position, want: int) -> list[Recorded]:
     """Up to `want` record rows of `kind` in the exported namespaces, in (namespace, key)
     order after `after`: one read across every namespace of the record, and another only
-    past rows of a namespace the record no longer holds."""
+    past rows of a namespace the export leaves: one the record no longer holds, or a
+    mirror, under which the preview records the person's copies it matched (`preview_doc`
+    rows in state `speaker_items.MIRROR_STATE`)."""
     held = set(p.namespaces)
     out: list[Recorded] = []
     while len(out) < want:

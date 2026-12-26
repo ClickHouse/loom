@@ -1242,10 +1242,10 @@ Source = tuple[str, str]  # (namespace, address): an item a derived row or decis
 class Runs:
     """One page's sources: which of them the request erases (a listed item of one of its
     namespaces with a label it removes, or one of the person's copies behind a mirror line
-    it includes, never one behind a line it leaves) and the keyed runs of the person's
-    words in each under the labels it removes, as the preview recorded them and as the
-    item reads now: what a derived row or a decision is judged on (`speaker_derived`,
-    `speaker_outside`). Dropped with the page."""
+    it includes that ties them by more than a name, never one behind a line it leaves) and
+    the keyed runs of the person's words in each under the labels it removes, as the
+    preview recorded them and as the item reads now: what a derived row or a decision is
+    judged on (`speaker_derived`, `speaker_outside`). Dropped with the page."""
 
     def __init__(self, run: SpeakerRun) -> None:
         self.run = run
@@ -1266,7 +1266,6 @@ class Runs:
         for ns, uris in sorted(by_ns.items()):
             wanted = sorted(uris)
             if self.run.mirror(ns):
-                self.copies.update((ns, u) for u in wanted)
                 await self._read(ns, wanted, {}, {})
                 continue
             listed = await self.run.values(speaker_items.PREVIEW_DOC, ns, wanted)
@@ -1296,7 +1295,11 @@ class Runs:
         source removed since still counts and a label the narrowing left adds none, and
         those of the person's turns under those labels in the source as stored now. A copy
         behind a mirror line has no labels: every run the preview recorded of the person's
-        words there, and every turn of theirs (`plan_document` with no selection)."""
+        words there, and every turn of theirs (`plan_document` with no selection). The
+        request erases a copy only when the preview recorded its runs or it ties the person
+        by an email or an id now: one that names them by a name alone holds a namesake's
+        words as far as the erasure knows, as in a record an earlier build wrote, which
+        lists such a copy among a row's sources."""
         run = self.run
         copies = run.mirror(ns)
         for page in pages(uris):
@@ -1317,6 +1320,8 @@ class Runs:
                 )
                 d = loaded.get(uri)
                 p = plan_document(run, ns, d, sel) if d is not None else None
+                if copies and (uri in recorded or (p is not None and p.m.basis in sm.STRONG_BASES)):
+                    self.copies.add((ns, uri))
                 if d is not None and p is not None and p.m.turn_ids:
                     mine = set(p.m.turn_ids)
                     bodies = [

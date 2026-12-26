@@ -622,12 +622,14 @@ async def preview_keys(
     keys: Sequence[str],
     *,
     except_states: Collection[str] = (),
+    except_flag: str = "",
     flag: str = "",
     ch: _CHClient | None = None,
 ) -> set[str]:
     """Of `keys`, those a preview record holds as `kind` in any namespace, with
-    `except_states` in a row whose value's `state` is none of them and with `flag` in one
-    whose value sets that key true, read a form field's worth of keys at a time."""
+    `except_states` in a row whose value's `state` is none of them, with `except_flag` in
+    one whose value does not set that key true, and with `flag` in one whose value sets
+    that key true, read a form field's worth of keys at a time."""
     if not keys:
         return set()
     params: dict[str, Any] = {"org": org, "id": preview_id, "kind": kind, "keys": sorted(set(keys))}
@@ -635,6 +637,9 @@ async def preview_keys(
     if except_states:
         other = " AND JSONExtractString(value, 'state') NOT IN {states:Array(String)}"
         params["states"] = sorted(except_states)
+    if except_flag:
+        other += " AND NOT JSONExtractBool(value, {except_flag:String})"
+        params["except_flag"] = except_flag
     if flag:
         other += " AND JSONExtractBool(value, {flag:String})"
         params["flag"] = flag
