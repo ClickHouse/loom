@@ -29,7 +29,12 @@ from typing import Final, NamedTuple
 from server.core.vectors.index import arena, ivf
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index.classes import Method, VectorClass
-from server.knowledge.domain.vector_search_option import WarningCode, duration_text, words
+from server.knowledge.domain.vector_search_option import (
+    ONE_CLUSTER,
+    WarningCode,
+    duration_text,
+    words,
+)
 from server.settings import (
     VECTOR_BUDGET_SETTING,
     VECTOR_MIN_CHUNKS_SETTING,
@@ -92,7 +97,6 @@ COLD_LOAD: Final = (
     "searches wait for it."
 )
 NO_REFERENCE: Final = "No benchmark row measures this method at this size and vector width."
-ONE_CLUSTER: Final = "Read as one cluster until it holds {rows} rows; it clusters then on its own."
 SCOPED_GRAPH: Final = (
     "This scope gets a graph of its own, loaded beside every other graph of the namespace."
 )
@@ -326,7 +330,7 @@ def _cautions(
     if dry.p95_ms is None:
         warnings.append(Caution("no_reference", None, NO_REFERENCE))
     if method == vi.IVF and dry.clusters is None:
-        text = ONE_CLUSTER.format(rows=f"{scan_rows:,}")
+        text = ONE_CLUSTER.format(rows=f"{scan_rows:,} rows")
         warnings.append(Caution("one_cluster", scan_setting, text))
     if method == vi.HNSW and scope.expiry_days:
         text = INDEX_ROWS_EXPIRE.format(

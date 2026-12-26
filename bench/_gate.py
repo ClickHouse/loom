@@ -80,7 +80,8 @@ verdict:
 * `judged_set_size` — the questions a gate at a margin needs under a judge of
   Youden's J, `ceil(12250 / (margin_pp² · J²))`: 250 at a 7-point margin and
   490 at 5 with a perfect judge. No gate runs under a judge below
-  `JUDGE_J_FLOOR` (`JudgeFloorError`).
+  `JUDGE_J_FLOOR` (`JudgeFloorError`). A gated set also holds at least
+  `MIN_LINKED_MULTI_HOP` linked multi-hop questions.
 
 Pure Python, deterministic under `seed`, no numpy; safe to import from a
 bench run as a script (`python bench/x.py`) or as a module.
@@ -175,6 +176,10 @@ GoldProvenance = Literal["person_written", "person_verified"]
 GOLD_PROVENANCE: Final[frozenset[str]] = frozenset(get_args(GoldProvenance))
 # No gate runs under a judge whose measured Youden J is below this.
 JUDGE_J_FLOOR: Final = 0.6
+# A gated judged set holds at least this many linked multi-hop questions, the fewest the
+# linked multi-hop failure rate is measured on: the read-surface replay refuses a gated
+# plan with fewer, and the measured-goal report reads the rate as unmeasurable.
+MIN_LINKED_MULTI_HOP: Final = 50
 # n · margin² · J² for a paired binary non-inferiority test at a discordance
 # near 0.2: 250 questions at a 7-point margin under a perfect judge, 250 · 7².
 _JUDGED_SET_BASE: Final = Fraction(12250)
@@ -1636,6 +1641,7 @@ __all__ = [
     "JudgeCalibration",
     "JudgeContext",
     "JudgeFloorError",
+    "MIN_LINKED_MULTI_HOP",
     "MixedFingerprintError",
     "RunHealth",
     "SEARCH_MEASUREMENT_FIELDS",

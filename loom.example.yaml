@@ -2087,8 +2087,7 @@ settings:
   # code_ingest_pass_budget_fraction: 0.75
 
   # Share of the ingest pass budget (`code_ingest_pass_budget_fraction` of the deadline)
-  # the commit phase leaves to the walk (reconcile heal, extractor re-chunk). 0 =
-  # commits may take it all. [restart]
+  # the commit phase leaves to the legs after it. 0 = commits may take it all. [restart]
   # code_ingest_walk_budget_share: 0.3
 
   # CPU-bound extraction jobs (call names, edge resolution, call guards, chunking)
@@ -2613,14 +2612,10 @@ settings:
   # [restart]
   # code_reconcile_interval_seconds: 3600
 
-  # Stale paths re-ingested per run; also the rows a retirement scan reads a page and
-  # the refused paths one ingest pass retires, with reconciliation on or off. [restart]
+  # Stale paths re-ingested per run; also the queued dependents an entry's drain leg
+  # re-extracts per ingest pass, the rows a retirement scan reads a page and the refused
+  # paths a pass retires, with reconciliation on or off. [restart]
   # code_reconcile_heal_per_pass: 200
-
-  # Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are
-  # stale, missing or gone, up to the count owed; the queued dependents drain takes the
-  # rest. 0 = the drain may take the whole budget. [restart]
-  # code_reconcile_heal_reserve_share: 0.5
 
   # Max distinct chunk commits a run compares; past it the stale set is a floor
   # (`truncated`). [restart]
@@ -2703,10 +2698,10 @@ settings:
   # --- dependents, closure repair and call guards ---
 
   # Recompute edges for files that depend on changed symbols or import changed Python,
-  # JavaScript or TypeScript modules. Reconciliation drains the overflow. [restart]
+  # JavaScript or TypeScript modules. Each ingest pass drains the overflow. [restart]
   # code_ingest_dependents_enabled: true
 
-  # Dependent files re-extracted per commit; the overflow queues for reconcile.
+  # Dependent files re-extracted per commit; the overflow queues for the drain.
   # [restart]
   # code_ingest_dependents_max_files: 200
 

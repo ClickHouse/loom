@@ -361,10 +361,10 @@ export function confirmSummary(answer: SpeakerPreview, choices: Choices, addedLe
   }
   const added = answer.added_rows_total ?? 0;
   if (added > 0) {
-    // The leave-outs of the listed rows the erasure changes: one carried onto a row it
-    // does not change leaves nothing out, and a row not listed yet counts once listed.
-    const changing = new Set((answer.added_rows ?? []).filter((r) => r.erases).map(addedToken));
-    const left = addedLeftOut.filter((t) => changing.has(t)).length;
+    // Every leave-out the request sends, but one carried onto a listed row the erasure
+    // does not change, which leaves nothing out: a row not listed yet is counted too.
+    const unchanged = new Set((answer.added_rows ?? []).filter((r) => !r.erases).map(addedToken));
+    const left = addedLeftOut.filter((t) => !unchanged.has(t)).length;
     lines.push(
       `${plural(added, "row added from the identifier search is", "rows added from the identifier search are")} changed as ${added === 1 ? "its" : "each"} label says` +
         (left > 0 ? `, less ${plural(left, "row", "rows")} left out.` : "."),
