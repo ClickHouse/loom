@@ -367,6 +367,7 @@ def _allowed(word: str) -> bool:
 TEXT = GUIDE.read_text(encoding="utf-8")
 ROWS = rows(TEXT)
 SECTIONS = sections(TEXT)
+ANSWER_ROWS = answer_rows(TEXT)
 
 
 def _of(kind: Kind) -> list[Row]:
@@ -469,7 +470,6 @@ def _schemas(name: str) -> tuple[Mapping[str, Any], ...]:
     return tuple(model.model_json_schema() for model in models)
 
 
-@functools.cache
 def _server_literals(names: frozenset[str]) -> frozenset[str]:
     """Those of `names` that a `.py` file under server/ holds as a quoted string."""
     quoted = re.compile(r"[\"'](" + "|".join(map(re.escape, sorted(names))) + r")[\"']")
@@ -512,14 +512,11 @@ def test_every_step_ends_with_its_surface() -> None:
         assert not absent, f"{row.name}: steps {absent} do not name it"
 
 
-ANSWER_ROWS = answer_rows(TEXT)
-
-
 def test_section_12_classes_each_answer_once() -> None:
     body = SECTIONS[12]
     assert body.index(f"\n{ANSWERS}\n") < body.rindex(f"\n{SURFACE}")
     assert {row.status for row in ANSWER_ROWS} == ANSWER_STATUSES
-    # A reason is classed once among the refusals and once among the stored answers:
+    # No reason is classed twice among the refusals or twice among the stored answers:
     # `derived_from_mirror` refuses a mirror a write declares, and is the reason a write
     # drawn from items it read one by one is kept or labelled.
     classed = Counter((row.status == STORED, r) for row in ANSWER_ROWS for r in row.reasons)

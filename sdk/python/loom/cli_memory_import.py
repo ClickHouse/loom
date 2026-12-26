@@ -47,7 +47,10 @@ it dropped, and how to import the rest.
 
 Progress and refusals go to standard error. The summary goes to standard output: the
 counts, then the next step, a preview of merges of near-duplicates. `--json` prints one
-JSON document on standard output in its place, and the summary on standard error.
+JSON document on standard output in its place, and the summary on standard error. After
+the summary, one line on standard error counts the written rows that draw on restricted
+items and are labelled with them or kept apart, so they may not reach every reader of the
+namespace: the document and the checkpoint name that count `withheld`.
 
 Exit 0 when the import wrote every row, found it already held or left it as stored, when
 every batch of a dry run was answered (its holds and the rows it would refuse listed),
@@ -178,7 +181,7 @@ _SAME_BATCHES: Final = ("batches", "plan_sha256")
 # The preview of merges reads memories at least this old by default; an imported row is new.
 _MIN_AGE: Final = ("--min-age-seconds", "0")
 _CLUSTERS: Final = "clusters.json"
-# Where the guide explains an entry stored for only some readers of its namespace.
+# Where the guide explains an entry labelled with, or kept apart for, the items it draws on.
 _WITHHELD_SEE: Final = 'see "Refusals and kept writes" in the agent-framework migration guide'
 
 
@@ -476,17 +479,18 @@ def _line_of(batch: Sequence[Row], result: Mapping[str, Any]) -> str:
 
 
 def _withheld(result: Mapping[str, Any]) -> bool:
-    """Whether a result row was stored for only some readers of the namespace: kept or
-    labelled after a per-item read (`withheld`), or labelled with items whose access lists
-    leave readers out (`withheld_from_readers`)."""
+    """Whether a result row answers that it draws on restricted items and is labelled with
+    them or kept apart (`withheld`, or `withheld_from_readers` above 0), so it may not reach
+    every reader of the namespace. A row not written answers it too, and stored nothing."""
     return bool(result.get("withheld") or result.get("withheld_from_readers"))
 
 
 @dataclass(frozen=True, slots=True)
 class Tally:
     """The batches' answers folded: the outcome totals, the reasons by outcome, how many
-    refused rows were printed, the answers that carry notes, and the rows stored for only
-    some readers of the namespace (`withheld`, also counted in `totals`)."""
+    refused rows were printed, the answers that carry notes, and the written rows labelled
+    with, or kept apart for, the restricted items they draw on (`withheld`, also counted in
+    `totals`)."""
 
     totals: Counter[str] = field(default_factory=Counter)
     reasons: Counter[str] = field(default_factory=Counter)
@@ -508,7 +512,7 @@ class Tally:
         refused: list[str] = []
         for result in out.get("results") or ():
             outcome, reason = str(result.get("outcome", "")), str(result.get("reason") or "")
-            withheld += _withheld(result)
+            withheld += outcome == "written" and _withheld(result)
             if reason:
                 reasons[f"{outcome}:{reason}"] += 1
             if outcome == "refused":
@@ -560,11 +564,9 @@ class Checkpoint:
     reasons: dict[str, int]
     secret_holds: int
     file_duplicates: int
+    withheld: int
     started_at: str
     updated_at: str
-    # The rows stored for only some readers of the namespace; a checkpoint the previous
-    # version of the command wrote has none, read as 0.
-    withheld: int = 0
 
     def to_bytes(self) -> bytes:
         body = {"version": CHECKPOINT_VERSION, **dataclasses.asdict(self)}
@@ -695,6 +697,7 @@ def checkpoint_for(
         reasons={},
         secret_holds=len(p.held_line_numbers),
         file_duplicates=p.file_duplicates,
+        withheld=0,
         started_at=now,
         updated_at=now,
     )
@@ -889,16 +892,14 @@ def next_steps(args: argparse.Namespace) -> list[str]:
 
 
 def withheld_line(n: int, namespace: str, *, dry_run: bool) -> str:
-    """The line that names the `n` rows kept or labelled after a per-item read: stored, or
-    in a dry run to be stored, for only some readers of `namespace`."""
-    rows, them = ("entry", "it") if n == 1 else ("entries", "them")
-    if dry_run:
-        done, read = "would be", "would read"
-    else:
-        done, read = ("was" if n == 1 else "were"), "reads"
+    """The line that names the `n` written rows, or in a dry run the rows to be written,
+    labelled with or kept apart for the restricted items they draw on, so they may not
+    reach every reader of `namespace`."""
+    rows, draw, they = ("entry", "draws", "it") if n == 1 else ("entries", "draw", "they")
+    done = "would be" if dry_run else ("was" if n == 1 else "were")
     return (
-        f"{n} {rows} {done} kept or labelled after a per-item read by this credential, so "
-        f"not every reader of {_escaped(namespace)} {read} {them}: {_WITHHELD_SEE}"
+        f"{n} {rows} {draw} on restricted items and {done} labelled with them or kept apart, "
+        f"so {they} may not reach every reader of {_escaped(namespace)}: {_WITHHELD_SEE}"
     )
 
 
@@ -913,8 +914,8 @@ def finish(
 ) -> None:
     """The summary `lines` on standard output, or with `--json` the document there and
     the lines on standard error; then, on standard error, the line that names the rows
-    withheld from some readers, when there are any, and the notes of the answers that
-    carry them."""
+    counted as `withheld`, when there are any, and the notes of the answers that carry
+    them."""
     out: TextIO = sys.stdout
     if args.json:
         doc = document(p, tally, dry_run=args.dry_run, complete=complete, checkpoint=checkpoint)
