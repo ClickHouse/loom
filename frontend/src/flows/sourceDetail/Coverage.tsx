@@ -18,6 +18,7 @@ import { MetaList, MetaRow, SectionHeading } from "../../components/ui";
 import { SlackNotice } from "../SlackNotice";
 import { Containers } from "./Containers";
 import { coverageControlsShown } from "./sections";
+import { UnresolvedReport } from "./UnresolvedReport";
 import { WaitingChannels, WaitingCount } from "./WaitingChannels";
 
 /** Under a Slack source's channels: what leaves Loom when Slack deletes it, and up to when
@@ -123,9 +124,9 @@ function SlackChannelsSection({ detail, controls }: { detail: KnowledgeSourceDet
 /**
  * How much of a source Loom has read: its progress line for every reader, the health of
  * each of its channels or projects for a reader shown its details, and for the place's
- * administrator the controls over what it reads (a Slack source's channels, and
- * those its follow item found that wait for their notice). Another reader is told how
- * many channels wait, never which.
+ * administrator its unresolved references (read when that panel opens) and the controls
+ * over what it reads (a Slack source's channels, and those its follow item found that wait
+ * for their notice). Another reader is told how many channels wait, never which.
  */
 export function Coverage({
   org,
@@ -153,6 +154,7 @@ export function Coverage({
         <MetaRow label="Progress">{progressText(detail)}</MetaRow>
       </MetaList>
       {!hidden && <Containers detail={detail} />}
+      <UnresolvedReport place={{ org, namespace }} sourceName={detail.name} caller={caller} />
       {controls ? (
         <>
           <WaitingChannels

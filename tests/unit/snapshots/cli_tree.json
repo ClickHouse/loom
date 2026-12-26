@@ -47165,7 +47165,7 @@
             "list": {
              "prog": "loom knowledge source list",
              "usage": null,
-             "description": "List the namespace's sources, items and sync state, with each source's contract words and sync health (knowledge.source.list).",
+             "description": "List the namespace's sources, items and sync state, with each source's contract words and sync health (knowledge.source.list). With --unresolved, each source's links whose target does not resolve, by relation, scheme and container, with sample addresses; links to schemes the source declares unresolvable are counted apart. Namespace admins only.",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -47188,7 +47188,9 @@
                 "org",
                 "server_url",
                 "token",
-                "profile"
+                "profile",
+                "unresolved",
+                "json"
                ]
               }
              ],
@@ -47285,6 +47287,36 @@
                "required": false,
                "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
                "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--unresolved"
+               ],
+               "dest": "unresolved",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print each source's unresolved references in words (namespace admins)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the answer as JSON in place of the --unresolved report (without --unresolved the answer is always JSON)",
+               "metavar": null
               }
              ]
             },
@@ -65247,7 +65279,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "With --capacity: fail when a vector scope is past its method's threshold, its row of knowledge.vector_search_report read from the stores, or the vector method watch has not completed a pass in 15 minutes; warn when one is past its report share.",
+       "help": "With --capacity: fail when a vector scope's row of knowledge.vector_search_report, read from the stores, is past its method's threshold, or the vector method watch has not completed a pass in 15 minutes; warn when one is past its report share.",
        "metavar": null
       },
       {

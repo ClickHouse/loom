@@ -195,7 +195,9 @@ def test_a_failed_call_prints_one_line_and_exits_1(
     monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (status, answer))
-    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    args = SimpleNamespace(
+        token=None, org="acme", namespace="docs", server_url="http://x", unresolved=False
+    )
     assert cli._cmd_list(args) == 1
     assert capsys.readouterr().err.strip() == line
 
@@ -214,7 +216,9 @@ def test_list_prints_the_rule_the_server_answered(
     monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (200, answer))
-    args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
+    args = SimpleNamespace(
+        token=None, org="acme", namespace="docs", server_url="http://x", unresolved=False
+    )
     assert cli._cmd_list(args) == 0
     # The answer is printed whole, so the rule shows with every code the server sent.
     assert json.loads(capsys.readouterr().out)["sources"][0]["access_rule"] == rule
@@ -725,6 +729,18 @@ def test_dry_run_calls_the_preview_operation(
         (404, {}, 2, "This server cannot preview; nothing was written."),
         (
             404,
+            {
+                "detail": {
+                    "code": "UNKNOWN_OP",
+                    "message": "no operation 'knowledge.source.worker_assign_preview'",
+                    "did_you_mean": [],
+                }
+            },
+            2,
+            "This server cannot preview; nothing was written.",
+        ),
+        (
+            404,
             {"detail": {"code": "NAMESPACE_NOT_FOUND", "message": "no namespace 'fleet-scout'"}},
             1,
             "knowledge.source.worker_assign_preview → HTTP 404 NAMESPACE_NOT_FOUND: "
@@ -738,7 +754,7 @@ def test_dry_run_calls_the_preview_operation(
             "managed by host",
         ),
     ],
-    ids=["no-such-path", "no-such-method", "no-detail", "coded-404", "refusal"],
+    ids=["no-such-path", "no-such-method", "no-detail", "unknown-op", "coded-404", "refusal"],
 )
 def test_an_unknown_operation_is_reported_as_nothing_written(
     monkeypatch: pytest.MonkeyPatch,
@@ -756,9 +772,13 @@ def test_an_unknown_operation_is_reported_as_nothing_written(
     printed = capsys.readouterr()
     assert printed.out == "" and printed.err.strip() == line
     assert [call["op"] for call in sent] == ["knowledge.source.worker_assign_preview"]
-    # The assignment itself keeps its one line for the same answer.
+    # The assignment prints its own refusal line for the same answer, then, from a server
+    # that does not serve the op, that it does not.
     assert _run(ASSIGN) == 1
-    assert "cannot preview" not in capsys.readouterr().err
+    refusal, *rest = capsys.readouterr().err.splitlines()
+    assert refusal.startswith(f"knowledge.source.worker_assign → HTTP {status}")
+    unserved = cli.UNSERVED_LINE.format(op="knowledge.source.worker_assign")
+    assert rest == ([unserved] if code == 2 else [])
 
 
 @pytest.mark.parametrize(

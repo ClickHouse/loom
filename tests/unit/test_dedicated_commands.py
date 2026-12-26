@@ -4,10 +4,9 @@ an answer, and its row's `refusal_exit` on a refusal or a server out of reach.
 
 `tests/unit/dedicated_commands.json` holds one row per command: `cli` (`sdk`, the SDK's
 `loom`; `server`, the server package's), its `words`, the `ops` it calls (an op name, or a
-`/v1/...` route), `json` (true for a `--json` option, `always` for a command whose
-standard output is always the answer as JSON), `refusal_exit` (1, or 2 for the `docs`
-family, whose commands exit 2 when they could not run), an `example` run and the
-`answers` the fake server gives it: one per op or route the example calls, each op's
+`/v1/...` route), `json` (true: the command takes `--json`), `refusal_exit` (1, or 2 for
+the `docs` family, whose commands exit 2 when they could not run), an `example` run and
+the `answers` the fake server gives it: one per op or route the example calls, each op's
 validated against the op's output model, or the path of a JSON file holding them. In an
 example, `{tmp}` is the test's temporary directory and a path under `tests/` resolves
 from the repository root. A command that reads the stores in place of calling its op
@@ -44,7 +43,7 @@ SERVER = "https://loom.example"
 CENSUS_COMMANDS: tuple[tuple[str, tuple[str, ...], str | None], ...] = (
     ("server", ("knowledge", "source", "add"), "--json"),
     ("server", ("knowledge", "source", "update"), "--json"),
-    ("server", ("knowledge", "source", "list"), "--progress"),
+    ("server", ("knowledge", "source", "list"), "--unresolved"),
     ("server", ("knowledge", "source", "locate"), None),
     ("server", ("knowledge", "source", "sync-now"), "--qualify"),
     ("server", ("knowledge", "source", "exclude"), "--mode"),
@@ -188,7 +187,7 @@ def _unreachable(row: dict[str, Any]) -> Answer:
 def test_each_row_has_the_census_fields() -> None:
     for row in ROWS:
         assert row["cli"] in PARSERS and row["words"] and row["ops"], row
-        assert row["json"] in (True, "always") and row["refusal_exit"] in (1, 2), row
+        assert row["json"] is True and row["refusal_exit"] in (1, 2), row
         assert row["example"][: len(row["words"])] == row["words"], row
         assert isinstance(row["answers"], dict | str), row
     keys = [_key(row) for row in ROWS]
@@ -221,20 +220,10 @@ def test_help_names_each_op_it_calls(row: dict[str, Any]) -> None:
     assert not [op for op in row["ops"] if op not in text]
 
 
-@pytest.mark.parametrize("row", [r for r in ROWS if r["json"] is True], ids=_id)
+@pytest.mark.parametrize("row", ROWS, ids=_id)
 def test_json_is_an_option(row: dict[str, Any]) -> None:
     parser = command(row["cli"], row["words"])
     assert parser is not None and "--json" in _options(parser)
-
-
-@pytest.mark.parametrize("row", [r for r in ROWS if r["json"] == "always"], ids=_id)
-def test_a_command_without_the_option_prints_its_answer_as_json(
-    row: dict[str, Any], monkeypatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    parser = command(row["cli"], row["words"])
-    assert parser is not None and "--json" not in _options(parser)
-    assert run(row, _answering(row), monkeypatch, tmp_path)[0] == 0
-    assert json.loads(capsys.readouterr().out) == answers(row)[row["ops"][0]]
 
 
 @pytest.mark.parametrize("row", ROWS, ids=_id)

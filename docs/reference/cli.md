@@ -136,10 +136,12 @@ Commands fall into three kinds:
     recording links, retention and exclusion rules, how to set them after the upgrade) and
     exits 1; `knowledge source sync-now` does the same for `qualify`, `profile_digest` and
     `retry`. The `knowledge source`, `knowledge vector-search` and
-    `knowledge query-history` commands, answered 404 or 405 with no Loom refusal by a
-    server that does not serve their op, print
+    `knowledge query-history` commands, answered 404 `UNKNOWN_OP`, or 404 or 405 with no
+    Loom refusal, by a server that does not serve their op, print
     `this server does not serve <op>; try again after the upgrade` after the refusal line
-    and exit 1. `ingest-transcript`, `import-native-memory`,
+    and exit 1, except `knowledge source assign --dry-run`, which prints
+    `This server cannot preview; nothing was written.` alone and exits 2.
+    `ingest-transcript`, `import-native-memory`,
     `export`, `import` and `reextract`, and `import-recall` and `import-brain` with
     `--base-url`, send many calls and print counts, so each prints, on standard error
     after its own output, one line for each distinct note its answers carried and the
@@ -518,16 +520,16 @@ loom knowledge source sync-now --namespace docs --name decks --retry dependency
 until the report lands, up to `--wait` seconds (600 by default, 0 to 3600; 0 returns once
 the request is recorded). It prints on standard error
 `waiting up to 10 min for the qualification report, checking every 10 s; Ctrl-C stops waiting and keeps the request`.
-A run that times out or is stopped names the `loom knowledge source inspect` that shows
-the report when it lands; the request stays recorded. With `--profile-digest` the
-command waits for the revision's report and ends with whether `assign --profile-digest`
-would approve it. `--retry` takes `item`, `dependency` or both, separated by a comma, and
-prints the answer's `requeued` counts. The command exits 0 once the request is recorded
-or the report printed; 1 when the server refused it or served it without `qualify`,
-`profile_digest` or `retry`, when the source's contract could not be read, and when a
-wait timed out or was stopped; 2 for flags it cannot run as given, such as `--wait`
-without `--qualify` or `--full` with `--qualify` or `--retry`
-([syncing a source](../features/knowledge.md#syncing-a-source)).
+A run that times out, is stopped or fails a read of the source names the
+`loom knowledge source inspect` that shows the report when it lands; the request stays
+recorded. With `--profile-digest` the command waits for the revision's report and ends
+with whether `assign --profile-digest` would approve it. `--retry` takes `item`,
+`dependency` or both, separated by a comma, and prints the answer's `requeued` counts.
+The command exits 0 once the request is recorded or the report printed; 1 when the
+server refused it or served it without `qualify`, `profile_digest` or `retry`, when the
+source's contract could not be read, and when a wait timed out or was stopped; 2 for
+flags it cannot run as given, such as `--wait` without `--qualify` or `--full` with
+`--qualify` or `--retry` ([syncing a source](../features/knowledge.md#syncing-a-source)).
 
 ### Diagnose and repair
 
@@ -953,7 +955,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge` | Knowledge documents, their sources and their schema checks (`loom docs` reaches a server from any terminal with your stored session). |  |
 | `loom knowledge sync` | Run one sync pass over a repository namespace's document sources now: list each source's changed files (every file with --full), write the changed ones as documents and retire those a full listing no… | `--org`, `--namespace`, `--source`, `--full` |
 | `loom knowledge source` | A namespace's document sources, over a running server. |  |
-| `loom knowledge source list` | List the namespace's sources, items and sync state, with each source's contract words and sync health (knowledge.source.list). | `--namespace`, `--org`, `--server`, `--token`, `--profile` |
+| `loom knowledge source list` | List the namespace's sources, items and sync state, with each source's contract words and sync health (knowledge.source.list). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--unresolved`, `--json` |
 | `loom knowledge source inspect` | Print one source: its settings, who reads its copies, its sync state, its assignment, its items and documents, its exclusion list, its transcripts' turn times, its mined decisions and, to an admin of… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source check` | Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
 | `loom knowledge source add` | Register a source from links or items (a recording source: Zoom meeting ids), probed with the credential before anything is stored; a source added with a credential file is read by every reader of… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item`, `--item-json`, `--include`, `--meeting-id`, `--recording-links`, `--no-recording-links`, `--credential-file`, `--retention-days`, `--retention-scope`, `--rule-json`, `--follow-store`, `--dry-run`, `--no-mining`, `--backfill-days`, `--members-notified`, `--kind-option`, `--declared-rps`, `--burst`, `--class-rps` |

@@ -386,7 +386,10 @@ operation.
   in the dashboard, the Sources section of the Documents page; `loom knowledge source list`, or
   `loom call knowledge.source.list`; over MCP through `loom_op`. An assigned source's entry
   carries the options its reader reported as `reader_options`
-  ([the reader's report](#the-readers-report)).
+  ([the reader's report](#the-readers-report)). A namespace admin's `unresolved` adds each
+  source's unresolved references: in the dashboard, a source's details → Coverage →
+  **Unresolved references**; `loom knowledge source list --unresolved`
+  ([unresolved references](#unresolved-references)).
 - `knowledge.source.inspect` ([reference](../reference/operations/knowledge.md#knowledgesourceinspect)):
   in the dashboard, a source's row opens its details, and **Edit assignment** reads an
   assigned source; `loom call knowledge.source.inspect`; over MCP through `loom_op`.
@@ -1805,6 +1808,38 @@ Each page of retired copies writes one `knowledge.delete` audit row with the sou
 id, the count and the reason. When the namespace's sources are retired with the
 namespace, an assigned source's copies are queued the same way.
 
+### Unresolved references
+
+To a namespace admin, `knowledge.source.list` with `unresolved` adds each source's report
+of the links its items assert whose target the admin cannot read: the links checked,
+those unresolved, those to schemes the source declares unresolvable (counted apart, never
+looked up), and groups by relation, scheme and container with sample target addresses. A
+target the admin cannot read counts as unresolved and is never named. Any other caller
+gets no report, and the answer's `applied` names the field. A source whose links are not
+checked has no report, and while the first walk of the namespace's links runs the report
+is not `complete`: a link not checked yet is in no count. In the dashboard the report is
+a source's details → Coverage → **Unresolved references**, read when it opens.
+
+`loom knowledge source list --unresolved` prints the report in words: a line per source,
+then a line per group with its sample addresses beneath, as the server lists them.
+`--json` prints the answer instead.
+
+```console
+$ loom knowledge source list --namespace eng --unresolved
+tracker: 5 unresolved of 35 links; 30 to schemes declared unresolvable, counted apart (checked 2026-12-17 10:04 UTC)
+  fixed_by · issue · issue://example/app: 5 unresolved
+    issue://example/app/99
+  mentions · legacy · legacy://archive: 0 unresolved, 30 declared unresolvable
+```
+
+A source with no report prints `not reported`. One with no checked link prints
+`no checked links`, or `no links checked yet` while its links are still being walked; a
+source with links adds `still checking` to its line while the walk runs. A group list the
+server cut ends with `more groups than shown`. The command exits 1 with nothing on
+standard output when the server did not apply `unresolved`
+(`not applied by this server: unresolved; try again after the upgrade`) or answered the
+caller no report, which a namespace admin alone reads.
+
 ### Retention of a source
 
 A namespace admin sets how many days a source keeps each document after the item's own
@@ -2742,6 +2777,7 @@ loom knowledge source sync-now --namespace docs --name decks --qualify
 source: decks
 sync enabled on the server: yes
 starts: at the sync worker's next pass (an assigned source: at its worker subject's next claim)
+Stored copies are kept.
 waiting up to 10 min for the qualification report, checking every 10 s; Ctrl-C stops waiting and keeps the request
 qualification: live at 2026-12-01 09:30 UTC (API version 2024-06)
 listing: proven 2026-12-01
@@ -2750,12 +2786,12 @@ facets: declared, not proven yet
 ```
 
 The `waiting` line goes to standard error. `--wait 0` returns once the request is
-recorded, and Ctrl-C stops the wait; either way the request stays recorded and
-`loom knowledge source inspect` shows the report when it lands. A report that fails a
-word is a result, not a refusal. A native kind's words are proven by the release's
-conformance run, so for one the command prints them from the first read and asks for
-nothing. With `--json` it prints the last answer of each op it called, under the op's
-name.
+recorded, and Ctrl-C, or a read of the source that fails, stops the wait; either way the
+request stays recorded and `loom knowledge source inspect` shows the report when it
+lands. A report that fails a word is a result, not a refusal. A native kind's words are
+proven by the release's conformance run, so for one the command prints them from the
+first read and asks for nothing. With `--json` it prints the last answer of each op it
+called, under the op's name.
 
 To change a source's spec, mount the revision beside the assigned one and qualify it
 with `--qualify --profile-digest <sha256>`: the command waits for that revision's
@@ -2780,9 +2816,9 @@ The command exits 0 once the request is recorded or the report printed, 1 when t
 server refused the request or served it without `qualify`, `profile_digest` or `retry`
 (`not applied by this server: <field>; try again after the upgrade` on standard error),
 when the source's contract could not be read, and when a wait timed out or was stopped,
-and 2 for flags it cannot run as given. A
-server that does not serve an op at all answers 404, and the command adds
-`this server does not serve <op>; try again after the upgrade`.
+and 2 for flags it cannot run as given. A server that does not serve an op answers 404
+`UNKNOWN_OP`, or, as an older build does, a 404 or 405 with no Loom refusal, and the
+command adds `this server does not serve <op>; try again after the upgrade`.
 
 `loom knowledge source list` adds, on standard error, a contract line and a health line
 for each source whose entry carries them:

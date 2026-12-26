@@ -22,16 +22,18 @@ the SDK CLI's `loom sources retention` and `loom sources rules` change them late
 --description`, `--tag`, `--item-description`, `--item-tag`, `--authority`,
 `--example-json`, `--archived-on` and `--preferred` set a source's card, alone in their
 call. `sync-now` records a sync request and prints when its sync pass starts; with
-`--qualify` it waits for the source's qualification report and with `--retry` it re-queues
-the items given up by failure class (`server.cli.knowledge_source_sync`). `list` names
+`--qualify` it waits for the source's qualification report and with `--retry` it
+re-queues the items given up by failure class. Those flags, and the contract and sync
+health lines `list` prints, are in `server.cli.knowledge_source_sync`. `list` names
 on stderr each source archived, or to be archived, with its date and the replacements the
-caller reaches, each source's contract words and sync health, each source whose sync
-pass held a retirement, which `sync-now
+caller reaches, each source whose sync pass held a retirement, which `sync-now
 --accept-absent` accepts, and for a Slack source how far it follows Slack's deletions and
 edits, until when Slack limited it, each channel it stopped reading with the command that
 reads it again or removes it, and a token refused as revoked with when its copies are
 deleted and the rotation that stops it, and to a namespace admin each assigned source's
-copies withheld for a stale access list and documents not stored without one. `assign`
+copies withheld for a stale access list and documents not stored without one; `list
+--unresolved` prints instead, to a namespace admin, each source's links whose target does
+not resolve, in words, or the answer as JSON with `--json`. `assign`
 names the worker subject that syncs a source and takes no credential; with `--dry-run` it
 previews the assignment in words and writes nothing. A switch of its `--access` to
 `namespace` widens who reads the copies, so it needs `--preview-sha256`: sent without it,
@@ -298,8 +300,24 @@ def _register_reads(ssub: Any) -> None:
         "List the namespace's sources, items and sync state, with each source's contract "
         "words and sync health (knowledge.source.list)."
     )
-    p_list = ssub.add_parser("list", help=text, description=text)
+    unresolved = (
+        " With --unresolved, each source's links whose target does not resolve, by "
+        "relation, scheme and container, with sample addresses; links to schemes the source "
+        "declares unresolvable are counted apart. Namespace admins only."
+    )
+    p_list = ssub.add_parser("list", help=text, description=text + unresolved)
     _common(p_list)
+    p_list.add_argument(
+        "--unresolved",
+        action="store_true",
+        help="Print each source's unresolved references in words (namespace admins)",
+    )
+    p_list.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the answer as JSON in place of the --unresolved report (without "
+        "--unresolved the answer is always JSON)",
+    )
     p_list.set_defaults(func=_cmd_list)
     # Imported here: the module takes its helpers from this one.
     from server.cli.knowledge_source_inspect import register_knowledge_source_inspect_cli
@@ -1244,15 +1262,18 @@ def _principal(args: argparse.Namespace) -> tuple[str, str] | None:
     return token, org
 
 
-# Printed after the refusal line of a server that has no route for the op: a build that
-# predates the op answers its transport's 404 or 405.
+# Printed after the refusal line of a server that does not serve the op: it answers 404
+# `UNKNOWN_OP`, or, as an older build does, its transport's own 404 or 405.
 UNSERVED_LINE: Final = "this server does not serve {op}; try again after the upgrade"
 
 
 def no_route(status: int, detail: object) -> bool:
-    """Whether a refusal is the transport's own answer for a path it does not serve: a
-    Loom refusal's detail is an object with a code."""
-    return status in (404, 405) and not isinstance(detail, dict)
+    """Whether a refusal says the server does not serve the op: a 404 `UNKNOWN_OP`, or the
+    transport's own 404 or 405 for a path it has no route for, whose detail is not a Loom
+    refusal's object with a code."""
+    if status not in (404, 405):
+        return False
+    return not isinstance(detail, dict) or detail.get("code") == "UNKNOWN_OP"
 
 
 def _ask(
@@ -1654,12 +1675,18 @@ def _tags_pending_lines(out: dict[str, Any]) -> list[str]:
 
 def _utc_minute(raw: Any) -> str:
     """An ISO time of an answer as `2026-12-13 15:05 UTC`; as sent when it does not read."""
+    return _utc_time(raw, "%Y-%m-%d %H:%M UTC")
+
+
+def _utc_time(raw: Any, form: str) -> str:
+    """An ISO time of an answer in UTC, formatted by `form`: UTC when it names no offset,
+    and as sent when it does not read."""
     try:
         at = datetime.fromisoformat(str(raw))
     except ValueError:
         return _one_line(str(raw))
     at = at.replace(tzinfo=UTC) if at.tzinfo is None else at.astimezone(UTC)
-    return at.strftime("%Y-%m-%d %H:%M UTC")
+    return at.strftime(form)
 
 
 def _cancel_command(args: argparse.Namespace, name: str, change: dict[str, Any]) -> str:
@@ -1760,6 +1787,8 @@ def _lifecycle_lines(sources: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
+    if args.unresolved:
+        return _cmd_list_unresolved(args)
     from server.cli.knowledge_source_sync import contract_lines, health_lines
 
     def notes(out: dict[str, Any]) -> list[str]:
@@ -1779,6 +1808,94 @@ def _cmd_list(args: argparse.Namespace) -> int:
         )
 
     return _call(args, "knowledge.source.list", {}, notes=notes)
+
+
+_UNRESOLVED_ADMIN_ONLY = (
+    "only a namespace admin reads unresolved references: the server answered none for this caller"
+)
+_UNRESOLVED_TRUNCATED = "more groups than shown: the largest are listed"
+
+
+def _cmd_list_unresolved(args: argparse.Namespace) -> int:
+    """`list --unresolved`: each source's unresolved references in words on standard
+    output, or the answer as JSON with `--json`."""
+    failed: list[int] = []
+
+    def show(out: dict[str, Any]) -> None:
+        failed.append(_show_unresolved(args, out))
+
+    # whole: `show` prints the notes itself, after the words and never beside the JSON.
+    code = _call(args, "knowledge.source.list", {"unresolved": True}, show=show, whole=True)
+    return max([code, *failed])
+
+
+def _show_unresolved(args: argparse.Namespace, out: dict[str, Any]) -> int:
+    """Print the report of `out` and return the exit code. An older server's answer, which
+    did not apply `unresolved` (`NOT_APPLIED_LINE`), and one that names it in `applied`,
+    the answer to a caller who is no namespace admin, print nothing on standard output and
+    exit 1: either would read as a namespace with nothing unresolved."""
+    if (code := refuse_unapplied(out, ("unresolved",))) is not None:
+        return code
+    applied = out.get("applied")
+    if isinstance(applied, list) and any(
+        isinstance(a, Mapping) and a.get("field") == "unresolved" for a in applied
+    ):
+        print(_UNRESOLVED_ADMIN_ONLY, file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(out, indent=2, sort_keys=True))
+        return 0
+    sources = [s for s in out.get("sources") or [] if isinstance(s, Mapping)]
+    lines = [line for source in sources for line in _unresolved_lines(source)]
+    print("\n".join(lines) if lines else f"no sources in {_one_line(args.namespace)}")
+    print_notes(out)
+    return 0
+
+
+def _count(value: Any) -> int:
+    """A count of the report as served, or 0 for one that is not a non-negative int, so a
+    server string never reaches the terminal in a count's place."""
+    return value if type(value) is int and value >= 0 else 0
+
+
+def _unresolved_lines(source: Mapping[str, Any]) -> list[str]:
+    """One source's report: a head line, then a line per group in the answer's order with
+    its sample addresses beneath, as served. A source answered without a report, one whose
+    links are not checked, is `not reported`. While the first walk of the namespace's
+    links runs (`complete` false) the head says so, since links not checked yet are in no
+    count. Every server string passes `_one_line`, and every count `_count`."""
+    name = _one_line(str(source.get("name") or ""))
+    report = source.get("unresolved")
+    if not isinstance(report, Mapping):
+        return [f"{name}: not reported"]
+    checking = report.get("complete") is not True
+    links = _count(report.get("links"))
+    if links == 0:
+        return [f"{name}: no links checked yet" if checking else f"{name}: no checked links"]
+    noun = "link" if links == 1 else "links"
+    head = f"{name}: {_count(report.get('unresolved'))} unresolved of {links} {noun}"
+    if apart := _count(report.get("unresolvable")):
+        head += f"; {apart} to schemes declared unresolvable, counted apart"
+    if checking:
+        head += "; still checking, links not checked yet are in no count"
+    elif report.get("checked_at"):
+        head += f" (checked {_utc_minute(report['checked_at'])})"
+    lines = [head]
+    for group in report.get("groups") or []:
+        if not isinstance(group, Mapping):
+            continue
+        where = " · ".join(
+            _one_line(str(group.get(key) or "")) for key in ("relation", "scheme", "container")
+        )
+        line = f"  {where}: {_count(group.get('unresolved'))} unresolved"
+        if apart := _count(group.get("unresolvable")):
+            line += f", {apart} declared unresolvable"
+        lines.append(line)
+        if isinstance(samples := group.get("samples"), list):
+            lines += [f"    {_one_line(s)}" for s in samples if isinstance(s, str)]
+    if report.get("truncated") is True:
+        lines.append(f"  {_UNRESOLVED_TRUNCATED}")
+    return lines
 
 
 _RECORDING_ITEMS = "a recording source takes --meeting-id, not --link, --item or --item-json"
@@ -2213,7 +2330,7 @@ def _show_sync_request(out: dict[str, Any], *, accepts: bool = False) -> None:
 def _cmd_sync_now(args: argparse.Namespace) -> int:
     from server.cli import knowledge_source_sync as sync
 
-    if why := sync.refusal(args):
+    if why := sync.flag_conflict(args):
         print(why, file=sys.stderr)
         return 2
     if args.qualify:

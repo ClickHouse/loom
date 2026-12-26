@@ -12,6 +12,7 @@ import {
   queueRow,
   repoGroupsFixture,
   ROUTES,
+  UNRESOLVED_REPORT,
 } from "./fixtures";
 
 // axe-core on the rendered dashboard (e2e/axe.ts): every route at desktop and phone width,
@@ -1027,6 +1028,25 @@ for (const width of [1400, 375]) {
       await explain.getByLabel("Person").fill("ana@example.com");
       await explain.getByRole("button", { name: "Explain", exact: true }).click();
       await expect(page.getByRole("list", { name: "Reasons" }).getByRole("listitem")).toHaveCount(2);
+      expect(await violations(page)).toEqual([]);
+    });
+
+    test("a source's Coverage section with its unresolved references open", async ({ page }) => {
+      await installApi(page, {
+        knowledgeRows: 4,
+        knowledgeSources: sources,
+        unresolved: { "design-docs": UNRESOLVED_REPORT },
+      });
+      await page.route("**/v1/knowledge.source.inspect", (route) =>
+        route.fulfill({ json: { ...sources[0], documents: [] } }),
+      );
+      await page.goto("/library?sources=open");
+      await page.getByRole("button", { name: "design-docs", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "design-docs" });
+      await dialog.getByRole("button", { name: "Unresolved references", exact: true }).click();
+      await expect(
+        dialog.getByRole("table", { name: "Unresolved references by relation, scheme and container" }),
+      ).toBeVisible();
       expect(await violations(page)).toEqual([]);
     });
 

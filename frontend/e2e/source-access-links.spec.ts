@@ -1,5 +1,12 @@
 import { expect, type Page, test } from "@playwright/test";
-import { installApi, type InstallOptions, knowledgeSourcesFixture, mineAs, NAMESPACE } from "./fixtures";
+import {
+  installApi,
+  type InstallOptions,
+  knowledgeSourcesFixture,
+  mineAs,
+  NAMESPACE,
+  UNRESOLVED_REPORT,
+} from "./fixtures";
 
 const SOURCE = "design-docs";
 const ITEM = "issue://example/app/7";
@@ -60,10 +67,39 @@ test("Explain access against a server that does not serve it says so and shows n
   await expect(dialog.getByRole("list", { name: "Reasons" })).toHaveCount(0);
 });
 
-// A viewer of the place sees no Access section, so no Explain access.
-test("a viewer's source details offer no Explain access", async ({ page }) => {
+// A namespace admin opens Unresolved references in a source's Coverage section: the report
+// is read then, once, and shown as served.
+test("Unresolved references reads the report when it opens and shows it as served", async ({ page }) => {
+  const { calls, dialog } = await openDetails(page, { unresolved: { [SOURCE]: UNRESOLVED_REPORT } });
+  expect(calls.unresolved).toEqual([]);
+  await dialog.getByRole("button", { name: "Unresolved references", exact: true }).click();
+
+  await expect(dialog.getByText("5 unresolved of 35 links")).toBeVisible();
+  await expect(dialog.getByText("30 point to schemes declared unresolvable and are counted apart.")).toBeVisible();
+  const groups = dialog.getByRole("table", { name: "Unresolved references by relation, scheme and container" });
+  await expect(groups.locator("li code")).toHaveText(["issue://example/app/99"]);
+  expect(calls.unresolved).toEqual([{ consumer: "loom-ui", org: "dev", namespace: NAMESPACE, unresolved: true }]);
+});
+
+// A server a release behind answers the plain list and names the field as ignored: the
+// panel says it does not support the report, and shows no count.
+test("Unresolved references against a server a release behind shows no count", async ({ page }) => {
+  const { dialog } = await openDetails(page, { ignoring: { "knowledge.source.list": ["unresolved"] } });
+  await dialog.getByRole("button", { name: "Unresolved references", exact: true }).click();
+  await expect(
+    dialog.getByText("This server does not support the unresolved report; nothing was listed."),
+  ).toBeVisible();
+  await expect(dialog.getByText(/unresolved of|resolves\./)).toHaveCount(0);
+});
+
+// A viewer of the place sees no Access section, so no Explain access, and no Unresolved
+// references in Coverage.
+test("a viewer's source details offer neither Explain access nor Unresolved references", async ({ page }) => {
   const { calls, dialog } = await openDetails(page, { viewer: true, mine: mineAs("viewer") });
   await expect(dialog.getByRole("heading", { name: "Explain access" })).toHaveCount(0);
   await expect(dialog.getByRole("heading", { name: "Access", exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole("heading", { name: "Coverage", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Unresolved references" })).toHaveCount(0);
   expect(calls.explain).toEqual([]);
+  expect(calls.unresolved).toEqual([]);
 });
