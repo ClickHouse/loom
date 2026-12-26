@@ -21413,6 +21413,22 @@ in ClickHouse as before.
      command line prints as a refusal. Nothing waits for the fleet; the mixed-version
      gate checks that N answers it and that N-1 answers it 404.
 
+881. **An assistant answer's record and its labels** (`loom.answer_feedback`, migration
+     `441_answer_feedback.sql`; `feedback_store.ANSWER_FEEDBACK_MIGRATION`): N-1's erasure
+     saga has no step for the table, so N writes no row while any live replica has a
+     schema version below 441, or no heartbeat has been read. Until then an answer streams
+     with no record (`feedback_recorded` false, counted in `loom.answer.record_failures`),
+     and `assistant.feedback.submit` answers 503 `OVERLOADED`
+     (`reason: "rollout_incomplete"`, `retry_after_s` 30) before it reads the run. N-1
+     answers the operation as unknown (404), and a label on a run N-1 answered answers
+     404, since that run has no record. N-1 neither reads nor erases the rows, so before a
+     rollback delete them, and again once every N process has exited
+     ([assistant](assistant.md#rolling-upgrades)). `tests/unit/test_answer_record.py` and
+     `tests/unit/test_answer_feedback_ops.py` check the gate. The mixed-version gate runs
+     N's offline assistant: while N-1 serves it checks N's unrecorded answer, N's 503 and
+     N-1's 404; once N-1 stops, N's next answer recorded and labelled and N's 404 for the
+     run it left unrecorded; beside an N-1 with the table, an answer recorded at once.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -21523,6 +21539,14 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   stopped, the add passes the gate and the probe refuses its placeholder credential with
   a 422 `CREDENTIAL_REFUSED` (`recording_scope_waits_for_the_fleet`, rule 620; skipped
   where the base build has the migration);
+- while a base build without the answer feedback table serves, this build's offline
+  assistant answers with no record (`feedback_recorded` false), this build answers
+  `assistant.feedback.submit` with a 503 `OVERLOADED` `rollout_incomplete` and a
+  30-second retry, and the base build answers it as 404; once the base build has
+  stopped, this build records its next answer and takes its asker's label, and answers a
+  label on the run it left unrecorded as 404 `RESOURCE_NOT_FOUND`; beside a base build
+  with the table, it records an answer at once (`answer_feedback_waits_for_the_fleet`,
+  rule 881);
 - while a base build without the access lists gate serves, this build answers
   `ops.capabilities` with `access_lists: pending`, refuses
   `knowledge.source.worker_assign` and its preview with `access: mirrored` with a 503

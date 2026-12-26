@@ -63,6 +63,7 @@ OpName = Literal[
     "admin.users",
     "agents.connected",
     "assistant.ask",
+    "assistant.feedback.submit",
     "audit.list",
     "audit.reads",
     "blacklist.add",
@@ -680,6 +681,7 @@ OP_NAMES: tuple[str, ...] = (
     "admin.users",
     "agents.connected",
     "assistant.ask",
+    "assistant.feedback.submit",
     "audit.list",
     "audit.reads",
     "blacklist.add",
@@ -1331,6 +1333,18 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
         replays=False,
+    ),
+    "assistant.feedback.submit": OpSpec(
+        "assistant.feedback.submit",
+        "AssistantFeedbackSubmitInput",
+        "AssistantFeedbackSubmitBody",
+        "AssistantFeedbackSubmitOutput",
+        True,
+        "viewer",
+        "experimental",
+        400,
+        False,
+        False,
     ),
     "audit.list": OpSpec(
         "audit.list",
@@ -10297,6 +10311,8 @@ class AssistantAskOutput(TypedDict, total=False):
     completion: NotRequired[Optional["AssistantCompletion"]]
     namespaces_read: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
+    feedback_recorded: NotRequired[bool]
+    feedback_note_chars: NotRequired[int]
 
 
 class AssistantCitation(TypedDict, total=False):
@@ -10574,6 +10590,27 @@ class AssistantUsage(TypedDict, total=False):
     cache_read: Required[int]
     cache_write: Required[int]
     reasoning: NotRequired[Optional[int]]
+
+
+class AssistantFeedbackSubmitInput(TypedDict, total=False):
+    org: Required[str]
+    run_id: Required[str]
+    label: Required[Literal["correct", "partly_correct", "wrong", "unsure", "retracted"]]
+    note: NotRequired[str]
+
+
+class AssistantFeedbackSubmitBody(TypedDict, total=False):
+    org: NotRequired[str]
+    run_id: NotRequired[str]
+    label: Required[Literal["correct", "partly_correct", "wrong", "unsure", "retracted"]]
+    note: NotRequired[str]
+
+
+class AssistantFeedbackSubmitOutput(TypedDict, total=False):
+    run_id: Required[str]
+    label: Required[Literal["correct", "partly_correct", "wrong", "unsure", "retracted"]]
+    labeler_kind: Required[Literal["person", "automation"]]
+    recorded_at: Required[str]  # date-time as ISO-8601 text
 
 
 class AuditListInput(TypedDict, total=False):

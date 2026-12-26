@@ -22,7 +22,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator, Sequence
 from dataclasses import asdict, dataclass, field, replace
-from typing import Any, TypeGuard
+from typing import TYPE_CHECKING, Any, Final, TypeGuard
 
 import httpx
 import pydantic
@@ -39,6 +39,7 @@ from server.assistant.api.models import (
 )
 from server.assistant.app import (
     agent,
+    answer_record,
     citation_rows,
     citations,
     completion,
@@ -69,7 +70,8 @@ from server.auth.directory import directory
 from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.session_protection import protected_for
 from server.core import request_tail, request_work, shielded, tenant_slots
-from server.core.ch import set_query_tag
+from server.core.ch import query_tag, set_query_tag
+from server.core.datetimes import naive_utc_now_ms
 from server.core.diagnostics import private_work
 from server.core.errors import (
     AssistantSelfCallError,
@@ -99,6 +101,9 @@ from server.observability.traffic_class import current_traffic_class
 from server.operations.base import Role
 from server.settings import settings
 
+if TYPE_CHECKING:
+    from server.assistant.app.feedback import Labeler
+
 log = logging.getLogger(__name__)
 
 ASSISTANT_OP = "assistant.ask"
@@ -107,6 +112,8 @@ ASSISTANT_OP = "assistant.ask"
 _MAX_MESSAGES = MAX_HISTORY + 1
 # A refused share check (the cap is spent) is retried after this: the cap is a rolling day.
 _CAP_RETRY_S = 3600  # not a setting: a hint; the cap's own window is the setting
+# How long an answer's last event waits for its record (`_record`).
+ANSWER_RECORD_TIMEOUT_S: Final = 2.0  # not a setting: bounds the wait before the last event
 
 # The answers this web process runs per (org, namespace), by slot id: a replica with
 # several web workers runs that many times LOOM_ASSISTANT_CONCURRENT_ANSWERS.
@@ -154,6 +161,9 @@ class Ticket:
     reader_digest: str = field(kw_only=True)
     # The request's reach, its audience included; None outside a bound request.
     answer_reach: reach.Reach | None = field(default=None, kw_only=True)
+    # Who asked, folded once when the answer opened, for its record; None for a mirrored
+    # answer, which is never recorded, and for an asker the directory could not fold.
+    asker_labeler: Labeler | None = field(default=None, repr=False, kw_only=True)
 
     @property
     def members(self) -> tuple[str, ...]:
@@ -221,6 +231,10 @@ class Answer:
     # The audience it was read for, as sent once stripped and lower-cased
     # (`Audience.echo`); None for the caller alone.
     audience: str | None = None
+    # Whether its record was stored, so its run takes a label, and the note bound then
+    # (`_record`); False and 0 until then and for an answer left unrecorded.
+    feedback_recorded: bool = False
+    feedback_note_chars: int = 0
 
 
 def read_echo(answer: Answer) -> dict[str, Any]:
@@ -234,6 +248,15 @@ def read_echo(answer: Answer) -> dict[str, Any]:
     if answer.audience is not None:
         echo["audience"] = answer.audience
     return echo
+
+
+def feedback_echo(answer: Answer) -> dict[str, Any]:
+    """What a chat answer says of its record: whether its run takes a label, and the
+    characters a note may hold then."""
+    return {
+        "feedback_recorded": answer.feedback_recorded,
+        "feedback_note_chars": answer.feedback_note_chars,
+    }
 
 
 def admitted_messages(messages: Any) -> list[dict[str, Any]]:
@@ -612,10 +635,10 @@ async def open_answer(
     """After `authorize` and the caller's rate-limit buckets: the claim of the request's
     `turn_key` (`turn_keys.claim`), the audience's fleet gate, the answer set over
     `declared` under the request's bound reach `answer_reach`, the org's vector-scan
-    admission, the cost refusals, the answer's slot, its token and its asker line, run
-    before anything streams, so a refused request is an HTTP error and pays for no line.
-    A duplicate is refused first, before anything is spent. The stream gives the slot
-    back (a keyed whole answer's response, once its turn key ended); so does
+    admission, the cost refusals, the answer's slot, its token, its asker line and its
+    folded asker, run before anything streams, so a refused request is an HTTP error and
+    pays for no line. A duplicate is refused first, before anything is spent. The stream
+    gives the slot back (a keyed whole answer's response, once its turn key ended); so does
     `Ticket.release` on a refusal after this, and `Ticket.end_turn` releases the key."""
     # Taken before the mirror marking hides the bag (`request_work.current`).
     work = request_work.current()
@@ -649,6 +672,9 @@ async def _admitted(
     answer_reach: reach.Reach | None,
 ) -> Ticket:
     """`open_answer` once its turn key is claimed."""
+    # Lazy: the feedback handlers import this module.
+    from server.assistant.app import feedback
+
     answer_set_app.admit_audience(answer_reach)
     candidates = answer_set_app.candidates(auth, org, namespace, declared)
     names = names_to_check(candidates)
@@ -676,6 +702,8 @@ async def _admitted(
                 answer_reach=answer_reach,
             )
             asker = await asker_line(auth, org, namespace)
+            # A mirrored answer is never recorded, so its asker is not folded.
+            labeler = None if mirrored else await feedback.asker_of(auth, org)
         except BaseException:
             _give_back(org, namespace, slot)
             raise
@@ -699,6 +727,7 @@ async def _admitted(
         turn=turn,
         reader_digest=principal_of(auth),
         answer_reach=answer_reach,
+        asker_labeler=labeler,
     )
 
 
@@ -933,14 +962,17 @@ def _relayed(
 
 
 async def _ended(
-    ticket: Ticket, answer: Answer, checked: bytes, *, live: bool
+    ticket: Ticket, answer: Answer, checked: dict[str, Any], *, live: bool
 ) -> AsyncGenerator[bytes]:
-    """The stream's last events once the answer passed its checks: `checked` (its
-    `loom.citations`), `loom.done` with the answer's completion and the request's options
-    it did not read (`ignored_args`), then `[DONE]`. The turn key's marker is written
-    first (`turn_keys.complete`): a streamed answer's before `loom.citations` goes out, so
-    a client that leaves once it read the answer's end finds the answer completed when it
-    asks again; a whole answer's once its response was delivered."""
+    """The stream's last events once the answer passed its checks: `loom.citations` with
+    the checks' fields (`checked`) and whether the answer's run takes a label,
+    `loom.done` with the answer's completion and the request's options it did not read
+    (`ignored_args`), then `[DONE]`. The turn key's marker is written first
+    (`turn_keys.complete`): a streamed answer's before `loom.citations` goes out, so a
+    client that leaves once it read the answer's end finds the answer completed when it
+    asks again; a whole answer's once its response was delivered. The answer's record
+    (`_record`) is written once the slot went back and before `loom.citations` goes out,
+    so a client that labels the run once that event arrives finds it."""
     done = completion.build(answer, turn_key_checked=ticket.turn.checked)
     try:
         if live:
@@ -954,7 +986,8 @@ async def _ended(
         # The slot goes back before the answer's end goes out, so the next question never
         # finds it held; a whole answer's response gives it back with its turn key.
         ticket.release()
-    yield checked
+    await _record(ticket, answer)
+    yield _event("loom.citations", answer.run_id, **checked, **feedback_echo(answer))
     answer.completion = done
     metrics.record_assistant_cost_status(done.cost_status)
     log.debug(
@@ -971,18 +1004,18 @@ async def _ended(
     yield b"data: [DONE]\n\n"
 
 
-async def _checked(ticket: Ticket, answer: Answer) -> bytes:
-    """Verify request-owned receipts inside the answer's slot, then emit citations,
-    support, what its searches covered (`searched`, `coverage`), whether it wrapped up and
-    what it did not check (`not_checked`), what it did with the caller's history
-    (`history_used`) and accumulated tool steps. The slot goes back once the turn key
-    ended (`_ended`), or with the stream on a failed check. A verified
-    citation carries the display fields of the item it matched, completed from its
-    document's live row (`citation_rows.fill`). A citation whose source this answer did
-    not read, or whose provider span quotes text its result does not hold, is marked with
-    the reason, and leaves the answer unsupported unless another citation verified; a name
-    the build neither serves nor documents, and that no receipt's result holds verbatim,
-    is listed and makes it unsupported. Neither withholds its text."""
+async def _checked(ticket: Ticket, answer: Answer) -> dict[str, Any]:
+    """Verify request-owned receipts inside the answer's slot, then return the fields of its
+    `loom.citations` event (`_ended`): citations, support, what its searches covered
+    (`searched`, `coverage`), whether it wrapped up and what it did not check (`not_checked`),
+    what it did with the caller's history (`history_used`) and accumulated tool steps. The slot
+    goes back once the turn key ended (`_ended`), or with the stream on a failed check. A
+    verified citation carries the display fields of the item it matched, completed from its
+    document's live row (`citation_rows.fill`). A citation whose source this answer did not
+    read, or whose provider span quotes text its result does not hold, is marked with the
+    reason, and leaves the answer unsupported unless another citation verified; a name the build
+    neither serves nor documents, and that no receipt's result holds verbatim, is listed and
+    makes it unsupported. Neither withholds its text."""
     text = "".join(answer.text)
     receipts = answer.state.receipts if answer.state else []
     spans = answer.state.spans if answer.state else []
@@ -995,21 +1028,46 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     if answer.state is not None:
         answer.wrapped_up = answer.state.wrapped
         answer.not_checked = _not_checked(answer.state)
-    steps = {"steps": _steps(answer)}
-    return _event(
-        "loom.citations",
-        answer.run_id,
-        citations=[c.model_dump() for c in answer.citations],
-        support=answer.support,
-        unknown_names=answer.unknown_names,
-        searched=answer.searched,
-        coverage=answer.coverage.model_dump(mode="json") if answer.coverage else None,
-        wrapped_up=answer.wrapped_up,
-        not_checked=[n.model_dump() for n in answer.not_checked],
-        history_used=answer.history_used.model_dump(),
+    return {
+        "citations": [c.model_dump() for c in answer.citations],
+        "support": answer.support,
+        "unknown_names": answer.unknown_names,
+        "searched": answer.searched,
+        "coverage": answer.coverage.model_dump(mode="json") if answer.coverage else None,
+        "wrapped_up": answer.wrapped_up,
+        "not_checked": [n.model_dump() for n in answer.not_checked],
+        "history_used": answer.history_used.model_dump(),
         **read_echo(answer),
-        **steps,
-    )
+        "steps": _steps(answer),
+    }
+
+
+async def _record(ticket: Ticket, answer: Answer) -> None:
+    """Write the record of an answer that streamed whole, so its run takes a label, and
+    note on `answer` whether it was written, with the note bound then. A mirrored answer
+    is private to its session and never recorded. A record lost to an unfolded asker, a
+    live replica below the table's migration, the time bound or a failed write is logged
+    and counted, and never fails the answer."""
+    if answer.mirrored:
+        return
+    recorded = False
+    if ticket.asker_labeler is None:
+        metrics.record_answer_record_failure()  # the asker could not be folded
+    else:
+        try:
+            with query_tag("assistant.answer_record"):
+                async with asyncio.timeout(ANSWER_RECORD_TIMEOUT_S):
+                    event = answer_record.finished_answer(ticket, answer)
+                    recorded = await answer_record.record_answer(
+                        event, asker=ticket.asker_labeler, answered_at=naive_utc_now_ms()
+                    )
+            if not recorded:
+                metrics.record_answer_record_failure()
+        except Exception as e:  # noqa: BLE001 — a lost answer record must not fail the answer
+            log.warning("answer record not written: %s", type(e).__name__)
+            metrics.record_answer_record_failure()
+    answer.feedback_recorded = recorded
+    answer.feedback_note_chars = settings.answer_feedback_note_chars if recorded else 0
 
 
 def _not_checked(state: agent.State) -> list[AssistantNotChecked]:
@@ -1101,6 +1159,7 @@ __all__ = [
     "answer_token",
     "ask",
     "error_event",
+    "feedback_echo",
     "open_answer",
     "read_echo",
     "stream",

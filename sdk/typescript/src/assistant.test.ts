@@ -885,6 +885,33 @@ describe("loom.assistant.stream", () => {
     expect((err as LoomError).message).toMatch(/aborted by caller/);
   });
 
+  it.each([
+    [{}, undefined, undefined],
+    [{ feedback_recorded: false, feedback_note_chars: 0 }, false, 0],
+    [{ feedback_recorded: true, feedback_note_chars: 2000 }, true, 2000],
+    [{ feedback_recorded: "yes", feedback_note_chars: 5 }, undefined, undefined],
+  ])("reads whether the answer's run takes a label from %j", async (echo, recorded, chars) => {
+    const stream = sse(chunk("Seven."), { object: "loom.citations", id: "chatcmpl-1", citations: [], ...echo });
+    const { loom } = client(() => new Response(body(stream)));
+    const last = (await collect(loom)).at(-1);
+    const answer = last?.type === "answer" ? last.answer : undefined;
+    expect([answer?.feedbackRecorded, answer?.feedbackNoteChars]).toEqual([recorded, chars]);
+    if (recorded === undefined) expect(answer).not.toHaveProperty("feedbackRecorded");
+  });
+
+  it("posts a label on an answer's run for the given org", async () => {
+    const runId = `assistant-${"a".repeat(32)}`;
+    const stored = { run_id: runId, label: "wrong", labeler_kind: "person", recorded_at: "2026-03-01T12:00:00" };
+    const { loom, sent } = client(() => new Response(JSON.stringify(stored)));
+    expect(await loom.assistant.feedback(runId, "wrong", { note: "Off by a week.", org: "acme" })).toEqual(stored);
+    await loom.assistant.feedback(runId, "correct", { org: "acme" });
+    expect(sent.map((s) => s.url)).toEqual(Array(2).fill("http://loom.test/v1/assistant.feedback.submit"));
+    expect(sent.map((s) => JSON.parse(String(s.init.body)))).toEqual([
+      { org: "acme", run_id: runId, label: "wrong", note: "Off by a week." },
+      { org: "acme", run_id: runId, label: "correct" },
+    ]);
+  });
+
   it("keeps the generated op beside the stream", () => {
     const { loom } = client(() => new Response("{}"));
     expect(typeof loom.assistant.ask).toBe("function");

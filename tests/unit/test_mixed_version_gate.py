@@ -1250,6 +1250,98 @@ def test_a_confirm_reaching_a_base_build_without_it_starts_nothing(
         assert sent[0]["confirm"] == "gate-chat" and sent[0]["preview_sha256"] == "0" * 64
 
 
+_FEEDBACK_TABLE = "441_answer_feedback.sql"
+_MISSING = (404, {"code": "RESOURCE_NOT_FOUND"})
+# What a base build without the op answers it with.
+_NOT_SERVED: tuple[int, dict[str, object]] = (404, {})
+
+
+@pytest.mark.parametrize(
+    ("carried", "fault", "failures"),
+    [
+        pytest.param((), "", 0, id="waits-for-the-fleet"),
+        # The unrecorded answer is recorded, and so takes a label once N-1 stops.
+        pytest.param((), "records-beside-n-1", 2, id="records-beside-n-1"),
+        pytest.param((), "serves-the-label", 1, id="serves-a-label-beside-n-1"),
+        pytest.param((), "never-records", 1, id="never-records"),
+        pytest.param((), "refuses-the-label", 1, id="refuses-the-askers-label"),
+        pytest.param((_FEEDBACK_TABLE,), "", 0, id="base-carries-the-table"),
+        pytest.param((_FEEDBACK_TABLE,), "never-records", 1, id="unrecorded-beside-the-table"),
+    ],
+)
+def test_n_records_no_answer_and_takes_no_label_until_every_process_runs_the_migration(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, carried: tuple[str, ...], fault: str, failures: int
+) -> None:
+    """Fails when N records an answer or serves a label beside a replica of a base build
+    without the table, or when, within REOPEN_WAIT_S of the base build's stop, N records no
+    answer, refuses its asker's label or takes a label on the run it left unrecorded.
+    Beside a base build that carries the table, N records at once and the base build is
+    never stopped. N's record gate counts the base build, restarted when it began serving,
+    only from N's next beat, so an answer asked before then would be recorded."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    beat = 10.0
+    steps: list[str] = []
+    recorded: set[str] = set()
+    fleet = SimpleNamespace(stopped_at=None)
+
+    def below() -> bool:
+        """Whether N's fleet in memory holds the base build without the table."""
+        if carried:
+            return False
+        if fleet.stopped_at is None:
+            return clock.t >= beat
+        return clock.t < fleet.stopped_at + beat
+
+    def call(build: str, op: str, body: dict[str, object]) -> dict[str, object]:
+        assert (build, op) == ("N", "assistant.ask")
+        assert (body["org"], body["namespace"]) == ("org", "mixed")
+        steps.append("ask")
+        run_id = f"assistant-{len(steps):032x}"
+        kept = fault != "never-records" and (fault == "records-beside-n-1" or not below())
+        if kept:
+            recorded.add(run_id)
+        return {"run_id": run_id, "feedback_recorded": kept, "feedback_note_chars": 2000 * kept}
+
+    def answer(build: str, op: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+        assert op == "assistant.feedback.submit"
+        assert (body["org"], body["label"]) == ("org", "wrong")
+        steps.append(f"label {build}")
+        if build == "N-1":
+            return _NOT_SERVED
+        # The label's gate reads the fleet from the store, which drops a stopped process.
+        if not carried and fleet.stopped_at is None and fault != "serves-the-label":
+            return _ROLLOUT
+        if body["run_id"] not in recorded:
+            return _MISSING
+        return (403, {"code": "AUTH_INSUFFICIENT"}) if fault == "refuses-the-label" else (200, {})
+
+    def stop() -> None:
+        steps.append("stop")
+        fleet.stopped_at = clock.t
+
+    base = SimpleNamespace(
+        tree=tmp_path, serving_since=0.0, stop=stop, start=lambda: steps.append("start")
+    )
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {"N-1": base}  # type: ignore[dict-item]
+    scenario.org, scenario.failures = "org", []
+    scenario.ident = {"org": "org", "namespace": "mixed", "agent": "gate"}
+    scenario.call = call  # type: ignore[method-assign,assignment]
+    scenario.answer = answer  # type: ignore[method-assign,assignment]
+    scenario.answer_feedback_waits_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert "stop" not in steps
+        return
+    assert steps[:4] == ["label N", "label N-1", "ask", "stop"] and steps[-1] == "start"
+    assert clock.t <= mixed_version.BEAT_READ_S + mixed_version.REOPEN_WAIT_S + 2
+
+
 @pytest.mark.parametrize(
     ("known", "old_serves", "old_status", "failures"),
     [
