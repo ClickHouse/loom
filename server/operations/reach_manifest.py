@@ -388,6 +388,15 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "content.screen": ("sdk_method",),
+    "content.screen_terms.list": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "content.screen_terms.set": (
+        "sdk_method",
+        "dashboard",
+    ),
     "context.fetch": (
         "sdk_method",
         "sdk_example",

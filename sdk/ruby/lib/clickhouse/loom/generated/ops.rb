@@ -118,6 +118,9 @@ module ClickHouse
         "connection.disconnect" => OpSpec.new("connection.disconnect", "connection", "disconnect", true, false, "viewer", "experimental", %w[org kind].freeze, %w[org kind].freeze),
         "connection.list" => OpSpec.new("connection.list", "connection", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org].freeze, %w[org].freeze),
         "consolidations.list" => OpSpec.new("consolidations.list", "consolidations", "list", true, true, "viewer", "experimental", %w[reply_chars reply_offset reply_item_offset reply_set org namespace agent user_id session_id run_id limit].freeze, %w[org namespace].freeze),
+        "content.screen" => OpSpec.new("content.screen", "content", "screen", true, true, "viewer", "experimental", %w[reply_chars org namespace text destination].freeze, %w[org namespace text].freeze),
+        "content.screen_terms.list" => OpSpec.new("content.screen_terms.list", "content", "screen_terms_list", true, false, "org_admin", "experimental", %w[org after limit contains].freeze, %w[org].freeze),
+        "content.screen_terms.set" => OpSpec.new("content.screen_terms.set", "content", "screen_terms_set", true, false, "org_admin", "experimental", %w[org add remove detectors].freeze, %w[org].freeze),
         "context.fetch" => OpSpec.new("context.fetch", "context", "fetch", true, true, "viewer", "experimental", %w[audience reply_chars org namespace agent user_id session_id run_id blob_key offset limit pattern context_lines include_per_item].freeze, %w[org namespace agent blob_key].freeze),
         "context.offload" => OpSpec.new("context.offload", "context", "offload", true, false, "writer", "experimental", %w[audience org namespace agent user_id session_id run_id content blob_key content_type summary ttl_seconds include_per_item].freeze, %w[org namespace agent content].freeze),
         "context.pack" => OpSpec.new("context.pack", "context", "pack", true, true, "viewer", "stable", %w[audience reply_chars org namespace agent user_id session_id run_id query situation procedure_explore_rate token_budget top_k exclude_keys read_scope namespace_scope mode startup_pins_only include_knowledge include_conversations history_cue include_runs runs_limit include_chunks section_token_budgets block_order session_block only_sections include_decisions reviewed_only deadline_ms scoped_ended_since attention_slot include_vocabulary vocabulary_seen vocabulary_query vocabulary_manifest include_per_item].freeze, %w[org namespace agent].freeze),
@@ -668,7 +671,7 @@ module ClickHouse
       # sends (empty when ignored_args alone tells). A field of each entries item is
       # written entries[].<name>.
       APPLIED_FIELDS = {
-        "assistant.ask" => { "live" => "live", "namespaces" => "namespaces_read", "audience" => "audience" }.freeze,
+        "assistant.ask" => { "live" => "live", "namespaces" => "namespaces_read", "audience" => "audience", "answer_chars" => "", "charts" => "", "effort" => "", "history" => "", "history_budget_chars" => "", "include_per_item" => "", "question" => "", "turn_key" => "" }.freeze,
         "audit.list" => { "document" => "", "document_day" => "", "document_source" => "", "mirror_purges" => "", "term_kind" => "", "term_name" => "", "reply_offset" => "" }.freeze,
         "code.bisect_candidates" => { "page" => "", "audience" => "audience" }.freeze,
         "code.context_pack" => { "page" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -680,14 +683,14 @@ module ClickHouse
         "cost.summary" => { "measures" => "", "reply_offset" => "" }.freeze,
         "decision.precedents" => { "namespaces" => "", "page" => "", "audience" => "audience" }.freeze,
         "decision.record" => { "depends_on" => "", "due" => "people", "evidence" => "", "owner" => "people", "supersedes" => "", "audience" => "audience" }.freeze,
-        "delegation.consent_link" => { "audiences" => "audiences" }.freeze,
+        "delegation.consent_link" => { "audiences" => "audiences", "client_state" => "", "code_challenge" => "", "platform_user_hint" => "", "return_url" => "" }.freeze,
         "erasure.list" => { "person_email" => "", "reply_offset" => "" }.freeze,
         "facts.list" => { "object_type" => "", "subject_type" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "facts.related" => { "neighbor_type" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "facts.traverse" => { "closure" => "", "node_types" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "grants.create" => { "field_classes" => "" }.freeze,
         "grants.revoke" => { "dry_run" => "dry_run" }.freeze,
-        "insights.query" => { "doc_sets" => "doc_sets", "audience" => "audience" }.freeze,
+        "insights.query" => { "doc_sets" => "doc_sets", "audience" => "audience", "include_per_item" => "", "limit" => "", "reply_chars" => "", "sql" => "" }.freeze,
         "namespace.register" => { "archived_down_rank_factor" => "", "archived_on" => "", "assistant_default_namespaces" => "", "attribution_opt_out_add" => "", "attribution_opt_out_remove" => "", "classification" => "classification", "clean_up_auto" => "", "decision_categories" => "", "declassify_review" => "", "declassify_role" => "", "default_label" => "", "document_auto_anchors" => "document_rules", "document_repo" => "document_rules", "document_review" => "document_rules", "dry_run" => "", "facet_person_grouping" => "", "label_person_writes" => "label_person_writes", "link_suggestions" => "", "memory_protection" => "memory_protection", "writer_proposals" => "writer_proposals", "preferred_namespaces" => "", "protected_prefixes" => "document_rules", "working_for" => "" }.freeze,
         "namespace.list_mine" => { "include_review_counts" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "namespace.register_ontology" => { "code_refs" => "", "if_match_sha256" => "", "parent_type" => "", "transitive" => "", "usage_notes" => "", "audience" => "audience" }.freeze,
@@ -700,10 +703,10 @@ module ClickHouse
         "knowledge.source.update" => { "repo" => "", "config" => "", "members_notified" => "", "read_again" => "", "backfill_days" => "", "recording_links" => "", "confirm" => "", "optout_reaction" => "", "archived_on" => "", "authority" => "card", "description" => "card", "examples" => "", "item_descriptions" => "card", "item_tags" => "card", "kind_options" => "", "preferred_sources" => "", "tags" => "card", "discover_org_wide" => "", "modes" => "contract", "lag_bounds" => "contract", "terms" => "contract", "deletion_lag_action" => "contract", "reads_as" => "reads_as", "profile" => "", "dry_run" => "", "tier" => "tier_check", "tier_override_reason" => "tier_check", "audience" => "audience" }.freeze,
         "knowledge.source.list_org" => { "kinds" => "", "states" => "" }.freeze,
         "knowledge.add" => { "change_note" => "", "decisions" => "", "derived_from" => "", "expected_draft_sha256" => "", "expected_revision" => "outcome", "replaces" => "", "audience" => "audience" }.freeze,
-        "knowledge.bulk_add" => { "entries[].derived_from" => "sources_linked", "entries[].derived_from_complete" => "labels_applied", "entries[].derived_from_run" => "labels_applied", "entries[].expected_revision" => "outcomes", "entries[].labels" => "labels_applied", "entries[].replaces" => "replaces_linked", "audience" => "audience" }.freeze,
+        "knowledge.bulk_add" => { "entries[].derived_from" => "sources_linked", "entries[].derived_from_complete" => "labels_applied", "entries[].derived_from_run" => "labels_applied", "entries[].expected_revision" => "outcomes", "entries[].labels" => "labels_applied", "entries[].replaces" => "replaces_linked", "audience" => "audience", "entries" => "", "include_per_item" => "", "replace" => "", "source_class" => "" }.freeze,
         "knowledge.delete" => { "expected_revision" => "outcome", "audience" => "audience" }.freeze,
-        "knowledge.get" => { "chars" => "", "draft" => "", "draft_id" => "", "explain" => "", "fresh" => "", "include_hidden" => "", "include_turns" => "", "items" => "items", "lines" => "", "links" => "", "machine_authored" => "", "reply_unit" => "", "turns_cursor" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
-        "knowledge.catalog" => { "cursor" => "", "audience" => "audience" }.freeze,
+        "knowledge.get" => { "chars" => "", "draft" => "", "draft_id" => "", "explain" => "", "fresh" => "", "include_hidden" => "", "include_turns" => "", "items" => "items", "lines" => "", "links" => "", "machine_authored" => "", "reply_unit" => "", "turns_cursor" => "", "reply_offset" => "", "audience" => "audience", "fields" => "", "include_per_item" => "", "include_superseded" => "", "known_as_of" => "", "reply_chars" => "", "reply_item_offset" => "", "reply_set" => "", "revision" => "", "source_uri" => "" }.freeze,
+        "knowledge.catalog" => { "cursor" => "", "audience" => "audience", "fields" => "", "include_items" => "", "include_per_item" => "", "kinds" => "", "namespaces" => "", "reply_chars" => "", "sources" => "" }.freeze,
         "knowledge.citations.check" => { "include_turns" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "knowledge.grep" => { "include_hidden" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "knowledge.inspect" => { "check_texts" => "", "decisions_of" => "", "document_budget_bytes" => "", "finding" => "", "sample_cursor" => "", "section_budget_bytes" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -730,17 +733,17 @@ module ClickHouse
         "memory.link" => { "reaffirm" => "", "successor_key" => "" }.freeze,
         "memory.pin" => { "derived_from" => "label_checked", "derived_from_complete" => "label_checked", "derived_from_run" => "label_checked", "labels" => "label_checked", "entity_types" => "", "only_for" => "", "private" => "", "stage" => "", "audience" => "audience" }.freeze,
         "memory.record.write" => { "if_record_version" => "", "audience" => "audience" }.freeze,
-        "memory.set" => { "derived_from" => "label_checked", "derived_from_complete" => "label_checked", "derived_from_run" => "label_checked", "labels" => "label_checked", "entity_types" => "", "only_for" => "", "private" => "", "stage" => "", "audience" => "audience" }.freeze,
+        "memory.set" => { "derived_from" => "label_checked", "derived_from_complete" => "label_checked", "derived_from_run" => "label_checked", "labels" => "label_checked", "entity_types" => "", "only_for" => "", "private" => "", "stage" => "", "audience" => "audience", "char_limit" => "", "citations" => "", "classify" => "", "clear_expiry" => "", "confidence" => "", "dry_run" => "", "entities" => "", "evidence_class" => "", "expire_reason" => "", "files" => "", "if_match_sha256" => "", "include_per_item" => "", "memory_key" => "", "memory_type" => "", "on_expire" => "", "pinned" => "", "proposed" => "", "relations" => "", "sensitivity" => "", "source_class" => "", "source_resource_id" => "", "source_trace" => "", "tags" => "", "ttl_seconds" => "", "valid_at" => "", "valid_to" => "", "value" => "" }.freeze,
         "memory.update" => { "entity_types" => "" }.freeze,
         "memory.update_by_id" => { "entity_types" => "" }.freeze,
-        "memory.bulk_set" => { "entries[].derived_from" => "labels_applied", "entries[].derived_from_complete" => "labels_applied", "entries[].derived_from_run" => "labels_applied", "entries[].labels" => "labels_applied", "entries[].entity_types" => "types_resolved", "audience" => "audience" }.freeze,
+        "memory.bulk_set" => { "entries[].derived_from" => "labels_applied", "entries[].derived_from_complete" => "labels_applied", "entries[].derived_from_run" => "labels_applied", "entries[].labels" => "labels_applied", "entries[].entity_types" => "types_resolved", "audience" => "audience", "contextualize" => "", "detect_updates" => "", "entries" => "", "include_per_item" => "" }.freeze,
         "memory.set_from_messages" => { "source_class" => "", "audience" => "audience" }.freeze,
         "namespace.worklist" => { "upstream_key" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "ops.capabilities" => { "cursor" => "" }.freeze,
         "procedure.match" => { "page" => "", "audience" => "audience" }.freeze,
         "run.active" => { "my_repos" => "", "pr_number" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "run.begin" => { "parent_run" => "parent_run" }.freeze,
-        "search.query" => { "block_types" => "", "collapse_documents" => "", "contains" => "", "contains_whole" => "", "date" => "", "entity_type" => "", "exclude" => "", "exclude_tags" => "", "expand" => "", "facet_counts" => "", "facet_values" => "", "facets" => "", "formats" => "", "include_turns" => "", "kinds" => "", "lifecycle" => "", "linked_to" => "", "live_deadline_ms" => "", "match" => "", "namespaces" => "", "not_linked" => "", "order" => "", "recheck_permissions" => "", "reply_chars" => "", "session_ids" => "", "since" => "", "source_classes" => "", "sources" => "", "tags_every" => "", "until" => "", "uri_prefix" => "", "audience" => "audience" }.freeze,
+        "search.query" => { "block_types" => "", "collapse_documents" => "", "contains" => "", "contains_whole" => "", "date" => "", "entity_type" => "", "exclude" => "", "exclude_tags" => "", "expand" => "", "facet_counts" => "", "facet_values" => "", "facets" => "", "formats" => "", "include_turns" => "", "kinds" => "", "lifecycle" => "", "linked_to" => "", "live_deadline_ms" => "", "match" => "", "namespaces" => "", "not_linked" => "", "order" => "", "recheck_permissions" => "", "reply_chars" => "", "session_ids" => "", "since" => "", "source_classes" => "", "sources" => "", "tags_every" => "", "until" => "", "uri_prefix" => "", "audience" => "audience", "as_of" => "", "bodies" => "", "body_budget_tokens" => "", "brute_force" => "", "collapse_sections" => "", "coverage" => "", "dedupe" => "", "fields" => "", "format" => "", "include_per_item" => "", "include_scoped" => "", "include_superseded" => "", "kinds_first" => "", "known_as_of" => "", "lexical_weight" => "", "literal" => "", "live" => "", "min_similarity" => "", "namespace_scope" => "", "narrow_spans" => "", "page" => "", "prefer" => "", "query" => "", "recipe" => "", "rerank" => "", "reviewed_only" => "", "rewrite" => "", "search_mode" => "", "sections" => "", "snippet_chars" => "", "tags" => "", "top_k" => "" }.freeze,
         "session.brief_list" => { "branch" => "", "key_prefixes" => "", "repo" => "", "saved_within_days" => "", "state" => "", "reply_offset" => "", "audience" => "audience" }.freeze,
         "skill.decide" => { "dry_run" => "dry_run", "audience" => "audience" }.freeze,
         "stewardship.assign" => { "dry_run" => "dry_run", "audience" => "audience" }.freeze,
@@ -750,9 +753,10 @@ module ClickHouse
         "tracker.source.set_mapping" => { "allow_address_ids" => "store", "store" => "store", "store_spec" => "store" }.freeze,
         "working_memory.append" => { "derived_from_complete" => "label_checked", "derived_from_run" => "label_checked", "labels" => "label_checked" }.freeze,
         "working_memory.replace" => { "derived_from_complete" => "label_checked", "derived_from_run" => "label_checked", "labels" => "label_checked" }.freeze,
-        "working_memory.set" => { "derived_from_complete" => "label_checked", "derived_from_run" => "label_checked", "labels" => "label_checked" }.freeze,
+        "working_memory.set" => { "derived_from_complete" => "label_checked", "derived_from_run" => "label_checked", "labels" => "label_checked", "block_key" => "", "char_limit" => "", "content" => "" }.freeze,
         "agents.connected" => { "reply_offset" => "" }.freeze,
         "assistant.feedback.list" => { "audience" => "audience" }.freeze,
+        "assistant.feedback.submit" => { "label" => "", "note" => "" }.freeze,
         "blacklist.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "calibration.get" => { "reply_offset" => "" }.freeze,
         "code.agent_sessions" => { "reply_offset" => "" }.freeze,
@@ -829,7 +833,7 @@ module ClickHouse
         "decision.outcome" => { "audience" => "audience" }.freeze,
         "decision.pr_block" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "decision.review_queue" => { "reply_offset" => "", "audience" => "audience" }.freeze,
-        "delegation.list" => { "reply_offset" => "" }.freeze,
+        "delegation.list" => { "reply_offset" => "", "bot" => "", "cursor" => "", "limit" => "", "person" => "", "reply_chars" => "", "reply_item_offset" => "", "reply_set" => "", "scope" => "" }.freeze,
         "entity.decide" => { "audience" => "audience" }.freeze,
         "entity.history" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "entity.suggestions" => { "audience" => "audience" }.freeze,
@@ -846,11 +850,11 @@ module ClickHouse
         "help.get" => { "reply_offset" => "" }.freeze,
         "help.search" => { "reply_offset" => "" }.freeze,
         "hypothesis.record" => { "audience" => "audience" }.freeze,
-        "identity.members_in" => { "reply_offset" => "" }.freeze,
+        "identity.members_in" => { "reply_offset" => "", "group" => "", "persons" => "", "reply_chars" => "", "reply_item_offset" => "", "reply_set" => "" }.freeze,
         "inbox.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "inbox.policy_list" => { "reply_offset" => "" }.freeze,
         "inbox.register" => { "audience" => "audience" }.freeze,
-        "insights.catalog" => { "reply_offset" => "" }.freeze,
+        "insights.catalog" => { "reply_offset" => "", "reply_chars" => "", "reply_item_offset" => "", "reply_set" => "" }.freeze,
         "insights.sql_access" => { "reply_offset" => "" }.freeze,
         "instance.bundle.get_part" => { "audience" => "audience" }.freeze,
         "knowledge.composite.list" => { "reply_offset" => "" }.freeze,
@@ -875,7 +879,7 @@ module ClickHouse
         "knowledge.legal_hold.release" => { "audience" => "audience" }.freeze,
         "knowledge.legal_hold.update" => { "audience" => "audience" }.freeze,
         "knowledge.links.audit" => { "audience" => "audience" }.freeze,
-        "knowledge.query" => { "reply_offset" => "", "audience" => "audience" }.freeze,
+        "knowledge.query" => { "reply_offset" => "", "audience" => "audience", "aggregates" => "", "datasets" => "", "group_by" => "", "include_per_item" => "", "joins" => "", "limit" => "", "order_by" => "", "reply_chars" => "", "reply_item_offset" => "", "reply_set" => "", "select" => "", "where" => "" }.freeze,
         "knowledge.reads" => { "reply_offset" => "" }.freeze,
         "knowledge.reports.get" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "knowledge.reports.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -894,7 +898,7 @@ module ClickHouse
         "knowledge.suites.get" => { "audience" => "audience" }.freeze,
         "learnings.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "learnings.quality" => { "reply_offset" => "" }.freeze,
-        "live.query" => { "audience" => "audience" }.freeze,
+        "live.query" => { "audience" => "audience", "calls" => "", "deadline_ms" => "", "format" => "", "handle" => "", "handle_ttl_s" => "", "include_per_item" => "", "limit" => "", "max_age_s" => "", "offset" => "", "reduce" => "", "reply_chars" => "" }.freeze,
         "live.source.approve" => { "audience" => "audience" }.freeze,
         "live.source.check" => { "audience" => "audience" }.freeze,
         "live.source.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
@@ -1008,7 +1012,7 @@ module ClickHouse
         "skill.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "skill.save" => { "audience" => "audience" }.freeze,
         "skill.usage" => { "reply_offset" => "" }.freeze,
-        "stewardship.get" => { "reply_offset" => "", "audience" => "audience" }.freeze,
+        "stewardship.get" => { "reply_offset" => "", "audience" => "audience", "include_per_item" => "", "reply_chars" => "", "reply_item_offset" => "", "reply_set" => "", "target_key" => "", "target_kind" => "" }.freeze,
         "stewardship.list" => { "reply_offset" => "", "audience" => "audience" }.freeze,
         "stewardship.review" => { "audience" => "audience" }.freeze,
         "task.accept" => { "audience" => "audience" }.freeze,
@@ -1808,6 +1812,30 @@ module ClickHouse
         # Required: org, namespace.
         def list(body = nil, request_options: nil, **fields)
           call_op("consolidations.list", body, fields, request_options)
+        end
+      end
+
+      # The `content.*` operations.
+      class ContentOps < OpGroup
+        # `content.screen` (viewer, read-only, experimental).
+        # Check text a host is about to post where more people than the caller read it: what to
+        # Required: org, namespace, text.
+        def screen(body = nil, request_options: nil, **fields)
+          call_op("content.screen", body, fields, request_options)
+        end
+
+        # `content.screen_terms.list` (org_admin, Idempotency-Key, experimental).
+        # List the org's outbound screen terms by id, a page at a time, with each detector's
+        # Required: org.
+        def screen_terms_list(body = nil, request_options: nil, **fields)
+          call_op("content.screen_terms.list", body, fields, request_options)
+        end
+
+        # `content.screen_terms.set` (org_admin, Idempotency-Key, experimental).
+        # Change the org's outbound screen terms and each detector's action: add a term, give
+        # Required: org.
+        def screen_terms_set(body = nil, request_options: nil, **fields)
+          call_op("content.screen_terms.set", body, fields, request_options)
         end
       end
 
@@ -5447,6 +5475,7 @@ module ClickHouse
         "conflicts" => ConflictsOps,
         "connection" => ConnectionOps,
         "consolidations" => ConsolidationsOps,
+        "content" => ContentOps,
         "context" => ContextOps,
         "conversation" => ConversationOps,
         "cost" => CostOps,
@@ -5546,6 +5575,10 @@ module ClickHouse
 
         def consolidations
           op_group("consolidations")
+        end
+
+        def content
+          op_group("content")
         end
 
         def context

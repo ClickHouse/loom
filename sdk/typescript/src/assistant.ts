@@ -351,6 +351,11 @@ export interface AssistantAnswer {
   charts: AssistantChart[];
   /** The charts it left out, each with why; [] from an older server. */
   chartsDropped: ChartDropped[];
+  /** Why the outbound screen withheld an answer written for an audience wider than its
+   *  asker, with no text, citation or chart: `block` (it held what the org keeps out of
+   *  shared conversations) or `unavailable` (the screen could not run); '' when it did
+   *  not, and from an older server. */
+  screenWithheld: string;
 }
 
 /** A label on an answer's run; `retracted` withdraws the caller's label. */
@@ -531,6 +536,7 @@ export function assistantChat(transport: Transport): AssistantChat {
         live: null,
         charts: [],
         chartsDropped: [],
+        screenWithheld: "",
       };
       // What the answer echoed of what it read, as the server sent it.
       const echo: Record<string, unknown> = {};
@@ -893,6 +899,7 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Rec
   if (event.object === "loom.done") {
     answer.completion = completionOf(event.completion);
     answer.ignoredArgs = (Array.isArray(event.ignored_args) ? event.ignored_args : []).map(String);
+    answer.screenWithheld = typeof event.screen_withheld === "string" ? event.screen_withheld : "";
     return "";
   }
   // The steps so far while the answer streams, which the answer carries; the end of its
