@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 
 from server.identity.domain import ontology_offer, relation_map, relations, type_tree
-from server.identity.domain.ontology_offer import NO_OFFER, OfferedType
+from server.identity.domain.ontology_offer import OfferedType
 from server.identity.domain.relations import RelationDef
 from server.identity.domain.type_tree import TypeEntry
 from server.memory.api.models_bulk import (
@@ -102,7 +102,8 @@ async def test_a_failed_ontology_read_extracts_without_types_and_says_so(
     )
     state = WorkflowState(org="o", namespace="n", agent="a", user_id="u")
     await pipeline._read_ontology(state)
-    assert state.offer == NO_OFFER
+    assert state.ontology is None
+    assert await pipeline._offer_blocks(state, [{"role": "user", "content": "x"}]) == ("", "")
     assert noted == [("memory.set_from_messages", "entity_types_unread")]
 
 

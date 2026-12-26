@@ -297,7 +297,7 @@ def test_extraction_offers_the_accepted_rows_and_the_seed_relations_memory_facts
     assert [(t.name, t.description) for t in offerable.types] == [("customer", "A paying account.")]
     assert offerable.verbs == ("backport_of",)
     # a seed relation's row that sets no alias matches by the seed's
-    assert offerable.all_aliases == ((), ("backports",))
+    assert (offerable.type_aliases, offerable.verb_aliases) == (((),), (("backports",),))
 
 
 @pytest.mark.parametrize(

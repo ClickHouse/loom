@@ -32,7 +32,7 @@ from typing import Any, NamedTuple
 from server.core import org_registry
 from server.core.background import gather_or_cancel
 from server.core.errors import LLMDisabledError
-from server.identity.domain import ontology_offer
+from server.identity.app.vocabulary import extraction_offer
 from server.identity.domain.ontology_layers import OntologySnapshot
 from server.identity.domain.ontology_offer import OfferedType
 from server.llm import customer
@@ -134,7 +134,7 @@ The entity types:
 """
 
 # The `typed_at` of a type row the extractor writes: the oldest, so the vote takes any
-# writer's typing of the same entity in the same row over it.
+# writer's typing of the entity in the value over it (`_type_rows`).
 _EXTRACTED_AT = datetime(1970, 1, 1)
 
 
@@ -209,9 +209,8 @@ class Named(NamedTuple):
     """A value's entities as an answer gives them."""
 
     names: list[str]  # canonical (`canonical_entity_text`), deduped, at most MAX_ROW_ENTITIES
-    types: dict[
-        str, str
-    ]  # name -> the type the answer gave it, as written; a name with none absent
+    # name -> the type the answer gave it, as written; a name with none absent
+    types: dict[str, str]
 
 
 def _parse_entities(text: str) -> Named | None:
@@ -315,11 +314,12 @@ async def _extract_batch(
     from server.memory.app.extract import with_strict_examples_preamble
 
     keyed = {str(i + 1): _sent(v) for i, v in enumerate(values)}
+    each = llm_max_tokens("entity_extract_typed") if types else llm_max_tokens("entity_extract")
     client = get_llm_client()
     result = await client.complete(
         with_strict_examples_preamble(_batch_prompt(types)),
         json.dumps(keyed, ensure_ascii=False),
-        max_tokens=llm_max_tokens("entity_extract") * len(values),
+        max_tokens=each * len(values),
         response_format={"type": "json_object"},
     )
     return _parse_batch(result.text, len(values))
@@ -537,7 +537,7 @@ def _scope(r: Mapping[str, Any]) -> tuple[str, str]:
     return (str(r["org"]), str(r["namespace"]))
 
 
-async def _typing(
+async def _snapshots(
     groups: list[tuple[customer.Attribution, list[dict[str, Any]]]],
 ) -> dict[tuple[str, str], OntologySnapshot]:
     """The ontology snapshot of each namespace the calls are for that accepts an entity
@@ -554,18 +554,20 @@ async def _typing(
     }
 
 
-def _offered(snap: OntologySnapshot | None, rows: list[dict[str, Any]]) -> list[OfferedType]:
-    """The types one call offers: none for a namespace that accepts none, else all of them
-    while they fit the offer, or the ones the call's values name first
-    (`ontology_offer.offer`)."""
+async def _offered(
+    snap: OntologySnapshot | None, rows: list[dict[str, Any]]
+) -> Sequence[OfferedType]:
+    """The types one call for the values of `rows` offers: none for a namespace that
+    accepts none (`snap` None), else all of them while they fit the offer, or the ones these
+    values name first (`extraction_offer`), so a value sent alone is offered its own."""
     if snap is None:
-        return []
+        return ()
     text = "\n".join(_sent(r["value"]) for r in rows)
-    return list(ontology_offer.offer(snap, text).types)
+    return (await extraction_offer(snap, text)).types
 
 
 async def _type_rows(
-    updates: list[dict[str, Any]], typing: Mapping[tuple[str, str], OntologySnapshot]
+    updates: list[dict[str, Any]], snapshots: Mapping[tuple[str, str], OntologySnapshot]
 ) -> list[dict[str, Any]]:
     """The type rows of the entities the answers typed: each type that names an accepted
     type of the namespace, by its name or an alias (one outside the call's offer too),
@@ -579,7 +581,7 @@ async def _type_rows(
 
     typed: dict[tuple[str, str], list[tuple[dict[str, Any], dict[str, str]]]] = {}
     for u in updates:
-        snap = typing.get(_scope(u))
+        snap = snapshots.get(_scope(u))
         if snap is None or not u.get("types") or not is_content_hash(u["content_sha256"]):
             continue
         resolved = {
@@ -652,17 +654,21 @@ async def _extract_one(
     r: dict[str, Any],
     result: EntityExtractorResult,
     updates: list[dict[str, Any]],
-    types: Sequence[OfferedType] = (),
+    snap: OntologySnapshot | None = None,
 ) -> None:
-    """A call of its own for the value of `r`, offering `types`; the outcome goes on
-    `result`, the entities on `updates`. Offered types go through the batched prompt, a
-    batch of one, as only that prompt asks for them."""
+    """A call of its own for the value of `r`, offering the types it names (`_offered`);
+    the outcome goes on `result`, the entities on `updates`. Offered types go through the
+    batched prompt, a batch of one, as only that prompt asks for them; an answer to it that
+    does not parse is asked again for names alone, so the typed shape never costs a value
+    its entities."""
     try:
+        types = await _offered(snap, [r])
         with _billed_call([r]), customer.attributed(who):
+            named: Named | None = None
             if types:
-                [entities] = await _extract_batch([r["value"]], types)
-            else:
-                entities = await _extract(r["value"])
+                [named] = await _extract_batch([r["value"]], types)
+            if named is None:  # an untyped namespace, or a typed answer that did not parse
+                named = await _extract(r["value"])
     except customer.HOLDS:
         # Switched off since the scan, or the switch unread: left for later, no sentinel.
         result.skipped_switched_off += 1
@@ -674,7 +680,7 @@ async def _extract_one(
     except Exception as e:  # noqa: BLE001 — one call's failure must not stop the pass
         _fail([r], e, result)
         return
-    _settle(r, entities, result, updates)
+    _settle(r, named, result, updates)
 
 
 async def _extract_group(
@@ -682,19 +688,20 @@ async def _extract_group(
     rows: list[dict[str, Any]],
     result: EntityExtractorResult,
     updates: list[dict[str, Any]],
-    types: Sequence[OfferedType] = (),
+    snap: OntologySnapshot | None = None,
 ) -> None:
-    """One call for the values of `rows`, offering `types` (none: an untyped call), then a
-    call of its own for each value the answer left out or gave in another shape. A call
-    the provider rejected for what it carries (a value its filter refuses, a request too
-    long for the model) sends each value alone, so the rejection fails only its own row;
-    any other failure fails every row. Cut by the pass's deadline, or refused because
-    LOOM_LLM_PROVIDER=none applied since it started, the group keeps the answers it has
-    and leaves the other rows for a later pass."""
+    """One call for the values of `rows`, offering the types they name (`_offered`; none:
+    an untyped call), then a call of its own for each value the answer left out or gave in
+    another shape (`_extract_one`). A call the provider rejected for what it carries (a
+    value its filter refuses, a request too long for the model) sends each value alone, so
+    the rejection fails only its own row; any other failure fails every row. Cut by the
+    pass's deadline, or refused because LOOM_LLM_PROVIDER=none applied since it started,
+    the group keeps the answers it has and leaves the other rows for a later pass."""
     if len(rows) == 1:
-        await _extract_each(who, rows, result, updates, types)
+        await _extract_each(who, rows, result, updates, snap)
         return
     try:
+        types = await _offered(snap, rows)
         with _billed_call(rows), customer.attributed(who):
             answers = await _extract_batch([r["value"] for r in rows], types)
     except asyncio.CancelledError:
@@ -724,7 +731,7 @@ async def _extract_group(
         else:
             _settle(r, entities, result, updates)
     result.fallback_calls += len(alone)
-    await _extract_each(who, alone, result, updates, types)
+    await _extract_each(who, alone, result, updates, snap)
 
 
 async def _extract_each(
@@ -732,13 +739,13 @@ async def _extract_each(
     rows: list[dict[str, Any]],
     result: EntityExtractorResult,
     updates: list[dict[str, Any]],
-    types: Sequence[OfferedType] = (),
+    snap: OntologySnapshot | None = None,
 ) -> None:
     """A call of its own for each of `rows`, one after another. Cut by the pass's deadline,
     it leaves the row in the cut call and the rows after it for a later pass."""
     for i, r in enumerate(rows):
         try:
-            await _extract_one(who, r, result, updates, types)
+            await _extract_one(who, r, result, updates, snap)
         except asyncio.CancelledError:
             _defer(rows[i:], result)
             raise
@@ -749,7 +756,7 @@ async def _extract_unless_off(
     rows: list[dict[str, Any]],
     result: EntityExtractorResult,
     updates: list[dict[str, Any]],
-    types: Sequence[OfferedType] = (),
+    snap: OntologySnapshot | None = None,
 ) -> None:
     """The model calls for one group of `rows` (`_extract_group`), unless their org's model
     calls are switched off."""
@@ -762,7 +769,7 @@ async def _extract_unless_off(
         # Backlog keys queued before the switch: left for later, no sentinel.
         result.skipped_switched_off += len(rows)
         return
-    await _extract_group(who, rows, result, updates, types)
+    await _extract_group(who, rows, result, updates, snap)
 
 
 async def _run_calls(
@@ -771,10 +778,10 @@ async def _run_calls(
     cut_at: float,
     result: EntityExtractorResult,
     updates: list[dict[str, Any]],
-    typing: Mapping[tuple[str, str], OntologySnapshot],
+    snapshots: Mapping[tuple[str, str], OntologySnapshot],
 ) -> None:
     """The model calls for `groups`, up to `entity_extract_call_concurrency` at once, each
-    of a namespace in `typing` offering its types. No group starts at `stop_at` or later, or
+    of a namespace in `snapshots` offering its types. No group starts at `stop_at` or later, or
     once LOOM_LLM_PROVIDER=none applies, and the calls still running at `cut_at` are cut;
     the rows of all three wait for a later pass."""
     calls = iter(groups)
@@ -787,8 +794,8 @@ async def _run_calls(
             if time.monotonic() >= stop_at or settings.llm_disabled():
                 _defer(group, result)
             else:
-                types = _offered(typing.get(_scope(group[0])), group)
-                await _extract_unless_off(who, group, result, updates, types)
+                snap = snapshots.get(_scope(group[0]))
+                await _extract_unless_off(who, group, result, updates, snap)
 
     width = min(int(settings.entity_extract_call_concurrency), len(groups))
     try:
@@ -823,8 +830,8 @@ def _settle(
     updates: list[dict[str, Any]],
 ) -> None:
     """What a call answered for one row: its entities and the types it gave them, a
-    sentinel, or a parse failure. A parse failure is always a value's own call: a batched
-    answer with no array for a value sends it alone."""
+    sentinel, or a parse failure. A parse failure is always the names-alone call of a value
+    sent alone: a batched or typed answer with no array for a value asks again."""
     types: dict[str, str] = {}
     if named is None:
         # Parse failure, NOT "no entities": leave the row for another attempt (see
@@ -953,11 +960,11 @@ async def run_pass(
                 to_extract.append(r)
 
         groups = await _call_groups(to_extract, int(settings.entity_extract_call_rows))
-        typing = await _typing(groups) if groups else {}
-        await _run_calls(groups, stop_at, cut_at, result, updates, typing)
+        snapshots = await _snapshots(groups) if groups else {}
+        await _run_calls(groups, stop_at, cut_at, result, updates, snapshots)
         if updates:
             result.rows_written = await memory_repo.apply_entities_batch(
-                updates, type_rows=await _type_rows(updates, typing) if typing else ()
+                updates, type_rows=await _type_rows(updates, snapshots) if snapshots else ()
             )
         # Self-heal the mirror: a pass that finds nothing new to extract is
         # still the right moment to close the divergence the gauge reports —

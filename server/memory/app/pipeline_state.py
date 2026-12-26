@@ -6,10 +6,12 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.identity.domain.ontology_notes import Note
-from server.identity.domain.ontology_offer import NO_OFFER, Offer
+
+if TYPE_CHECKING:
+    from server.identity.domain.ontology_layers import OntologySnapshot
 
 
 @dataclass
@@ -69,9 +71,10 @@ class WorkflowState:
     # {name, description, summary}. The extractor sees these so emitted
     # tags anchor to the registered taxonomy instead of inventing synonyms.
     namespace_categories: list[dict[str, str]] = field(default_factory=list)
-    # The namespace's accepted entity types and verbs the extraction prompt offers this
-    # input (`ontology_offer.offer`).
-    offer: Offer = NO_OFFER
+    # The namespace's ontology, from which each extraction call is offered the entity types
+    # and verbs its own messages name (`pipeline._offer_blocks`). None: unread, or a session
+    # capture, whose prompt takes none.
+    ontology: OntologySnapshot | None = None
 
     # Populated by llm_extract step
     extracted_facts: list[dict[str, Any]] = field(default_factory=list)

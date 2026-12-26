@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
@@ -20,6 +21,7 @@ from server.identity.domain.ontology_offer import OfferedType
 from server.memory import store as memory_repo
 from server.memory.store import entity_type_rows
 from server.memory.workers import entity_extractor as ee
+from server.settings.budgets import llm_max_tokens
 from tests.unit.test_ontology_layers import _row as _term
 from tests.unit.test_workers_poll_the_work import _CH, _item, _mem_row, sha256_value
 
@@ -59,18 +61,29 @@ def _row(i: int, value: str, namespace: str = TYPED) -> dict[str, Any]:
 
 
 class _Model:
-    """Answers each value with `answers[value]`, in a batched call or a call of its own."""
+    """Answers each value with `answers[value]`, in a batched call or a call of its own; a
+    typed call answers a value in `garbled` with an entity that has no name, which does
+    not parse."""
 
-    def __init__(self, answers: dict[str, list[Any]]) -> None:
+    def __init__(self, answers: dict[str, list[Any]], garbled: frozenset[str]) -> None:
         self.answers = answers
+        self.garbled = garbled
         self.calls: list[tuple[str, str]] = []
+        self.max_tokens: list[int] = []
 
     async def complete(self, system: str, user: str, **kw: Any) -> Any:
         self.calls.append((system, user))
+        self.max_tokens.append(kw["max_tokens"])
         if ee._EXTRACT_PROMPT in system:
             text = json.dumps(self.answers[user])
         else:
-            text = json.dumps({i: self.answers[v] for i, v in json.loads(user).items()})
+            typed = ee._BATCH_PROMPT_TYPED in system
+            text = json.dumps(
+                {
+                    i: [{"type": "team"}] if typed and v in self.garbled else self.answers[v]
+                    for i, v in json.loads(user).items()
+                }
+            )
         return type("Out", (), {"text": text})()
 
 
@@ -119,14 +132,21 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return state
 
 
-def _model(monkeypatch: pytest.MonkeyPatch, answers: dict[str, list[Any]]) -> _Model:
-    model = _Model(answers)
+def _model(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, list[Any]], garbled: Iterable[str] = ()
+) -> _Model:
+    model = _Model(answers, frozenset(garbled))
     monkeypatch.setattr("server.llm.client.get_llm_client", lambda: model)
     return model
 
 
 def _typed(state: dict[str, Any]) -> list[tuple[str, str, str]]:
     return [(t["memory_key"], t["entity"], t["entity_type"]) for t in state["type_rows"]]
+
+
+def _listed(system: str) -> list[str]:
+    """The names of the types a typed call's prompt lists."""
+    return system.split("The entity types:\n")[1].split()[1::2]
 
 
 def test_a_namespace_without_types_keeps_its_prompts_byte_for_byte() -> None:
@@ -270,7 +290,47 @@ async def test_a_value_sent_alone_in_a_typed_namespace_is_asked_for_types(
     await ee.run_pass()
     [(system, user)] = model.calls
     assert ee._BATCH_PROMPT_TYPED in system and json.loads(user) == {"1": value}
+    assert model.max_tokens == [llm_max_tokens("entity_extract_typed")]
     assert _typed(wired) == [("k1", "web-01", "database")]
+
+
+@pytest.mark.asyncio
+async def test_a_typed_answer_that_does_not_parse_is_asked_again_for_names_alone(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+) -> None:
+    value = "Alice runs web-01."
+    wired["rows"] = [_row(1, value)]
+    model = _model(monkeypatch, {value: ["alice", "web-01"]}, garbled=[value])
+    result = await ee.run_pass()
+    (typed, _), (untyped, user) = model.calls
+    assert ee._BATCH_PROMPT_TYPED in typed and ee._EXTRACT_PROMPT in untyped and user == value
+    assert model.max_tokens == [
+        llm_max_tokens("entity_extract_typed"),
+        llm_max_tokens("entity_extract"),
+    ]
+    # the entities stand, untyped, and no parse failure counts toward the row's poisoning
+    assert wired["applied"][0]["entities"] == ["alice", "web-01"]
+    assert wired["type_rows"] == [] and result.parse_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_a_value_sent_alone_is_offered_the_types_it_names(
+    monkeypatch: pytest.MonkeyPatch, wired: dict[str, Any]
+) -> None:
+    wired["vocabulary"][TYPED] = [_type(f"type_{i:02}") for i in range(25)]
+    crowded = " ".join(f"type_{i:02}" for i in range(4, 24))  # 20 types: the whole offer
+    alone = "type_24 keeps the ledger."
+    wired["rows"] = [_row(1, crowded), _row(2, alone)]
+    model = _model(monkeypatch, {crowded: [], alone: ["ledger"]}, garbled=[alone])
+    await ee.run_pass()
+    (batch, both), (by_itself, one), (untyped, user) = model.calls
+    assert json.loads(both) == {"1": crowded, "2": alone} and "type_24" not in _listed(batch)
+    assert json.loads(one) == {"1": alone} and _listed(by_itself)[0] == "type_24"
+    assert ee._EXTRACT_PROMPT in untyped and user == alone
+    assert {a["memory_key"]: a["entities"] for a in wired["applied"]} == {
+        "k1": [ee._NONE_SENTINEL],
+        "k2": ["ledger"],
+    }
 
 
 @pytest.mark.asyncio
@@ -286,8 +346,8 @@ async def test_past_the_offer_a_call_lists_the_types_its_values_name_and_stores_
     )
     await ee.run_pass()
     [(system, _user)] = model.calls
-    listed = system.split("The entity types:\n")[1].split()
-    assert listed[:2] == ["-", "type_24"] and "type_23" not in listed
+    listed = _listed(system)
+    assert listed[0] == "type_24" and "type_23" not in listed
     # a type the call did not list is stored too: the namespace accepts it
     assert _typed(wired) == [("k1", "ledger", "type_23"), ("k1", "order", "type_24")]
 

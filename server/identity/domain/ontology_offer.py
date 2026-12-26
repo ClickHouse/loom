@@ -9,7 +9,9 @@ whose name or alias the input names, in the order it names them, then the parent
 those, then the rest by name; the verbs the same way, without the parent step. A name is
 found as delivery finds one (`vocabulary_match.Matcher` over `vocabulary_fold`), but
 without the common-word guard: the guard keeps a common word from delivering a term's
-notes, while here a match only moves a term up the list.
+notes, while here a match only moves a term up the list. Types and verbs are matched apart:
+the longest key wins a span, so in one matcher a verb such as `customer_of` would hide the
+type `customer` in "a customer of Globex".
 
 Pure. `ontology_layers.derive` builds each snapshot's `Offerable`; `offer` reads it.
 """
@@ -22,7 +24,7 @@ from functools import cached_property
 from typing import TYPE_CHECKING, Final, NamedTuple
 
 from server.identity.domain.vocabulary_fold import fold_tokens
-from server.identity.domain.vocabulary_match import Matcher, MatchKey, match_text
+from server.identity.domain.vocabulary_match import Matcher, MatchKey, match_text, words
 
 if TYPE_CHECKING:
     from server.identity.domain.ontology_layers import OntologySnapshot
@@ -48,27 +50,42 @@ class Offerable:
 
     types: tuple[OfferedType, ...]
     verbs: tuple[str, ...]
-    # every alias of each type, then of each verb, aligned with `types` + `verbs`
-    all_aliases: tuple[tuple[str, ...], ...]
+    # every alias of each type, aligned with `types`, and of each verb, with `verbs`
+    type_aliases: tuple[tuple[str, ...], ...]
+    verb_aliases: tuple[tuple[str, ...], ...]
+
+    def per_input(self, cap: int = OFFERED_ONTOLOGY_NAMES) -> bool:
+        """Whether an input's offer is its own, which reads its text: past `cap` types or
+        verbs, with a type to offer."""
+        return bool(self.types) and (len(self.types) > cap or len(self.verbs) > cap)
+
+    # Each matcher is built on the first offer past the cap, so a namespace whose terms all
+    # fit never folds a spelling for it.
+    @cached_property
+    def type_matcher(self) -> Matcher:
+        """The match keys of every type's name and aliases, entry `i` being `types[i]`."""
+        return _matcher((t.name for t in self.types), self.type_aliases)
 
     @cached_property
-    def matcher(self) -> Matcher:
-        """The match keys of every name and alias, entry `i` being `types[i]`, then
-        `verbs[i - len(types)]`. Built on the first offer past the cap, so a namespace
-        whose terms all fit never folds a spelling for it."""
-        names = [*(t.name for t in self.types), *self.verbs]
-        keys: list[MatchKey] = []
-        for i, (name, aliases) in enumerate(zip(names, self.all_aliases, strict=True)):
-            folds: dict[tuple[str, ...], str] = {}
-            for spelling, alias in ((name, ""), *((a, a) for a in aliases)):
-                if tokens := fold_tokens(spelling):
-                    folds.setdefault(tokens, alias)
-            keys.extend(MatchKey(tokens, False, i, alias) for tokens, alias in folds.items())
-        return Matcher(keys)
+    def verb_matcher(self) -> Matcher:
+        """The match keys of every verb's name and aliases, entry `i` being `verbs[i]`."""
+        return _matcher(self.verbs, self.verb_aliases)
 
     @cached_property
     def by_name(self) -> Mapping[str, OfferedType]:
         return {t.name: t for t in self.types}
+
+
+def _matcher(names: Iterable[str], aliases: Sequence[tuple[str, ...]]) -> Matcher:
+    """The match keys of each name and its aliases, entry `i` being the `i`th name."""
+    keys: list[MatchKey] = []
+    for i, (name, spellings) in enumerate(zip(names, aliases, strict=True)):
+        folds: dict[tuple[str, ...], str] = {}
+        for spelling, alias in ((name, ""), *((a, a) for a in spellings)):
+            if tokens := fold_tokens(spelling):
+                folds.setdefault(tokens, alias)
+        keys.extend(MatchKey(tokens, False, i, alias) for tokens, alias in folds.items())
+    return Matcher(keys)
 
 
 class Offer(NamedTuple):
@@ -81,7 +98,7 @@ class Offer(NamedTuple):
     per_input: bool = False
 
 
-NOTHING: Final = Offerable((), (), ())
+NOTHING: Final = Offerable((), (), (), ())
 NO_OFFER: Final = Offer((), ())
 
 
@@ -99,7 +116,8 @@ def build(
             for name, description, aliases, parent in typed
         ),
         verbs=tuple(name for name, _ in named),
-        all_aliases=(*(tuple(t[2]) for t in typed), *(tuple(v[1]) for v in named)),
+        type_aliases=tuple(tuple(aliases) for _, _, aliases, _ in typed),
+        verb_aliases=tuple(tuple(aliases) for _, aliases in named),
     )
 
 
@@ -109,18 +127,11 @@ def offer(snap: OntologySnapshot, text: str, cap: int = OFFERED_ONTOLOGY_NAMES) 
     without an accepted type: the prompt takes no block without one. O(len(text)) past the
     cap, reading the text up to `MATCH_TEXT_CHARS`."""
     able = snap.offerable
-    if not able.types:
-        return NO_OFFER
-    if len(able.types) <= cap and len(able.verbs) <= cap:
-        return Offer(able.types, able.verbs)
-    count = len(able.types)
-    named_types: list[str] = []
-    named_verbs: list[str] = []
-    for m in able.matcher.scan(match_text(text)).found:  # in text order
-        if m.entry < count:
-            named_types.append(able.types[m.entry].name)
-        else:
-            named_verbs.append(able.verbs[m.entry - count])
+    if not able.per_input(cap):
+        return Offer(able.types, able.verbs) if able.types else NO_OFFER
+    ws = words(match_text(text))  # folded once for both matchers; matches in text order
+    named_types = [able.types[m.entry].name for m in able.type_matcher.scan_words(ws).found]
+    named_verbs = [able.verbs[m.entry] for m in able.verb_matcher.scan_words(ws).found]
     # The named types' parent types follow them, each type's nearest first.
     above = [p for name in named_types for p in snap.types.chain(name)[1:]]
     first = list(dict.fromkeys([*named_types, *above]))[:cap]

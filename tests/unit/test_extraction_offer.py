@@ -5,11 +5,13 @@ rest by name, in a block that ends the user prompt."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
 import pytest
 
+from server.identity.app.vocabulary import extraction_offer
 from server.identity.domain import ontology_layers as layers
 from server.identity.domain.ontology_offer import NO_OFFER, Offer, OfferedType, offer
 from server.memory.app import pipeline
@@ -22,6 +24,7 @@ from server.memory.app.extract.prompts import (
 )
 from server.memory.app.extract.sweep import _coverage_sweep
 from server.memory.app.pipeline_state import WorkflowState
+from server.memory.domain.topic_segment import Segment
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.llm_fake import ScriptedLLM
 from tests.unit.test_coverage_sweep import FIRST, MSGS, _Client
@@ -113,6 +116,12 @@ def test_past_the_cap_the_named_verbs_come_first_by_name_or_alias() -> None:
     assert _names(got.types) == ["service"] and got.per_input
 
 
+def test_a_verb_whose_words_start_with_a_types_name_hides_no_type() -> None:
+    snap = _snap(*_types(24), _type("customer"), _row("customer_of", "accepted"))
+    got = offer(snap, "Acme became a customer of Globex.")
+    assert _names(got.types)[0] == "customer" and got.verbs == ("customer_of",)
+
+
 def test_every_alias_matches_and_the_first_three_are_shown() -> None:
     aliases = ["pay", "billing", "checkout", "till"]
     snap = _snap(*_types(25, type_24={"aliases": aliases, "description": "Takes  money."}))
@@ -147,6 +156,29 @@ def test_the_input_is_read_up_to_the_match_limit() -> None:
     snap = _snap(*_types(25))
     got = offer(snap, "x " * 10_000 + "type_24")
     assert _names(got.types)[0] == "type_00"
+
+
+@pytest.mark.asyncio
+async def test_an_offer_reads_a_long_text_or_a_large_vocabulary_in_a_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    threaded: list[str] = []
+
+    async def to_thread(fn: Any, snap: layers.OntologySnapshot, text: str) -> Any:
+        threaded.append(text)
+        return fn(snap, text)
+
+    monkeypatch.setattr(asyncio, "to_thread", to_thread)
+    fits, past = _snap(*_types(3)), _snap(*_types(25))
+    long = "x " * 1_000 + "type_24"
+    # An offer that fits reads no text; a short one is matched on the loop.
+    assert await extraction_offer(fits, long) == offer(fits, long)
+    assert await extraction_offer(past, "type_24") == offer(past, "type_24")
+    assert threaded == []
+    assert await extraction_offer(past, long) == offer(past, long)
+    # A large vocabulary's first offer builds its matchers.
+    await extraction_offer(_snap(*_types(501)), "type_24")
+    assert threaded == [long, "type_24"]
 
 
 def test_past_the_cap_the_block_ends_the_user_prompt_and_the_system_prompt_is_shared() -> None:
@@ -192,30 +224,9 @@ def _offers(monkeypatch: pytest.MonkeyPatch, snap: layers.OntologySnapshot) -> N
     monkeypatch.setattr(namespace_ontology, "load_snapshot", load_snapshot)
 
 
-@pytest.mark.asyncio
-async def test_an_ingest_is_offered_the_types_its_messages_name(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _offers(monkeypatch, _snap(*_types(25)))
-    state = WorkflowState(
-        org="o",
-        namespace="n",
-        agent="a",
-        messages=[
-            {"role": "user", "content": "type_22 is down."},
-            {"role": "assistant", "content": "type_09 depends on it."},
-        ],
-    )
-    await pipeline._read_ontology(state)
-    assert _names(state.offer.types)[:2] == ["type_22", "type_09"] and state.offer.per_input
-
-
-@pytest.mark.asyncio
-async def test_past_the_cap_an_ingests_model_call_gets_the_block_after_the_messages(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _ingest(monkeypatch: pytest.MonkeyPatch, *contents: str) -> tuple[ScriptedLLM, WorkflowState]:
+    """An ingest of one user message per `contents`, its model calls answered with no fact."""
     RecordingCH(strict=False).install(monkeypatch)
-    _offers(monkeypatch, _snap(*_types(25)))
     llm = ScriptedLLM([json.dumps({"facts": []})], repeat_last=True)
     monkeypatch.setattr("server.memory.app.extract.extract._extractor_client", lambda **_: llm)
     state = WorkflowState(
@@ -223,12 +234,46 @@ async def test_past_the_cap_an_ingests_model_call_gets_the_block_after_the_messa
         namespace="n",
         agent="a",
         user_id="u",
-        messages=[{"role": "user", "content": "type_24 is down."}],
+        messages=[{"role": "user", "content": c} for c in contents],
         coverage_sweep=False,
         llm_cache=False,
     )
+    return llm, state
+
+
+@pytest.mark.asyncio
+async def test_each_segment_of_an_ingest_is_offered_the_types_its_messages_name(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snap = _snap(*_types(25))
+    _offers(monkeypatch, snap)
+    llm, state = _ingest(monkeypatch, "type_22 is down.", "type_09 is up.")
+
+    async def two(state: WorkflowState) -> list[Segment]:
+        return [Segment(idx=0, start=0, end=1, turns=1), Segment(idx=1, start=1, end=2, turns=1)]
+
+    monkeypatch.setattr(pipeline, "_plan_segments", two)
+    await pipeline._step_llm_extract(state, {})
+    firsts = []
+    for call in llm.calls:
+        # the second segment's prior turns hold the first's message: its own come after
+        own = call.user.split("current_messages")[1].split("\n")[1]
+        got = offer(snap, own)
+        assert call.user.endswith(entity_types_block(got.types, got.verbs))
+        firsts.append(got.types[0].name)
+    assert sorted(firsts) == ["type_09", "type_22"]
+
+
+@pytest.mark.asyncio
+async def test_past_the_cap_an_ingests_model_call_gets_the_block_after_the_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snap = _snap(*_types(25))
+    _offers(monkeypatch, snap)
+    llm, state = _ingest(monkeypatch, "type_24 is down.")
     await pipeline._step_llm_extract(state, {})
     call = llm.calls[0]
     assert _FIXED_LINE in call.system and "  - type_" not in call.system
-    assert call.user.endswith(entity_types_block(state.offer.types, state.offer.verbs))
+    got = offer(snap, "type_24 is down.")
+    assert call.user.endswith(entity_types_block(got.types, got.verbs))
     assert "  - type_24\n" in call.user
