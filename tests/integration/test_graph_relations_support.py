@@ -28,6 +28,7 @@ from tests.integration.same_key._rows import (
     NS,
     USER,
     _follow_retirement,
+    _legacy_namespace,
     _legacy_stated,
     _stated,
 )
@@ -460,6 +461,7 @@ async def test_a_deleted_source_is_reported_deleted_where_the_rule_does_not_yet_
     # links, or when its deleted source reads as active and its relation as current.
     from server.memory.app import graph_support
 
+    await _legacy_namespace(org)
     await _team(org)
     await _delete(org, "mentoring")
     assert await _listed(org) == {PAIRS_WITH}

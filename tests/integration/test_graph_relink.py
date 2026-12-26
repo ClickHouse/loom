@@ -67,14 +67,16 @@ class _Inserts:
         return getattr(self._ch, name)
 
     async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> Any:
-        self.rows[table] = self.rows.get(table, 0) + len(rows)
-        self.sizes.append(len(rows))
+        # A namespace's format, kept at a process's first link there, is no link row.
+        if table != "loom.graph_link_formats":
+            self.rows[table] = self.rows.get(table, 0) + len(rows)
+            self.sizes.append(len(rows))
         return await self._ch.insert(table, rows, **kw)
 
-    async def execute(self, sql: str, **kw: Any) -> Any:
+    async def execute(self, sql: str, *args: Any, **kw: Any) -> Any:
         if "INSERT INTO" in sql:
             self.rows["statements"] = self.rows.get("statements", 0) + 1
-        return await self._ch.execute(sql, **kw)
+        return await self._ch.execute(sql, *args, **kw)
 
 
 class _Reads:

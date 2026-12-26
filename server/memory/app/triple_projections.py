@@ -17,7 +17,7 @@ from server.identity.app import namespace_ontology
 from server.identity.app.namespace_ontology import relation_map_or_identity
 from server.identity.domain.ontology_notes import named_set
 from server.memory.api.models_bulk import MemoryBulkSetInput, _BulkSetResult
-from server.memory.app import entity_resolution, graph_holders
+from server.memory.app import entity_resolution, graph_holders, graph_support
 from server.memory.app.projection_errors import (
     ProjectionScope,
     bulk_projection_payload,
@@ -304,6 +304,7 @@ async def link_rows(input: Any, links: Sequence[tfr.RowLink], *, ch: Any) -> Non
     """Write `links`: each says its row holds its triple at the value it names. As a
     write's own links, synchronous, and a repeat is the same row."""
     if links:
+        await graph_support.claim(input.org, input.namespace, ch=ch)
         await ch.insert("loom.entity_triple_rows", [_link_row(input, link) for link in links])
 
 

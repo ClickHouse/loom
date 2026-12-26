@@ -81,6 +81,22 @@ async def namespaces_from(
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
 
 
+async def holds_links(ch: Any, *, org: str, namespace: str) -> bool:
+    """Whether the namespace holds a key link or a row link: the tables
+    `namespaces_from` reads, each by its sort key's (org, namespace) prefix."""
+    reads = " UNION ALL ".join(
+        f"""(SELECT 1 FROM {table}
+            WHERE org = {{org:String}} AND namespace = {{ns:String}} LIMIT 1)"""
+        for tables in (TRIPLES, PAIRS)
+        for table in (tables.keyed, tables.rowed)
+    )
+    rows = await ch.query_all(
+        f"SELECT 1 FROM ({reads}) LIMIT 1 SETTINGS select_sequential_consistency = 1",
+        params={"org": org, "ns": namespace},
+    )
+    return bool(rows)
+
+
 def past_sql(columns: Sequence[str]) -> str:
     """`columns` past `{after_0}`, `{after_1}`, ... in the tables' order, spelled as
     `a > x OR (a = x AND (...))` so the read starts at that place in the sort key."""

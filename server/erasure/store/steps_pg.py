@@ -4993,7 +4993,9 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "a random token and a start time per graph projection in flight; no content; "
         "deleted at the projection's end, or by the namespace's next begin once stale."
     ),
-    "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
+    "loom.graph_writes": (
+        "a graph-write counter, its last time and the graph link format per namespace; no content."
+    ),
     "loom.leases": "a lease's name, holder, nonce, fencing token and times; no content.",
     "loom.upstream_budgets": (
         "one upstream budget per org, credential id, upstream and method class: rates, "

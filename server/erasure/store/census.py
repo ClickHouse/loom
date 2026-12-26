@@ -1742,7 +1742,12 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.namespace_write_keys": "each namespace's last-write time as a Keeper key.",
     "loom.graph_projections": (
         "ids and start times of graph projections in flight and each namespace's last "
-        "graph-write time, as Keeper keys."
+        "graph-write time and graph link format, as Keeper keys."
+    ),
+    "loom.graph_link_formats": (
+        "each namespace's graph link format, a number, kept beside its graph links for a "
+        "restore or a switch of the memory authority; an org and a namespace name, no key, "
+        "value, agent or user."
     ),
     "loom.auth_attempts": "keyed hashes of sign-in identifiers and client addresses; 1-day TTL.",
     "loom.keyring_readers": "each process's host, pid and keyring refresh interval; 1-day TTL.",

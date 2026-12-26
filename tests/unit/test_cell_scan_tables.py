@@ -142,6 +142,7 @@ _DATA_TABLES = frozenset(
         "loom.erasure_reversals",
         "loom.events",
         "loom.extraction_policies",
+        "loom.graph_link_formats",
         "loom.graph_projections",
         "loom.idempotency",
         "loom.knowledge_catalog_index",

@@ -323,6 +323,27 @@ async def _legacy_stated(
     return row
 
 
+async def _legacy_namespace(org: str, namespace: str = NS) -> None:
+    """Record `namespace` as one that held links before its link format was recorded,
+    as a namespace written before links carried their row's key is: it reads as before
+    the sweep until a relink sweep has gone past it. Call it before the first write."""
+    from server.core.ch import get_client
+    from server.memory.store import graph_projections
+
+    ch = get_client()
+    connected_here = not ch.connected
+    if connected_here:
+        await ch.connect()
+    try:
+        recorded = await graph_projections.claim_link_format(
+            org, namespace, graph_projections.LEGACY, ch=ch
+        )
+    finally:
+        if connected_here:
+            await ch.disconnect()
+    assert recorded == graph_projections.LEGACY
+
+
 async def _link_inferred(ch: Any, org: str, row: dict[str, Any], triple: tuple) -> None:
     """Link `row` to `triple` as a follow links a successor to its winner."""
     from server.memory.app.projections import triple_row_link

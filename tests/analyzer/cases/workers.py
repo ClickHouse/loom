@@ -801,7 +801,8 @@ def _relink_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The relink pass's statements: the namespaces holding links, a slice of row links
+    """The relink pass's statements: the namespaces holding links, whether one namespace
+    holds any (the write path's link format claim), a slice of row links
     with the count of those without their row's key (a leg's first slice, a later one,
     and the same rows read again), the insert that keys a slice, a page of key links
     with the rows that lack a link (the first page, one after a key link and one inside
@@ -821,6 +822,7 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     row = "7f4d7a5e-3a0e-4c53-9c0c-1f6d2b9d2a11"
     since = datetime(2031, 5, 1)
     await store.namespaces_from(ch, org="", namespace="", limit=10)
+    await store.holds_links(ch, **scope)
     for tables, key in (
         (store.TRIPLES, ("alice", "know", "bob", "k1")),
         (store.PAIRS, ("alice", "bob", "k1")),

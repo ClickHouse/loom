@@ -5,33 +5,44 @@ process, in the store of the deployment's authority.
 authority: a projection is a row keyed by a random token, deleted at its end whatever its
 begin answered, and a namespace's writes raise its `generation` by one, stamped by the
 Postgres clock (docs/architecture/rolling-upgrades.md, "The entity graph's marks in
-Postgres").
+Postgres"); its link format is the row's `link_format`, set once.
 
 `loom.graph_projections` (`KeeperLayout`) under the ClickHouse authority: every stamp is
 the ClickHouse server's clock (`now64(3)`), so no Loom host's clock decides when a walk
 is stale or when a row goes stale. The table is a KeeperMap: a projection holds one of
 `SLOTS` keys of its namespace, claimed by a strict INSERT and deleted at its end, or left
 to go stale when its begin is uncertain; one more key holds the namespace's last graph
-write, raised by a version-checked UPDATE. A walk reads only its namespace's keys, by
+write, raised by a version-checked UPDATE, and one its link format, claimed once by a
+strict INSERT. A walk reads only its namespace's keys, by
 primary key, from the one Keeper every replica shares (read-after-write across replicas
 needs the Keeper's `quorum_reads`: docs/architecture/clickhouse.md).
+
+No backup holds a KeeperMap, and a switch of the memory authority copies no
+`loom.graph_writes` row, so under both authorities the link format is also kept in
+`loom.graph_link_formats`, beside the links it describes, and a namespace with no format
+recorded is claimed again at the format kept there. That copy is written by a quorum
+insert, one at a time, and read sequentially, so a replica that is behind the one that
+stored it answers with the copy or refuses the read, and never with no format.
 """
 
 from __future__ import annotations
 
 import asyncio
 import random
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import ch_errors, pg
+from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.datetimes import as_aware_utc
 from server.core.leases import key_exists, lost_race
 from server.core.repo_base import _CHClient, _default_client
 
 TABLE = "loom.graph_projections"
+FORMATS = "loom.graph_link_formats"
 
 # Projections of one namespace recorded at once; one whose begin claims no slot is
 # not waited on by walks of other processes.
@@ -39,6 +50,13 @@ SLOTS = 32
 # Tries of a version-checked raise that loses to a concurrent one.
 _RAISE_TRIES = 8
 _SEP = "\x1f"
+
+# A namespace's link format: the format every row link of it has had since its first
+# one, or `LEGACY` when it held links before its format was recorded. `LINK_FORMAT` is
+# links that carry their row's sort key (`191_graph_link_row_key.sql`); a later format
+# takes the next number, and a namespace recorded at an older one reads as `LEGACY`.
+LINK_FORMAT = 1
+LEGACY = 0
 
 
 @dataclass(frozen=True)
@@ -106,6 +124,30 @@ class KeeperLayout:
     @staticmethod
     def _write_key(org: str, namespace: str) -> str:
         return f"{org}{_SEP}{namespace}{_SEP}w"
+
+    @staticmethod
+    def _format_key(org: str, namespace: str) -> str:
+        return f"{org}{_SEP}{namespace}{_SEP}f"
+
+    # The link format is stored one up in `finished`: a key at 0 is a projection in
+    # flight, which the stale-slot sweep deletes (`leases`).
+    _FORMAT = f"SELECT finished FROM {TABLE} WHERE token = {{token:String}}"
+
+    async def link_format(self, ch: _CHClient, org: str, namespace: str) -> int | None:
+        row = await ch.query_one(self._FORMAT, {"token": self._format_key(org, namespace)})
+        return int(row["finished"]) - 1 if row else None
+
+    async def claim_link_format(self, ch: _CHClient, org: str, namespace: str, value: int) -> int:
+        """A strict insert: of two claims the first wins, and the other reads its value.
+        A winner's value this read does not find raises: no claim answers a format the
+        store does not hold."""
+        key = self._format_key(org, namespace)
+        if await self._insert(ch, org, namespace, key, finished=value + 1):
+            return value
+        found = await self.link_format(ch, org, namespace)
+        if found is None:
+            raise LookupError(f"the link format claimed for {org}/{namespace} is not readable")
+        return found
 
     async def _read(self, ch: _CHClient, org: str, namespace: str) -> tuple[datetime, list[Any]]:
         keys = [self._slot(org, namespace, i) for i in range(SLOTS)]
@@ -274,7 +316,8 @@ class PostgresLayout:
             written_at = greatest(w.written_at, clock_timestamp())
     """
     _SNAPSHOT = """
-        SELECT clock_timestamp() AS now, w.generation, w.written_at,
+        SELECT clock_timestamp() AS now, w.generation,
+               CASE WHEN w.generation > 0 THEN w.written_at END AS written_at,
                ARRAY(
                    SELECT i.token::text FROM loom.graph_inflight i
                    WHERE i.org = $1 AND i.namespace = $2
@@ -301,6 +344,25 @@ class PostgresLayout:
         unique = sorted(set(keys))  # ON CONFLICT cannot update one row twice
         if unique:
             await pg.execute(self._NOTE, [o for o, _ in unique], [n for _, n in unique])
+
+    _FORMAT = "SELECT link_format FROM loom.graph_writes WHERE org = $1 AND namespace = $2"
+    # A namespace with no write yet gets its row at generation 0, which a snapshot reads
+    # as before its first write; the write that claimed raises it.
+    _CLAIM_FORMAT = """
+        INSERT INTO loom.graph_writes AS w (org, namespace, generation, written_at, link_format)
+        VALUES ($1, $2, 0, clock_timestamp(), $3)
+        ON CONFLICT (org, namespace) DO UPDATE
+        SET link_format = coalesce(w.link_format, EXCLUDED.link_format)
+        RETURNING link_format
+    """
+
+    async def link_format(self, org: str, namespace: str) -> int | None:
+        row = await pg.fetchrow(self._FORMAT, org, namespace)
+        return None if row is None or row["link_format"] is None else int(row["link_format"])
+
+    async def claim_link_format(self, org: str, namespace: str, value: int) -> int:
+        row = await pg.fetchrow(self._CLAIM_FORMAT, org, namespace, value)
+        return int(row["link_format"])
 
     async def snapshot(self, org: str, namespace: str, *, stale_s: float) -> Snapshot:
         row = await pg.fetchrow(self._SNAPSHOT, org, namespace, float(stale_s))
@@ -360,6 +422,109 @@ async def snapshot(
     if pg.enabled():
         return await _pg_layout.snapshot(org, namespace, stale_s=stale_s)
     return await _layout.snapshot(ch or _default_client(), org, namespace, stale_s=stale_s)
+
+
+# The copy of a namespace's format beside its links, in ClickHouse under both authorities.
+# Read sequentially: the replica that reads may be behind the one that kept the format,
+# and the copy's insert is a quorum insert, which such a read sees on every replica or
+# is refused (docs/architecture/clickhouse.md, "What sequential consistency covers").
+_KEPT = (
+    f"SELECT format FROM {FORMATS} WHERE org = {{org:String}} AND namespace = {{ns:String}} "
+    "ORDER BY format LIMIT 1 SETTINGS select_sequential_consistency = 1"
+)
+# The copy's insert refused, before it wrote anything, because another quorum insert into
+# the table still waits for its replicas: 286 UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE.
+_QUORUM_BUSY_CODE = 286
+# A sequential read refused on a replica that lacks a part a quorum wrote:
+# 289 REPLICA_IS_NOT_IN_QUORUM.
+_NOT_IN_QUORUM_CODE = 289
+# not a setting: how long a copy's insert is sent again while the table's quorum is busy
+# with another namespace's copy, before the caller's write fails with no link written
+_KEEP_WAIT_S = 3.0
+# not a setting: the pause before the first resend, doubled up to the second, jittered
+_BUSY_PAUSE_S = (0.005, 0.05)
+
+
+async def _kept(ch: _CHClient, org: str, namespace: str) -> int | None:
+    row = await ch.query_one(_KEPT, {"org": org, "ns": namespace})
+    return int(row["format"]) if row else None
+
+
+async def link_format(org: str, namespace: str, *, ch: _CHClient | None = None) -> int | None:
+    """The namespace's recorded link format (`LINK_FORMAT`, `LEGACY`), None for none.
+
+    With none recorded under the serving authority, the format kept beside the links:
+    a restore into an empty Keeper and a switch of the memory authority leave the links
+    and that copy, and not the authority's record. The record is then claimed again at
+    the kept format, so the namespace keeps the format it had. The copy is read
+    sequentially, for a reader and for a claim alike: a replica that does not hold a copy
+    another replica acknowledged refuses the read, which raises here, so a copy that is
+    stored never reads as no format."""
+    client = ch or _default_client()
+    if pg.enabled():
+        found = await _pg_layout.link_format(org, namespace)
+    else:
+        found = await _layout.link_format(client, org, namespace)
+    if found is not None:
+        return found
+    kept = await _kept(client, org, namespace)
+    if kept is None:
+        return None
+    return await claim_link_format(org, namespace, kept, ch=client)
+
+
+async def claim_link_format(
+    org: str, namespace: str, value: int, *, ch: _CHClient | None = None
+) -> int:
+    """Record `value` as the namespace's link format unless one is recorded: the one
+    recorded, which every claim of the namespace answers alike."""
+    if pg.enabled():
+        return await _pg_layout.claim_link_format(org, namespace, value)
+    return await _layout.claim_link_format(ch or _default_client(), org, namespace, value)
+
+
+async def keep_link_format(
+    org: str, namespace: str, value: int, *, ch: _CHClient | None = None
+) -> None:
+    """Store the namespace's recorded format beside its links, under both authorities.
+    A majority of the table's replicas hold the row before this returns, and so before the
+    caller's first link: a backup that holds a link of this build, and a deployment that
+    switches its memory authority, hold the format the link was written under, and a
+    sequential read on any replica finds it.
+
+    A format already stored there is not stored again, so a namespace takes one insert,
+    not one for each process that writes to it. The table takes one quorum insert at a
+    time: one refused while another namespace's is open is sent again after a short
+    jittered pause, for `_KEEP_WAIT_S`. Any other failure, and a table still busy then,
+    raises, and the caller writes no link.
+
+    A read this replica refuses because it lacks a part a quorum wrote does not stop the
+    insert: the insert is refused too while the replica is behind, and when the part is
+    gone from every replica (its rows were deleted, which Loom never does) only a new
+    quorum insert makes the table readable again."""
+    client = ch or _default_client()
+    try:
+        if await _kept(client, org, namespace) == value:
+            return
+    except Exception as e:
+        if ch_errors.error_code(e) != _NOT_IN_QUORUM_CODE:
+            raise
+    deadline = time.monotonic() + _KEEP_WAIT_S
+    pause, longest = _BUSY_PAUSE_S
+    while True:
+        try:
+            await client.insert(
+                FORMATS,
+                [{"org": org, "namespace": namespace, "format": value}],
+                settings=sequential_quorum_insert_settings(),
+            )
+            return
+        except Exception as e:
+            wait = pause * random.uniform(0.5, 1.5)
+            if ch_errors.error_code(e) != _QUORUM_BUSY_CODE or time.monotonic() + wait > deadline:
+                raise
+        await asyncio.sleep(wait)
+        pause = min(pause * 2, longest)
 
 
 def _reset_for_tests() -> None:

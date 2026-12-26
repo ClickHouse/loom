@@ -69,6 +69,9 @@ _OUTSIDE: dict[str, frozenset[str]] = {
             "loom.vector_centroids",
         }
     ),
+    "the link format of a namespace's graph links, which the export leaves out with the "
+    "links: the target records it again at its first graph write into the namespace, "
+    "before the first link its projections build": frozenset({"loom.graph_link_formats"}),
     "the entity graph and the alias map, which the target's resolver and projections build "
     "again from the memories it holds; a relation comes back as its writer states it again, "
     "and the manifest counts each by its links to the rows that state it": frozenset(

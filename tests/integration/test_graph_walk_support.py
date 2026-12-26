@@ -24,6 +24,7 @@ from server.memory.domain.graph_relink import Cursor
 from server.operations.base import Role
 from tests.integration._memory import retire_reversibly
 from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration.same_key._rows import _legacy_namespace
 
 NS = "walk-support"
 ROTA, DESK = ["alice", "dev"], ["alice", "erin"]
@@ -627,6 +628,7 @@ async def test_a_namespace_the_backfill_has_not_reached_walks_as_before(org, swe
     # Fails when a namespace whose older values are not linked yet is read by row links.
     from server.memory.app import graph_support
 
+    await _legacy_namespace(org, NS)
     await _set(org, "pairing", "Alice pairs with Bob on reviews", ["alice", "bob"])
     await _set(org, "mentoring", "Alice mentors Cara every Friday", ["alice", "cara"])
     await _delete(org, "mentoring")

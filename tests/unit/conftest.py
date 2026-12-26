@@ -2441,25 +2441,40 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
 def _no_relink_cursor(request: pytest.FixtureRequest) -> Iterator[None]:
     """A graph read (`facts.list`, `facts.related`, a walk, a path over pairs) reads the
     relink worker's cursor to learn whether a sweep that keys links has gone past its
-    namespace (`server/memory/app/graph_support.py`), and fails when the read does. The
-    unit fakes hold no status row, so here no sweep has gone past any namespace and the
-    read serves every open pair and relation, unless a test is marked `relink_cursor`
-    and answers the read."""
+    namespace, or its recorded link format (`server/memory/app/graph_support.py`), and
+    fails when the read does. The unit fakes hold no status row and no format, so here no
+    sweep has gone past any namespace and the read serves every open pair and relation,
+    unless a test is marked `relink_cursor` and answers the cursor read; a namespace then
+    has no format recorded unless the test records one. Unmarked, a write records none
+    (`graph_support.claim`)."""
     from server.memory.app import graph_support
+    from server.memory.store import graph_projections
 
     if request.node.get_closest_marker("relink_cursor"):
+
+        async def _unrecorded(org: str, namespace: str, **_: Any) -> None:
+            return None
+
+        link_format = graph_projections.link_format
+        graph_projections.link_format = _unrecorded  # type: ignore[assignment]
         graph_support.forget()
         yield
         graph_support.forget()
+        graph_projections.link_format = link_format  # type: ignore[assignment]
         return
 
     async def _before_the_sweep(org: str, namespace: str) -> bool:
         return False
 
-    original = graph_support.applies
+    async def _no_claim(org: str, namespace: str, **_: Any) -> None:
+        return None
+
+    original, claim = graph_support.applies, graph_support.claim
     graph_support.applies = _before_the_sweep  # type: ignore[assignment]
+    graph_support.claim = _no_claim  # type: ignore[assignment]
     yield
     graph_support.applies = original  # type: ignore[assignment]
+    graph_support.claim = claim  # type: ignore[assignment]
 
 
 @pytest.fixture

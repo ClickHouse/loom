@@ -9,6 +9,7 @@ from loom import Agent
 
 from tests.integration._eventually import eventually
 from tests.integration._resources import minted_identity
+from tests.integration.same_key._rows import _legacy_namespace
 
 
 async def _write(agent: Agent, key: str, value: str, *, session: str = "first") -> None:
@@ -47,6 +48,7 @@ async def test_deleted_source_status_respects_live_rows_and_scope(
     control_plane_url: str, mint_test_token, live_neighbor: str
 ) -> None:
     identity = minted_identity(mint_test_token, "facts-source-status")
+    await _legacy_namespace(identity["org"], identity["namespace"])
     other = (
         minted_identity(mint_test_token, "facts-source-other")
         if live_neighbor == "org"

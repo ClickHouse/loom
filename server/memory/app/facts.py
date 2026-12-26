@@ -1021,9 +1021,10 @@ async def served_types(
 async def _needs_support(org: str, namespace: str) -> bool:
     """Whether a graph read serves a pair or a relation only while a row stands behind
     it (`store.graph_support`): once a sweep of the relink pass that keys the
-    namespace's links has gone past it. Before that the namespace reads every open
-    fact. Raises when the pass's cursor cannot be read: the read fails, as on any
-    failed statement."""
+    namespace's links has gone past it, or from its first link when that was keyed
+    (`graph_support.born_keyed`). Before that the namespace reads every open fact.
+    Raises when the pass's cursor or the namespace's link format cannot be read: the
+    read fails, as on any failed statement."""
     from server.memory.app import graph_support
 
     return await graph_support.applies(org, namespace)

@@ -215,6 +215,12 @@ EXEMPT: dict[str, str] = {
     # transient
     "loom.agent_run_claims": _TRANSIENT,
     "loom.graph_projections": _TRANSIENT,
+    # A reused name keeps its format: one recorded as keyed holds keyed links only, and
+    # one recorded as legacy waits for the relink sweep, as a name with no format does.
+    "loom.graph_link_formats": (
+        "the link format of the name's graph links, which the check reads; a number, "
+        "valid for the links a later owner of the name writes"
+    ),
     # configuration
     "loom.blacklist": _CONFIG,
     "loom.categories": _CONFIG,

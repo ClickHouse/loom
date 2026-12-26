@@ -22026,6 +22026,53 @@ in ClickHouse as before.
      `tests/unit/test_decision_strata_draw.py` checks the gate; the mixed-version gate
      does not.
 
+905. **A namespace's graph link format** (`175_graph_writes_link_format.sql` under the
+     Postgres authority; one more key per namespace in `loom.graph_projections` under the
+     ClickHouse authority; `452_graph_link_formats.sql` under both): before its first key link or row
+     link into a namespace, N records the namespace's link format once, `LINK_FORMAT`
+     when it holds no key link or row link yet and `LEGACY` when it does
+     (`server/memory/app/graph_support.py`); a claim that fails fails the projection
+     before it writes a link, so a namespace with no format recorded holds no link N
+     wrote, and the projection's replay claims again. N's graph reads gated by rules 126 and
+     199 test a namespace at `LINK_FORMAT` against its rows before a `graph_relink`
+     sweep has gone past it. The premise is that no build writing a link without its
+     row's sort key serves beside N: keyed links come with rule 199's migration, which
+     no 1.4 build carries, and the first release after 1.4 is a full stop. N-1 never
+     reads the key or the column, writes keyed links, and reads a namespace as before
+     the sweep until the sweep has gone past it, as it did; a namespace N-1 wrote first
+     during a rollout holds links when N claims it, so it is `LEGACY` and waits for the
+     sweep. The KeeperMap key stores the format one up in `finished`, so the sweep of
+     stale projection slots, which deletes keys at 0, leaves it. No backup holds the
+     KeeperMap, and a switch of the memory authority copies no `loom.graph_writes` row,
+     so under both authorities the recorded format is also stored in
+     `loom.graph_link_formats` before a process's first link into a namespace, and a read that
+     finds no format recorded claims it again at the format stored there: after a
+     restore into an empty Keeper or a switch of the authority a namespace keeps its
+     format. That row is written by a quorum insert, one at a time
+     (`sequential_quorum_insert_settings`), unless a sequential read finds it stored, and
+     both the graph read and the claim read it sequentially: a replica behind the one
+     that stored it answers with the row or refuses the read, which fails the graph read
+     or the projection, and never answers that no format is stored, which the next write
+     would record as `LEGACY` for good. An insert no majority acknowledged fails the
+     projection before its first link, and one refused while another namespace's is open
+     is sent again for three seconds first. N reads a namespace with no format
+     recorded again at every graph read, so it follows the format another replica's
+     first write recorded. Under the Postgres
+     authority the claim inserts the namespace's `loom.graph_writes` row at generation
+     0 when it has none, which a walk reads as before the namespace's first write (a
+     snapshot reads no write time from a row at generation 0), and sets `link_format`
+     only where it is NULL. A format N does not know reads as
+     `LEGACY`. A rollback leaves the key, the table and the column: N-1 ignores them.
+     `tests/integration/test_graph_born_keyed.py` checks the reads, the race of two
+     first writes, a reader beside another replica's first write, a namespace whose
+     key is gone (a namespace with no Postgres format, a replica behind the stored
+     format and a refused quorum insert are checked in
+     `tests/unit/test_graph_projections_layouts.py`, and two real replicas, one of which
+     cannot fetch the format, in `tests/integration/test_graph_link_format_replicas.py`) and that a relink pass finds nothing to link or key in a namespace N
+     recorded at `LINK_FORMAT`, `tests/unit/test_graph_projections_layouts.py` each
+     authority's statements, and `tests/unit/test_graph_relink_plan.py` the gate and the
+     claim; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
