@@ -27,7 +27,7 @@ from typing import Any
 
 from server.core import org_names
 from server.core.listed_names import quoted_name
-from server.router import cell_choice, directory
+from server.router import cell_choice, directory, moves
 from server.router.directory import ACTIVE, SUSPENDED
 
 DELETING, DELETED = org_names.DELETING, org_names.DELETED
@@ -36,6 +36,9 @@ FEED_PAGE = 1000  # not a setting: entries per changes answer
 BACKFILL_BATCH = 500  # not a setting: orgs registered per backfill call
 LIST_MAX = 500  # not a setting: rows per org.list page
 RECONCILE_RETRY_S = 5  # not a setting: a cell's sync worker reads every 2 s
+# A move's flip runs from the directory's `flipping` to its placement change, steps the
+# mover takes back to back.
+MOVING_RETRY_S = 5  # not a setting: org_move answers a fenced org the same
 
 _FIELDS = (
     "d.org, d.state, d.display_name, d.legacy_name, d.origin, d.version, d.created_at, "
@@ -416,6 +419,24 @@ async def list_orgs(
     return [answer(r) for r in rows]
 
 
+async def _refuse_flipping(conn: Any, name: str) -> None:
+    """503 `ORG_MOVING` while a move of `name` is flipping: neither cell serves the org then,
+    and the flip cannot be refused, so a suspension waits for the placement change and then
+    reaches the org's new cell. Read under the directory row's lock, which the move's flip
+    takes too."""
+    moving = await moves.unfinished(conn, name)
+    if moving is not None and moving[1] == moves.FLIPPING:
+        raise OrgRefused(
+            f"org {quoted_name(name)} is flipping in move {moving[0]}: retry once "
+            "`loom cell move apply --org` has finished the flip, or after "
+            "`loom cell move abort`",
+            status=503,
+            code="ORG_MOVING",
+            retry_after_s=MOVING_RETRY_S,
+            extra={"org": name, "state": moves.FLIPPING, "move_id": moving[0]},
+        )
+
+
 async def update(
     cell_name: str,
     presented: str,
@@ -463,6 +484,8 @@ async def update(
             )
         if refused := _reconciling(await conn.fetchrow(_CALLER, row["cell"])):
             raise refused
+        if state is not None and state != ACTIVE:
+            await _refuse_flipping(conn, name)
         if display_name is not None:
             await conn.execute(
                 "UPDATE loom_router.org_directory SET display_name = $2 WHERE org = $1",
@@ -543,6 +566,14 @@ async def delete(
             )
         if refused := _reconciling(await conn.fetchrow(_CALLER, row["cell"])):
             raise refused
+        if moving := await moves.unfinished(conn, name):
+            raise OrgRefused(
+                f"org {quoted_name(name)} is in move {moving[0]} ({moving[1]}): abort the move "
+                "with `loom cell move abort`, or let it finish, before deleting the org",
+                status=409,
+                code="PRECONDITION_FAILED",
+                extra={"reason": "org_moving", "move_id": moving[0]},
+            )
         await conn.execute(
             "UPDATE loom_router.org_directory SET state = $2, deleting_at = now(), "
             "version = version + 1, updated_at = now() WHERE org = $1",

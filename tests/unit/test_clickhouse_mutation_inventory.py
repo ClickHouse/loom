@@ -916,6 +916,12 @@ _UNRESOLVED_LIGHTWEIGHT_DELETES = Counter(
         # The tracker feed's deletes, from tables of the record database a feed writes and
         # not of Loom's: `test_the_tracker_record_deletes_are_classified` checks them.
         ("server/tracker/store/github_feed.py", "delete_items"): 4,
+        # A cell move's deletes at its target, from a table the move's inventory names: the
+        # org's rows of a unit or of the whole table, by lightweight delete only on a table
+        # that carries no projection (one that does takes `ALTER TABLE ... DELETE`), and the
+        # Postgres unit's delete inside its copy transaction.
+        ("server/cli/cell_move_copy.py", "clear_ch"): 1,
+        ("server/cli/cell_move_copy.py", "copy_pg_unit"): 1,
     }
 )
 

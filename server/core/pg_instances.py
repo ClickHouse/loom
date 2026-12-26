@@ -113,10 +113,11 @@ async def recent(
     return [dict(r) for r in rows]
 
 
-async def below(migration: int, *, live_s: float) -> tuple[int, bool]:
+async def below(migration: int, *, live_s: float, conn: Any = None) -> tuple[int, bool]:
     """The milliseconds since the newest beat of a process below `migration`, stopped ones
-    included, and whether one of them beats inside `live_s` and is not stopped."""
-    row = await pg.fetchrow(_BELOW, live_s, migration)
+    included, and whether one of them beats inside `live_s` and is not stopped; read on
+    `conn` (another cell's Postgres) when given."""
+    row = await (conn or pg).fetchrow(_BELOW, live_s, migration)
     return int(row["newest_age_ms"]), bool(row["live"])
 
 
