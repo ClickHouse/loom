@@ -788,8 +788,13 @@ async def test_a_leg_runs_in_a_span_named_after_it_and_sends_its_traceparent(
         time.monotonic() + 2,
         reach(),
     )
-    spans = {s.name: s for s in exporter.get_finished_spans()}
+    finished = exporter.get_finished_spans()
+    # Each leg runs in a trace of its own, under its `live.leg` root.
+    leg_roots = {s.context.span_id: s for s in finished if s.name == "live.leg"}
+    spans = {s.name: s for s in finished if s.name != "live.leg"}
+    assert len(leg_roots) == 2
     assert set(spans) == {"live search docs", "live recent"}
+    assert {s.parent.span_id for s in spans.values()} == set(leg_roots)
     span = spans["live search docs"]
     context = span.get_span_context()
     assert engine.traceparents["live:docs"] == (

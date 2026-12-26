@@ -2688,12 +2688,15 @@ RUN_LABEL_UNAVAILABLE_TEXT = (
 
 
 class DerivationPendingError(BackendUnavailableError):
-    """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: the record of the run's reads,
-    or the label state of a namespace the write read, could not be read, so the write's
-    label is unknown and nothing was stored. Retryable after `retry_after_s`, but for a
-    person's write from a run that lost reads, into a namespace that labels people's
-    writes (`run_incomplete`): that one passes only from a new run (the message says so),
-    so it carries no retry hint and is classed `configuration`, which no SDK resends."""
+    """503 `BACKEND_UNAVAILABLE`, reason `derivation_pending`: what the write's label is
+    built from could not be read (the record of the run's reads, the label state of a
+    namespace the write read, an item it names, a grant to everyone, a personal
+    collection's owner or the writer's reach on a namespace), so the write's label is
+    unknown and nothing was stored. Retryable after `retry_after_s`, but for a person's
+    write, into a namespace that labels people's writes, from a run that lost reads, that
+    continues one or that cites one (`run_incomplete`): that one passes only from a new run
+    that neither continues nor cites such a run (the message says so), so it carries no
+    retry hint and is classed `configuration`, which no SDK resends."""
 
     def __init__(self, message: str, *, run_incomplete: bool = False) -> None:
         if not run_incomplete:
@@ -2702,7 +2705,9 @@ class DerivationPendingError(BackendUnavailableError):
         super().__init__(message, retry_after_s=None, reason="derivation_pending", retryable=False)
         self.extra["category"] = "configuration"
         # No resend passes, so the row's retry step does not apply.
-        self.extra["next_step"] = "Begin a new run for this write."
+        self.extra["next_step"] = (
+            "Write from a new run that neither continues nor cites a run that lost reads."
+        )
 
 
 class GovernanceOutboxUnavailable(BackendUnavailableError):

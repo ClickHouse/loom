@@ -1097,7 +1097,10 @@ the remainder. `tests/unit/test_mcp_listing_budget.py` divides a longer text by 
 counts the array with `estimate_value` (`server/observability/token_estimate.py`):
 long tool text as prose, the JSON structure at 1.15, then rounded up. These figures are
 the listing the server builds, with every setting a listing reads at its default unless
-the row names it. The budget test fails when a roster grows past its ceiling.
+the row names it, once every server keeps a [private
+note](../architecture/security.md#private-notes) private: until then `loom_memory_set` is
+listed without its `private` field. The budget test fails when a roster grows past its
+ceiling.
 
 The HTTP body wraps the array as a JSON-RPC result with `ttlMs` and `cacheScope`.
 With request id `1` the wrapper is 81 bytes when `cacheScope` is `public` and 82

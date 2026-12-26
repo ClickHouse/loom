@@ -924,13 +924,18 @@ it leaves a locked or pinned one, and one only a person may change
 and the batch path before it stamps the earlier row. A write that names its row (`memory.update`,
 `memory.delete`, `conflicts.resolve`, `memory.dedup_resolve`, `memory.consolidate`,
 `memory.restore`) never asks, and neither does a keep in review of a session memory in
-the writer's own namespace (`apply_refines(by_decision=True)`, recorded as
-`kept_in_review`): the listing showed the caller every row the keep retires that its
-read scope covers, so its decision names them. A token narrowed below the namespace
-also retires the rows of the capture's writer outside that scope, which it was not
-shown. A pin, a lock or a definition still refuses it. An accepted `supersedes`
-suggestion does not ask either (`decision_supersede.supersede_keys(chosen=...)`,
-[link suggestions](#link-suggestions)): the card showed the acceptor both decisions.
+the writer's own namespace for each row it replaces that the caller's label scope admits
+(`apply_refines(decided=...)`, recorded as `kept_in_review`): the keep is the caller's
+decision on those rows, whether or not the listing named them. A token narrowed below
+the namespace also retires the rows of the capture's writer outside its read scope, and
+the listing names only the first few rows a keep replaces. For a replaced row the label
+scope hides, the keep reads its standing, retires it only when that standing does not
+outrank the kept row, and otherwise leaves it live and flags the pair for review. When
+the label scope cannot be read, the keep reads the standing of every row it replaces,
+and the answer's `degraded` names `memory: label_scope_unread`. A pin, a lock or a
+definition still refuses it. An accepted `supersedes` suggestion does not ask either
+(`decision_supersede.supersede_keys(chosen=...)`, [link suggestions](#link-suggestions)):
+the card showed the acceptor both decisions.
 
 - **The order** is the trust rank term's (`memory/domain/standing.py`, from
   `probation.TRUST_CLASS_SQL`): `asserted` and `observed`, then `extracted` and `derived`,
