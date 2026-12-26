@@ -264,14 +264,21 @@ class Directory:
             await asyncio.shield(self._read())
         return list(self._people.values())
 
-    async def members(self, ref: ConversationRef, *, fresh: bool = False) -> list[Person]:
-        """The conversation's members, as kept or, when `fresh`, as the platform answers
-        now; `PlatformError` when a lookup fails, `DIRECTORY_UNREAD` when more than
-        `LOOKUPS_WITHOUT_DIRECTORY` of them would be looked up alone."""
+    async def member_ids(self, ref: ConversationRef, *, fresh: bool = False) -> tuple[str, ...]:
+        """The platform user ids of the conversation's members, as kept or, when `fresh`,
+        as the platform answers now; `PlatformError` when the lookup fails, which is not
+        kept."""
         ids = None if fresh else self._members.get(ref)
         if ids is None:
             ids = tuple(await self._adapter.members(ref))
             self._members.put(ref, ids)
+        return ids
+
+    async def members(self, ref: ConversationRef, *, fresh: bool = False) -> list[Person]:
+        """The conversation's members, as kept or, when `fresh`, as the platform answers
+        now; `PlatformError` when a lookup fails, `DIRECTORY_UNREAD` when more than
+        `LOOKUPS_WITHOUT_DIRECTORY` of them would be looked up alone."""
+        ids = await self.member_ids(ref, fresh=fresh)
         self.refresh()
         found: dict[str, Person] = {}
         missing = self._serve(ids, found)

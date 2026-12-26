@@ -151,3 +151,7 @@ QUEUED_NOTES = counter("loom.chat_app.queued_notes")
 # Answers cut to fit the messages one answer may take (answer_cut), and blocks a
 # platform's renderer cut to its limit (block_cut).
 RENDERER_OMISSIONS = counter("loom.chat_app.renderer_omissions", ("kind",))
+# Home views by result: published (the sources, or that there are none), refused (the
+# person may not use the app), unavailable (the replica is not ready) or failed (Loom or
+# the platform did not answer).
+HOME_VIEWS = counter("loom.chat_app.home_views", ("result",))

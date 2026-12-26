@@ -23,12 +23,13 @@ value from the file. The codes are `unreadable`, `not_a_mapping`, `duplicate_key
 `help_pointer_form`, `email_domains_empty`, `canary_is_person`, `delegation_needs_key`,
 `delegation_return_url_required`, `delegation_state_key_required`,
 `audience_names_person`, `audience_map_not_group`, `audience_map_duplicate`,
-`owner_contact_required`, `personal_namespace`, `marks_not_distinct` and
-`history_messages_over_cap`. `serve` then asks Loom what only Loom can tell, and refuses
-the same way with `unmapped_service_refused` and a reason (`audit_reads_required`,
-`restricted_namespace`, `not_trusted_caller` or `unchecked`) before it opens the
-platform's event connection. With `delegation.enabled` it also refuses a
-`delegation.state_key_file` it cannot read (`unreadable`) or that holds under 32 bytes
+`owner_contact_required`, `personal_namespace`, `marks_not_distinct`,
+`history_messages_over_cap`, `command_word_space`, `command_word_duplicate`,
+`home_markdown_unreadable` and `home_markdown_too_long`. `serve` then asks Loom what only
+Loom can tell, and refuses the same way with `unmapped_service_refused` and a reason
+(`audit_reads_required`, `restricted_namespace`, `not_trusted_caller` or `unchecked`)
+before it opens the platform's event connection. With `delegation.enabled` it also refuses
+a `delegation.state_key_file` it cannot read (`unreadable`) or that holds under 32 bytes
 (`invalid_value`).
 
 | Key                                | Default                      | Meaning                                                                                                                |
@@ -68,6 +69,11 @@ platform's event connection. With `delegation.enabled` it also refuses a
 | `ui.show_statements`               | `false`                      | show a statement the answer ran as written, with its document sets as comments, not as what it counted                 |
 | `ui.owner_line`                    | `true`                       | an answer that found nothing names who maintains its sources, read from Loom acting for the asker                      |
 | `ui.cost_footer`                   | `false`                      | each answer ends with how long it took and what it cost                                                                |
+| `ui.commands.help`                 | `help`                       | the word a direct message holds alone to get the welcome and the commands; `""` turns it off; one word of at most 32   |
+| `ui.commands.sources`              | `sources`                    | the word that lists the sources the asker can search, by the same rule                                                 |
+| `ui.commands.status`               | `status`                     | the word that says whether answers run normally, by the same rule                                                      |
+| `ui.home_markdown_file`            | none                         | the welcome text of the Home, a new conversation and `help`: Markdown, UTF-8, at most 3,000 characters, read at start  |
+| `ui.suggested_prompts`             | `[]`, at most 4              | prompts a new conversation in the agent view offers, each a `title` of at most 40 and a `message` of at most 300       |
 | `threads.history_messages`         | 50 (1–50)                    | the newest messages of its thread a follow-up sends; above 50 is refused with `history_messages_over_cap`              |
 | `threads.dm_message_cap`           | 50 (1–500)                   | human messages in a thread of a direct conversation after which a question gets the cap note                           |
 | `store.dsn_file`                   | none                         | a file holding a Postgres DSN: the shared store, for two or more replicas                                              |

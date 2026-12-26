@@ -27,16 +27,22 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 from loom_chat_app import adapters
 from loom_chat_app.adapters import Render
 from loom_chat_app.adapters.base import POST_TYPE, Adapter, Part, Posted, Target
-from loom_chat_app.renderer import ir
+from loom_chat_app.renderer import ir, markdown
 from loom_chat_app.renderer.ir import _SEAL
 
-NodeKind = Literal["text", "context"]
+NodeKind = Literal["text", "lines", "context", "markdown"]
 
-# What a template node's text becomes.
-_NODES: Final[Mapping[str, Callable[[str], ir.Block]]] = {
-    "text": lambda text: ir.Paragraph((ir.Text(text),)),
-    "context": lambda text: ir.Context((ir.Text(text),)),
+# What a template node's text becomes: plain text, plain text one block a line, so a long
+# list meets no limit on one block, small print, or the operator's Markdown.
+_NODES: Final[Mapping[str, Callable[[str], tuple[ir.Block, ...]]]] = {
+    "text": lambda text: (ir.Paragraph((ir.Text(text),)),),
+    "lines": lambda text: tuple(ir.Paragraph((ir.Text(t),)) for t in text.split("\n") if t),
+    "context": lambda text: (ir.Context((ir.Text(text),)),),
+    "markdown": lambda text: tuple(markdown.parse_operator(text)),
 }
+# The vars a markdown node may fill: text the operator wrote, whose links it keeps. A var
+# that holds what Loom or a person wrote fills a plain node, so none of it is parsed.
+OPERATOR_VARS: Final = frozenset({"welcome"})
 # The example of a composed entry: an answer, and the one source its marker cites.
 COMPOSED_EXAMPLE: Final = frozenset({"answer", "marker", "title", "link", "date"})
 
@@ -102,6 +108,9 @@ class Entry(BaseModel):
             raise ValueError("an entry that is not composed has a template")
         if any(len(node) != 1 for node in self.template):
             raise ValueError("each template item is one node")
+        parsed = {name for node in self.template for name in _vars(node.get("markdown", ""))}
+        if parsed - OPERATOR_VARS:
+            raise ValueError("a markdown node fills only the operator's text")
         texts = [text for node in self.template for text in node.values()]
         texts += [text for b in self.buttons for text in (b.text, b.value)]
         used = {name for text in texts for name in _vars(text)}
@@ -193,10 +202,11 @@ def document(
     whose text fills in empty is left out, and the buttons follow in one row."""
     entry = _filled(entry_id, vars)
     nodes = [
-        _NODES[kind](filled)
+        block
         for node in entry.template
         for kind, t in node.items()
         if (filled := t.format_map(vars))
+        for block in _NODES[kind](filled)
     ]
     buttons = [
         ir.Button(b.action, b.text.format_map(vars), value, b.style)

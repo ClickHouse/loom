@@ -3,7 +3,9 @@
 The chat app (`chat_app/`, the `loom-chat-app` package) turns questions posted on a chat
 platform into answers from Loom's assistant. It answers direct messages and mentions,
 asking Loom acting for the person who sent each one under the audience of the
-conversation, and posts an answer only once Loom verified it.
+conversation, and posts an answer only once Loom verified it. A direct message that is
+one command word gets the app's own reply, and a person's Home lists the sources they can
+search, each with no model call.
 Before any Loom call it checks the conversation, the person and its limits, and a turn
 it cannot confirm gets the app's own sentence instead. It runs apart from the server,
 reaches Loom only through the Python SDK, and keeps its own store of turns. This page
@@ -15,8 +17,8 @@ in [chat app operations](../operations/chat-app.md).
 ## Source entry points
 
 - `chat_app/loom_chat_app/intake.py` (`take`, `run`): skips the events that ask nothing,
-  stores the turn, then acknowledges the event; a Stop goes to its handler once
-  acknowledged.
+  stores the turn, then acknowledges the event; a Stop, a Home open and a new
+  conversation go to their handlers once acknowledged.
 - `chat_app/loom_chat_app/admission.py` (`admit`, `ConversationCache`): whether the app
   answers in the conversation.
 - `chat_app/loom_chat_app/audience.py` (`resolve`, `echo_ok`, `withheld_note_due`,
@@ -48,6 +50,11 @@ in [chat app operations](../operations/chat-app.md).
 - `chat_app/loom_chat_app/lifecycle.py` (`Runner.run_turn`, `Runner._checks`,
   `Runner.post`, `Runner.post_parts`, `Runner.finish`, `Runner.expire`,
   `Runner.maintain`): one pass of one turn.
+- `chat_app/loom_chat_app/commands.py` (`match`, `run`, `status_state`): the commands a
+  direct message runs with no model call. `chat_app/loom_chat_app/catalog.py`
+  (`Catalog.view`, `Catalog.sources_vars`, `first_sentence`): each person's catalogue
+  view, kept per process. `chat_app/loom_chat_app/home.py` (`Home.home_opened`,
+  `Home.conversation_started`): a person's Home and the welcome of a new conversation.
 - `chat_app/loom_chat_app/inventory.py` (`load`, `ids`, `document`, `text`, `render`,
   `render_parts`, `preview`) and `chat_app/loom_chat_app/messages.yaml`: the message
   inventory.
@@ -131,7 +138,7 @@ read it, or goes to the asker alone (see
 | `stored`   | intake stores the event; the reaper returns a turn whose lease lapsed; a retryable failure; Loom answers that another request with the same turn key is running; `chat-app replay`                                    | `running` (admission pass)     |
 | `admitted` | the admission pass ends; Loom had no room for the answer and the turn's wait allows a retry; a drain cancels an answering pass                                                                                        | `running` (answering pass)     |
 | `running`  | a pick leases the turn                                                                                                                                                                                                | any other state                |
-| `posted`   | the answer is posted, an answer an earlier attempt posted is found, or the asker stopped the answer                                                                                                                   | removed by the retention sweep |
+| `posted`   | the answer or a command's reply is posted, an answer an earlier attempt posted is found, or the asker stopped the answer                                                                                              | removed by the retention sweep |
 | `failed`   | a check refuses the conversation, the person or the question; a limit refuses it; the question was deleted; Loom or the platform refuses for good; Loom's answer is empty, or was not read for the audience asked for | removed by the retention sweep |
 | `dead`     | a counted attempt fails, or a lease lapses, at `store.max_attempts`                                                                                                                                                   | `stored` by `chat-app replay`  |
 
@@ -139,8 +146,9 @@ A turn runs in two leased passes:
 
 - **Admission pass.** `pick_stored` leases the oldest due `stored` turn, with no order
   rule. The pass runs the turn's checks (see [Checks before Loom](#checks-before-loom))
-  and never asks the assistant or posts an answer. `mark_admitted` then returns the turn
-  to `admitted`, and the pass is not counted as an attempt.
+  and never asks the assistant or posts an answer, except a command's reply
+  ([Commands without a model call](#commands-without-a-model-call)). `mark_admitted`
+  then returns the turn to `admitted`, and the pass is not counted as an attempt.
 - **Answering pass.** `pick` leases the oldest due `admitted` turn that no earlier open
   turn of the same requester in the same thread holds back. The pass runs the checks
   again, asks Loom for the asker, posts the answer and settles the turn `posted`.
@@ -894,6 +902,81 @@ replica that received the Stop records it in the turn's `stop_requested_at`:
 A click on a progress message whose turn already ended deletes that message: one is left
 only when a process stopped between posting it and recording it.
 
+## Commands without a model call
+
+A direct message whose whole text, stripped and with case folded, is one of the
+`ui.commands` words (`help`, `sources` and `status` unless configured; `""` turns one
+off) is a command (`commands.match`). It is a turn like a question: it passes every check
+of [Checks before Loom](#checks-before-loom), counts against `limits.per_person` and
+keeps the asker's order in its thread. Its reply is the turn's answer, posted with the
+app's metadata (no run id, part `answer`), and the turn settles `posted` with the
+outcome `command` and the command as its reason. A command takes no answer slot: the
+admission pass answers it, unless it waits behind the asker's earlier open turn in the
+thread, and then the answering pass does. The same word with more text, in a channel or
+in a direct conversation of several people is a question, and a replica that is not
+ready answers a command with the unavailable note, as it answers a question.
+
+- `help` replies with the welcome text, the command words that are on and the help
+  pointer, with no Loom call.
+- `sources` lists the asker's catalogue view.
+- `status` says whether answers run: `unavailable` while a readiness check fails;
+  `slow` while the oldest due turn has waited over half of `limits.queue_wait_s`
+  (`State.store_lag_s`, which the readiness pass reads from the store), or while Loom
+  refused a request of this replica for want of room (`OVERLOADED` or `RATE_LIMITED`)
+  in the last 300 seconds (`LoomClient.last_overloaded_at`); `normal` otherwise. Its
+  second line names the namespaces of the answer set the asker's view lists a source
+  of, in the answer set's order. A namespace the asker cannot read lists no source, so
+  it is never named; with no view, or no such source, the line names none.
+
+**The catalogue view** (`catalog.Catalog.view`) is one `knowledge.catalog` read, made as
+an answer is asked: acting for the person, as the app for an automation, or as the app
+naming an unmapped person. It names the answer set, at most 20 namespaces past the home
+one, asks for no items and only the `pending_notice` part of each card, and never follows
+the answer's `next`: the view holds the first 20 sources of the first page and how many
+more that page lists. A source shows its name and the first sentence of its
+description, at most 160 characters, as plain text: nothing Loom or a person wrote is
+parsed as markup.
+
+A channel waiting for confirmation before Loom reads it comes from a card's
+`pending_notice`. Only one whose `private` is `false` is a candidate, a missing field
+counting as private, and of those the 10 that have waited longest. Each is listed only
+once the platform says the asker is a member (`audience.Directory.member_ids`, kept per
+conversation for `audience.membership_cache_s`, the cache the audience reads). A lookup
+that fails leaves the channel out and is not kept, so the list fails closed: no one
+learns of a channel they are not in. An automation has no membership, and lists none.
+
+The view is kept per process for 600 seconds, at most 10,000 views, the oldest dropped
+first; a failed read is not kept. Its key is the platform person (workspace and member
+id) and whom Loom reads for (the asker's kind and subject or member id), never a subject
+alone: two platform people who map to one subject keep a view each, and one person's
+view is never shown to another. A process serves one answer set, so the key needs none.
+A source the asker gains or loses, or a channel an admin confirms, shows within ten
+minutes.
+
+**The Home and the welcome** are platform events that are not turns: intake
+acknowledges each, then hands it to `home.Home`, which runs it as a task of its own,
+eight at a time per replica. Opening the Home checks the replica's readiness, the
+identity decision and, for a mapped person, Loom's confirmation that it acts for them,
+reads the person's catalogue view, the one the sources command reads, and publishes the
+`home` entry, or `home_limited` with why the sources are not listed
+(`Adapter.publish_home`). A view is no message: it carries no metadata and is never part
+of a conversation's history. A bot gets none. A new conversation in the platform's agent
+view gets the configured suggested prompts (`Adapter.set_prompts`, at most four) and the
+`welcome` entry, posted with no turn (`inventory.post_untracked`), once per conversation
+within an hour on a replica, with no Loom call. A redelivery that reaches another
+replica may post a second welcome: no row is stored for a message that holds no
+question.
+
+**Only stable ops that read.** `knowledge.catalog` is the only op these call, besides
+the `/v1/whoami` confirmation every question makes. `chat_app/tests/test_ops_contract.py`
+holds each op they call to the `stable` maturity and `read_only`, never the assistant,
+and the command set to these three reads.
+
+The welcome text, `ui.home_markdown_file` or the inventory's `welcome_default`, is the
+one text outside an answer the app reads as Markdown: an inventory `markdown` node fills
+only `{welcome}`, and keeps the operator's links. A source's name and description and a
+channel's name fill plain nodes.
+
 ## Adapters
 
 An adapter implements `base.Adapter` for one platform. The core reads it only through
@@ -914,7 +997,9 @@ The first chat platform's adapter, `slack`:
   conversation's lookup, never the event, tells a direct conversation of several people
   from a channel. A person stopping the app's session (`agent_session_stopped`) and a
   click on one of the app's buttons, an interaction whose action id starts `loom_`, are
-  Stops. An
+  Stops. A person opening the app's Home tab (`app_home_opened` on the `home` tab; the
+  messages tab maps to nothing) and starting a conversation in the agent view
+  (`assistant_thread_started`, its conversation and thread) go to `home.Home`. An
   envelope is acknowledged once intake stored its turn, and any envelope the app does
   not answer at once. When the platform asks for a new connection it is opened at once;
   after any other end the next waits 2, 4, 8 … seconds, at most 30, jittered.
@@ -948,6 +1033,10 @@ The first chat platform's adapter, `slack`:
   thread in a direct conversation or a channel (`agents.sessions.setStatus`, `processing`
   or `active` for idle), naming its title, at most 200 characters, and the asker only
   when the call starts the session.
+- **Home and prompts.** `publish_home` publishes an entry rendered for the `home` place
+  as the person's Home tab (`views.publish`), and `set_prompts` offers at most four
+  suggested prompts in a new conversation's thread
+  (`assistant.threads.setSuggestedPrompts`, which needs `assistant:write`).
 - **Reading messages.** `message` and `thread` read `conversations.replies` with the
   messages' metadata, a thread page by page, and render a message through `text.render`;
   `thread` renders, newest first, only the messages the history may send, and leaves the
@@ -976,26 +1065,29 @@ The first chat platform's adapter, `slack`:
   `|`, `<` and `>` in the URL percent-encoded. A block of a section takes the section's
   id and its number from 0, such as `loom_sources_1`, so the history reading of an
   answer leaves its header out and finds its sources. The plain-text fallback is the
-  escaped plain text of the whole message.
+  escaped plain text of the whole message. A document for the `home` place renders as a
+  Home view, `{"type": "home", "blocks": [...]}`, with no fallback.
 
 ## Messages
 
 Every message the app posts is an entry of the message inventory,
 `chat_app/loom_chat_app/messages.yaml`, a list of entries:
 
-| Key          | What it holds                                                                                                                           |
-| ------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `id`         | the entry's name, `^[a-z][a-z0-9_]{0,47}$`, unique                                                                                      |
-| `trigger`    | when the app posts it                                                                                                                   |
-| `visibility` | who sees it: `thread` (the conversation), `private` (the asker alone), `dm` (the asker's direct conversation with the app) or `owner`   |
-| `template`   | one node per item: `text` (a paragraph) or `context` (small print), escaped so it writes no mention or link; none on a `composed` entry |
-| `composed`   | `true` for the answer, built from Loom's answer ([Rendering](#rendering)), with no template; its example names the answer's parts       |
-| `buttons`    | optional buttons after the nodes, each with its `text`, the `action` a click asks for, the `value` it carries and a `style`             |
-| `words`      | optional fixed texts a var takes, by name, such as the progress message's words for each step phase                                     |
-| `example`    | a value for each `{var}` the template and the buttons name, and for no other key                                                        |
+| Key          | What it holds                                                                                                                                                                        |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `id`         | the entry's name, `^[a-z][a-z0-9_]{0,47}$`, unique                                                                                                                                   |
+| `trigger`    | when the app posts it                                                                                                                                                                |
+| `visibility` | who sees it: `thread` (the conversation), `private` (the asker alone), `dm` (the asker's direct conversation with the app), `owner` or `home`                                        |
+| `template`   | one node per item: `text` (a paragraph), `lines` (a paragraph a line) or `context` (small print), escaped so it writes no mention or link, or `markdown`; none on a `composed` entry |
+| `composed`   | `true` for the answer, built from Loom's answer ([Rendering](#rendering)), with no template; its example names the answer's parts                                                    |
+| `buttons`    | optional buttons after the nodes, each with its `text`, the `action` a click asks for, the `value` it carries and a `style`                                                          |
+| `words`      | optional fixed texts a var takes, by name, such as the progress message's words for each step phase                                                                                  |
+| `example`    | a value for each `{var}` the template and the buttons name, and for no other key                                                                                                     |
 
-The file is refused when an id repeats, a key, node kind, button style or visibility is
-unknown, a var is not a plain `{name}`, a word fills a var, or the example's keys differ
+A `home` entry is a person's Home view. A `markdown` node fills only `{welcome}`, the
+operator's text, parsed with its links kept. The file is refused when an id repeats, a
+key, node kind, button style or visibility is unknown, a var is not a plain `{name}`, a
+word fills a var, a `markdown` node fills another var, or the example's keys differ
 from the vars the entry fills. A button whose value fills in empty is left out.
 
 A post is rendered once into a neutral form and once into the platform's payload
@@ -1057,13 +1149,24 @@ for an owner alert.
 | `late_reply`                      | `thread`   | the start of a late answer: 2 to 100 messages were posted since its question                                                |
 | `late_reply_one`                  | `thread`   | the start of a late answer: one message was posted since its question                                                       |
 | `late_reply_many`                 | `thread`   | the start of a late answer: more than 100 messages were posted since its question                                           |
+| `command_help`                    | `thread`   | the help command: the welcome, the command words and the help pointer                                                       |
+| `command_sources`                 | `thread`   | the sources command: the asker's sources and the channels waiting for confirmation that they are in                         |
+| `command_sources_none`            | `thread`   | the sources command, when the asker's catalogue lists no source                                                             |
+| `command_sources_unavailable`     | `thread`   | the sources command, when Loom did not answer the catalogue read                                                            |
+| `command_status`                  | `thread`   | the status command: whether answers run, and the namespaces the asker's catalogue lists                                     |
+| `home`                            | `home`     | a person opened the app's Home: the welcome and their sources                                                               |
+| `home_limited`                    | `home`     | a person opened the app's Home: the welcome and why their sources are not listed                                            |
+| `welcome`                         | `thread`   | a person started a new conversation with the app in the agent view                                                          |
 
 The parts of an answer are entries of their own, each posted only inside an `answer`
 message: `omitted`, `omitted_link`, `sources_heading`, the `source_*` lines, the
 `statement_*` sentences and comment lines, `support_uncited`, `support_unsupported`,
 `support_unchecked`, `wrapped_up`, `wrapped_up_bare`, `searched`, `not_searched`,
 `owner`, `owner_none`, `help_pointer`, `attachments`, `attachments_more`, `cost_footer`
-and `cost_footer_unknown` ([Sources and support lines](#sources-and-support-lines)).
+and `cost_footer_unknown` ([Sources and support lines](#sources-and-support-lines)). The
+lines of the command replies and the Home are too: `welcome_default`, `command_words`,
+`status_answer_set`, `status_answer_set_unread`, `sources_card`, `sources_more`,
+`sources_more_nolink`, `sources_waiting` and `sources_waiting_channel`.
 
 `chat-app preview <id>` prints the payload an adapter posts for an entry, from the
 entry's example or `--var k=v`, with no credential and no network call
@@ -1115,6 +1218,9 @@ can share one store during a rolling restart.
 - `chat-app forget --person ID [--workspace W]` deletes a person's turns, fallback
   feedback rows, delegation rows and prompt records for the configured platform, in one
   workspace or all of them, in one transaction. `ID` is the person's platform member id.
+  A serving replica's catalogue views ([Commands without a model call](#commands-without-a-model-call))
+  are in its memory, which `forget`, a process of its own, does not reach: each ends
+  within 600 seconds.
 
 ## What the store never holds
 
@@ -1253,6 +1359,7 @@ The app records its metrics through the OpenTelemetry API, which records nothing
 | `loom.chat_app.dm_cap`                                | counter   | questions past `threads.dm_message_cap` that got `dm_cap` in place of an answer                   |
 | `loom.chat_app.queued_notes`                          | counter   | `queued_note` posts for questions behind the asker's earlier one                                  |
 | `loom.chat_app.renderer_omissions{kind}`              | counter   | answers cut to four messages (`answer_cut`), and blocks an adapter cut (`block_cut`)              |
+| `loom.chat_app.home_views{result}`                    | counter   | Home views by result: `published`, `refused`, `unavailable` or `failed`                           |
 
 Each settle also logs `turn_settled` with the turn's state, outcome, reason, run id,
 request id and `latency_ms`, the time from the question's post to the settle.
@@ -1263,7 +1370,10 @@ sent and cut, and whether the thread read stopped before the question (`truncate
 ## Invariants
 
 - A turn row commits before its event is acknowledged.
-- Only the answering pass asks the assistant or posts an answer.
+- Only the answering pass asks the assistant or posts an answer; a command's reply,
+  which asks no model, is the one answer the admission pass may post.
+- A command, the Home and the welcome call only stable Loom ops that read, acting for
+  the person, and never show one person's catalogue view to another.
 - No question is asked of Loom before the conversation and the person pass every check,
   and a check that cannot be read refuses or waits; it never admits.
 - A post is made only under the poster's lease (`fence`).

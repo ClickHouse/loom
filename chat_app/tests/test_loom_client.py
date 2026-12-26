@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -231,3 +232,42 @@ def test_no_room_waits_loom_s_named_wait_at_least_a_second_else_five_seconds(
     assert isinstance(busy, Overloaded)
     act = classify(LoomFailure.of(busy, "chat-0"), help_pointer="", lease_ttl_s=30, backoff_s=5)
     assert act == Requeue(wait, "overloaded")
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "kept"),
+    [(503, "OVERLOADED", True), (429, "RATE_LIMITED", True), (500, "INTERNAL_ERROR", False)],
+)
+async def test_a_refusal_for_want_of_room_is_kept_with_its_time(
+    fake_loom: FakeLoom, tmp_path: Path, status: int, code: str, kept: bool
+) -> None:
+    token = tmp_path / "token"
+    token.write_text("token-1")
+    when = datetime(2026, 5, 4, 9, 0, tzinfo=UTC)
+    client = LoomClient(app_config(fake_loom, token_file=str(token)), clock=lambda: when)
+    fake_loom.errors[QUESTION] = (status, {"code": code, "message": "no room"})
+    try:
+        assert client.last_overloaded_at is None
+        with pytest.raises(LoomFailure):
+            await answer(client, "turn-1")
+        assert client.last_overloaded_at == (when if kept else None)
+    finally:
+        await client.close()
+
+
+async def test_a_call_names_the_unmapped_person_only_when_it_acts_for_no_one(
+    fake_loom: FakeLoom, tmp_path: Path
+) -> None:
+    token = tmp_path / "token"
+    token.write_text("token-1")
+    client = LoomClient(app_config(fake_loom, token_file=str(token)))
+    try:
+        await client.call("knowledge.catalog", {}, request_id="r-1", unmapped_person="U1")
+        await client.call("knowledge.catalog", {}, request_id="r-2", on_behalf_of="ada@example.com")
+    finally:
+        await client.close()
+    sent = [headers for _, headers in fake_loom.catalog_asked]
+    assert [(h["X-Loom-Unmapped-Person"], h["X-Loom-On-Behalf-Of"]) for h in sent] == [
+        ("U1", ""),
+        ("", "ada@example.com"),
+    ]

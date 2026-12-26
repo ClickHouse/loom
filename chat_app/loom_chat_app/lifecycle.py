@@ -15,6 +15,11 @@ between the passes. Only the admission pass counts the question against its pers
 limit, in every attempt: the count leaves the turn's own row out, so a turn whose
 earlier pass ended before or after the count is counted once.
 
+A direct message that is one of the command words alone (`commands`) passes the same
+checks, then gets the app's own reply as its answer and settles `command`, with no model
+call: in the admission pass, unless it waits behind the asker's earlier turn in the
+thread, and then in the answering pass.
+
 The admission pass records where the answer goes (`audience.resolve`): the question's
 thread, or the asker's direct conversation with the app when not everyone in the
 conversation may read it. Under the second, every post of the turn goes there, and the
@@ -49,6 +54,7 @@ from loom_chat_app import (
     admission,
     alerts,
     audience,
+    commands,
     identity,
     inventory,
     limits,
@@ -72,7 +78,9 @@ from loom_chat_app.adapters.base import (
 )
 from loom_chat_app.admission import ConversationFacts, Refused
 from loom_chat_app.audience import Resolution
+from loom_chat_app.catalog import Catalog, Reader
 from loom_chat_app.config import ChatAppConfig
+from loom_chat_app.home import Home
 from loom_chat_app.loom_client import (
     AnswerResult,
     Asker,
@@ -166,7 +174,9 @@ class Runner:
         self.loom = loom
         self.readiness = readiness  # the replica's readiness now (`Readiness.current`)
         self.holder = holder
-        self.clock = clock  # what the late-reply line measures an answer's delay by
+        # What the late-reply line measures an answer's delay by, and the status command
+        # and the sources list their waits.
+        self.clock = clock
         # The scheduler takes one before it leases a turn for its answering pass.
         self.slots = limits.Slots(cfg.limits.inflight_per_replica)
         self.conversations = admission.ConversationCache()
@@ -174,6 +184,8 @@ class Runner:
         self.directory = directory or audience.Directory(adapter, cfg.audience)
         self.membership = audience.MembershipCheck(adapter, self.directory, loom, cfg.audience)
         self.progress = Progress(self)
+        self.catalog = Catalog(cfg, loom, self.directory, now=clock)
+        self.home = Home(cfg, adapter, loom, readiness, self.catalog, self.grants)
 
     def answer_target(self, turn: Turn) -> Target:
         """Where the turn's answer goes, and so where a resumed turn looks for it: the
@@ -247,8 +259,13 @@ class Runner:
         if turn.was == "stored":
             # The admission pass: no slot and no order rule; it never asks for an answer.
             # The asker sees the first signals before the turn waits for anything: a
-            # question behind their earlier one in the thread gets the queued note.
+            # question behind their earlier one in the thread gets the queued note. A
+            # command needs no slot: it is answered now, unless it waits behind the
+            # asker's earlier turn, as a question would.
             waiting = await self._waiting(turn)
+            if waiting != "own_turn" and (cmd := self._command_of(ctx)):
+                await self._command(turn, ctx, cmd)
+                return
             if waiting == "own_turn":
                 await self._queued_note(turn)
             title = threads.session_title(ctx.question.text)
@@ -259,6 +276,30 @@ class Runner:
                 metrics.TURNS.add(1, {"event": "lease_lost"})
             return
         await self._answer(turn, ctx)
+
+    def _command_of(self, ctx: TurnContext) -> commands.CommandName | None:
+        """The command the question is, as it reads now; only in a direct conversation of
+        the asker and the app, so a group's message or a mention is a question."""
+        if ctx.kind != "direct":
+            return None
+        return commands.match(ctx.question.text, self.cfg.ui.commands)
+
+    async def _command(self, turn: Turn, ctx: TurnContext, cmd: commands.CommandName) -> None:
+        """Answer the command with the app's own reply, where the answer goes, and settle
+        the turn `command` with the command as its reason: no model is asked."""
+        entry, vars = await commands.run(
+            cmd,
+            Reader(turn.workspace, turn.requester, ctx.asker),
+            cfg=self.cfg,
+            catalog=self.catalog,
+            state=self.readiness(),
+            last_overloaded_at=self.loom.last_overloaded_at,
+            now=self.clock(),
+            request_id=turn.request_id,
+        )
+        target = self.answer_target(turn)
+        await self.post(turn, target, entry, vars, part="answer", kind=ctx.kind)
+        await self.finish(turn, "posted", "command", cmd)
 
     async def _waiting(self, turn: Turn) -> Waiting:
         """What the admitted turn waits for: the asker's earlier open turn in the thread,
@@ -355,7 +396,7 @@ class Runner:
                     )
                 await self._refuse(turn, confirmed, kind)
                 return None
-        return TurnContext(kind, _asker(decision), asked, res)
+        return TurnContext(kind, identity.asker(decision), asked, res)
 
     async def _resolve(
         self, turn: Turn, facts: ConversationFacts, state: ReadinessState
@@ -488,6 +529,9 @@ class Runner:
     async def _answer(self, turn: Turn, ctx: TurnContext) -> None:
         """The answering pass, under a slot, after the requester's earlier turns in the
         thread ended."""
+        if cmd := self._command_of(ctx):
+            await self._command(turn, ctx, cmd)
+            return
         await self.progress.begin(turn, ctx, title=threads.session_title(ctx.question.text))
         keep = self.cfg.threads.history_messages
         thread = await threads.replies(self.adapter, turn, ctx.question, keep=keep)
@@ -1141,14 +1185,6 @@ def whole(seqs: Sequence[str]) -> bool:
     if len(counts) != 1 or not (n := next(iter(counts))).isdigit():
         return False
     return set(seqs) == {f"{k}/{n}" for k in range(1, int(n) + 1)}
-
-
-def _asker(decision: identity.Mapped | identity.Automation | identity.Unmapped) -> Asker:
-    if isinstance(decision, identity.Mapped):
-        return Asker("person", decision.subject)
-    if isinstance(decision, identity.Automation):
-        return Asker("automation")
-    return Asker("unmapped", platform_user=decision.platform_user)
 
 
 def _item(posted: Posted, part: str, seq: str = "") -> dict[str, str]:

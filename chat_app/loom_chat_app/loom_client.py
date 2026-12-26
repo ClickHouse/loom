@@ -7,15 +7,18 @@ runs one answer per turn however many replicas ask, and tells a second asker whe
 that answer is still running or completed. It carries the turn's request id, so Loom's
 ledger row of the answer is found by the id the turn's notes show. `classify` decides
 what a turn does after a failure. `whoami` and `call` are the checks the app makes before
-it asks, and `members_in` whether a conversation's members all belong to a group.
+it asks, and `members_in` whether a conversation's members all belong to a group. The
+client keeps when Loom last refused a request for want of room, which the status command
+reads.
 """
 
 from __future__ import annotations
 
 import contextlib
 import re
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal
 
 import loom
@@ -41,6 +44,8 @@ AGENT_NAME = "chat-app"
 UNMAPPED_HEADER = "X-Loom-Unmapped-Person"
 # Seconds an OVERLOADED answer waits when Loom names no wait.
 OVERLOADED_WAIT_S = 5.0
+# The codes of a request Loom refused for want of room.
+_NO_ROOM = frozenset({"OVERLOADED", "RATE_LIMITED"})
 
 
 @dataclass(frozen=True)
@@ -259,8 +264,13 @@ def classify(f: LoomFailure, *, help_pointer: str, lease_ttl_s: int, backoff_s: 
 
 
 class LoomClient:
-    def __init__(self, app: ChatAppConfig) -> None:
+    def __init__(
+        self, app: ChatAppConfig, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    ) -> None:
         self._cfg = cfg = app.loom
+        self._clock = clock
+        # When Loom last refused a request of this process for want of room; None before.
+        self.last_overloaded_at: datetime | None = None
         # One login per process, which renews the bot's token before it runs out.
         self._login = (
             MachineLogin(
@@ -381,7 +391,13 @@ class LoomClient:
                     elif isinstance(event, AssistantAnswer):
                         yield Final(_result(event))
         except LoomError as e:
-            raise LoomFailure.of(e, req.request_id) from e
+            raise self._failure(e, req.request_id) from e
+
+    def _failure(self, e: LoomError, request_id: str) -> LoomFailure:
+        """`e` as a `LoomFailure`, its time kept when Loom had no room for the request."""
+        if e.code in _NO_ROOM:
+            self.last_overloaded_at = self._clock()
+        return LoomFailure.of(e, request_id)
 
     async def whoami(
         self, *, on_behalf_of: str | None, request_id: str, ceiling_access: bool = False
@@ -418,17 +434,21 @@ class LoomClient:
         *,
         request_id: str,
         on_behalf_of: str | None = None,
+        unmapped_person: str = "",
     ) -> dict[str, Any]:
-        """The op's answer to `body`, sent as given, acting for `on_behalf_of` when named;
-        `LoomFailure` when Loom refused or could not be reached."""
+        """The op's answer to `body`, sent as given, acting for `on_behalf_of` when named,
+        else naming `unmapped_person` when given; `LoomFailure` when Loom refused or could
+        not be reached."""
         headers = {"X-Loom-On-Behalf-Of": on_behalf_of} if on_behalf_of else {}
+        if unmapped_person and not on_behalf_of:
+            headers[UNMAPPED_HEADER] = unmapped_person
         try:
             async with self._agent_now(request_id) as agent:
                 result = await agent.transport.post_with_meta(
                     f"/v1/{op}", dict(body), request_id=request_id, extra_headers=headers
                 )
         except LoomError as e:
-            raise LoomFailure.of(e, request_id) from e
+            raise self._failure(e, request_id) from e
         return result.data
 
     async def members_in(self, group: str, persons: Sequence[str], *, request_id: str) -> bool:

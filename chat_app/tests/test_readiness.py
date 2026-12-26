@@ -25,7 +25,7 @@ from loom_chat_app.audience import GroupState
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import CHECKS, Readiness
-from loom_chat_app.store.base import Store, StoreUnavailable
+from loom_chat_app.store.base import DueTurns, Store, StoreUnavailable
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
@@ -270,6 +270,28 @@ async def test_a_replica_with_every_check_passing_is_ready(
     # The catalogue is read from `assistant.ask`, cut to a few ops.
     [listed] = world.loom.capabilities_asked
     assert (listed["cursor"], listed["reply_chars"]) == ("assistant.as", 16_000)
+
+
+async def test_the_pass_keeps_the_oldest_due_turn_s_wait_and_none_when_unread(
+    make_readiness: Callable[..., Readiness],
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world.platform.people = {"member-1": member("member-1")}
+    check = make_readiness()
+    monkeypatch.setattr(world.store, "due", _answers(DueTurns(3, 42.5)))
+    assert (await check.check_once()).store_lag_s == 42.5
+    monkeypatch.setattr(world.store, "due", _answers(StoreUnavailable("down")))
+    assert (await check.check_once()).store_lag_s == 0.0
+
+
+def _answers(result: object) -> Callable[[], Any]:
+    async def due() -> object:
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    return due
 
 
 @pytest.mark.parametrize("case", CASES.values(), ids=CASES.keys())

@@ -543,3 +543,79 @@ def test_a_conversation_the_map_lists_twice_is_refused(
     text = yaml.safe_dump(data) + "audience:\n  map:\n    C1: group:eng\n    C1: group:staff\n"
     error = refused(tmp_path, text)
     assert (error.code, error.path) == ("audience_map_duplicate", "audience.map.C1")
+
+
+def _prompts(n: int, title: str = "Deploys") -> list[dict[str, str]]:
+    return [{"title": title, "message": "When are deploys frozen?"}] * n
+
+
+@pytest.mark.parametrize(
+    ("ui", "code", "path"),
+    [
+        ({"suggested_prompts": _prompts(5)}, "out_of_bounds", "ui.suggested_prompts"),
+        (
+            {"suggested_prompts": _prompts(1, "x" * 41)},
+            "out_of_bounds",
+            "ui.suggested_prompts.0.title",
+        ),
+        (
+            {"suggested_prompts": [{"title": "Deploys"}]},
+            "missing_key",
+            "ui.suggested_prompts.0.message",
+        ),
+        ({"commands": {"sources": "HELP"}}, "command_word_duplicate", "ui.commands.sources"),
+        ({"commands": {"status": "what now"}}, "command_word_space", "ui.commands.status"),
+        ({"commands": {"help": "x" * 33}}, "out_of_bounds", "ui.commands.help"),
+        ({"commands": {"stop": "stop"}}, "unknown_key", "ui.commands.stop"),
+    ],
+)
+def test_the_commands_and_the_prompts_are_refused_by_their_code_and_path(
+    tmp_path: Path, files: dict[str, str], ui: dict[str, Any], code: str, path: str
+) -> None:
+    error = refused(tmp_path, {**valid(files), "ui": ui})
+    assert (error.code, error.path) == (code, path)
+    assert "what now" not in str(error)
+
+
+def test_the_commands_load_with_their_words_and_two_may_be_off(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    cfg = load(write(tmp_path, valid(files)))
+    words = cfg.ui.commands
+    assert (words.help, words.sources, words.status) == ("help", "sources", "status")
+    assert cfg.ui.suggested_prompts == []
+    off = {**valid(files), "ui": {"commands": {"help": "", "status": ""}}}
+    assert load(write(tmp_path, off)).ui.commands.sources == "sources"
+
+
+@pytest.mark.parametrize(
+    ("text", "code"),
+    [
+        ("x" * 3001, "home_markdown_too_long"),
+        (b"\xff\xfe", "home_markdown_unreadable"),
+        (None, "home_markdown_unreadable"),
+    ],
+)
+def test_a_home_file_too_long_or_unreadable_is_refused(
+    tmp_path: Path, files: dict[str, str], text: str | bytes | None, code: str
+) -> None:
+    home = tmp_path / "home.md"
+    if isinstance(text, bytes):
+        home.write_bytes(text)
+    elif text is not None:
+        home.write_text(text, encoding="utf-8")
+    error = refused(tmp_path, {**valid(files), "ui": {"home_markdown_file": str(home)}})
+    assert (error.code, error.path) == (code, "ui.home_markdown_file")
+    assert "xxx" not in str(error)
+
+
+def test_the_welcome_is_the_home_file_else_the_default(
+    tmp_path: Path, files: dict[str, str]
+) -> None:
+    assert load(write(tmp_path, valid(files))).ui.welcome_text == (
+        "Ask me about your organisation's sources. I answer with dated citations."
+    )
+    home = tmp_path / "home.md"
+    home.write_text("\n" + "é" * 3000 + "\n", encoding="utf-8")
+    cfg = load(write(tmp_path, {**valid(files), "ui": {"home_markdown_file": str(home)}}))
+    assert cfg.ui.welcome_text == "é" * 3000
