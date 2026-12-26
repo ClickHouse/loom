@@ -587,7 +587,8 @@ def test_every_raise_names_a_known_reason() -> None:
                 # A check that could not run (row 13) names no reason.
                 assert reasons == {None}, f"{path}:{call.lineno}"
                 continue
-            assert reasons <= access | unannotated, f"{path}:{call.lineno}"
+            allowed = access | (unannotated if path.name == "feedback.py" else set())
+            assert reasons <= allowed, f"{path}:{call.lineno}"
             for reason in reasons - unannotated:
                 row = outcomes.outcome_row("AUTH_INSUFFICIENT", reason)
                 assert row.outcome in ("refused", "misconfigured")

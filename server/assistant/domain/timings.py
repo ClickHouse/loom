@@ -63,9 +63,8 @@ def untimed(value: Any) -> Any:
 
 
 def _call_untimed(call: Any) -> Any:
-    """A live call without `_LIVE_CALL_TIMES` in its `stats`, and each part of a composite
-    call without `_PART_TIMES`, a live part's result, its call's answer, read as a call;
-    anything else as it is."""
+    """A live call without `_LIVE_CALL_TIMES` in its `stats`, and its parts through
+    `_part_untimed`; anything else as it is."""
     if not isinstance(call, Mapping):
         return call
     out = dict(call)

@@ -596,8 +596,8 @@ class NamespaceRegisterOntologyOutput(AudienceEcho):
 
 
 # The most characters of an ontology file's source label, such as acme/shop:ontology.yaml.
-# not a setting: the wire bound of an apply's `source` and a list's `files_source`, stated in
-# both input schemas
+# not a setting: the wire bound of a plan's and an apply's `source` and a list's
+# `files_source`, stated in their input schemas
 SOURCE_LABEL_MAX = 200
 
 
