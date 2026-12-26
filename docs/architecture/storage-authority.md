@@ -2687,6 +2687,23 @@ ClickHouse's ledger TTL (90 days) would drop it, since ClickHouse's fences hold 
 then. Under the ClickHouse authority each fence reads `loom.erasure_requests` with `FINAL`
 and sequential consistency.
 
+A head is served by its `value` text, and the checks of a commit that hash the value it
+holds (the review rule, a required suite) take that text alone (`hashing.served_row_value`). Its `value_json` can hold the
+object as ClickHouse renders it, in a row restored from a snapshot made there or reinstated
+from the history by `namespace.rollback`: the head keeps that column for ClickHouse's copy,
+and a deletion records the digest of each reading (`refusals._readings`), so its refusal
+covers the text and the rendering.
+
+A restore and a rollback keep the `content_sha256` stored with the row, which other rows
+name its content by: a redaction finds the later copies of a version by it, and a read at a
+past time tells whether the key changed since. A verification binds that hash, and one made
+on ClickHouse sets it to the hash of the rendering. Where the text has another hash,
+`memory.get` answers `stale` for such a head, whether a restore, a rollback or `loom
+authority migrate` wrote it. `memory.list` and the protection compare the two stored hashes,
+so it is listed as verified and stays protected. `memory.set` compares the hash of its value
+with the stored one, so the same text over such a head counts as a changed one. The answers
+agree once a person verifies it or its value is written again.
+
 Under the Postgres authority `namespace.snapshot` reads the heads the authority holds,
 so a delete ClickHouse has not published, or never will (a parked delivery), is not
 snapshotted. `namespace.inventory`'s memory counts read ClickHouse once it holds every
