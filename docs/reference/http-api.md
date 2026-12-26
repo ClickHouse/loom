@@ -142,6 +142,12 @@ than 2,048 UTF-8 bytes, with a message that gives the size sent and the bound.
 ([errors](errors.md#the-error-envelope-over-http)). `GET /v1/task/watch` answers
 `422 VALIDATION_FAILED` for such an `org`, with `field` naming it and the same message.
 
+A streamed answer of `POST /v1/assistant/chat/completions` sends one `loom.chart` event
+per chart it declared over the rows of its own queries, after its text and before
+`loom.citations`, which lists the charts it left out as `charts_dropped`; a whole answer
+carries `charts` and `charts_dropped`. `loom.charts: false` in the body offers the answer
+no chart ([charts](../architecture/assistant.md#charts)).
+
 ### MCP, sign-in and OAuth
 
 `/oauth/link`, `/oauth/platform`, `/oauth/handoff`, `/oauth/choose`,

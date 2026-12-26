@@ -114,6 +114,8 @@ export interface AssistantAskInput {
   namespaces?: string[] | null;
   /** Live data in this answer: null offers the named live operations of the namespaces it reads, when they hold any; true also has its searches read their live sourc */
   live?: boolean | null;
+  /** Charts in this answer: false offers no chart tool; true (the default) lets the answer declare charts over the rows of its own queries. */
+  charts?: boolean;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -334,6 +336,34 @@ export interface AssistantHistoryUsed {
   cut?: number;
 }
 
+export interface AssistantChart {
+  /** The chart's title, ending ' (lower bound)' when `lower_bound` is true. */
+  title: string;
+  /** How the rows are drawn: bar, line, point or arc. */
+  mark: "bar" | "line" | "point" | "arc";
+  /** The result column on the x axis; an arc's slices. */
+  x: string;
+  /** The result column of numbers on the y axis; an arc's angles. */
+  y: string;
+  /** The result column that splits the rows into series; null for one series. */
+  color?: string | null;
+  /** The digest of the query result the chart plots, as the answer read it: an insights.query sql_digest, a live call's receipt.digest, or a knowledge.query loom_rec */
+  receipt: string;
+  /** The rows plotted, nulls included. */
+  points: number;
+  /** True when a document set or dataset the result read was cut, or its live call answered partial: its counts are at least those shown. */
+  lower_bound: boolean;
+  /** A Vega-Lite v5 spec whose inline values are the result's rows, in order and unchanged; it names no URL, dataset or transform. */
+  spec: Record<string, unknown>;
+}
+
+export interface ChartDropped {
+  /** The title it was declared with. */
+  title: string;
+  /** Why it was left out: unknown_receipt, missing_column, non_numeric, too_many_points, too_many_series, too_many_charts or rows_cut. */
+  reason: "unknown_receipt" | "missing_column" | "non_numeric" | "too_many_points" | "too_many_series" | "too_many_charts" | "rows_cut";
+}
+
 export interface AssistantCompletion {
   /** What the answer cost in USD: its model turns as priced, its tool calls as they reported, and every estimate; null when not known, never 0 for unknown. */
   cost_usd: number | null;
@@ -399,6 +429,10 @@ export interface AssistantAskOutput {
   not_checked?: AssistantNotChecked[];
   /** How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut. */
   history_used?: AssistantHistoryUsed;
+  /** The charts the answer declared over its query results, in order. */
+  charts?: AssistantChart[];
+  /** The charts it declared and left out, each once, with why. */
+  charts_dropped?: ChartDropped[];
   /** How the answer ran: its cost, time, usage, ids and outcome. */
   completion?: AssistantCompletion | null;
   namespaces_read?: string[] | null;

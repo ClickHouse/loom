@@ -6,7 +6,8 @@
  * the answer ends. An answer that began is never resent: asking again is a new answer,
  * with its own spend. `namespaces` names more namespaces for the answer to read beside its
  * own, `audience` the reader it is written for: the answer reads only what that reader
- * may also read, and `live: false` runs no live operation.
+ * may also read, `live: false` runs no live operation, and `charts: false` offers the
+ * answer no chart.
  *
  *     for await (const event of loom.assistant.stream({ namespace, question })) {
  *       if (event.type === "text") process.stdout.write(event.text);
@@ -221,6 +222,31 @@ export interface AssistantHistoryUsed {
   cut: number;
 }
 
+/** One chart the answer declared over the rows of one of its own query results: its title
+ *  (ending " (lower bound)" when a count it plots is at least the one shown), its mark,
+ *  the result columns on `x` and `y` and the one that splits the rows into series (`color`,
+ *  null for one series), the digest of the result it plots (`receipt`), how many rows it
+ *  plots (`points`), and `spec`, a Vega-Lite v5 spec whose inline values are those rows,
+ *  unchanged. */
+export interface AssistantChart {
+  title: string;
+  mark: "bar" | "line" | "point" | "arc" | string;
+  x: string;
+  y: string;
+  color: string | null;
+  receipt: string;
+  points: number;
+  lowerBound: boolean;
+  spec: Record<string, unknown>;
+}
+
+/** A chart the answer declared and left out: its title and the reason, such as
+ *  `unknown_receipt`, `missing_column` or `too_many_points`. */
+export interface ChartDropped {
+  title: string;
+  reason: string;
+}
+
 /** The whole answer; `runId` is the `run_id` of its ledger rows. */
 export interface AssistantAnswer {
   text: string;
@@ -271,6 +297,11 @@ export interface AssistantAnswer {
   audience: string;
   /** The `live` option it applied; null when none was sent. */
   live: boolean | null;
+  /** The charts it declared over its own query results, in the order it declared them;
+   *  [] from an older server and with `charts: false`. The text is the same either way. */
+  charts: AssistantChart[];
+  /** The charts it left out, each with why; [] from an older server. */
+  chartsDropped: ChartDropped[];
 }
 
 /** A label on an answer's run; `retracted` withdraws the caller's label. */
@@ -329,6 +360,8 @@ export interface AskInput {
   /** `false` runs no live operation. A server that did not apply it throws
    *  `NotAppliedError` once the answer ends. */
   live?: boolean;
+  /** `false` offers the answer no chart; charts are on by default, so only `false` is sent. */
+  charts?: boolean;
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -367,6 +400,7 @@ export function assistantChat(transport: Transport): AssistantChat {
       ...(input.namespaces === undefined ? {} : { namespaces: [...input.namespaces] }),
       ...(input.audience ? { audience: input.audience } : {}),
       ...(input.live === undefined ? {} : { live: input.live }),
+      ...(input.charts === false ? { charts: false } : {}),
     };
     const body = {
       stream: true,
@@ -439,6 +473,8 @@ export function assistantChat(transport: Transport): AssistantChat {
         namespacesUnreadCount: 0,
         audience: "",
         live: null,
+        charts: [],
+        chartsDropped: [],
       };
       // What the answer echoed of what it read, as the server sent it.
       const echo: Record<string, unknown> = {};
@@ -663,6 +699,24 @@ function docSetOf(d: Record<string, unknown>): AssistantCitationDocSet {
   };
 }
 
+/** A chart as the server sent it; null when it is malformed. */
+function chartOf(c: Record<string, unknown>): AssistantChart | null {
+  const { title, mark, x, y, color, receipt, points, spec } = c;
+  if (
+    typeof title !== "string" ||
+    typeof mark !== "string" ||
+    typeof x !== "string" ||
+    typeof y !== "string" ||
+    typeof receipt !== "string" ||
+    !(color === null || color === undefined || typeof color === "string") ||
+    typeof points !== "number" ||
+    !Number.isInteger(points) ||
+    !isObject(spec)
+  )
+    return null;
+  return { title, mark, x, y, color: color ?? null, receipt, points, lowerBound: c.lower_bound === true, spec };
+}
+
 /** A number the server sent, or null when it is none. */
 function numberOrNull(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
@@ -742,6 +796,17 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Rec
     answer.namespacesUnreadCount = count(event.namespaces_unread_count);
     answer.audience = String(event.audience ?? "");
     answer.live = typeof event.live === "boolean" ? event.live : null;
+    answer.chartsDropped = (Array.isArray(event.charts_dropped) ? event.charts_dropped : [])
+      .filter(isObject)
+      .flatMap((d) =>
+        typeof d.title === "string" && typeof d.reason === "string" ? [{ title: d.title, reason: d.reason }] : [],
+      );
+    return "";
+  }
+  // One chart per event, in the order the answer declared them; a malformed one is skipped.
+  if (event.object === "loom.chart") {
+    const chart = isObject(event.chart) ? chartOf(event.chart) : null;
+    if (chart) answer.charts.push(chart);
     return "";
   }
   // How the answer ran, which the answer carries: no event of its own.

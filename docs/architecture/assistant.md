@@ -101,9 +101,10 @@ idempotency row of the org; an erased marker lets a retry run.
 
 A stream may open with `{"mirrored": true}`, then interleaves `loom.step` (live answers
 only), `loom.context`, `loom.tool`, `loom.wrap_up` ([wrap-up](#wrap-up)), `loom.model` and
-the text's chunks, then sends `loom.text_done`, `loom.citations`, `loom.done`
-([how an answer ran](#how-an-answer-ran)) and `[DONE]`; an `error` event can end it at any
-point. The Python, TypeScript, Rust and Go SDKs skip a `loom.*` event they do not know.
+the text's chunks, then sends `loom.text_done`, one `loom.chart` per chart
+([charts](#charts)), `loom.citations`, `loom.done` ([how an answer ran](#how-an-answer-ran))
+and `[DONE]`; an `error` event can end it at any point. The Python, TypeScript, Rust and
+Go SDKs skip a `loom.*` event they do not know.
 `tests/unit/test_assistant_contract.py` pins the wire shape of the op and the chat
 route in [`tests/unit/snapshots/assistant_contract.json`](../../tests/unit/snapshots/assistant_contract.json):
 the op's input and output schemas, the request fields and headers the route reads, the
@@ -493,17 +494,17 @@ An answer whose checks passed sends `loom.done` after `loom.citations` and befor
 `[DONE]`, and `assistant.ask` and the whole chat response carry the same object as
 `completion` (`server/assistant/app/completion.py`):
 
-| Field                           | Meaning                                                                                                                                                                                                                                |
-| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `cost_usd`, `cost_status`       | what the answer cost, and how sure that is: `reported`, `estimated` or `unknown`; `cost_usd` is null when unknown                                                                                                                      |
-| `duration_ms`                   | from the answer's start, once its slot was taken, to its end                                                                                                                                                                           |
-| `queue_ms`                      | from the request's arrival to the answer's start                                                                                                                                                                                       |
-| `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count (the `anthropic` route reports none)                                                      |
-| `steps`, `tool_calls`           | its model turns, and the tool calls its tool budget counted, host context, each call of a live request and calls refused as the model can correct included; a repeat and a call refused after the wrap-up are not counted              |
-| `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                                                                     |
-| `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                                                                     |
-| `effort_applied`                | whether a model turn was sent with a [reasoning effort](#reasoning-effort); false on a route that sends none                                                                                                                           |
-| `outcome`                       | `ok`, `ok_partial` when it [wrapped up](#wrap-up) before a hard budget, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `needs_choice`, which this build does not send |
+| Field                           | Meaning                                                                                                                                                                                                                                       |
+| ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cost_usd`, `cost_status`       | what the answer cost, and how sure that is: `reported`, `estimated` or `unknown`; `cost_usd` is null when unknown                                                                                                                             |
+| `duration_ms`                   | from the answer's start, once its slot was taken, to its end                                                                                                                                                                                  |
+| `queue_ms`                      | from the request's arrival to the answer's start                                                                                                                                                                                              |
+| `usage`                         | over its model turns: `input` read uncached, `output`, `cache_read`, `cache_write`, and `reasoning`, null unless every turn reported a count (the `anthropic` route reports none)                                                             |
+| `steps`, `tool_calls`           | its model turns, and the tool calls its tool budget counted, host context, each call of a live request, chart declarations and calls refused as the model can correct included; a repeat and a call refused after the wrap-up are not counted |
+| `run_id`, `model`, `request_id` | the answer's run, the model it answered with, and the request's id                                                                                                                                                                            |
+| `turn_key_checked`              | with a [turn key](#turn-keys), whether its claim ran: false when the claim store could not answer and the answer ran unchecked; null without a key                                                                                            |
+| `effort_applied`                | whether a model turn was sent with a [reasoning effort](#reasoning-effort); false on a route that sends none                                                                                                                                  |
+| `outcome`                       | `ok`, `ok_partial` when it [wrapped up](#wrap-up) before a hard budget, `ok_unsupported` when what it read does not back it, or `no_answer` when it claims nothing; the type also names `needs_choice`, which this build does not send        |
 
 The cost is the answer's model turns priced from their reported usage, plus the cost
 each tool call it sent observed, a call refused as the model can correct included, plus
@@ -659,7 +660,87 @@ a request holds at most `live_query_max_calls` calls. A live step names the titl
 calls within one line, such as `Running Ticket status`, or reads
 `Running a live operation` when a call carries none; a refused one reads
 `A live query failed` ([steps](#steps)). Live rows stay in the answer's receipts and
-leave only in the model's context; no table, log or ledger row holds them.
+leave only in the model's context and the charts the answer declares over them
+([charts](#charts)); no table, log or ledger row holds them.
+
+### Charts
+
+An answer may declare charts over the rows of its own query results with `loom_chart`, a
+tool the host runs itself (`server/assistant/app/charts.py`). It is no registry op, so no
+MCP listing names it, and it reads nothing. The answer offers it last, after the op tools,
+when the request's `charts` option is not `false` (`loom.charts` on the chat route),
+`assistant_charts_per_answer` is above 0, and the answer is offered `insights.query`,
+`knowledge.query` or `live.query`. Its descriptor is one constant holding no setting, so
+it is the same bytes at every turn of every answer and a settings change never moves the
+prefix the provider caches ([prompt caching](#prompt-caching)).
+
+A declaration takes `receipt`, `mark` (`bar`, `line`, `point` or `arc`), `x`, `y`, an
+optional `color` (not for an arc, whose slices are `x`) and `title`. `receipt` names one
+query result of the answer by its digest, whole or by a prefix of at least 12 hex digits
+that no other result shares, compared without a `sha256:` prefix or a `/<length>` suffix
+(`server/assistant/domain/receipts.py`):
+
+| Op                | The digest a chart names                                                                                                                                                                         |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `insights.query`  | its result's `sql_digest`                                                                                                                                                                        |
+| `live.query`      | each call's `receipt.digest`, the digest its citation marker starts with                                                                                                                         |
+| `knowledge.query` | `loom_receipt`: the result carries no digest, so the host takes the sha256 of the op, its arguments, the statement it ran, its columns and its rows, and shows it to the model beside the result |
+
+The receipt keeps a `knowledge.query` result as the op returned it, without
+`loom_receipt`. The calls of a turn run before its declarations, so a declaration may name
+the result of a query sent beside it. Only the answer's own results count: another
+answer's digest names nothing.
+
+The host checks a declaration in this order, and the first check that fails refuses it:
+
+| Reason            | The declaration                                                                                                           |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `too_many_charts` | comes when the answer already holds `assistant_charts_per_answer` charts                                                  |
+| `unknown_receipt` | names no result of the answer, or a receipt outside its schema                                                            |
+| `rows_cut`        | names a result whose rows were cut: truncated, cut to a page, or a live call that left a handle or ended `cut_off`        |
+| `missing_column`  | names an `x`, `y` or `color` that is not a column of the result, or one outside its schema                                |
+| `non_numeric`     | plots a `y` column that holds a value that is no finite number or numeric text, only nulls, or for an arc a value below 0 |
+| `too_many_points` | plots more rows than `assistant_chart_max_points`                                                                         |
+| `too_many_series` | splits the rows on `color`, or an arc on `x`, into more series than `assistant_chart_max_series`                          |
+
+A refusal is the declaration's result, `{"error": {"code": "VALIDATION_FAILED",
+"reason", "message"}}`, in fixed words that never quote the model or a limit, so the
+model can correct it. A declaration still refused when the answer ends is left out: the
+answer's `charts_dropped` lists its title and reason, the latest refusal of each title,
+case and spacing aside, at the place the title was first declared, and a later accepted
+declaration of the title clears it. A declaration outside the tool's schema on any other
+field is refused as `invalid_declaration` and listed nowhere. The answer's text never
+changes. The same declaration again is one chart.
+
+An accepted chart carries its `title`, with " (lower bound)" added when a document set or
+a dataset read was cut, or a live call answered `partial`, so a count is at least the one
+shown (`lower_bound`), its `mark`, `x`, `y` and `color`, the `receipt` digest as the op
+returned it, `points`, the rows it plots, and `spec`, a Vega-Lite v5 spec. The spec's `data.values` hold one object per row
+of the result, in its order, under the fixed keys `x`, `y` and `color`, so a column name
+with a dot or a bracket is never read as a field path, and each value as the row holds
+it; a `y` written as text, as a decimal or a large integer is, is parsed by the spec
+(`format.parse`). It holds no URL, named dataset or transform, so a chart never adds,
+drops or changes a row. A bar's `x` is ordinal in the result's order; a line's or a
+point's is temporal over dates, quantitative over numbers and ordinal otherwise; an arc
+puts `y` on `theta` and `x` on `color`; bars of one `x` split by `color` stand side by side.
+
+A declaration counts as one tool call against `assistant_max_tool_calls` and
+[repeats](#repeats) as a call does: the same arguments again are answered with the first
+call's id and not counted. It spends nothing, so the [wrap-up](#wrap-up) never refuses
+it. It leaves no receipt, so no citation, support, coverage or name check reads it. Its
+step is in the `charting` phase, "Drawing a chart", or "A chart was dropped" for a
+refusal, and never holds its title ([steps](#steps)).
+
+The charts go out once the answer passes its checks, after its text: a streamed answer
+sends one `loom.chart` event per chart, `{"object": "loom.chart", "id", "choices": [],
+"chart"}`, between `loom.text_done` and `loom.citations`, which carries
+`charts_dropped`; `assistant.ask` and the whole chat response carry `charts` and
+`charts_dropped`. An answer that fails its checks sends no chart. The answer's ledger row
+holds `out_charts`, each chart as `<12 hex of its receipt>:<mark>:<points>`, and
+`out_charts_dropped`, each reason and how often (`reason:n`), never a title, a column or
+a value, and `loom.assistant.charts_dropped` counts each dropped chart by reason
+([telemetry](../features/observability/telemetry.md)). The three settings are live and
+read once when an answer starts, so a change applies from the next answer.
 
 ### Steps
 
@@ -2319,6 +2400,13 @@ Thinking changes no stored or wire shape. A replica of the build before it ignor
 and its `bedrock` route fails a turn whose model returns reasoning. An answer runs on one
 replica, so a reasoning block never crosses builds. Set `assistant_thinking` once every
 replica runs this build.
+
+Charts change no stored shape. A replica of the build before them offers no chart tool,
+sends no `loom.chart`, `charts` or `charts_dropped`, which the SDKs read as empty, and
+writes no chart facts; on `assistant.ask` it names `charts` in `ignored_args`, and on the
+chat route `loom.charts`. An SDK from before charts skips `loom.chart` as any `loom.*`
+event it does not know. An answer runs on one replica, so its declarations only name the
+results it read there.
 
 From version 11 on, the settings of each statement that writes the analyst's main profile
 start with `INHERIT` of the operator's profile. A build at version 10 never writes over it,

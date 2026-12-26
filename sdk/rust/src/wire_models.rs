@@ -16052,6 +16052,60 @@ pub struct AssistantHistoryUsed {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum AssistantChartMark {
+    #[serde(rename = "bar")]
+    Bar,
+    #[serde(rename = "line")]
+    Line,
+    #[serde(rename = "point")]
+    Point,
+    #[serde(rename = "arc")]
+    Arc,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantChart {
+    pub title: String,
+    pub mark: AssistantChartMark,
+    pub x: String,
+    pub y: String,
+    #[serde(default = "default_assistant_chart_color")]
+    pub color: Option<String>,
+    pub receipt: String,
+    pub points: Integer,
+    pub lower_bound: bool,
+    pub spec: std::collections::HashMap<String, Value>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ChartDroppedReason {
+    #[serde(rename = "unknown_receipt")]
+    UnknownReceipt,
+    #[serde(rename = "missing_column")]
+    MissingColumn,
+    #[serde(rename = "non_numeric")]
+    NonNumeric,
+    #[serde(rename = "too_many_points")]
+    TooManyPoints,
+    #[serde(rename = "too_many_series")]
+    TooManySeries,
+    #[serde(rename = "too_many_charts")]
+    TooManyCharts,
+    #[serde(rename = "rows_cut")]
+    RowsCut,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ChartDropped {
+    pub title: String,
+    pub reason: ChartDroppedReason,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum AssistantCompletionCostStatus {
     #[serde(rename = "reported")]
     Reported,
@@ -16141,6 +16195,10 @@ pub struct AssistantAskOutput {
     pub not_checked: Vec<AssistantNotChecked>,
     #[serde(default = "default_assistant_ask_output_history_used")]
     pub history_used: AssistantHistoryUsed,
+    #[serde(default = "default_assistant_ask_output_charts")]
+    pub charts: Vec<AssistantChart>,
+    #[serde(default = "default_assistant_ask_output_charts_dropped")]
+    pub charts_dropped: Vec<ChartDropped>,
     #[serde(default = "default_assistant_ask_output_completion")]
     pub completion: Option<AssistantCompletion>,
     #[serde(default = "default_assistant_ask_output_namespaces_read")]
@@ -16294,6 +16352,12 @@ pub struct AssistantAskInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub charts: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
     pub include_per_item: Option<Option<IncludePerItem>>,
@@ -16312,6 +16376,7 @@ impl AssistantAskInput {
             effort: None,
             namespaces: None,
             live: None,
+            charts: None,
             include_per_item: None,
         }
     }
@@ -16377,6 +16442,10 @@ impl AssistantAskInput {
     }
     pub fn live_null(mut self) -> Self {
         self.live = Some(None);
+        self
+    }
+    pub fn charts(mut self, charts: bool) -> Self {
+        self.charts = Some(charts);
         self
     }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
@@ -161418,6 +161487,15 @@ fn default_assistant_history_used_cut() -> Integer {
 }
 fn default_assistant_ask_output_history_used() -> AssistantHistoryUsed {
     serde_json::from_str("{\"read\":0,\"left_out\":0,\"cut\":0}").expect("schema default")
+}
+fn default_assistant_chart_color() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_ask_output_charts() -> Vec<AssistantChart> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_assistant_ask_output_charts_dropped() -> Vec<ChartDropped> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_assistant_usage_reasoning() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")

@@ -91,6 +91,9 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_CONCURRENT_ANSWERS` | `int` | `2` |  | Answers one web process runs at once per namespace (a replica runs its web workers' count times this); bounds how far answers that each passed the cap check can overshoot it. |
 | `LOOM_ASSISTANT_MAX_NAMESPACES` | `int` | `16` | live | Namespaces one answer reads, the home namespace included; more is refused (VALIDATION_FAILED, reason namespaces_over_limit), never cut. |
 | `LOOM_ASSISTANT_ANSWER_CEILING_USD` | `float` | `0.1` |  | USD reservation ceiling per answer. Unknown usage retains the reserved cost as an estimate; real unpriced models are refused before a send. Zero refuses calls. |
+| `LOOM_ASSISTANT_CHARTS_PER_ANSWER` | `int` | `2` | live | Charts one answer may declare over its query results; 0 offers no chart tool, and a declaration past the limit is left out as too_many_charts. |
+| `LOOM_ASSISTANT_CHART_MAX_POINTS` | `int` | `1000` | live | Rows one chart may plot: a result with more is refused as too_many_points, which bounds the answer's payload and the client's drawing. |
+| `LOOM_ASSISTANT_CHART_MAX_SERIES` | `int` | `5` | live | Series one chart may draw (distinct color values, or an arc's slices); more is refused as too_many_series. |
 | `LOOM_ASSISTANT_PROMPT_CACHE` | `bool` | `True` | live | Mark the answer loop's stable prompt prefix cacheable on the anthropic and bedrock routes; false sends no marker, and no answer waits on another. |
 | `LOOM_ASSISTANT_PROMPT_CACHE_TTL` | `'1h' \| '5m'` | `'5m'` | live | How long the provider keeps a marked prefix: `5m` (its default, sent as no ttl) or `1h`; a model that refused the ttl is sent none. |
 | `LOOM_ASSISTANT_PROMPT_CACHE_WAIT_S` | `float` | `10.0` | live | Seconds an answer's first model call waits, at most, for the answer writing the same prompt prefix to the provider's cache to begin its response; 0 sends at once. |

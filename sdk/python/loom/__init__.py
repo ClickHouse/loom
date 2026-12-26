@@ -21,6 +21,7 @@ from loom._version import __version__
 from loom.agent import Agent
 from loom.assistant import (
     AssistantAnswer,
+    AssistantChart,
     AssistantCitation,
     AssistantCompletion,
     AssistantHistoryUsed,
@@ -30,6 +31,7 @@ from loom.assistant import (
     AssistantText,
     AssistantTextRetry,
     AssistantUsage,
+    ChartDropped,
 )
 from loom.audience import (
     WITHHELD_FOR_AUDIENCE,
@@ -96,6 +98,7 @@ __all__ = [
     "AgentTools",
     "AnswerAlreadyStarted",
     "AssistantAnswer",
+    "AssistantChart",
     "AssistantCitation",
     "AssistantCompletion",
     "AssistantHistoryUsed",
@@ -110,6 +113,7 @@ __all__ = [
     "BackendUnavailable",
     "CallResult",
     "Capabilities",
+    "ChartDropped",
     "Datapack",
     "DelegatedToken",
     "DelegationClient",

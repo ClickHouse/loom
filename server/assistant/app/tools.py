@@ -14,6 +14,7 @@ from typing import Any, Final, Literal, NamedTuple
 
 import httpx
 
+from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain import budgets, context, live_cites
 from server.assistant.domain.budgets import WRAPPED_UP_CODE, WRAPPED_UP_TEXT
 from server.assistant.domain.live_cites import LIVE_OP
@@ -430,7 +431,10 @@ class Tools:
         call's id (`_repeat_of`), uncounted; past the tool budget the answer ends; a live
         request is then checked before it is sent (`_live_refusal`). A call that passes
         holds its repeat key and is counted, a live request once per call. Returns the call
-        to send, or the record of one that is not sent."""
+        to send, or the record of one that is not sent. A chart declaration is checked as
+        `_declaration` says."""
+        if name == CHART_TOOL:
+            return self._declaration(CallRecord(call_id, name, raw, origin, "ok"))
         op = self.operations.get(name)
         if op is None:
             raise AssistantUpstreamError(
@@ -523,6 +527,23 @@ class Tools:
         self.seen[key] = Sent(call_id, search)
         self.calls_used += counted
         return Prepared(record, name, key, search, timing=timing)
+
+    def _declaration(self, record: CallRecord) -> Prepared | CallRecord:
+        """A chart declaration (`charts.CHART_TOOL`) checked: it calls no op and spends
+        nothing, so no scope, schema or wrap-up check applies. As an op call, a repeat of
+        an identical one is answered with that call's id, uncounted, and past the tool
+        budget the answer ends; any other is counted. The host runs it, never `dispatch`."""
+        key = repeat_key(record.op, record.arguments)
+        if (first := self.seen.get(key)) is not None:
+            record.outcome, record.result = "repeat", self._repeat_of(first.call_id)
+            return record
+        if self.calls_used >= settings.assistant_max_tool_calls:
+            raise AssistantUpstreamError(
+                "the answer exceeded its tool budget", reason="tool_budget"
+            )
+        self.seen[key] = Sent(record.call_id, key)
+        self.calls_used += 1
+        return Prepared(record, record.op, key, key)
 
     def _live_checked(
         self, record: CallRecord, args: dict[str, Any], key: str

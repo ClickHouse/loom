@@ -155,6 +155,13 @@ class AskOptions(BaseModel):
             "live sources; false does neither."
         ),
     )
+    charts: bool = Field(
+        default=True,
+        description=(
+            "Charts in this answer: false offers no chart tool; true (the default) lets the "
+            "answer declare charts over the rows of its own queries."
+        ),
+    )
 
 
 # The options of a request that sets none; shared, so never mutated.
@@ -471,6 +478,83 @@ class AssistantNotChecked(BaseModel):
     )
 
 
+# not settings: the wire bounds of a chart's declared title, of a column it names and of
+# the receipt digest it names
+CHART_TITLE_MAX: Final = 120
+CHART_COLUMN_MAX: Final = 64
+CHART_RECEIPT_MAX: Final = 100
+# What a chart's title ends with when its counts are lower bounds.
+LOWER_BOUND_NOTE: Final = " (lower bound)"
+
+ChartMark = Literal["bar", "line", "point", "arc"]
+# Why a chart an answer declared was left out.
+DropReason = Literal[
+    "unknown_receipt",
+    "missing_column",
+    "non_numeric",
+    "too_many_points",
+    "too_many_series",
+    "too_many_charts",
+    "rows_cut",
+]
+
+
+class AssistantChart(BaseModel):
+    """A chart an answer declared over the rows of one of its own query results."""
+
+    title: str = Field(
+        max_length=CHART_TITLE_MAX + len(LOWER_BOUND_NOTE),
+        description="The chart's title, ending ' (lower bound)' when `lower_bound` is true.",
+    )
+    mark: ChartMark = Field(description="How the rows are drawn: bar, line, point or arc.")
+    x: Annotated[str, CONTENT] = Field(
+        max_length=CHART_COLUMN_MAX,
+        description="The result column on the x axis; an arc's slices.",
+    )
+    y: Annotated[str, CONTENT] = Field(
+        max_length=CHART_COLUMN_MAX,
+        description="The result column of numbers on the y axis; an arc's angles.",
+    )
+    color: Annotated[str | None, CONTENT] = Field(
+        default=None,
+        max_length=CHART_COLUMN_MAX,
+        description="The result column that splits the rows into series; null for one series.",
+    )
+    receipt: str = Field(
+        max_length=CHART_RECEIPT_MAX,
+        description=(
+            "The digest of the query result the chart plots, as the answer read it: an "
+            "insights.query sql_digest, a live call's receipt.digest, or a knowledge.query "
+            "loom_receipt."
+        ),
+    )
+    points: int = Field(ge=0, description="The rows plotted, nulls included.")
+    lower_bound: bool = Field(
+        description=(
+            "True when a document set or dataset the result read was cut, or its live call "
+            "answered partial: its counts are at least those shown."
+        )
+    )
+    spec: Annotated[dict[str, Any], CONTENT] = Field(
+        description=(
+            "A Vega-Lite v5 spec whose inline values are the result's rows, in order and "
+            "unchanged; it names no URL, dataset or transform."
+        )
+    )
+
+
+class ChartDropped(BaseModel):
+    """A chart an answer declared and left out, with why."""
+
+    title: str = Field(max_length=CHART_TITLE_MAX, description="The title it was declared with.")
+    reason: DropReason = Field(
+        description=(
+            "Why it was left out: unknown_receipt, missing_column, non_numeric, "
+            "too_many_points, too_many_series, too_many_charts or rows_cut."
+        )
+    )
+
+
 class AssistantAskOutput(AudienceEcho):
     mirrored: bool = Field(
         default=False,
@@ -527,6 +611,14 @@ class AssistantAskOutput(AudienceEcho):
             "How many earlier messages with text the model read, whole or cut, how many were "
             "left out to fit the history budget, and how many it read were cut."
         ),
+    )
+    charts: list[AssistantChart] = Field(
+        default_factory=list,
+        description="The charts the answer declared over its query results, in order.",
+    )
+    charts_dropped: list[ChartDropped] = Field(
+        default_factory=list,
+        description="The charts it declared and left out, each once, with why.",
     )
     completion: AssistantCompletion | None = Field(
         default=None,

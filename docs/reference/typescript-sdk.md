@@ -376,7 +376,13 @@ read live sources, each sent in the body's `loom` object, the audience in the
 `live` option it applied (empty, or `null`, from an older server), and a server that did
 not apply `namespaces`, `audience` or `live` throws `NotAppliedError` once the answer
 ends, in place of the answer. The audience travels as a header, so it must be printable
-ASCII: for a person whose address is not, send `user:<handle>`. The live
+ASCII: for a person whose address is not, send `user:<handle>`. The answer's `charts` are
+the charts it declared over the rows of its own queries (`AssistantChart`: `title`,
+`mark`, `x`, `y`, `color`, `receipt`, `points`, `lowerBound` and `spec`, a Vega-Lite v5
+spec whose inline values are the rows it plots), read from its `loom.chart` events, and
+`chartsDropped` those it left out (`ChartDropped`: `title` and `reason`;
+[charts](../architecture/assistant.md#charts); `[]` from an older server);
+`charts: false`, sent in the `loom` object, offers the answer no chart. The live
 `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
 server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
 its typed error before any text; an `error` event after the answer began throws the same
