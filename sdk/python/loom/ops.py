@@ -500,6 +500,7 @@ OpName = Literal[
     "memory_schema.register",
     "mentor.brief",
     "mentor.guide",
+    "namespace.apply_ontology",
     "namespace.audit",
     "namespace.browse",
     "namespace.cancel_request",
@@ -522,6 +523,7 @@ OpName = Literal[
     "namespace.list_ontology",
     "namespace.mark_seen",
     "namespace.ontology_verbs",
+    "namespace.plan_ontology",
     "namespace.register",
     "namespace.register_category",
     "namespace.register_ontology",
@@ -1127,6 +1129,7 @@ OP_NAMES: tuple[str, ...] = (
     "memory_schema.register",
     "mentor.brief",
     "mentor.guide",
+    "namespace.apply_ontology",
     "namespace.audit",
     "namespace.browse",
     "namespace.cancel_request",
@@ -1149,6 +1152,7 @@ OP_NAMES: tuple[str, ...] = (
     "namespace.list_ontology",
     "namespace.mark_seen",
     "namespace.ontology_verbs",
+    "namespace.plan_ontology",
     "namespace.register",
     "namespace.register_category",
     "namespace.register_ontology",
@@ -6667,6 +6671,18 @@ OPS: dict[str, OpSpec] = {
         False,
         True,
     ),
+    "namespace.apply_ontology": OpSpec(
+        "namespace.apply_ontology",
+        "NamespaceApplyOntologyInput",
+        "NamespaceApplyOntologyBody",
+        "NamespaceApplyOntologyOutput",
+        True,
+        "admin",
+        "experimental",
+        3000,
+        True,
+        False,
+    ),
     "namespace.audit": OpSpec(
         "namespace.audit",
         "NamespaceAuditInput",
@@ -6929,6 +6945,18 @@ OPS: dict[str, OpSpec] = {
         "viewer",
         "experimental",
         400,
+        False,
+        True,
+    ),
+    "namespace.plan_ontology": OpSpec(
+        "namespace.plan_ontology",
+        "NamespacePlanOntologyInput",
+        "NamespacePlanOntologyBody",
+        "NamespacePlanOntologyOutput",
+        True,
+        "viewer",
+        "experimental",
+        2000,
         False,
         True,
     ),
@@ -9094,6 +9122,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "namespace.list_ontology": {
         "counts": "",
+        "files_source": "",
         "names": "",
         "reply_offset": "",
         "audience": "audience",
@@ -9632,6 +9661,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "memory_schema.list": {"reply_offset": "", "audience": "audience"},
     "mentor.brief": {"reply_offset": ""},
     "mentor.guide": {"reply_offset": ""},
+    "namespace.apply_ontology": {"audience": "audience"},
     "namespace.audit": {"reply_offset": ""},
     "namespace.browse": {"reply_offset": "", "audience": "audience"},
     "namespace.confirm_ontology": {"audience": "audience"},
@@ -9647,6 +9677,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "namespace.list_accessible": {"reply_offset": ""},
     "namespace.list_categories": {"reply_offset": "", "audience": "audience"},
     "namespace.ontology_verbs": {"reply_offset": "", "audience": "audience"},
+    "namespace.plan_ontology": {"audience": "audience"},
     "namespace.search_categories": {"reply_offset": "", "audience": "audience"},
     "namespace.set_inherited_ontology": {"audience": "audience"},
     "namespace.snapshot": {"audience": "audience"},
@@ -10057,6 +10088,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_memory_verify": "memory.verify",
     "loom_mentor_brief": "mentor.brief",
     "loom_mentor_guide": "mentor.guide",
+    "loom_namespace_apply_ontology": "namespace.apply_ontology",
     "loom_namespace_audit": "namespace.audit",
     "loom_namespace_browse": "namespace.browse",
     "loom_namespace_cancel_request": "namespace.cancel_request",
@@ -10077,6 +10109,7 @@ MCP_TOOL_OPS: dict[str, str] = {
     "loom_namespace_list_ontology": "namespace.list_ontology",
     "loom_namespace_mark_seen": "namespace.mark_seen",
     "loom_namespace_ontology_verbs": "namespace.ontology_verbs",
+    "loom_namespace_plan_ontology": "namespace.plan_ontology",
     "loom_namespace_register": "namespace.register",
     "loom_namespace_register_category": "namespace.register_category",
     "loom_namespace_register_ontology": "namespace.register_ontology",
@@ -42043,6 +42076,140 @@ class MentorGuideOutput(TypedDict, total=False):
     text: Required[str]
 
 
+class NamespaceApplyOntologyInput(TypedDict, total=False):
+    "Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed."
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    document: Required[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    base: NotRequired[Optional[str]]
+    mode: NotRequired[Literal["create_update", "create_only"]]
+    prune: NotRequired[bool]
+    take_file: NotRequired[list["TermRef"]]
+    keep_loom: NotRequired[list["TermRef"]]
+    only: NotRequired[Optional[list["TermRef"]]]
+    retarget: NotRequired[bool]
+    source: NotRequired[Optional[str]]
+    commit: NotRequired[Optional[str]]
+    keep_source: NotRequired[bool]
+    on_refusal: NotRequired[Literal["stop", "skip"]]
+    status: NotRequired[Literal["accepted", "pending"]]
+    expect: NotRequired[Optional[list["ExpectRow"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class TermRef(TypedDict, total=False):
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+
+
+class ExpectRow(TypedDict, total=False):
+    kind: Required[Literal["entity_type", "relation_verb", "attribute"]]
+    name: Required[str]
+    sha256: Required[str]
+
+
+class NamespaceApplyOntologyBody(TypedDict, total=False):
+    "Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed."
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    document: Required[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    base: NotRequired[Optional[str]]
+    mode: NotRequired[Literal["create_update", "create_only"]]
+    prune: NotRequired[bool]
+    take_file: NotRequired[list["TermRef"]]
+    keep_loom: NotRequired[list["TermRef"]]
+    only: NotRequired[Optional[list["TermRef"]]]
+    retarget: NotRequired[bool]
+    source: NotRequired[Optional[str]]
+    commit: NotRequired[Optional[str]]
+    keep_source: NotRequired[bool]
+    on_refusal: NotRequired[Literal["stop", "skip"]]
+    status: NotRequired[Literal["accepted", "pending"]]
+    expect: NotRequired[Optional[list["ExpectRow"]]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespaceApplyOntologyOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    rows: Required[list["PlanRow"]]
+    totals: Required[dict[str, int]]
+    plan_sha256: Required[str]
+    expect: Required[list["ExpectRow"]]
+    scope_mismatch: NotRequired[Optional[str]]
+    last_applied: NotRequired[Optional["AppliedFile"]]
+    first_types: NotRequired[Optional[str]]
+    types_accepted: NotRequired[int]
+    offered_per_input: NotRequired[int]
+    applied: Required["AppliedCounts"]
+
+
+class PlanRow(TypedDict, total=False):
+    kind: Required[str]
+    name: Required[str]
+    action: Required[
+        Literal[
+            "same",
+            "add",
+            "change",
+            "kept",
+            "conflict",
+            "retire",
+            "follow",
+            "hide",
+            "show",
+            "refused",
+            "untouched",
+        ]
+    ]
+    cause: NotRequired[str]
+    by: NotRequired[str]
+    at: NotRequired[Optional[str]]
+    fields: NotRequired[list["PlanField"]]
+    consequence: NotRequired[str]
+    sha256: Required[str]
+    refusal: NotRequired[Optional["PlanRefusal"]]
+    layer_move: NotRequired[Optional[Literal["follow", "copy", "hide", "show"]]]
+    inherited: NotRequired[Optional[dict[str, Any]]]
+    type_delta: NotRequired[int]
+
+
+class PlanField(TypedDict, total=False):
+    field: Required[str]
+    base: NotRequired[Any]
+    loom: NotRequired[Any]
+    file: NotRequired[Any]
+    result: NotRequired[Any]
+    conflict: NotRequired[bool]
+
+
+class PlanRefusal(TypedDict, total=False):
+    reason: Required[str]
+    field: Required[str]
+    text: Required[str]
+
+
+class AppliedFile(TypedDict, total=False):
+    source: Required[str]
+    commit: Required[str]
+    at: Required[str]  # date-time as ISO-8601 text
+    by: Required[str]
+    terms_written: Required[int]
+
+
+class AppliedCounts(TypedDict, total=False):
+    written: Required[int]
+    skipped: NotRequired[list["TermRef"]]
+    recorded: NotRequired[bool]
+
+
 class NamespaceAuditInput(TypedDict, total=False):
     "Usage report for one namespace: is it being used as a memory, or as an"
 
@@ -42919,6 +43086,7 @@ class NamespaceListOntologyInput(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["seed", "namespace"]]]
     names: NotRequired[list[str]]
     counts: NotRequired[bool]
+    files_source: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -42935,6 +43103,7 @@ class NamespaceListOntologyBody(TypedDict, total=False):
     origin: NotRequired[Optional[Literal["seed", "namespace"]]]
     names: NotRequired[list[str]]
     counts: NotRequired[bool]
+    files_source: NotRequired[Optional[str]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -42948,6 +43117,8 @@ class NamespaceListOntologyOutput(TypedDict, total=False):
     extraction: NotRequired[Optional["ExtractionOffer"]]
     section_warnings: NotRequired[list["TermWarning"]]
     type_counts: NotRequired[Optional[dict[str, int]]]
+    files: NotRequired[list["AppliedFile"]]
+    files_truncated: NotRequired[bool]
 
 
 class OntologyEntry(TypedDict, total=False):
@@ -42985,6 +43156,7 @@ class OntologyEntry(TypedDict, total=False):
     parent_type: NotRequired[str]
     derived: NotRequired[Optional["OntologyDerivedRule"]]
     sha256: NotRequired[str]
+    source: NotRequired[str]
     reserved: NotRequired[bool]
     shadowed: NotRequired[bool]
 
@@ -43116,6 +43288,69 @@ class OntologyVerb(TypedDict, total=False):
     stored: Required[str]
     facts: Required[int]
     memories: Required[int]
+
+
+class NamespacePlanOntologyInput(TypedDict, total=False):
+    "Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing."
+
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    document: Required[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    base: NotRequired[Optional[str]]
+    mode: NotRequired[Literal["create_update", "create_only"]]
+    prune: NotRequired[bool]
+    take_file: NotRequired[list["TermRef"]]
+    keep_loom: NotRequired[list["TermRef"]]
+    only: NotRequired[Optional[list["TermRef"]]]
+    retarget: NotRequired[bool]
+    source: NotRequired[Optional[str]]
+    commit: NotRequired[Optional[str]]
+    keep_source: NotRequired[bool]
+    on_refusal: NotRequired[Literal["stop", "skip"]]
+    status: NotRequired[Literal["accepted", "pending"]]
+    reply_chars: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespacePlanOntologyBody(TypedDict, total=False):
+    "Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing."
+
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    document: Required[str]
+    format: NotRequired[Literal["yaml", "json"]]
+    base: NotRequired[Optional[str]]
+    mode: NotRequired[Literal["create_update", "create_only"]]
+    prune: NotRequired[bool]
+    take_file: NotRequired[list["TermRef"]]
+    keep_loom: NotRequired[list["TermRef"]]
+    only: NotRequired[Optional[list["TermRef"]]]
+    retarget: NotRequired[bool]
+    source: NotRequired[Optional[str]]
+    commit: NotRequired[Optional[str]]
+    keep_source: NotRequired[bool]
+    on_refusal: NotRequired[Literal["stop", "skip"]]
+    status: NotRequired[Literal["accepted", "pending"]]
+    reply_chars: NotRequired[Optional[int]]
+    include_per_item: NotRequired[Union[bool, Literal["own"], None]]
+
+
+class NamespacePlanOntologyOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    rows: Required[list["PlanRow"]]
+    totals: Required[dict[str, int]]
+    plan_sha256: Required[str]
+    expect: Required[list["ExpectRow"]]
+    scope_mismatch: NotRequired[Optional[str]]
+    last_applied: NotRequired[Optional["AppliedFile"]]
+    first_types: NotRequired[Optional[str]]
+    types_accepted: NotRequired[int]
+    offered_per_input: NotRequired[int]
 
 
 class NamespaceRegisterInput(TypedDict, total=False):

@@ -231,6 +231,59 @@ every 15 minutes with the counts. A shared bucket table that cannot be opened or
 `ratelimit_on_error` back to `refuse` (`/v1/admin/settings.set`, applied on the next error)
 to stop admitting unmetered calls while it is fixed.
 
+## LoomAfterWriteStepBehind
+
+A process has a task of the alert's `step` that `after_write.schedule` queued more than five
+minutes ago and that has not ended, for 10 minutes (`loom.after_write.oldest_step_seconds`).
+A request queues most such steps to run after its answer, and a background pass queues some
+of the same beside its own work (a publication lane's `loom-bm25-late-rows`, the expiry
+sweep's `loom-graph-settle-held`). A step's caller does not wait for it; what it writes is
+late. For a write, that is its vectors, its search document, its conflict verdict or its
+entity graph rows, and a search may not find or rank the write until it lands; for a read,
+its trace or its bookkeeping (`memory.search.trace_log`, `memory.served`, `memory.ask.*`). A
+detached task, which drains a queue such as the read batch's, is not counted, nor is a step
+queued under [private work](../architecture/live-broker.md#private-work) or later in a
+[marked request](../architecture/live-broker.md#marked-requests). The steps run in the
+process that queued them, beside its requests or its passes, and wait on what their
+statements and model calls wait on: the process's ClickHouse pool, the service's inserts, a
+provider and, under the Postgres memory authority, the process's Postgres pool, whose
+connection a step waits for up to `LOOM_PG_STATEMENT_TIMEOUT_MS`, as background work does
+([connection budget](postgres.md#connection-budget)).
+
+First step: `memory.ask.deferred_consistency` waits on the consistency judge's model call,
+each attempt bounded by `LOOM_LLM_REQUEST_TIMEOUT_S`: look at the model provider.
+`loom-conversation-embed` waits on the embedding provider, one call for each 10 turns its
+thread queued, and on the thread's lock: look at the embedding provider. A turn it has not
+stored after five minutes is stored by [the conversation embedding
+repair](#loomconversationembedrepairbehind). For any step, read the statements it still runs
+on every replica (`clusterAllReplicas` over `LOOM_CH_CLUSTER`) and those it ran in
+`system.query_log` the same way: each carries its caller's `log_comment`, a request's or a
+pass's, with the step's name after it.
+
+```sql
+SELECT elapsed, Settings['log_comment'] AS tag, query
+FROM clusterAllReplicas('<cluster>', system.processes)
+WHERE has(splitByChar(' ', Settings['log_comment']), {step:String})
+ORDER BY elapsed DESC
+```
+
+A write request's step also has one row in `loom.write_trace` once it ends (a pass's has
+none), so a stuck one has none yet, but the steps that ended around it show where the time
+went: a `provider_ms` near `latency_ms` points at the model provider, and `span_ms` names
+the span that grew ([where a write's time
+went](../guides/debugging.md#where-a-writes-time-went)). Then the process's ClickHouse pool
+([LoomClickHousePoolSaturated](#loomclickhousepoolsaturated)) and, under the Postgres memory
+authority, its Postgres pool ([LoomPostgresPoolSaturated](#loompostgrespoolsaturated)).
+
+```sql
+SELECT toStartOfFiveMinutes(ts) AS t, count() AS steps,
+       quantile(0.99)(lag_ms) AS lag_p99_ms, quantile(0.99)(latency_ms) AS run_p99_ms,
+       quantile(0.99)(provider_ms) AS provider_p99_ms
+FROM loom.write_trace
+WHERE step = {step:String} AND ts > now() - INTERVAL 1 HOUR
+GROUP BY t ORDER BY t
+```
+
 ## LoomLatencyBudgetFastBurn
 
 Over the last hour and the last 5 minutes, more than 14.4% of one SLO class's `ok` requests

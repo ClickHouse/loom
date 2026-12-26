@@ -413,6 +413,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `oauth_signin_state` | `KeeperMap('/loom/oauth_signin_state', 2000000)` |  |  |  |  |
 | `oauth_state` | `ReplacingMergeTree(version)` | `(record_type, id)` | `record_type` | `created_at + toIntervalDay(90)` |  |
 | `ontology_code_refs` | `ReplacingMergeTree(version)` | `(org, code_namespace, path, qualified_name, namespace, kind, name, ref_key)` |  |  | 3 skip index (bloom_filter) |
+| `ontology_files` | `ReplacingMergeTree(applied_at)` | `(org, namespace, source)` |  |  |  |
 | `operator_edges` | `ReplacingMergeTree(created_at)` | `(org, namespace, from_key, to_key, relation, author)` | `toYYYYMM(created_at)` |  | 1 skip index (bloom_filter) |
 | `org_admins` | `ReplacingMergeTree(version)` | `(org, subject)` |  |  |  |
 | `org_deletions` | `ReplacingMergeTree(version)` | `org` |  |  |  |

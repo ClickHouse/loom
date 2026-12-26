@@ -318,24 +318,15 @@ def test_a_free_local_server_keeps_the_nonzero_check_for_an_explicit_price(confi
     assert service.configuration_error() == "model_price_unknown"
 
 
-def _span_attributes(monkeypatch) -> dict:
-    """Record what the answer's generation span is given."""
-    import contextlib
+def _request_span(monkeypatch, scenario, model) -> dict:
+    """Run the answer `scenario` with spans exported: the attributes of its one request
+    span, `chat <model>`."""
+    from tests.fixtures.span_capture import capture
 
-    from server.observability import genai
-
-    attrs: dict = {}
-
-    class Span:
-        def set_attribute(self, key, value):
-            attrs[key] = value
-
-    @contextlib.contextmanager
-    def span(**kw):
-        yield genai._Generation(Span(), kw["model"])
-
-    monkeypatch.setattr(genai, "generation_span", span)
-    return attrs
+    with capture(monkeypatch) as cap:
+        asyncio.run(scenario())
+    (request,) = cap.named(f"chat {model}")
+    return dict(request.attributes or {})
 
 
 @pytest.mark.parametrize("served", ("qwen3:8b", "gpt-4o-mini"))
@@ -345,11 +336,11 @@ def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, mo
     monkeypatch.setattr(settings, "assistant_provider", "local")
     monkeypatch.setattr(settings, "assistant_model", served)
     monkeypatch.setattr(settings, "local_llm_base_url", "http://localhost:11434/v1")
-    attrs = _span_attributes(monkeypatch)
 
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(1000, 10)
             turn.stop, turn.text = "stop", "Hello!"
             yield turn.text
@@ -367,7 +358,7 @@ def test_a_free_local_answer_span_costs_what_its_ledger_row_books(configured, mo
         assert list(acc.by_model) == [cost_accumulator.LOCAL_MODEL_PRICE]
         assert acc.cost_usd == 0 and state.spent == 0
 
-    asyncio.run(scenario())
+    attrs = _request_span(monkeypatch, scenario, served)
     assert attrs["gen_ai.usage.cost"] == 0.0
     assert "loom.llm.cost_unknown" not in attrs
 
@@ -376,13 +367,13 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
     monkeypatch.setattr(settings, "assistant_model", "routed-model-alias")
     monkeypatch.setattr(settings, "assistant_price_model", "claude-haiku-4-5")
     assert service.configuration_error() == ""
-    attrs = _span_attributes(monkeypatch)
     requested = []
 
     class Replay:
         async def stream(self, messages, descriptors, maximum, turn):
             assert maximum == 128 and descriptors == []
-            turn.sent = turn.usage_complete = True
+            turn.mark_sent()
+            turn.usage_complete = True
             turn.usage = Usage(100, 10)
             turn.stop, turn.text = "stop", "Hello!"
             yield turn.text
@@ -411,7 +402,7 @@ def test_routed_alias_reserves_and_accounts_at_its_explicit_price(configured, mo
         assert acc.llm_calls == 1 and acc.cost_usd == pytest.approx(expected)
         assert not acc.cost_estimated
 
-    asyncio.run(scenario())
+    attrs = _request_span(monkeypatch, scenario, "routed-model-alias")
     expected = cost_accumulator.turn_cost_usd(
         "claude-haiku-4-5", input_tokens=100, output_tokens=10
     )

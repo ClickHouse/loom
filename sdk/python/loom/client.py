@@ -4159,6 +4159,15 @@ class NamespaceOps:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
 
+    async def apply_ontology(
+        self, body: _ops.NamespaceApplyOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespaceApplyOntologyOutput:
+        """`namespace.apply_ontology`."""
+        return cast(
+            "_ops.NamespaceApplyOntologyOutput",
+            await self._agent.call("namespace.apply_ontology", body, **options),
+        )
+
     async def audit(
         self, body: _ops.NamespaceAuditBody | None = None, /, **options: Any
     ) -> _ops.NamespaceAuditOutput:
@@ -4350,6 +4359,15 @@ class NamespaceOps:
         return cast(
             "_ops.NamespaceOntologyVerbsOutput",
             await self._agent.call("namespace.ontology_verbs", body, **options),
+        )
+
+    async def plan_ontology(
+        self, body: _ops.NamespacePlanOntologyBody | None = None, /, **options: Any
+    ) -> _ops.NamespacePlanOntologyOutput:
+        """`namespace.plan_ontology`."""
+        return cast(
+            "_ops.NamespacePlanOntologyOutput",
+            await self._agent.call("namespace.plan_ontology", body, **options),
         )
 
     async def register(

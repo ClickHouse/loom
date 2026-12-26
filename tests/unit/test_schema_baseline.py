@@ -561,6 +561,7 @@ def test_the_journal_files() -> None:
         "450_memory_vector_key_leg.sql",
         "451_decision_strata.sql",
         "452_namespace_decision_categories.sql",
+        "453_ontology_files.sql",
         "453_content_screen_terms.sql",
     ]
 

@@ -3502,6 +3502,10 @@ settings:
   # [live]
   # vocabulary_entries_max: 5000
 
+  # Live terms a namespace's vocabulary holds, every kind together (a seed relation's
+  # row counts unless hidden); a write that would add one past it is refused. [live]
+  # namespace_ontology_entries_max: 5000
+
   # Bytes of compiled vocabularies each server process keeps, least recently used
   # dropped first; read when the cache is first used, so a change takes effect at the
   # next restart. [restart]

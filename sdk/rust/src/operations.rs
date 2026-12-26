@@ -6128,6 +6128,44 @@ impl crate::Client {
         self.call("namespace.export_ontology", &request, options)
             .await
     }
+    /// Call `namespace.plan_ontology`.
+    pub async fn namespace_plan_ontology(
+        &self,
+        request: crate::NamespacePlanOntologyInput,
+    ) -> Result<crate::NamespacePlanOntologyOutput, crate::Error> {
+        self.namespace_plan_ontology_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.plan_ontology` with per-request options and metadata.
+    pub async fn namespace_plan_ontology_with_options(
+        &self,
+        request: crate::NamespacePlanOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespacePlanOntologyOutput>, crate::CallFailure> {
+        self.call("namespace.plan_ontology", &request, options)
+            .await
+    }
+    /// Call `namespace.apply_ontology`.
+    pub async fn namespace_apply_ontology(
+        &self,
+        request: crate::NamespaceApplyOntologyInput,
+    ) -> Result<crate::NamespaceApplyOntologyOutput, crate::Error> {
+        self.namespace_apply_ontology_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.apply_ontology` with per-request options and metadata.
+    pub async fn namespace_apply_ontology_with_options(
+        &self,
+        request: crate::NamespaceApplyOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceApplyOntologyOutput>, crate::CallFailure> {
+        self.call("namespace.apply_ontology", &request, options)
+            .await
+    }
     /// Call `mentor.brief`.
     pub async fn mentor_brief(
         &self,

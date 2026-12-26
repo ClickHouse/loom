@@ -104,6 +104,16 @@ class ValidationError(LoomServerError):
     `optional_before_required`, `unknown_relation` or `derived_of_derived` with the path's
     `field`, and `unknown_facet` for a `project` no source of the namespace declares, naming
     those that are in `declared` and `declared_more`; and nothing was written.
+    `namespace.plan_ontology` and `namespace.apply_ontology` answer it with `reason`
+    `document_too_large` for a document over 2 MiB and `document_invalid` for a document
+    that is no `loom-ontology/1` file (with the 1-based `line` where the file has one),
+    each with the `document` it refuses, `file` or `base`, and `document_invalid` for
+    `keep_source` with `source` or `commit`, or `prune` with `mode: "create_only"`;
+    `namespace.apply_ontology` answers it with `reason` `plan_refused`, the plan's `rows`
+    and nothing written, for a term the plan refused or a conflict left unresolved. A
+    register, a seed move or an apply that would leave a namespace more live terms than
+    `namespace_ontology_entries_max` answers it with `reason` `ontology_entries_max`, its
+    `count` and `limit`.
     `entity.decide` on entity addresses answers it with `reason` `address_and_name`,
     `decision_not_allowed`, `address_invalid`, `kind_mismatch`, `kind_unknown`,
     `pair_invalid` or `keep_invalid`, and its `field`. `facts.traverse` with `closure`
@@ -2317,18 +2327,21 @@ class OverloadedError(LoomServerError):
     sets a source's `unfurl` option while a live replica lacks its column (`reason:
     "rollout_incomplete"`, `retry_after_s` 30; nothing was written); a
     `namespace.register_ontology` while another save of the namespace's vocabulary held
-    its claim past the 5 s wait (`retry_after_s` 1; nothing was written); a write that
-    files a session's text in a team (`memory.set_from_messages`, `observe.record`,
-    `session.brief_save`, `run.complete`, and `working_memory.set`, `.append` and
-    `.replace`) while the person's private notes, which it leaves out, cannot be read
-    (`reason: "private_notes_unread"`, `retry_after_s` 5; no memory was stored); a
-    `code.index_status` or `code.repos` call whose status computation could not start
-    before the status would be `code_status_ttl_s` old, behind its namespace's earlier
-    computation or with every status slot of the process busy (`reason: "status_busy"`,
-    `retry_after_s` 1; the refused status sent no read); a `memory.record.write` of a
-    record whose schema declares a `link`, after its record is stored, while another write
-    of its finding held the finding's lease past the 5 s wait (`reason: "finding_busy"`)
-    or when the link store failed or refused its link (`reason: "finding_unlinked"`),
+    its claim past the 5 s wait, or a `namespace.apply_ontology` past the 10 s wait
+    (`retry_after_s` 1; nothing was written); a `namespace.plan_ontology` or
+    `namespace.apply_ontology` whose YAML waited 2 seconds for the process's parse slot
+    (`reason: "parse_busy"`, `retry_after_s` 2); a write that files a session's text in a
+    team (`memory.set_from_messages`, `observe.record`, `session.brief_save`,
+    `run.complete`, and `working_memory.set`, `.append` and `.replace`) while the person's
+    private notes, which it leaves out, cannot be read (`reason: "private_notes_unread"`,
+    `retry_after_s` 5; no memory was stored); a `code.index_status` or `code.repos` call
+    whose status computation could not start before the status would be
+    `code_status_ttl_s` old, behind its namespace's earlier computation or with every
+    status slot of the process busy (`reason: "status_busy"`, `retry_after_s` 1; the
+    refused status sent no read); a `memory.record.write` of a record whose schema
+    declares a `link`, after its record is stored, while another write of its finding
+    held the finding's lease past the 5 s wait (`reason: "finding_busy"`) or when the link
+    store failed or refused its link (`reason: "finding_unlinked"`),
     `retry_after_s` 1, the text saying the record is stored: write it again to link it, or
     to read the refusal; a `knowledge.links.confirm` while another write of the
     finding held its lease (`reason: "finding_busy"`, `retry_after_s` 1; nothing was
@@ -2489,6 +2502,9 @@ class BackendUnavailableError(LoomServerError):
     repository could not be read: nothing was written; resend the call.
     `namespace.export_ontology` answers it the same way when such a read failed and the
     export would leave a code ref out: no document was written; resend the call.
+    `namespace.apply_ontology` answers it with `reason: "files_unrecorded"` when its terms
+    were written but the file's record was not: resend the call, which writes nothing more
+    and records the file.
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "optout_unreadable"` and a 5 s wait when a change to the attribution opt-out list
     finds the stored list unreadable, and with `reason: "label_reach_unread"` and a 5 s
