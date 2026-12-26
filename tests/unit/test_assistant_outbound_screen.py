@@ -9,8 +9,9 @@ a coverage link or ref is read as an address and masked in place, a card number 
 citation's locator is masked while a long offset is kept, a chart whose title, columns or
 values hold a term, or whose numbers hold a card number, is left out whole and listed as
 screened while the titles of the charts the answer left out are masked, a chart of long
-counts is no phone number, a masked snippet is cut to its wire bound, and a screen that
-cannot run withholds. The same answer to its asker alone streams unscreened."""
+counts is no phone number, a masked snippet is cut to its wire bound, a screen that
+cannot run withholds, and a text a correction turn voided is never released. The same
+answer to its asker alone streams unscreened."""
 
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import ledger_facts, runtime
 from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain.answer_set import AnswerSet
@@ -442,3 +444,33 @@ def test_with_the_screen_off_a_shared_answer_streams_unscreened(
     _terms(monkeypatch, "block")
     answer, events = _answer(monkeypatch, enabled=False)
     assert TERM in _text(events) and answer.screen_withheld == ""
+
+
+def test_a_corrected_answer_releases_only_its_corrected_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _terms(monkeypatch, "redact")
+    outbound_screen.reset_for_tests()
+    first = "Deploys freeze on Mondays [doc:handbook/unread.md]."
+    answer, events = run_answer(
+        monkeypatch,
+        QUESTION,
+        agent_model=ScriptedModel([Turn(first), Turn(ANSWER)]),
+        tools_answer=_search(GROUP),
+        answer_set=AnswerSet(NAMESPACE, (NAMESPACE,), audience=GROUP),
+        answer_reach=reach.Reach(org=ORG, audience=reach.parse_audience(GROUP)),
+        progress=True,
+        options=AskOptions(citation_retry=True),
+        outbound_screen_enabled=True,
+    )
+    retry = next(
+        i
+        for i, e in enumerate(events)
+        if isinstance(e, dict) and e.get("object") == "loom.text_retry"
+    )
+    assert _text(events[:retry]) == ""
+    sent = _text(events)
+    assert "Mondays" not in sent and "unread.md" not in sent
+    assert TERM not in sent and "[removed: term]" in sent
+    assert "".join(answer.text) == sent
+    assert [c["verified"] for c in _citations(events)] == [True]
