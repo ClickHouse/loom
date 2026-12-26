@@ -46,11 +46,12 @@ import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { useReadableRepos } from "../lib/readableRepos";
 import { useSourceAccount } from "./SourceAccountField";
-import { DatabaseRefusal, SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
+import { SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
+import { DatabaseRefusal } from "./sourceKinds/notion";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import { RecordingAttestation, SlackAttestation, SlackRefusal } from "./SlackNotice";
 import { SlackPrivateChannels, useClassification } from "./SlackPrivateChannels";
-import { PRIVATE_TEAMS_ATTESTED_ID } from "./LinearTeamOptions";
+import { PRIVATE_TEAMS_ATTESTED_ID } from "./sourceKinds/linear";
 import { FIRST_ASK, RemovalAskFields } from "./RemovalAskFields";
 import { SourceChecklist } from "./SourceChecklist";
 import {
@@ -1129,12 +1130,15 @@ export function SyncNowDialog({
   name,
   worker = null,
   onRequested,
+  layer,
 }: DialogProps & {
   name: string;
   /** The kind of a worker source: a worker subject syncs an assigned one, and a source
    *  worker's registration has no listing, so the server ignores `full` for it. */
   worker?: WorkerKind | null;
   onRequested: () => void;
+  /** `confirm` where it opens over the source's details. */
+  layer?: "dialog" | "confirm";
 }) {
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -1159,6 +1163,7 @@ export function SyncNowDialog({
     <DialogFrame
       open={open}
       onOpenChange={onOpenChange}
+      layer={layer}
       width={460}
       title={`Sync ${name} now`}
       // A registration's request waits for its turn in the pass and moves it ahead of no other.

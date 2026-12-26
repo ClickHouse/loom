@@ -27,6 +27,8 @@ interface Props {
   onClose: () => void;
   onUpdated: () => void;
   onCloseAutoFocus?: (event: Event) => void;
+  /** `confirm` where it opens over the source's details. */
+  layer?: "dialog" | "confirm";
 }
 
 /** A recording update the server answered with the notice: the change reads more people or
@@ -48,6 +50,7 @@ export function RecordingSettingsEdit({
   onClose,
   onUpdated,
   onCloseAutoFocus,
+  layer,
 }: Props) {
   const mounted = useMounted();
   // An ended session keeps the dialog and its input; a save waits for sign-in.
@@ -104,6 +107,7 @@ export function RecordingSettingsEdit({
   return (
     <DialogFrame
       open
+      layer={layer}
       onCloseAutoFocus={onCloseAutoFocus}
       onOpenChange={(open) => {
         if (!open && !busy) onClose();
