@@ -1303,6 +1303,7 @@ and the index and cluster builds read it.
   [the full stop](#the-full-stop-from-14) says, or raise
   `probes.startup.failureThreshold`: a pod the probe stops keeps what it copied, but the
   rollout waits through its restarts.
+
 - **During the rollout.** A chunk write still stores the vector in `loom.chunks` too
   until every live server process of every deployment runs this release: an older one
   reads it there.
