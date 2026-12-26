@@ -10288,8 +10288,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # more. A reference into a restricted namespace other than the request's own adds
     # that namespace's audit-row wait, which this handler makes, not the transport's
     # gate; the budget absorbs it. Priced with bench/knowledge_citations_cost.py; the
-    # larger call is the `bulk` shape below, and a draft that reads memory or links the
-    # `draft` shape.
+    # larger call is the `bulk` shape below, and a draft that reads memory or looks a link
+    # up by source link is the `draft` shape.
     "knowledge.citations.check": 300,
     # The live document and the catalog rows, and with sample_rows the first rows of the
     # first 20 datasets: three reads, the last about 20 ms (a key range a dataset).
@@ -11402,8 +11402,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # 25 ms prices a read of the head alone), two head reads and the lookup by source link,
     # which reads up to `knowledge_citation_link_rows_read` rows (500 ms together at the
     # default), and the quoted documents' comparison at the `bulk` bound (750 ms). A draft
-    # that does neither is priced as the structured form. The audit-row wait of a memory
-    # read of a `high` value is a wait the budget does not price. Not measured.
+    # that does neither is priced as the structured form. The history policy's ask before
+    # each memory read and the audit-row wait of a memory read of a `high` value are waits
+    # the budget does not price. Not measured.
     "knowledge.citations.check": {"bulk": 750, "draft": 5250},
     # "plan": an answer that serves a change plan, which adds one quote check of at most
     # 50 citations under the caller's token and a read of each item's target row: a get,

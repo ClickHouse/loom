@@ -19,7 +19,7 @@ from collections.abc import Iterable, Sequence
 from itertools import chain
 
 from server.assistant.domain.citation_fields import read_text
-from server.core import quotes
+from server.core import quotes, request_work
 from server.core.errors import KnownAsOfInFutureError
 from server.identity.app import policy_gate
 from server.knowledge.api.models_citations import (
@@ -41,7 +41,6 @@ from server.memory.api.models_crud import MemoryGetInput, MemoryGetOutput
 from server.memory.app.handlers import handle_memory_get
 from server.memory.app.read_receipts import records_receipts
 from server.observability.budget_shape import note_budget_shape
-from server.operations.base import Operation
 
 TEXT_NOTE = (
     "Citations are found by shape. A quote is compared after whitespace, case and markup "
@@ -226,16 +225,12 @@ async def _memories(
     """Answers the memory citations: one read of each cited version, in text order, under
     any agent of the user. A read for a version leaves the key's usage counters as they
     are. Returns whether any version was read."""
-    from server.operations.registry import OPERATIONS_BY_NAME  # the registry imports this plane
-
-    op = OPERATIONS_BY_NAME["memory.get"]
     # Each cited version's answer from memory.get, or the answer of one not read.
     read: dict[tuple[str, str], MemoryGetOutput | _Answer] = {}
     for n, c in memories:
         cited = (c.ref, c.version)
         if cited not in read:
             read[cited] = await _read_version(
-                op,
                 MemoryGetInput(
                     org=org,
                     namespace=namespace,
@@ -244,19 +239,26 @@ async def _memories(
                     session_id=session_id,
                     memory_key=c.ref,
                     version=c.version,
-                ),
+                )
             )
         got = read[cited]
         answers[n] = _memory_answer(got, c.quote) if isinstance(got, MemoryGetOutput) else got
     return any(isinstance(got, MemoryGetOutput) for got in read.values())
 
 
-async def _read_version(op: Operation, model: MemoryGetInput) -> MemoryGetOutput | _Answer:
+async def _read_version(model: MemoryGetInput) -> MemoryGetOutput | _Answer:
     """memory.get's answer for the version `model` names, read once the history policy
     admits the call as it admits the same memory.get call made directly
-    (`policy_gate.admits_nested`); a refused read is not made and answers `policy`. A
-    version memory.get refuses as stamped after now names nothing yet."""
-    if not await policy_gate.admits_nested(op, model, model.org, model.namespace):
+    (`policy_gate.admits_nested`), a wait the op's budget does not price; a refused read
+    is not made and answers `policy`. A version memory.get refuses as stamped after now
+    names nothing yet."""
+    from server.operations.registry import OPERATIONS_BY_NAME  # the registry imports this plane
+
+    with request_work.gate_wait():
+        admitted = await policy_gate.admits_nested(
+            OPERATIONS_BY_NAME["memory.get"], model, model.org, model.namespace
+        )
+    if not admitted:
         return _POLICY
     try:
         return await _memory_get(model)

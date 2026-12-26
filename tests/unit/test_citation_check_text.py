@@ -3,6 +3,7 @@ reason each answers, against a recording stand-in for ClickHouse and memory.get.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from dataclasses import replace
@@ -767,6 +768,9 @@ async def test_a_memory_citation_leaves_the_receipt_and_the_exposure_row_of_a_re
     assert queued() == read_once
 
 
+# How long the policy's trace read takes in the refusal case.
+_TRACE_READ_S = 0.02
+
 # A `forbid` rule on every memory op whose leaf always holds (a count is never below zero):
 # it names no op the transport asks about for knowledge.citations.check.
 _DENY_MEMORY_READS = {
@@ -794,7 +798,7 @@ async def test_a_memory_read_a_history_policy_refuses_is_not_made(
     """A rule on memory.get judges each memory citation's read as it judges that call made
     directly, under the labels of the call the transport kept: a refused read answers
     `policy` and leaves no read, receipt or exposure row, and the draft's other citations
-    still answer."""
+    still answer. The ask's trace read is a gate's wait, which the op's budget gains."""
     decisions: list[dict[str, Any]] = []
     receipts: list[dict[str, Any]] = []
     exposures: list[dict[str, Any]] = []
@@ -807,6 +811,7 @@ async def test_a_memory_read_a_history_policy_refuses_is_not_made(
 
     class _Trace:
         async def query_all(self, _sql: str, _params: Any = None) -> list[dict[str, int]]:
+            await asyncio.sleep(_TRACE_READ_S)
             return [{"protected_history": 0, "n": 0}]
 
     async def flushed() -> None:
@@ -844,6 +849,7 @@ async def test_a_memory_read_a_history_policy_refuses_is_not_made(
                 ("k", "unresolved", "policy"),
                 ("a.md", "unresolved", "kind_not_checked"),
             ]
+            assert request_work.gate_wait_ms() >= _TRACE_READ_S * 1000
             await policy_gate.drain()
     finally:
         history_policy.invalidate()
