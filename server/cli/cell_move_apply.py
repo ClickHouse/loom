@@ -56,7 +56,7 @@ from server.core.cell_ch import Refused as WaitRefused
 from server.erasure.app.ledger_reads import LEDGER_CLOCK_MARGIN_S
 from server.settings import settings
 
-# The ClickHouse fence's tries before the run lifts, as Phase D's design bounds them.
+# How many times the ClickHouse fence and the final check try before the run lifts.
 FENCE_TRIES = 3  # not a setting: a bound on retries
 CHECK_TRIES = 3  # not a setting: a bound on retries
 POLL_S = 1.0  # not a setting: a poll interval
