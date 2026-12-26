@@ -786,6 +786,74 @@ def test_compact_keeps_guarded_helper_calls_and_the_stronger_match() -> None:
     assert all(line.text == source.splitlines()[line.number - 1] for line in result.lines)
 
 
+def test_hidden_helper_is_considered_even_when_a_second_helper_is_visible() -> None:
+    source = (
+        "class Send:\n    def deliver(self, item):\n        data = encode(item)\n"
+        + "        step()\n" * 35
+        + """        self.audit_trail(data)
+        return data
+    def audit_trail(self, data):
+        record(data)
+def encode(item):
+    return str(item)
+"""
+    )
+    result = python_edit_excerpt(
+        "Keep the audit trail in Send.deliver() after encode()",
+        [("a.py", 41)],
+        {"a.py": source},
+        compact=True,
+    )
+    assert "data = encode(item)" in result.context
+    assert "self.audit_trail(data)" in result.context
+    assert "def encode(item)" in result.context and "def audit_trail(self, data)" in result.context
+    assert len(result.lines) <= 32
+
+
+@pytest.mark.parametrize("steps", [3, 26])
+def test_restoring_a_call_preserves_the_focus_on_repeated_names(steps: int) -> None:
+    source = (
+        "def deliver(items):\n    encode(items)\n"
+        + "    step()\n" * (3 if steps == 26 else 35)
+        + '    if headers["x-id"]:\n        left = width[0]\n        right = width[1]\n'
+        + "        step()\n" * steps
+        + "        return audit_trail\ndef encode(items):\n    return str(items)\n"
+    )
+    result = python_edit_excerpt(
+        "Keep left width and right width and the audit trail in deliver() for X-Id",
+        [("a.py", 6)],
+        {"a.py": source},
+        compact=True,
+    )
+    assert (
+        '    if headers["x-id"]:\n        left = width[0]\n        right = width[1]'
+        in result.context
+    )
+    assert "return audit_trail" in result.context
+    assert ("    encode(items)" in result.context) is (steps == 3)
+    assert len(result.lines) <= 32
+
+
+@pytest.mark.parametrize("gap", ["", "            # a comment\n\n", "            .normalize()\n"])
+def test_linked_call_requires_visible_code_in_the_whole_statement(gap: str) -> None:
+    source = (
+        "class Send:\n    def deliver(self, item):\n        data = (self\n"
+        + gap
+        + "            .encode(item)  # "
+        + "-" * (220 if not gap else 1)
+        + "\n        )\n"
+        + "        step()\n" * 35
+        + "        return audit_trail\n    def encode(self, item):\n        return str(item)\n"
+    )
+    result = python_edit_excerpt(
+        "Keep the audit trail in Send.deliver()", [("a.py", 2)], {"a.py": source}, compact=True
+    )
+    assert "return audit_trail" in result.context
+    assert ("data = (self" in result.context) is gap.lstrip().startswith("#")
+    if gap.lstrip().startswith("#"):
+        assert ".encode(item)" in result.context
+
+
 def test_linked_statements_on_one_physical_line_are_shown_once() -> None:
     call = "    saved = item; encode(item)"
     source = (
