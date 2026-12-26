@@ -85,7 +85,6 @@ async def _listing(
     before: int,
     *,
     include_links: bool,
-    filtered: bool,
 ) -> tuple[list[Row], str] | None:
     cfg = repo_for_namespace(org, ns)
     prefixes = cfg.path_prefixes if cfg else ()
@@ -119,7 +118,7 @@ async def _listing(
             return None
         result.append({**file, "declarations": declarations})
     if include_links:
-        await file_links.attach(repo, org, ns, result, rows, filtered=filtered)
+        await file_links.attach(repo, org, ns, result, rows)
     head, gap = await repair_state(repo, org, ns, with_head=True)
     if gap or not _COMMIT.fullmatch(head) or before != await repo.state_generation(org, ns):
         return None
@@ -134,14 +133,11 @@ async def listing(
     before: int,
     *,
     include_links: bool,
-    filtered: bool,
 ) -> tuple[list[Row], str] | None:
     try:
         # A failed reference lookup does not affect the declaration reads.
         with degradations.unit():
-            result = await _listing(
-                repo, org, ns, files, before, include_links=include_links, filtered=filtered
-            )
+            result = await _listing(repo, org, ns, files, before, include_links=include_links)
             return result if degradations.keepable() else None
     except (PermissionError, HTTPException):
         raise

@@ -54,11 +54,15 @@ def read_links(
                 return ()
             seen.add((a, j, b, kind))
             caller, target = declarations[i][a], declarations[j][b]
-            if any(not d.qualified.endswith("::" + d.name) for d in (caller, target)):
+            if any(d.qualified.rsplit("::", 1)[-1] != d.name for d in (caller, target)):
                 return ()
             if kind == "calls" and caller.kind not in ("method", "function", "fixture"):
                 return ()
-            if kind == "inherits" and caller.kind not in ("class", "struct", "interface"):
+            if kind == "inherits" and (
+                caller.kind not in ("class", "struct", "interface")
+                or target.kind
+                not in ("class", "struct", "interface", "enum", "type", "trait", "record")
+            ):
                 return ()
             if implementation_path(caller.path) and implementation_path(target.path):
                 result.append(Link(caller, target, kind))
@@ -73,13 +77,31 @@ _TYPE = re.compile(r"\b(?:inherits?|inheritance|extends?|base (?:class|type)|sub
 _MULTIPLE = re.compile(r"\b(?:trace|both|between|handoff|which (?:source )?files)\b", re.I)
 _COMMON = frozenset(
     "where when does from with that what which this into these both "
-    "will calls called implementation implemented".split()
+    "will calls called implementation implemented trace find locate give show tell "
+    "list file files function method class base type inherits extends defined declared "
+    "uses using call caller callee invokes handoff between source".split()
 )
 
 
 def _terms(text: str) -> set[str]:
+    # Names on one side cannot corroborate the other. Keep separate
+    # mentions of the same words in the description.
+    text = text.replace("::", ".")
+    actions: set[str] = set()
+    for name in _ordered_anchors(text):
+        identifier = re.escape(name)
+        # "Find both files" gives no topic. In "how does X find a packet",
+        # find describes the operation whose other end we are looking for.
+        action = re.search(
+            rf"\b(?:does|do|did|can|could|will|would)\s+{identifier}\s+(find|locate|show|list|trace)\b",
+            text,
+            re.I,
+        )
+        if action:
+            actions.add(_root(action[1]))
+        text = re.sub(r"(?<!\w)" + identifier + r"(?!\w)", " ", text)
     # One spelling per source word. A single past tense like "released" is one clue.
-    return {
+    return actions | {
         word[:-2] if len(word) >= 6 and word.endswith("ed") else _root(word)
         for word in re.findall(r"\b[A-Za-z]{4,}\b", text.lower())
         if word not in _COMMON
@@ -88,7 +110,7 @@ def _terms(text: str) -> set[str]:
 
 def _supports(row: _Declaration, words: set[str], required: set[str]) -> bool:
     # Two separate words must point to the same owner or function.
-    for name in row.qualified.split("::")[1:]:
+    for name in (row.name, *row.qualified.split("::")[1:-1]):
         hit = {w for w in _parts(name) & words if len(w) >= 4}
         if len(hit) >= 2 and hit & required:
             return True
@@ -149,6 +171,7 @@ def connected(
     if not fixed:
         return ()
     kind = "inherits" if _TYPE.search(query) else "calls"
+    second_side = set(_ordered_anchors(clauses[2])) if len(clauses) == 3 else set()
     pairs: set[tuple[str, str]] = set()
     for link in links:
         source, target = link.caller, link.target
@@ -158,9 +181,14 @@ def connected(
         if not all(paths & choices for choices in candidates.values()):
             continue
         for named, other in ((source, target), (target, source)):
-            if not any(_matches(named, name) and _supports(other, *clues[name]) for name in fixed):
-                continue
-            if len({d.path for d in owners.get(other.name, ())}) != 1:
-                return ()
-            pairs.add((source.path, target.path))
+            for name in fixed:
+                if not _matches(named, name) or not _supports(other, *clues[name]):
+                    continue
+                if len({d.path for d in owners.get(other.name, ())}) != 1:
+                    return ()
+                # Reverse edges between the same files confirm the same pair.
+                if name in second_side:
+                    pairs.add((other.path, named.path))
+                else:
+                    pairs.add((named.path, other.path))
     return next(iter(pairs)) if len(pairs) == 1 else ()

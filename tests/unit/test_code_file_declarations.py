@@ -458,7 +458,12 @@ def connected(listing):
         "confidence": 0.8999999761581421,  # the parser's 0.9 as a Float32
     }
     repo.edges_for_symbols.return_value = [edge]
-    repo.symbol_spans_by_ids.return_value = [{**rows[MODULE][0], "extent_commit": REV}]
+    repo.chunk_tag_owners = AsyncMock(
+        return_value=[
+            {"symbol_id": "run", "path": MODULE, "indexed_commit": REV},
+            {"symbol_id": "start", "path": ROOT, "indexed_commit": HEAD.encode()},
+        ]
+    )
     return repo, edge
 
 
@@ -533,16 +538,41 @@ async def test_one_inconsistent_site_withholds_all_links_and_keeps_declarations(
     assert all("links" not in r and r["declarations"] for r in out.files)
 
 
-async def test_a_scoped_target_with_another_owner_outside_the_listing_is_not_unique(connected):
+@pytest.mark.parametrize("glob", ["**", "**/*.py"])
+@pytest.mark.parametrize("position", [0, 1])
+async def test_a_link_needs_independent_owner_evidence_at_both_ends(connected, glob, position):
     repo, _ = connected
-    same = repo.symbol_spans_by_ids.return_value[0]
-    out = await _call(include_declarations=True, include_links=True, glob="**/*.py")
+    same = repo.chunk_tag_owners.return_value[position]
+    out = await _call(include_declarations=True, include_links=True, glob=glob)
     assert out.files[0]["links"] == [[0, 1, 0, "calls"]]
-    repo.symbol_spans_by_ids.assert_awaited_once_with(*SCOPE, ["run"], source_only=True)
-    repo.symbol_spans_by_ids.return_value.append({**same, "path": "outside/run.h"})
-    out = await _call(include_declarations=True, include_links=True, glob="**/*.py")
+    args = repo.chunk_tag_owners.await_args.args
+    assert args[:3] == (*SCOPE, ["run", "start"])
+    # The symbol-table key can collapse two platform files into one owner.
+    repo.chunk_tag_owners.return_value.append({**same, "path": "outside/run.h"})
+    out = await _call(include_declarations=True, include_links=True, glob=glob)
     assert all("links" not in r and r["declarations"] for r in out.files)
     assert "outside" not in out.model_dump_json()
+
+
+@pytest.mark.parametrize("change", [None, {"indexed_commit": "e" * 40}, {"path": "other.py"}])
+async def test_missing_or_stale_chunk_evidence_withholds_links(connected, change):
+    repo, _ = connected
+    witnesses = repo.chunk_tag_owners.return_value
+    if change:
+        witnesses[1].update(change)
+    else:
+        witnesses.pop()
+    out = await _call(include_declarations=True, include_links=True)
+    assert all("links" not in r and r["declarations"] for r in out.files)
+
+
+async def test_inheritance_cannot_point_to_a_function(connected):
+    repo, edge = connected
+    rows, _ = repo.outline_rows_for_paths.return_value
+    rows[ROOT][0]["kind"] = "class"
+    edge["edge_kind"] = "inherits"
+    out = await _call(include_declarations=True, include_links=True)
+    assert all(not row.get("links") for row in out.files)
 
 
 async def test_a_failed_edge_read_keeps_verified_declarations(connected):
@@ -682,8 +712,8 @@ async def test_test_declarations_are_visible_but_do_not_spend_the_link_budget(
     assert repo.edges_for_symbols.await_args.args[2] == ["start", "run"]
 
 
-@pytest.mark.parametrize("line", [1, 9])
-async def test_a_site_outside_a_span_excludes_that_owner_in_both_directions(connected, line):
+@pytest.mark.parametrize("line", [1, 9, None])
+async def test_a_disputed_or_untagged_owner_is_excluded_in_both_directions(connected, line):
     repo, edge = connected
     rows, _ = repo.outline_rows_for_paths.return_value
     rows[ROOT][0]["start_line"] = 2
@@ -696,6 +726,7 @@ async def test_a_site_outside_a_span_excludes_that_owner_in_both_directions(conn
         "symbol_id": "inspect_job",
     }
     rows[ROOT].append(unrelated)
+    repo.chunk_tag_owners.return_value[1]["symbol_id"] = "inspect_job"
     repo.edges_for_symbols.return_value.extend(
         [
             {
@@ -713,7 +744,7 @@ async def test_a_site_outside_a_span_excludes_that_owner_in_both_directions(conn
                 "to_symbol_id": "start",
                 "to_qualified_name": edge["from_qualified_name"],
             },
-            {**edge, "line": line},
+            {**edge, "line": line or 3},
         ]
     )
     out = await _call(include_declarations=True, include_links=True)

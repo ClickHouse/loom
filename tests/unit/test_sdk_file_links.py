@@ -63,6 +63,52 @@ def test_one_named_endpoint_and_a_second_topic_can_identify_a_pair():
     assert catalog.shortlist("send_batch", expected_commit=_HEAD) == ("lib/send.py",)
 
 
+@pytest.mark.parametrize(
+    ("query", "target"),
+    [
+        ("Trace packet.encoder.send_batch", "packet_encoder"),
+        ("Trace packet::encoder::send_batch", "packet_encoder"),
+        ("Trace send_batch to a packet", "trace_packet"),
+        ("Find both send_batch and a packet", "find_packet"),
+        ("Which files implement send_batch and a packet?", "packet_files"),
+    ],
+)
+def test_a_qualifier_or_command_word_cannot_confirm_the_other_endpoint(query, target):
+    catalog = _catalog(
+        _entry("packet/encoder.py", "send_batch", [0, 1, 0, "calls"]),
+        _entry("lib/frame.py", target),
+    )
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize("mutual", [False, True])
+def test_file_pair_order_follows_the_questions_even_for_mutual_calls(mutual):
+    first, second = _entries()
+    if mutual:
+        second["links"].append([0, 0, 0, "calls"])
+    catalog = _catalog(first, second)
+    query = "Where is the packet encoder defined and where does send_batch invoke it?"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("lib/frame.py", "lib/send.py")
+    assert catalog.shortlist(_QUESTION, expected_commit=_HEAD) == ("lib/send.py", "lib/frame.py")
+
+
+def test_a_verb_can_describe_the_named_callers_action():
+    caller, _ = _entries()
+    catalog = _catalog(caller, _entry("lib/reader.py", "find_packet"))
+    query = "How does send_batch find the next packet? Show both files."
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("lib/send.py", "lib/reader.py")
+    assert not catalog.shortlist("Trace send_batch and find a packet", expected_commit=_HEAD)
+
+
+def test_repeated_words_outside_a_qualifier_can_identify_the_other_endpoint():
+    catalog = _catalog(
+        _entry("packet/encoder.py", "send_batch", [0, 1, 0, "calls"]),
+        _entry("lib/frame.py", "packet_encoder"),
+    )
+    query = "Trace packet.encoder.send_batch to the packet encoder"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("packet/encoder.py", "lib/frame.py")
+
+
 def test_two_questions_can_identify_a_named_caller_and_callee_without_underscores():
     catalog = _catalog(
         _entry("src/batch.ts", "persist", [0, 1, 0, "calls"]),
@@ -194,6 +240,28 @@ def test_a_type_relationship_needs_an_inheritance_question():
     assert not catalog.shortlist(
         "Trace CsvExport to the record writer it calls", expected_commit=_HEAD
     )
+
+
+def test_global_type_names_are_valid_alongside_qualified_names():
+    first, second = _entries()
+    derived = _entry("src/export.h", "CsvExport", [0, 3, 0, "inherits"], kind="class")
+    base = _entry("src/base.h", "RecordWriter", kind="class")
+    for row in (derived, base):
+        declaration = row["declarations"][0]
+        declaration["qualified_name"] = declaration["name"]
+    catalog = _catalog(first, second, derived, base)
+    assert catalog.shortlist(_QUESTION, expected_commit=_HEAD) == ("lib/send.py", "lib/frame.py")
+    query = "Trace CsvExport to its record writer base class"
+    assert catalog.shortlist(query, expected_commit=_HEAD) == ("src/export.h", "src/base.h")
+
+
+def test_an_inheritance_target_cannot_be_a_function():
+    catalog = _catalog(
+        _entry("lib/export.py", "CsvExport", [0, 1, 0, "inherits"], kind="class"),
+        _entry("lib/base.py", "RecordWriter"),
+    )
+    query = "Trace CsvExport to its record writer base class"
+    assert not catalog.shortlist(query, expected_commit=_HEAD)
 
 
 def test_a_call_does_not_establish_inheritance():

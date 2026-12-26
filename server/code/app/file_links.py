@@ -12,13 +12,16 @@ from typing import Any, NamedTuple
 
 from starlette.exceptions import HTTPException
 
+from server.code.app.index.pr_overlay import TYPE_KINDS
 from server.code.app.spans import code_span, span_attrs
 from server.code.app.symbol.resolve import _indexed_commit
 from server.code.domain.index.test_gate import is_test_path
 from server.code.store.index import CodeRepo
 from server.code.store.index.edges import EDGE_READ_IDS_MAX
 from server.core import ch
+from server.embedding.embedder import served_model_label
 from server.observability import degradations
+from server.settings import settings
 
 _BATCHES = 4  # not a setting: batches per read, including retries
 _MAX_SYMBOLS = _BATCHES * EDGE_READ_IDS_MAX
@@ -58,26 +61,33 @@ def _nodes(files: list[Row], rows: dict[str, list[Row]]) -> dict[str, _Node]:
     return nodes
 
 
-async def _unique_targets(
-    repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Node], targets: set[str]
-) -> bool:
-    # An ID does not include the path. A filter can hide a second definition.
-    for ids in batched(sorted(targets), EDGE_READ_IDS_MAX):
-        rows = await repo.symbol_spans_by_ids(org, ns, list(ids), source_only=True)
-        if len(rows) != len(ids) or {r["symbol_id"] for r in rows} != set(ids):
-            return False
+async def _verified_owners(
+    repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Node], endpoints: set[str]
+) -> set[str]:
+    # Look beyond the symbol table even for a full listing. Two platform
+    # files can share a declaration ID, leaving only one row in that table.
+    model = served_model_label(settings.embedding_model)
+    verified: set[str] = set()
+    for ids in batched(sorted(endpoints), EDGE_READ_IDS_MAX):
+        rows = await repo.chunk_tag_owners(org, ns, list(ids), model)
+        # Local functions can be part of an outer chunk with no separate
+        # tag. Keep unrelated pairs that have both witnesses.
+        present = {r["symbol_id"] for r in rows}
+        if len(rows) != len(present) or not present.issubset(ids):
+            return set()
         for row in rows:
             expected = nodes[row["symbol_id"]].row
-            if _indexed_commit(row["extent_commit"]) != expected["indexed_commit"] or any(
-                row[k] != expected[k]
-                for k in ("tier", "path", "qualified_name", "start_line", "end_line")
+            if (
+                row["path"] != expected["path"]
+                or _indexed_commit(row["indexed_commit"]) != expected["indexed_commit"]
             ):
-                return False
-    return True
+                return set()
+        verified.update(present)
+    return verified
 
 
 async def _read(
-    repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Node], filtered: bool
+    repo: CodeRepo, org: str, ns: str, nodes: dict[str, _Node]
 ) -> dict[int, set[Link]] | None:
     observations: set[tuple[str, str, str]] = set()
     disputed: set[str] = set()
@@ -116,7 +126,13 @@ async def _read(
                 continue
             if (
                 edge["path"] != owner["path"]
-                or (kind == "inherits" and owner["kind"] not in ("class", "struct", "interface"))
+                or (
+                    kind == "inherits"
+                    and (
+                        owner["kind"] not in ("class", "struct", "interface")
+                        or target.row["kind"] not in TYPE_KINDS
+                    )
+                )
                 or edge["from_qualified_name"] != owner["qualified_name"]
                 or edge["to_qualified_name"] != target.row["qualified_name"]
                 or _indexed_commit(edge["indexed_commit"]) != owner["indexed_commit"]
@@ -127,19 +143,17 @@ async def _read(
                 disputed.add(edge["from_symbol_id"])
             else:
                 observations.add((edge["from_symbol_id"], edge["to_symbol_id"], kind))
+    endpoints = {sid for a, b, _ in observations for sid in (a, b)} - disputed
+    verified = await _verified_owners(repo, org, ns, nodes, endpoints) if endpoints else set()
     links: dict[int, set[Link]] = {}
-    targets: set[str] = set()
     for caller, callee, kind in observations:
-        if caller in disputed or callee in disputed:
+        if caller not in verified or callee not in verified:
             continue
         source, target = nodes[caller], nodes[callee]
-        targets.add(callee)
         links.setdefault(source.file, set()).add(
             (source.declaration, target.file, target.declaration, kind)
         )
-    if disputed and not links:
-        return None
-    if filtered and not await _unique_targets(repo, org, ns, nodes, targets):
+    if (disputed or observations) and not links:
         return None
     return links
 
@@ -150,12 +164,10 @@ async def attach(
     ns: str,
     files: list[Row],
     rows: dict[str, list[Row]],
-    *,
-    filtered: bool,
 ) -> None:
     if len(rows) < 2:
         return
-    remaining = _BATCHES * (2 if filtered else 1)
+    remaining = _BATCHES * 2
     deadline = time.monotonic() + _SECONDS
 
     def charge() -> None:
@@ -184,7 +196,7 @@ async def attach(
                 ),
             ):
                 async with asyncio.timeout(deadline - time.monotonic()):
-                    links = await _read(repo, org, ns, nodes, filtered)
+                    links = await _read(repo, org, ns, nodes)
                 if links is None or not degradations.keepable() or time.monotonic() >= deadline:
                     span_attrs(span, route="withheld")
                     return

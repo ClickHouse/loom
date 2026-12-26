@@ -401,7 +401,7 @@ class CodeFilesInput(_CodeIdentity, ReplyResume, PerItemInput, AudienceInput):
     (`tests/queries/0_stateless/05138_*`, `**/*Parquet*.cpp`), a basename stem
     (`05138_with_fill` matches the stem exactly or as its leading prefix:
     05138_with_fill_step_below_precision.sql), or a path prefix — from the file table,
-    no chunk read. grep matches CONTENT, not paths: "does test 05138 exist, and where"
+    no content read. grep matches CONTENT, not paths: "does test 05138 exist, and where"
     is this call. Returns path, lang, size, lines and the commit each file was indexed
     at."""
 
