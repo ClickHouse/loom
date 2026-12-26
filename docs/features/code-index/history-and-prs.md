@@ -80,9 +80,9 @@ namespace being erased is not walked. A GitHub entry without a token is not walk
 cursor on each run until the window is done
 ([code index operations](../../operations/code-index-operations.md#first-index)).
 
-A GitHub entry's PRs, issues and review comments are read from the repository its `repo`
-names. An entry whose `repo` carries a host, such as `git.example.com/team/loom`, is read
-from the repository its `git_remote` names, and its links and citations name that one.
+A GitHub entry's PRs, issues and review comments are read from the repository its
+`git_remote` names, whatever its `repo` says, and its links and citations name that one.
+Where `git_remote` is a path on the server, `repo` names the repository.
 
 A description can end with a Loom decisions block: the decisions behind the change,
 between a `<!-- loom:decisions-start` line and a `<!-- loom:decisions-end` comment, one

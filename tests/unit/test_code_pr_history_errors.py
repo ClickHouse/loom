@@ -711,7 +711,7 @@ async def test_a_failed_closing_catch_up_leaves_the_entry_to_its_history_walk() 
     assert walk.await_args.args[0] == [cfg]
 
 
-# ---- an entry whose name carries a host -------------------------------------------
+# ---- an entry named otherwise than its remote -------------------------------------
 
 _REMOTE = "https://github.com/ClickHouse/loom.git"
 _HOSTED = "git.example.com/team/loom"
@@ -723,10 +723,14 @@ _NAMES = [
     ("[2001:db8::1]/team/loom", _REMOTE, "ClickHouse/loom"),
     ("gitea/team/loom", _REMOTE, "ClickHouse/loom"),
     ("github.com/ClickHouse/loom", _REMOTE, "ClickHouse/loom"),
-    # A plain name is asked about as it stands, whatever the remote names.
-    ("org/loom", _REMOTE, "org/loom"),
+    ("org/loom", _REMOTE, "ClickHouse/loom"),
+    ("org/loom", "ssh://git@github.com/ClickHouse/loom", "ClickHouse/loom"),
+    # The same repository in another letter case keeps the entry's spelling.
     ("clickhouse/Loom", _REMOTE, "clickhouse/Loom"),
+    # A remote that names no repository leaves the entry's name.
     ("Org/Repo", "", "Org/Repo"),
+    ("Org/Repo", "/srv/git/loom.git", "Org/Repo"),
+    ("Org/Repo", "mirrors/loom", "Org/Repo"),
 ]
 
 
@@ -760,7 +764,7 @@ def _asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("name", "remote", "asked"), _NAMES)
-async def test_github_is_asked_for_the_remotes_repository_when_the_name_carries_a_host(
+async def test_github_is_asked_for_the_repository_the_remote_names(
     monkeypatch: pytest.MonkeyPatch, name: str, remote: str, asked: str
 ) -> None:
     cfg = repo_config(org="o", namespace="code-x", repo=name, git_remote=remote, github_token="tok")
@@ -838,14 +842,15 @@ def test_a_remote_that_names_no_repository_leaves_the_name() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", [_HOSTED, "org/loom"])
 async def test_a_bare_closing_reference_is_an_issue_of_the_remotes_repository(
-    world: World,
+    world: World, name: str
 ) -> None:
-    """The closing links of an entry whose name carries a host stand at the addresses of
-    the repository its changes come from."""
+    """The closing links of an entry stand at the addresses of the repository its changes
+    come from, whatever the entry is named."""
     from server.code.app import closing
 
-    cfg = repo_config(org="acme", namespace="code-widgets", repo=_HOSTED, git_remote=_REMOTE)
+    cfg = repo_config(org="acme", namespace="code-widgets", repo=name, git_remote=_REMOTE)
     await closing.record(cfg, [ledger_row(12, "Fixes #7")], {12: "Fixes #7"})
     (asserted,) = world.batches[0]
     (link,) = asserted.assertions
