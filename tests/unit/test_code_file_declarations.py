@@ -11,7 +11,7 @@ import pytest
 from server.code.api.models_grep import CodeFilesInput
 from server.code.app import file_declarations as declarations
 from server.code.app import files
-from server.code.domain.units import estimate_json_tokens
+from server.code.domain.units import estimate_json_tokens, reply_chars
 from server.code.store.index import CodeRepo
 from server.settings import settings
 
@@ -234,6 +234,31 @@ async def test_a_tight_reply_budget_keeps_the_original_paths(listing):
     with bind_budget(ReplyBudget(chars=400)):
         out = await _call(include_declarations=True)
     assert len(out.files) == 2 and all("declarations" not in file for file in out.files)
+
+
+async def test_audience_echo_can_leave_room_only_for_the_paths(listing):
+    from server.auth import reach
+    from server.core.read_envelope import ReplyBudget, bind_budget
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.gates import echoed
+    from server.transport.reply_budget import HTTP_MEASURE
+
+    audience = "group:" + "a" * 110
+    op = OPERATIONS_BY_NAME["code.files"]
+    full = await _call(include_declarations=True)
+    limit = reply_chars(full.model_dump(mode="json"))
+    with reach.bound(reach.Reach(org=SCOPE[0], audience=reach.parse_audience(audience))):
+        expected = echoed(op, full).model_dump(mode="json")
+        assert HTTP_MEASURE.whole(expected) > limit
+        with bind_budget(ReplyBudget(chars=reply_chars(expected))):
+            complete = await _call(include_declarations=True, audience=audience)
+        assert complete.files == full.files
+        with bind_budget(ReplyBudget(chars=limit)):
+            out = await _call(include_declarations=True, audience=audience)
+        sent = echoed(op, out).model_dump(mode="json")
+    assert len(out.files) == 2 and all("declarations" not in file for file in out.files)
+    assert sent["audience"] == audience
+    assert HTTP_MEASURE.whole(sent) <= limit
 
 
 async def test_an_oversized_file_of_unknown_language_might_declare_symbols(listing):

@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from server.auth import reach
 from server.code.api.models_common import _safe_path
 from server.code.api.models_grep import CodeFilesOutput
 from server.code.app.index.denylist import under_prefixes
@@ -134,6 +135,8 @@ def complete(out: CodeFilesOutput, head: str) -> bool:
         return False
     budget = current_budget()
     payload = out.model_dump(mode="json")
+    # The transport echoes the bound audience after the handler returns.
+    payload.update(reach.sent_argument())
     if reply_chars(payload) > _MAX_BYTES:
         return False
     return budget.chars is None or reply_chars(budget.as_sent(payload)) <= budget.chars
