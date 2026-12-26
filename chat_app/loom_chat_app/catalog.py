@@ -5,8 +5,9 @@ naming an unmapped person), list the sources of the answer set they may search, 
 first sentence of each description, and the channels waiting for confirmation before
 Loom reads them. A read names the home namespace, which the op checks the caller reads,
 and up to `CATALOG_NAMESPACES_MAX` more, so a larger answer set takes a read per that
-many. A read never follows the answer's cursor: the view shows the first page of each
-and how many more.
+many, all at once. A read never follows the answer's cursor: the view shows the first
+page of each and how many more. A person Loom refuses the home namespace to reads no
+source here, which asking again does not change: their view lists none.
 
 A waiting channel is listed only when it is public and the person is a member: its
 membership is looked up on the platform, kept as long as a conversation's members are
@@ -15,8 +16,8 @@ has no recorded start shows no age.
 
 The view is kept per person for `CATALOG_CACHE_S` in this process, never shared between
 people: two platform people who map to one Loom subject keep one each. A failed read is
-not kept, nor is a view a failed membership lookup left a channel out of, so the channel
-shows once the platform answers again.
+not kept, nor is a view a membership lookup left a channel out of by a failure that can
+pass, so the channel shows once the platform answers again.
 """
 
 from __future__ import annotations
@@ -48,6 +49,8 @@ SENTENCE_CHARS: Final = 160
 # bound.
 CATALOG_NAMESPACES_MAX: Final = 20
 _DAY_S: Final = 86_400
+# The code Loom refuses a read with when whom it reads for may not read the home namespace.
+_REFUSED: Final = "AUTH_INSUFFICIENT"
 # Where a wait with no recorded start sorts: after every dated one.
 _UNDATED: Final = datetime.max.replace(tzinfo=UTC)
 _SENTENCE_END: Final = re.compile(r"[.!?](?=\s|$)")
@@ -155,8 +158,10 @@ class Catalog:
         try:
             sources = await self._sources(reader.asker, request_id)
         except LoomFailure as f:
-            logs.warning("catalog_read_failed", request_id=request_id, error=f.code)
-            return None
+            if f.code != _REFUSED:
+                logs.warning("catalog_read_failed", request_id=request_id, error=f.code)
+                return None
+            sources = []  # the reader may not read the home namespace: no source here
         cards = tuple(
             Card(
                 str(card.get("namespace") or ""),
@@ -178,30 +183,35 @@ class Catalog:
         return view
 
     async def _sources(self, asker: Asker, request_id: str) -> list[Mapping[str, Any]]:
-        """The source cards of every read's first page. A read after the first names the
-        home namespace again, and its cards of it are left out: the first listed them."""
-        sources: list[Mapping[str, Any]] = []
-        for n, body in enumerate(self._bodies):
-            answer = await self._loom.call(
-                "knowledge.catalog",
-                body,
-                request_id=request_id,
-                on_behalf_of=asker.subject if asker.kind == "person" else None,
-                unmapped_person=asker.platform_user if asker.kind == "unmapped" else "",
+        """The source cards of every read's first page, the reads made at once. A read
+        after the first names the home namespace again, and its cards of it are left out:
+        the first listed them."""
+        answers = await asyncio.gather(
+            *(
+                self._loom.call(
+                    "knowledge.catalog",
+                    body,
+                    request_id=request_id,
+                    on_behalf_of=asker.subject if asker.kind == "person" else None,
+                    unmapped_person=asker.platform_user if asker.kind == "unmapped" else "",
+                )
+                for body in self._bodies
             )
-            sources += (
-                card
-                for card in answer.get("sources") or ()
-                if isinstance(card, Mapping) and (n == 0 or card.get("namespace") != self._home)
-            )
-        return sources
+        )
+        return [
+            card
+            for n, answer in enumerate(answers)
+            for card in answer.get("sources") or ()
+            if isinstance(card, Mapping) and (n == 0 or card.get("namespace") != self._home)
+        ]
 
     async def _waiting(
         self, sources: Sequence[Mapping[str, Any]], reader: Reader
     ) -> tuple[tuple[Waiting, ...], bool]:
         """The oldest `WAITING_LOOKUPS` public waiting channels, each once, the undated
         last, kept when the reader is a member; and whether every membership lookup
-        answered. An automation is no platform person, so it has none."""
+        answered or failed for good. An automation is no platform person, so it has
+        none."""
         if reader.asker.kind == "automation":
             return (), True
         by_channel = {w.channel_id: w for card in sources for w in _pending(card)}
@@ -212,14 +222,15 @@ class Catalog:
         return kept, None not in members
 
     async def _member(self, reader: Reader, waiting: Waiting) -> bool | None:
-        """Whether the reader is a member of the waiting channel; None when the platform
-        did not say."""
+        """Whether the reader is a member of the waiting channel. A lookup the platform
+        refuses for good, such as of a channel it cannot find or of more members than the
+        adapter reads, says no; None when the same lookup can succeed later."""
         ref = ConversationRef(reader.workspace, waiting.channel_id)
         try:
             return reader.user_id in await self._directory.member_ids(ref)
         except PlatformError as e:
             logs.warning("members_lookup_failed", error=e.code)
-            return None
+            return None if e.retryable else False
 
     def sources_vars(self, view: CatalogView) -> dict[str, str]:
         """The vars of a sources list: a line per card, its namespace named when the
@@ -261,7 +272,6 @@ def _channel_line(waiting: Waiting, now: datetime) -> str:
 
 def _age(since: datetime, now: datetime) -> str:
     days = int((now - since).total_seconds() // _DAY_S)
-    words = inventory.words("sources_waiting_channel")
-    if days <= 0:
-        return words["today"]
-    return words["one_day"] if days == 1 else f"{days} {words['days']}"
+    if days > 1:
+        return inventory.text("sources_waiting_days", {"n": str(days)})
+    return inventory.words("sources_waiting_channel")["one_day" if days == 1 else "today"]

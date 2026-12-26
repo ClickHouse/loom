@@ -910,9 +910,9 @@ off) is a command (`commands.match`). It is a turn like a question: it passes ev
 check of [Checks before Loom](#checks-before-loom), counts against `limits.per_person`
 and keeps the asker's order in its thread. Its reply is the turn's answer, posted with
 the app's metadata (no run id, part `answer`), and the turn settles `posted` with the
-outcome `command` and the command as its reason. A command takes no answer slot: the
-admission pass answers it, unless it waits behind the asker's earlier open turn in the
-thread, and then the answering pass does. The same word with more text, or in a channel
+outcome `command` and the command as its reason. The admission pass answers a command
+with no answer slot, unless it waits behind the asker's earlier open turn in the thread;
+then the answering pass answers it. The same word with more text, or in a channel
 mention, is a question; a direct conversation of several people refuses it with
 `group_dm`, as it refuses a question; and a replica that is not ready answers a command
 with the unavailable note, as it answers a question.
@@ -924,7 +924,8 @@ with the unavailable note, as it answers a question.
   `slow` while the oldest due turn has waited over half of `limits.queue_wait_s`
   (`State.store_lag_s`, which the readiness pass reads from the store), or while Loom
   refused a request of this replica for want of room (`OVERLOADED` or `RATE_LIMITED`)
-  in the last 300 seconds (`LoomClient.last_overloaded_at`); `normal` otherwise. Its
+  in the last 300 seconds (`LoomClient.no_room_within`, on the clock that kept the
+  refusal's time); `normal` otherwise. Its
   second line names the namespaces of the answer set the asker's view lists a source
   of, in the answer set's order. A namespace the asker cannot read lists no source, so
   it is never named; with no view, or no such source, the line names none.
@@ -932,11 +933,14 @@ with the unavailable note, as it answers a question.
 **The catalogue view** (`catalog.Catalog.view`) is read with `knowledge.catalog`, made
 as an answer is asked: acting for the person, as the app for an automation, or as the
 app naming an unmapped person. Each read names the home namespace, which the op checks
-the caller reads, and up to 20 more of the answer set in its order, the op's bound, so a
-larger answer set takes a read per 20; the home namespace's cards come from the first
-read. A read asks for no items and only the `pending_notice` part of each card, and
-never follows the answer's `next`: the view holds the first 20 sources of the first
-pages and how many more those pages list. A failed read fails the view. A source shows
+the caller reads, and up to 20 more of the answer set in its order, the op's bound
+(`catalog.CATALOG_NAMESPACES_MAX`, which `chat_app/tests/fixtures/wire.json` holds to
+the server's), so a larger answer set takes a read per 20, all sent at once; the home
+namespace's cards come from the first read. A read asks for no items and only the
+`pending_notice` part of each card, and never follows the answer's `next`: the view
+holds the first 20 sources of the first pages and how many more those pages list. A
+failed read fails the view, except `AUTH_INSUFFICIENT`: Loom refused the home namespace
+to whom it reads for, which no retry changes, so the view lists no source. A source shows
 its name and the first sentence of its description, at most 160 characters, as plain
 text: nothing Loom or a person wrote is parsed as markup.
 
@@ -947,8 +951,11 @@ recorded start comes after the dated ones and is listed with no age. Each is lis
 once the platform says the asker is a member (`audience.Directory.member_ids`, kept per
 conversation for `audience.membership_cache_s`, the cache the audience reads). A lookup
 that fails leaves the channel out, so the list fails closed: no one learns of a channel
-they are not in. Neither the failed lookup nor the view it left the channel out of is
-kept, so the channel shows once the platform answers again. An automation has no
+they are not in. A failed lookup is not kept. When it can succeed later
+(`PlatformError.retryable`), neither is the view it left the channel out of, so the
+channel shows once the platform answers again. One the platform refuses for good, such
+as `too_many_members` or `channel_not_found`, counts as no member, and the view is kept
+as any other: it is looked up again with the next view. An automation has no
 membership, and lists none.
 
 The view is kept per process for 600 seconds by a monotonic clock, which a step of the
@@ -983,8 +990,10 @@ one text outside an answer the app reads as Markdown: an inventory `markdown` no
 only `{welcome}`, and keeps the operator's links. A source's name and description and a
 channel's name fill plain nodes. Nothing splits a command reply or the welcome, so the
 config load refuses a welcome whose blocks, with the help reply's one line more, exceed
-one message of the platform (`split.Limits.blocks_per_message`), or that holds two
-tables, which one message cannot show.
+one message of the platform (`split.Limits.blocks_per_message`), that holds two
+tables, which one message cannot show, or whose table the platform would show as a
+table past the bounds an answer's table keeps (`split.table_fits`: the rows, the
+columns and the cell text one message takes).
 
 ## Adapters
 
@@ -1175,8 +1184,8 @@ message: `omitted`, `omitted_link`, `sources_heading`, the `source_*` lines, the
 and `cost_footer_unknown` ([Sources and support lines](#sources-and-support-lines)). The
 lines of the command replies and the Home are too: `welcome_default`, `command_words`,
 `status_answer_set`, `status_answer_set_unread`, `sources_card`, `sources_more`,
-`sources_more_nolink`, `sources_waiting`, `sources_waiting_channel` and
-`sources_waiting_channel_undated`.
+`sources_more_nolink`, `sources_waiting`, `sources_waiting_channel`,
+`sources_waiting_channel_undated` and `sources_waiting_days`.
 
 `chat-app preview <id>` prints the payload an adapter posts for an entry, from the
 entry's example or `--var k=v`, with no credential and no network call

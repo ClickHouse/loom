@@ -8,8 +8,8 @@ that answer is still running or completed. It carries the turn's request id, so 
 ledger row of the answer is found by the id the turn's notes show. `classify` decides
 what a turn does after a failure. `whoami` and `call` are the checks the app makes before
 it asks, and `members_in` whether a conversation's members all belong to a group. The
-client keeps when Loom last refused a request for want of room, which the status command
-reads.
+client keeps when Loom last refused a request for want of room, and `no_room_within`
+tells the status command whether that was lately.
 """
 
 from __future__ import annotations
@@ -271,7 +271,7 @@ class LoomClient:
         self._monotonic = monotonic
         # When Loom last refused a request of this process for want of room, by
         # `monotonic`, which a step of the wall clock never moves; None before.
-        self.last_overloaded_at: float | None = None
+        self._no_room_at: float | None = None
         # One login per process, which renews the bot's token before it runs out.
         self._login = (
             MachineLogin(
@@ -397,8 +397,14 @@ class LoomClient:
     def _failure(self, e: LoomError, request_id: str) -> LoomFailure:
         """`e` as a `LoomFailure`, its time kept when Loom had no room for the request."""
         if e.code in _NO_ROOM:
-            self.last_overloaded_at = self._monotonic()
+            self._no_room_at = self._monotonic()
         return LoomFailure.of(e, request_id)
+
+    def no_room_within(self, seconds: float) -> bool:
+        """Whether Loom refused a request of this process for want of room in the last
+        `seconds`, measured on the clock that kept the refusal's time."""
+        at = self._no_room_at
+        return at is not None and self._monotonic() - at <= seconds
 
     async def whoami(
         self, *, on_behalf_of: str | None, request_id: str, ceiling_access: bool = False

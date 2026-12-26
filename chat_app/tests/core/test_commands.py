@@ -157,7 +157,7 @@ async def test_a_failed_read_names_the_request_and_is_not_kept(
     store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
 ) -> None:
     runner = make_runner(ui={"help_pointer": "#help"})
-    fake_loom.catalog_error = (403, {"code": "AUTH_INSUFFICIENT", "message": "no"})
+    fake_loom.catalog_error = (404, {"code": "UNKNOWN_OP", "message": "no"})
     tid = await put(store, platform, "m1", text="sources")
     await both_passes(store, runner)
     failed = await turn(store, tid)
@@ -171,6 +171,19 @@ async def test_a_failed_read_names_the_request_and_is_not_kept(
     ]
     assert (failed.state, failed.outcome, failed.reason) == ("posted", "command", "sources")
     assert len(fake_loom.catalog_asked) == 2
+
+
+async def test_a_person_refused_the_home_namespace_has_no_source_and_the_view_is_kept(
+    store: Store, platform: MemoryPlatform, fake_loom: FakeLoom, make_runner: Callable[..., Runner]
+) -> None:
+    runner = make_runner(ui={"help_pointer": "#help"})
+    fake_loom.catalog_error = (403, {"code": "AUTH_INSUFFICIENT", "message": "no"})
+    for key in ("m1", "m2"):
+        await put(store, platform, key, text="sources")
+        await both_passes(store, runner)
+    assert replies(platform) == ["You have no sources to search here yet. For help: #help."] * 2
+    # Asking again cannot change a refusal of the person's reach.
+    assert len(fake_loom.catalog_asked) == 1
 
 
 async def test_status_asks_no_model(

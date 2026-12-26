@@ -344,6 +344,7 @@ def test_a_home_entry_renders_as_a_home_view_on_the_first_platform() -> None:
             "• #design, waiting 3 days",
         ),
         ("sources_waiting_channel_undated", {"name": "design"}, "• #design, waiting"),
+        ("sources_waiting_days", {"n": "3"}, "3 days"),
         (
             "welcome_default",
             {},

@@ -616,6 +616,33 @@ def test_a_home_file_too_long_or_unreadable_is_refused(
     assert "xxx" not in str(error)
 
 
+def table(rows: int, cols: int = 2) -> str:
+    return "\n".join(
+        "| " + " | ".join(cells) + " |"
+        for cells in (["h"] * cols, ["-"] * cols, *[[str(n)] * cols for n in range(rows)])
+    )
+
+
+@pytest.mark.parametrize(("rows", "cols"), [(21, 2), (2, 21)])
+def test_a_welcome_table_the_platform_shows_keeps_an_answer_table_s_bounds(
+    tmp_path: Path, files: dict[str, str], rows: int, cols: int
+) -> None:
+    home = tmp_path / "home.md"
+    home.write_text(table(rows, cols), encoding="utf-8")
+    slack = {
+        "adapter": "slack",
+        "credential_files": {"bot_token": files["token"], "app_token": files["key"]},
+    }
+    data = {**valid(files), "platform": slack, "ui": {"home_markdown_file": str(home)}}
+    error = refused(tmp_path, data)
+    assert (error.code, error.path) == ("home_markdown_too_long", "ui.home_markdown_file")
+    home.write_text(table(min(rows, 20), min(cols, 20)), encoding="utf-8")
+    assert load(write(tmp_path, data)).ui.welcome_text.startswith("| h |")
+    # A platform that shows a table as text bounds none.
+    home.write_text(table(rows, cols), encoding="utf-8")
+    assert load(write(tmp_path, {**data, "platform": {"adapter": "testing"}}))
+
+
 def test_the_welcome_is_the_home_file_else_the_default(
     tmp_path: Path, files: dict[str, str]
 ) -> None:

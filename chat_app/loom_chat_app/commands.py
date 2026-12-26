@@ -15,6 +15,7 @@ from typing import Final, Literal, get_args
 from loom_chat_app import inventory
 from loom_chat_app.catalog import Catalog, CatalogView, Reader
 from loom_chat_app.config import ChatAppConfig, CommandWords
+from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import State
 
 CommandName = Literal["help", "sources", "status"]
@@ -48,18 +49,15 @@ def help_vars(cfg: ChatAppConfig) -> dict[str, str]:
     }
 
 
-def status_state(
-    state: State, last_overloaded_at: float | None, cfg: ChatAppConfig, *, now: float
-) -> Status:
+def status_state(state: State, cfg: ChatAppConfig, *, no_room: bool) -> Status:
     """Whether answers run now: unavailable while a readiness check fails; slow while the
-    oldest due turn has waited over half of `limits.queue_wait_s`, or Loom refused a
-    request for want of room in the last `OVERLOADED_RECENT_S`; else normal. Both times
-    are read from one monotonic clock."""
+    oldest due turn has waited over half of `limits.queue_wait_s`, or when Loom refused a
+    request for want of room lately (`no_room`); else normal."""
+    # The runner's not-ready gate answers a command before it runs: this holds only when
+    # a readiness pass ended in between.
     if not state.ready:
         return "unavailable"
-    if state.store_lag_s > cfg.limits.queue_wait_s / 2:
-        return "slow"
-    if last_overloaded_at is not None and now - last_overloaded_at <= OVERLOADED_RECENT_S:
+    if no_room or state.store_lag_s > cfg.limits.queue_wait_s / 2:
         return "slow"
     return "normal"
 
@@ -81,8 +79,7 @@ async def run(
     cfg: ChatAppConfig,
     catalog: Catalog,
     state: State,
-    last_overloaded_at: float | None,
-    now: float,
+    loom: LoomClient,
     request_id: str,
 ) -> tuple[str, dict[str, str]]:
     """The command's reply to `reader`: its inventory entry and vars."""
@@ -90,8 +87,8 @@ async def run(
         return "command_help", help_vars(cfg)
     view = await catalog.view(reader, request_id=request_id)
     if cmd == "status":
-        status = status_state(state, last_overloaded_at, cfg, now=now)
-        return "command_status", status_vars(status, view)
+        no_room = loom.no_room_within(OVERLOADED_RECENT_S)
+        return "command_status", status_vars(status_state(state, cfg, no_room=no_room), view)
     if view is None:
         return "command_sources_unavailable", {"request_id": request_id}
     if not view.cards and not view.waiting:

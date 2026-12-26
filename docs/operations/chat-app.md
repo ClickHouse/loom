@@ -513,7 +513,8 @@ the reason.
   public channels the asker is in that wait for an admin's confirmation before Loom
   reads them, with how many days each has waited, or no age when Loom did not record
   when the wait began; a channel whose membership the platform does not answer is left
-  out until it does.
+  out until it does. A person Loom does not let read the home namespace has no source
+  to list.
 - `status` says "Answering normally.", "Answers are slow right now." while questions
   wait for a slot over half of `limits.queue_wait_s` or Loom refused a request of the
   replica for want of room in the last 5 minutes, or "Answers are unavailable right
@@ -535,11 +536,11 @@ welcome text, once per conversation. The prompts and the welcome ask Loom nothin
 The welcome text is `ui.home_markdown_file`, read once at start: Markdown, UTF-8, at
 most 3,000 characters, its links kept. Without it the app says "Ask me about your
 organisation's sources. I answer with dated citations." The help command posts the text
-in one message with one line more, so it holds at most one table and one block fewer
-than a message of the platform takes: 49 paragraphs, headings, lists, quotes and the
-like on the first platform. A file that cannot be read is refused with
-`home_markdown_unreadable`, a longer one, or one that does not fit one message, with
-`home_markdown_too_long`.
+in one message with one line more, so it holds one block fewer than a message of the
+platform takes, 49 paragraphs, headings, lists, quotes and the like on the first
+platform, and at most one table, of at most 20 rows and 20 columns there. A file that
+cannot be read is refused with `home_markdown_unreadable`, a longer one, or one that
+does not fit one message, with `home_markdown_too_long`.
 
 With the chart, the values' `homeMarkdown` holds the text: the chart mounts it beside
 the config file, sets `ui.home_markdown_file` to it, and refuses a `config` that sets
@@ -555,9 +556,9 @@ else, so a source a person gains or loses, or a channel an admin confirms, shows
 10 minutes. `chat-app forget` runs as a process of its own and cannot clear what a
 serving replica keeps: those views end within the same 10 minutes.
 
-The app needs `assistant:write` for the agent view: an install without it fails
-readiness with `missing_scope:assistant:write`. A Loom whose catalogue names no waiting
-channel shows none.
+The app needs `assistant:write` for the agent view: install the app again from the
+current manifest before the build rolls out ([the platform app](#the-platform-app)). A
+build whose install lacks it fails readiness with `missing_scope:assistant:write`.
 
 ## Checking what it posts
 

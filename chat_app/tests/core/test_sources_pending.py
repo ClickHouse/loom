@@ -111,6 +111,25 @@ async def test_the_channel_shows_once_the_platform_answers_again(
     assert len(fake_loom.catalog_asked) == 2
 
 
+@pytest.mark.parametrize("code", ["too_many_members", "channel_not_found"])
+async def test_a_lookup_refused_for_good_leaves_the_channel_out_of_a_kept_view(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    code: str,
+) -> None:
+    fake_loom.catalogs[ASKER] = answer(
+        card("Team chat", pending=[waiting("C1", "design", days_ago(3))])
+    )
+    platform.members_error = PlatformError(code, retryable=False)
+    runner = make_runner()
+    assert "#design" not in await sources(store, platform, runner, "m1")
+    assert "#design" not in await sources(store, platform, runner, "m2")
+    # Asking again cannot change the answer: the second reply reads the kept view.
+    assert len(fake_loom.catalog_asked) == 1
+
+
 @pytest.mark.parametrize("private", [{"private": True}, {"private": None}, "missing"])
 async def test_a_channel_that_may_be_private_is_left_out(
     store: Store,

@@ -4,6 +4,7 @@ never one the host holds. Which failures before an answer's end are retried."""
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ import httpx
 import jwt
 import loom
 import pytest
-from conftest import eventually
+from conftest import Clock, eventually
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fake_loom import FakeLoom
@@ -242,14 +243,17 @@ async def test_a_refusal_for_want_of_room_is_kept_with_its_time(
 ) -> None:
     token = tmp_path / "token"
     token.write_text("token-1")
-    when = 1234.5
-    client = LoomClient(app_config(fake_loom, token_file=str(token)), monotonic=lambda: when)
+    clock = Clock()
+    client = LoomClient(app_config(fake_loom, token_file=str(token)), monotonic=clock)
     fake_loom.errors[QUESTION] = (status, {"code": code, "message": "no room"})
     try:
-        assert client.last_overloaded_at is None
+        assert not client.no_room_within(math.inf)
         with pytest.raises(LoomFailure):
             await answer(client, "turn-1")
-        assert client.last_overloaded_at == (when if kept else None)
+        clock.now += 300
+        assert client.no_room_within(300) is kept
+        clock.now += 1
+        assert not client.no_room_within(300)
     finally:
         await client.close()
 
@@ -259,14 +263,13 @@ async def test_a_whoami_refused_for_want_of_room_is_kept_too(
 ) -> None:
     token = tmp_path / "token"
     token.write_text("token-1")
-    when = 1234.5
-    client = LoomClient(app_config(fake_loom, token_file=str(token)), monotonic=lambda: when)
+    client = LoomClient(app_config(fake_loom, token_file=str(token)), monotonic=Clock())
     # A wait of 0: the SDK resends a rate-limited request after the wait Loom names.
     fake_loom.who_error = (429, {"code": "RATE_LIMITED", "message": "no room", "retry_after_s": 0})
     try:
         with pytest.raises(LoomFailure):
             await client.whoami(on_behalf_of="ada@example.com", request_id="r-1")
-        assert client.last_overloaded_at == when
+        assert client.no_room_within(0)
     finally:
         await client.close()
 

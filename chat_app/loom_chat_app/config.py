@@ -36,7 +36,7 @@ from loom_chat_app import adapters, inventory
 from loom_chat_app.adapters.base import PROMPTS_MAX, Prompt
 from loom_chat_app.limits import MAX_HISTORY
 from loom_chat_app.renderer import ir, markdown
-from loom_chat_app.renderer.split import Limits
+from loom_chat_app.renderer.split import Limits, table_fits
 
 ConfigCode = Literal[
     "unreadable",
@@ -732,11 +732,19 @@ def load(path: Path) -> ChatAppConfig:
 
 def _welcome_fits(text: str, limits: Limits) -> None:
     """Refuse a welcome text one message cannot hold: the help command posts it with one
-    line more and nothing splits it, and a message shows one table."""
+    line more and nothing splits it, and a message shows one table, within the bounds an
+    answer's table keeps when the platform shows tables."""
     blocks = markdown.parse_operator(text)
+    tables = [b for b in blocks if isinstance(b, ir.Table)]
     most = limits.blocks_per_message - 1
-    if len(blocks) > most or sum(isinstance(b, ir.Table) for b in blocks) > 1:
+    if len(blocks) > most or len(tables) > 1:
         detail = f"at most {most} blocks and one table, which one message holds"
+        raise ConfigError("home_markdown_too_long", "ui.home_markdown_file", detail)
+    if limits.tables_as_blocks and tables and not table_fits(tables[0], limits):
+        detail = (
+            f"a table of at most {limits.table_rows} rows and {limits.table_cols} columns, "
+            "which one message shows"
+        )
         raise ConfigError("home_markdown_too_long", "ui.home_markdown_file", detail)
 
 

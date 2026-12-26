@@ -122,13 +122,28 @@ async def test_a_catalogue_loom_did_not_answer_counts_failed(
     make_runner: Callable[..., Runner],
     home_views: list[str],
 ) -> None:
-    fake_loom.catalog_error = (403, {"code": "AUTH_INSUFFICIENT", "message": "no"})
+    fake_loom.catalog_error = (404, {"code": "UNKNOWN_OP", "message": "no"})
     await make_runner().home.home_opened(home_opened(platform))
     assert home(platform) == (
         "home_limited",
         f"{WELCOME}\nI couldn't list your sources right now.",
     )
     assert home_views == ["failed"]
+
+
+async def test_a_person_refused_the_home_namespace_reads_that_there_is_none(
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    home_views: list[str],
+) -> None:
+    fake_loom.catalog_error = (403, {"code": "AUTH_INSUFFICIENT", "message": "no"})
+    runner = make_runner()
+    await runner.home.home_opened(home_opened(platform))
+    assert home(platform) == ("home_limited", f"{WELCOME}\nYou have no sources to search here yet.")
+    await runner.home.home_opened(home_opened(platform))
+    assert home_views == ["published", "published"]
+    assert len(fake_loom.catalog_asked) == 1
 
 
 async def test_a_view_the_platform_refuses_counts_failed(

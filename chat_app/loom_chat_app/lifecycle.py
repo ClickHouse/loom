@@ -177,10 +177,9 @@ class Runner:
         self.readiness = readiness  # the replica's readiness now (`Readiness.current`)
         self.holder = holder
         # What the late-reply line measures an answer's delay by, and the sources list a
-        # channel's wait; `monotonic` what a step of the wall clock must not move: a kept
-        # catalogue view's age, and how long ago Loom last had no room.
+        # channel's wait; `monotonic` ends a kept catalogue view, which a step of the wall
+        # clock must not do.
         self.clock = clock
-        self.monotonic = monotonic
         # The scheduler takes one before it leases a turn for its answering pass.
         self.slots = limits.Slots(cfg.limits.inflight_per_replica)
         self.conversations = admission.ConversationCache()
@@ -297,8 +296,7 @@ class Runner:
             cfg=self.cfg,
             catalog=self.catalog,
             state=self.readiness(),
-            last_overloaded_at=self.loom.last_overloaded_at,
-            now=self.monotonic(),
+            loom=self.loom,
             request_id=turn.request_id,
         )
         target = self.answer_target(turn)

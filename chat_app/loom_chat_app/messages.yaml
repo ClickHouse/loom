@@ -496,7 +496,7 @@
   template:
     - text: "I answer from the sources set up for this workspace."
 - id: sources_card
-  trigger: "Part of a sources list: one source the asker can search, with the first sentence of its description and, when the list spans several namespaces, its namespace"
+  trigger: "Part of a sources list: one source the asker can search, with the first sentence of its description after a dash and, when the list spans several namespaces, its namespace in parentheses, both pieces punctuated by the code as the example shows"
   visibility: thread
   template:
     - text: "• {name}{sentence}{namespace}"
@@ -526,8 +526,13 @@
   words:
     today: "since today"
     one_day: "1 day"
-    days: "days"
   example: { name: "design", age: "3 days" }
+- id: sources_waiting_days
+  trigger: "Part of a waiting channel's line: how many whole days it has waited, when that is two or more"
+  visibility: thread
+  template:
+    - text: "{n} days"
+  example: { n: "3" }
 - id: sources_waiting_channel_undated
   trigger: "Part of a sources list: one channel that waits for confirmation, when Loom recorded no start of its wait"
   visibility: thread

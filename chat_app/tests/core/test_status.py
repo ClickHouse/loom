@@ -6,11 +6,10 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
-from conftest import READY, T0
+from conftest import READY, Clock
 from fake_loom import FakeLoom
 from loom_chat_app.adapters.testing import MemoryPlatform
 from loom_chat_app.lifecycle import Runner
-from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import Failure, State
 from loom_chat_app.store.base import Store
 
@@ -21,6 +20,7 @@ pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
 ASKER = "member-1@example.com"
 GENERIC = "I answer from the sources set up for this workspace."
+WORDS = {"slow": "Answers are slow right now.", "normal": "Answering normally."}
 
 
 async def status(store: Store, platform: MemoryPlatform, runner: Runner, key: str = "m1") -> str:
@@ -52,21 +52,22 @@ async def test_a_queue_past_half_its_wait_is_slow(
     assert reply.startswith("Answers are slow right now.\n")
 
 
-@pytest.mark.parametrize(("ago_s", "said"), [(200, "slow"), (299, "slow"), (301, "normal")])
+@pytest.mark.parametrize(("ago_s", "said"), [(200, "slow"), (300, "slow"), (301, "normal")])
 async def test_loom_having_no_room_lately_is_slow(
     store: Store,
     platform: MemoryPlatform,
     fake_loom: FakeLoom,
     make_runner: Callable[..., Runner],
-    loom_client: LoomClient,
+    loom_seconds: Clock,
     ago_s: float,
     said: str,
 ) -> None:
-    # The runner's monotonic clock reads `T0` as seconds.
-    loom_client.last_overloaded_at = T0.timestamp() - ago_s
-    first = (await status(store, platform, make_runner())).split("\n")[0]
-    words = {"slow": "Answers are slow right now.", "normal": "Answering normally."}
-    assert first == words[said]
+    runner = make_runner()
+    fake_loom.catalog_error = (503, {"code": "OVERLOADED", "message": "no room"})
+    assert (await status(store, platform, runner, "m1")).startswith(WORDS["slow"])
+    fake_loom.catalog_error = None
+    loom_seconds.now += ago_s
+    assert (await status(store, platform, runner, "m2")).split("\n")[0] == WORDS[said]
 
 
 async def test_a_replica_that_is_not_ready_answers_with_the_unavailable_note(
@@ -102,5 +103,5 @@ async def test_an_unread_or_empty_catalogue_gives_the_generic_line(
     failed: bool,
 ) -> None:
     if failed:
-        fake_loom.catalog_error = (403, {"code": "AUTH_INSUFFICIENT", "message": "no"})
+        fake_loom.catalog_error = (404, {"code": "UNKNOWN_OP", "message": "no"})
     assert await status(store, platform, make_runner()) == f"Answering normally.\n{GENERIC}"
