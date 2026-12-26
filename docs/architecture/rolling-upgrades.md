@@ -21504,7 +21504,9 @@ in ClickHouse as before.
      under the Postgres authority and the clear on a plain column, and
      `tests/integration/test_provider_copy_twin_live_ch.py` the rebuild's copy twin and
      its chunks without the copied vectors; the mixed-version gate checks that N stores
-     the vector in both tables while N-1 serves and in the copy alone once it stops.
+     the vector in both tables while N-1 serves and in the copy alone once it stops, and
+     that a build with the migration reads a new namespace whose `method` row says `ivf`
+     through its clusters (`vector_methods_across`).
 
 882. **An assistant answer's record and its labels** (`loom.answer_feedback`, migration
      `442_answer_feedback.sql`; `feedback_store.ANSWER_FEEDBACK_MIGRATION`): N-1's erasure
@@ -22237,13 +22239,16 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   build answers that last commit ok, and this build shows the source blocked as
   `mapping_changed` with no hold (`api_version_hold_across`, rule 849; skipped where the
   base build lists `api_version_hold` or serves no worker turn);
-- a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
-  later release writes them, is searched by each build as a search that asks for brute
-  force is; each build answers its status, this build with a block for every vector
-  class and the documents namespace-wide scope configured `ivf`; and a `brute_force`
-  set through this build writes the class's scan over the `ivf` row
-  (`vector_methods_across`, rules 480 and 735; the base build's checks skipped where it
-  has no vector search method);
+- a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, is
+  searched by each build through its clusters, with the rows a search that asks for
+  brute force returns. A base build before migration 441 scans it instead: before
+  migration 363 it serves no `ivf`, and from 363 it reads the clusters only once an
+  index worker pass has made the copy `ready`, and the gate runs no workers then. Each
+  build answers its status, this build with a block for every vector class and the
+  documents namespace-wide scope configured `ivf`. A `brute_force` set through this
+  build writes the class's scan over the `ivf` row, and the base build searches by that
+  scan once its cached method state ages out (`vector_methods_across`, rules 480, 735
+  and 881; the base build's checks skipped where it has no vector search method);
 - in a namespace whose `decision` schema the base build registered, this build's
   `decision.record` and `decision.outcome` leave one schema of the name that holds the
   provenance fields, and the base build records a decision into it after them. N serves
