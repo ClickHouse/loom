@@ -1662,13 +1662,15 @@ instead of `object_missing`.
   4 MiB a second, plus two minutes, which the put after the upload keeps. With less
   left, a turn that read another row of the same page before this one commits its place
   right before this row and ends `partial` before the read, so the next turn starts at
-  the row. A turn that read no row of the page before it would gain the next turn
-  nothing by ending: that turn would start where the page does, after reading the rows
-  written to the table since. It counts the file `too_large`, commits its place past
-  that row and goes on. A file larger than any turn can carry is counted `too_large` and
-  passed. A read slower than 4 MiB a second that is still going two minutes before the
-  turn's end is cut there, Loom stores nothing of it, and the turn treats the file as
-  one it had no time for.
+  the row. A turn that read no row of the page before it passes the file, so a table
+  written to between turns cannot stall the listing at it: it counts the file
+  `too_large`, although a turn with nothing to read first could carry it, commits its
+  place past that row and goes on, and the row is read again when a listing next names
+  it. A turn passes one file at most, for this or another reason, and ends `partial` at
+  the next one it has no time for. A file larger than any turn can carry is counted
+  `too_large` and passed. A read slower than 4 MiB a second that is still going two
+  minutes before the turn's end is cut there, Loom stores nothing of it, and the turn
+  treats the file as one it had no time for.
 - **It retires a copy by its row.** A row marked deleted loses its copy, and with
   `deletion_mode: snapshot` so does a row the table no longer holds. An object missing
   from its bucket never retires a copy.
@@ -1709,7 +1711,7 @@ reason of `sync.unconverted_reasons`, except a file waiting for its transcriptio
 | An audio or video file waiting for transcription                                                                    | Counted in `sync.pending_transcription`, and not read again while it waits.                                                                                    |
 | The upload was gone before its put                                                                                  | Counted `failed`.                                                                                                                                              |
 | Loom answers `OVERLOADED` to the file's put or upload, or `extractor_unavailable` to a put of it (below)            | The turn ends `failed` with `internal` at that row, and the cursor stays before it: the next turn, after its wait, lists the row again and the rows after it.  |
-| `extractor_unavailable` to the put naming the upload, before the turn read another row of its page                  | Counted `failed`; the turn commits its place past the row and goes on. A later row answered so ends the turn `internal`, with its place right before that row. |
+| `extractor_unavailable` to the put naming the upload, before the turn read another row of its page or passed a file | Counted `failed`; the turn commits its place past the row and goes on. A later row answered so ends the turn `internal`, with its place right before that row. |
 | 429, or 503 with `Retry-After`                                                                                      | The turn ends `failed` with `rate_limited`.                                                                                                                    |
 | A connection that fails, a private address the block does not allow, a redirect, 408, 5xx or another status not 200 | The turn ends `failed` with `upstream_unavailable`.                                                                                                            |
 | A credential file that cannot be read                                                                               | The turn ends `needs_reconnect`.                                                                                                                               |
@@ -1723,8 +1725,8 @@ at its row. So when the put naming a file's upload is answered `extractor_unavai
 a turn that read another row of the same page before it commits its place right before
 the row and ends `internal`, so the next turn starts at the row. A turn that read no row
 of the page before it would only meet the row again at the next turn: it passes the row.
-The row's own read counts, so a turn passes one row of a page at most and ends at the
-next, as at every row while no extractor answers. A passed row is read again when a
+A turn passes one row at most, for this or another reason, and ends at the next row it
+gives up, as at every row while no extractor answers. A passed row is read again when a
 listing next names it, at the next full listing at the latest.
 
 A store refuses every request the credential signs, not one object, with the error codes

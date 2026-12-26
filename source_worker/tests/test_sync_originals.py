@@ -1049,6 +1049,48 @@ async def test_a_signature_refused_before_any_read_passes_the_first_row_alone() 
 
 
 @pytest.mark.parametrize(
+    ("refusal", "error", "passed"),
+    [
+        ("extractor", "internal", "failed"),
+        ("signature", "reconnect_required", "object_refused"),
+        ("time", "", "too_large"),
+    ],
+)
+async def test_a_turn_passes_one_file_it_gives_up_though_each_heads_its_page(
+    refusal: str, error: str, passed: str
+) -> None:
+    """Fails when a turn passes every file it gives up that heads a page: with a row a
+    page, a turn would pass each file until its deadline, and none would be read again
+    before the next listing that names it. The turn passes the first, ends at the second
+    with the cursor right after the first, and the next turn starts there."""
+    clock = _LoopClock()
+    server, files = _FileServer(), _Files({key: key.encode() for key in "abcd"})
+    files.page_size = 1
+    if refusal == "extractor":
+        server.upload_answers = dict.fromkeys("abc", "extractor_unavailable")
+    elif refusal == "signature":
+        files.open_fails = dict.fromkeys("abc", SignatureRefused())
+    else:
+        # Each fits a whole turn but not what is left once its fetch took its time.
+        files.clock, files.fetch_costs = clock, dict.fromkeys("abc", 10.0)
+        window = server.turn_ends_in_s - COMMIT_RESERVE_S
+        size = (window - ORIGINAL_RESERVE_S - 5) * ORIGINAL_MIN_BYTES_PER_S
+        files.sizes = dict.fromkeys("abc", size)
+
+    report = await _file_turn(server, files, clock=clock)
+
+    assert (report.error, report.listing) == (error, "partial")
+    assert files.fetched == ["a", "b"] and server.checkpoint == "1" and server.copies == {}
+    assert report.counts == {**_NO_COUNTS, "listed": 2, passed: 1, "objects_document": 2}
+
+    server.upload_answers, files.open_fails, files.sizes = {}, {}, {}
+    report = await _file_turn(server, files, clock=clock)
+
+    assert files.started[-1] == "1" and report.error == ""
+    assert sorted(server.copies) == ["b", "c", "d"]
+
+
+@pytest.mark.parametrize(
     ("refusal", "passed"),
     [("extractor", "failed"), ("signature", "object_refused"), ("time", "too_large")],
 )
