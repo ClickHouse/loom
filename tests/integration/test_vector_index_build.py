@@ -14,10 +14,10 @@ index, a stamp written for an index that was not checked, a recall check that go
 with another sample than the one it began with or counts what an earlier one found, an
 exact scan that names a key twice, a partition left after the method is turned off,
 a rebuild under the recall floor that stops the graph it was to replace serving or
-leaves no audit row, a build that changes another namespace's index parts, and a
-statement ClickHouse refuses. A build fills a staging table, waits there for the
-mutation that builds its graphs and moves the parts in once their recall holds, so the
-turns poll while ClickHouse runs it.
+leaves no audit row, a build that changes another namespace's index parts, a ready
+index whose graphs no replica is recorded to hold, and a statement ClickHouse refuses.
+A build fills a staging table, waits there for the mutation that builds its graphs and
+moves the parts in once their recall holds, so the turns poll while ClickHouse runs it.
 
 The method row is written through the state module, to the store that holds the
 state (Postgres's under the Postgres authority), and the chunks into `loom.chunks` with
@@ -37,7 +37,7 @@ import pytest
 
 from server.core import instances
 from server.core.ch import get_client
-from server.core.vectors.index import budget
+from server.core.vectors.index import budget, warm
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
@@ -98,6 +98,11 @@ _AUDITED = (
     "SELECT subject FROM loom.audit_log WHERE org = {org:String} AND event_type = {event:String}"
 )
 _STAGED_ROWS = f"SELECT {_KEY} FROM loom.chunk_vectors_staging WHERE {_SCOPE} ORDER BY {_KEY}"
+# The vector the index stores for the first chunk of a document's first version.
+_STORED_VECTOR = (
+    "SELECT CAST(embedding AS Array(Float32)) AS v FROM loom.chunk_vectors WHERE "
+    f"{_SCOPE} AND source_uri = {{uri:String}} AND chunk_idx = 0 AND doc_version = 1 LIMIT 1"
+)
 # Index rows whose vector is not the vector of the chunk with the same key.
 _OTHER_VECTORS = (
     "SELECT count() AS n FROM loom.chunk_vectors AS v INNER JOIN loom.chunks AS c "
@@ -205,6 +210,7 @@ class _Namespace:
             staging_live=staging_live,
             ready_graphs=graphs,
             limit=await budget.limit_bytes(),
+            replicas=await warm.replicas(),
         )
         return await engine.advance(await self.state(), env)
 
@@ -353,6 +359,31 @@ async def test_a_namespace_of_a_few_thousand_chunks_reaches_ready() -> None:
     assert await ns.index_is_the_live_chunks() == 297 * CHUNKS_PER_DOC
 
 
+async def test_a_ready_index_is_warm_on_every_replica_until_one_restarts() -> None:
+    """The first `ready` row records the build's warm-up on every replica of the
+    cluster, each at its own clock's time, so a search reads the graph; a replica that
+    started after its entry reads cold. The next pass keeps the entries of the replicas
+    still warm."""
+    ns = _Namespace("idx-warm")
+    await ns.add_documents("a", 300)
+    await ns.set_method(vi.HNSW)
+    ready = await ns.until_ready()
+    warm.reset()
+    reps = await warm.replicas()
+
+    assert reps, "every replica answers"
+    entries = ready.detail[vi.WARM]
+    assert set(entries) == {r.replica for r in reps}
+    assert warm.is_warm(ready.detail, reps)
+    restarted = tuple(
+        warm.ReplicaStart(r.replica, float(entries[r.replica]["at"]) + 1) for r in reps
+    )
+    assert not warm.is_warm(ready.detail, restarted)
+
+    assert await ns.turn() == vi.READY
+    assert (await ns.state()).detail[vi.WARM] == entries
+
+
 async def test_retiring_deleting_and_restoring_leave_the_index_the_live_chunks() -> None:
     ns = _Namespace("idx-audit")
     await ns.add_documents("a", 300)
@@ -421,9 +452,16 @@ async def test_a_stale_index_that_retired_copies_crowd_catches_up_and_is_ready()
     assert counts["dead"] == 400 and counts["dead"] < docs.DEAD_ROWS_SHARE * counts["n"]
     # The candidates of a retired copy are retired copies, all of them: a recall check
     # of this index would find none of its nearest keys.
-    asked: dict[str, Any] = {"model": MODEL, "of": (HOT, 0, 1), "count": vi.CANDIDATE_COUNT}
-    asked.update(candidate_list=settings.vector_hnsw_ef_search, seconds=vi.VERIFY_READ_SECONDS)
-    crowd = await repo.candidates_of_stored(ns.org, ns.ns, **asked)
+    (stored,) = await get_client().query_all(_STORED_VECTOR, {**ns.params, "uri": HOT})
+    crowd = await repo.candidates(
+        ns.org,
+        [ns.ns],
+        model=MODEL,
+        vector=stored["v"],
+        count=vi.CANDIDATE_COUNT,
+        candidate_list=settings.vector_hnsw_ef_search,
+        seconds=vi.VERIFY_READ_SECONDS,
+    )
     assert len(crowd) == vi.CANDIDATE_COUNT and all(c["retired"] for c in crowd)
 
     await ns.found_stale()

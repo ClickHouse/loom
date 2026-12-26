@@ -140,7 +140,7 @@ async def apply_run(ref: CatalogueRef, projected: Projected) -> CatalogState:
         new = domain.after_success(
             state, kept, put.refused, outcome, now, ref.spec_digest, ref.decl
         )
-        await store.write_state(ref.org, ref.namespace, ref.key, new)
+        await store.write_catalog_state(ref.org, ref.namespace, ref.key, new)
     if outcome.held:
         log.info(
             "entity catalogue %s/%s/%s: %d partitions held, %d retired",
@@ -267,7 +267,7 @@ async def _rewrite(
             state = await store.read_state(org, namespace, key) or first
         new = change(state) if state is not None else None
         if new is not None:
-            await store.write_state(org, namespace, key, new)
+            await store.write_catalog_state(org, namespace, key, new)
     return new
 
 
@@ -367,7 +367,7 @@ async def _missed(org: str, ns: str, key: str, now: datetime, refresh_s: int) ->
             at = to_whole_ms(now)
             retired = await retire_origin(org, ns, new.entity_kind, domain.origin_of(key), at)
             log.info("entity catalogue %s/%s/%s: removed, %d retired", org, ns, key, retired)
-        await store.write_state(org, ns, key, new)
+        await store.write_catalog_state(org, ns, key, new)
     return int(new.state == "removed")
 
 
@@ -449,7 +449,7 @@ async def confirm(
                 operation=CONFIRM_EVENT,
             ) from e
         new = domain.confirmed(state, partition, utc_now(), request_id)
-        await store.write_state(org, namespace, key, new)
+        await store.write_catalog_state(org, namespace, key, new)
     return ConfirmAnswer(plan, confirmed=True)
 
 
