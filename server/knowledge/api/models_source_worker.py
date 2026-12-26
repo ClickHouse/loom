@@ -1500,9 +1500,10 @@ class KnowledgeSourceWorkerBatchResult(BaseModel):
     # With `failed`: seconds to wait before sending the entry again; 0 for no wait.
     retry_after_s: int = 0
     # With `failed`: whose move the failure is, as an error with that code is classed:
-    # `input`, `auth`, `capacity`, `dependency`, `configuration` or `internal`. ''
-    # with `BATCH_SPLIT`, the worker's cue to send smaller batches and no error a caller
-    # sees, which has no class.
+    # `input`, `auth`, `capacity`, `dependency`, `configuration` or `internal`; a
+    # dependency that cannot answer now is `dependency` whatever its code. '' with
+    # `BATCH_SPLIT`, the worker's cue to send smaller batches and no error a caller sees,
+    # which has no class.
     category: str = ""
     # With `failed`: whether the entry sent again unchanged can succeed later, after
     # `retry_after_s` when that is above 0.

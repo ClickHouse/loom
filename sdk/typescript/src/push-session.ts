@@ -157,7 +157,6 @@ const OWN_CLASS: ReadonlyMap<string, ErrorClass> = new Map<string, ErrorClass>([
   // Their messages say to run the session again, which finds the answered documents stored.
   ["CLAIM_LOST", ["dependency", true]],
   ["PUSH_FAILED", ["dependency", true]],
-  ["UNREADABLE", ["internal", false]], // an answer the SDK cannot read
 ]);
 
 /** The SDK's own class of a push error: by the wait, then the code (`OWN_CLASS`). */

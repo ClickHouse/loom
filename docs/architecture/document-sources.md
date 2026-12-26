@@ -1465,8 +1465,8 @@ call stops at the first that fails: that entry answers `failed` with the `error_
 `reason` and `retry_after_s` a `put` of it would have been refused with
 (`SOURCE_ADDRESS_TAKEN`, `CHECKS_REQUIRED`, `VALIDATION_FAILED` with the reason
 `secret_refused`, and so on), and every later entry answers `not_attempted` and is not
-written. The failed entry's `category` and `retryable` are the class that error's HTTP
-body carries
+written. The failed entry's `category` and `retryable` are the class the HTTP body of a
+`put_batch` call refused with that error carries
 ([the error envelope](../reference/errors.md#the-error-envelope-over-http)), except that
 a dependency that cannot answer now is `dependency` and retryable whatever its code, and
 that `BATCH_SPLIT`, the worker's cue to send smaller batches, has no class. An entry is

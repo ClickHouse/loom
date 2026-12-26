@@ -358,6 +358,14 @@ describe("PushSession", () => {
     });
   });
 
+  // Fails when an entry that names a `category` and no `retryable` reads as retryable,
+  // as its wait alone would.
+  it("reads a classed entry that names no retryable as not retryable", async () => {
+    const err = await failedWith({ error_code: "MODEL_CALL_DEFERRED", retry_after_s: 3, category: "capacity" });
+    expect(err).toBeInstanceOf(PushError);
+    expect(err).toMatchObject({ category: "capacity", retryable: false, retryAfterS: 3 });
+  });
+
   // Fails when the PushError of an entry that carries no `category` reads `dependency` for
   // a wait that is not above 0, is retryable without one, or takes `retryable` from an
   // entry whose `category` names none.

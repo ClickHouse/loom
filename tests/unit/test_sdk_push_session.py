@@ -372,8 +372,14 @@ async def _failed_with(entry: dict[str, Any]) -> PushError:
             "dependency",
             True,
         ),
+        # A class with no `retryable` is not retryable, whatever the wait alone would read.
+        (
+            {"error_code": "MODEL_CALL_DEFERRED", "retry_after_s": 3, "category": "capacity"},
+            "capacity",
+            False,
+        ),
     ],
-    ids=["hold", "refused", "deferred", "key-missing"],
+    ids=["hold", "refused", "deferred", "key-missing", "no-retryable"],
 )
 async def test_a_failed_entry_the_server_classed_ends_the_turn_with_that_class(
     entry: dict[str, Any], category: str, retryable: bool

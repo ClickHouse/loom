@@ -151,7 +151,6 @@ _OWN_CLASS: Mapping[str, tuple[ErrorCategory, bool]] = {
     # stored.
     "CLAIM_LOST": ("dependency", True),
     "PUSH_FAILED": ("dependency", True),
-    "UNREADABLE": ("internal", False),  # an answer the SDK cannot read
 }
 
 
