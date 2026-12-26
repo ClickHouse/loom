@@ -417,6 +417,20 @@ def test_a_deleted_change_labels_the_writer_it_stores() -> None:
     assert cli_history.render_change({**deleted, "actor": ""}) == line + "-"
 
 
+def test_a_revised_change_with_the_same_text_says_text_unchanged() -> None:
+    """A `revised` change whose two versions hold the same text ends with
+    `text unchanged`. Fails when such a line reads like a change of the text, and when
+    the mark is on a change of the text, on a kind that says what happened, or on a
+    change whose answer does not say whether the text changed."""
+    line = "  deploy/window  2029-12-30T10:00:00Z  written by human:ana"
+    same_text = {**CHANGE, "text_changed": False}
+    assert cli_history.render_change(same_text) == "revised" + line + "  text unchanged"
+    assert cli_history.render_change(CHANGE) == "revised" + line
+    assert cli_history.render_change({**same_text, "kind": "retired"}) == "retired" + line
+    unsaid = {name: value for name, value in CHANGE.items() if name != "text_changed"}
+    assert cli_history.render_change(unsaid) == "revised" + line
+
+
 def test_history_changes_ignored_bound_is_a_failed_read(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

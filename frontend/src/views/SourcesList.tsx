@@ -46,6 +46,7 @@ import {
   ACCEPT_ABSENT_LABEL,
   BLOCKED_ACTION,
   BLOCKED_LINE,
+  EDIT_RECORDING_LABEL,
   absentHeldLine,
   absentHeldSourcesWords,
   accessCountsLine,
@@ -55,6 +56,7 @@ import {
   copyCountsLine,
   detailsHidden,
   excludedWords,
+  failedObjects,
   heldLinkText,
   isAssignedSource,
   isWorkerSource,
@@ -66,15 +68,15 @@ import {
   slackErrorShown,
   slackFollowLine,
   slackRowLine,
+  objectCounts,
   outsideBound,
   NO_CONTROLS_REASON,
   PRIVACY_AND_RETENTION,
   PROFILE_CHANGED,
   rateLimitLine,
-  readsPeople,
   retentionLine,
   retentionSummary,
-  takesControls,
+  takesRetention,
   typedCounts,
   revocationLine,
   revokedSourceLines,
@@ -84,11 +86,14 @@ import {
   syncBadge,
   TIP_LINE_STATUSES,
   waitingNote,
+  recordingWindowLines,
   syncCounts,
+  transcriptionCodeLines,
   syncRequestWords,
   STORE_WORDS,
   startedStoreCheck,
   storeCheckRowLine,
+  storeHeldLines,
   unconvertedDetail,
   withheldSourcesWords,
   workerKind,
@@ -104,6 +109,7 @@ import {
 import { NotAppliedError } from "../lib/notApplied";
 import { isOpAbsent } from "../lib/opAbsent";
 import { RULE_WORDS } from "../lib/sourceRules";
+import { SET_THE_TIER, tierLine } from "../lib/environmentTiers";
 import { hasPlatformAdminClaim } from "../lib/role";
 import { workerAccountWords, workerStatusWords } from "../lib/workerStatusWords";
 import { PHONE_QUERY, useMedia } from "../lib/useMedia";
@@ -111,6 +117,7 @@ import { NameBadge } from "../components/AgentBadge";
 import { ColumnValue } from "../components/ColumnValue";
 import { LegalHoldBadge, orderedHolds } from "../components/LegalHoldBadge";
 import type { LegalHold } from "../api/legalHolds";
+import { schemesFor } from "../api/sourcePush";
 import {
   holdLink,
   openHoldItems,
@@ -178,8 +185,14 @@ const SourcePrivacyDialog = lazy(() =>
 const WorkerAccountsDialog = lazy(() =>
   import("../flows/WorkerAccounts").then((m) => ({ default: m.WorkerAccountsDialog })),
 );
+const WorkerProfilesDialog = lazy(() =>
+  import("../flows/WorkerProfilesDialog").then((m) => ({ default: m.WorkerProfilesDialog })),
+);
 const WorkerCapabilitiesDialog = lazy(() =>
   import("../flows/WorkerCapabilities").then((m) => ({ default: m.WorkerCapabilitiesDialog })),
+);
+const WorkerSourceLinkDialog = lazy(() =>
+  import("../flows/WorkerSourceLinkDialog").then((m) => ({ default: m.WorkerSourceLinkDialog })),
 );
 const WorkerSourceEditDialog = lazy(() =>
   import("../flows/WorkerSourceEdit").then((m) => ({ default: m.WorkerSourceEditDialog })),
@@ -206,6 +219,9 @@ function Said({ text }: { text: string }) {
 
 const TONE_STATE: Record<SyncTone, BadgeState> = { ok: "success", warn: "warning", danger: "danger", muted: "neutral" };
 
+/** The kinds whose items, or a recording source's settings, the row menu edits. */
+const EDITED_KINDS = ["gdrive", "notion", "linear", "slack", "recording"];
+
 /** The Library's Sources toggle, by its `data-focus-key`: its press keeps the focus on it. */
 export const SOURCES_TOGGLE_FOCUS = "sources-toggle";
 
@@ -221,6 +237,8 @@ type State =
       selfService: boolean;
       /** A slack source may read private channels of a restricted place here. */
       slackPrivateChannels: boolean;
+      /** Such a source may keep its private channels for each channel's members here. */
+      slackPrivateChannelMembers: boolean;
       /** A tracker source may keep its private teams for each team's members here. */
       linearPrivateTeamMembers: boolean;
       /** How many sources are silent or lost their copies this week, in words; "" for none. */
@@ -239,6 +257,7 @@ type State =
 // `edit` edits a native source's items; `edit-selection` a registered worker source's
 // selection; `edit-assignment` an assigned source's documents and document limit;
 // `accept-absent` accepts the loss of the copies an assigned source's held retirement keeps;
+// `link`, `unlink` and `unlink-reader` open a team source's dialogs for a member's account;
 // `stop-deletion` stops a pending change and `privacy` opens Privacy and retention…, which
 // also saves retention settings or exclusion rules Loom couldn't read again; `rate` sets a
 // source's declared upstream rate.
@@ -253,6 +272,9 @@ type Verb =
   | "edit"
   | "edit-selection"
   | "edit-assignment"
+  | "link"
+  | "unlink"
+  | "unlink-reader"
   | "pause"
   | "resume"
   | "hold"
@@ -309,14 +331,22 @@ function SourceRow({
   const turn = typeof s.worker?.status === "string" ? s.worker : null;
   // Its copies are stored and no read serves them: how many, since when, and when they go.
   const withheld = assigned ? copiesWithheld(s.sync, s.created_at) : "";
-  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld);
+  const badge = syncBadge(s.sync, s.credential_mode, s.max_documents, withheld, { tierCheck: s.tier_check });
   // Its last full listing dropped more copies than one turn may retire: they stay in
   // search until someone accepts the loss.
   const held = assigned ? absentHeldLine(s.sync) : "";
+  // Its sync stopped because Loom couldn't read what governs its documents, or for its tier.
+  const reason = s.sync.status === "blocked" ? (s.sync.reason ?? "") : "";
+  const stopped = BLOCKED_ACTION.get(reason);
   // What an assigned source waits for, in words: its badge alone would hide the remedy.
-  // The withheld line and the held line are shown below whatever the badge says.
+  // The withheld line, the held line and the stopped line, which reads as the badge's tip,
+  // are shown below whatever the badge says.
   const waits =
-    assigned && (badge.tone === "warn" || badge.tone === "danger") && badge.tip !== withheld && badge.tip !== held
+    assigned &&
+    !stopped &&
+    (badge.tone === "warn" || badge.tone === "danger") &&
+    badge.tip !== withheld &&
+    badge.tip !== held
       ? badge.tip
       : "";
   const expired = assigned ? copiesExpired(s.sync, s.created_at) : "";
@@ -329,6 +359,15 @@ function SourceRow({
   const privateSync = detailsHidden(s) || worker;
   const counts = syncCounts(s.sync);
   const reasons = unconvertedDetail(s.sync.unconverted_reasons);
+  // A recording source read by scope: where its listing stands, in days and users.
+  const windowLines = s.kind === "recording" ? recordingWindowLines(s.sync, s.config) : [];
+  // A source whose copies live in a mirror: whether media waits for the transcriber and
+  // why some went untranscribed, without the mirror's figures.
+  const transcriptionLines = transcriptionCodeLines(s.kind, s.sync.transcription_codes);
+  // An assigned source read from a manifest of bucket objects: its rows by media type, and
+  // how many their objects kept out. The counts line's tip says why.
+  const failed = assigned ? failedObjects(s.sync.unconverted_reasons) : 0;
+  const objectLines = assigned ? [objectCounts(s.sync), failed ? `Failed objects: ${failed}` : ""].filter(Boolean) : [];
   // How many documents its exclusion list keeps out, for every reader; its details list
   // them to the place's administrator and to whoever may change the list.
   const excluded = excludedWords(s.excluded);
@@ -359,18 +398,13 @@ function SourceRow({
   const daysLine = retentionLine(s);
   const retention = daysLine || retentionSummary(s);
   const undated = daysLine ? (s.retention_unknown_time ?? 0) : 0;
-  // Its sync stopped because Loom couldn't read what governs its documents.
-  const reason = s.sync.status === "blocked" ? (s.sync.reason ?? "") : "";
-  const stopped = BLOCKED_ACTION.get(reason);
   // Answered to a namespace admin alone: the deletions of its documents that wait on holds,
   // and a recording source's Zoom check, with what to do next.
   const deferred = waitingDeletions(s.deferred_deletions, s.kind);
-  // A source that reads people's meetings takes no check: one left from its meeting ids
-  // offers nothing.
-  const storeLine =
-    admin && s.kind === "recording" && !readsPeople(s.config)
-      ? storeCheckRowLine(s.store_check, s.follow_store === true)
-      : null;
+  const storeLine = admin && s.kind === "recording" ? storeCheckRowLine(s.store_check, s.follow_store === true) : null;
+  // Zoom's deletions held over the share Loom removes at once, and for an admin, who can
+  // take them, the steps out of the hold.
+  const [heldCount, heldSteps] = s.kind === "recording" ? storeHeldLines(s.sync.store_deleted_held) : [];
   // Answered to a namespace admin alone, for an assigned source: copies withheld for a
   // stale access list, documents not stored without one, and those the worker kept back.
   const access = assigned ? accessCountsLine(s) : "";
@@ -493,6 +527,11 @@ function SourceRow({
             )}
           </div>
         )}
+        {[...windowLines, ...transcriptionLines, ...objectLines].map((line) => (
+          <div key={line} className="text-xs text-text-muted tabular-nums break-words">
+            {line}
+          </div>
+        ))}
         {access && (
           <div className="text-xs text-text-muted tabular-nums break-words" data-testid="access-counts">
             {access}
@@ -540,7 +579,7 @@ function SourceRow({
         )}
         {stopped && (
           <div className="text-xs text-text-muted break-words">
-            {BLOCKED_LINE[reason]}
+            {(stopped === "tier" && tierLine(s.tier_check)) || BLOCKED_LINE[reason]}
             {admin && (
               <>
                 {" "}
@@ -549,13 +588,36 @@ function SourceRow({
                   type="button"
                   size="sm"
                   disabled={!idle}
-                  onClick={stopped === "retention" ? onSaveRetention : stopped === "rules" ? onSaveRules : onCheckAgain}
+                  onClick={
+                    stopped === "retention"
+                      ? onSaveRetention
+                      : stopped === "rules"
+                        ? onSaveRules
+                        : stopped === "tier"
+                          ? onOpen
+                          : onCheckAgain
+                  }
                 >
                   {stopped === "retention"
                     ? "Save the retention settings again"
                     : stopped === "rules"
                       ? RULE_WORDS.saveAgain
-                      : "Check again"}
+                      : stopped === "tier"
+                        ? SET_THE_TIER
+                        : "Check again"}
+                </Link>
+              </>
+            )}
+          </div>
+        )}
+        {heldCount && (
+          <div className="text-xs text-text-muted break-words">
+            {heldCount}
+            {admin && (
+              <>
+                {` ${heldSteps} `}
+                <Link component="button" type="button" size="sm" disabled={!idle} onClick={onSaveRetention}>
+                  {STORE_WORDS.heldAction}
                 </Link>
               </>
             )}
@@ -735,6 +797,10 @@ function ScopedSourcesList({
   // a server without the op and a failed read all hide it without a message.
   const [accountsEntry, setAccountsEntry] = useState(false);
   const [accountsOpen, setAccountsOpen] = useState(false);
+  // The collection's approvals of worker profiles, for its administrator: offered beside
+  // the accounts entry, whose answer says the deployment has a source worker, and read
+  // only once it is pressed.
+  const [profilesOpen, setProfilesOpen] = useState(false);
   // The account of a registered worker source whose server's capabilities are open.
   const [supports, setSupports] = useState<WorkerAccountIds | null>(null);
   const id = { org, namespace };
@@ -778,6 +844,7 @@ function ScopedSourcesList({
           accepts: r.accepts_sources !== false,
           selfService: r.self_service !== false,
           slackPrivateChannels: r.slack_private_channels === true,
+          slackPrivateChannelMembers: r.slack_private_channel_members === true,
           linearPrivateTeamMembers: r.linear_private_team_members === true,
           copyCounts: copyCountsLine(r.copy_counts),
           withheld: withheldSourcesWords(r.copy_counts),
@@ -836,7 +903,7 @@ function ScopedSourcesList({
       label: PRIVACY_AND_RETENTION,
       icon: "lock",
       onSelect: act("privacy"),
-      reason: takesControls(s) ? null : NO_CONTROLS_REASON,
+      reason: takesRetention(s) ? null : NO_CONTROLS_REASON,
     };
     // A namespace admin's, on a source Loom reads with its own client, and on a connected
     // source its owner's alone; an assigned source's rate is in Edit assignment.
@@ -861,7 +928,7 @@ function ScopedSourcesList({
     // selection is edited by its owner and an assigned one's assignment by the subject that
     // assigned it, and the loss of the copies an assigned one's held retirement keeps is
     // accepted; nothing else of it is changed here. `sourceActions` says which of them
-    // this caller is offered.
+    // this caller is offered, with a team source's link to a member's account and its unlinks.
     if (isWorkerSource(s)) {
       const item: Record<SourceAction["action"], RowMenuItem> = {
         "edit-assignment": { label: "Edit assignment", icon: "pencil", onSelect: act("edit-assignment") },
@@ -870,6 +937,14 @@ function ScopedSourcesList({
         resume: { label: "Resume", icon: "play", onSelect: act("resume") },
         sync,
         "accept-absent": { label: ACCEPT_ABSENT_LABEL, icon: "warning", danger: true, onSelect: act("accept-absent") },
+        link: { label: "Read with my account…", icon: "connect", onSelect: act("link") },
+        unlink: { label: "Stop reading with my account…", icon: "cross", danger: true, onSelect: act("unlink") },
+        "unlink-reader": {
+          label: "End a reader's link…",
+          icon: "cross",
+          danger: true,
+          onSelect: act("unlink-reader"),
+        },
         retire,
       };
       const offered = sourceActions(s, caller);
@@ -909,9 +984,31 @@ function ScopedSourcesList({
           navigate("admin:legal_holds", holdLink({ hold_id: id, namespace })),
         )
       : [];
+    // Editing items, or a recording source's settings, needs the source's details, which
+    // the server may withhold from an owner whose account standing it cannot confirm;
+    // check, sync, retire and the connection stay.
+    const edited = s.kind === "recording" ? "settings" : "items";
+    const edit: RowMenuItem | null =
+      !closed && !detailsHidden(s) && EDITED_KINDS.includes(s.kind)
+        ? {
+            label: s.kind === "recording" ? EDIT_RECORDING_LABEL : "Edit items",
+            icon: "pencil",
+            onSelect: act("edit"),
+            reason: expired
+              ? `Sign in again to edit ${edited}.`
+              : itemsStale && reading
+                ? `Loading the current ${edited}.`
+                : itemsStale
+                  ? `Refresh sources to load the current ${edited}.`
+                  : null,
+          }
+        : null;
     if (!connected) {
       if (!manageable) return [];
-      if (!served) return disable(withPrivacy([...opensHold, retire]));
+      // A recording source kept for each meeting's attendees is edited like one every
+      // reader of the namespace reads.
+      const attendees = edit && s.kind === "recording" && s.credential_mode === "shared" ? [edit] : [];
+      if (!served) return disable(withPrivacy([...opensHold, ...attendees, retire]));
     }
     // With self-service off the deployment refuses a rotation too; a sync still runs.
     const rotates = state.kind === "ready" && state.selfService && served;
@@ -920,29 +1017,16 @@ function ScopedSourcesList({
     const items = closed
       ? [check, ...hold, retire]
       : [check, sync, ...(rotates ? [rotate] : []), ...(manageable ? [rate] : []), ...hold, retire];
-    // Editing items needs the source's details, which the server may withhold from an owner
-    // whose account standing it cannot confirm; check, sync, retire and the connection stay.
-    if (!closed && !detailsHidden(s) && ["gdrive", "notion", "linear", "slack"].includes(s.kind))
-      items.splice(1, 0, {
-        label: "Edit items",
-        icon: "pencil",
-        onSelect: act("edit"),
-        reason: expired
-          ? "Sign in again to edit items."
-          : itemsStale && reading
-            ? "Loading the current items."
-            : itemsStale
-              ? "Refresh sources to load the current items."
-              : null,
-      });
+    if (edit) items.splice(1, 0, edit);
     if (!closed && owned)
       items.splice(items.indexOf(sync), 0, {
         label: "Manage connection",
         icon: "connect",
         onSelect: () => setConnection({ kind: s.kind }),
       });
-    // Push notifications serve only a shared-credential source read by the whole namespace.
-    if (!closed && served && ["gdrive", "notion", "linear"].includes(s.kind)) {
+    // Push notifications serve only a shared-credential source read by the whole namespace,
+    // of a kind one of the signing schemes serves.
+    if (!closed && served && schemesFor(s.kind).length > 0) {
       items.splice(items.indexOf(sync) + 1, 0, { label: "Push notifications", icon: "refresh", onSelect: act("push") });
     }
     // A Slack channel that became private or shared, or that the app left, is read again
@@ -1160,6 +1244,11 @@ function ScopedSourcesList({
               Worker accounts
             </Button>
           )}
+          {accountsEntry && manageable && (
+            <Button type="empty" htmlType="button" disabled={expired} onClick={() => setProfilesOpen(true)}>
+              Worker profiles
+            </Button>
+          )}
         </div>
       )}
       {accountsOpen && (
@@ -1172,6 +1261,11 @@ function ScopedSourcesList({
             onAdded={reload}
             onClose={() => setAccountsOpen(false)}
           />
+        </Suspense>
+      )}
+      {profilesOpen && (
+        <Suspense fallback={null}>
+          <WorkerProfilesDialog org={org} namespace={namespace} onClose={() => setProfilesOpen(false)} />
         </Suspense>
       )}
       {supports && (
@@ -1248,6 +1342,7 @@ function ScopedSourcesList({
             noun={place.noun}
             allowShared={manageable}
             slackPrivateChannels={state.kind === "ready" && state.slackPrivateChannels}
+            slackPrivateChannelMembers={state.kind === "ready" && state.slackPrivateChannelMembers}
             linearPrivateTeamMembers={state.kind === "ready" && state.linearPrivateTeamMembers}
             onOpenChange={(v) => {
               if (!v) setAdding(false);
@@ -1393,6 +1488,15 @@ function ScopedSourcesList({
               source={acting.source}
               onOpenChange={close}
               onRequested={reload}
+            />
+          )}
+          {(acting.verb === "link" || acting.verb === "unlink" || acting.verb === "unlink-reader") && (
+            <WorkerSourceLinkDialog
+              org={org}
+              namespace={namespace}
+              source={acting.source}
+              verb={acting.verb}
+              onClose={() => setActing(null)}
             />
           )}
           {acting.verb === "edit-selection" && (

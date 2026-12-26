@@ -135,6 +135,9 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `confidence` | `float` | `0.0` | The decider's confidence, 0-1; 0 records none (the memory row and edges then carry 1.0). |
 | `stage` | `Literal['decided', 'proposed']` | `'decided'` | "decided" (default), or "proposed" for an option put forward and not yet chosen or built (a proposal, a plan, an action item); unrelated to memory.set's `proposed`, a fact on trial. |
 | `decision_maker` | `str` | `''` | Who decided, a person or an agent; "" records the calling `agent`. |
+| `owner` | `str` | `''` | Who carries the decision out; "" records none. |
+| `due` | `date \| None` | `None` | The date the owner committed to; null records none. |
+| `evidence` | `list[EvidenceRef]` | *(computed)* | Stored meeting or chat turns that state the decision maker, the owner or the due date, at most 10: the only way a field is stored as `stated`. |
 | `caused_by` | `list[str]` | *(computed)* | What prompted the decision; never flagged. |
 | `influenced_by` | `list[str]` | *(computed)* | What shaped the decision without causing it; never flagged. |
 | `depends_on` | `list[str]` | *(computed)* | Memory keys of facts that must stay true for this decision to hold: when one changes, the decision is flagged. |
@@ -165,7 +168,9 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `supersedes_skipped` | `list[SupersedeSkipped]` | The `supersedes` keys not superseded, each with why. |
 | `resting_documents` | `list[RestingDocumentOut]` | Documents you can read that rest on a decision this call changed (one it superseded, or this key when its claims changed). |
 | `resting_documents_total` | `int` | How many you can read of the first 1000 documents resting on those decisions, in (namespace, source_uri) order. |
-| `ignored_args` | `list[str]` | Request fields not applied: `answered_via` when it was not stored as sent. |
+| `people` | `DecisionPeopleOut` | The people fields as stored, each with the basis the server set and each person's address for you; a field not stored is left out, and `unlinked` names the persons stored as a name alone. |
+| `ignored_args` | `list[str]` | Request fields not applied: `answered_via` when it was not stored as sent, and `decision_maker_basis`, `owner_basis` or `due_basis`, which the server sets. |
+| `degraded` | `list[str]` | Reads that failed and what they left out, as "&lt;plane>: &lt;effect>" notes: `decision_evidence: unread` when the evidence could not be read or checked, so no field was stored as `stated`. |
 | `next` | `str` | Plain-text hint naming the follow-up operations. |
 
 ## `decision.review`
@@ -179,7 +184,7 @@ Confirm, correct or mark wrong a decision, or withdraw your own confirmation or 
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the caller works in; the decision's own namespace is found from its id. |
 | `memory_id` | `str` | required | The decision row's memory_id (memory.get_by_id, decision.precedents). |
-| `action` | `Literal['confirm', 'correct', 'reject', 'withdraw']` | required | confirm: you confirm the decision as written (for a meeting or Slack decision: that the conversation decided it, not that you agree); correct: edit the outcome, reasoning or alternatives and confirm; reject: mark it wrong (it leaves search… |
+| `action` | `Literal['confirm', 'correct', 'reject', 'withdraw']` | required | confirm: you confirm the decision as written (for a decision mined from a meeting, a chat, an email thread or an issue thread: that the discussion decided it, not that you agree); correct: edit the outcome, reasoning or alternatives and… |
 | `if_match_sha256` | `str` | `''` | The content_sha256 you read (64 hex); required for confirm, correct and reject, ignored for withdraw. |
 | `fields` | `CorrectFields \| None` | `None` | correct only (refused with another action: fields): the fields you changed. |
 | `reason` | `str` | `''` | reject only (refused with another action: reason): why it is wrong (at most 500 characters), shown to writers of the namespace. |
@@ -198,7 +203,7 @@ Confirm, correct or mark wrong a decision, or withdraw your own confirmation or 
 | `actor` | `str` | Who that record names: `human:<subject>` for a person, `process:<subject>` for a service account, whose confirm is recorded as a process's check. |
 | `check_flags_reviewed` | `int` | How many open check flags this confirm or correction marked as checked. |
 | `sha256_before` | `str` | The content_sha256 the action was taken on (the hash you sent; for withdraw, the row's hash when it was read). |
-| `participant` | `bool` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people in the Slack conversation. |
+| `participant` | `bool` | True when one of your verified emails is among the recorded emails of the meeting's attendees or of the people of the chat, email thread or issue thread. |
 | `reopened` | `bool` | True when this withdraw reopened a decision marked wrong. |
 | `as_admin` | `bool` | True when a namespace admin's withdraw undid another person's mark. |
 
@@ -217,15 +222,15 @@ The discussion decisions of `namespace` that wait for a person, newest item firs
 | `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `origin` | `Literal['meeting', 'chat'] \| None` | `None` | meeting or chat; unset lists both (with marked_wrong, every origin). |
+| `origin` | `Literal['meeting', 'chat', 'email', 'issue'] \| None` | `None` | meeting, chat, email or issue; unset lists every one of them (with marked_wrong, every origin). |
 | `source` | `str` | `''` | Only decisions mined from this source's documents (its name); '' lists every source. |
 | `has_check_flags` | `bool \| None` | `None` | true: only decisions with check flags not yet checked; false: only those with none. |
 | `needs_evidence` | `bool \| None` | `None` | true: only decisions a steward asked evidence for; false: only those without. |
-| `participant_mine` | `bool` | `False` | Only decisions from meetings and Slack conversations whose recorded emails of the people in them include one of your verified emails. |
+| `participant_mine` | `bool` | `False` | Only decisions from meetings, chats, email threads and issue threads whose recorded emails of the people in them include one of your verified emails. |
 | `window_days` | `int` | `30` | Days back from now by the meeting's or conversation's time (0 lists every one; default 30). |
-| `source_uri` | `str` | `''` | Only decisions mined from the document at this address (a meeting's or a Slack conversation's source_uri); '' lists every one. |
+| `source_uri` | `str` | `''` | Only decisions mined from the document at this address (a meeting's, a chat's, an email thread's or an issue thread's source_uri); '' lists every one. |
 | `memory_key` | `str` | `''` | Only the decision under this memory_key (its one row; send window_days 0 to find it at any date); '' lists every one. |
-| `marked_wrong` | `bool` | `False` | true: the decisions marked wrong whose mark stands, newest mark first, from every origin (meetings, Slack, documents, recorded decisions), instead of those waiting for review; only `origin`, `memory_key`, `include_quotes`, `limit` and… |
+| `marked_wrong` | `bool` | `False` | true: the decisions marked wrong whose mark stands, newest mark first, from every origin (meetings, chats, email and issue threads, documents, recorded decisions), instead of those waiting for review; only `origin`, `memory_key`… |
 | `include_quotes` | `bool` | `False` | Also answer up to 5 other supporting quotes of each decision. |
 | `limit` | `int` | `20` | Decisions per page (1-100, default 20). |
 | `cursor` | `str` | `''` | The `next_cursor` of the page before; '' reads the first page. |
@@ -236,7 +241,7 @@ The discussion decisions of `namespace` that wait for a person, newest item firs
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
 | `rows` | `list[QueueRow]` | Newest meeting or conversation first; with marked_wrong, newest mark first. |
 | `total` | `int` | About how many decisions the filters select, all pages: an upper bound, since a page drops the rows it finds confirmed or changed since the count was read. |
-| `participant_items` | `int` | Of `total`, those from meetings and Slack conversations you took part in (matched by your verified emails); 0 with marked_wrong. |
+| `participant_items` | `int` | Of `total`, those from meetings, chats, email threads and issue threads you took part in (matched by your verified emails); 0 with marked_wrong. |
 | `older_total` | `int` | When a window is set and the first page holds nothing: about how many decisions the same filters select outside the window (window_days 0 lists them); 0 otherwise. |
 | `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
 | `degraded` | `list[str]` | Reads that failed and what they left out, as "&lt;plane>: &lt;effect>" notes. |

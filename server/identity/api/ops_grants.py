@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from server.core.principals import is_public
 from server.identity.api.models_grants import (
     GrantsAcceptInviteInput,
     GrantsAcceptInviteOutput,
@@ -33,6 +34,7 @@ from server.identity.app.agent_shares import (
     handle_grants_unshare_agent,
 )
 from server.identity.app.grants import (
+    grants_create_audit_subject,
     handle_grants_approve,
     handle_grants_create,
     handle_grants_list,
@@ -51,6 +53,13 @@ from server.identity.app.invites import (
 )
 from server.operations.base import Operation, Role
 
+
+def _public_person_fields(input: GrantsCreateInput) -> tuple[str, ...]:
+    """A grant to `public` opens a collection outside the org: only a person decides it,
+    on any transport but MCP."""
+    return ("subject",) if is_public(input.subject) else ()
+
+
 grants_create = Operation(
     name="grants.create",
     input_model=GrantsCreateInput,
@@ -59,6 +68,9 @@ grants_create = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
+    audit_subject=grants_create_audit_subject,
+    person_fields=_public_person_fields,
+    administers_access=True,
 )
 
 grants_list = Operation(
@@ -73,6 +85,7 @@ grants_list = Operation(
     # and get 403.
     required_role=Role.VIEWER,
     audit=False,
+    administers_access=True,
 )
 
 # A reconciler's question, an admin's as the grants it then writes are: which people a live
@@ -91,6 +104,7 @@ grants_resolve = Operation(
     audit=True,
     audit_subject=resolve_audit_subject,
     replays=False,
+    administers_access=True,
 )
 
 grants_pending_for_me = Operation(
@@ -100,11 +114,11 @@ grants_pending_for_me = Operation(
     output_model=GrantsPendingForMeOutput,
     handler=handle_grants_pending_for_me,
     idempotent=True,
-    # Org-level: the caller's own admin grants decide which namespaces'
-    # queues are read, and for a flat token holding admin or above the
-    # per-namespace gate decides which namespaces with no admin are added;
-    # the transport's role gate is the floor, the query and that gate are
-    # the scope.
+    # Org-level: the subject's admin grants decide which namespaces' queues
+    # are read, a flat token holding admin or above also reads the namespaces
+    # with no admin, and the per-namespace gate grants.approve checks keeps
+    # each row; the transport's role gate is the floor, the query and that
+    # gate are the scope.
     required_role=Role.VIEWER,
     audit=False,
     deployment_scoped=True,
@@ -119,6 +133,7 @@ grants_revoke = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
+    administers_access=True,
 )
 
 grants_approve = Operation(
@@ -130,6 +145,7 @@ grants_approve = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
+    administers_access=True,
 )
 
 # The calling agent's own namespace only, where its token is writer; the
@@ -169,6 +185,7 @@ grants_invite = Operation(
     audit_subject=invite_audit_subject,
     # The answer carries the invite link: the idempotency cache never keeps it.
     replays=False,
+    administers_access=True,
 )
 
 grants_list_invites = Operation(
@@ -181,6 +198,7 @@ grants_list_invites = Operation(
     # The addresses invited are the admins' to see, as the people to approve are.
     required_role=Role.ADMIN,
     audit=False,
+    administers_access=True,
 )
 
 grants_cancel_invite = Operation(
@@ -192,6 +210,7 @@ grants_cancel_invite = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
+    administers_access=True,
 )
 
 # The person accepting holds no grant on the namespace yet: the link's secret is what

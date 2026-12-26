@@ -17,8 +17,15 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
-from server.cli._client import option, printed_command, session_words
+from server.cli._client import (
+    option,
+    printed_command,
+    refuse_unapplied,
+    session_words,
+    unapplied,
+)
 from server.cli.knowledge_source import _call, _common, _one_line, _text_file
+from server.knowledge.domain.source_push import HINT_KINDS, PROVIDER_KINDS
 
 SWITCH_OFF = (
     "Source push is off on this deployment: no notification is answered and every source "
@@ -29,6 +36,7 @@ SWITCH_OFF = (
 TEXT_KEYS = (
     "status",
     "provider",
+    "scheme",
     "generation",
     "callback_url",
     "provider_id",
@@ -40,22 +48,26 @@ _PUSH_HELP = (
     "the source keeps polling beside them."
 )
 _STATUS_HELP = (
-    "Print a source's notification setup: its status, its callback address, its "
-    "generation, its channels' expiry and the last notification that started a sync "
+    "Print a source's notification setup: its status, its signing scheme, its callback "
+    "address, its generation, its channels' expiry, the last notification that started a "
+    "sync and the share of written documents the notifications' syncs wrote "
     "(knowledge.source.push_status). A pending Notion verification token is printed only "
     "with --reveal-challenge."
 )
 _ENABLE_HELP = (
-    "Start a new notification setup for a gdrive, notion or linear source and print its "
-    "status, the address to give the provider and the next step "
-    "(knowledge.source.push_configure). A source that has a setup gets a new one: its "
-    "address changes, and a notion or linear source is confirmed again."
+    "Start a new notification setup and print its status, the address to give the sender "
+    "and the next step (knowledge.source.push_configure): signed by the provider's own "
+    f"scheme (source kinds {', '.join(sorted(PROVIDER_KINDS))}), or with --scheme "
+    f"standard_webhooks (source kinds {', '.join(sorted(HINT_KINDS))}). A source that has "
+    "a setup gets a new one: its address changes, and a setup other than gdrive's is "
+    "confirmed again."
 )
 _CONFIRM_HELP = (
-    "Activate the pending setup of a notion or linear source "
-    "(knowledge.source.push_confirm). Give the pending setup's --generation as `push "
-    "status` prints it. A notion setup takes --challenge-fingerprint and a linear one "
-    "--signing-secret-file: the secret itself is never an argument."
+    "Activate the pending setup of a notion or linear source, or a Standard Webhooks "
+    "setup (knowledge.source.push_confirm). Give the pending setup's --generation as "
+    "`push status` prints it. A notion setup takes --challenge-fingerprint; a linear or "
+    "Standard Webhooks one --signing-secret-file, whose file holds the signing secret (a "
+    "whsec_ value for Standard Webhooks): the secret itself is never an argument."
 )
 _DISABLE_HELP = (
     "End a source's notification setup; the source keeps polling (knowledge.source.push_configure)."
@@ -77,6 +89,10 @@ _NEXT_NOTION_TOKEN = (
 _NEXT_NOTION_CONFIRM = (
     "Next: verify the token in Notion (push status --reveal-challenge prints it), then confirm:"
 )
+_NEXT_STANDARD = (
+    "Next: give the sender the callback_url, then confirm with a file that holds the whsec_ "
+    "secret it signs with (- reads standard input):"
+)
 _NEXT_UNFINISHED = "Next: the setup did not finish. Start a new one:"
 _NEXT_OBSOLETE = "Next: the source's credential or items changed after this setup. Start a new one:"
 _NEXT_EXPIRED = "Next: a channel passed its expiry without a renewal. Start a new setup:"
@@ -92,7 +108,15 @@ def register_knowledge_source_push_cli(ssub: Any) -> None:
         help="Also print the verification token a pending Notion setup holds, to paste into Notion",
     )
     p_status.set_defaults(func=_cmd_status)
-    _command(psub, "enable", _ENABLE_HELP).set_defaults(func=_cmd_configure, enabled=True)
+    p_enable = _command(psub, "enable", _ENABLE_HELP)
+    p_enable.add_argument(
+        "--scheme",
+        choices=("provider", "standard_webhooks"),
+        default="provider",
+        help="How the sender signs each notification: the provider's own scheme (default) "
+        "or Standard Webhooks",
+    )
+    p_enable.set_defaults(func=_cmd_configure, enabled=True)
     p_confirm = _command(psub, "confirm", _CONFIRM_HELP)
     p_confirm.add_argument(
         "--generation",
@@ -109,7 +133,8 @@ def register_knowledge_source_push_cli(ssub: Any) -> None:
     proof.add_argument(
         "--signing-secret-file",
         metavar="FILE",
-        help="linear: the file holding the webhook's signing secret; - reads it from stdin",
+        help="linear or Standard Webhooks: the file holding the signing secret; - reads it "
+        "from stdin",
     )
     p_confirm.set_defaults(func=_cmd_confirm)
     _command(psub, "disable", _DISABLE_HELP).set_defaults(func=_cmd_configure, enabled=False)
@@ -136,7 +161,8 @@ def _lines(out: dict[str, Any], reveal: bool) -> list[str]:
     """An answer in words: the switch line when the deployment's switch is not on, then
     `<key>: <value>` for each key this module names that holds a value. Text is kept on
     its line (`_one_line`); the verification token prints only with `reveal`; an active
-    setup that answers an empty `last_delivery_at` says none came yet."""
+    setup that answers an empty `last_delivery_at` says none came yet, and `hint_share`
+    prints only as a number."""
     lines = [] if out.get("enabled") is True else [SWITCH_OFF]
     shown = (*TEXT_KEYS, "verification_token") if reveal else TEXT_KEYS
     for key in shown:
@@ -154,6 +180,9 @@ def _lines(out: dict[str, Any], reveal: bool) -> list[str]:
         lines.append(f"last_delivery_at: {_one_line(delivered)}")
     elif delivered == "" and out.get("status") == "active":
         lines.append("last_delivery_at: none yet")
+    share = out.get("hint_share")
+    if isinstance(share, int | float) and not isinstance(share, bool):
+        lines.append(f"hint_share: {share}")
     return lines
 
 
@@ -163,23 +192,28 @@ def _value(flag: str, value: Any) -> list[str]:
 
 
 def _next_step(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
-    """The one line that says what a person does next, chosen by the answer's status and
-    provider; none while the deployment's switch is not on, and none for a setup that
-    is active or disabled or has a status this build does not know. It ends in the
-    command that takes the step, with the options the run was given; each value of the
-    command is one argument on one line (`_value`)."""
+    """The one line that says what a person does next, chosen by the answer's status,
+    scheme and provider; none while the deployment's switch is not on, and none for a
+    setup that is active or disabled or has a status this build does not know. It ends
+    in the command that takes the step, with the options the run was given; each value
+    of the command is one argument on one line (`_value`)."""
     if out.get("enabled") is not True:
         return []
     status, provider = out.get("status"), out.get("provider")
     fingerprint = out.get("challenge_fingerprint")
     source = [*_value("--namespace", args.namespace), *_value("--name", args.name)]
     setup = [*source, *_value("--generation", out.get("generation"))]
+    standard = out.get("scheme") == "standard_webhooks"
+    # A new setup keeps the scheme of the one it replaces.
+    again = [*source, "--scheme", "standard_webhooks"] if standard else source
     if status == "obsolete":
-        text, verb, rest = _NEXT_OBSOLETE, "enable", source
+        text, verb, rest = _NEXT_OBSOLETE, "enable", again
     elif status == "expired":
         text, verb, rest = _NEXT_EXPIRED, "enable", source
     elif status != "pending":
         return []
+    elif standard:
+        text, verb, rest = _NEXT_STANDARD, "confirm", [*setup, "--signing-secret-file", "FILE"]
     elif provider == "linear":
         text, verb, rest = _NEXT_LINEAR, "confirm", [*setup, "--signing-secret-file", "FILE"]
     elif provider != "notion":
@@ -194,18 +228,33 @@ def _next_step(args: argparse.Namespace, out: dict[str, Any]) -> list[str]:
 
 
 def _send(args: argparse.Namespace, op: str, body: dict[str, Any], reveal: bool = False) -> int:
+    """Call `op` and print its answer with its next step. A `scheme` the run sent that the
+    answer names in `ignored_args` (a server a release behind reads none) left a setup of
+    the provider's own scheme: no next step is printed for it, and the run ends with the
+    not-applied line, the one that names it, and 1 (`refuse_unapplied`). Enabling again
+    after the upgrade replaces that setup."""
+    sent = ["scheme"] if "scheme" in body else []
+    answered: dict[str, Any] = {}
+
+    def steps(out: dict[str, Any]) -> list[str]:
+        return [] if unapplied(out, sent) else _next_step(args, out)
+
     def show(out: dict[str, Any]) -> None:
+        answered.update(out)
         for line in _lines(out, reveal):
             print(line)
-        for line in _next_step(args, out):
+        for line in steps(out):
             print(line, file=sys.stderr)
 
     def notes(out: dict[str, Any]) -> list[str]:
-        return ([] if out.get("enabled") is True else [SWITCH_OFF]) + _next_step(args, out)
+        answered.update(out)
+        return ([] if out.get("enabled") is True else [SWITCH_OFF]) + steps(out)
 
     if args.json:
-        return _call(args, op, body, notes=notes)
-    return _call(args, op, body, show=show)
+        code = _call(args, op, body, notes=notes)
+    else:
+        code = _call(args, op, body, show=show, reported=sent)
+    return code or refuse_unapplied(answered, sent) or 0
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
@@ -215,7 +264,11 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 
 def _cmd_configure(args: argparse.Namespace) -> int:
-    body = {"name": args.name, "enabled": bool(args.enabled)}
+    body: dict[str, Any] = {"name": args.name, "enabled": bool(args.enabled)}
+    # The provider's scheme is the server's default, so a server without schemes is
+    # sent nothing it names as ignored.
+    if getattr(args, "scheme", "provider") != "provider":
+        body["scheme"] = args.scheme
     return _send(args, "knowledge.source.push_configure", body)
 
 

@@ -8,6 +8,9 @@ from __future__ import annotations
 import json
 import math
 import random
+import sys
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -286,3 +289,35 @@ def test_the_artifact_holds_turns_the_server_upload_form_reads() -> None:
 def test_the_transcript_bounds_are_the_upload_forms() -> None:
     assert transcript.MAX_TURNS == transcript_upload.MAX_TURNS
     assert transcript.MAX_WORDS_PER_TURN == transcript_upload.MAX_WORDS_PER_TURN
+
+
+def test_the_recognizer_asks_for_the_kernel_that_does_not_saturate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the recognizer's sessions open without the entry that keeps the int8
+    model's products from saturating on an x86-64 CPU with no VNNI: there the model
+    answers other words, and the startup check refuses the start."""
+    loaded: dict[str, Any] = {}
+
+    class _Options:
+        def __init__(self) -> None:
+            self.entries: dict[str, str] = {}
+
+        def add_session_config_entry(self, key: str, value: str) -> None:
+            self.entries[key] = value
+
+    def load_model(**kw: Any) -> SimpleNamespace:
+        # the options as they are when the sessions open: what is set later reaches none
+        options = kw["sess_options"]
+        threads = (options.intra_op_num_threads, options.inter_op_num_threads)
+        loaded.update(kw, entries=dict(options.entries), threads=threads)
+        model = SimpleNamespace()
+        model.with_timestamps = lambda: model
+        return model
+
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(SessionOptions=_Options))
+    monkeypatch.setitem(sys.modules, "onnx_asr", SimpleNamespace(load_model=load_model))
+    assert align.recognize([], [], "/models", 4) == []
+    assert loaded["entries"] == {"session.x64quantprecision": "1"}
+    assert loaded["threads"] == (4, 1)
+    assert (loaded["path"], loaded["quantization"]) == ("/models/asr", "int8")

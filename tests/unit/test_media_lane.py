@@ -250,6 +250,7 @@ def _job(
     uri: str = "",
     fmt: str = "",
     transcript: str = "",
+    artifact: str = "",
     state: str = "pending",
     code: str = "",
     created: str = "now64(3) - 60",
@@ -259,11 +260,11 @@ def _job(
 ) -> str:
     return (
         "INSERT INTO loom.knowledge_ingestions (org, namespace, ingestion_id, source_uri,"
-        " upload_id, sha256, state, error_code, format, transcript_sha256, created_at,"
-        f" updated_at, next_attempt_at, version) VALUES ('{org}', '{ns}',"
+        " upload_id, sha256, state, error_code, format, transcript_sha256, artifact_sha256,"
+        f" created_at, updated_at, next_attempt_at, version) VALUES ('{org}', '{ns}',"
         f" '00000000-0000-0000-0000-{n:012d}', '{uri or f'files/{n}'}',"
         f" '00000000-0000-0000-0001-{upload or n:012d}', '{SHA}', '{state}', '{code}', '{fmt}',"
-        f" '{transcript}', {created}, {updated}, {due}, 2)"
+        f" '{transcript}', '{artifact}', {created}, {updated}, {due}, 2)"
     )
 
 
@@ -365,10 +366,12 @@ def test_a_lanes_running_jobs_are_its_live_runs_of_the_namespace() -> None:
 def test_the_queue_age_counts_only_the_jobs_a_run_could_take(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails when a job its namespace's quota or spend share holds back, or a job of an org
-    no pass takes work of (refused, or deleted and not yet erased), sets the age: a route
-    restarting beside a day-long quota wait would then page `LoomTranscriberQueueOld` at
-    once. A quota or spend wait that has ended counts: the job waits for a run."""
+    """Fails when a job its namespace's quota or spend share holds back, a job whose source
+    takes no new work (paused or held by its tier: `source_busy`), or a job of an org no
+    pass takes work of (refused, or deleted and not yet erased), sets the age: a route
+    restarting beside a day-long quota wait or a week-long pause would then page
+    `LoomTranscriberQueueOld` at once. A quota or spend wait that has ended counts: the job
+    waits for a run."""
     later = "now64(3) + 3600"
     ch = KeptCH(
         tmp_path,
@@ -380,6 +383,7 @@ def test_the_queue_age_counts_only_the_jobs_a_run_could_take(
         _job(5, fmt="audio", code="extractor_unavailable", created="now64(3) - 600"),
         _job(6, fmt="video", code="over_quota", created="now64(3) - 7200", due=later),
         _job(7, fmt="video", code="over_budget", created="now64(3) - 3600"),
+        _job(8, fmt="audio", code="source_busy", created="now64(3) - 86400", due=later),
     )
     monkeypatch.setattr(ingestions, "_default_client", lambda: ch)
     monkeypatch.setattr(org_registry, "retired", lambda org: org == "gone")
@@ -421,3 +425,20 @@ def test_an_ended_media_upload_holds_nothing_and_an_open_job_holds_its_transcrip
     ]
     held = {r["sha"] for r in run(setup, ingestions.HELD_SQL, {"org": "o", "ns": "ns"})} - {""}
     assert held == {media_open, held_transcript, doc_ended, unused}
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_an_open_job_holds_the_artifact_it_stored_and_an_ended_job_holds_none() -> None:
+    open_file, ended_file, elsewhere_file = "1" * 64, "2" * 64, "3" * 64
+    open_artifact, ended_artifact, elsewhere_artifact = "6" * 64, "7" * 64, "8" * 64
+    setup = [
+        ddl("knowledge_uploads"),
+        ddl("knowledge_ingestions"),
+        _job(1, fmt="markdown", state="processing", artifact=open_artifact).replace(SHA, open_file),
+        _job(2, fmt="markdown", state="ready", artifact=ended_artifact).replace(SHA, ended_file),
+        _job(
+            3, ns="other", fmt="markdown", state="processing", artifact=elsewhere_artifact
+        ).replace(SHA, elsewhere_file),
+    ]
+    held = {r["sha"] for r in run(setup, ingestions.HELD_SQL, {"org": "o", "ns": "ns"})} - {""}
+    assert held == {open_file, open_artifact}

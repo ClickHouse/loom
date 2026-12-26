@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
@@ -57,6 +58,7 @@ from server.code.app.spans import code_span, set_code_span_attributes, span_attr
 from server.code.app.symbol.resolve import definition_key, starts_at_name
 from server.code.domain.index import citations as cit
 from server.code.domain.index.blame_range import sha_text
+from server.code.domain.index.git_history import git_lines
 from server.code.domain.index.overlay_merge import OverlayChange, norm
 from server.code.store.index import CodeRepo
 from server.code.store.index.symbols import ENCLOSING_KINDS, FUNCTION_KINDS
@@ -91,6 +93,8 @@ REGISTRATION_PATHSPECS = (
 )
 REGISTRATION_GREP_CAP = 8
 PR_LOG_CANDIDATES = 5
+# A merge commit's sha, from the ledger or a log line: it goes on to git as an argument.
+_FULL_SHA = re.compile(r"[0-9a-f]{40}")
 # Aggregate-function combinators and the registration-class convention live in
 # `code/app/index/sql_names.py`, shared with code.coverage_claim and the symbol ops'
 # registration rule.
@@ -891,7 +895,7 @@ async def _merge_sha_of(
             logger.info("verify_citations: pr_merge_facts failed for %s: %s", ns_i, e)
             facts = None
         sha = sha_text(facts.get("merge_sha")) if facts else ""
-        if sha:
+        if _FULL_SHA.fullmatch(sha):
             out["merge_sha"], out["source"] = sha, "ledger"
             return out
     if git_dir and head and budget.take():
@@ -907,9 +911,9 @@ async def _merge_sha_of(
                 f"--grep=#{pr_number}",
                 timeout_s=budget.remaining_s(),
             )
-            for ln in text.splitlines():
-                sha, _, subject = ln.strip().partition(" ")
-                if _is_merge_subject(subject, pr_number):
+            for ln in git_lines(text):
+                sha, _, subject = ln.partition(" ")
+                if _FULL_SHA.fullmatch(sha) and _is_merge_subject(subject, pr_number):
                     out["merge_sha"], out["source"] = sha, "mirror_log"
                     break
         except gitrepo.GitError as e:

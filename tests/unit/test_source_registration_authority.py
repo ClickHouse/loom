@@ -1,6 +1,7 @@
 """A source's registration is the registrant's authority, which Loom keeps and decides
 again by the registrant's own reach: the audience of the request that reads the source
-never cuts it, or a read for an audience would stop the source it reads from."""
+never cuts it, or a read for an audience would stop the source it reads from. A cell that
+cannot read the org's tenancy row cannot tell, and raises its 503 rather than refusing."""
 
 from __future__ import annotations
 
@@ -10,13 +11,16 @@ from typing import Any
 
 import pytest
 
-from server.auth import authz, reach, source_registration
+from server.auth import authz, reach, source_registration, tenancy
 from server.auth.source_registration import Approval, Scope
+from server.core import pg
+from server.core.errors import BackendUnavailableError
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.principals import principal
 
 ORG, NS = "acme", "col-wiki"
+_IS_HELD = tenancy.is_held  # the fixture stands it in
 
 
 @pytest.fixture
@@ -73,3 +77,25 @@ async def test_the_same_check_through_the_request_gate_is_cut(registrant: Approv
     group = reach.Reach(org=ORG, audience=reach.Audience("group", name="g", sent="group:g"))
     with reach.bound(group), pytest.raises(reach.AudienceWithheld):
         await authz._check_authorized_claims(registrant.claims, Role.ADMIN, ORG, NS)
+
+
+async def test_an_unread_tenancy_row_raises_the_cell_checks_503_and_refuses_nothing(
+    registrant: Approval, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a cell whose read of the org's tenancy row failed refuses the approval
+    (`Refused`), which a crawl op answers as a refused credential: the row is unread, not
+    absent, so the check raises the cell check's 503 (`tenancy.is_held` with
+    `unread_raises`) and admits nothing."""
+
+    async def _unread(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("the tenancy store did not answer")
+
+    monkeypatch.setattr(settings, "cell", "cell-a")
+    monkeypatch.setattr(tenancy, "is_held", _IS_HELD)
+    monkeypatch.setattr(tenancy, "_held", set())
+    monkeypatch.setattr(tenancy, "_elsewhere", set())
+    monkeypatch.setattr(tenancy, "_read_lately", lambda _reads, _org: False)
+    monkeypatch.setattr(pg, "fetchval", _unread)
+    with pytest.raises(BackendUnavailableError) as raised:
+        await registrant.validate(fresh=False)
+    assert raised.value.extra["operation"] == "tenancy"

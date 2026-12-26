@@ -61,7 +61,7 @@ on any other file `transcription` has no effect, and `knowledge.ingest` names it
 deployment's `max_media_seconds` plus 600 seconds (7,200 seconds stand in when
 `knowledge.formats` names no bound), polling less often while the job is in its
 `transcribe` stage. A job that waits for quota or spend may outlast any wait: the
-`TimeoutError` names the job's state and stage, and the job goes on on the server.
+`TimeoutError` names the job's state and stage, and the job continues on the server.
 
 `language` is a tag such as `en` or `pt-BR`, or `auto` (the default) to detect it; a
 transcriber that does not know it detects it. `diarize` labels speakers, on by default
@@ -145,9 +145,11 @@ A WebVTT file is read exactly as a recording source reads a meeting store's tran
 so the same file gives the same text and turns either way:
 
 - A cue's speaker is its `<v Name>` span, or a leading `Name: ` when most cues start that
-  way. WhisperX writes `[SPEAKER_00]: `, and the brackets around such a label are
-  dropped, so its `.vtt` file names the speakers its JSON names. Any other name keeps its
-  brackets: a meeting participant named `[Guest]` is matched by that name.
+  way. Zoom writes the display name, which may carry an organisation
+  (`Ana Ruiz (Example Corporation): `), and the speaker is that name as written.
+  WhisperX writes `[SPEAKER_00]: `, and the brackets around such a label are dropped, so
+  its `.vtt` file names the speakers its JSON names. Any other name keeps its brackets: a
+  meeting participant named `[Guest]` is matched by that name.
 - A cue with no text is dropped and counted in the job's warnings; a cue whose timing
   cannot be read is skipped.
 - A cue's times are its offsets in the recording, with or without leading zeros
@@ -157,7 +159,17 @@ so the same file gives the same text and turns either way:
   skipped. Cues are laid out in the order of their start, so cues that overlap follow
   each other.
 - Cues in a row with one speaker, or with none, are one turn: a file that names no
-  speakers, as Whisper writes it, has one turn per five-minute section.
+  speakers, as Whisper writes it or as a Teams recording's transcript downloads without
+  speaker names, has one turn per five-minute section.
+
+Loom's tests read a real Zoom transcript and a real Teams transcript, each cut to a few
+cues, besides files in each format's documented shape (`tests/fixtures/transcripts/`).
+Teams also downloads a transcript as a `.docx` file, which an upload reads as a Word
+document with no turns: upload the `.vtt` file. Google documents no `.vtt` file for
+Meet. A Meet transcript is a Google Docs file, which the Drive source reads. The Meet
+REST API also serves its entries, which the [Google Meet recipe](#google-meet) converts.
+The tests hold no real Meet transcript under a licence they can use, so they run that
+recipe on entries written after the API's reference.
 
 ## Low-confidence words
 
@@ -297,4 +309,44 @@ def whisper(result: dict, title: str) -> dict:
         for s in result["segments"]
     ]
     return {"title": title, "turns": turns}
+```
+
+### Google Meet
+
+The Meet REST API serves a transcript's entries (`conferenceRecords.transcripts.entries.list`)
+for 30 days after the meeting ends. An entry is one participant's speech, with its start
+and end as UTC times and no score. Pass the recipe one object: the transcript
+(`conferenceRecords.transcripts.get`) as `transcript`, and the `participants` of
+`conferenceRecords.participants.list` and the `transcriptEntries` of the entries list,
+each joined over every page. A turn's times count from the transcript's start, which is
+also the file's `started_at`. Its speaker is the participant's display name: a signed-in
+user's name, the name an anonymous user typed, or a phone user's partly hidden number.
+`datetime.fromisoformat` reads the API's times from Python 3.11 on.
+
+```python
+from datetime import datetime
+
+
+def meet(result: dict, title: str) -> dict:
+    started = result["transcript"]["startTime"]
+    zero = datetime.fromisoformat(started)
+    names = {}
+    for p in result["participants"]:
+        user = p.get("signedinUser") or p.get("anonymousUser") or p.get("phoneUser")
+        names[p["name"]] = user["displayName"]
+    turns = [
+        {
+            "speaker": names[e["participant"]],
+            "start": (datetime.fromisoformat(e["startTime"]) - zero).total_seconds(),
+            "end": (datetime.fromisoformat(e["endTime"]) - zero).total_seconds(),
+            "text": e["text"],
+        }
+        for e in result["transcriptEntries"]
+    ]
+    return {
+        "title": title,
+        "started_at": started,
+        "participants": [{"name": name} for name in names.values()],
+        "turns": turns,
+    }
 ```

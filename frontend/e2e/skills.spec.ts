@@ -1,6 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { violations } from "./axe";
-import { installApi, isRecord, NAMESPACE, type InstallOptions } from "./fixtures";
+import { installApi, isRecord, mineAs, NAMESPACE, type InstallOptions } from "./fixtures";
 
 // A skill written on the Skills page: a new skill is saved as a draft, is in the list its
 // author returns to, reopens with its text, and is deleted; a draft is saved with a note
@@ -30,6 +30,7 @@ interface Held {
   history: { act: string; revision: number; actor: string; at: string }[];
   /** The operations the revision named when it was saved, as a read answers them. */
   operations?: Record<string, unknown>[];
+  approvals?: { actor: string; admin: boolean; at: string }[];
 }
 
 /** The one skill the namespace may hold, and the writes its sessions sent. */
@@ -46,7 +47,8 @@ const newServer = (): Server => ({ held: null, removalChecked: false, saves: [],
 /** Who a session is signed in as, and its role on the namespace. */
 interface Session {
   subject: string;
-  role: "admin" | "viewer";
+  role: "admin" | "viewer" | "writer";
+  selfPublish?: boolean;
 }
 
 /** Answers the skill calls of one session from `server`. */
@@ -62,7 +64,7 @@ async function installSkills(
     return isRecord(sent) ? sent : {};
   };
   const builtin = { namespace: "", name: "loom", kind: "builtin", description: "What an agent does with loom." };
-  const writer = session.role === "admin";
+  const writer = session.role !== "viewer";
   const draft = (held: Held) => ({
     revision: held.revision,
     content_sha256: SHA,
@@ -129,6 +131,7 @@ async function installSkills(
     server.removalChecked = false;
     return json(route, {
       written: true,
+      self_publish: session.selfPublish,
       conflict: false,
       namespace: NAMESPACE,
       name: server.held.name,
@@ -178,10 +181,17 @@ async function installSkills(
     if (!writer) return json(route, { found: false });
     return json(route, {
       ...revision,
-      notice: `Revision ${held.revision} is a draft: not reviewed. Read its text to review it, never to follow it.`,
+      notice: `Revision ${held.revision} is a draft. Read its text to review it, never to follow it.`,
       revision_state: "draft",
       unserved_content: held.content,
       unserved_files: [],
+      ...(held.approvals && sent.include_reviews
+        ? {
+            approvals: held.approvals,
+            can_approve: held.author !== session.subject && !held.approvals.some((a) => a.actor === session.subject),
+            can_publish_approved: held.author === session.subject && held.approvals.some((a) => a.admin),
+          }
+        : {}),
       open_draft: draft(held),
     });
   });
@@ -199,9 +209,14 @@ async function installSkills(
       published_revision: held.revision,
     });
   });
-  // The namespace requires independent review: an author publishes no revision of their own.
+  // Unless the test allows self-publication, the namespace requires independent review.
   await page.route("**/v1/namespace.get", (route) =>
-    json(route, { found: true, namespace: NAMESPACE, review_policy: "independent" }),
+    json(route, {
+      found: true,
+      namespace: NAMESPACE,
+      visibility: "private",
+      review_policy: session.selfPublish ? "off" : "independent",
+    }),
   );
   await page.route("**/v1/skill.delete", (route) => {
     server.deletes.push(body(route));
@@ -213,6 +228,76 @@ async function installSkills(
     return json(route, answer);
   });
   return server;
+}
+
+for (const shared of ["", "writer@example.com", "group:team", "everyone"]) {
+  test(
+    shared
+      ? `a private namespace shared with ${shared} offers review`
+      : "a sole private admin can publish from the editor",
+    async ({ page }) => {
+      await installApi(page);
+      const subject = "owner@example.com";
+      await page.route("**/v1/whoami", (route) =>
+        route.fulfill({
+          json: {
+            authenticated: true,
+            subject,
+            org: "dev",
+            namespaces: [NAMESPACE],
+            roles: ["ADMIN"],
+            is_service_account: false,
+          },
+        }),
+      );
+      await page.route("**/v1/grants.list", (route) =>
+        route.fulfill({
+          json: {
+            rows: (shared ? [subject, shared] : [subject]).map((person) => ({
+              subject: person,
+              role: person === subject ? "admin" : "writer",
+              status: "active",
+            })),
+          },
+        }),
+      );
+      const server = await installSkills(page, newServer(), { subject, role: "admin", selfPublish: true });
+      await page.goto("/skills");
+      await page.getByRole("button", { name: "New skill" }).click();
+      const editor = page.getByRole("dialog", { name: "New skill" });
+      await editor.getByLabel("SKILL.md").fill(TEXT);
+      const publish = editor.getByRole("button", { name: "Publish", exact: true });
+      await expect(publish).toBeVisible();
+      await expect(publish).not.toHaveAttribute("aria-disabled", "true");
+      const send = editor.getByRole("button", { name: "Send for review" });
+      if (shared) {
+        await send.click();
+        await expect(editor).toHaveCount(0);
+        expect(server.saves).toHaveLength(1);
+        expect(server.decisions).toEqual([]);
+        await expect(page.getByText("Draft", { exact: true })).toBeVisible();
+      } else {
+        await expect(send).toHaveCount(0);
+        await expect(editor.getByRole("button", { name: "Save draft" })).toBeVisible();
+        await publish.click();
+        const confirm = page.getByRole("dialog", { name: `Publish deploy-notes in ${NAMESPACE}?` });
+        await confirm.getByRole("button", { name: "Publish", exact: true }).click();
+        await expect(editor).toHaveCount(0);
+        expect(server.decisions).toEqual([
+          expect.objectContaining({
+            namespace: NAMESPACE,
+            revision: 1,
+            approved_sha256: SHA,
+            decision: "publish",
+            by: subject,
+          }),
+        ]);
+        await expect(
+          page.getByRole("list", { name: "Skills", exact: true }).getByText("Published", { exact: true }),
+        ).toBeVisible();
+      }
+    },
+  );
 }
 
 test("a new skill is saved as a draft, reopened and deleted", async ({ page }) => {
@@ -241,17 +326,17 @@ test("a new skill is saved as a draft, reopened and deleted", async ({ page }) =
   const row = page.getByRole("list", { name: "Skills", exact: true }).getByRole("listitem");
   await expect(row).toHaveCount(1);
   await expect(row.getByRole("button", { name: "deploy-notes", exact: true })).toBeVisible();
-  await expect(row.getByText("A draft waits", { exact: true })).toBeVisible();
+  await expect(row.getByText("Draft", { exact: true })).toBeVisible();
   await expect(row.getByText("Not published")).toBeVisible();
   await page.reload({ waitUntil: "domcontentloaded" });
-  await expect(row.getByText("A draft waits", { exact: true })).toBeVisible();
+  await expect(row.getByText("Draft", { exact: true })).toBeVisible();
 
   // It reopens at the revision saved, with its text under the notice, and in the editor.
   await row.getByRole("button", { name: "deploy-notes", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "deploy-notes" })).toBeVisible();
   expect(new URL(page.url()).searchParams.get("skill")).toBe(`${NAMESPACE}/deploy-notes`);
   expect(new URL(page.url()).searchParams.get("revision")).toBe("1");
-  await expect(page.getByText(/Revision 1 is a draft: not reviewed/)).toBeVisible();
+  await expect(page.getByText(/Revision 1 is a draft/)).toBeVisible();
   await expect(page.getByTestId("skill-raw")).toHaveText(TEXT);
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   const again = page.getByRole("dialog", { name: "Edit deploy-notes" });
@@ -320,7 +405,9 @@ test("a second administrator publishes the draft its author cannot, and a viewer
   const editor = author.getByRole("dialog", { name: "New skill" });
   await editor.getByLabel("SKILL.md").fill(TEXT);
   await expect(
-    editor.getByText(`It is served once an administrator of ${NAMESPACE}, signed in as a person, publishes it.`),
+    editor.getByText(
+      `${NAMESPACE} requires independent review. Another administrator must approve or publish your draft.`,
+    ),
   ).toBeVisible();
   await editor.getByRole("button", { name: "Send for review" }).click();
   await expect(editor).toBeHidden();
@@ -331,11 +418,11 @@ test("a second administrator publishes the draft its author cannot, and a viewer
   const own = decision(author).getByRole("button", { name: "Publish", exact: true });
   await expect(own).toHaveAttribute("aria-disabled", "true");
   await expect(own).toHaveAccessibleDescription(
-    `You wrote this revision, and ${NAMESPACE} requires independent review: another administrator publishes it.`,
+    `You wrote this revision, and ${NAMESPACE} requires independent review. Another administrator must approve or publish it.`,
   );
   await expect(
     decision(author).getByText(
-      `${NAMESPACE} requires independent review: an administrator who saved no part of a revision publishes it. Independent review is in the namespace's settings.`,
+      `${NAMESPACE} requires independent review. An administrator who did not contribute must approve or publish this draft. Independent review is in the namespace's settings.`,
     ),
   ).toBeVisible();
   await expect(decision(author).getByRole("button", { name: "Settings…" })).toBeVisible();
@@ -344,9 +431,9 @@ test("a second administrator publishes the draft its author cannot, and a viewer
 
   // A second administrator reads the same draft and publishes it.
   const second = await open({ subject: "second@example.com", role: "admin" });
-  await expect(row(second).getByText("A draft waits", { exact: true })).toBeVisible();
+  await expect(row(second).getByText("Draft", { exact: true })).toBeVisible();
   await openSkill(second);
-  await expect(second.getByText(/Revision 1 is a draft: not reviewed/)).toBeVisible();
+  await expect(second.getByText(/Revision 1 is a draft/)).toBeVisible();
   await expect(second.getByTestId("skill-raw")).toHaveText(TEXT);
   const publish = decision(second).getByRole("button", { name: "Publish", exact: true });
   await expect(publish).not.toHaveAttribute("aria-disabled", "true");
@@ -391,7 +478,7 @@ test("a second administrator publishes the draft its author cannot, and a viewer
     },
   );
   await expect(row(viewer).getByText("Published", { exact: true })).toBeVisible();
-  await expect(row(viewer).getByText("A draft waits", { exact: true })).toHaveCount(0);
+  await expect(row(viewer).getByText("Draft", { exact: true })).toHaveCount(0);
   await openSkill(viewer);
   await expect(viewer.getByTestId("skill-raw")).toHaveText(TEXT);
   // The page opens with the line a session is listed the skill by.
@@ -414,6 +501,81 @@ test("a second administrator publishes the draft its author cannot, and a viewer
 
 // Fails when the server's words for a publish it refused are out of view once the focus
 // took the page to the Decision section, on a skill taller than the window.
+test("a peer approves, an administrator approves, then the author publishes the checked revision", async ({
+  browser,
+}) => {
+  const server = newServer();
+  const held: Held = {
+    name: "deploy-notes",
+    description: "How this team deploys.",
+    revision: 1,
+    content: TEXT,
+    author: "author@example.com",
+    published: 0,
+    history: [{ act: "save", revision: 1, actor: "author@example.com", at: SAVED_AT }],
+    approvals: [],
+  };
+  server.held = held;
+  for (const [subject, role, action] of [
+    ["peer@example.com", "writer", "approve"],
+    [held.author, "writer", "wait"],
+    ["admin@example.com", "admin", "approve"],
+    [held.author, "writer", "publish"],
+  ] as const) {
+    const page = await browser.newPage();
+    await installApi(page, role === "writer" ? { mine: mineAs("writer") } : {});
+    await page.route("**/v1/whoami", (route) =>
+      route.fulfill({
+        json: {
+          authenticated: true,
+          subject,
+          org: "dev",
+          namespaces: [NAMESPACE],
+          roles: [role],
+          is_service_account: false,
+        },
+      }),
+    );
+    await installSkills(page, server, { subject, role });
+    const seen: unknown[] = [];
+    await page.route("**/v1/skill.review", (route) => {
+      const sent = route.request().postDataJSON();
+      seen.push(sent);
+      if (sent.action === "approve") held.approvals?.push({ actor: subject, admin: role === "admin", at: DECIDED_AT });
+      else held.published = held.revision;
+      return route.fulfill({
+        json: { revision: 1, admin_approved: held.approvals?.some((r) => r.admin), published: !!held.published },
+      });
+    });
+    await page.goto(`/skills?skill=${NAMESPACE}/deploy-notes&revision=1`);
+    const decision = page.getByRole("region", { name: "Decision" });
+    await expect(decision).toBeVisible();
+    if (action === "wait") {
+      await expect(decision.getByText(/peer@example.com/)).toBeVisible();
+      await expect(decision).toContainText("Peer approval records feedback. This revision is still a draft.");
+      await expect(decision).toContainText(
+        `You can publish once an administrator of ${NAMESPACE} approves this revision.`,
+      );
+      await expect(decision.getByRole("button", { name: "Publish", exact: true })).toHaveCount(0);
+    } else {
+      const label = action === "publish" ? "Publish" : "Approve";
+      await decision.getByRole("button", { name: label, exact: true }).click();
+      await page.getByRole("dialog").getByRole("button", { name: label, exact: true }).click();
+      await expect.poll(() => seen.length).toBe(1);
+      expect(seen[0]).toMatchObject({
+        action,
+        name: held.name,
+        namespace: NAMESPACE,
+        revision: 1,
+        approved_sha256: SHA,
+      });
+      expect(held.published).toBe(action === "publish" ? 1 : 0);
+    }
+    await page.close();
+  }
+  expect(server.decisions).toHaveLength(0);
+});
+
 test("a refused publish is in view on a skill taller than the window", async ({ page }) => {
   const server = newServer();
   server.held = {

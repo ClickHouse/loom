@@ -269,6 +269,38 @@ async def test_a_ttl_only_repeat_of_the_stored_value_sets_its_expiry(monkeypatch
     assert row["expires_at"] == state.now_utc + timedelta(seconds=60)
 
 
+@pytest.mark.parametrize("verdict", ["rejected", "merge", "clear"])
+@pytest.mark.parametrize("timer", [0, 7])
+@pytest.mark.parametrize("retention", [False, True])
+async def test_only_a_landed_expiry_supersedes_a_capture_timer(
+    monkeypatch: pytest.MonkeyPatch, verdict: str, timer: int, retention: bool
+) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_sensitive_retention_days", 10 if retention else 0)
+    value = "Read the release notes."
+    stored = _stored(value, memory_type="episodic", capture_demote_days=timer)
+    policy = {"sensitivity": "medium"} if retention else {"ttl_seconds": 60}
+    first = {"memory_key": "k", "value": value, **policy}
+    again = {"memory_key": "k", "value": value, "memory_type": "episodic", "sensitivity": "low"}
+    decision = ConflictResult(
+        verdict=verdict,
+        peers=[],
+        existing_memory_id="X" if verdict == "merge" else "",
+        pinned_blocker_id="X" if verdict == "rejected" else "",
+    )
+    state, plan = await _settled(monkeypatch, stored, {0: decision}, first, again)
+    row = plan.memory_rows[-1]
+    if verdict == "clear":
+        delay = timedelta(days=10) if retention else timedelta(seconds=60)
+        assert row["expires_at"] == state.now_utc.replace(tzinfo=None) + delay
+        assert row["capture_demote_days"] is None
+    else:
+        assert len(plan.memory_rows) == 1
+        assert row["expires_at"] is None
+        assert row["capture_demote_days"] == timer
+
+
 @pytest.mark.parametrize("status", ["superseded", "rejected", "proposed"])
 async def test_a_repeat_of_a_retired_stored_value_leaves_it(monkeypatch, status) -> None:
     # A replayed extraction says the same bytes again; it must not revive the row over

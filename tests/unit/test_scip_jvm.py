@@ -12,7 +12,9 @@ import importlib.util
 import json
 import subprocess
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -177,14 +179,14 @@ def _source(root: Path, rel: str, text: str) -> str:
     return str(root)
 
 
-def _at(text: str, token: str, nth: int = 0) -> list[int]:
+def _at(text: str, token: str, nth: int = 0) -> tuple[int, int, int]:
     """The SCIP range ([line, start, end], 0-based) of the `nth` `token` in `text`."""
     start = -1
     for _ in range(nth + 1):
         start = text.index(token, start + 1)
     line = text.count("\n", 0, start)
     col = start - (text.rfind("\n", 0, start) + 1)
-    return [line, col, col + len(token)]
+    return line, col, col + len(token)
 
 
 def _edges(rel: str, occurrences, root: str | None) -> list[dict]:
@@ -732,7 +734,7 @@ def test_scip_java_version_is_not_in_the_identity(tmp_path: Path):
     assert one == two == [("src.main.java.com.acme.Greeter::Greeter.greet", _SCIP_JAVA_GREET)]
 
 
-def _typed(symbol: str, rng: list[int], roles: int, span: list[int] | None = None):
+def _typed(symbol: str, rng: Sequence[int], roles: int, span: list[int] | None = None):
     """An occurrence with typed ranges only, as scip-java writes it: a three-element
     `rng` is a single-line range, a four-element one a multi-line range; `span` is a
     single-line enclosing range."""
@@ -750,11 +752,8 @@ def _typed(symbol: str, rng: list[int], roles: int, span: list[int] | None = Non
     return o
 
 
-def test_a_typed_range_is_read_and_a_typed_enclosing_range_is_not(tmp_path: Path):
-    """scip-java writes typed ranges only: they give the rows their lines and the
-    fallback its columns. Its typed enclosing ranges are not read: each of the two
-    one-line methods' spans covers the whole line, so by line alone both calls would
-    bind to the last method, where the fallback binds each to the body holding it."""
+def test_typed_ranges_and_same_line_methods_use_the_enclosing_body(tmp_path: Path):
+    """Both enclosing ranges cover the line. Each call belongs to its own method."""
     rel = "src/main/java/example/A.java"
     src = (
         "package example;\n\nclass A {\n"
@@ -842,13 +841,15 @@ def test_a_field_initializer_between_methods_does_not_emit_a_call_edge():
     nearest-preceding-definition fallback must not attribute it to the method
     defined above — a JVM call edge is compiler-exact only when the enclosing
     callable is known."""
+    src = "class A { void before() {} int prefix = target(); int target() { return 1; } }"
     occs = [
-        _occ(_JAVA + "example/A#before().", 1, 6, 12, 1),
-        _occ(_JAVA + "example/A#prefix.", 4, 6, 12, 1),
-        _occ(_JAVA + "example/A#target().", 4, 20, 26, 0),
-        _occ(_JAVA + "example/A#target().", 8, 6, 12, 1),
+        _occ(_JAVA + "example/A#before().", *_at(src, "before"), 1),
+        _occ(_JAVA + "example/A#prefix.", *_at(src, "prefix"), 1),
+        _occ(_JAVA + "example/A#target().", *_at(src, "target"), 0),
+        _occ(_JAVA + "example/A#target().", *_at(src, "target", 1), 1),
     ]
     doc = _document("src/main/java/example/A.java", occs)
+    doc.text = src
     data = _index(doc)
     run = c._prepare(
         data, pb, source_root=None, exclude_generated=False, path_prefix="", skips=c._Skips()
@@ -1011,7 +1012,8 @@ def test_without_the_source_a_jvm_reference_binds_no_call_edge(tmp_path: Path):
         _occ(_JAVA + "example/Main#run().", *_at(src, "run", 1), 1),
     ]
     assert _edges(rel, occs, "") == []
-    assert _edges(rel, occs, str(tmp_path)) == []  # the root holds no such file
+    with pytest.raises(ValueError, match="missing source"):
+        _edges(rel, occs, str(tmp_path))
     (edge,) = _edges(rel, occs, _source(tmp_path, rel, src))
     assert edge["from_qualified_name"].endswith("::Main.helper")
 
@@ -1022,10 +1024,11 @@ def test_a_jvm_conversion_counts_its_documents_without_source_in_one_warning(
     """A JVM document whose source the root does not hold carries no fallback call
     edge, so a conversion that read any says so once on stderr, with their count and
     the root. The root may exist and hold none of them: one module's index converted
-    with `--path-prefix core` against the repository checkout reads
-    `<checkout>/src/...`, not `<checkout>/core/src/...`. No readable root (`''`, an
-    index whose project_root the host does not hold) warns the same way. The module
-    directory, named or as the index's project_root, holds them: edges, no warning."""
+    with `--path-prefix core` against the repository checkout without checkout mode
+    reads `<checkout>/src/...`, not `<checkout>/core/src/...`, whereas checkout mode
+    reads `<checkout>/core/src/...`. No readable root (`''`, an index whose project_root
+    the host does not hold) warns the same way. The module directory, named or as the
+    index's project_root, holds them: edges, no warning."""
     rels = {name: f"src/main/java/example/{name}.java" for name in ("Main", "Other")}
     checkout = tmp_path / "checkout"
     module = checkout / "core"
@@ -1040,13 +1043,24 @@ def test_a_jvm_conversion_counts_its_documents_without_source_in_one_warning(
         ]
         documents.append(_document(rel, occs))
 
-    def converted(project_root: Path, root: str | None) -> tuple[int, list[str]]:
+    def converted(
+        project_root: Path, root: str | None, *, source_root_is_checkout: bool = False
+    ) -> tuple[int, list[str]]:
         index = pb.Index()
         index.metadata.project_root = project_root.as_uri()
         index.documents.extend(documents)
         path = tmp_path / "index.scip"
         path.write_bytes(index.SerializeToString())
-        delta = c.convert(str(path), None, [], "c" * 40, "", source_root=root, path_prefix="core")
+        delta = c.convert(
+            str(path),
+            None,
+            [],
+            "c" * 40,
+            "",
+            source_root=root,
+            source_root_is_checkout=source_root_is_checkout,
+            path_prefix="core",
+        )
         err = capsys.readouterr().err.splitlines()
         return sum(len(f["edges"]) for f in delta["files"]), [
             line for line in err if c.NO_SOURCE_WARNING in line
@@ -1060,6 +1074,7 @@ def test_a_jvm_conversion_counts_its_documents_without_source_in_one_warning(
     ):
         edges, (warning,) = converted(project_root, root)
         assert edges == 0 and f": 2 with no source under {where} (" in warning
+    assert converted(elsewhere, str(checkout), source_root_is_checkout=True) == (2, [])
     assert converted(elsewhere, str(module)) == (2, [])
     assert converted(module, None) == (2, [])
 
@@ -1083,15 +1098,17 @@ def test_a_document_holding_a_break_javac_does_not_count_binds_no_call_edge(
         _occ(_JAVA + "example/Main#run().", *_at(src, "run"), 0),
         _occ(_JAVA + "example/Main#run().", *_at(src, "run", 1), 1),
     ]
-    assert _edges(rel, occs, _source(tmp_path, rel, src)) == []
-    # the same break inside a body this document's lines bound: still no edge
+    with pytest.raises(ValueError, match="cannot align"):
+        _edges(rel, occs, _source(tmp_path, rel, src))
+    # The same break inside a body also prevents a complete conversion.
     inside = _INSIDE_A_BODY.replace("run();", f"run();{brk}")
     occs = [
         _occ(_JAVA + "example/Main#helper().", *_at(inside, "helper"), 1),
         _occ(_JAVA + "example/Main#run().", *_at(inside, "run"), 0),
         _occ(_JAVA + "example/Main#run().", *_at(inside, "run", 1), 1),
     ]
-    assert _edges(rel, occs, _source(tmp_path, rel, inside)) == []
+    with pytest.raises(ValueError, match="cannot align"):
+        _edges(rel, occs, _source(tmp_path, rel, inside))
 
 
 def _stray(brk: str) -> str:
@@ -1131,7 +1148,8 @@ def test_a_scala_document_holding_a_line_end_producers_disagree_on_binds_no_call
         _occ(_SCALA + "example/Main#run().", *_at(at, "run"), 0),
         _occ(_SCALA + "example/Main#run().", *_at(at, "run", 1), 1),
     ]
-    assert _edges(rel, occs, _source(tmp_path, rel, src)) == []
+    with pytest.raises(ValueError, match="cannot align"):
+        _edges(rel, occs, _source(tmp_path, rel, src))
 
 
 def _utf16(prefix: str) -> int:
@@ -1195,7 +1213,11 @@ def test_a_scala_document_whose_columns_count_apart_from_its_code_points_binds_n
         _occ(_SCALA + "example/Main#run().", *_at_cols(src, "run", width=width), 0),
         _occ(_SCALA + "example/Main#run().", *_at_cols(src, "run", 1, width=width), 1),
     ]
-    assert _edges(rel, occs, str(tmp_path)) == []
+    if case in {"utf-16", "iso-2022-jp"}:
+        with pytest.raises(ValueError, match="cannot align"):
+            _edges(rel, occs, str(tmp_path))
+    else:
+        assert _edges(rel, occs, str(tmp_path)) == []
 
 
 @pytest.mark.parametrize(("comment", "encoding"), [("\U0001f680", "utf-8"), ("中中中", "gbk")])
@@ -1232,13 +1254,19 @@ class _ReadCount(list):
 
 
 def test_a_body_s_lines_are_read_once_however_many_references_it_holds():
-    """The bound below a definition depends on its line alone, so a document finds it
-    once: 400 references in one body read each of its lines once, not once a
-    reference below it."""
-    lines = _ReadCount(["    void run() {", *["        step();"] * 400, "    }"])
-    ends: dict[int, int] = {}
-    assert all(c._jvm_in_body(lines, 1, 9, n, 8, ends) for n in range(2, 402))
-    assert not c._jvm_in_body(lines, 1, 9, 402, 4, ends)
+    """Locating a reference must not scan the file's declarations or the entire body."""
+    from scripts.scip_harness.scip_sites import Sites
+
+    lines = _ReadCount(["class A {", "    void run() {", *["        step();"] * 400, "    }", "}"])
+    sites = Sites(lines, "java", 2)
+    owner = ("A.run", "()")
+    sites.define(_occ(_JAVA + "example/A#run().", 1, 9, 12, 1), owner)
+    for row in range(2, 402):
+        token = sites.token([row, 8, 12])
+        assert token is not None
+        result = sites.reference(token, type_ref=False)
+        assert result is not None and result[0] == owner
+    assert sites.token([402, 4, 5]) is None
     assert lines.taken < 3 * len(lines)
 
 
@@ -1562,7 +1590,7 @@ _KT_BODY = (
 )
 
 
-def _kt_edges(tmp_path: Path, src: str, nth: int = 0) -> list[tuple[str, str]]:
+def _kt_delta(tmp_path: Path, src: str, nth: int = 0) -> dict[str, Any]:
     occs = [
         _occ(_KT + "com/acme/Item#", *_at(src, "Item"), 1),
         _occ(_KT + "com/acme/Item#price().", *_at(src, "price"), 1),
@@ -1570,7 +1598,16 @@ def _kt_edges(tmp_path: Path, src: str, nth: int = 0) -> list[tuple[str, str]]:
     ]
     helper = _kt_document(_UTIL_KT, _UTIL_DEFS)
     root = _source(tmp_path, _ITEM_KT, src)
-    entries = _converted(tmp_path, _document(_ITEM_KT, occs), helper, root=root)
+    index = tmp_path / "index.scip"
+    index.write_bytes(_index(_document(_ITEM_KT, occs), helper))
+    delta: dict[str, Any] = c.convert(
+        str(index), None, [], "c" * 40, "", source_root=root, delta_version=3
+    )
+    return delta
+
+
+def _kt_edges(tmp_path: Path, src: str, nth: int = 0) -> list[tuple[str, str]]:
+    entries = _kt_delta(tmp_path, src, nth)["files"]
     [item] = [e for e in entries if e["path"] == _ITEM_KT]
     return [(e["from_qualified_name"], e["to_qualified_name"]) for e in item["edges"]]
 
@@ -1601,4 +1638,7 @@ def test_kotlin_document_with_a_lone_cr_binds_nothing(tmp_path: Path):
     document binds no fallback edge."""
     src = _KT_BODY.replace("\n\nclass Item", "\n\rclass Item", 1)
     assert "\r\n" not in src
-    assert _kt_edges(tmp_path, src) == []
+    delta = _kt_delta(tmp_path, src)
+    assert delta["skipped_files"] == [_ITEM_KT]
+    assert delta["delta_version"] == 3
+    assert [e["path"] for e in delta["files"]] == [_UTIL_KT]

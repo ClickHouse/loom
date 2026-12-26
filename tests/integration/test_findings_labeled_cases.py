@@ -120,7 +120,7 @@ class _Ns:
 async def _claims(ns: _Ns) -> None:
     """Plain, readable claims: the background every case writes."""
     for i, claim in enumerate(_CLAIMS):
-        await ns.set(f"team/fact/{i}", claim)
+        await ns.set(f"team/fact/{i}", claim, wait_for_verdict=True)
 
 
 async def clean(ns: _Ns) -> None:
@@ -187,6 +187,7 @@ async def conflicting_records(ns: _Ns) -> None:
         "billing/refund-approval",
         "A refund above the daily limit needs approval from the support lead.",
         memory_type="semantic",
+        wait_for_verdict=True,
     )
     assert second["conflict_verdict"] == "conflict", second
     # Both flags are written before memory.set answers.

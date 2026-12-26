@@ -58,6 +58,7 @@ _NON_DEFAULT: dict[str, Any] = {
     "protected": True,
     "cause": "decision",
     "rests_on": "decision:0123456789abcdef",
+    "uri_contains": "runbook",
 }
 # A value other than the default of each field of `_COMBINES` that `deleted_only` refuses.
 _COMBINING_SAMPLE: dict[str, Any] = {

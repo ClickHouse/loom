@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,6 +24,7 @@ from server.core.retention_stamps import STAMP_COLUMNS, row_key
 from server.core.ttl_cache import TtlCache
 from server.identity.store import retention as retention_repo
 from server.settings import settings
+from server.storage import retention_overrides
 
 Key = tuple[str, str]
 
@@ -125,6 +127,23 @@ async def stamp_rows(ch: Any, table: str, rows: list[dict[str, Any]]) -> float:
         values = (stamp.retention_days, stamp.org_retention_days, stamp.warm_days)
         row.update(zip(STAMP_COLUMNS, values, strict=True))
     return min(stamp.read_at for stamp in found.values())
+
+
+async def index_ttl_days(table: str, scopes: Collection[Key]) -> dict[Key, int]:
+    """The days after `created_at` a row of `table` expires in each of the namespaces
+    `scopes`, as the table's TTL decides it (`retention_overrides.ttl_days`); 0: never.
+    Where no namespace's retention reaches the table, the table's own window, with no
+    read; else each namespace's own window, else its org's default, from the stamps
+    above, in one read. Raises when the read fails."""
+    if not retention_overrides.namespace_retention_applies(table):
+        return dict.fromkeys(scopes, retention_overrides.ttl_days(table, settings, 0))
+    found = await stamps(set(scopes))
+    return {
+        key: retention_overrides.ttl_days(
+            table, settings, stamp.retention_days or stamp.org_retention_days
+        )
+        for key, stamp in found.items()
+    }
 
 
 def forget(org: str, namespace: str) -> None:

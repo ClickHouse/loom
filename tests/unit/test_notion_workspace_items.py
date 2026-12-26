@@ -193,6 +193,22 @@ def test_a_database_s_id_stored_past_the_checked_exclusions_keeps_its_rows_out()
     assert not kind.excluded({**row, "parent": {"type": "page_id", "page_id": PAGE}}, ex)
 
 
+def test_a_page_an_excluded_creator_made_is_kept_out_under_the_item_s_index() -> None:
+    """Fails when the rule a creator exclusion is noted under names the person, or names an
+    item other than the first `exclude_creator` item that excludes the page's creator."""
+    items = [
+        WORKSPACE,
+        {"type": "exclude_data_source", "id": DB},
+        {"type": "exclude_creator", "id": PERSON},
+        {"type": "exclude_creator", "id": PERSON},
+    ]
+    page = {"object": "page", "id": PAGE, "created_by": {"object": "user", "id": PERSON}}
+    assert kind.excluded(page, kind.Exclusions.of(items))
+    assert kind.creator_rule(page, items) == "creator:2"
+    assert kind.creator_rule({**page, "created_by": {"id": PAGE}}, items) == ""
+    assert kind.creator_rule({"object": "page", "id": PAGE}, items) == ""
+
+
 def test_the_gate_reads_a_workspace_item_and_each_exclusion() -> None:
     page = [{"type": "page", "id": PAGE}]
     assert source_gates.gate_of("notion", page, {}, {}) < NOTION_WORKSPACE_MIGRATION

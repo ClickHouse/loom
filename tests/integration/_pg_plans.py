@@ -6,8 +6,6 @@ move to."""
 from __future__ import annotations
 
 import contextlib
-import json
-import re
 from collections.abc import AsyncIterator, Sequence
 from datetime import datetime
 from typing import Any
@@ -71,12 +69,12 @@ async def plan_nodes(conn: Any, statement: Statement, plan: str) -> list[dict[st
     (plan_json,) = await conn.fetchval(
         f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE q({', '.join(_literal(a) for a in args)})"
     )
+    # The one plan EXPLAIN ran, by Postgres's own count: (generic plans, custom plans).
+    counts = await conn.fetchrow(
+        "SELECT generic_plans, custom_plans FROM pg_prepared_statements WHERE name = 'q'"
+    )
     await conn.execute("DEALLOCATE q")
-    # A generic plan keeps the parameters; a custom one has the values folded in. Postgres
-    # 16 also numbers an InitPlan's outputs ("(returns $1)", read as $10 and the like),
-    # which are not parameters.
-    text = re.sub(r"\(returns [^)]*\)", "", json.dumps(plan_json))
-    assert bool(re.search(r"\$1(?!\d)", text)) == (plan == "force_generic_plan")
+    assert tuple(counts) == ((1, 0) if plan == "force_generic_plan" else (0, 1)), plan
     nodes, stack = [], [plan_json["Plan"]]
     while stack:
         node = stack.pop()

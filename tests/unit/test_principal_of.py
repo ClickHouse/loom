@@ -56,6 +56,7 @@ def test_one_token_and_its_reminted_copy_hash_alike() -> None:
         {"ns_roles": (("shop", "viewer"), ("wiki", "viewer"))},
         {"read_scope": "own_user"},
         {"read_user_id": "alice"},
+        {"working_roles": (("shop", "writer"),)},
     ],
     ids=[
         "subject",
@@ -68,6 +69,7 @@ def test_one_token_and_its_reminted_copy_hash_alike() -> None:
         "ns_roles",
         "read_scope",
         "read_user_id",
+        "ns_working",
     ],
 )
 def test_every_part_of_who_asks_changes_the_digest(change: dict[str, Any]) -> None:

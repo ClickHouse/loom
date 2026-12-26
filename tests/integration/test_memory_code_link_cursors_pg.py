@@ -193,10 +193,11 @@ async def _journal_row(
     when: datetime, row: dict[str, Any],
 ) -> None:  # fmt: skip
     """The journal row of a revision stamped `when`, with the partition of its hour."""
+    from server.core import hourly_partitions
     from server.memory.store import pg_journal
 
     hour = when.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
-    name = pg_journal.partition_name(hour)
+    name = hourly_partitions.partition_name(pg_journal.TABLE, hour)
     await conn.execute(
         f"CREATE TABLE IF NOT EXISTS loom.{name} PARTITION OF loom.memory_journal "
         f"FOR VALUES FROM ('{hour.isoformat()}') TO ('{(hour + timedelta(hours=1)).isoformat()}')"

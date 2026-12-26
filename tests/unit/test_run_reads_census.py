@@ -6,7 +6,8 @@ more than one and its answer's items, the models it holds in a list, carry their
 `namespace` (which the recorder then reads from the answer), or when
 `run_reads_census.json` names the file whose handler notes them (`note_served`) or says
 why its answer holds no item of a namespace. A listed op that no longer exists fails, and
-so does a listed file that notes nothing.
+so does a listed file that notes nothing. The census also names the file whose document
+note records a served mirrored document as an item read (`note_served_item`).
 
 A content op that is not `read_only` is either a write (`content_writes.WRITES`), whose
 reply is served once it wrote with its run marked incomplete when the record fails, or a
@@ -15,6 +16,8 @@ viewer role writes no more than its audit row."""
 
 from __future__ import annotations
 
+import dataclasses
+import importlib
 import json
 import typing
 from collections import abc
@@ -23,6 +26,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from server.core import request_work
+from server.core.label_scope import ItemRef
 from server.memory.app.run_reads import addresses_one
 from server.operations.content import returns_content
 from server.operations.content_writes import WRITES
@@ -103,17 +108,17 @@ def test_every_content_op_records_what_it_serves() -> None:
     )
 
 
-def test_an_op_addressed_to_one_namespace_names_it() -> None:
-    """The recorder takes the gate's namespace for what an op addressed to one serves:
-    an op whose input names none has no such namespace, and must record what it serves
-    by its handler's notes or its answer's items."""
-    unnamed = sorted(
-        op.name
-        for op in ALL_OPERATIONS
-        if addresses_one(op) and "namespace" not in op.input_model.model_fields
-    )
-    assert not unnamed, f"addressed to one namespace, but their input names none: {unnamed}"
+def test_an_op_is_addressed_to_the_one_namespace_its_input_names_and_the_gate_checks() -> None:
+    """The recorder takes the gate's namespace for what an op addressed to one serves.
+    An op whose input names none, one that names more than one, one the gate checks on
+    its row and one the gate does not check record what they serve by their handler's
+    notes or their answer's items."""
+    get = OPERATIONS_BY_NAME["memory.get"]
+    assert addresses_one(get)
     assert not addresses_one(OPERATIONS_BY_NAME["erasure.export"])
+    assert not addresses_one(OPERATIONS_BY_NAME["memory.search"])
+    assert not addresses_one(dataclasses.replace(get, row_scoped=True))
+    assert not addresses_one(dataclasses.replace(get, skip_namespace_authz=True))
 
 
 def test_every_listed_file_notes_what_it_serves() -> None:
@@ -145,3 +150,15 @@ def test_every_content_op_that_is_not_read_only_is_a_write_or_a_read() -> None:
 def test_the_receipt_wrapper_marks_its_handlers() -> None:
     receipted = [op.name for op in ALL_OPERATIONS if _receipted(op.handler)]
     assert "memory.search" in receipted and "memory.get" in receipted
+
+
+def test_the_census_document_note_records_a_served_mirrored_document_as_an_item() -> None:
+    """A document the receipted handlers note is an item read when its namespace is a
+    mirror, and none in any other namespace."""
+    module = importlib.import_module(CENSUS["item_note"].removesuffix(".py").replace("/", "."))
+    mirror, uri = "acl-" + "ab" * 12, "https://docs.example.com/plan"
+    with request_work.collect_served() as served:
+        module.note_document(mirror, uri, revision=1)
+        module.note_document("team", "https://docs.example.com/notes", revision=1)
+    assert served.items == {ItemRef(mirror, uri)}
+    assert served.namespaces == {mirror, "team"}

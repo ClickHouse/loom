@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Protocol
 
+from server.core.errors import ProviderRefusedError
 from server.core.llm_provider import KEY_ENV_BY_PROVIDER
 
 
@@ -53,6 +54,20 @@ class LLMClient(Protocol):
         chat completions' shape (`{"type": "json_object"}`), passes through where
         supported; providers that don't support it ignore the hint."""
         ...
+
+
+class LLMKeyMissing(ProviderRefusedError):
+    """The provider of a model other than the main one needs a key this process does not
+    have, so nothing is sent until the key is set or the setting names another model
+    (`KeylessLLMClient`). Answered as PROVIDER_REFUSED: only an operator's fix ends it."""
+
+    def __init__(self, provider: str, model: str) -> None:
+        super().__init__(
+            f"the model {model} needs {KEY_ENV_BY_PROVIDER[provider]}, which is not set; "
+            "nothing was sent",
+            provider=provider,
+            model=model,
+        )
 
 
 def log_llm_provider_resolution() -> None:
@@ -103,9 +118,9 @@ def log_job_problems() -> None:
 
 
 def provider_key_missing(provider: str) -> bool:
-    """True when a keyed provider's API key is absent — the condition under
-    which `_build_llm_client` silently falls back to the fake client.
-    Diagnostics (doctor, the dashboard's degraded banner) use this so the fallback is
+    """True when a keyed provider's API key is absent: the main model then runs on the
+    fake client, and another model's calls are refused (`_build_llm_client`).
+    Diagnostics (doctor, the dashboard's degraded banner) use this so either is
     visible instead of silent."""
     return _key_absent(provider)
 
@@ -127,7 +142,9 @@ def _build_llm_client(provider: str, model: str, *, fake_label: str, warn: str) 
     A keyed provider (openai / anthropic) with its API key missing falls back
     to the fake client under `fake_label`, logging `warn` where diagnostics are public
     (`_kept` caches such a client only there) — keeps the OSS dev container booting
-    keyless. `none` builds no client: every factory raises LLMDisabledError, so a call
+    keyless. While the main model is real, a model without its key gets a client that
+    refuses each call instead: the fake's echo would be stored as that model's answer.
+    `none` builds no client: every factory raises LLMDisabledError, so a call
     site no gate stops fails closed instead of answering.
     """
     import logging
@@ -139,10 +156,16 @@ def _build_llm_client(provider: str, model: str, *, fake_label: str, warn: str) 
     from server.core.diagnostics import public_diagnostics
 
     if provider_key_missing(provider):
+        from server.llm.fake import FakeLLMClient, KeylessLLMClient
+
+        refused = not llm_is_fake()
+        if refused:
+            key = KEY_ENV_BY_PROVIDER[provider]
+            warn = f"{key} is not set: calls to the model {model} are refused"
         if public_diagnostics():
             logging.getLogger(__name__).warning(warn)
-        from server.llm.fake import FakeLLMClient
-
+        if refused:
+            return KeylessLLMClient(provider, model)
         return FakeLLMClient(model=fake_label)
     if provider == "bedrock":
         from server.llm.bedrock import BedrockLLMClient
@@ -176,15 +199,17 @@ def _build_llm_client(provider: str, model: str, *, fake_label: str, warn: str) 
     raise ValueError(f"unknown llm provider: {provider!r}")
 
 
-def _kept(*providers: str) -> bool:
-    """Whether a client just built for `providers` may be cached. A keyed provider with no
-    key logs a warning as its client is built (`_build_llm_client`), but not where
-    diagnostics are not public, which drop the line: such a client is built again,
-    uncached, until a call where they are logs it. A client built cleanly is cached
-    wherever it is built."""
+def _kept(provider: str, fallback: str = "") -> bool:
+    """Whether a client just built for `provider`, with a fallback model of provider
+    `fallback`, may be cached. A provider with no key (`_build_llm_client`) and a fallback
+    left out (`_with_fallback`) each log a warning, but not where diagnostics are not
+    public, which drop the line: such a client is built again, uncached, until a call where
+    they are logs it. A client built cleanly is cached wherever it is built."""
     from server.core.diagnostics import public_diagnostics
 
-    return public_diagnostics() or not any(provider_key_missing(p) for p in providers if p)
+    return public_diagnostics() or not (
+        provider_key_missing(provider) or provider_key_missing(fallback) or fallback == "fake"
+    )
 
 
 def _fallback_provider() -> str:
@@ -236,11 +261,28 @@ def reset() -> None:
 def _with_fallback(client: LLMClient, model: str) -> LLMClient:
     """Wrap `client` in a FallbackLLMClient when LOOM_LLM_FALLBACK_MODEL names
     a different model. The secondary is the plain (unwrapped) override client
-    for that model, so a fallback never chains into another fallback."""
+    for that model, so a fallback never chains into another fallback. A real model gets
+    no fallback the fake would answer for, and a model with no key gets none at all: that
+    is configuration, which never falls back."""
+    import logging
+
+    from server.core.diagnostics import public_diagnostics
+    from server.llm.fake import FakeLLMClient, KeylessLLMClient
     from server.settings import settings
 
     fallback = settings.llm_fallback_model.strip()
-    if not fallback or fallback == model:
+    if not fallback or fallback == model or isinstance(client, KeylessLLMClient):
+        return client
+    provider = _fallback_provider()
+    keyless = provider_key_missing(provider)
+    if (keyless or provider == "fake") and not isinstance(client, FakeLLMClient):
+        if public_diagnostics():
+            why = (
+                f"{KEY_ENV_BY_PROVIDER[provider]} is not set" if keyless else "it is the fake model"
+            )
+            logging.getLogger(__name__).warning(
+                "LOOM_LLM_FALLBACK_MODEL=%s is left out for the model %s: %s", fallback, model, why
+            )
         return client
     from server.llm.fallback import FallbackLLMClient
 
@@ -277,7 +319,8 @@ def get_llm_client_for_model(model: str | None) -> LLMClient:
     model, so two stages on different models coexist without cache-replacing each
     other. The provider is inferred from the model name (so an opus override
     routes to Anthropic even when the global provider is OpenAI;
-    `Settings.provider_of`); key-fallback semantics match `get_llm_client()`.
+    `Settings.provider_of`). A model whose provider has no key runs on the fake where the
+    main model does, else its client refuses each call with LLMKeyMissing.
     LLMDisabledError under LOOM_LLM_PROVIDER=none, whatever model it names.
     """
     from server.settings import settings

@@ -200,6 +200,11 @@ module ClickHouse
       CODE = "BAD_SHA"
     end
 
+    # `BAD_STORE_SPEC`: Server code
+    class BadStoreSpec < Error
+      CODE = "BAD_STORE_SPEC"
+    end
+
     # `BAD_TIME`: Server code
     class BadTime < Error
       CODE = "BAD_TIME"
@@ -213,6 +218,11 @@ module ClickHouse
     # `BATCH_NOT_STARTED`: Server code
     class BatchNotStarted < Error
       CODE = "BATCH_NOT_STARTED"
+    end
+
+    # `BATCH_SPLIT`: Server code
+    class BatchSplit < Error
+      CODE = "BATCH_SPLIT"
     end
 
     # `BLACKLISTED`: Server code
@@ -233,6 +243,11 @@ module ClickHouse
     # `BLOCK_PROMOTION_REFUSED`: Server code
     class BlockPromotionRefused < Error
       CODE = "BLOCK_PROMOTION_REFUSED"
+    end
+
+    # `BOARDS_MAX`: Server code
+    class BoardsMax < Error
+      CODE = "BOARDS_MAX"
     end
 
     # `BRIEF_KEY_REQUIRED`: Server code
@@ -400,6 +415,11 @@ module ClickHouse
       CODE = "CURSOR_VERSION_UNKNOWN"
     end
 
+    # `DATABASE_SPELLING_LOST`: Server code
+    class DatabaseSpellingLost < Error
+      CODE = "DATABASE_SPELLING_LOST"
+    end
+
     # `DATE_RANGE_EMPTY`: HTTP 422. 422 — a read names `until` earlier than `since`, a date range that holds no document or memory row: swap the two bounds.
     class DateRangeEmpty < Error
       CODE = "DATE_RANGE_EMPTY"
@@ -525,6 +545,11 @@ module ClickHouse
       CODE = "EXTRACTION_QUEUE_UNAVAILABLE"
     end
 
+    # `EXTRACTOR_UNAVAILABLE`: Server code
+    class ExtractorUnavailable < Error
+      CODE = "EXTRACTOR_UNAVAILABLE"
+    end
+
     # `FORBIDDEN`: Server code
     class Forbidden < Error
       CODE = "FORBIDDEN"
@@ -598,6 +623,11 @@ module ClickHouse
     # `IDENTITY_INDEX_OFF`: Server code
     class IdentityIndexOff < Error
       CODE = "IDENTITY_INDEX_OFF"
+    end
+
+    # `IDS_FOLLOW_ADDRESSES`: Server code
+    class IdsFollowAddresses < Error
+      CODE = "IDS_FOLLOW_ADDRESSES"
     end
 
     # `IMPORT_IN_PROGRESS`: HTTP 409. 409 — the document source already has an archive import job previewing, queued, running, cancelling, waiting to undo or undoing (`job_id`, `state`).
@@ -688,6 +718,11 @@ module ClickHouse
     # `KNOWN_AS_OF_IN_FUTURE`: HTTP 422. 422 — a read of the past names a record time later than now by more than the clock tolerance; the message names the field.
     class KnownAsOfInFuture < Error
       CODE = "KNOWN_AS_OF_IN_FUTURE"
+    end
+
+    # `LABELLED_COPY_REFUSED`: HTTP 422. 422 — no row that carries a label is copied out of its namespace as it is stored (`memory.promote`, `memory.move_to_team`, `knowledge.move`): one written from reads of other namespaces, served only…
+    class LabelledCopyRefused < Error
+      CODE = "LABELLED_COPY_REFUSED"
     end
 
     # `LEGAL_HOLD`: HTTP 423. 423 — a legal hold preserves a document the call would delete, move or strip of its source:* tags (knowledge.delete, knowledge.bulk_delete, knowledge.move, knowledge.source.exclude…
@@ -865,6 +900,11 @@ module ClickHouse
       CODE = "NOT_A_WORKSTREAM"
     end
 
+    # `NOT_EXTERNAL`: Server code
+    class NotExternal < Error
+      CODE = "NOT_EXTERNAL"
+    end
+
     # `NOT_FOUND`: Server code
     class NotFound < Error
       CODE = "NOT_FOUND"
@@ -883,6 +923,11 @@ module ClickHouse
     # `NO_CELL`: Server code
     class NoCell < Error
       CODE = "NO_CELL"
+    end
+
+    # `NO_EXTERNAL`: Server code
+    class NoExternal < Error
+      CODE = "NO_EXTERNAL"
     end
 
     # `NO_FIELDS_PROVIDED`: Server code
@@ -1088,6 +1133,11 @@ module ClickHouse
     # `PUBLICATION_PENDING`: HTTP 503. 503: the write is committed and the delivery worker publishes its rows; it is not to be made again.
     class PublicationPending < Error
       CODE = "PUBLICATION_PENDING"
+    end
+
+    # `PUSH_UNVERIFIED`: Server code
+    class PushUnverified < Error
+      CODE = "PUSH_UNVERIFIED"
     end
 
     # `QUESTION_ANSWERED`: HTTP 409. 409 — the question was already answered, or an earlier decision settled it; the answer is the decision `decision_key` in `decision_namespace`.
@@ -1305,7 +1355,7 @@ module ClickHouse
       CODE = "SENSITIVE_DEFINITION_REFUSED"
     end
 
-    # `SERVER_BUSY`: HTTP 429. 429 — this server process is at one of its in-flight limits (requests, held calls, body bytes, upload bytes or uploads, named in `reason`).
+    # `SERVER_BUSY`: HTTP 429. 429 — this server process is at one of its in-flight limits (requests, held calls, body bytes, upload bytes, claim upload bytes or uploads, named in `reason`).
     class ServerBusy < Error
       CODE = "SERVER_BUSY"
     end
@@ -1661,13 +1711,16 @@ module ClickHouse
       "BAD_REPO" => BadRepo,
       "BAD_REQUEST" => BadRequest,
       "BAD_SHA" => BadSha,
+      "BAD_STORE_SPEC" => BadStoreSpec,
       "BAD_TIME" => BadTime,
       "BATCH_CONFLICT" => BatchConflict,
       "BATCH_NOT_STARTED" => BatchNotStarted,
+      "BATCH_SPLIT" => BatchSplit,
       "BLACKLISTED" => Blacklisted,
       "BLACKLIST_PATTERN_INVALID" => BlacklistPatternInvalid,
       "BLOB_GONE" => BlobGone,
       "BLOCK_PROMOTION_REFUSED" => BlockPromotionRefused,
+      "BOARDS_MAX" => BoardsMax,
       "BRIEF_KEY_REQUIRED" => BriefKeyRequired,
       "BRIEF_REVISION_MISMATCH" => BriefRevisionMismatch,
       "BRIEF_SELECTOR_REQUIRED" => BriefSelectorRequired,
@@ -1701,6 +1754,7 @@ module ClickHouse
       "CURSOR_NEEDS_ORDER_RECENT" => CursorNeedsOrderRecent,
       "CURSOR_ORDER_CHANGED" => CursorOrderChanged,
       "CURSOR_VERSION_UNKNOWN" => CursorVersionUnknown,
+      "DATABASE_SPELLING_LOST" => DatabaseSpellingLost,
       "DATE_RANGE_EMPTY" => DateRangeEmpty,
       "DEDUP_PAIR_NOT_FOUND" => DedupPairNotFound,
       "DEFAULT_NAMESPACE_REFUSED" => DefaultNamespaceRefused,
@@ -1726,6 +1780,7 @@ module ClickHouse
       "EXPIRED" => Expired,
       "EXTRACTION_FAILED" => ExtractionFailed,
       "EXTRACTION_QUEUE_UNAVAILABLE" => ExtractionQueueUnavailable,
+      "EXTRACTOR_UNAVAILABLE" => ExtractorUnavailable,
       "FORBIDDEN" => Forbidden,
       "GATEWAY_REQUIRED" => GatewayRequired,
       "GLOSSARY_NEEDS_LEXICAL" => GlossaryNeedsLexical,
@@ -1741,6 +1796,7 @@ module ClickHouse
       "IDEMPOTENT_TAKEN_OVER" => IdempotentTakenOver,
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
       "IDENTITY_INDEX_OFF" => IdentityIndexOff,
+      "IDS_FOLLOW_ADDRESSES" => IdsFollowAddresses,
       "IMPORT_IN_PROGRESS" => ImportInProgress,
       "INBOX_OWNED_ELSEWHERE" => InboxOwnedElsewhere,
       "INDEXED_ELSEWHERE" => IndexedElsewhere,
@@ -1759,6 +1815,7 @@ module ClickHouse
       "KEY_IN_USE" => KeyInUse,
       "KEY_TAKEN" => KeyTaken,
       "KNOWN_AS_OF_IN_FUTURE" => KnownAsOfInFuture,
+      "LABELLED_COPY_REFUSED" => LabelledCopyRefused,
       "LEGAL_HOLD" => LegalHold,
       "LIVE_CARD_LOCKED" => LiveCardLocked,
       "LLM_DISABLED" => LlmDisabled,
@@ -1794,10 +1851,12 @@ module ClickHouse
       "NOT_A_SOURCE" => NotASource,
       "NOT_A_TRACKER_NAMESPACE" => NotATrackerNamespace,
       "NOT_A_WORKSTREAM" => NotAWorkstream,
+      "NOT_EXTERNAL" => NotExternal,
       "NOT_FOUND" => NotFound,
       "NOT_IN_LEDGER" => NotInLedger,
       "NOT_PROTECTED" => NotProtected,
       "NO_CELL" => NoCell,
+      "NO_EXTERNAL" => NoExternal,
       "NO_FIELDS_PROVIDED" => NoFieldsProvided,
       "NO_OPERATOR_CREDENTIAL" => NoOperatorCredential,
       "NO_ROOT_SECRET" => NoRootSecret,
@@ -1839,6 +1898,7 @@ module ClickHouse
       "PROVIDER_REFUSED" => ProviderRefused,
       "PROVIDER_UNAVAILABLE" => ProviderUnavailable,
       "PUBLICATION_PENDING" => PublicationPending,
+      "PUSH_UNVERIFIED" => PushUnverified,
       "QUESTION_ANSWERED" => QuestionAnswered,
       "QUESTION_DISMISSED" => QuestionDismissed,
       "QUESTION_INBOX_TAKEN" => QuestionInboxTaken,
@@ -1945,6 +2005,17 @@ module ClickHouse
       "WORKING_MEMORY_LIMIT_EXCEEDED" => WorkingMemoryLimitExceeded,
       "WRONG_CELL" => WrongCell,
       "WRONG_REPOSITORY" => WrongRepository,
+    }.freeze
+
+    # Each refusal reason with an error class of its own, by the class's name: an
+    # answer whose code is the class's code and whose reason is listed raises that
+    # class (refusals.rb).
+    REASON_CLASSES = {
+      "delegation_required" => "DelegationRequired",
+      "derivation_required" => "LabelRefused",
+      "derivation_unknown" => "LabelRefused",
+      "derived_from_mirror" => "LabelRefused",
+      "label_too_wide" => "LabelRefused",
     }.freeze
   end
 end

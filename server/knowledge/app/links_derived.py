@@ -56,7 +56,7 @@ from server.knowledge.domain.derived_rules import DerivedRule
 from server.knowledge.domain.item_links import AuthorityTerms
 from server.knowledge.store import document_facets
 from server.observability import label_cap, metrics
-from server.observability.budget_shape import note_budget_shape
+from server.observability.budget_shape import note_costlier_budget_shape
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -122,7 +122,8 @@ async def add(input: KnowledgeGetInput, walk: LinkWalk) -> LinkWalk:
     links than it could, also when the read had no item a link can name to start from
     (`walk.seeded` None) and on a later page of a paged read (`links.cursor`), whose
     first page served the derived links. Those two walk nothing and keep the links
-    read's budget shape; any other read is priced as DERIVED_SHAPE."""
+    read's budget shape; any other read is priced as DERIVED_SHAPE, unless the read noted
+    a shape priced higher before it (`fresh`), which it keeps."""
     req = input.links
     assert req is not None
     if not req.derived:
@@ -130,7 +131,7 @@ async def add(input: KnowledgeGetInput, walk: LinkWalk) -> LinkWalk:
     seeded = walk.seeded
     if seeded is None or req.cursor is not None:
         return replace(walk, derived=DerivedGraph())
-    note_budget_shape(DERIVED_SHAPE)
+    note_costlier_budget_shape("knowledge.get", DERIVED_SHAPE)
     named = None
     if req.relations is not None:  # every name is registered: the links read refused others
         named = {hit[0] for n in req.relations if (hit := seeded.ix.spellings.get(fold(n)))}

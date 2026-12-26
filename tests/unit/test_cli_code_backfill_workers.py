@@ -6,10 +6,11 @@ batch starts, nothing is handed out after a hold, and a worker that dies names i
 batch. The rest runs the real command, `loom code backfill`, in spawned processes on
 stubbed stores: a worker runs its batches under the same bindings as the command's own
 batch, it stops inside its batch and then retires when the command, its workers or
-their whole process group is signalled or killed, and a worker that cannot start or
-retire fails the command. They need no ClickHouse and no server, so they are unit
-tests; each starts three interpreters and takes a few seconds. Two workers cut 1000
-files every 125 and 600 every 75; one process cuts them every 200 and 150."""
+their whole process group is signalled or killed, a signal to the group while they
+retire leaves the command interrupted, and a worker that cannot start or retire fails
+the command. They need no ClickHouse and no server, so they are unit tests; each
+starts three interpreters and takes a few seconds. Two workers cut 1000 files every
+125 and 600 every 75; one process cuts them every 200 and 150."""
 
 from __future__ import annotations
 
@@ -249,7 +250,14 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     async def _load() -> None:
         embedder._cached = FakeNGramEmbedder(dim=384)
 
+    blocks = bool(opts.get("retire_blocks")) and role == "worker"
+
     async def _retire(*_a: object) -> bool:
+        nonlocal blocks
+        if blocks:  # the first try waits for the group's signal; the retry after it does not
+            blocks = False
+            _note(log, role=role, event="retiring")
+            await asyncio.sleep(120)
         _note(log, role=role, event="retired")
         return not (opts.get("retire_fails") and role == "worker")
 
@@ -632,6 +640,32 @@ def test_a_signal_to_the_whole_group_stops_each_batch_before_its_worker_retires(
         mine = [e["event"] for e in _events(log) if e["pid"] == pid]
         # cancelled once: the batch's own cleanup completes before the worker retires
         assert mine.index("cancelled") < mine.index("flushed") < mine.index("retired")
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_a_signal_to_the_whole_group_while_the_workers_retire_stays_an_interrupt(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str], sig: signal.Signals
+) -> None:
+    """The signal lands while both workers retire, and stops them too (143 or 130): the
+    command stays interrupted, exiting 143 for a SIGTERM and raising KeyboardInterrupt
+    for a Ctrl-C (130 from `loom`). Fails while an interrupted worker turns the run into
+    one whose workers did not retire cleanly."""
+    proc, log = _spawn(tmp_path, 2, files=400, retire_blocks=True, group=True)
+
+    def _retiring() -> list[int]:
+        pids = [e["pid"] for e in _events(log) if e["event"] == "retiring"]
+        return pids if len(pids) == 2 else []
+
+    pids = _wait_for(_retiring)
+    os.killpg(proc.pid, sig)
+    proc.join(60)
+    err = capfd.readouterr().err
+    assert "did not retire cleanly" not in err
+    if sig == signal.SIGTERM:
+        assert proc.exitcode == 143
+    else:
+        assert "KeyboardInterrupt" in err
+    _wait_for(lambda: all(_gone(p) for p in pids))
 
 
 async def test_a_sigterm_after_the_parent_pipe_closes_lets_the_batch_flush(

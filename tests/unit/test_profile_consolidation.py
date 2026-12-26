@@ -16,8 +16,10 @@ from server.memory.workers.profile_consolidation import (
 class StubCH:
     def __init__(self, identities, memories, last=None) -> None:
         self._identities = identities
+        # Each fact with the namespace and label columns its read selects: a plain row.
+        plain = {"namespace": "ns", "label_set_id": 0, "reach_removed": []}
         self._memories = [
-            {"memory_id": str(UUID(int=i + 1)), **row} for i, row in enumerate(memories)
+            {"memory_id": str(UUID(int=i + 1)), **plain, **row} for i, row in enumerate(memories)
         ]
         self._last = last
 

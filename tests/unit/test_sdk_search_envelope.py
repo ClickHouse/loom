@@ -54,8 +54,17 @@ def test_the_searched_and_skipped_namespaces_and_the_next_page_ride_the_result()
     assert res.next_page == "handle-1"
 
 
+def test_a_typed_search_hands_back_its_type_check() -> None:
+    """Fails when the result drops `type_check` or any of its fields: a caller reads which
+    namespaces were not searched or were checked on their ranked hits alone."""
+    check = {"ranked_only": ["team-a"], "skipped": ["team-b"], "partial": True}
+    res = _search_result({"results": [], "type_check": check})
+    assert res.type_check == check
+
+
 def test_an_older_server_leaves_the_defaults() -> None:
     res = _search_result({"results": []})
     assert (res.pending_extraction, res.degraded, res.next) == (0, (), "")
     assert res.taken_up_results == ()
     assert (res.namespaces_searched, res.namespaces_skipped, res.next_page) == ((), (), "")
+    assert res.type_check is None

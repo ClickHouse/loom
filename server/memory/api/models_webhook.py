@@ -1,20 +1,31 @@
 """webhook.register / list / remove / deliveries — wire models.
 
 A namespace admin registers a URL that is told when memory in the namespace
-changes. Each event carries ids and metadata, never content; the receiver reads
-the memory back with its own token.
+changes, or when an erasure removed documents of a table or push source whose
+owner webhook it is. Each event carries ids and metadata, never content; the
+receiver reads the memory back with its own token.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
-from server.memory.domain.webhook_events import EVENT_TYPES, EventType
+from server.core.input_bounds import ClosedModel
+from server.core.listed_names import quoted_name
+from server.memory.domain.webhook_events import MEMORY_EVENT_TYPES, EventType
+from server.operations.arguments import unread_keys
 
 DeliveryStatus = Literal["pending", "delivered", "dead"]
+
+
+class TaggedEvents(ClosedModel):
+    """Only send writes and revisions whose new version includes this exact tag."""
+
+    types: list[Literal["memory.written", "memory.revised"]] = Field(min_length=1, fail_fast=True)
+    require_tag: str = Field(min_length=1, max_length=128, pattern=r"^\S+$")
 
 
 class WebhookRegisterInput(BaseModel):
@@ -30,10 +41,30 @@ class WebhookRegisterInput(BaseModel):
     # `LOOM_WEBHOOK_SECRET_<ORG>__<NAME>`, ORG the org id upper-cased with every byte
     # other than a-z and 0-9 as `_` plus two hex digits.
     secret_ref: str = Field(..., min_length=1, max_length=256)
-    # The event types to send; default every one.
-    events: list[EventType] = Field(
-        default_factory=lambda: list(EVENT_TYPES), min_length=1, fail_fast=True
+    # The event types to send; default every memory event. `source.erasure_notice` is sent
+    # only to a webhook that names it: a table or push source's owner webhook takes it.
+    # Answers 503 OVERLOADED `rollout_incomplete` until every live process knows it.
+    # An object in the existing field is refused by servers that accept only a list.
+    events: Annotated[list[EventType], Field(min_length=1, fail_fast=True)] | TaggedEvents = Field(
+        default_factory=lambda: list(MEMORY_EVENT_TYPES),
+        description=(
+            "List events (all memory events by default), or send types and require_tag "
+            "to filter writes and revisions. Only a list can request source.erasure_notice."
+        ),
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _filter_in_events(cls, data: Any) -> Any:
+        # A client can send its identity and consumer. An ignored filter would
+        # send the receiver keys the caller did not select.
+        if (unknown := next(unread_keys(cls, data), None)) is not None:
+            raise ValueError(
+                f"Unknown webhook option {quoted_name(unknown)}. "
+                "To filter by tag, put types and require_tag inside events, for example "
+                '{"events":{"types":["memory.written"],"require_tag":"review"}}.'
+            )
+        return data
 
 
 class WebhookInfo(BaseModel):
@@ -41,6 +72,7 @@ class WebhookInfo(BaseModel):
     url: str
     secret_ref: str
     events: list[EventType]
+    require_tag: str = ""
     created_at: datetime
     # Whether the replica that answered holds a usable secret in the variable secret_ref
     # names; events wait until the worker's does.

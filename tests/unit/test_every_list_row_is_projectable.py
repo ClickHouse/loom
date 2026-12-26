@@ -7,7 +7,6 @@ the eleven fields its rows read — never `content_preview`."""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -17,6 +16,7 @@ from server.knowledge.api import models_knowledge as knowledge
 from server.knowledge.app.document_reads import _LIST_ALWAYS
 from server.memory.api import models_crud as memory_crud
 from server.operations import read_projection
+from tests.unit._page_lists import page_list
 
 _ROOT = Path(__file__).resolve().parents[2]
 
@@ -96,9 +96,7 @@ def test_knowledge_list_takes_fields() -> None:
 
 def test_the_library_page_asks_for_the_fields_its_rows_read() -> None:
     src = (_ROOT / "frontend/src/views/Documents.tsx").read_text()
-    start = src.index("LIBRARY_LIST_FIELDS = [")
-    body = src[start + len("LIBRARY_LIST_FIELDS = [") : src.index("];", start)]
-    fields = set(json.loads("[" + body.strip().rstrip(",") + "]"))
+    fields = set(page_list("frontend/src/views/Documents.tsx", "LIBRARY_LIST_FIELDS"))
     known = set(knowledge._KnowledgeListEntry.model_fields)
     assert fields <= known, sorted(fields - known)
     assert (

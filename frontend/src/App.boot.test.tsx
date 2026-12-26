@@ -1479,7 +1479,23 @@ describe("a link's namespace", () => {
     expect(useStore.getState()).toMatchObject({ identity: { namespace: NS }, deniedNamespace: "joined" });
     expect(screen.queryByText(/cannot read/)).toBeNull();
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
-    // The rail's badge reads, on the namespace under the page.
+    // The token's role on the namespace under the page is unread too (its admin claim is read
+    // from list_mine's row), so the rail's badge asks nothing, there or on the link's namespace.
+    await settle();
+    expect(calls.some((c) => c.body?.namespace === "joined")).toBe(false);
+    expect(calls.filter((c) => c.path.startsWith("memory."))).toEqual([]);
+  });
+
+  // Fails when the rail reads the link's namespace, whose access could not be checked.
+  it("when the membership read fails, a platform admin's rail reads the namespace under the page, never the link's", async () => {
+    window.history.replaceState(null, "", "/memories?namespace=joined&memory=k");
+    serve("failing", ["PLATFORM_ADMIN"]);
+    render(<App />);
+    await until(
+      () => screen.queryByRole("heading", { level: 1, name: "Couldn't check your access to joined" }) !== null,
+    );
+    expect(useStore.getState()).toMatchObject({ identity: { namespace: NS }, deniedNamespace: "joined" });
+    // A platform admin's role needs no list_mine, so the rail's badge reads.
     await until(() => calls.some((c) => c.path === "memory.health"));
     expect(calls.some((c) => c.body?.namespace === "joined")).toBe(false);
     expect(

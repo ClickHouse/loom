@@ -41,7 +41,7 @@ flowchart LR
    | `loom.llm_extract`                | The extraction call; long transcripts are split into segments, one call each. Outside a session capture it reads the namespace's accepted entity types and verbs first ([entity types](../entity-graph.md#entity-types)).                                                            |
    | `loom.drop_recall_echoes`         | Drops a fact whose value names another memory key of the namespace.                                                                                                                                                                                                                  |
    | `loom.drop_session_echoes`        | Drops facts that restate what the session's own Loom calls wrote, asked or got (`session_values`).                                                                                                                                                                                   |
-   | `loom.drop_activity_narration`    | Drops narration of tool activity with no outcome ("User read lines 1-1000 of X").                                                                                                                                                                                                    |
+   | `loom.drop_activity_narration`    | Drops narration of tool activity with no outcome ("User read lines 1-1000 of X"). Outside a coding capture, only a sentence about the assistant or one that names code, files or Loom's tools: "User ran a half marathon" is a fact.                                                 |
    | `loom.drop_non_durable`           | Coding captures only: drops status snapshots, housekeeping, first-person plans, in-batch repeats.                                                                                                                                                                                    |
    | `loom.verify_durable`             | Coding captures only: a model pass drops a fact that is non-durable, that another fact of the capture restates or replaces, or that a stored memory already states, and routes a user's decision of a stored idea to [adoption](#a-users-decision-adopts-a-stored-idea). Fails open. |
    | `loom.hash_dedup`                 | Drops facts whose canonical content hash is already stored.                                                                                                                                                                                                                          |
@@ -866,15 +866,21 @@ A deterministic classifier (`server/memory/domain/fact_quality.py`) runs on agen
 (`loom_search`'s memory section and `context.pack`'s memories, through the
 `quality_filter` field of `memory.search`). It leaves out trajectory steps, session
 narration, code locations the code index answers exactly, probe or placeholder writes,
-one-moment status, and restatements of a higher-ranked fact. Of the hint notes the
-observe distiller writes (environment facts and pitfalls from one session), it keeps one
-from the vector legs, the closest: sessions in one place write
-hints that restate each other in other words. Nothing is deleted.
+one-moment status, and restatements of a higher-ranked fact. A verb alone ("ran", "is
+trying") marks narration or status only on a row from a coding session (a coding plugin's
+`source:` tag, or `from_observation`). On any other row the sentence must also name code,
+files or Loom's tools, or be about the assistant, so "User ran a half marathon in April" in
+a chat is served. A session digest is judged line by line and left out only when every line
+is junk. Of the hint notes the observe distiller writes (environment facts and pitfalls
+from one session), it keeps one from the vector legs, the closest: sessions in one place
+write hints that restate each other in other words. Nothing is deleted.
 
 To clean stored rows, `loom demote-activity-narration` lowers their confidence (× 0.25) or
 labels them through `memory.apply`. It is a dry run without `--apply`;
 `--classifier fact_quality` applies every junk class; keys an agent read by name in the
-last `--days` are left alone. It never deletes.
+last `--days` are left alone. It never deletes. Both classifiers apply the coding-session
+condition above: a row with neither tag is a candidate for narration only when its sentence
+names code, files or Loom's tools, or is about the assistant.
 
 ## Inline or deferred
 

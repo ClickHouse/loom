@@ -8,6 +8,10 @@ source."""
 
 from __future__ import annotations
 
+from server.knowledge.api.models_source_locate import (
+    KnowledgeSourceLocateInput,
+    KnowledgeSourceLocateOutput,
+)
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAddInput,
     KnowledgeSourceAddOutput,
@@ -39,6 +43,7 @@ from server.knowledge.api.models_sources import (
     KnowledgeSourceWorkerAssignPreviewOutput,
 )
 from server.knowledge.app.assigned_sources import (
+    assign_person_fields,
     handle_knowledge_source_worker_assign,
     handle_knowledge_source_worker_assign_preview,
     worker_assign_audit_subject,
@@ -51,6 +56,7 @@ from server.knowledge.app.source_exclusions import (
     exclude_audit_subject,
     handle_knowledge_source_exclude,
 )
+from server.knowledge.app.source_locate import handle_knowledge_source_locate
 from server.knowledge.app.source_set_rules import (
     handle_knowledge_source_set_rules,
     set_rules_audit_subject,
@@ -91,12 +97,25 @@ def _update_person_fields(input: KnowledgeSourceUpdateInput) -> tuple[str, ...]:
         named.append("secret_policy")
     if input.secret_allow_patterns is not None:
         named.append("secret_allow_patterns")
-    # Whose messages a chat source keeps out of its copies is an admin's choice too.
+    # Whose messages and which threads a chat source keeps out of its copies is an admin's
+    # choice too.
     if input.exclude_authors is not None:
         named.append("exclude_authors")
+    if input.bot_threads is not None:
+        named.append("bot_threads")
     # Which bots read a mirrored source's documents is a namespace admin's choice.
     if input.reads_as is not None:
         named.append("reads_as")
+    # Trusting the org's directory for a source's groups widens who reads its copies.
+    if input.group_evidence is not None:
+        named.append("group_evidence")
+    # Why a source of another tier than the deployment's belongs here is an admin's word.
+    if input.tier_override_reason is not None:
+        named.append("tier_override_reason")
+    # Which hosts a source's writes fetch pages from is an admin's choice; turning it off
+    # is not.
+    if input.unfurl is not None and input.unfurl.hosts:
+        named.append("unfurl")
     return tuple(named)
 
 
@@ -163,6 +182,19 @@ knowledge_source_parse_links = Operation(
     handler=handle_knowledge_source_parse_links,
     idempotent=True,
     required_role=Role.VIEWER,
+)
+# Nothing written and no upstream call: it answers from stored state what a namespace
+# admin may see of each document a link names. Above the viewer floor, so not read-only.
+knowledge_source_locate = Operation(
+    name="knowledge.source.locate",
+    maturity="experimental",
+    input_model=KnowledgeSourceLocateInput,
+    output_model=KnowledgeSourceLocateOutput,
+    handler=handle_knowledge_source_locate,
+    idempotent=True,
+    required_role=Role.ADMIN,
+    # An answer names what the caller is admitted to now; a retry reads again.
+    replays=False,
 )
 # The owner may probe their connection; other callers need namespace administration.
 knowledge_source_check = Operation(
@@ -234,6 +266,9 @@ knowledge_source_worker_assign = Operation(
     required_role=Role.ADMIN,
     audit=True,
     audit_subject=worker_assign_audit_subject,
+    # Binding a worker profile by its digest is a person's act: MCP serves a call that
+    # keeps the digest the source is assigned and refuses one that binds another.
+    person_fields=assign_person_fields,
 )
 # The assignment's checks with no write, no lease and no audit row: a resend only reads
 # again. `replays=False`: the answer is a read under the caller's access now.
@@ -283,6 +318,7 @@ OPERATIONS: list[Operation] = [
     knowledge_source_add,
     knowledge_source_update,
     knowledge_source_parse_links,
+    knowledge_source_locate,
     knowledge_source_check,
     knowledge_source_rotate,
     knowledge_source_remove,

@@ -41,11 +41,18 @@ _CARRIED_STATES = {
 _KEPT_PAST_EXPIRY = timedelta(days=30)  # not a setting: the ledger's TTL
 
 _GET = "SELECT id, payload FROM loom.jobs WHERE org = $1 AND kind = $2 AND id = $3"
-# The newest first, deleted ones left out, each without its map and result.
+# The newest first, deleted ones left out, each without its map, result and credentials.
 _RECENT = (
-    "SELECT id, payload || jsonb_build_object('map_yaml', '', 'result', '') "
+    "SELECT id, payload || jsonb_build_object('map_yaml', '', 'result', '', 'sealed', '') "
     "AS payload FROM loom.jobs WHERE org = $1 AND kind = $2 AND state <> 'cancelled' "
     "ORDER BY created_at DESC LIMIT $3"
+)
+# The absorb transfers that apply, queued or running, oldest first.
+_OPEN_ABSORBS = (
+    "SELECT id, payload->>'source' AS source FROM loom.jobs WHERE org = $1 AND kind = $2 "
+    "AND state IN ('ready', 'running') AND payload->>'kind' = 'absorb' "
+    "AND payload->>'apply' = 'true' AND payload->>'status' IN ('queued', 'running') "
+    "ORDER BY created_at"
 )
 # Every transfer whatever its state, a page in id order after `$3`, each without its result.
 _PAGE = (
@@ -137,10 +144,18 @@ def payload(row: Mapping[str, Any]) -> dict[str, Any]:
     return _held({f: row[f] for f in FIELDS})
 
 
+# The fields a payload written before the absorb's columns (a build N-1 serving beside
+# this one) lacks, read as an empty column reads.
+_ABSORB_FIELDS = {"source": "", "sealed": ""}
+
+
 def _row(job_id: Any, held: Mapping[str, Any]) -> dict[str, Any]:
     row: dict[str, Any] = {"id": str(job_id)}
     for f in FIELDS:
-        row[f] = to_naive_utc(datetime.fromisoformat(held[f])) if f in _TIMES else held[f]
+        if f in _TIMES:
+            row[f] = to_naive_utc(datetime.fromisoformat(held[f]))
+        else:
+            row[f] = held[f] if f in held or f not in _ABSORB_FIELDS else _ABSORB_FIELDS[f]
     return row
 
 
@@ -222,6 +237,13 @@ async def recent(limit: int) -> list[dict[str, Any]]:
     return [_row(r["id"], r["payload"]) for r in found]
 
 
+async def open_absorbs() -> list[dict[str, Any]]:
+    """The absorb transfers that apply, queued or running here, as
+    `instance_transfers.open_absorbs`."""
+    found = await pg.fetch(_OPEN_ABSORBS, ORG, KIND)
+    return [{"id": str(r["id"]), "source": r["source"] or ""} for r in found]
+
+
 async def page(after: str, limit: int) -> list[dict[str, Any]]:
     """Up to `limit` transfers whose id sorts after `after` (`''`: from the first), in id
     order, deleted ones included, each with its map and no result: what a reconcile after
@@ -266,10 +288,11 @@ async def fail(transfer_id: str, error: str) -> None:
 
 
 async def delete(transfer_id: str) -> dict[str, Any] | None:
-    """Delete the transfer: its row stays, `deleted` with no map, result or error, until
-    the retention sweep. None when no job holds it; TransferRunning while a run holds it
-    under a lease that has not passed. A run cut off (its lease passed) is deleted as a
-    queued transfer is, and its token raised, so it writes nothing more."""
+    """Delete the transfer: its row stays, `deleted` with no map, result, error or
+    credentials, until the retention sweep. None when no job holds it; TransferRunning
+    while a run holds it under a lease that has not passed. A run cut off (its lease
+    passed) is deleted as a queued transfer is, and its token raised, so it writes nothing
+    more."""
     if (job_id := _uuid(transfer_id)) is None:
         return None
     async with pg.transaction() as conn:
@@ -281,8 +304,15 @@ async def delete(transfer_id: str) -> dict[str, Any] | None:
             return row
         if found["held"]:
             raise TransferRunning(transfer_id)
-        gone = {**row, "status": "deleted", "map_yaml": "", "result": "", "error": ""}
-        gone["updated_at"] = naive_utc_now()
+        gone = {
+            **row,
+            "status": "deleted",
+            "map_yaml": "",
+            "result": "",
+            "error": "",
+            "sealed": "",
+            "updated_at": naive_utc_now(),
+        }
         done = await conn.fetchrow(_DELETE, ORG, KIND, job_id, payload(gone))
     return _row(done["id"], done["payload"])
 

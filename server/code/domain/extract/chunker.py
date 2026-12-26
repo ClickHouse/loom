@@ -809,4 +809,5 @@ def _fallback_chunks(path: str, src_lines: list[str], max_chars: int = 6000) -> 
         if i < n and len(buf) < _FALLBACK_WINDOW_LINES and start + len(buf) == i:
             content += f"… continued at line {i + 1}\n"
         emit(content, start + 1, start + len(buf))
+    _assign_ordinals(chunks)
     return chunks

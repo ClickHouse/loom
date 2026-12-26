@@ -319,6 +319,17 @@ def _pool_places() -> TenantPool:
     return places
 
 
+def pool_has_room(places: int) -> bool:
+    """Whether `places` more pooled connections are free on this loop with no request
+    waiting for one, or the pool has no bound. For optional work beside a request's own
+    reads, which starts only then, as `ch.pool_has_room` says of a ClickHouse slot. The
+    tenant reserve is not counted as free: optional work leaves it to the orgs it is
+    kept for."""
+    pool = _pool_places()
+    size, reserve, _floor = pool.bounds()
+    return not size or (pool.waiters == 0 and pool.in_use + places <= size - reserve)
+
+
 def latch_proof_place() -> AbstractAsyncContextManager[None]:
     """The place of a mirror latch proof (`server.knowledge.store.pg_mirror_latch`), held
     for the block: its one pooled connection counts against this place instead of a
@@ -783,9 +794,9 @@ def idle_across_ch_read_ms() -> int:
     return idle_across_ch_ms(reads=1)
 
 
-def idle_across_ch_ms(*, reads: int = 0, writes: int = 0) -> int:
-    """How long a transaction may sit idle while `reads` ClickHouse reads and `writes`
-    inserts run one after another: every attempt the client makes of each
+def idle_across_ch_ms(*, reads: int = 0, writes: int = 0, ddls: int = 0) -> int:
+    """How long a transaction may sit idle while `reads` ClickHouse reads, `writes` inserts
+    and `ddls` DDL statements run one after another: every attempt the client makes of each
     (`ch_replica_bound_retries` more after the first, each up to its class's timeout) and
     10 s for its reconnects, never below the pool's own limit; 0 (none) when a class they
     use is unbounded. A process that stops mid-transaction then releases its locks within
@@ -794,7 +805,7 @@ def idle_across_ch_ms(*, reads: int = 0, writes: int = 0) -> int:
 
     attempts = 1 + settings.ch_replica_bound_retries
     total_s = 0.0
-    for cls, calls in (("read", reads), ("write", writes)):
+    for cls, calls in (("read", reads), ("write", writes), ("ddl", ddls)):
         if not calls:
             continue
         timeout_s = class_timeout_s(cls)
@@ -1446,19 +1457,20 @@ async def _close(conn: Any) -> None:
 # not a setting: an idle lock session lives as long as an idle pooled connection does
 _LOCK_IDLE_LIFETIME_S = 300.0
 # not a setting: one round trip on a live backend, so it trips only on a dead reused session
-_LOCK_FIRST_STATEMENT_TIMEOUT_S = 1.0
+_LOCK_SETUP_TIMEOUT_S = 1.0
 
 
 class LockSession:
-    """A session for a source write's advisory lock (`lock_session`). `first_timeout_s`
-    bounds its first statement. The caller sets `dirty` while its own lock statements run: a
-    session cut off in them may hold a lock, so its release terminates it."""
+    """A session for a source write's advisory lock (`lock_session`). `setup_timeout_s`
+    bounds each statement that sets its timeouts. The caller sets `dirty` while its own lock
+    statements run: a session cut off in them may hold a lock, so its release terminates
+    it."""
 
     def __init__(self, conn: Any, *, reused: bool) -> None:
         self.conn = conn
         self.reused = reused
-        self.first_timeout_s = (
-            _LOCK_FIRST_STATEMENT_TIMEOUT_S if reused else settings.pg_statement_timeout_ms / 1000
+        self.setup_timeout_s = (
+            _LOCK_SETUP_TIMEOUT_S if reused else settings.pg_statement_timeout_ms / 1000
         )
         self.dirty = False
         self.stacked = False

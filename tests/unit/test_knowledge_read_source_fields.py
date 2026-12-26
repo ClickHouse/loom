@@ -10,13 +10,11 @@ from typing import Any
 
 import pytest
 
-from server.core.seal import SEALED
 from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import document_reads, source_listing
 from server.knowledge.domain import source_fields
-from server.knowledge.domain.sealed_documents import CONTENT_BYTES, seal_document
+from server.knowledge.store import document_text, source_documents
 from server.knowledge.store import documents as documents_repo
-from server.knowledge.store import source_documents
 from tests.unit.ch_fake import RecordingCH
 
 AT = datetime(2026, 5, 17, 12, 0, 0)
@@ -54,7 +52,7 @@ def _list_row(link: str, date: str) -> documents_repo.DocumentListRow:
         "namespace": "docs",
         "source_uri": "plan",
         "title": "Plan",
-        "source_class": "",
+        "source_class": "asserted",
         "description": "",
         "tags": [],
         "ingested_at": AT,
@@ -151,16 +149,18 @@ def test_list_fields_accepts_the_two_names() -> None:
     or a date its document has, which a reader cannot name in front of a build without
     them, or when a projected row of a document without one grows a key nobody named."""
     named = _listed(LINK, DATE, ["title", "source_link", "source_modified_at"])
+    # The class comes with a row whatever `fields` names: the MCP fence reads it.
     assert named == {
         "namespace": "docs",
         "source_uri": "plan",
         "title": "Plan",
+        "source_class": "asserted",
         "source_link": LINK,
         "source_modified_at": DATE,
     }
     assert _listed(LINK, DATE, ["title"]) == named
     # Without one, a row carries its key only when `fields` names it.
-    bare = {"namespace": "docs", "source_uri": "plan", "title": "Plan"}
+    bare = {"namespace": "docs", "source_uri": "plan", "title": "Plan", "source_class": "asserted"}
     assert _listed("", "", ["title"]) == bare
     assert _listed("", DATE, ["title"]) == {**bare, "source_modified_at": DATE}
     assert _listed("", "", ["title", "source_link"]) == {**bare, "source_link": None}
@@ -200,19 +200,17 @@ async def test_a_mirrored_copy_lists_its_link_and_date_under_both_authorities(
     assert "toString(source_class) AS source_class" in selected
 
     monkeypatch.setattr(source_documents.pg, "enabled", lambda: True)
-    stored = {
+    # The head holds the plain fields; the text ones come from its version's text.
+    head = {
         "title": "Plan",
-        "description": "",
         "source_class": "imported",
         "metadata": json.dumps({"team": "db", **held}),
     }
-    key = bytes(32)
-    # The statement reads the plain fields and the preview sealed apart, not the text.
-    listed = {
-        k: v for k, v in seal_document(stored, key).items() if k not in (SEALED, CONTENT_BYTES)
-    }
-    fetch = AsyncMock(return_value={"row": listed, "content_key": key})
+    fetch = AsyncMock(return_value={"row": head, "owed": False})
     monkeypatch.setattr(source_documents.pg, "fetchrow", fetch)
+    text = {"description": "", "content_preview": ""}
+    read = {"gdrive:file#1": text}
+    monkeypatch.setattr(document_text, "text_at", AsyncMock(return_value=read))
     from_pg = await source_documents.list_projection("acme", "acl-1", "gdrive:file#1", 3, 1)
     assert from_pg == {
         "title": "Plan",

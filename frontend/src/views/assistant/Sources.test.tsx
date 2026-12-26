@@ -109,6 +109,94 @@ describe("Sources", () => {
   });
 });
 
+describe("Sources of quoted citations", () => {
+  const QUOTE = "Invoices go out on the first weekday of the month.";
+  const quoted = (verified: boolean): Citation => ({
+    kind: "doc",
+    text: `[doc:billing.md § Invoices | "${QUOTE}"]`,
+    verified,
+    reason: verified ? "" : "the quote is not in the text this answer read",
+    ref: "billing.md",
+    quote: QUOTE,
+  });
+
+  it("names a quoted citation by its source alone", () => {
+    expect(sourceName(quoted(true))).toMatchObject({
+      name: "billing.md § Invoices",
+      detail: "Document billing.md § Invoices",
+    });
+    const memory = sourceName({
+      kind: "memory",
+      text: `[memory:billing/day@v2 | "${QUOTE}"]`,
+      verified: true,
+      reason: "",
+      ref: "billing/day",
+    });
+    expect(memory).toMatchObject({ name: "billing/day", versioned: "billing/day, version 2" });
+  });
+
+  it("keeps in the name a suffix the server takes for no quote", () => {
+    const named = (quote: string) =>
+      sourceName({ kind: "doc", text: `[doc:billing.md | "${quote}"]`, verified: false, reason: "", ref: "" }).name;
+    // A quote is 1 to 2,000 characters: the server reads a marker with an empty or a longer
+    // one whole as the address.
+    expect(named("")).toBe('billing.md | ""');
+    expect(named("a".repeat(2001))).toBe(`billing.md | "${"a".repeat(2001)}"`);
+    expect(named("a".repeat(2000))).toBe("billing.md");
+  });
+
+  it("shows a verified quote under its row, and never an unverified one", () => {
+    render(<Sources citations={[quoted(true)]} support="supported" answer={1} />);
+    expect(screen.getByTestId("assistant-source-quote")).toHaveTextContent(`“${QUOTE}”`);
+    cleanup();
+    render(<Sources citations={[quoted(false)]} support="unsupported" answer={1} />);
+    expect(screen.queryByTestId("assistant-source-quote")).toBeNull();
+  });
+});
+
+describe("Sources of live operations", () => {
+  const live = (complete: boolean, rowCount = 3, operationTitle = "Ticket status"): Citation => ({
+    kind: "live",
+    text: "[live:0123456789ab]",
+    verified: true,
+    reason: "",
+    ref: "handbook/tickets/status",
+    operation: "handbook/tickets/status",
+    operationTitle,
+    fetchedAt: new Date(Date.now() - 2 * 60_000).toISOString(),
+    rowCount,
+    complete,
+  });
+  const row = () => within(screen.getByRole("list", { name: "Sources" })).getByRole("listitem");
+
+  it("names a live call by its operation's title, with its rows and when they were read", () => {
+    render(<Sources citations={[live(true)]} support="supported" answer={1} />);
+    expect(row().textContent).toBe("Ticket status · 3 rows · read 2m ago");
+  });
+
+  it("names a live call by its operation when the operation has no title", () => {
+    render(<Sources citations={[live(true, 3, "")]} support="supported" answer={1} />);
+    expect(row().textContent).toBe("handbook/tickets/status · 3 rows · read 2m ago");
+  });
+
+  it("marks a call that did not answer every row as partial", () => {
+    render(<Sources citations={[live(false, 1)]} support="supported" answer={1} />);
+    expect(row().textContent).toBe("Ticket status · 1 row · read 2m ago · partial");
+  });
+
+  it("names a live citation that was not found by its marker, with why", () => {
+    const missing: Citation = {
+      kind: "live",
+      text: "[live:0123456789ab]",
+      verified: false,
+      reason: "this answer ran no such live operation",
+      ref: "",
+    };
+    render(<Sources citations={[missing]} support="unsupported" answer={1} />);
+    expect(row().textContent).toBe("0123456789ab · not confirmed (this answer ran no such live operation)");
+  });
+});
+
 // The drawer and the Library read the header's namespace: a memory of a conversation about
 // another would open that namespace's row of the same name, or none, and a document of
 // another is loaded in the Library there.

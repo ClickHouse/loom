@@ -8,6 +8,7 @@ All calls require the rebuild coordinator's exclusive lease and drained writers.
 
 import json
 import re
+from collections.abc import Collection, Sequence
 from typing import Any
 from uuid import UUID
 
@@ -116,14 +117,7 @@ async def write_target_page(
     The caller validates regenerated vectors and checkpoints only after this
     synchronous insert returns. It may retry the same page at the same cursor.
     """
-    if type(after) is not int or after < 0 or not 1 <= len(rows) <= 512:
-        raise ValueError("Invalid target page bounds")
-    columns = {*schema.columns, _ORDINAL}
-    for index, row in enumerate(rows, start=after + 1):
-        if set(row) != columns:
-            raise ValueError("Rebuild target page must carry every source column")
-        if type(row[_ORDINAL]) is not int or row[_ORDINAL] != index:
-            raise ValueError("Rebuild target page has invalid ordinals")
+    check_page(schema.columns, rows, after=after)
     client = ch or _default_client()
     marker = target_marker(names, snapshot_uuid, embedding_fingerprint)
     if _identity(await _target(names, client), marker) != target_uuid:
@@ -136,21 +130,33 @@ async def write_target_page(
     await _insert_patches(names, schema, rows, client)
 
 
-async def _insert_patches(
-    names: StagingNames, schema: SourceSchema, rows: list[dict[str, Any]], client: _CHClient
-) -> None:
+def check_page(columns: Collection[str], rows: list[dict[str, Any]], *, after: int) -> None:
+    """Refuse a page that is not 1 to 512 rows at the ordinals after `after`, each with
+    every one of `columns` and its ordinal."""
+    if type(after) is not int or after < 0 or not 1 <= len(rows) <= 512:
+        raise ValueError("Invalid target page bounds")
+    expected = {*columns, _ORDINAL}
+    for index, row in enumerate(rows, start=after + 1):
+        if set(row) != expected:
+            raise ValueError("Rebuild target page must carry every source column")
+        if type(row[_ORDINAL]) is not int or row[_ORDINAL] != index:
+            raise ValueError("Rebuild target page has invalid ordinals")
+
+
+def page_updates(
+    table: str, columns: Sequence[str], rows: list[dict[str, Any]]
+) -> tuple[list[str], ExternalData]:
+    """The fields of `columns` a rebuild of `table` sets, and the external table
+    `provider_updates` of each of `rows`' ordinal and those fields. A staged insert joins
+    it to the snapshot on the ordinal and takes every other column from the snapshot."""
     # Keep unchanged metadata inside ClickHouse. A Python round-trip of naive
     # DateTime values can reinterpret them in the host timezone; DateTime64(9)
     # would also lose precision. Only embedding-related fields cross the wire.
     types = {
-        surface.column: "Array(Float64)"
-        for surface in EMBEDDING_SURFACES
-        if surface.table == names.table
+        surface.column: "Array(Float64)" for surface in EMBEDDING_SURFACES if surface.table == table
     }
-    types.update(
-        {name: kind for name, kind in updated_fields(names.table).items() if name in schema.columns}
-    )
-    fields = [name for name in schema.columns if name in types]
+    types.update({name: kind for name, kind in updated_fields(table).items() if name in columns})
+    fields = [name for name in columns if name in types]
     if not fields:
         raise ValueError("Target page has no embedding fields")
     # Multipart file data has no HTML-form field-size ceiling. A 64-row page
@@ -162,12 +168,18 @@ async def _insert_patches(
         )
         for row in rows
     ).encode()
-    updates = ExternalData(
+    return fields, ExternalData(
         file_name="provider_updates",
         data=payload,
         fmt="JSONEachRow",
         structure=[f"{_ORDINAL} UInt64", *(f"{name} {types[name]}" for name in fields)],
     )
+
+
+async def _insert_patches(
+    names: StagingNames, schema: SourceSchema, rows: list[dict[str, Any]], client: _CHClient
+) -> None:
+    fields, updates = page_updates(names.table, schema.columns, rows)
     replacements = {name: f"updates.{_identifier(name)}" for name in fields}
     columns = [_ORDINAL, *schema.columns]
     selected = ", ".join(

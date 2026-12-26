@@ -23,7 +23,7 @@ from server.identity.domain import relations
 from server.identity.domain.relations import RelationDef
 from server.knowledge.api.models_knowledge import KnowledgeGetInput
 from server.knowledge.api.models_links import Graph
-from server.knowledge.app import item_links_read, links_derived
+from server.knowledge.app import fresh_reads, item_links_read, links_derived
 from server.knowledge.domain.derived_rules import DerivedRule, Step, to_json
 from server.knowledge.store import document_facets
 from server.observability import metrics
@@ -418,6 +418,21 @@ async def test_a_paged_read_walks_its_rules_on_its_first_page_alone(derived: Der
     assert edges(later) == {} and later["derived_warnings"] == []
     assert len(derived.calls) == walked
     assert current_budget_shape() == ""  # it walks nothing and keeps the op's budget
+
+
+async def test_a_derived_walk_keeps_a_costlier_shape_noted_before_it(derived: Derived) -> None:
+    """Fails when a walk of the rules replaces a shape priced higher, which a read with
+    `fresh` notes before its links: the request is held to the larger budget. A links
+    read's shape, priced lower, gives way to the walk's."""
+    derived.defs = [rule("owned_by", FIXES, MEMBER_OF)]
+    note_budget_shape(fresh_reads.FRESH_SHAPE)
+    graph = await derived.get()
+
+    assert set(edges(graph)) == {("owned_by", TEAM)}  # the rules walked
+    assert current_budget_shape() == fresh_reads.FRESH_SHAPE
+    note_budget_shape(item_links_read.LINKS_SHAPE)
+    await derived.get()
+    assert current_budget_shape() == links_derived.DERIVED_SHAPE
 
 
 async def test_rows_stored_under_a_rules_name_are_not_read_as_links(

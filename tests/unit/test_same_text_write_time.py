@@ -214,6 +214,12 @@ def _stamp() -> dict[str, str]:
     }
 
 
+def _original(sha: str) -> kh._Fresh:
+    """The original a write brings, as its plan takes it: one whose SHA-256 is `sha`, the
+    only field the plan reads here."""
+    return kh._Fresh(sha=sha, size=1, content_type="", filename="", b64="")
+
+
 def _built(
     head: DocumentRow | None, plan: kh._Plan, now: datetime, *, published_by: str = ""
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
@@ -254,7 +260,7 @@ def test_a_write_that_changes_the_text_or_the_file_takes_its_own_time(
     body = KnowledgeAddInput(org="o", namespace="n", source_uri=URI, content=TEXT, title="T")
     now = datetime(2026, 2, 1)
     # The same text with another original: its uploader is the author, at the write's time.
-    plan = kh._plan(head, body, _stamp(), "other-sha")
+    plan = kh._plan(head, body, _stamp(), _original("other-sha"))
     row, chunks = _built(head, plan, now)
     assert plan.written_at is None and row["user_id"] == "alice"
     assert row["ingested_at"] == now and [c["ingested_at"] for c in chunks] == [now]
@@ -274,9 +280,9 @@ def test_a_write_that_changes_the_text_or_the_file_takes_its_own_time(
     # A head that holds an original: the same text with that original, or with none,
     # keeps the time, and with another original takes the write's.
     filed = head.model_copy(update={"blob_path": "sha-1"})
-    assert kh._plan(filed, body, _stamp(), "sha-1").written_at == WRITTEN
+    assert kh._plan(filed, body, _stamp(), _original("sha-1")).written_at == WRITTEN
     assert kh._plan(filed, body, _stamp()).written_at == WRITTEN
-    assert kh._plan(filed, body, _stamp(), "sha-2").written_at is None
+    assert kh._plan(filed, body, _stamp(), _original("sha-2")).written_at is None
     # An internal rewrite (keep_kind) to other text takes its own time.
     other = body.model_copy(update={"content": "other"})
     rewritten = kh._plan(head, other, _stamp(), keep_kind=True)

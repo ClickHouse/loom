@@ -21,6 +21,7 @@ from server.memory.app import restore as restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import update as update_mod
 from server.memory.store import EMBEDDING_PERSISTED_COLS, MemoryRow
+from tests.unit.memory_store import pair_read_from
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
@@ -268,6 +269,7 @@ async def test_delete_tombstone_carries_vectors_and_signals_forward(
         return existing
 
     monkeypatch.setattr("server.memory.store.get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
 
     out = await mem_handlers.handle_memory_delete(
         MemoryDeleteInput(
@@ -436,7 +438,7 @@ def _patch_update_by_id_deps(
     monkeypatch.setattr("server.memory.app.write.get_client", mem_handlers.get_client)
     monkeypatch.setattr("server.memory.app.update.get_client", mem_handlers.get_client)
     monkeypatch.setattr(mem_handlers, "get_embedder", lambda: embedder)
-    monkeypatch.setattr("server.memory.app.set_commit.get_embedder", mem_handlers.get_embedder)
+    monkeypatch.setattr("server.memory.app.write.get_embedder", mem_handlers.get_embedder)
     monkeypatch.setattr("server.memory.app.update.get_embedder", mem_handlers.get_embedder)
 
     async def _get_by_id(*_: Any, **__: Any) -> MemoryRow:

@@ -79,9 +79,9 @@ async def claim_release(
     # name may carry an end user's id: answered like a missing name, as adopt does.
     if is_collection(input.namespace):
         raise not_found
-    # A restricted namespace's admins are its direct grantees, not the org's:
-    # an org admin who could release it would take over what the restricted
-    # gate withholds. Refused exactly like a missing name.
+    # A restricted namespace is released by an org admin's own token, which administers
+    # access on every namespace of its org, or by a caller the restricted gate admits at
+    # admin; anyone else is refused exactly like a missing name.
     if info is not None:
         # The row read here may be newer than the classification snapshot.
         row = await namespace_row(input.org, input.namespace, ch=get_client())
@@ -179,7 +179,7 @@ async def _release(
     # Revoke all grants by inserting tombstone rows.
     if pg.enabled():
         grants = await pg.fetch_rows(
-            "SELECT subject, role, granted_by FROM loom.namespace_grants"
+            "SELECT subject, role, granted_by, expires_at, reason FROM loom.namespace_grants"
             " WHERE org = $1 AND namespace = $2 AND revoked_at IS NULL",
             org,
             namespace,
@@ -187,7 +187,7 @@ async def _release(
     else:
         grants = await ch.query_all(
             """
-            SELECT subject, role, granted_by FROM loom.namespace_grants FINAL
+            SELECT subject, role, granted_by, expires_at, reason FROM loom.namespace_grants FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
                   AND revoked_at IS NULL
             """,
@@ -204,6 +204,8 @@ async def _release(
                 "granted_at": now,
                 "granted_by": g["granted_by"],
                 "revoked_at": now,
+                "expires_at": g["expires_at"],
+                "reason": g["reason"],
                 "version": time.time_ns() + i,
             }
             for i, g in enumerate(grants)

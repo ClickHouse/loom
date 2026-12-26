@@ -19,12 +19,15 @@ pytestmark = pytest.mark.asyncio
 
 
 async def _stored(pg_conn: Any, org: str, ns: str, uri: str) -> dict[str, Any]:
-    """The head's row, after checking ClickHouse holds the same row."""
+    """The head's columns, after checking ClickHouse holds the same in its row. A head
+    holds its text's size (`content_bytes`, no column of `loom.documents`) in place of the
+    text."""
+    from server.knowledge.domain.sealed_documents import CONTENT_BYTES
     from server.knowledge.store.pg_documents import decode_row
 
     head = await _head(pg_conn, org, ns, uri)
     assert head is not None and not head["deleted"]
-    stored = decode_row(head["row"])
+    stored = decode_row({k: v for k, v in head["row"].items() if k != CONTENT_BYTES})
     assert await _ch_published(org, ns, uri, list(stored)) == stored
     return stored
 
@@ -39,8 +42,9 @@ async def test_check_off_survives_a_write_under_the_postgres_authority(
     assert out["check"] is False
     assert (await _stored(pg_conn, org, ns, uri))["check_off"] == 1
     await call("knowledge.upsert", {"source_uri": uri, "content": "# Ops\n\nSecond text.\n"})
-    stored = await _stored(pg_conn, org, ns, uri)
-    assert stored["content"] == "# Ops\n\nSecond text.\n" and stored["check_off"] == 1
+    assert (await _stored(pg_conn, org, ns, uri))["check_off"] == 1
+    got = await call("knowledge.get", {"source_uri": uri})
+    assert got["found"] and got["content"] == "# Ops\n\nSecond text.\n"
     out = await call("knowledge.update_metadata", {"source_uri": uri, "check": True})
     assert out["check"] is True
     assert (await _stored(pg_conn, org, ns, uri))["check_off"] == 0

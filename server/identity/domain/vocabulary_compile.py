@@ -12,10 +12,13 @@ import itertools
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Final
 
 from server.code.domain.anchor import names_symbol
+from server.identity.domain import relations
 from server.identity.domain.code_refs import split_stored
+from server.identity.domain.ontology_layers import served_description
 from server.identity.domain.vocabulary import DESCRIPTION_CHARS, deliverable
 from server.identity.domain.vocabulary_fold import code_only, fold_tokens
 from server.identity.domain.vocabulary_match import Matcher, MatchKey
@@ -25,6 +28,9 @@ from server.identity.domain.vocabulary_match import Matcher, MatchKey
 DESCRIPTION_READ: Final = 4 * DESCRIPTION_CHARS
 # The ref states that mark a line possibly stale.
 STALE_STATES: Final = ("changed", "missing")
+
+# The type links of a namespace where no delivered type names a parent type.
+_NO_PARENTS: Final[Mapping[str, str]] = MappingProxyType({})
 
 # Each compiled vocabulary's number in this process, the manifest cache's key: a new
 # build never answers an older build's manifest.
@@ -50,10 +56,12 @@ class VocabEntry:
     id: str  # '<kind>/<name>'
     kind: str
     name: str
-    aliases: tuple[str, ...]
+    aliases: tuple[str, ...]  # as the list serves them, the seed's where a relation follows it
     description: str  # shown_description: at most DESCRIPTION_CHARS
     usage_notes: str
     transitive: bool
+    parent: str  # entity_type: its parent type, '' for none
+    inverse: str  # relation_verb: the inverse it serves, the seed's where it follows the seed
     refs: tuple[VocabRef, ...]
     keys_text: frozenset[str]  # vocabulary_fold.key_text of the name and every alias
     code_only: bool  # vocabulary_fold.guarded: no prompt in plain prose names it
@@ -97,11 +105,14 @@ def compile_vocabulary(
     repo_names: Mapping[str, str],
     entries_max: int,
     total: int | None = None,
+    parents: Mapping[str, str] = _NO_PARENTS,
 ) -> CompiledVocabulary | None:
     """The deliverable entries of `rows`, the first `entries_max` in kind and name order;
     None when none is deliverable. `total` is how many deliverable entries the namespace
     holds when the read was cut short (None: `rows` holds them all). A state row counts
-    only for an entry that still stores its `declared` ref."""
+    only for an entry that still stores its `declared` ref. `parents` is the type tree's
+    link of each entity type below another (`TypeTree.parent`): a line names that parent
+    type alone, so a stored one the tree cuts (not accepted, or on a cycle) is not named."""
     ready = sorted(
         (
             r
@@ -124,7 +135,7 @@ def compile_vocabulary(
     stale_count = 0
     weight = 512
     for i, row in enumerate(compiled):
-        entry, folds = _entry(row, by_ref, repo_names)
+        entry, folds = _entry(row, by_ref, repo_names, parents.get(str(row["name"]), ""))
         entries.append(entry)
         keys.extend(MatchKey(t, code_only(t), i, alias) for t, alias in folds.items())
         for ref in entry.refs:
@@ -155,8 +166,10 @@ def compile_entry(
     repo_names: Mapping[str, str],
 ) -> VocabEntry:
     """One entry as compile_vocabulary builds it, deliverable or not: the try op's
-    preview renders it with the line delivery prints."""
-    return _entry(row, _states_by_ref(states), repo_names)[0]
+    preview renders it with the line delivery prints. It names the parent type the row
+    holds, the one the edit would store; delivery names it only while the type tree links
+    it (`compile_vocabulary`'s `parents`)."""
+    return _entry(row, _states_by_ref(states), repo_names, str(row.get("parent_type") or ""))[0]
 
 
 _StateKey = tuple[str, str, str]  # (kind, name, declared ref)
@@ -170,11 +183,20 @@ def _entry(
     row: Mapping[str, Any],
     by_ref: Mapping[_StateKey, Mapping[str, Any]],
     repo_names: Mapping[str, str],
+    parent: str,
 ) -> tuple[VocabEntry, dict[tuple[str, ...], str]]:
     """The entry, and its match keys: each distinct fold of its name and aliases with the
-    alias it came from ('' for the name), the name first."""
+    alias it came from ('' for the name), the name first. `parent` is the parent type an
+    entity type's line names."""
     kind, name = str(row["kind"]), str(row["name"])
-    aliases = tuple(str(a) for a in row.get("aliases") or ())
+    # A relation verb serves its relation's inverse and aliases, the seed's where it follows
+    # the seed, as the list does (`relations.inherited`); a row this build cannot parse, and
+    # any other kind, its stored aliases.
+    rel = relations.from_row(row) if kind == "relation_verb" else None
+    served = relations.inherited(rel) if rel is not None else None
+    aliases = (
+        served.aliases if served is not None else tuple(str(a) for a in row.get("aliases") or ())
+    )
     folds: dict[tuple[str, ...], str] = {}
     # vocabulary_fold.guarded over the folds made here: every spelling one common word
     guarded = True
@@ -192,9 +214,11 @@ def _entry(
         kind=kind,
         name=name,
         aliases=aliases,
-        description=shown_description(str(row.get("description") or "")),
+        description=shown_description(served_description(row)),
         usage_notes=str(row.get("usage_notes") or ""),
         transitive=bool(row.get("transitive")),
+        parent=parent if kind == "entity_type" else "",
+        inverse=served.inverse if served is not None else "",
         refs=refs,
         keys_text=frozenset("_".join(t) for t in folds),
         code_only=guarded,
@@ -242,6 +266,8 @@ def _ref(stored: str, state: Mapping[str, Any] | None, repo_names: Mapping[str, 
 def _chars(e: VocabEntry) -> int:
     return (
         len(e.name)
+        + len(e.parent)
+        + len(e.inverse)
         + sum(len(a) for a in e.aliases)
         + len(e.description)
         + len(e.usage_notes)

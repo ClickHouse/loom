@@ -26,7 +26,7 @@ from typing import Any, Literal, NoReturn
 from server.assistant.app.agent import RUN_ID
 from server.assistant.domain import limits
 from server.auth.jwt import AuthInfo
-from server.core import idempotency, leases, request_tail, shielded, write_deadline
+from server.core import idempotency, leases, request_tail, request_work, shielded, write_deadline
 from server.core.ch import query_step_tag
 from server.core.error_summary import error_summary
 from server.core.errors import AnswerAlreadyStartedError, ValidationError
@@ -89,6 +89,7 @@ async def claim(auth: AuthInfo, org: str, *, turn_key: str | None, run_id: str) 
         subject=auth.subject,
         operation=ASSISTANT_OP,
         pinned_user=pinned_user(auth),
+        acting_parties={},  # the client key above holds the acting party
         filed_under=org,
     )
     with query_step_tag("assistant.turn_key.claim"):
@@ -179,7 +180,11 @@ def _run_of(value: object) -> str:
 
 
 def _refuse(reason: Literal["running", "completed"], named: object) -> NoReturn:
+    """Refuse a repeat of the key's answer. Its ledger row keeps no argument
+    (`request_work.note_repeat_unknown`): the answer it repeats may have read a labelled
+    row, and the marker does not record whether it did."""
     metrics.record_duplicate_turn(reason)
+    request_work.note_repeat_unknown()
     raise AnswerAlreadyStartedError(reason=reason, run_id=_run_of(named))
 
 

@@ -190,7 +190,8 @@ def server():
 
 
 def memory():
-    call("memory.set", agent=AGENT, memory_key=KEY, value=FACT, tags=TAGS, session_id=SESSION)
+    fact = {"memory_key": KEY, "value": FACT, "tags": TAGS, "session_id": SESSION}
+    call("memory.set", agent=AGENT, wait_for_verdict=True, **fact)  # once a search finds it
     # A new session reads with no session_id: it sees what the last one wrote.
     hits = call(
         "memory.search", query="how many pear trees does the setup check orchard have", tags=TAGS

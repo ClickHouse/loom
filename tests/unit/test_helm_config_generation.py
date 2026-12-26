@@ -10,10 +10,10 @@ import subprocess
 
 import pytest
 
-from scripts.gates.helm_metadata_egress import CHART, REQUIRED, render, sets
+from scripts.gates.helm_metadata_egress import CHART, render, required, sets
 
 pytestmark = pytest.mark.skipif(
-    not shutil.which("helm"), reason="needs helm (the CI helm job runs it)"
+    not shutil.which("helm"), reason="needs helm (CI's unit runners carry it)"
 )
 
 
@@ -50,7 +50,7 @@ def test_the_revision_is_the_generation_only_where_the_operator_turns_it_on() ->
     ],
 )
 def test_the_setting_named_elsewhere_fails_the_render(elsewhere: tuple[str, ...]) -> None:
-    cmd = ["helm", "template", "loom", str(CHART), *sets(*REQUIRED, *elsewhere)]
+    cmd = ["helm", "template", "loom", str(CHART), *required(), *sets(*elsewhere)]
     done = subprocess.run(cmd, capture_output=True, text=True)
     assert done.returncode != 0
     assert "through configGeneration" in done.stderr

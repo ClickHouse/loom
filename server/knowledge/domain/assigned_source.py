@@ -19,7 +19,7 @@ import json
 import unicodedata
 from collections.abc import Callable, Collection, Iterable
 from dataclasses import replace
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 from uuid import UUID
 
 from pydantic import (
@@ -34,10 +34,13 @@ from pydantic import (
 from server.knowledge.domain.sources import (
     DEFAULT_IDENTITY_KIND,
     DISCOVER_ORG_WIDE,
+    GROUP_EVIDENCE,
     IDENTITY_KIND,
     IDENTITY_STREAM,
     NAMESPACE_ACCESS,
+    ORG_IDENTITY,
     READS_AS,
+    GroupEvidence,
     KnowledgeSource,
     WorkerSourceHistory,
     is_assigned,
@@ -60,6 +63,20 @@ MAX_ITEM_ID_BYTES = 2048  # not a setting: the assign op's wire contract
 MAX_ASSIGNED_DOCUMENTS = 200_000  # not a setting: where those reads stay in a turn's budget
 DEFAULT_MAX_DOCUMENTS = 2000  # not a setting: the assign op's wire contract
 _MAX_CONFIG_BYTES = 4096  # not a setting: bounds a stored assignment
+# The readers whose sources hold an owner's data: a table the owner keeps, read by the
+# worker, and documents the owner's own service sends on the worker turn protocol. Only
+# their sources take an owner webhook and the `derived` flag, kept on the source's card.
+TABLE_READER: Final = "table"
+PUSH_READER: Final = "push"
+OWNER_READERS: Final = (TABLE_READER, PUSH_READER)
+# The profile digest every push source is assigned with: the push contract has no spec
+# file, so its version stands for one. A worker that claims push turns lists it.
+PUSH_PROFILE_DIGEST: Final = hashlib.sha256(b"loom push contract 1").hexdigest()
+# The migration that adds a card's `owner_webhook` and `derived`, and before which no
+# webhook takes `source.erasure_notice` and no push source is assigned: an older build
+# would drop both columns on a card write, could not list such a webhook, and would read a
+# push source's incremental turn as a full listing once its last one is old.
+OWNER_WEBHOOK_MIGRATION: Final = 418
 
 
 # The start of every assigned source's addresses.
@@ -352,6 +369,18 @@ def assigned_config(config_json: str) -> AssignedSourceConfig:
         raise AssignedSourceRefused("assigned source unavailable") from None
 
 
+def holds_owner_data(source: KnowledgeSource) -> bool:
+    """Whether `source`, active or retired, is an assigned source of a reader whose copies
+    the owner keeps in its own system (`OWNER_READERS`)."""
+    history = source.worker_history
+    if history is None or not is_assigned(source):
+        return False
+    try:
+        return assigned_config(history.config_json).reader in OWNER_READERS
+    except AssignedSourceRefused:
+        return False
+
+
 def decode_assigned_source(
     source: KnowledgeSource,
 ) -> tuple[AssignedSourceConfig, tuple[AssignedItem, ...]]:
@@ -405,6 +434,8 @@ def encode_assigned_source(
     reads_as: dict[str, tuple[str, ...]] | None = None,
     identity_stream: bool = False,
     identity_kind: str = DEFAULT_IDENTITY_KIND,
+    org_identity: bool = False,
+    group_evidence: GroupEvidence | None = None,
 ) -> KnowledgeSource:
     """The registry row of an assignment whose copies `access` places, as the raw history
     columns `decode_assigned_source` reads back; AssignedSourceRefused when it would not
@@ -442,6 +473,8 @@ def encode_assigned_source(
         discover_org_wide=discover_org_wide,
         identity_stream=identity_stream,
         identity_kind=identity_kind,
+        org_identity=org_identity,
+        group_evidence=group_evidence or GroupEvidence(),
     )
     return with_reads_as(row, reads_as or {})
 
@@ -452,6 +485,8 @@ def with_options(
     discover_org_wide: bool | None = None,
     identity_stream: bool | None = None,
     identity_kind: str | None = None,
+    org_identity: bool | None = None,
+    group_evidence: GroupEvidence | None = None,
 ) -> KnowledgeSource:
     """The assigned row `row` with the options sent set, in their fields and in its stored
     options, which hold each key only when not its default, every other key kept as
@@ -461,12 +496,16 @@ def with_options(
         discover_org_wide=row.discover_org_wide if discover_org_wide is None else discover_org_wide,
         identity_stream=row.identity_stream if identity_stream is None else identity_stream,
         identity_kind=row.identity_kind if identity_kind is None else identity_kind,
+        org_identity=row.org_identity if org_identity is None else org_identity,
+        group_evidence=row.group_evidence if group_evidence is None else group_evidence,
     )
     kind = "" if row.identity_kind == DEFAULT_IDENTITY_KIND else row.identity_kind
     for key, value in (
         (DISCOVER_ORG_WIDE, row.discover_org_wide),
         (IDENTITY_STREAM, row.identity_stream),
         (IDENTITY_KIND, kind),
+        (ORG_IDENTITY, row.org_identity),
+        (GROUP_EVIDENCE, row.group_evidence.stored()),
     ):
         row = _with_option(row, key, value)
     return row
@@ -508,6 +547,7 @@ __all__ = [
     "decode_assigned_source",
     "default_bound_s",
     "encode_assigned_source",
+    "holds_owner_data",
     "is_copy_address",
     "outside_copies_sql",
     "stated_bound_s",

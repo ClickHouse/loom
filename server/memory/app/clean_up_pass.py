@@ -29,6 +29,7 @@ from server.core import org_registry
 from server.core.ch import get_client, sequential_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now, utc_now
 from server.core.leases import LeaseBusy, cluster_lease
+from server.core.shielded import finish_cleanup
 from server.identity.app import restricted_access
 from server.identity.domain.clean_up import CleanUpAuto, clean_up_auto_of
 from server.insights.app.audit import namespace_events
@@ -41,6 +42,7 @@ from server.memory.app.auto_resolution import (
     retired_entry,
     retirements_in,
 )
+from server.memory.app.expiry import FailedMirrors
 from server.memory.app.provenance import acting_as
 from server.memory.domain.clean_up import Group, reason_of, takeable
 from server.memory.domain.protection import MemoryProtectedError
@@ -146,13 +148,18 @@ async def _turn(org: str, namespace: str, groups: tuple[Group, ...], done: dict[
             reason=_REASONS[group],
         ):
             raise RuntimeError("the audit row was not written, so nothing was expired")
-        for head, why in taken:
-            try:
-                done["expired" if await _expire(head, why) else "moved"] += 1
-            except Exception as e:  # noqa: BLE001 — the rest of the recorded turn still expires
-                done["failed"] += 1
-                log.warning("memory_clean_up: %s was not expired: %s", head.memory_id, e)
-                pass_context.note_failure(e, "memory")
+        failed = FailedMirrors(f"worker.{WORKER}")
+        try:
+            for head, why in taken:
+                try:
+                    done["expired" if await _expire(head, why, failed) else "moved"] += 1
+                except Exception as e:  # noqa: BLE001 — the rest of the recorded turn still expires
+                    done["failed"] += 1
+                    log.warning("memory_clean_up: %s was not expired: %s", head.memory_id, e)
+                    pass_context.note_failure(e, "memory")
+        finally:
+            # Once for the group's expiries, to its end through a cancellation.
+            await finish_cleanup(failed.record(), name=f"worker.{WORKER}.mirror_failures")
         left -= len(taken)
     if found.unread:
         raise RuntimeError(f"the report could not read {' and '.join(found.unread)}")
@@ -177,9 +184,9 @@ async def _entered(org: str, namespace: str) -> tuple[set[str], int]:
     return {e.memory_id for e in entries}, DAILY_MAX - today
 
 
-async def _expire(head: MemoryRow, why: str) -> bool:
+async def _expire(head: MemoryRow, why: str, failed: FailedMirrors) -> bool:
     """Expire `head` now with the tag that keeps later passes off it; False when it changed
-    since it was read."""
+    since it was read. A failed search mirror goes to `failed`."""
     version = memory_repo.version_over(head)
     change: dict[str, Any] = {"tags": [*head.tags, CLEAN_UP_TAKEN], "expires_at": naive_utc_now()}
     row = memory_repo.build_memory_version_row(
@@ -189,5 +196,5 @@ async def _expire(head: MemoryRow, why: str) -> bool:
         await memory_repo.insert_versions_over_heads([row], [head], ch=get_client(), exact=True)
     except (AdmissionContendedError, MemoryProtectedError):
         return False
-    await apply.mirror(head, version=version, **change)
+    await apply.mirror(head, version=version, failed=failed, **change)
     return True

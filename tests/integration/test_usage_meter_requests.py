@@ -102,6 +102,7 @@ def _in_progress(org: str, client_key: str, send: Any) -> Any:
                 subject="test-suite",
                 operation="memory.set",
                 pinned_user="",
+                acting_parties={},
                 filed_under=org,
             ).key
             claim = await leases.take(f"idem:{key}", ttl_s=60, ch=ch, expect_free=True)

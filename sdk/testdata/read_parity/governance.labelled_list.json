@@ -1,0 +1,18 @@
+{
+  "op": "governance.labelled_list",
+  "request": {
+    "org": "acme",
+    "namespace": "team",
+    "view": "namespaces"
+  },
+  "answer": {
+    "view": "namespaces",
+    "namespaces": [],
+    "rows": [],
+    "counts": [],
+    "declared": [],
+    "external": [],
+    "next_cursor": null
+  },
+  "volatile": []
+}

@@ -533,7 +533,7 @@ describe("acting on an opened report", () => {
           vi.mocked(listCorrections).mockResolvedValue({
             items: [correction({ state: "closed", result: "awaiting_review", plan_state: "awaiting_review" })],
           }),
-        "Correction · Plan ready, Awaiting review",
+        "Correction · Awaiting review",
       ],
       [
         () => vi.mocked(listCorrections).mockRejectedValue(refused(503, "BACKEND_UNAVAILABLE", "the store is down")),
@@ -1098,29 +1098,44 @@ describe("resolving an opened report", () => {
   // Fails when the resolve does not name the served revision and the version on screen,
   // when the report or the list behind it is not read again exactly once, when nothing
   // says what happened, or when the keyboard is left on nothing once Resolve has left.
-  it("resolves with the served revision and reads the report and the list again", async () => {
-    const dialog = await openInTab();
-    await userEvent.click(button(dialog, "Resolve"));
-    const resolve = await resolveDialog();
-    await waitFor(() => expect(button(resolve, "Resolve")).not.toHaveAttribute("aria-disabled"));
-    expect(vi.mocked(getMemory).mock.calls.map((call) => call.slice(0, 2))).toEqual([
-      [{ ...SCOPE, agent: "support", user_id: "u-7", session_id: "s-1" }, "refund-window"],
-    ]);
-    vi.mocked(updateReport).mockImplementationOnce(async () => {
-      held["rep-1"] = { ...held["rep-1"], state: "resolved", version: 5, resolution_revision: SERVED };
-      return { report_id: "rep-1", state: "resolved", version: 5 };
-    });
-    await userEvent.click(button(resolve, "Resolve"));
-    await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report", SUITE_CASE]));
-    expect(screen.getAllByRole("dialog")).toEqual([dialog]);
-    expect(vi.mocked(updateReport).mock.calls).toEqual([
-      [SCOPE, "rep-1", { action: "resolve", resolution_revision: SERVED, expected_version: 4 }],
-    ]);
-    expect(vi.mocked(toast).mock.calls).toEqual([["Resolved", "ok"]]);
-    expect(getReport).toHaveBeenCalledTimes(2);
-    await waitFor(() => expect(reads()).toEqual({ queue: 2, names: 0 }));
-    await waitFor(() => expect(within(dialog).getByRole("group", { name: "Report actions" })).toHaveFocus());
-  });
+  it.each([
+    ["support", "u-7", "s-1"],
+    ["", "-", "-"],
+  ])(
+    "resolves the exact revision by %j and reads the report and the list again",
+    async (agent, user_id, session_id) => {
+      held["rep-1"] = report("rep-1", { target_agent: agent, target_user_id: user_id, target_session_id: session_id });
+      vi.mocked(getMemory).mockResolvedValue({
+        found: true,
+        version: Number(SERVED),
+        version_text: SERVED,
+        agent,
+        user_id,
+        session_id,
+      } as MemoryDetail);
+      const dialog = await openInTab();
+      await userEvent.click(button(dialog, "Resolve"));
+      const resolve = await resolveDialog();
+      await waitFor(() => expect(button(resolve, "Resolve")).not.toHaveAttribute("aria-disabled"));
+      expect(vi.mocked(getMemory).mock.calls.map((call) => call.slice(0, 2))).toEqual([
+        [{ ...SCOPE, agent, user_id, session_id }, "refund-window"],
+      ]);
+      vi.mocked(updateReport).mockImplementationOnce(async () => {
+        held["rep-1"] = { ...held["rep-1"], state: "resolved", version: 5, resolution_revision: SERVED };
+        return { report_id: "rep-1", state: "resolved", version: 5 };
+      });
+      await userEvent.click(button(resolve, "Resolve"));
+      await waitFor(() => expect(offered(dialog)).toEqual(["Reopen", "Link a related report", SUITE_CASE]));
+      expect(screen.getAllByRole("dialog")).toEqual([dialog]);
+      expect(vi.mocked(updateReport).mock.calls).toEqual([
+        [SCOPE, "rep-1", { action: "resolve", resolution_revision: SERVED, expected_version: 4 }],
+      ]);
+      expect(vi.mocked(toast).mock.calls).toEqual([["Resolved", "ok"]]);
+      expect(getReport).toHaveBeenCalledTimes(2);
+      await waitFor(() => expect(reads()).toEqual({ queue: 2, names: 0 }));
+      await waitFor(() => expect(within(dialog).getByRole("group", { name: "Report actions" })).toHaveFocus());
+    },
+  );
 
   // Fails when Cancel or Escape sends anything, reads the report again, closes the report
   // under the resolve dialog, or leaves the keyboard off the button that opened the dialog.
@@ -1262,5 +1277,7 @@ describe("resolving an opened report", () => {
     const resolve = await resolveDialog();
     await waitFor(() => expect(button(resolve, "Resolve")).not.toHaveAttribute("aria-disabled"));
     expect(await axeViolations(resolve)).toEqual([]);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(button(readable, "Resolve")).toHaveFocus());
   });
 });

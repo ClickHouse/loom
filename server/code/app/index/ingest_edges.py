@@ -38,6 +38,7 @@ from server.code.domain.extract.edges_treesitter import (
     Edge,
     HeaderDecls,
     collect_call_names,
+    dedupe_edges,
     extract_edges_and_misses,
 )
 from server.code.domain.extract.lane_units import LANE_UNIT_LANGS, lane_module
@@ -302,6 +303,7 @@ async def _derive_edges(
             lane_context,
             chains,
         )
+        parser_count = len(edges)
         if names.member_sites:
             edges.extend(await _python_read_edges(repo, org, ns, pf, names, lane_context))
         if pf.lang == "shell":
@@ -330,6 +332,9 @@ async def _derive_edges(
             edges.extend(await _java_heritage_edges(repo, org, ns, pf))
         if pf.lang in _LANE_INCLUDE_LANGS and pf.symbols:
             edges.extend(await _simple_lane_edges(repo, org, ns, pf))
+        # A reference such as <Label/> can share a key with Label() on this line.
+        if len(edges) > parser_count:
+            edges = await off_loop(dedupe_edges, edges)
         return edges, misses
 
     try:
@@ -607,13 +612,12 @@ async def _go_lane_context(
     name_table: dict[str, list[tuple[str, str, str]]],
 ) -> dict[str, Any] | None:
     """Which repository directory each import alias of a Go file names (through the module index),
-    and one keyed read of the rows the file's derivation may consult: the concrete methods an
-    interface declared here could be satisfied by, and the struct fields its receiver chains walk.
+    and one keyed read of the rows the file's derivation may consult (`candidate_method_keys`).
     None for any other language."""
     if pf.lang != "go":
         return None
     from server.code.domain.extract.go_implementors import (
-        candidate_method_ids,
+        candidate_method_keys,
         go_clauses_of,
         implementor_type_names,
         struct_embeds,
@@ -639,9 +643,10 @@ async def _go_lane_context(
             await repo.name_candidates(org, ns, type_names[:400]),
             "go",
         )
-    wanted_ids = candidate_method_ids(pf, name_table)
-    if wanted_ids:
-        rows = await repo.symbols_by_ids(org, ns, wanted_ids[:2000])
+    wanted = candidate_method_keys(pf, name_table)
+    if wanted:
+        # At most 500 keys a file, so one file's read stays bounded
+        rows = await repo.symbols_by_keys(org, ns, wanted[:500])
         lane_context["go_method_sigs"] = {
             str(r["symbol_id"]): str(r.get("signature") or "") for r in rows
         }

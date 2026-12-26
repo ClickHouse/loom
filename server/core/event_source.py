@@ -63,6 +63,13 @@ def event_source(db: str = "loom") -> str:
 
 ALL_EVENTS = event_source()
 
+# The `args` entry, valued "true", of a request's row whose arguments are withheld
+# (`request_work.args_withheld`, `ledger.emit_agent_event`): its call touched a labelled
+# row or repeats one that did, or it was refused before anything could tell. A history
+# policy leaf that compares arguments counts such rows in its window as calls it may ask
+# about (`policy_rules.compile_leaf`).
+ARGS_WITHHELD = "args_withheld"
+
 
 def not_egress_sql(column: str = "kind") -> str:
     """A WHERE term that leaves out the deployment's outbound host refusal rows (org '',

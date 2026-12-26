@@ -53,9 +53,10 @@ bind user `example-user` and session `example-session`. Their memory searches
 explicitly select that agent and namespace; knowledge searches select the bound
 namespace.
 
-Writes use the server's configured embedding provider. Indexing may still be
-pending when a search runs. `operations.rs` and `blocking.rs` print search results
-without requiring an immediate hit; `memory.rs` requires its saved key to appear.
+Writes use the server's configured embedding provider. The memory save in each of
+the three basic examples sends `wait_for_verdict`, so it answers once a search finds
+the memory. `operations.rs` and `blocking.rs` print search results without requiring
+an immediate hit; `memory.rs` requires its saved key to appear.
 
 ## renew_login.rs
 
@@ -240,10 +241,16 @@ cargo run --manifest-path sdk/rust/Cargo.toml --example agent_memory -- --help
 
 Set `LOOM_BASE_URL` and an appropriate token as above. `agent_memory`,
 `document_search` and `support_agent_memory` use `LOOM_ORG` (default `dev`).
-When `LOOM_NAMESPACE` is unset, they register a unique bench namespace and retain
-it as history. When it is set, it must already be registered and authorized.
+When `LOOM_NAMESPACE` is unset, they register a unique bench namespace with no
+owner and retain it as history. When it is set, it must already be registered
+and authorized.
 Use a fresh namespace for semantic scenarios to avoid unrelated results.
 The other four require explicit existing namespaces.
+`agent_memory` and `support_agent_memory` declare what the user said as content
+from outside Loom (an empty `labels`). A bot token whose earlier run read another
+namespace, such as an earlier run's bench namespace, is refused that declaration,
+with the namespace named: run each new namespace on a newly minted token, or set
+`LOOM_NAMESPACE` to the namespace the refusal names.
 
 Semantic search uses the server's embedder. `agent_memory` also needs the
 server's answer provider; writes can use other configured providers.

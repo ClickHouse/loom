@@ -40,6 +40,8 @@ def _grant(org: str, revoked: bool) -> dict[str, Any]:
         "role": "writer",
         "granted_by": "test",
         "revoked_at": datetime.now(UTC).replace(tzinfo=None) if revoked else None,
+        "expires_at": None,
+        "reason": "",
         "version": time.time_ns(),
         "status": "active",
     }

@@ -183,6 +183,32 @@ def test_a_profile_entry_may_state_its_field_profile(tmp_path, wrong) -> None:
     assert "cnry-7d1f" not in str(refused.value)
 
 
+@pytest.mark.parametrize(
+    "wrong",
+    [
+        {"modes": ["live", "snapshot"]},
+        {"modes": ["snapshot"]},
+        {"team_access": True},
+        {"person_authorization": True},
+        {"fields": {"keep": ["id"]}},
+        {"live_ops": "yes"},
+    ],
+)
+def test_a_live_profile_entry_serves_live_reads_alone(tmp_path, wrong) -> None:
+    """Fails when a profile entry marked `live_ops` loads with anything a document
+    source reads through: another mode, team access, a person's authorization or a
+    field profile."""
+    route = _person_route(tmp_path)
+    route["profiles"]["org"].append({"digest": "d" * 64, "modes": ["live"], "live_ops": True})
+    _provision(tmp_path, Ed25519PrivateKey.generate(), route)
+    (loaded,) = load_worker_routes(tmp_path / "routes.json")
+    assert [profile.live_ops for profile in loaded.profiles] == [False, False, True]
+    route["profiles"]["org"][2] |= wrong
+    _provision(tmp_path, Ed25519PrivateKey.generate(), route)
+    with pytest.raises(ValueError, match=r"profiles\.\[org\]\.2"):
+        load_worker_routes(tmp_path / "routes.json")
+
+
 def test_person_authorization_without_an_enrollment_verifier_is_refused(tmp_path) -> None:
     # The account a person authorizes is linked through the worker's enrollment.
     route = _person_route(tmp_path)

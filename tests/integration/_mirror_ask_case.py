@@ -76,6 +76,7 @@ class _Scenario:
                 "agent": "checked-ask",
                 "user_id": "source-owner",
                 "session_id": "ordinary-session",
+                "wait_for_verdict": True,
             },
         )
         # Both documents are embedded as the question, so the ask finds them.

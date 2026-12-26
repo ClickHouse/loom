@@ -196,6 +196,7 @@ describe("groupRows", () => {
       "1 older message removed",
     ]);
     expect(eventLabel("knowledge.document.rewritten")).toBe("Document rewritten");
+    expect(eventLabel("governance.declassified")).toBe("Declassified");
   });
 
   // Fails when an attribution opt-out's rewrites read as a speaker erasure that removed
@@ -268,6 +269,15 @@ describe("isPreview", () => {
     expect(isPreview(row("knowledge.legal_hold.place", { dry_run: true }))).toBe(true);
     expect(isPreview(row("knowledge.source.set_retention", { action: "preview" }))).toBe(true);
     expect(isPreview(row("knowledge.source.set_retention", { action: "set" }))).toBe(false);
+  });
+
+  // Fails when a registration that wrote nothing stays in the list while previews are hidden:
+  // a previewed change sent without the dry run's value holds `dry_run: false`.
+  it("is true for a registration that answered registered false, and for no other event type", () => {
+    expect(isPreview(row("namespace.register", { dry_run: false, registered: false, created: false }))).toBe(true);
+    expect(isPreview(row("namespace.register", { dry_run: false, registered: true, created: false }))).toBe(false);
+    expect(isPreview(row("namespace.register", { dry_run: false }))).toBe(false);
+    expect(isPreview(row("namespace.register_ontology", { registered: false }))).toBe(false);
   });
 
   it("keeps a preview newer than a removal out of the verdict", () => {

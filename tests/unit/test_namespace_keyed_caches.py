@@ -225,19 +225,21 @@ async def test_a_listing_of_more_repositories_than_the_status_cache_holds_comput
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Past the status cache's cap a listing computes each status once, not once for the
-    warm-up and again for its row."""
+    warm-up and again for its row, and the next listing computes the two the cap dropped:
+    its hits are read before a computation's put can drop them."""
     from server.code.api.models_repos import CodeReposInput
     from server.code.app import index_status
     from server.code.app import repos as listing
 
     entries = [repo_config(namespace=f"code-{i}", repo=f"acme/r{i}") for i in range(6)]
+    names = [c.namespace for c in entries]
     computed = _stub_listing_reads(monkeypatch, entries, {})
     monkeypatch.setattr(index_status._status_cache, "_maxsize", 4)
-    for _ in range(2):
+    for dropped in (names, names[:2]):
         computed.clear()
         rows = await listing._code_repo_rows(CodeReposInput(org="o"), None)
-        assert [r.namespace for r in rows] == [c.namespace for c in entries]
-        assert sorted(computed) == sorted(c.namespace for c in entries)
+        assert [r.namespace for r in rows] == names
+        assert sorted(computed) == dropped
 
 
 async def test_a_listing_row_shows_the_published_status_its_warm_up_read(

@@ -50,6 +50,7 @@ def _row(namespace: str, key: str, text: str, *, day: int = 1, **fields: Any) ->
         transcript=False,
         outside_scope=False,
         actor="human:lee",
+        source_class="asserted",
         version=1,
         tags=[],
     )
@@ -123,7 +124,7 @@ class _World:
             return rows[: kw.get("limit", 200)]
 
         async def _working_memory(input: Any) -> NS:
-            blocks = [NS(block_key="note", content=self.working_memory)]
+            blocks = [NS(block_key="note", content=self.working_memory, _row={"namespace": "n"})]
             return NS(blocks=blocks if self.working_memory else [])
 
         async def _profile(input: Any) -> NS:

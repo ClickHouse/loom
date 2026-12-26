@@ -233,8 +233,8 @@ def test_a_brief_fills_only_a_run_inside_the_callers_scope(monkeypatch: pytest.M
     assert [r["user_id"] for r in ch.inserted("agent_runs")] == ["u2"]
 
 
-@pytest.mark.parametrize("run_id", ["cur-1765000000", "curq-1765000001"])
-def test_a_brief_reads_and_fills_no_curator_row(
+@pytest.mark.parametrize("run_id", ["mcp-" + "0a" * 20, "cur-1765000000", "curq-1765000001"])
+def test_a_brief_reads_and_fills_no_run_under_an_id_the_server_reserves(
     monkeypatch: pytest.MonkeyPatch, run_id: str
 ) -> None:
     from server.tasks.app import run as h

@@ -9,9 +9,14 @@ import { useRestingOn } from "../../lib/useRestingOn";
 import { toast, toastError } from "../../components/Toast";
 import { ChoiceGroup } from "../../components/ui/ChoiceGroup";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
-import { ListTime } from "../../components/ui/ListTime";
 
 type Policy = "canonical" | "newest";
+
+/** Copies can be seconds apart. The date alone cannot explain the choice. */
+function WrittenAt({ time }: { time?: string | null }) {
+  const stamp = parseChTime(time)?.toISOString();
+  return stamp ? <time dateTime={stamp}>{stamp.replace("T", " ").replace(/(?:\.000)?Z$/, " UTC")}</time> : null;
+}
 
 function plan(group: MemoryDuplicateCluster, policy: Policy) {
   const original = {
@@ -83,6 +88,7 @@ export function DuplicateReview({
       return;
     }
     let done = 0;
+    let kept = 0;
     let firstError: unknown;
     const results = await inTurn(selected, 3, async ({ group, keep }) => {
       const now = current.get(group.canonical_id);
@@ -100,8 +106,9 @@ export function DuplicateReview({
         if (keep.memory_id !== group.canonical_id) {
           if (!mounted.current) return false;
           const result = await resolveMemoryDuplicate(scope, group, keep.memory_id, "keep_duplicate");
-          if (!result.canonical_tombstoned) return false;
-          if (mounted.current) setProgress(++done);
+          // It changed or was deleted meanwhile, and its pair has left the queue.
+          if (!result.canonical_tombstoned) kept++;
+          else if (mounted.current) setProgress(++done);
         }
         return true;
       } catch (e) {
@@ -113,8 +120,8 @@ export function DuplicateReview({
     const failed = results.filter((r) => !r).length;
     if (firstError) toastError("Couldn't resolve a duplicate", firstError);
     toast(
-      `${done} ${done === 1 ? "copy" : "copies"} deleted${failed ? ` · ${failed} ${failed === 1 ? "group" : "groups"} left for review` : ""}`,
-      failed ? "error" : "ok",
+      `${done} ${done === 1 ? "copy" : "copies"} deleted${failed ? ` · ${failed} ${failed === 1 ? "group" : "groups"} left for review` : ""}${kept ? ` · ${kept} changed or gone meanwhile` : ""}`,
+      failed || kept ? "error" : "ok",
     );
     setProgress(null);
     setPreview(null);
@@ -179,11 +186,10 @@ export function DuplicateReview({
                 }
               />
               <div className="min-w-0 break-all">
-                <strong>Keep {keep.memory_key}</strong> · {keep.agent}{" "}
-                {keep.created_at && <ListTime time={keep.created_at} quiet />}
+                <strong>Keep {keep.memory_key}</strong> · {keep.agent} <WrittenAt time={keep.created_at} />
                 {remove.map((m) => (
                   <div className="text-text-muted" key={m.memory_id}>
-                    Delete {m.memory_key} · {m.agent} {m.created_at && <ListTime time={m.created_at} quiet />}
+                    Delete {m.memory_key} · {m.agent} <WrittenAt time={m.created_at} />
                   </div>
                 ))}
               </div>

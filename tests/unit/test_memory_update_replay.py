@@ -135,6 +135,10 @@ async def test_a_committed_update_replays_in_its_own_answer_shape(
         "memory_id": _ID,
         "version": 120,
         "content_sha256": "a" * 64,
+        # the label columns of the journal's row: a plain row of `team`
+        "has_row": True,
+        "label_set_id": None,
+        "reach_removed": None,
     }
     conn = Mock(fetch=AsyncMock(return_value=[revision]))
     hit = await idempotency._committed_hit(

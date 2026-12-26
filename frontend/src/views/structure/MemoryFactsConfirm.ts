@@ -1,0 +1,35 @@
+import { setInherited, type OntologyEntry } from "../../api/structure";
+import { confirmAction } from "../../components/ConfirmDialog";
+import { toastError } from "../../components/Toast";
+import { docsText } from "../../lib/docsText";
+import { ApiError } from "../../lib/errors";
+import { isOpAbsent } from "../../lib/opAbsent";
+
+/**
+ * Whether the person confirms Use for memory facts on the seed relation `e`, asked with
+ * what a dry run says the change does: the spellings it starts reading as the relation, and
+ * how many stored facts each holds. A dry run refuses as the change would, so a refusal, a
+ * term changed since the list was read and a server without the op throw, for the caller to
+ * say as it says the change's own failure; any other failure is said here, and nothing is
+ * changed.
+ */
+export async function memoryFactsConfirmed(
+  scope: { org: string; namespace: string },
+  e: OntologyEntry,
+): Promise<boolean> {
+  const words = { name: e.name, namespace: scope.namespace };
+  let check;
+  try {
+    check = await setInherited(scope, e, "use_for_memory_facts", { dryRun: true });
+  } catch (err) {
+    if (isOpAbsent(err) || (err instanceof ApiError && (err.status === 409 || err.status === 422))) throw err;
+    toastError(docsText("ui.structure.memory_facts_check_failed", words), err);
+    return false;
+  }
+  // The consequence names each spelling the change starts reading, and from which end.
+  return confirmAction({
+    title: docsText("ui.structure.memory_facts_title", words),
+    message: check.consequence,
+    confirmLabel: docsText("ui.structure.inherited.use_for_memory_facts"),
+  });
+}

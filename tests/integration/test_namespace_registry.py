@@ -122,6 +122,12 @@ def test_the_owner_completing_the_registration_may_not_change_the_opt_out_list(
     r = call("namespace.register", {**owner, "attribution_opt_out_add": [person], "dry_run": True})
     assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[:300]
 
+    for word in ("required", "off"):
+        r = call("namespace.register", {**owner, "writer_proposals": word, "dry_run": True})
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTH_INSUFFICIENT", r.text[
+            :300
+        ]
+
     r = call("namespace.register", {**owner, "description": "plans"})
     assert r.status_code == 200, r.text[:300]
     assert call("namespace.get", {}).json()["description"] == "plans"
@@ -170,9 +176,10 @@ async def test_re_register_updates_metadata(control_plane_url: str, admin_tok_fo
         base_url=control_plane_url,
         api_key=admin_tok_for(ORG),
     ) as a:
-        await a.namespaces.register(owner_email="first@x.com", tags=["v1"])
-        await a.namespaces.register(owner_email="second@x.com", tags=["v2"])
+        first = await a.namespaces.register(owner_email="first@x.com", tags=["v1"])
+        again = await a.namespaces.register(owner_email="second@x.com", tags=["v2"])
         info = await a.namespaces.get()
+    assert (first["created"], again["created"]) == (True, False)
     assert info["owner_email"] == "second@x.com"
     assert "v2" in info["tags"]
     assert "v1" not in info["tags"]

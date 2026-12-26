@@ -11,7 +11,15 @@ import { Modal } from "../../components/ui/Modal";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import { focusViewHeading } from "../../lib/place";
-import { kindLabel, noItemWords, removalAsk, requesterOutcome, stateLabel, stateTone } from "../../lib/reportWords";
+import {
+  hasReportedWriter,
+  kindLabel,
+  noItemWords,
+  removalAsk,
+  requesterOutcome,
+  stateLabel,
+  stateTone,
+} from "../../lib/reportWords";
 import { REVISION_RUNS_RELEASE_BEHIND, RUNS_OF_REVISION } from "../../lib/runsWords";
 import { useStore } from "../../lib/state";
 import { versionTime } from "../../lib/versionTime";
@@ -324,7 +332,7 @@ function ReportBody({
 
   let item: ReactNode;
   if (noItem !== null) item = noItem;
-  else if (!isDocument && report.target_agent)
+  else if (hasReportedWriter(report))
     // The whole identity the server served, exactly: the row the report is about, and no
     // other holder of the key.
     item = (
@@ -445,15 +453,6 @@ function ReportBody({
       ) : changed ? (
         <Alert state="info" text="This item changed after the report was filed." />
       ) : null}
-      {/* One report's form is not another's: a report opened in this one's place starts with none. */}
-      <ReportActions
-        key={report.report_id}
-        org={org}
-        namespace={namespace}
-        report={report}
-        correctionOpen={correctionOpen}
-        onChanged={onChanged}
-      />
       {removal ? (
         // A request's note, which its requester may leave out.
         report.problem && (
@@ -478,6 +477,15 @@ function ReportBody({
           <p className={TEXT}>{report.suggested_correction}</p>
         </section>
       )}
+      {/* Opening a different report resets the action form. */}
+      <ReportActions
+        key={report.report_id}
+        org={org}
+        namespace={namespace}
+        report={report}
+        correctionOpen={correctionOpen}
+        onChanged={onChanged}
+      />
       {report.search && <ReportSearch search={report.search} namespace={namespace} />}
       {(evidence.length > 0 || !!report.run_id) && (
         <section className="space-y-1">

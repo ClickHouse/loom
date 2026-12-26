@@ -14,7 +14,7 @@ import json
 import time
 import uuid
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -65,6 +65,8 @@ def _grant(org: str, **kw: Any) -> dict[str, Any]:
         "granted_at": datetime.now(UTC).replace(tzinfo=None, microsecond=0),
         "granted_by": "user:bo@example.com",
         "revoked_at": None,
+        "expires_at": None,
+        "reason": "",
         "version": time.time_ns(),
         **kw,
     }
@@ -88,6 +90,21 @@ async def test_a_new_grant_widens_and_its_revocation_restricts(journal: Any) -> 
     (restrictive,) = await _records(journal, revoked)
     assert restrictive["effect"] == "restrictive"
     assert '"revoked_at"' in restrictive["body"] and '"status"' in restrictive["body"]
+
+
+async def test_an_expiry_brought_forward_restricts_and_one_lifted_widens(journal: Any) -> None:
+    org = unique_org("gov-expiry")
+    ends = datetime.now(UTC).replace(tzinfo=None, microsecond=0) + timedelta(days=7)
+    _request()
+    await grants_repo.insert_row(_grant(org, expires_at=ends))
+    sooner = _request()
+    await grants_repo.insert_row(_grant(org, expires_at=ends - timedelta(days=6)))
+    (restrictive,) = await _records(journal, sooner)
+    assert restrictive["effect"] == "restrictive" and '"expires_at"' in restrictive["body"]
+    lifted = _request()
+    await grants_repo.insert_row(_grant(org, reason="kept on"))
+    (widening,) = await _records(journal, lifted)
+    assert widening["effect"] == "widening" and '"expires_at"' in widening["body"]
 
 
 async def test_a_restrictive_record_lands_before_its_write(journal: Any) -> None:
@@ -121,6 +138,49 @@ async def test_an_everyone_viewer_grant_widens(journal: Any) -> None:
     await grants_repo.insert_row(_grant(org, subject="everyone", role="viewer"))
     (widening,) = await _records(journal, rid)
     assert widening["effect"] == "widening" and '"viewer"' in widening["body"]
+
+
+async def test_a_confirmed_public_grant_widens(journal: Any) -> None:
+    """The write a confirmed grant of a collection to `public` makes (`store_grant` with
+    `public_grant`, as `grants.create` calls it once the hash and the dry run's record
+    match) stores one active viewer row, with the expiry and reason it was sent, and
+    records one widening of it."""
+    from server.identity.api.models_grants import GrantsCreateInput
+    from server.identity.app.grants import Granted, store_grant
+    from server.identity.domain.grants import GrantState
+
+    org = unique_org("gov-public")
+    rid = _request()
+    ends = datetime.now(UTC).replace(microsecond=0) + timedelta(days=30)
+    asked = GrantsCreateInput(
+        org=org,
+        namespace="col-open",
+        subject="public",
+        role="viewer",
+        expires_at=ends,
+        reason="launch notes",
+    )
+    granted = await store_grant(asked, public_grant=True)
+    (widening,) = await _records(journal, rid)
+    assert (widening["kind"], widening["effect"], widening["namespace"]) == (
+        "namespace_grants",
+        "widening",
+        "col-open",
+    )
+    assert '"viewer"' in widening["body"]
+    # In UTC with no zone, as both stores answer it.
+    stored_end = ends.replace(tzinfo=None)
+    assert granted == Granted(granted.at, "public", [], stored_end)
+    assert await grants_repo.find_active_grant(org, "col-open", "public") == GrantState(
+        role="viewer",
+        granted_by="admin",  # no caller: auth is off in this process
+        status="active",
+        pending_role=None,
+        pending_since=None,
+        field_classes=(),
+        expires_at=stored_end,
+        reason="launch notes",
+    )
 
 
 async def test_a_large_group_change_is_paged_into_records_the_outbox_takes(journal: Any) -> None:
@@ -188,6 +248,50 @@ async def test_a_collection_moved_under_a_parent_fewer_reach_restricts(journal: 
     )
     (entry,) = json.loads(record["body"])["rows"]
     assert entry["fields"] == {"parent": {"old_parent": "wide", "new_parent": "narrow"}}
+
+
+async def test_a_move_under_a_public_collection_journals_no_reach_of_the_public(
+    journal: Any,
+) -> None:
+    """`docs`, granted to a person, moves under `open`, granted to the public alone, which
+    reads `open` and never a collection under it: no one's reach changes, so nothing is
+    recorded. Moved on under `wide`, granted to the public and to everyone, it records one
+    widening, and detached from `wide` one restrictive record."""
+    from server.identity.app import collections as collections_app
+    from server.identity.store import collections as collections_repo
+
+    org = unique_org("gov-move-public")
+    _request()
+    for namespace, subject, role in (
+        ("open", "public", "viewer"),
+        ("wide", "public", "viewer"),
+        ("wide", "everyone", "viewer"),
+        ("docs", "user:ada@example.com", "admin"),
+    ):
+        await grants_repo.insert_row(_grant(org, namespace=namespace, subject=subject, role=role))
+    for namespace in ("open", "wide", "docs"):
+        await collections_repo.write(
+            collections_repo.collection_row(org, namespace, parent="", owner="user:ada@example.com")
+        )
+
+    async def move(parent: str) -> list[tuple[str, str, str]]:
+        current = await collections_repo.fetch(org, "docs")
+        assert current is not None
+        row = collections_repo.collection_row(
+            org,
+            "docs",
+            parent=parent,
+            owner=current["owner"],
+            created_at=current["created_at"],
+            after=current["version"],
+        )
+        rid = _request()
+        await collections_repo.write(row, moved=await collections_app._moved(org, current, row))
+        return [(r["kind"], r["effect"], r["namespace"]) for r in await _records(journal, rid)]
+
+    assert await move("open") == []
+    assert await move("wide") == [("collections", "widening", "docs")]
+    assert await move("") == [("collections", "restrictive", "docs")]
 
 
 async def test_an_ordinary_change_writes_no_record(journal: Any) -> None:

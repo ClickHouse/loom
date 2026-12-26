@@ -23,6 +23,7 @@ from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import write as write_mod
 from server.memory.store import MemoryRow
+from tests.unit.memory_store import pair_read_from
 
 _NOW = datetime.now(UTC).replace(tzinfo=None)
 _ID = "51c3cdf5-7ea2-4b79-9d34-a6b5d7a9a2b2"
@@ -80,6 +81,8 @@ async def test_a_changed_value_over_a_pinned_row_is_a_409() -> None:
 
 @pytest.mark.asyncio
 async def test_a_dry_run_answers_rejected_instead_of_raising() -> None:
+    """Fails when the dry run raises, or answers without the detail of the 409 its write
+    raises, which a bulk entry written alone answers as that write's refusal."""
     restated, out = await _mw._guard_existing_row(
         _row(), _set("Release branches are cut on Fridays", dry_run=True), ""
     )
@@ -87,6 +90,9 @@ async def test_a_dry_run_answers_rejected_instead_of_raising() -> None:
     assert out is not None
     assert out.conflict_verdict == "rejected" and out.dry_run and out.noop
     assert out.version == 0 and out.memory_id == _ID
+    with pytest.raises(HTTPException) as e:
+        await _mw._guard_existing_row(_row(), _set("Release branches are cut on Fridays"), "")
+    assert out._refusal == e.value.detail
 
 
 @pytest.mark.asyncio
@@ -157,6 +163,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, existing: MemoryRow | None) -> _CH:
 
     monkeypatch.setattr("server.memory.store.get_by_key", _existing)
     monkeypatch.setattr("server.memory.store.get_by_key_for_write", _existing)
+    pair_read_from(monkeypatch, _existing)
     monkeypatch.setattr("server.memory.store.get_by_id", _existing)
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
     import server.memory.app.blacklist_guard as _bl

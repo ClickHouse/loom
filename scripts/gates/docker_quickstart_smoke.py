@@ -157,6 +157,49 @@ def offline_search(compose: list[str], root: Path) -> None:
         run(*offline, "down", "--remove-orphans")
 
 
+def table_rebuild_tool(compose: list[str]) -> None:
+    """The tool a boot's refusal names for a table with rows runs in the image, reading its
+    settings, the migrations directory and the table's target. Migration 165 declares the
+    rebuild of code_chunks, which a fresh stack's boot already put on its target layout."""
+    rebuild = subprocess.run(
+        [
+            *compose,
+            "exec",
+            "-T",
+            "loom",
+            "python",
+            "-P",
+            "-m",
+            "scripts.ops.table_rebuild",
+            "--table",
+            "code_chunks",
+            "--dry-run",
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    output = rebuild.stdout + rebuild.stderr
+    assert rebuild.returncode == 0, output
+    assert "already on the target layout" in rebuild.stdout, output
+    print("PASS the image runs the table rebuild tool a boot's refusal names")
+
+
+def operator_tools(compose: list[str]) -> None:
+    """The vector codec rebuild, which the migration runner's notes on plain vector tables
+    name, and the partition materializer, which the health checks name, start in the image:
+    `--help` imports each tool and the modules it reads."""
+    for module in ("scripts.ops.vector_codec_rebuild", "scripts.ops.materialize_partitions"):
+        tool = subprocess.run(
+            [*compose, "exec", "-T", "loom", "python", "-P", "-m", module, "--help"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert tool.returncode == 0 and "usage:" in tool.stdout, tool.stdout + tool.stderr
+    print("PASS the image runs the vector codec rebuild and the partition materializer")
+
+
 def latest_release() -> str:
     """The exact image `clickhouse/clickhouse-server:latest` names now."""
     script = ROOT / "dev" / "clickhouse_release.sh"
@@ -257,6 +300,8 @@ def smoke(
             health = request(base, "/v1/health")
             assert health["status"] == "ok", health
             assert not health.get("schema", {}).get("pending"), health
+            table_rebuild_tool(compose)
+            operator_tools(compose)
             with urllib.request.urlopen(base + "/", timeout=10) as response:
                 assert response.status == 200 and b"<html" in response.read()
             request(

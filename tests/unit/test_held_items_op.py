@@ -9,14 +9,17 @@ is stored while a replica runs a build whose purge would delete it."""
 from __future__ import annotations
 
 import base64
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
+from server.auth import reach
 from server.core import ch
 from server.core.cursor_envelope import pack
 from server.core.errors import (
+    AuthInsufficientError,
     BackendUnavailableError,
     CursorFiltersChangedError,
     CursorInvalidError,
@@ -25,20 +28,25 @@ from server.core.errors import (
     OverloadedError,
     ValidationError,
 )
+from server.core.field_classes import Declaration
+from server.core.hashing import sha256_text
 from server.knowledge.api.models_held import HELD_LIST_MAX, KnowledgeSourceHeldInput
 from server.knowledge.api.ops_held import knowledge_source_held
 from server.knowledge.app import held_items as app
 from server.knowledge.app import screening, writes
-from server.knowledge.domain import screen
+from server.knowledge.domain import screen, unfurl
 from server.knowledge.domain.source_controls import HELD_DECISIONS_MIGRATION
 from server.knowledge.store import document_purge
 from server.knowledge.store import held_items as store
 from server.knowledge.store.pg_documents import HeadMoved
 from server.operations.base import Role
+from tests.unit._field_class_world import parties_world, requests_with_another_party
 from tests.unit.held_items_world import PLACEHOLDER, URI, VALUE, World, head, row, source
+from tests.unit.principals import acting_as, principal
 
 # The gate itself, before the fixture opens it.
 REQUIRE_OPEN = screening.require_open
+AT = datetime(2026, 11, 1, 9, 30, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -237,6 +245,31 @@ async def test_a_release_stores_the_decision_then_restores_every_placeholder(wor
         "revision": 3,
     }
     assert world.events("metric") == ["released"]
+
+
+async def test_a_release_inside_a_quoted_page_keeps_every_page_quoted(world: World) -> None:
+    """Fails when the rewrite leaves the quoted pages to the carry of an edit with no map,
+    which drops the page the value is released in, and every page before it, so their
+    text reads as the item's own."""
+    held = row(1)
+    world.rows = {held["item_id"]: held}
+    first, second = "https://docs.example.com/a", "https://docs.example.com/b"
+    text, sections = unfurl.append(
+        "The runbooks:",
+        [(first, AT, f"Deploy with {PLACEHOLDER} today."), (second, AT, "Roll back by zone.")],
+        item_sha256="item",
+        skipped={},
+    )
+    stored = head(text).model_copy(update={"unfurl_json": sections.json(row_sha256="row")})
+    world.heads = {URI: stored}
+    await call(action="release", item_id=held["item_id"], confirm=held["item_id"])
+    body, kwargs = world.events("upsert")[0]
+    moved = kwargs["unfurled"]
+    assert [body.content[s.start : s.end] for s in moved.sections] == [
+        unfurl.quote_block(first, AT, f"Deploy with {VALUE} today."),
+        unfurl.quote_block(second, AT, "Roll back by zone."),
+    ]
+    assert moved.item_sha256 == "item" and moved.content_sha256 == sha256_text(body.content)
 
 
 async def test_a_releases_rewrite_screens_with_reads_that_see_its_decision(
@@ -486,3 +519,63 @@ async def test_before_every_replica_screens_the_op_refuses(
     detail = caught.value.to_detail()
     assert (detail["reason"], detail["retry_after_s"]) == ("rollout_incomplete", 30)
     assert world.events("listed") == []
+
+
+async def test_a_list_and_an_unconfirmed_release_or_purge_refuse_a_request_a_field_class_is_hidden_from(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the list, or a release or purge sent without its confirm, reads the
+    source or names a document for a request a field class of the namespace is hidden
+    from: an admin under an audience, an agent of a bot, a person whose call runs through
+    a bot, or a person or a bot on a call a trusted caller carries; or when a call with no
+    item id, a confirmed release, or the admin alone is refused for the class."""
+    title = "Call with ACME-7"
+    held = row(1, preview=f"{title} deploys with {PLACEHOLDER}")
+    item_id = held["item_id"]
+    world.rows = {item_id: held}
+    world.labels = {URI: {"revision": 2, "title": title}}
+    world.heads = {URI: head(f"{title} deploys with {PLACEHOLDER}")}
+    parties_world(
+        monkeypatch, [Declaration("docs", "customer", "customer_id", "facet:wiki/customer")]
+    )
+
+    alone = principal("admin", namespaces=("docs",), subject="ci", service_account=False)
+    with acting_as(alone):
+        world.pages = [[held]]
+        (listed,) = (await call()).items
+        assert (listed.title, listed.preview) == (title, held["preview"])
+        with pytest.raises(ValidationError) as unconfirmed:
+            await call(action="release", item_id=item_id)
+    detail = unconfirmed.value.to_detail()
+    assert (detail["code"], detail["document"]) == ("CONFIRM_REQUIRED", title)
+
+    requests = await requests_with_another_party(
+        monkeypatch, "knowledge.source.held", org="acme", namespace="docs"
+    )
+    sources_read: list[str] = []
+
+    async def source_or_404(org: str, namespace: str, name: str) -> Any:
+        sources_read.append(name)
+        return world.src
+
+    monkeypatch.setattr(app.source_ops, "_source_or_404", source_or_404)
+    for auth, bound in requests:
+        world.log.clear()
+        sources_read.clear()
+        with acting_as(auth), reach.bound(bound):
+            for body in (
+                {},
+                {"action": "release", "item_id": item_id},
+                {"action": "purge", "item_id": item_id, "confirm": "f" * 24},
+            ):
+                with pytest.raises(AuthInsufficientError) as refused:
+                    await call(**body)
+                assert refused.value.extra["reason"] == "field_class_not_granted"
+                assert "ACME-7" not in refused.value.message
+            # The refusal comes before the source is read and every read the world records.
+            assert sources_read == [] and world.log == []
+            with pytest.raises(ValidationError) as missing:
+                await call(action="release")
+            assert missing.value.to_detail()["reason"] == "item_id_missing"
+            out = await call(action="release", item_id=item_id, confirm=item_id)
+        assert out.state == "released"

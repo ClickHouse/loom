@@ -1849,16 +1849,18 @@ def test_a_configuration_sealed_under_the_key_managers_root_is_graded_once_it_un
 
 @pytest.fixture
 def copy_census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """The read `vector_copy` makes, stubbed: the counts the census answers (`counts`,
-    or an exception to raise), the model and connect keywords it was asked with, and
-    whether a cut read would stop in ClickHouse (`cut`). The environment's settings
-    serve until a test sets `served` (`_doctor_models_served`)."""
+    """The reads `vector_copy_state` makes, stubbed: whether the ledger records the
+    migration from which every copy is complete (`whole`), the (ready, total) the census
+    answers (`counts`, or an exception to raise), the model and connect keywords it was
+    asked with, and whether a cut read would stop in ClickHouse (`cut`). The environment's
+    settings serve until a test sets `served` (`_doctor_models_served`)."""
     from server.cli import doctor
     from server.core import ch as ch_module
-    from server.knowledge.app import vector_copy_backfill
+    from server.knowledge.app import vector_copy_state
 
     world: dict[str, Any] = {
-        "counts": {},
+        "whole": False,
+        "counts": (0, 0),
         "models": [],
         "connected": [],
         "cut": [],
@@ -1871,47 +1873,60 @@ def copy_census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     async def disconnect(*_a: Any) -> None:
         return None
 
-    async def census(model: str, **_k: Any) -> dict[str, int]:
+    async def copies_whole(**_k: Any) -> bool:
+        return bool(world["whole"])
+
+    async def census(model: str, **_k: Any) -> tuple[int, int]:
         world["models"].append(model)
         world["cut"].append(ch_module._stops_when_cut_var.get())
         if isinstance(world["counts"], BaseException):
             raise world["counts"]
-        return dict(world["counts"])
+        return world["counts"]
 
     monkeypatch.setattr(doctor, "connect_declared", connect)
     monkeypatch.setattr(doctor, "disconnect", disconnect)
     monkeypatch.setattr(ch_module, "get_client", lambda: object())
-    monkeypatch.setattr(vector_copy_backfill, "census", census)
+    monkeypatch.setattr(vector_copy_state, "copies_whole", copies_whole)
+    monkeypatch.setattr(vector_copy_state, "census", census)
     monkeypatch.setattr(doctor, "_doctor_models_served", lambda: world["served"])
     return world
 
 
-def test_the_vector_copy_line_warns_until_every_namespaces_copy_is_ready(
+def test_the_vector_copy_line_counts_the_ready_copies_before_the_upgrade(
     copy_census: dict[str, Any],
 ) -> None:
-    """Fails when a back-fill still running grades as a pass or a failure, when the line
-    is another count than the census's, when the read skips the deployment check, or
-    when a read the doctor's bound cuts runs on in ClickHouse."""
+    """Fails when a copy not yet complete before the upgrade's migration grades as other
+    than a pass that says the migration copies it, when the line is another count than the
+    census's, when the read skips the deployment check, when a read the doctor's bound
+    cuts runs on in ClickHouse, or when the line counts once the ledger records the
+    migration, from which every copy is complete."""
     from server.cli import doctor
     from server.settings import settings
 
-    copy_census["counts"] = {"waiting": 0, "queued": 0, "backfilling": 1, "ready": 2}
+    copy_census["counts"] = (2, 3)
     name, grade, detail = doctor._doctor_vector_copy_check(settings)
-    assert (name, grade) == ("vector_copy", doctor.WARN)
-    assert detail.startswith("2 of 3 namespaces ready (backfilling 1). ")
+    assert (name, grade, detail) == (
+        "vector_copy",
+        doctor.PASS,
+        "2 of 3 namespaces ready: the upgrade's migration copies the others first",
+    )
     assert copy_census["connected"][0]["check_authority"] is True
     assert copy_census["cut"] == [True]
-    copy_census["counts"] = {"waiting": 0, "queued": 0, "backfilling": 0, "ready": 3}
+    copy_census["counts"] = (3, 3)
     assert doctor._doctor_vector_copy_check(settings) == (
         "vector_copy",
         doctor.PASS,
         "3 of 3 namespaces ready",
     )
-    copy_census["counts"] = {}
+    copy_census["counts"] = (0, 0)
     assert doctor._doctor_vector_copy_check(settings)[:2] == ("vector_copy", doctor.PASS)
     copy_census["counts"] = RuntimeError("no answer")
     name, grade, detail = doctor._doctor_vector_copy_check(settings)
     assert (grade, detail) == (doctor.WARN, "not checked: RuntimeError")
+    copy_census["whole"], copy_census["models"] = True, []
+    name, grade, detail = doctor._doctor_vector_copy_check(settings)
+    assert (name, grade) == ("vector_copy", doctor.PASS) and detail.startswith("complete")
+    assert copy_census["models"] == []
 
 
 @_SERVED_KINDS
@@ -1929,7 +1944,7 @@ def test_the_vector_copy_line_counts_the_copies_of_the_embedder_that_serves(
     monkeypatch.setattr(settings, "embedding_model", "text-embedding-3-large")
     monkeypatch.setattr(settings, "embedding_provider", "")
     copy_census["served"] = _served_as(kind, "text-embedding-3-small", None)
-    copy_census["counts"] = {"waiting": 0, "queued": 0, "backfilling": 0, "ready": 3}
+    copy_census["counts"] = (3, 3)
 
     name, grade, detail = doctor._doctor_vector_copy_check(settings)
 

@@ -9,7 +9,8 @@ import logging
 from datetime import datetime
 from typing import Any
 
-from server.core import label_scope, pg
+from server.core import audit_label, label_scope, pg
+from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.app.restricted_access import reads_named_namespace
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -27,7 +28,7 @@ from server.memory.app import evidence_turns
 from server.memory.app.decision_trust import apply_page_trust
 from server.memory.app.provenance import writer_actor
 from server.memory.domain.delete_marks import trace_body
-from server.memory.domain.provenance import classify_trace
+from server.memory.domain.provenance import classify_trace, fenced_class
 from server.memory.store.reads import WILDCARD_KEY_ORDER
 from server.observability import audit as _audit
 from server.observability import degradations
@@ -138,15 +139,20 @@ async def _belief_links(
 
 
 # Its own function, so handle_memory_evidence stays under the function-length gate.
-async def _audit_sensitive_read(input: MemoryEvidenceInput, memory_id: str) -> None:
-    """The `memory.sensitive_read` audit row, noted as the "audited" budget shape."""
+async def _audit_sensitive_read(input: MemoryEvidenceInput, memory_id: str, row: Any) -> None:
+    """The `memory.sensitive_read` audit row of `row`, the memory read, with its label:
+    noted as the "audited" budget shape."""
     note_budget_shape("audited")
     await _audit.emit(
         "memory.sensitive_read",
         org=input.org,
         namespace=input.namespace,
         actor=writer_actor(input.agent),
-        subject={"memory_key": input.memory_key, "memory_id": memory_id},
+        subject={
+            "memory_key": input.memory_key,
+            "memory_id": memory_id,
+            **audit_label.subject_field(row),
+        },
     )
 
 
@@ -172,7 +178,8 @@ async def _key_head(
             params[column] = value
     hit = await ch.query_all(
         "SELECT toString(memory_id) AS mid, value, sensitivity, memory_type, agent, user_id, "
-        "session_id, source_resource_id FROM loom.memory FINAL "
+        "session_id, source_resource_id, source_class, input_namespaces, label_set_id, "
+        "reach_removed FROM loom.memory FINAL "
         f"WHERE org = {{o:String}} AND {in_label} AND memory_key = {{k:String}} "
         "AND tombstoned_at IS NULL"
         + axes
@@ -188,6 +195,38 @@ async def _key_head(
         "namespace": input.namespace,
         "memory_key": input.memory_key,
     }
+
+
+async def _source_memories(
+    ch: Any, input: MemoryEvidenceInput, src_ids: list[str], scope: ReadFilters
+) -> dict[str, dict[str, Any]]:
+    """The evidence of a derived row's links by id: a derived row (consolidation) cites the
+    memories it compressed, and their text is what a drift audit of the derived row
+    compares against, with each memory's class."""
+    if not src_ids:
+        return {}
+    src_params: dict[str, Any] = {"o": input.org, "ids": src_ids}
+    in_label = await label_scope.where(src_params, org=input.org, targets=[input.namespace])
+    src_rows = await ch.query_all(
+        "SELECT toString(memory_id) AS eid, memory_key, value, created_at AS observed_at, "
+        "source_class FROM loom.memory FINAL "
+        f"WHERE org = {{o:String}} AND {in_label} "
+        "AND memory_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL "
+        # a cited memory that is high is readable by key only
+        "AND sensitivity != 'high'" + scope_and(scope, src_params),
+        src_params,
+    )
+    out: dict[str, dict[str, Any]] = {}
+    for r in src_rows:
+        val = r.get("value")
+        text = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
+        out[str(r.get("eid"))] = {
+            "role": "memory",
+            "observed_at": r.get("observed_at"),
+            "content": f"[{r.get('memory_key', '')}] {text}",
+            "source_class": copied_class(fenced_class(str(r.get("source_class") or ""))),
+        }
+    return out
 
 
 async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOutput:
@@ -215,12 +254,14 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     trust_row: Any = row
     value: Any = row.value if row is not None else None
     sensitivity = row.sensitivity if row is not None else ""
+    source_class = row.source_class if row is not None else ""
     # Under the `*` agent, get_by_key already read the key with these axes.
     if row is None and input.agent != "*" and "*" in (input.session_id, input.user_id):
         hit = await _key_head(ch, input, scope)
         if hit is not None:
             memory_id, value, trust_row = hit["memory_id"], hit.get("value"), hit
             sensitivity = str(hit.get("sensitivity") or "")
+            source_class = str(hit.get("source_class") or "")
     if row is None and not memory_id:
         return MemoryEvidenceOutput(found=False)
     links = await _belief_links(ch, input, memory_id)
@@ -241,28 +282,7 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     ids = [str(link["eid"]) for link, sc in page if sc != "derived"]
     src_ids = [str(link["eid"]) for link, sc in page if sc == "derived"]
     ev_by_id = await evidence_turns.evidence_rows(ch, input, ids, scope)
-    if src_ids:
-        # A derived row (consolidation) cites the memories it compressed; the "evidence" is
-        # their text, which is what a drift audit of the derived row compares against.
-        src_params: dict[str, Any] = {"o": input.org, "ids": src_ids}
-        in_label = await label_scope.where(src_params, org=input.org, targets=[input.namespace])
-        src_rows = await ch.query_all(
-            "SELECT toString(memory_id) AS eid, memory_key, value, created_at AS observed_at "
-            "FROM loom.memory FINAL "
-            f"WHERE org = {{o:String}} AND {in_label} "
-            "AND memory_id IN {ids:Array(UUID)} AND tombstoned_at IS NULL "
-            # a cited memory that is high is readable by key only
-            "AND sensitivity != 'high'" + scope_and(scope, src_params),
-            src_params,
-        )
-        for r in src_rows:
-            val = r.get("value")
-            text = val if isinstance(val, str) else json.dumps(val, ensure_ascii=False)
-            ev_by_id[str(r.get("eid"))] = {
-                "role": "memory",
-                "observed_at": r.get("observed_at"),
-                "content": f"[{r.get('memory_key', '')}] {text}",
-            }
+    ev_by_id.update(await _source_memories(ch, input, src_ids, scope))
     items: list[Any] = []
     for link, sc in page:
         ev = ev_by_id.get(str(link["eid"]), {})
@@ -280,6 +300,8 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
                 char_start=cs,
                 char_end=ce,
                 span=span,
+                # A derived item's source memory's copied class; a turn names none.
+                source_class=str(ev.get("source_class") or ""),
                 **evidence_turns.item_fields(ev),
             )
         )
@@ -290,12 +312,13 @@ async def handle_memory_evidence(input: MemoryEvidenceInput) -> MemoryEvidenceOu
     if sensitivity == "high":
         # A key read of a 'high' row is audited, as memory.get audits it,
         # once the answer is built.
-        await _audit_sensitive_read(input, memory_id)
+        await _audit_sensitive_read(input, memory_id, trust_row)
     out = MemoryEvidenceOutput(
         found=True,
         memory_key=input.memory_key,
         memory_id=memory_id,
         value=text[:2000],
+        source_class=copied_class(fenced_class(source_class)),
         items=items,
         truncated=n_links > len(page),
         cited=counts["cited"],
@@ -325,11 +348,14 @@ async def _live_thread(
             return False, ""
         if pg.enabled():
             return True, await thread_heads.head_title(input.org, input.namespace, thread_id)
+        params: dict[str, Any] = {"o": input.org, "t": thread_id}
+        # A title carries the removals of the turns it was written from.
+        names = await label_scope.where(params, org=input.org, targets=[input.namespace])
         tt = await _get_client().query_one(
             "SELECT title FROM loom.conversation_threads FINAL "
-            "WHERE org = {o:String} AND namespace = {n:String} "
+            f"WHERE org = {{o:String}} AND {names} "
             "AND thread_id = {t:String} AND tombstoned_at IS NULL LIMIT 1",
-            {"o": input.org, "n": input.namespace, "t": thread_id},
+            params,
         )
     except Exception as e:  # noqa: BLE001 — a thread link is a hint; the rest of the answer is served
         log.warning("memory.provenance: thread unread: %s: %s", type(e).__name__, e)
@@ -424,7 +450,7 @@ async def handle_memory_provenance(
         run_id=getattr(row, "run_id", "") or "",
         written_at=str(getattr(row, "created_at", "") or ""),
         actor=getattr(row, "actor", "") or "",
-        source_class=getattr(row, "source_class", "") or "",
+        source_class=fenced_class(getattr(row, "source_class", "") or ""),
         copied_from_namespace=copied_from if copy_named else "",
         copied_from_memory_id=copied_id if copy_named else "",
         copied_from_key=copied_key,

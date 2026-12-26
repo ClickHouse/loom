@@ -169,6 +169,41 @@ describe("DuplicatesPanel", () => {
     ]);
   });
 
+  it("shows the first write times when copies arrive seconds apart", async () => {
+    const group = {
+      ...datedGroup,
+      canonical_created_at: "2026-01-01 10:45:01",
+      duplicates: [
+        { ...datedGroup.duplicates[0], created_at: "2026-01-01 10:45:03.500" },
+        { ...datedGroup.duplicates[1], created_at: "2026-01-01 10:45:03" },
+      ],
+    };
+    vi.mocked(api.listMemoryDuplicates).mockResolvedValueOnce({ clusters: [group] });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
+    expect(screen.getByText("Keep latest")).toBeVisible();
+    expect(screen.getByText("2026-01-01 10:45:03.500 UTC")).toBeVisible();
+    expect(screen.getByText("2026-01-01 10:45:03 UTC")).toBeVisible();
+    expect(screen.getByText("2026-01-01 10:45:01 UTC")).toBeVisible();
+    expect(api.resolveMemoryDuplicate).not.toHaveBeenCalled();
+  });
+
+  // Fails if an original the server kept, for it changed meanwhile, counts as a deleted copy.
+  it("counts an original that changed meanwhile apart from the deleted copies", async () => {
+    vi.mocked(api.listMemoryDuplicates)
+      .mockResolvedValueOnce({ clusters: [datedGroup] })
+      .mockResolvedValueOnce({ clusters: [datedGroup] });
+    vi.mocked(api.resolveMemoryDuplicate)
+      .mockResolvedValueOnce({ canonical_tombstoned: false, duplicate_tombstoned: true })
+      .mockResolvedValueOnce({ canonical_tombstoned: false, duplicate_tombstoned: false });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Review all duplicate memories" }));
+    await userEvent.click(screen.getByRole("radio", { name: "Keep newest in each group" }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete 2 copies" }));
+    await waitFor(() => expect(toast).toHaveBeenCalledWith("1 copy deleted · 1 changed or gone meanwhile", "error"));
+  });
+
   it("stops before deleting the original when a sibling cannot be removed", async () => {
     vi.mocked(api.listMemoryDuplicates)
       .mockResolvedValueOnce({ clusters: [datedGroup] })
@@ -397,6 +432,21 @@ describe("DuplicatesPanel", () => {
     await waitFor(() =>
       expect(api.resolveMemoryDuplicate).toHaveBeenCalledWith(scope, expect.anything(), "d1", "keep_canonical"),
     );
+  });
+
+  // Fails if the page says a memory was deleted that the server kept.
+  it("says so when the original it was to delete changed meanwhile and stays", async () => {
+    vi.mocked(api.resolveMemoryDuplicate).mockResolvedValueOnce({
+      canonical_tombstoned: false,
+      duplicate_tombstoned: false,
+    });
+    render(<DuplicatesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Actions for user_city" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Keep this one, delete home_city" }));
+    await waitFor(() =>
+      expect(toast).toHaveBeenCalledWith("home_city changed or was deleted meanwhile; this did not delete it", "error"),
+    );
+    expect(toast).not.toHaveBeenCalledWith("Resolved", "ok");
   });
 
   it("the delete confirm says how many memories rest on the memory it deletes", async () => {

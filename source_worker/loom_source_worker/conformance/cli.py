@@ -26,7 +26,8 @@ its fixtures after the words, as a `link_pattern` line, and with `--json` as a t
 Exit 0 when every claimed word is proven and a declared link pattern passed, a mapping
 with no block included, since it claims none; 1 when one failed; 2 for a usage error, a
 spec that cannot be read or is refused, a profile with no `conformance` block, or a
-mapping with a feature this worker does not run.
+mapping with an HTTP request, which a host's channel does not send: its profile is
+qualified instead.
 
 `--mcp-conformance DIR` runs the read-only scenarios of the MCP conformance suite
 installed in DIR (`npm ci` in `source_worker/conformance-suite/`, which needs node)
@@ -56,10 +57,10 @@ from .._syntax import escaped_for_terminal
 from ..host_backend import READER, HostBackend
 from ..mapping import digest
 from ..mapping_budget import MAX_SPEC_BYTES
-from ..mapping_read import unsupported
+from ..mapping_read import transport
 from ..service_backend import PROFILE_BYTES, ServiceBackend
 from ..spec_check import Finding
-from ..sync import upload
+from ..sync import text_put
 from ..sync_binding import SyncBinding
 from ..sync_types import Profiled, ReaderError, SyncDocument
 from .fake_upstream import NO_FAULTS, FixtureMiss
@@ -167,9 +168,11 @@ def _passed(result: CapabilityResult) -> bool:
     return result.declared_proven() and (check is None or check.outcome == "passed")
 
 
-def _binding(args: argparse.Namespace, reader: str, spec_digest: str) -> SyncBinding:
+def _binding(
+    args: argparse.Namespace, reader: str, spec_digest: str, *, mirrored: bool = False
+) -> SyncBinding:
     """A turn's binding names its source; one qualified here names only the namespace
-    and item its assignment will."""
+    and item its assignment will, and whether that assignment is `mirrored`."""
     return SyncBinding(
         org="",
         namespace=args.namespace,
@@ -182,6 +185,7 @@ def _binding(args: argparse.Namespace, reader: str, spec_digest: str) -> SyncBin
         selection="listed",
         changed_since=False,
         items=(args.item,) if args.item else (),
+        access="mirrored" if mirrored else "namespace",
     )
 
 
@@ -237,7 +241,7 @@ def _shown(document: SyncDocument) -> list[str]:
     """The put's title, link, tags and text, as the worker sends them, each control
     character and half of a surrogate pair escaped: the values are the upstream's,
     printed to a terminal."""
-    sent = upload(document, with_access=False, with_dates=False)
+    sent = text_put(document, with_access=False, with_dates=False)
     lines = [f"  title: {sent['title']}"]
     if sent["source_link"]:
         lines.append(f"  link: {sent['source_link']}")
@@ -317,7 +321,10 @@ async def _profile_report(args: argparse.Namespace, stage: Stage) -> _Report | l
         return findings
     backend = ServiceBackend([profile])
     try:
-        subject = backend.qualification_plan(_binding(args, profile.reader, profile.digest))
+        # A table whose rows carry their own access lists is assigned mirrored.
+        mirrored = profile.config.get("access") == "per_document"
+        binding = _binding(args, profile.reader, profile.digest, mirrored=mirrored)
+        subject = backend.qualification_plan(binding)
         if subject is None:
             return "the profile holds no conformance block"
         return await _report(subject, stage, leaving=stage == "offline" and not args.json)
@@ -344,8 +351,8 @@ async def _mapping_report(
     mapping, findings = spec_check.check_mapping(raw)
     if mapping is None:
         return findings
-    if missing := unsupported(mapping):
-        return f"this worker does not run {', '.join(missing)}"
+    if transport(mapping) != "tool":
+        return "a mapping with an HTTP request is qualified through its profile"
     spec_digest = digest(mapping)
     backend = HostBackend(
         _offline,

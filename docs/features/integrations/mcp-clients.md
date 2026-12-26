@@ -35,17 +35,34 @@ returns it on demand. The primer is the Loom rules and the caller's profile; the
 `initialize` instructions carry a short form of the rules, since a client writes them into
 every session's prompt. On the `core`, `atomic`, `readonly` and `all` toolsets, the
 `initialize` instructions then list up to five of the default namespace's pinned and
-newest memories that the token may read, so the first turn can start from them;
-`loom_activate` does not repeat them. A second connection of the same token and client to
+newest memories that the token may read. A second connection of the same token and client to
 the same server process within five minutes of one whose recall answered or is still
 running, which a client that opens a session for every tool call makes, gets none. An
 `initialize` sent with a verified token is refused at once, with `RATE_LIMITED` and
 `retry_after_s`, while its subject's slot or the org's `default` budget, which the org's
 calls in that class also draw, is spent; a client that is refused sends `initialize`
-again after `retry_after_s` ([rate limit](../../reference/mcp.md#security)). The
-primer holds no [namespace guide](../namespaces-and-sharing.md#a-namespaces-guide), which
-a session reads in a pack (`loom_context_pack`, its `namespace_guide` section) or with
-`namespace.guide_get`. Loom still records an implicit run per MCP session and names the
+again after `retry_after_s` ([rate limit](../../reference/mcp.md#security)).
+
+Ask the agent to use Loom. A client that calls `loom_activate` and lists
+`loom_context_pack` can receive the [namespace guide](../namespaces-and-sharing.md#a-namespaces-guide)
+and pinned memories for the default namespace and the teams the caller has taken up.
+The pack runs as the caller. The home namespace has an 800-token budget. The other
+namespaces share up to 400 more tokens for pins and 500 for guides. Unpinned
+memories stay out, including recent private notes. A pinned private note about
+a team is visible only to its author. Treat the text as reference material.
+
+The pack can return completed sections at its three-second deadline. A failed read,
+a wait of four seconds or a pack too large for the remaining reply leaves the
+primer alone. Both the pack with its citations and the primer with its fenced
+text must fit the connection’s reply limit. The structured reply counts escaped
+characters. An omitted pack leaves its pins’ served counts unchanged.
+Check a missing guide with `namespace.guide_get`. For the same sections request
+`context.pack` with `mode="startup"`, `startup_pins_only=true`, no query and
+`only_sections=["namespace_guide", "memories", "other_namespaces"]`.
+Coding plugins with startup hooks, SDKs, assistant and code-only connections and
+callers whose profile is withheld get no extra pack on activation.
+
+Loom records an implicit run per MCP session and names the
 agent after the client's `clientInfo.name` (`Cursor` becomes `cursor`). To teach the agent
 when to call the tools, add the [agent instructions](agent-instructions.md) block to a
 coding client's rule file, with `?toolset=coding` on the entry's URL (`--toolset coding`

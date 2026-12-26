@@ -30,8 +30,9 @@ from server.knowledge.store.document_facets import MirrorGroup
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_facet_mirror_admission import MIRROR, _group, _Plan
 
-# The label condition and the withheld copy of a search's scope (`_scoped`).
-_LABEL = "label_admits(namespace, {ls_test:Array(String)})"
+# A lapsed removal entry the reader does not hold, which the rows of every target of a
+# search's scope may carry, and the withheld copy of that scope (`_scoped`).
+_UNHELD = "finance#0:default_label"
 _HELD = ("eng", "s" * 36)
 
 
@@ -103,17 +104,32 @@ async def test_the_count_set_binds_no_ranking_input(monkeypatch: pytest.MonkeyPa
     assert (got.mirrors, got.partial) == ((), None)
 
 
-def _scoped(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A search's scope with the label condition `_LABEL` and the withheld copy `_HELD`."""
+def _scope(targets: tuple[str, ...]) -> label_scope.LabelScope:
+    """The label scope of a search over `targets`: every target leaves out `_UNHELD`."""
+    return label_scope.LabelScope(targets=targets, unheld={t: (_UNHELD,) for t in targets})
 
-    async def labelled(params: dict[str, Any], *, org: str, targets: Any, **_: Any) -> str:
-        params["ls_test"] = list(targets)
-        return _LABEL
+
+def _label(*targets: str) -> tuple[str, dict[str, Any]]:
+    """The label condition of `_scope` over `targets`, and the values it binds. It tests
+    the removal entry, so a read under the plain namespace filter holds no such term."""
+    bound: dict[str, Any] = {}
+    condition = label_scope.namespaces_sql(_scope(tuple(sorted(targets))), bound)
+    assert "NOT hasAny(reach_removed, {ls_u0:Array(String)})" in condition
+    assert bound["ls_u0"] == [_UNHELD]
+    return condition, bound
+
+
+def _scoped(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A search's scope with the label scope `_scope` and the withheld copy `_HELD`."""
+
+    async def load(org: str, targets: tuple[str, ...] | None) -> label_scope.LabelScope:
+        assert org == "acme" and targets is not None
+        return _scope(targets)
 
     async def withheld(org: str, namespaces: Any, **_: Any) -> copy_freshness.Withheld:
         return copy_freshness.Withheld(pairs=frozenset({_HELD}))
 
-    monkeypatch.setattr(label_scope, "where", labelled)
+    monkeypatch.setattr(label_scope, "_loader", load)
     monkeypatch.setattr(copy_freshness, "withheld", withheld)
 
 
@@ -133,7 +149,9 @@ async def test_the_counts_presence_and_facets_dataset_statements_read_under_the_
     _scoped(monkeypatch)
     cs = await facet_reads.count_set(_query(), None)
     held = _held(cs.where)
-    assert _LABEL in cs.where and len(held) == 1 and held[0].startswith("NOT (")
+    label, bound = _label("eng", "ops")
+    assert label in cs.where and {k: cs.params[k] for k in bound} == bound
+    assert len(held) == 1 and held[0].startswith("NOT (")
     assert cs.params["wh_pairs"] == [_HELD]
     await document_facets.counts(cs.where, cs.params, fields=["component"], values=5, mirrors=False)
     await document_facets.presence(
@@ -166,19 +184,24 @@ async def test_an_admitted_mirror_keeps_the_scope_terms_beside_its_admission(
     the admission adds the mirror's copies, never the rows the scope leaves out."""
     RecordingCH(strict=False).install(monkeypatch)
     _scoped(monkeypatch)
-    read: list[list[str]] = []
+    read: list[tuple[list[str], dict[str, Any]]] = []
 
-    async def mirror_groups(where: list[str], params: Any, **_: Any) -> list[MirrorGroup]:
-        read.append(list(where))
+    async def mirror_groups(
+        where: list[str], params: dict[str, Any], **_: Any
+    ) -> list[MirrorGroup]:
+        read.append((list(where), dict(params)))
         return [_group("s1", 1)]
 
     monkeypatch.setattr(document_facets, "mirror_groups", mirror_groups)
     plan = _Plan(admitted={'{"emails":["1"]}'})
     cs = await facet_reads.count_set(_query(), plan)  # type: ignore[arg-type]
     assert cs.mirrors == (MIRROR,) and cs.params["admitted"] == [(MIRROR, "s1", 1)]
-    (groups_where,) = read
-    assert _LABEL in groups_where
-    assert _LABEL in cs.where and len(_held(cs.where)) == 1
+    ((groups_where, groups_params),) = read
+    label, bound = _label(MIRROR)
+    assert label in groups_where and {k: groups_params[k] for k in bound} == bound
+    label, bound = _label("eng", "ops", MIRROR)
+    assert label in cs.where and {k: cs.params[k] for k in bound} == bound
+    assert len(_held(cs.where)) == 1
     assert document_facets.admission_sql() in cs.where
 
 

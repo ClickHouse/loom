@@ -609,9 +609,14 @@ _ECHO_SITES: dict[str, str] = {
     "transport/arg_feedback.py::feedback": "reads what `_walk_guesses` kept",
     "transport/gates.py::with_single_user_identity": "HTTP calls it after `_checked_body`",
     "transport/http.py::_validate_payload": "a dict body passed `_checked_body`; another reads none",
+    "transport/http.py::_handled_within_budget": "reads them only in `added`, below",
+    "transport/http.py::added": "measures a served call's notes; its body passed `_checked_body`",
     "transport/lean_results.py::_with_ignored_args": "a served call passed the check",
     "transport/mcp_outcome.py::_search_answer": "a served call passed the check",
+    "transport/mcp_outcome.py::reply_adds": "a served call passed the check",
     "knowledge/app/composites.py::_unread": "names a part's keys only when `names_fit` holds",
+    "memory/api/models_webhook.py::_filter_in_events": "names the key through `quoted_name`, "
+    "which checks `names_fit`",
     "operations/arguments.py::unread_paths": "names none; its caller is `_unread` above",
 }
 _ECHO_CALLS = frozenset(

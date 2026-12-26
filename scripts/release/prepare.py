@@ -273,12 +273,15 @@ def _version_of(tag: str) -> str:
 UNRELEASED = frozenset({"v1.4.0"})
 
 
+def released_final(tag: str) -> bool:
+    """`tag` is a final release that published: no candidate, and not UNRELEASED."""
+    return bool(FINAL.fullmatch(_version_of(tag))) and tag not in UNRELEASED
+
+
 def previous_release(version: str, root: Path = ROOT) -> str:
     """The highest final v* tag below `version` that was released (not UNRELEASED)."""
     listed = _git(root, "tag", "--list", "v*")
-    finals = [
-        t for t in listed.stdout.split() if FINAL.fullmatch(_version_of(t)) and t not in UNRELEASED
-    ]
+    finals = [t for t in listed.stdout.split() if released_final(t)]
     older = [t for t in finals if parse(_version_of(t)) < parse(version)]
     if not older:
         raise ValueError(f"no final release tag below {version} (are the tags fetched?)")

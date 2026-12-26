@@ -84,7 +84,9 @@ def _head(
     )
 
 
-def _passage(now: datetime, version: int, revision: int) -> dict[str, Any]:
+def _passage(
+    now: datetime, version: int, revision: int, source_class: str = "asserted"
+) -> dict[str, Any]:
     return {
         "chunk_idx": 0,
         "content": "text",
@@ -94,6 +96,7 @@ def _passage(now: datetime, version: int, revision: int) -> dict[str, Any]:
         "user_id": "-",
         "hidden_reason": "",
         "hidden": 0,
+        "source_class": source_class,
     }
 
 
@@ -174,6 +177,35 @@ async def test_a_read_by_revision_answers_todays_description(
     block = got.history_coverage
     assert block is not None and block.todays == ["access"]
     assert "title" not in str(block.kinds[0].reason) and "title" not in block.summary.lower()
+
+
+async def test_an_earlier_revision_names_the_class_its_passages_were_written_with(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read of an earlier revision, answered as its passages, labels them with
+    the class the head row holds now rather than the class they were written with."""
+    _revisions(now, monkeypatch, 60.0, source_class="imported")
+    stamp = _stamp(now, 60.0)
+    written = AsyncMock(return_value=[_passage(now, stamp, 1, source_class="derived")])
+    monkeypatch.setattr(past_store, "passages_of_revision", written)
+    whole, passages = await _by_revision(2), await _by_revision(1)
+    assert (whole.as_recorded, whole.source_class) == ("exact", "imported")
+    assert (passages.as_recorded, passages.source_class) == ("identified", "derived")
+    assert passages.model_dump()["_meta"]["ifc"]["source_class"] == "derived"
+
+
+@pytest.mark.parametrize("stored", ["", "mirrored"])
+async def test_an_earlier_revision_whose_passages_name_no_class_is_read_as_copied(
+    now: datetime, monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """Fails when an earlier revision whose passages store no class, or one Loom does not
+    know, names the stored class as it is, so the MCP fence does not reach its passages."""
+    _revisions(now, monkeypatch, 60.0, source_class="asserted")
+    written = AsyncMock(return_value=[_passage(now, _stamp(now, 60.0), 1, source_class=stored)])
+    monkeypatch.setattr(past_store, "passages_of_revision", written)
+    passages = await _by_revision(1)
+    assert (passages.as_recorded, passages.source_class) == ("identified", "imported")
+    assert passages.model_dump()["_meta"]["ifc"]["source_class"] == "imported"
 
 
 async def test_a_read_that_finds_no_passages_names_only_access_as_todays(
@@ -468,6 +500,27 @@ async def test_a_search_with_nothing_under_another_model_reads_no_more(
     out = await world.run()
     assert _block(out) == ([], "complete from 1970-01-01.")
     assert len(world.asked) == 1 and (world.judged, world.heads_read) == ([], [])
+
+
+async def test_a_search_names_how_its_vector_leg_ranked_the_namespace(
+    now: datetime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a search at a past time answers without the reason its vector leg did
+    not read the namespace's graph."""
+    from server.knowledge.app import vector_index_read
+
+    world = _Search(monkeypatch, now)
+
+    async def ranked(*_: Any) -> list[ChunkHit]:
+        leg = vector_index_read.LegPlan(NS, "exact", "version_resolved")
+        vector_index_read.record(vector_index_read.Plan((leg,)))
+        return []
+
+    monkeypatch.setattr(past_time, "_ranked_at", ranked)
+    out = await world.run()
+
+    assert out.vector_methods == ["brute_force"]
+    assert [(s.namespace, s.reason) for s in out.vector_index_skipped] == [(NS, "version_resolved")]
 
 
 async def test_a_search_block_names_no_description(
@@ -944,6 +997,12 @@ async def test_a_search_at_a_past_time_names_what_ranked_its_lexical_leg(
     monkeypatch.setattr(
         lexical_leg.source_candidates, "chunks_at", AsyncMock(return_value=tied[:2])
     )
+    # The rows' distances, which their copy rows hold.
+    distances = {
+        (r["namespace"], r["source_uri"], r["chunk_idx"], r["doc_version"]): r["distance"]
+        for r in tied
+    }
+    monkeypatch.setattr(lexical_leg.copy_repo, "distances", AsyncMock(return_value=distances))
     out = await world.run(search_mode="lexical", top_k=2, collapse_sections=False)
     assert (out.lexical_methods, out.tie_shortlisted_legs) == (["text"], ["lexical"])
 

@@ -316,6 +316,7 @@ def test_a_stored_protection_change_leaves_its_audit_row(
         (
             "knowledge.protection",
             PERSON,
-            {"source_uri": URI, "from": False, "to": True, "channel": "http"},
+            # The document is not labelled: no row label.
+            {"source_uri": URI, "from": False, "to": True, "channel": "http", "row_labels": []},
         )
     ]

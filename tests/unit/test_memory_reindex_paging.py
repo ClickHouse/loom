@@ -6,12 +6,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.core import write_deadline
 from server.core.errors import RequestDeadlineError, ValidationError
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl_less_vector_codec, rows_read
 from tests.unit.test_memory_reindex_mirror import _CH, _at, _memory_mirror_row, _run
 
 
@@ -518,3 +520,49 @@ def test_a_call_reads_one_window_of_vectors_and_goes_on_past_it(monkeypatch: Any
     assert answers == [(0, True), (1, True), (0, False)]
     ((_table, (row,)),) = ch.inserted
     assert (row["memory_key"], row["content_excerpt"]) == ("k2", '"Зоя" (#k2)')
+
+
+class _Recorded(KeptCH):
+    """A KeptCH that records each read it answers."""
+
+    def __init__(self, path: Path, *setup: str) -> None:
+        super().__init__(path, *setup)
+        self.sent: list[tuple[str, dict[str, Any]]] = []
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **kwargs: Any
+    ) -> list[Any]:
+        self.sent.append((sql, params or {}))
+        return await super().query_all(sql, params, **kwargs)
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="needs the clickhouse binary")
+async def test_a_forced_walk_reads_the_granules_of_the_shared_vectors_alone(
+    tmp_path: Path,
+) -> None:
+    """A forced walk's excerpt read filters the stored `scope`, a sorting key column, so
+    ClickHouse skips the private vectors' granules. A `scope` the select list renamed to a
+    string would be what the filter reads, and no granule would be skipped."""
+    from server.memory.store.sweeps import _escaped_documents
+
+    private, granule = 2048, 256  # the table's index_granularity
+    ch = _Recorded(
+        tmp_path,
+        ddl_less_vector_codec("memory_embeddings"),
+        "INSERT INTO loom.memory_embeddings (org, namespace, agent, user_id, session_id, "
+        "memory_key, scope, content_excerpt, embedding_model, embedding_dim) "
+        "SELECT 'o', 'n', 'a', 'u', 's', 'k' || leftPad(toString(number), 5, '0'), "
+        f"if(number < {private}, 'private', 'shared'), '\"Zo\\\\u0451\"', 'm', 3 "
+        f"FROM numbers({private + 8})",
+    )
+
+    documents, end = await _escaped_documents(
+        "o", "n", "m", force=True, limit=100, after=None, ch=ch
+    )
+
+    assert end is None
+    assert [d["scope"] for d in documents] == ["shared"] * 8
+    rows, read = rows_read(*ch.sent[-1], path=tmp_path)
+    assert len(rows) == 8
+    # the shared vectors' granule and the private one it shares a mark with, at most
+    assert read <= 2 * granule

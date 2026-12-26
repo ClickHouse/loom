@@ -14,7 +14,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any
 
-from server.core import leases, rmt_carry
+from server.core import leases, request_work, rmt_carry
 from server.core.error_summary import error_summary
 from server.core.errors import BackendUnavailableError, LoomServerError
 from server.core.shielded import finish_cleanup
@@ -478,6 +478,23 @@ def _require_one_of_each(held: list[leases.Lease], slots: Sequence[leases.SlotGr
             raise RuntimeError("a fence must hold a stripe of each of its scopes")
 
 
+async def _admit_fences(
+    names: list[str],
+    gates: Sequence[str],
+    slots: Sequence[leases.SlotGroup],
+    ttl: float,
+    ch: Any,
+    wait_s: float,
+) -> list[leases.Lease]:
+    """`fenced_many`'s admission: a deletion's gates and everything else in one sorted order
+    (`_admit_ordered`), or a write's names and stripes (`_admit`)."""
+    if gates:
+        rest: list[str | leases.SlotGroup] = [*set(names), *slots]
+        steps = [*sorted(set(gates)), *sorted(rest, key=_order_key)]
+        return await _admit_ordered(steps, ttl, ch, wait_s)
+    return await _admit(names, ttl, ch, wait_s, slots)
+
+
 @asynccontextmanager
 async def fenced_many(
     names: list[str],
@@ -508,12 +525,8 @@ async def fenced_many(
     if refusal and (outer := _refusal_block.get()) is not None and outer.open:
         raise RuntimeError("a refusal fence block takes no other refusal admission")
     ttl = lease_ttl_s(rmt_carry.send_bound_s())
-    if gates:
-        rest: list[str | leases.SlotGroup] = [*set(names), *slots]
-        steps = [*sorted(set(gates)), *sorted(rest, key=_order_key)]
-        held = await _admit_ordered(steps, ttl, ch, wait_s)
-    else:
-        held = await _admit(names, ttl, ch, wait_s, slots)
+    with request_work.timed("fence.admit"):
+        held = await _admit_fences(names, gates, slots, ttl, ch, wait_s)
     admitted_at = time.monotonic()
     uncertain = False
     cause: BaseException | None = None
@@ -568,6 +581,7 @@ async def fenced_many(
             )
             for lease in expiring:
                 lease.let_expire()
-        await finish_cleanup(_release_all(held), name="lease_writes.release")
+        with request_work.timed("fence.release"):
+            await finish_cleanup(_release_all(held), name="lease_writes.release")
         if entered is not None:
             _refusal_block.reset(entered)

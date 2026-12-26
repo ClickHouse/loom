@@ -9,22 +9,27 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
+from server.core import bm25, request_work
 from server.core.background import gather_or_cancel
 from server.core.ch_params import fitting
 from server.core.hashing import hash_text
 from server.memory.app.retrieval.fact_rank import eligible_sql, no_priors
 from server.memory.app.retrieval.retry import _call_retrying_empty_block
 from server.memory.domain import recall
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.search_parsing import _iso_date, _record_excerpt, _record_query_tokens
-from server.memory.domain.search_sql import _build_where, names_sql
+from server.memory.domain.search_sql import _build_where, bind_unspaced, names_sql
 from server.memory.domain.search_text import _GENERIC_ENTITY_FILTER
 from server.memory.domain.search_types import (
+    RecordParent,
     SearchHit,
     SearchQuery,
     _CHClient,
     hit_row_key,
     names_row,
     row_identity,
+    row_label,
+    row_namespace,
 )
 from server.memory.store import lexical_pool
 from server.memory.store.rows import key_in_namespace
@@ -50,6 +55,37 @@ def exclude_pooled(where: list[str], params: dict[str, Any], hits: Sequence[Sear
         params["pooled_rows"] = fitting(rows)
 
 
+def bind_pool_words(q: SearchQuery, params: dict[str, Any]) -> bool:
+    """Bind the lexical pool's words on `params`; whether one of them can make a row a
+    candidate. The words are `recall.query_words`, with a run of a script written without
+    spaces split into its words as the views split it (`bm25.joined_words`), and the
+    compounds the corpus knows. A row is a candidate when it holds one of them other than
+    a stop word (`tokens`: a row that holds only a stop word says nothing lexically); it
+    holds a word of such a script when it holds it as a substring
+    (`search_sql.bind_unspaced`), since the text indexes hold the whole run. Its score
+    counts every word (`words`), so the score keeps the scale fusion weighs it against
+    the other legs at."""
+    from server.memory.domain.lemmatize import lemmagen_lemma_tokens as _lemmagen
+    from server.memory.domain.lemmatize import snowball_stem_tokens as _snowball
+
+    spaced = [t for t in recall.query_words(q.query_text) if not bm25.has_unspaced(t)]
+    joined = bm25.joined_words(q.query_text, min_len=bm25.MIN_TERM_LEN)
+    words = [t for t in dict.fromkeys([*spaced, *joined]) if t not in _GENERIC_ENTITY_FILTER]
+    words = words[: recall.MAX_QUERY_TOKENS]
+    # A compound the corpus knows is a word here too — it
+    # is the only way the pool meets an identifier the query spells in words.
+    words.extend(c for c in q.lexical_compounds if c not in words)
+    tokens = [t for t in words if not recall.is_stop_word(t)]
+    if not tokens:
+        return False
+    params["words"] = words
+    params["tokens"] = tokens
+    bind_unspaced(tokens, params)
+    params["stem_tokens"] = _snowball(tokens) or tokens
+    params["lemma_tokens"] = _lemmagen(tokens) or tokens
+    return True
+
+
 async def _lexical_recall_fallback(
     ch: _CHClient,
     q: SearchQuery,
@@ -63,13 +99,10 @@ async def _lexical_recall_fallback(
     outside the vector leg's nearest rows. Wins on terminology-heavy
     workloads (API names, error codes) the embedder under-weights.
 
-    The query's words are `recall.query_words` and the compounds the corpus knows. A row
-    is a candidate when it holds one of them other than a stop word (a row that holds
-    only a stop word says nothing lexically), and its score counts every word, so the
-    score keeps the scale fusion weighs it against the other legs at. The ranking reads
-    the text indexes and no vector (`lexical_pool.ranked`); the page's rows above the
-    cut's score are read at their keys with their distances, and its places at the cut's
-    score go to the nearest rows of that score (`lexical_pool.level_nearest`).
+    The query's words are those `bind_pool_words` binds. The ranking reads the text
+    indexes and no vector (`lexical_pool.ranked`); the page's rows above the cut's score
+    are read at their keys with their distances, and its places at the cut's score go to
+    the nearest rows of that score (`lexical_pool.level_nearest`).
 
     `max_distance` is the semantic guard: a lexically-matched row whose cosine
     distance exceeds it is a pure-lexical false friend (shared token, different
@@ -77,26 +110,13 @@ async def _lexical_recall_fallback(
     """
     if not q.query_text or not q.query_text.strip():
         return []
-    words = [t for t in recall.query_words(q.query_text) if t not in _GENERIC_ENTITY_FILTER]
-    # A compound the corpus knows is a word here too — it
-    # is the only way the pool meets an identifier the query spells in words.
-    words.extend(c for c in q.lexical_compounds if c not in words)
-    tokens = [t for t in words if not recall.is_stop_word(t)]
-    if not tokens:
-        return []
-
-    from server.memory.domain.lemmatize import lemmagen_lemma_tokens as _lemmagen
-    from server.memory.domain.lemmatize import snowball_stem_tokens as _snowball
-
     # Reuse _build_where so the lexical pool honors EVERY caller filter the
     # vector pool does (tags, scope, status, TTL, ...). A bare WHERE here would
     # leak rows matching a token but not the caller's filter; the lexical
     # token match is the only clause this pool adds on top.
     where, params = _build_where(q)
-    params["words"] = words
-    params["tokens"] = tokens
-    params["stem_tokens"] = _snowball(tokens) or tokens
-    params["lemma_tokens"] = _lemmagen(tokens) or tokens
+    if not bind_pool_words(q, params):
+        return []
     try:
         rows = await _pool_page(ch, where, params, limit=int(limit))
     except Exception as e:  # noqa: BLE001 — the lexical fallback leg is additive; fail open
@@ -105,7 +125,7 @@ async def _lexical_recall_fallback(
         return []
 
     out: list[SearchHit] = []
-    n_words = len(words)
+    n_words = len(params["words"])
     for r in rows:
         mk = r["memory_key"]
         # Normalize lex to [0,1] by word count, same scale as cosine.
@@ -131,6 +151,7 @@ async def _lexical_recall_fallback(
                 verified=bool(int(r.get("verified") or 0)),
                 session_id=str(r.get("session_id") or ""),
                 identity=row_identity(r),
+                row_namespace=row_namespace(r),
                 version=int(r.get("version") or 0),
                 content_sha256=hash_text(r.get("content_sha256")),
                 # The row's tags ride so the post-fusion belt
@@ -251,31 +272,23 @@ async def _search_memory_records(
         "r.tombstoned_at IS NULL",
     ]
     where += _record_identity_where(q, params)
-
-    recency_expr = "0.0"
-    if q.recency_intent:
-        recency_expr = (
-            "0.15 / (1.0 + toFloat32(dateDiff('day', "
-            "coalesce(valid_at, updated_at), now())) / 365.0)"
-        )
-
-    temporal_expr = "0.0"
-    if q.query_anchor_iso:
-        params["record_anchor"] = q.query_anchor_iso
-        temporal_expr = (
-            "if(valid_at IS NOT NULL AND abs(dateDiff('day', valid_at, "
-            "parseDateTimeBestEffortOrNull({record_anchor:String}))) <= 14, "
-            "0.20, 0.0)"
-        )
-
+    recency_expr, temporal_expr = _record_rank_terms(q, params)
     where_sql = " AND ".join(where)
     sql = f"""
         SELECT
             record_id,
+            namespace,
+            label_set_id,
+            reach_removed,
+            input_namespaces,
             parent_memory_key,
+            cited_memory_id,
+            identity_agent,
+            user_id,
             session_id,
             schema_name,
             record_json,
+            source_class,
             field_text,
             lexical_score,
             least(
@@ -294,10 +307,18 @@ async def _search_memory_records(
         (
             SELECT
                 record_id,
+                namespace,
+                label_set_id,
+                reach_removed,
+                input_namespaces,
                 parent_memory_key,
+                cited_memory_id,
+                identity_agent,
+                user_id,
                 session_id,
                 schema_name,
                 record_json,
+                source_class,
                 field_text,
                 valid_at,
                 updated_at,
@@ -311,10 +332,21 @@ async def _search_memory_records(
             (
                 SELECT
                     toString(r.record_id) AS record_id,
+                    -- the namespace and label columns of the record (its derived shadow
+                    -- when it is labelled), which the run record and a parked page read
+                    r.namespace AS namespace,
+                    r.label_set_id AS label_set_id,
+                    r.reach_removed AS reach_removed,
+                    r.input_namespaces AS input_namespaces,
                     ifNull(r.memory_key, '') AS parent_memory_key,
+                    ifNull(toString(r.memory_id), '') AS cited_memory_id,
+                    r.identity_agent AS identity_agent,
+                    r.user_id AS user_id,
                     r.session_id AS session_id,
                     toString(r.schema_name) AS schema_name,
                     r.record_json AS record_json,
+                    -- the class the record stores, which its hit is read by
+                    r.source_class AS source_class,
                     r.valid_at AS valid_at,
                     r.updated_at AS updated_at,
                     arrayStringConcat(
@@ -348,10 +380,18 @@ async def _search_memory_records(
                 WHERE {where_sql}
                 GROUP BY
                     r.record_id,
+                    r.namespace,
+                    r.label_set_id,
+                    r.reach_removed,
+                    r.input_namespaces,
                     r.memory_key,
+                    r.memory_id,
+                    r.identity_agent,
+                    r.user_id,
                     r.session_id,
                     r.schema_name,
                     r.record_json,
+                    r.source_class,
                     r.valid_at,
                     r.updated_at
             )
@@ -369,11 +409,47 @@ async def _search_memory_records(
         log.warning("_search_memory_records failed (fail-open): %s", e)
         return []
 
+    _note_records(rows)
     return _record_hits(rows)
 
 
+def _record_rank_terms(q: SearchQuery, params: dict[str, Any]) -> tuple[str, str]:
+    """The terms a record's rank adds to its lexical score: one for a recent record when
+    the query asks for recency, one for a record dated within 14 days of the query's
+    anchor, which it binds in `params`; "0.0" for a term the query does not ask for."""
+    recency_expr = "0.0"
+    if q.recency_intent:
+        recency_expr = (
+            "0.15 / (1.0 + toFloat32(dateDiff('day', "
+            "coalesce(valid_at, updated_at), now())) / 365.0)"
+        )
+    temporal_expr = "0.0"
+    if q.query_anchor_iso:
+        params["record_anchor"] = q.query_anchor_iso
+        temporal_expr = (
+            "if(valid_at IS NOT NULL AND abs(dateDiff('day', valid_at, "
+            "parseDateTimeBestEffortOrNull({record_anchor:String}))) <= 14, "
+            "0.20, 0.0)"
+        )
+    return recency_expr, temporal_expr
+
+
+def _note_records(rows: list[dict[str, Any]]) -> None:
+    """Note each record row for the run's record. A record is no memory row, so no receipt
+    notes it: the run record takes its namespace and label columns here, a labelled
+    record its shadow and set."""
+    for row in rows:
+        request_work.note_served_row(
+            str(row.get("namespace") or ""),
+            label_set_id=row.get("label_set_id"),
+            reach_removed=row.get("reach_removed"),
+        )
+
+
 def _record_hits(rows: list[dict[str, Any]]) -> list[SearchHit]:
-    """The record leg's rows as hits, keyed by their parent memory when they have one."""
+    """The record leg's rows as hits, keyed by their parent memory when they have one,
+    each naming the class its record is read by (`fenced_class`): `imported` for a record
+    that stores none or one Loom does not know."""
     out: list[SearchHit] = []
     for row in rows:
         record_id = str(row.get("record_id") or "")
@@ -399,9 +475,20 @@ def _record_hits(rows: list[dict[str, Any]]) -> list[SearchHit]:
                 temporal_anchor=_iso_date(str(row.get("temporal_anchor", ""))),
                 valid_at=_iso_date(str(row.get("valid_at_iso", ""))),
                 source="record",
+                source_class=fenced_class(str(row.get("source_class") or "")),
                 source_resource_id=record_id,
                 # no identity: a record names no loom.memory row; its session is provenance
                 session_id=str(row.get("session_id") or ""),
+                record_parent=RecordParent(
+                    *(
+                        str(row.get(c) or "")
+                        for c in ("cited_memory_id", "identity_agent", "user_id", "session_id")
+                    )
+                ),
+                # the record's namespace, a derived shadow's when it is labelled, and its
+                # label columns, which a parked page tests its reader against
+                row_namespace=row_namespace(row),
+                label=row_label(row),
                 score_components={
                     "record_lexical": float(row.get("lexical_score") or 0.0),
                     "rank_score": rank_score,
@@ -460,6 +547,7 @@ async def _fetch_unmatched_candidates(
             e.agent AS agent,
             e.user_id AS user_id,
             e.session_id AS session_id,
+            e.namespace AS namespace,
             e.tags AS tags
         FROM loom.memory_embeddings AS e FINAL
         {where_sql}
@@ -499,6 +587,7 @@ async def _fetch_unmatched_candidates(
                 verified=bool(int(r.get("verified") or 0)),
                 session_id=str(r.get("session_id") or ""),
                 identity=row_identity(r),
+                row_namespace=row_namespace(r),
                 version=int(r.get("version") or 0),
                 content_sha256=hash_text(r.get("content_sha256")),
                 tags=[str(t) for t in (r.get("tags") or []) if t],

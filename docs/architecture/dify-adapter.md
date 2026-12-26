@@ -13,6 +13,10 @@ Recall can read that user's memories across Loom agents; documents are shared by
 namespace. Both search operations pin `namespace_scope=this`. Separate namespaces
 and token grants constrain mutually untrusted applications. Loom applies its usual
 actor, provenance, conflict handling, rolling schema and erasure rules to these calls.
+A write the server refuses because the token read nothing in Loom and the write
+declares nothing (422 `derivation_required`) goes once more with `labels: []`: the
+workflow's text comes from outside Loom. A server that never refuses it is never sent
+the field.
 
 The administrator controls the HTTP destination. The plugin checks its URL shape
 and rejects embedded credentials, queries and fragments; deployment network policy

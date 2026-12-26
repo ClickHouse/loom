@@ -2,29 +2,35 @@
 (`server.knowledge.app.store_check`, `server.knowledge.domain.store_check`): the verdict
 on one store answer, the series a stored transcript belongs to, the slices of a check and
 of a follow sweep, the lanes per credential and their pacing on a virtual clock, the
-pass's discovery, cursor and behind mark, and the state row. Zoom, the state rows, the
-stored transcripts and the removal records are in-memory fakes."""
+pass's discovery, cursor and behind mark, the state row, and on clickhouse-local the
+copies a check reads. Zoom, the state rows, the stored transcripts and the removal
+records are otherwise in-memory fakes."""
 
 from __future__ import annotations
 
 import asyncio
 import heapq
+import json
+from collections import defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, TypeVar
 
 import pytest
 
 from server.clients import recording
 from server.core import leases, org_registry
+from server.core.log_every import LogEvery
 from server.knowledge.app import document_removals
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app import store_check as app
+from server.knowledge.domain import recording_scope
 from server.knowledge.domain import store_check as check
 from server.knowledge.domain.removals import Decided
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.domain.store_check import (
     FOLLOW_FLOOR,
     PACE_S,
@@ -37,13 +43,17 @@ from server.knowledge.store import sources as sources_store
 from server.knowledge.store import store_check as check_store
 from server.knowledge.store.store_check import CheckRow, StoredCheck, Transcript
 from server.observability import metrics
+from server.settings import settings
 from server.workers import pass_context, registry
+from tests.unit import clickhouse_local
 
 ORG = "acme"
 NS = "legal"
 NOW = datetime(2026, 12, 13, 13, 0, tzinfo=UTC)
 MEETING = "84512345678"
 T = TypeVar("T")
+# The client's answer for a recording, before any test replaces it with the world's.
+RECORDING_STATE = recording.recording_state
 
 
 def sid(n: int) -> str:
@@ -98,6 +108,10 @@ class World:
     docs: dict[str, list[Transcript]] = field(default_factory=dict)  # source name -> copies
     answers: dict[str, Any] = field(default_factory=dict)  # uuid -> state, or an error
     instances: dict[str, Any] = field(default_factory=dict)  # meeting id -> list, or error
+    people: dict[str, Any] = field(default_factory=dict)  # user -> known, or an error
+    # The account's active users an account scope lists, or the error the listing raises,
+    # `recording.USERS_PAGE` a page.
+    account: Any = field(default_factory=list)
     token_error: Exception | None = None
     inactive: set[tuple[str, str]] = field(default_factory=set)  # retired namespaces
     busy: set[str] = field(default_factory=set)  # lease names another holder keeps
@@ -129,6 +143,23 @@ class World:
             self.instances.setdefault(mid, [])
         return src
 
+    def scoped(self, name: str, *people: str, n: int = 1) -> KnowledgeSource:
+        """A source that reads `people`'s meetings, each known to the store unless a test
+        says otherwise."""
+        src = KnowledgeSource(
+            org=ORG,
+            namespace=NS,
+            name=name,
+            kind="recording",
+            source_id=sid(n),
+            config={"provider": "zoom", "scope": "users", "users": list(people)},
+        )
+        self.sources.append(src)
+        self.creds[name] = "cred-a"
+        for user in people:
+            self.people.setdefault(user, True)
+        return src
+
     def transcripts(
         self, src: KnowledgeSource, count: int, *, days_old: float = 40, answer: Any = "present"
     ) -> list[Transcript]:
@@ -147,9 +178,17 @@ class World:
         answer: Any = "present",
         meeting_id: str = MEETING,
         title: str = "Weekly sync",
+        host: str = "",
+        meeting: bool = False,
+        machine: bool = False,
     ) -> Transcript:
+        """A stored transcript; `host` names the user a scope by user listed it for,
+        `meeting` makes it a copy read from a meeting transcript, and `machine` one a
+        transcriber made from the recording's audio or video."""
         uuid = "u" + uri.rsplit("/", 1)[-1] + src.name
-        t = Transcript(uri, title, uuid, meeting_id, self.now - timedelta(days=days_old))
+        key = recording_scope.user_key(src.source_id, host) if host else ""
+        at = self.now - timedelta(days=days_old)
+        t = Transcript(uri, title, uuid, meeting_id, at, key, meeting, machine)
         self.docs.setdefault(src.name, []).append(t)
         self.docs[src.name].sort()
         self.answers[uuid] = answer
@@ -183,12 +222,17 @@ class World:
         return check.decode(row.source_id, row.detail, source_id=src.source_id)
 
     def asked(self, cred: str | None = None) -> list[tuple[float, str, str]]:
-        """The recording requests (not the token or the listings), of `cred` if named."""
+        """The recording and meeting transcript requests (not the token or the listings),
+        of `cred` if named."""
         return [
             r
             for r in self.requests
-            if r[2].startswith("recording:") and (cred is None or r[1] == cred)
+            if r[2].startswith(("recording:", "media:", "meeting:"))
+            and (cred is None or r[1] == cred)
         ]
+
+    def users_asked(self) -> list[str]:
+        return [r[2].removeprefix("user:") for r in self.requests if r[2].startswith("user:")]
 
     def missing(self, change_id: str) -> list[str]:
         return [u for cid, uris in self.candidates if cid == change_id for u in uris]
@@ -255,8 +299,40 @@ class World:
                 raise found
             return list(found)
 
-        async def recording_state(token: str, uuid: str) -> str:
-            w.requests.append((w.clock.now, token.removeprefix("tok:"), "recording:" + uuid))
+        async def get_user(token: str, user: str) -> recording.RecordingUser | None:
+            w.requests.append((w.clock.now, token.removeprefix("tok:"), "user:" + user))
+            found = w.people[user]
+            if isinstance(found, Exception):
+                raise found
+            return recording.RecordingUser("id-" + user, user, "active") if found else None
+
+        async def list_users(
+            token: str, *, max_users: int, before_page: Callable[[], Awaitable[None]]
+        ) -> recording.UserListing:
+            """A page at a time as the store answers, the first page's total `max_users` or
+            more ending the listing there, as `recording.list_users` does."""
+            users: list[recording.RecordingUser] = []
+            while True:
+                await before_page()
+                w.requests.append((w.clock.now, token.removeprefix("tok:"), "users"))
+                if isinstance(w.account, Exception):
+                    raise w.account
+                users += w.account[len(users) : len(users) + recording.USERS_PAGE]
+                if len(users) == len(w.account):
+                    return recording.UserListing(users, len(w.account), complete=True)
+                if len(w.account) >= max_users:
+                    return recording.UserListing(users, len(w.account), complete=False)
+
+        async def recording_state(
+            token: str,
+            uuid: str,
+            what: str = "recording:",
+            *,
+            source: str = "",
+            media: bool = False,
+        ) -> str:
+            what = "media:" if media else what
+            w.requests.append((w.clock.now, token.removeprefix("tok:"), what + uuid))
             hook = w.before.pop(uuid, None)
             if hook is not None:
                 hook()
@@ -266,6 +342,9 @@ class World:
             if isinstance(found, Exception):
                 raise found
             return str(found)
+
+        async def meeting_transcript_state(token: str, uuid: str) -> str:
+            return await recording_state(token, uuid, "meeting:")
 
         async def record_candidates(org: str, ns: str, uris: Any, **kw: Any) -> int:
             assert kw["cause"] == "store_deleted" and kw["deletes_at"] is None
@@ -304,6 +383,9 @@ class World:
             (recording, "zoom_token", zoom_token),
             (recording, "zoom_instances", zoom_instances),
             (recording, "recording_state", recording_state),
+            (recording, "meeting_transcript_state", meeting_transcript_state),
+            (recording, "get_user", get_user),
+            (recording, "list_users", list_users),
             (document_removals, "record_candidates", record_candidates),
             (document_removals, "cancel_candidates", cancel_candidates),
             (leases, "cluster_lease", cluster_lease),
@@ -366,6 +448,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         ("not_found", True, "missing"),
         ("not_found", False, "unknown"),
         ("no_transcript", False, "unknown"),
+        ("deleted", False, "missing"),  # a meeting transcript deleted or trashed
         ("something else", True, "unknown"),
     ],
 )
@@ -373,6 +456,28 @@ def test_only_the_store_saying_so_with_the_series_shown_is_missing(
     answer: str, visible: bool, expected: str
 ) -> None:
     assert check.verdict(answer, series_visible=visible) == expected
+
+
+@pytest.mark.parametrize(
+    ("found", "answer"),
+    [
+        (recording.Ready("https://files.zoom.us/rec/download/t1", None), "present"),
+        (recording.Gone(), "deleted"),
+        # A 404 or no data may mean the store does not know the meeting: no evidence.
+        (recording.NoData("not_found"), "unknown"),
+        (recording.NoData("no_transcript_data"), "unknown"),
+        (recording.NoData("unsupported"), "unknown"),
+        (recording.NotReady(), "unknown"),
+    ],
+)
+def test_a_meeting_transcript_answers_in_the_check_s_words(
+    found: recording.MeetingTranscript, answer: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def meeting_transcript(token: str, uuid: str) -> recording.MeetingTranscript:
+        return found
+
+    monkeypatch.setattr(recording, "meeting_transcript", meeting_transcript)
+    assert asyncio.run(recording.meeting_transcript_state("tok", "u1")) == answer
 
 
 # ---- the series of a stored transcript ------------------------------------------------
@@ -490,6 +595,477 @@ def test_no_configured_meeting_shown_fails_the_check(world: World) -> None:
     state, tally = world.check_slice(src)
     assert (state.state, state.error) == ("failed", check.NOTHING_VISIBLE)
     assert world.asked() == [] and world.candidates == [] and tally.failed == 1
+
+
+# ---- a source that reads people's meetings ----
+
+
+# Fails when a scoped source's check finds nothing missing, or asks the store about a user
+# more than once a slice.
+def test_a_scoped_check_counts_a_missing_transcript_of_a_user_the_store_knows(
+    world: World,
+) -> None:
+    src = world.scoped("calls", "ada@example.com", "bo@example.com")
+    world.transcript(src, "zoom://calls/1", host="ada@example.com", answer="present")
+    world.transcript(src, "zoom://calls/2", host="ada@example.com", answer="not_found")
+    world.transcript(src, "zoom://calls/3", host="bo@example.com", answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert world.missing("sc_1") == ["zoom://calls/2", "zoom://calls/3"]
+    assert (state.state, state.checked, state.missing_at_store) == ("done", 3, 2)
+    assert sorted(world.users_asked()) == ["ada@example.com", "bo@example.com"]
+    assert not any(r[2].startswith("instances:") for r in world.requests)
+
+
+def test_a_transcript_of_a_user_the_store_no_longer_knows_is_no_evidence(world: World) -> None:
+    src = world.scoped("calls", "ada@example.com", "bo@example.com")
+    world.people["bo@example.com"] = recording.CredentialRefused("not yours", status=403)
+    world.transcript(src, "zoom://calls/1", host="ada@example.com", answer="present")
+    world.transcript(src, "zoom://calls/2", host="bo@example.com", answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert world.candidates == [] and state.state == "done"
+    assert world.verdicts == [("check", "present"), ("check", "unknown")]
+
+
+def test_a_scoped_source_whose_users_the_store_knows_none_of_fails_the_check(
+    world: World,
+) -> None:
+    src = world.scoped("calls", "ada@example.com", "bo@example.com")
+    world.people.update(dict.fromkeys(world.people, False))
+    world.transcript(src, "zoom://calls/1", host="ada@example.com", answer="not_found")
+    world.running(src)
+    state, tally = world.check_slice(src)
+    assert (state.state, state.error) == ("failed", check.NOTHING_VISIBLE)
+    assert world.asked() == [] and world.candidates == [] and tally.failed == 1
+    assert len(world.users_asked()) == 2
+
+
+def test_a_scoped_transcript_with_no_host_is_judged_by_its_meeting(world: World) -> None:
+    """A copy written before the source read people's meetings names its meeting, which
+    is listed as an id list's other meetings are; with no meeting id, no evidence."""
+    src = world.scoped("calls", "ada@example.com")
+    world.instances[MEETING] = []
+    world.transcript(src, "zoom://calls/1", answer="not_found")
+    world.transcript(src, "zoom://calls/2", meeting_id="", title="", answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert world.missing("sc_1") == ["zoom://calls/1"]
+    assert world.verdicts == [("check", "missing"), ("check", "unknown")]
+
+
+# Fails when a copy read from a meeting transcript is not asked about, so one the store
+# deleted or trashed keeps its copy through a check, or is asked about as a cloud
+# recording, which a meeting with none answers 404.
+def test_a_meeting_transcript_copy_is_judged_by_its_meeting_transcript(world: World) -> None:
+    src = world.scoped("calls", "ada@example.com", "bo@example.com")
+    world.people["bo@example.com"] = False  # the store no longer knows bo
+    world.transcript(src, "zoom://calls/1", host="bo@example.com", meeting=True, answer="deleted")
+    world.transcript(src, "zoom://calls/2", host="ada@example.com", meeting=True, answer="present")
+    world.transcript(src, "zoom://calls/3", host="ada@example.com", meeting=True, answer="unknown")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    # Deleted or trashed is evidence on its own, whoever the store still knows; any other
+    # answer about a meeting transcript is none.
+    assert world.missing("sc_1") == ["zoom://calls/1"]
+    assert world.verdicts == [("check", "missing"), ("check", "present"), ("check", "unknown")]
+    assert (state.state, state.missing_at_store) == ("done", 1)
+    assert [r[2].split(":")[0] for r in world.asked()] == ["meeting"] * 3
+
+
+# Fails when a transcriber's copy is asked whether its recording holds a transcript file,
+# which a meeting transcribed for having none never does: every check and sweep would then
+# answer the copy missing while Zoom still holds the recording it was read from.
+def test_a_machine_copy_stands_while_its_recording_holds_its_media(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files: dict[str, list[dict[str, str]] | None] = {}
+
+    async def get_recording(token: str, uuid: str) -> dict[str, Any]:
+        world.requests.append((world.clock.now, token.removeprefix("tok:"), "recording:" + uuid))
+        found = files[uuid]
+        if found is None:
+            raise recording.NotFound("recording: http_404", status=404, error_code=3301)
+        return {"recording_files": found}
+
+    monkeypatch.setattr(recording, "recording_state", RECORDING_STATE)
+    monkeypatch.setattr(recording, "_recording", get_recording)
+    src = world.source("board")
+    for n, held, machine in [
+        (1, [{"file_type": "M4A"}], True),  # the audio it was read from
+        (2, [{"file_type": "MP4", "status": "completed"}], True),
+        (3, [{"file_type": "TRANSCRIPT"}], True),  # the store's transcript, which replaces it
+        (4, [{"file_type": "CHAT"}], True),  # its media deleted
+        (5, None, True),  # its recording deleted
+        (6, [{"file_type": "MP4"}], False),  # a cloud transcript whose file was deleted
+    ]:
+        files[world.transcript(src, f"zoom://board/{n}", machine=machine).uuid] = held
+    world.follow(src)
+    world.follow_slice(src)
+    follow = check.follow_change_id(src.source_id)
+    assert set(world.missing(follow)) == {"zoom://board/4", "zoom://board/5", "zoom://board/6"}
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert world.missing("sc_1") == ["zoom://board/4", "zoom://board/5", "zoom://board/6"]
+    assert (state.state, state.checked, state.missing_at_store) == ("done", 6, 3)
+
+
+# Fails when a transcriber's copy of a source that reads people's meetings is judged by its
+# meeting rather than by the user it was listed for, as that source's transcripts are.
+def test_a_scoped_machine_copy_is_judged_by_the_user_it_was_listed_for(world: World) -> None:
+    src = world.scoped("calls", "ada@example.com", "bo@example.com")
+    world.people["bo@example.com"] = False  # the store no longer knows bo
+    world.transcript(
+        src, "zoom://calls/1", host="ada@example.com", machine=True, answer="not_found"
+    )
+    world.transcript(src, "zoom://calls/2", host="bo@example.com", machine=True, answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert world.missing("sc_1") == ["zoom://calls/1"]
+    assert world.verdicts == [("check", "missing"), ("check", "unknown")]
+    assert [r[2].split(":")[0] for r in world.asked()] == ["media"] * 2
+    assert sorted(world.users_asked()) == ["ada@example.com", "bo@example.com"]
+    assert not any(r[2].startswith("instances:") for r in world.requests)
+
+
+TRASHED = "2026-12-12T09:00:00Z"  # a file's `deleted_time`
+
+
+@pytest.mark.parametrize(
+    ("files", "media", "answer"),
+    [
+        ([{"file_type": "MP4", "status": "completed"}], True, "present"),
+        ([{"file_type": "M4A", "status": "processing"}], True, "no_transcript"),
+        ([{"file_type": "MP4"}], False, "no_transcript"),
+        ([{"file_type": "TRANSCRIPT"}], False, "present"),
+        ([], False, "no_transcript"),
+        # A file is marked deleted by its `deleted_time`, an empty one marks nothing.
+        ([{"file_type": "TRANSCRIPT", "deleted_time": ""}], False, "present"),
+        ([{"file_type": "TRANSCRIPT", "deleted_time": TRASHED}], False, "deleted"),
+        (
+            [{"file_type": "TRANSCRIPT", "deleted_time": TRASHED}, {"file_type": "MP4"}],
+            False,
+            "deleted",  # the transcript file is in the trash, the video is not
+        ),
+        (
+            [{"file_type": "TRANSCRIPT", "deleted_time": TRASHED}, {"file_type": "MP4"}],
+            True,
+            "present",  # a transcriber's copy stands while the video it was read from does
+        ),
+        (
+            [{"file_type": "TRANSCRIPT", "deleted_time": TRASHED}, {"file_type": "TRANSCRIPT"}],
+            False,
+            "present",
+        ),
+        (
+            [{"file_type": "MP4", "deleted_time": TRASHED}, {"file_type": "CHAT"}],
+            True,
+            "deleted",  # the copy's media is in the trash, the chat file is no copy of it
+        ),
+        # With no file of the copy's types, every file marked deleted marks the recording.
+        ([{"file_type": "MP4", "deleted_time": TRASHED}], False, "deleted"),
+        (
+            [{"file_type": "MP4", "deleted_time": TRASHED}, {"file_type": "CHAT"}],
+            False,
+            "no_transcript",
+        ),
+    ],
+)
+def test_a_recording_answers_for_its_media_only_when_asked_and_marked_files_are_deleted(
+    files: list[dict[str, str]], media: bool, answer: str
+) -> None:
+    found = {"recording_files": files}
+    assert recording.recording_answer(200, None, found, media=media) == answer
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "answer"),
+    [
+        (404, 3301, "not_found"),  # "There is no recording for this meeting"
+        (404, 1001, "unknown"),  # the user is not the account's: nothing of the recording
+        (400, 1010, "unknown"),
+        (404, None, "unknown"),  # a 404 the reference does not define
+        (404, 3322, "unknown"),
+        (409, None, "unknown"),
+    ],
+)
+def test_only_a_404_with_code_3301_says_the_recording_is_gone(
+    status: int, code: int | None, answer: str
+) -> None:
+    assert recording.recording_answer(status, code, None) == answer
+    assert recording.recording_answer(status, code, None, media=True) == answer
+
+
+# Fails when a success that names a code reads as a recording with no transcript, which the
+# check counts missing while the series is visible: the reference gives a 200 with code 200
+# to a credential without the permission.
+@pytest.mark.parametrize("media", [False, True])
+def test_a_success_that_names_a_code_is_unknown(media: bool) -> None:
+    body = {"code": 200, "message": "You do not have the right permissions."}
+    assert recording.recording_answer(200, 200, body, media=media) == "unknown"
+
+
+# Fails when files Zoom marks deleted read present: a recording in the trash would then
+# keep its copy whatever the series, until Zoom deletes it for good.
+def test_a_recording_whose_files_are_marked_deleted_is_missing_at_once(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files: dict[str, list[dict[str, str]]] = {}
+
+    async def get_recording(token: str, uuid: str) -> dict[str, Any]:
+        world.requests.append((world.clock.now, token.removeprefix("tok:"), "recording:" + uuid))
+        return {"recording_files": files[uuid]}
+
+    monkeypatch.setattr(recording, "recording_state", RECORDING_STATE)
+    monkeypatch.setattr(recording, "_recording", get_recording)
+    src = world.source("board")
+    world.instances["91234567890"] = recording.NotFound("x", status=404)  # not shown
+    trashed = [{"file_type": "TRANSCRIPT", "deleted_time": TRASHED}, {"file_type": "MP4"}]
+    for n, held in [(1, [{"file_type": "TRANSCRIPT"}]), (2, trashed), (3, [])]:
+        uuid = world.transcript(src, f"zoom://board/{n}", meeting_id="91234567890").uuid
+        files[uuid] = held
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert world.missing("sc_1") == ["zoom://board/2"]
+    assert world.verdicts == [("check", "present"), ("check", "missing"), ("check", "unknown")]
+    assert (state.state, state.missing_at_store) == ("done", 1)
+
+
+# Fails when an answer that is no evidence is logged once per transcript, with no source,
+# held behind another source's line, or held past the slice: a check over a host Zoom no
+# longer knows gets one for each transcript, and the operator needs which source and all
+# of them.
+@pytest.mark.parametrize("mode", ["check", "follow"])
+def test_a_slice_counts_its_answers_that_are_no_evidence_into_lines_naming_the_source(
+    mode: str, world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def get_recording(token: str, uuid: str) -> dict[str, Any]:
+        raise recording.NotFound("recording: http_404", status=404, error_code=1001)
+
+    monkeypatch.setattr(recording, "recording_state", RECORDING_STATE)
+    monkeypatch.setattr(recording, "_recording", get_recording)
+    lines: defaultdict[str, LogEvery] = defaultdict(lambda: LogEvery(60.0))
+    monkeypatch.setattr(recording, "_NO_EVIDENCE", lines)
+    lines["acme/other/calls"].count("status 400 code 1010")  # another source's line, just now
+    src = world.source("board")
+    for n in range(3):
+        world.transcript(src, f"zoom://board/{n}")
+    if mode == "check":
+        world.running(src)
+    else:
+        world.follow(src)
+    with caplog.at_level("WARNING", logger=recording.__name__):
+        state, _ = world.check_slice(src) if mode == "check" else world.follow_slice(src)
+    assert world.verdicts == [(mode, "unknown")] * 3 and state.missing_at_store == 0
+    line = f"zoom recording: {ORG}/{NS}/board: answers that are no evidence since the last line"
+    assert [r.getMessage() for r in caplog.records] == [
+        f"{line}: status 404 code 1001 x1",  # the source's first, at once
+        f"{line}: status 404 code 1001 x2",  # what it still held as the slice ended
+    ]
+    assert list(lines) == ["acme/other/calls"]
+
+
+def _account_source(
+    world: World, *people: str, exclude: tuple[str, ...] = (), name: str = "calls", n: int = 1
+) -> KnowledgeSource:
+    """A source that reads the account's meetings, whose active users are `people` (each
+    as the store user id 'id-<email>')."""
+    src = KnowledgeSource(
+        org=ORG,
+        namespace=NS,
+        name=name,
+        kind="recording",
+        source_id=sid(n),
+        config={
+            "provider": "zoom",
+            "scope": "account",
+            "audience": "namespace",
+            "exclude_users": list(exclude),
+        },
+    )
+    world.sources.append(src)
+    world.creds[src.name] = "cred-a"
+    world.account = [recording.RecordingUser("id-" + p, p, "active") for p in people]
+    return src
+
+
+# Fails when an account scope has no series of its own (the check fails on every account
+# source), lists the users per transcript, or judges an excluded or departed user's copy
+# by its user.
+def test_an_account_check_judges_each_copy_by_the_user_the_listing_names(world: World) -> None:
+    src = _account_source(world, "ada@example.com", "bo@example.com", exclude=("bo@example.com",))
+    world.instances[MEETING] = recording.NotFound("no meeting", status=404)
+    world.transcript(src, "zoom://calls/1", host="id-ada@example.com", answer="not_found")
+    world.transcript(src, "zoom://calls/2", host="id-bo@example.com", answer="not_found")
+    world.transcript(src, "zoom://calls/3", host="id-cy@example.com", answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    # ada is listed; bo is excluded and cy left the account, so their copies are judged by
+    # a meeting the store no longer shows: no evidence.
+    assert world.missing("sc_1") == ["zoom://calls/1"]
+    assert world.verdicts == [("check", "missing"), ("check", "unknown"), ("check", "unknown")]
+    assert (state.state, state.missing_at_store) == ("done", 1)
+    assert [r[2] for r in world.requests].count("users") == 1 and world.users_asked() == []
+
+
+def test_an_account_check_whose_listing_names_no_one_fails(world: World) -> None:
+    src = _account_source(world)
+    world.transcript(src, "zoom://calls/1", host="id-ada@example.com", answer="not_found")
+    world.running(src)
+    state, tally = world.check_slice(src)
+    assert (state.state, state.error) == ("failed", check.NOTHING_VISIBLE)
+    assert world.asked() == [] and world.candidates == [] and tally.failed == 1
+
+
+# Fails when the check lists the account only up to the bound: the store's total then
+# equals it, the listing stops after its first page, and a user on a later page is judged
+# by a meeting the store no longer shows.
+def test_an_account_of_exactly_the_bound_is_listed_whole(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "knowledge_recording_account_max_users", 3)
+    monkeypatch.setattr(recording, "USERS_PAGE", 2)
+    src = _account_source(world, "ada@example.com", "bo@example.com", "cy@example.com")
+    world.instances[MEETING] = recording.NotFound("no meeting", status=404)
+    world.transcript(src, "zoom://calls/1", host="id-cy@example.com", answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert world.missing("sc_1") == ["zoom://calls/1"] and state.state == "done"
+    assert [r[2] for r in world.requests].count("users") == 2
+
+
+# Fails when the users listing sends its pages back to back, past the credential's pace.
+def test_an_account_listing_is_paced_a_page_at_a_time(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(recording, "USERS_PAGE", 1)
+    src = _account_source(world, "ada@example.com", "bo@example.com", "cy@example.com")
+    world.transcript(src, "zoom://calls/1", host="id-cy@example.com", answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    times = [t for t, *_ in world.requests]
+    assert [r[2] for r in world.requests] == [
+        "token",
+        "users",
+        "users",
+        "users",
+        "recording:u1calls",
+    ]
+    assert all(b - a >= PACE_S for a, b in zip(times, times[1:], strict=False))
+    assert state.state == "done" and world.missing("sc_1") == ["zoom://calls/1"]
+
+
+# Fails when a slice starts a listing it cannot finish in its time, which leaves the check
+# running with nothing checked pass after pass, or when a user the listing did not reach
+# is judged by the user.
+def test_an_account_listing_past_the_slice_s_time_reads_its_first_page_and_the_check_goes_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(recording, "USERS_PAGE", 1)
+    others = (f"user{i}@example.com" for i in range(8))
+    src = _account_source(world, "ada@example.com", *others, "cy@example.com")
+    world.instances[MEETING] = recording.NotFound("no meeting", status=404)
+    world.transcript(src, "zoom://calls/1", host="id-ada@example.com", answer="not_found")
+    world.transcript(src, "zoom://calls/2", host="id-cy@example.com", answer="not_found")
+    world.running(src)
+    # Half of the slice's time left reads four pages, short of the account's ten: the
+    # listing reads its first page alone, ada's, and cy's copy is judged by a meeting the
+    # store no longer shows.
+    state, _ = world.check_slice(src, seconds=8 * PACE_S)
+    assert [r[2] for r in world.requests].count("users") == 1
+    assert state.state == "done" and state.checked == 2
+    assert world.missing("sc_1") == ["zoom://calls/1"]
+    assert world.verdicts == [("check", "missing"), ("check", "unknown")]
+
+
+# Fails when an account of exactly the users the slice's pages hold is listed from its
+# first page alone: the store's total then equals the budget and the listing stops there.
+def test_an_account_of_exactly_the_slice_s_pages_is_listed_whole(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(recording, "USERS_PAGE", 1)
+    others = (f"user{i}@example.com" for i in range(2))
+    src = _account_source(world, "ada@example.com", *others, "cy@example.com")
+    world.instances[MEETING] = recording.NotFound("no meeting", status=404)
+    world.transcript(src, "zoom://calls/1", host="id-cy@example.com", answer="not_found")
+    world.running(src)
+    # Half of the slice's time left reads four pages: the account's four users.
+    state, _ = world.check_slice(src, seconds=8 * PACE_S)
+    assert [r[2] for r in world.requests].count("users") == 4
+    assert world.missing("sc_1") == ["zoom://calls/1"] and state.state == "done"
+
+
+# Fails when a listing read in part that names no one the source reads fails the check as
+# one that sees no one: the people past its first page were not read, not found absent.
+def test_an_account_listing_read_in_part_that_names_no_one_lets_the_check_go_on(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(recording, "USERS_PAGE", 1)
+    others = (f"user{i}@example.com" for i in range(8))
+    src = _account_source(
+        world, "bo@example.com", *others, "cy@example.com", exclude=("bo@example.com",)
+    )
+    world.instances[MEETING] = recording.NotFound("no meeting", status=404)
+    world.transcript(src, "zoom://calls/1", host="id-cy@example.com", answer="not_found")
+    world.running(src)
+    # The first page names bo alone, whom the source excludes; cy is on a page not read.
+    state, _ = world.check_slice(src, seconds=8 * PACE_S)
+    assert [r[2] for r in world.requests].count("users") == 1
+    assert (state.state, state.error, state.checked) == ("done", "", 1)
+    assert world.verdicts == [("check", "unknown")]
+
+
+# Fails when each slice of one credential lists the account again, so a lane of many
+# sources spends its time on listings.
+def test_an_account_listed_whole_serves_the_lane_s_later_slices(world: World) -> None:
+    a = _account_source(world, "ada@example.com", name="a")
+    b = _account_source(world, "ada@example.com", name="b", n=2)
+    world.transcript(a, "zoom://a/1", host="id-ada@example.com", answer="present")
+    world.transcript(b, "zoom://b/1", host="id-ada@example.com", answer="present")
+    world.running(a, "sc_a")
+    world.running(b, "sc_b")
+    world.lane(a, b, seconds=100)
+    assert (world.state(a).state, world.state(b).state) == ("done", "done")
+    assert [r[2] for r in world.requests].count("users") == 1
+
+
+@pytest.mark.parametrize(
+    "error", [recording.RateLimited("slow", status=429), recording.VendorError("down", status=500)]
+)
+def test_a_rate_limit_or_server_error_on_the_account_listing_ends_the_slice_with_a_wait(
+    world: World, error: Exception
+) -> None:
+    src = _account_source(world, "ada@example.com")
+    world.account = error
+    world.transcript(src, "zoom://calls/1", host="id-ada@example.com", answer="not_found")
+    world.running(src)
+    state, tally = world.check_slice(src)
+    assert state.state == "running" and state.next_attempt_at == NOW + app.STORE_WAIT
+    assert world.asked() == [] and world.candidates == [] and tally.failed == 0
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_refused_account_listing_fails_the_check_as_a_refused_credential(
+    world: World, status: int
+) -> None:
+    """A 403 here is a credential without the users scope, never one meeting hidden from it."""
+    src = _account_source(world, "ada@example.com")
+    world.account = recording.CredentialRefused("no users scope", status=status)
+    world.transcript(src, "zoom://calls/1", host="id-ada@example.com", answer="not_found")
+    world.running(src)
+    state, tally = world.check_slice(src)
+    assert (state.state, state.error) == ("failed", check.CREDENTIAL_REFUSED)
+    assert world.asked() == [] and world.candidates == [] and tally.failed == 1
+
+
+def test_a_rate_limit_on_a_user_lookup_ends_the_slice_with_a_wait(world: World) -> None:
+    src = world.scoped("calls", "ada@example.com")
+    world.people["ada@example.com"] = recording.RateLimited("slow", status=429)
+    world.transcript(src, "zoom://calls/1", host="ada@example.com", answer="not_found")
+    world.running(src)
+    state, _ = world.check_slice(src)
+    assert state.state == "running" and state.next_attempt_at == NOW + app.STORE_WAIT
+    assert world.asked() == [] and world.candidates == []
 
 
 def test_a_refused_credential_fails_the_check(world: World) -> None:
@@ -1054,3 +1630,73 @@ def test_the_pace_key_is_per_credential_and_never_the_credential() -> None:
         mp.setattr(source_ops, "credential_of", lambda src, warn=True: "secret-json")
         ka, kb = app.pace_key(a), app.pace_key(b)
     assert ka == kb and len(ka) == 16 and "secret" not in ka
+
+
+# the copies a check reads, on clickhouse-local
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_a_check_reads_every_transcript_and_leaves_summaries(tmp_path: Path) -> None:
+    """A copy read from a meeting transcript is read marked as one, to be asked about its
+    meeting transcript rather than a cloud recording it has none of, a transcriber's copy
+    marked as one, to be asked about its recording's media, with the user a scope by user
+    listed it for, and a summary retires with its transcript, so it is never read."""
+    meetings = "https://api.zoom.us/v2/meetings"
+    start = "2026-12-01T10:00:00+00:00"
+
+    def copy(
+        uri: str, uuid: str, ingested_format: str, revision: str, host_key: str = ""
+    ) -> dict[str, Any]:
+        metadata = {
+            "ingested_from": uuid,
+            "ingested_format": ingested_format,
+            "source_revision": revision,
+        } | ({"source_host_key": host_key} if host_key else {})
+        return {
+            "org": ORG,
+            "namespace": NS,
+            "source_uri": uri,
+            "content": "x",
+            "tags": ["source:calls"],
+            "metadata": json.dumps(metadata),
+            "version": 1,
+            "actor": SYNC_WORKER_ACTOR,
+        }
+
+    cloud = f"{meetings}/rec1/recordings"
+    meeting = f"{meetings}/rec2/recordings"
+    machine = f"{meetings}/rec3/recordings"
+    rows = [
+        copy(cloud, "rec1", "transcript", start),
+        copy(meeting, "rec2", "transcript", f"{start}#meeting"),
+        copy(machine, "rec3", "transcript", f"stt:{start}", host_key="a1b2c3d4e5f60718"),
+        copy(f"{meetings}/rec1/meeting_summary", "rec1/summary", "meeting_summary", start),
+    ]
+
+    async def scenario() -> tuple[list[Transcript], list[Transcript]]:
+        ch = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("documents"))
+        await ch.insert("loom.documents", rows)
+        page = await check_store.stored_transcripts(
+            ORG,
+            NS,
+            "source:calls",
+            after="",
+            recent_after=None,
+            ch=ch,  # type: ignore[arg-type]
+        )
+        at = await check_store.transcripts_at(
+            ORG,
+            NS,
+            "source:calls",
+            [r["source_uri"] for r in rows],
+            ch=ch,  # type: ignore[arg-type]
+        )
+        return page, at
+
+    page, at = asyncio.run(scenario())
+    assert page == at
+    assert [(t.uri, t.meeting, t.machine, t.host_key) for t in page] == [
+        (cloud, False, False, ""),
+        (meeting, True, False, ""),
+        (machine, False, True, "a1b2c3d4e5f60718"),
+    ]

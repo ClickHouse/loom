@@ -15,20 +15,22 @@ import { Modal } from "../components/ui/Modal";
 import { NO_NAMESPACE_PICKED, useNamespaceRoleRead } from "../lib/namespaceRole";
 import { callReason } from "../lib/callReason";
 import { isMemoryNamespace } from "../lib/namespace";
-import { hasPlatformAdminClaim } from "../lib/role";
+import { administersOrg, hasPlatformAdminClaim } from "../lib/role";
 import { TokensSection } from "./Tokens";
 import { ModelsSettings } from "./ModelsSettings";
 import { WebhooksSection } from "./WebhooksSection";
 import { StructureTab } from "./StructureTab";
+import { IdentitySourceTab } from "./IdentitySourceTab";
 
 /** The URL carries the open settings tab
  *  (`?tab=memory`). */
-const SETTINGS_TABS = [DEFAULT_SETTINGS_TAB, "memory", "structure", "models"] as const;
+const SETTINGS_TABS = [DEFAULT_SETTINGS_TAB, "memory", "structure", "identity", "models"] as const;
 type SettingsTab = (typeof SETTINGS_TABS)[number];
 const TAB_LABELS: Record<SettingsTab, string> = {
   tokens: "Tokens",
   memory: "Memory",
   structure: "Structure",
+  identity: "Identity",
   models: "Models & keys",
 };
 
@@ -48,6 +50,9 @@ export function Setup() {
   const setView = useStore((s) => s.setView);
   const whoami = useStore((s) => s.whoami);
   const canManageModels = isAuthDisabled() || hasPlatformAdminClaim(whoami);
+  // The org's identity source is an org admin's (org.identity_source is ORG_ADMIN), and the
+  // org ops refuse every caller with auth off.
+  const canManageIdentity = !!whoami?.authenticated && administersOrg(whoami);
   // list_mine was fetched once at boot (App.tsx) — reuse it, never re-read.
   const mine = useStore((s) => s.myNamespaces);
   // A code index or a tracker namespace holds no memories: Structure is a memory
@@ -100,6 +105,8 @@ export function Setup() {
       >
         {tab === "models" ? (
           <span className="text-sm text-text-muted">Deployment-wide</span>
+        ) : tab === "identity" ? (
+          <ScopeBadge kind="org" value={identity.org} />
         ) : (
           <ScopeBadge kind="namespace" value={namespace} />
         )}
@@ -155,6 +162,11 @@ export function Setup() {
               {TAB_LABELS.structure}
             </TabTrigger>
           )}
+          {canManageIdentity && (
+            <TabTrigger value="identity" icon="users">
+              {TAB_LABELS.identity}
+            </TabTrigger>
+          )}
           {canManageModels && (
             <TabTrigger value="models" icon="gear">
               {TAB_LABELS.models}
@@ -173,6 +185,14 @@ export function Setup() {
             <p className="m-0 text-sm text-text-muted">{structureReason}</p>
           ) : (
             <StructureTab key={`${identity.org}/${namespace}`} />
+          )}
+        </Tabs.Content>
+        <Tabs.Content value="identity">
+          {/* Keyed by org: another org starts with no answer or dialog of this one. */}
+          {canManageIdentity ? (
+            <IdentitySourceTab key={identity.org} />
+          ) : (
+            <p>The org identity source is managed by an org admin.</p>
           )}
         </Tabs.Content>
         <Tabs.Content value="models">

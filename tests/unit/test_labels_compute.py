@@ -15,7 +15,14 @@ from tests.unit.label_cases import CASES, Case
 
 @pytest.mark.parametrize("case", [pytest.param(c, id=c.id) for c in CASES])
 def test_each_case(case: Case) -> None:
-    got = compute(case.evidence, case.target, case.rule, case.kind, max_namespaces=case.max)
+    got = compute(
+        case.evidence,
+        case.target,
+        case.rule,
+        case.kind,
+        max_namespaces=case.max,
+        family=case.family,
+    )
     assert got == case.expect
 
 
@@ -28,8 +35,8 @@ def test_compute_is_pure(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(asyncio, "new_event_loop", no_io)
     for case in CASES:
         args = (case.evidence, case.target, case.rule, case.kind)
-        first = compute(*args, max_namespaces=case.max)
-        assert compute(*args, max_namespaces=case.max) == first
+        first = compute(*args, max_namespaces=case.max, family=case.family)
+        assert compute(*args, max_namespaces=case.max, family=case.family) == first
 
 
 def test_a_namespace_an_item_already_removed_adds_nothing() -> None:
@@ -40,9 +47,15 @@ def test_a_namespace_an_item_already_removed_adds_nothing() -> None:
         "bot",
         "registered_bot",
         max_namespaces=16,
+        family="sa:x",
     )
     empty = compute(
-        Evidence(labels_given=True), TargetFacts("c"), "bot", "registered_bot", max_namespaces=16
+        Evidence(labels_given=True),
+        TargetFacts("c"),
+        "bot",
+        "registered_bot",
+        max_namespaces=16,
+        family="sa:x",
     )
     assert declared == empty
 

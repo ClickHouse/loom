@@ -39,7 +39,7 @@ from server.code.domain.anchor import Definition
 from server.code.domain.index import repo_documents
 from server.code.domain.index.repo_documents import address_prefix
 from server.code.domain.index.repos import RegistryUnread
-from server.core import ch_params, pg
+from server.core import ch_params, ifc, pg
 from server.core.error_summary import error_summary
 from server.core.errors import ValidationError
 from server.core.invisible_chars import escape_invisible
@@ -119,7 +119,7 @@ from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import Noted, TextOwner, noted, text_owner
 from server.knowledge.store import document_anchors, documents, pg_documents
 from server.knowledge.store.documents import PageDocument
-from server.memory.domain import prompt_fence
+from server.memory.domain import prompt_fence, provenance
 from server.memory.domain.request_repo import current_request_client
 from server.memory.domain.use_guidance import document_guidance
 from server.observability import degradations
@@ -389,7 +389,9 @@ def _doc(
         row=row,
         marks=marks,
         owner=owner,
-        noted=noted(owner, row["source_class"], row["title"], fenced=fenced),
+        noted=noted(
+            owner, provenance.fenced_class(row["source_class"]), row["title"], fenced=fenced
+        ),
         mode=mark_notes.write_mode(owner, verdict),
         sections=SectionLookup(idx.sections) if idx is not None else None,
         section_marks=_section_marks(marks.marks),
@@ -538,12 +540,14 @@ def _view(p: _Placed, candidates: Sequence[Candidate]) -> CoveringRowView:
         doc.marks, c.section_key, live_sha256=row["content_sha256"], live_version=row["version"]
     )
     served, checks = _hook_marks(view, doc.marks, p.holds)
+    # The class the document's text is read by, which the row and its guidance name.
+    named = provenance.fenced_class(row["source_class"])
     out = CoveringRow(
         namespace=c.namespace,
         source_uri=c.source_uri,
         title=row["title"],
         text_owner=doc.owner,
-        source_class=row["source_class"],
+        source_class=named,
         location=mark_notes.location(
             doc.noted.owner, source_uri=c.source_uri, title=doc.noted.title, section_path=p.path
         ),
@@ -556,7 +560,7 @@ def _view(p: _Placed, candidates: Sequence[Candidate]) -> CoveringRowView:
         mark=marks_read.mark_out(doc.marks, p.mark, owner=doc.noted.owner, mode=doc.mode)
         if p.mark is not None
         else None,
-        use_guidance=document_guidance(row["source_class"], code_state=view.code_state),
+        use_guidance=document_guidance(named, code_state=view.code_state),
         in_hook=p.not_in_hook == "",
         not_in_hook=p.not_in_hook,
     )
@@ -749,7 +753,8 @@ def _hook_lines(v: CoveringRowView) -> HookLines:
             namespace=o.namespace,
             source_uri=o.source_uri,
             section_path=tuple(o.section_path),
-            served=v.served,
+            # The note quotes a decision's text fenced on the line.
+            served=tuple(mark_notes.fenced_decisions(m) for m in v.served),
             checks=v.checks,
         )
     )
@@ -837,8 +842,9 @@ async def _document_marks(org: str, repo: Repository, key: Key | None) -> list[H
     [] for no document and for one that is not live."""
     if key is None:
         return []
-    # A mark's lines name the file the request read, as it sent it, and never fence
-    # (`_mark_row` reads the document's own owner and title).
+    # A mark's lines name the file the request read, as it sent it, so they fence no
+    # path or title (`_mark_row` reads the document's own owner and title), only the
+    # decision text a note quotes.
     doc = (await _read_page(org, repo, [key], fenced=False)).docs.get(key)
     if doc is None or not doc.marks.marks:
         return []
@@ -846,18 +852,27 @@ async def _document_marks(org: str, repo: Repository, key: Key | None) -> list[H
 
 
 def _mark_row(doc: _Doc, m: ServedMark) -> HookMarkRow:
+    """A mark's row: its lines quote a decision's text fenced on the line
+    (`mark_notes.fenced_decisions`), and its `mark` serves the decision's fields, which a
+    reply that fences copied text fences as any `decision`'s."""
     row, owner, marks, mode = doc.row, doc.owner, doc.marks, doc.mode
     location = mark_notes.location(
         owner, source_uri=row["source_uri"], title=row["title"], section_path=m.section_path
     )
     checks = [marks.checks[r] for r in m.repo_ids if r in marks.checks]
-    note = mark_notes.hit_note([m], checks, owner=owner, mode=mode, draft_clears=False)
+    quoted = mark_notes.fenced_decisions(m)
+    note = mark_notes.hit_note([quoted], checks, owner=owner, mode=mode, draft_clears=False)
     out = marks_read.mark_out(marks, m, owner=owner, mode=mode)
+    # The checkout line that replaces the mark's line quotes as it does.
+    checkout_note = (
+        out.note if quoted is m else marks_read.open_note(marks, quoted, owner=owner, mode=mode)
+    )
     line, short = _escaped(
         [mark_notes.mark_line(location, note.lstrip()), mark_notes.short_line(location)]
     )
     sec = doc.sections.section(m.section_key) if doc.sections is not None else None
     return HookMarkRow(
+        source_class=ifc.copied_class(provenance.fenced_class(row["source_class"])),
         location=location,
         section=m.section,
         section_path=list(m.section_path),
@@ -866,7 +881,7 @@ def _mark_row(doc: _Doc, m: ServedMark) -> HookMarkRow:
         line=line,
         short_line=short,
         mark=out,
-        checkout=_checkout(location, m, out.note),
+        checkout=_checkout(location, m, checkout_note),
     )
 
 
@@ -1090,14 +1105,22 @@ def _rows_part(
     return out, printed, escape_invisible(left)
 
 
-def _headers(path: str, *, fenced: bool) -> dict[PieceKind, str]:
-    """The marks and documents headers; the documents header leads with the line that says
-    what the fence markers mean when `fenced`."""
-    note = [prompt_fence.UNTRUSTED_NOTE] if fenced else []
-    return {
+def _headers(path: str, *, fenced: PieceKind | None) -> dict[PieceKind, str]:
+    """The marks and documents headers; the one of the `fenced` kind leads with the line
+    that says what the fence markers mean."""
+    headers: dict[PieceKind, str] = {
         "mark": escape_invisible(mark_notes.marks_header(path)),
-        "row": "\n".join([*note, escape_invisible(mark_notes.documents_header(path))]),
+        "row": escape_invisible(mark_notes.documents_header(path)),
     }
+    if fenced is not None:
+        headers[fenced] = f"{prompt_fence.UNTRUSTED_NOTE}\n{headers[fenced]}"
+    return headers
+
+
+def _fences(piece: Piece) -> bool:
+    """Whether a piece's lines fence text: a decision's a note quotes, or a copied
+    document's path or title (`Noted.line`)."""
+    return any(prompt_fence.has_fence(line) for line in piece.lines)
 
 
 def _assemble(
@@ -1110,33 +1133,41 @@ def _assemble(
     budget: int,
 ) -> HookDocuments:
     """The marks part then the documents part, as far as `budget` keeps them; the
-    overflow lines and the branch sentence print outside it. The documents header leads
-    with the line that says what the fence markers mean when a kept row's printed lines
-    fence its document (`Noted`). The budget is fitted without that line, and again with
-    it when the rows kept reach a row that fences; when that line leaves out every such
-    row, the rows before the first one are fitted without it. So a copied row the budget
-    leaves out costs the rows it keeps nothing."""
+    overflow lines and the branch sentence print outside it. The header of the first
+    piece whose lines fence text (`_fences`), or a row that fences its document (`Noted`),
+    leads with the line that says what the fence markers mean when that piece is kept.
+    The budget is fitted without that line, and again with it when the pieces kept reach
+    the first that fences; when that line leaves out every such piece, the pieces before
+    the first one are fitted without it. So a fenced piece the budget leaves out costs the
+    pieces it keeps nothing."""
     pieces = [Piece("mark", (m.line,)) for m in marks] + [
         Piece("row", (h.line, *([h.note] if h.note else []))) for h in rows.lines
     ]
     text = "\n".join(x for x in (rows.substituted, rows.text) if x)
+    fences = [_fences(p) for p in pieces[: len(marks)]] + [
+        v.noted.fences or _fences(p) for v, p in zip(rows.views, pieces[len(marks) :], strict=True)
+    ]
+    # The pieces kept are a prefix, so a kept one fences when they reach the first that does.
+    first = next((i for i, f in enumerate(fences) if f), len(pieces))
+    kind = pieces[first].kind if first < len(pieces) else None
 
-    def fitted(fenced: bool, rows_max: int) -> Fit:
+    def fitted(fenced: bool, kept_max: int) -> Fit:
         return fit_documents(
-            headers=_headers(path, fenced=fenced),
-            pieces=pieces[: len(marks) + rows_max],
+            headers=_headers(path, fenced=kind if fenced else None),
+            pieces=pieces[:kept_max],
             text=text,
             text_row=rows.text_at,
             budget=budget,
         )
 
-    # The rows kept are a prefix, so a kept row fences when they reach the first that does.
-    first = next((i for i, v in enumerate(rows.views) if v.noted.fences), len(rows.views))
-    fit = fitted(False, len(rows.views))
-    if fit.rows_kept > first:
-        with_note = fitted(True, len(rows.views))
-        fit = with_note if with_note.rows_kept > first else fitted(False, first)
-    headers = _headers(path, fenced=fit.rows_kept > first)
+    def kept(f: Fit) -> int:
+        return f.marks_kept + f.rows_kept
+
+    fit = fitted(False, len(pieces))
+    if kept(fit) > first:
+        with_note = fitted(True, len(pieces))
+        fit = with_note if kept(with_note) > first else fitted(False, first)
+    headers = _headers(path, fenced=kind if kept(fit) > first else None)
     kept_marks, marks_more = _marks_part(marks, fit.marks_kept, repo, path)
     kept_rows, printed, more = _rows_part(rows, fit, repo, path, total)
     lines: list[str] = []

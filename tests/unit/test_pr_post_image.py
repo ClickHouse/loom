@@ -19,7 +19,7 @@ from server.code.app.index import review_brief as rb
 from server.code.app.index.mirrors import NO_GIT_HISTORY
 from server.observability import degradations
 from server.settings import settings
-from tests.unit.code_fixtures import UnindexedFiles, repo_config
+from tests.unit.code_fixtures import RepairState, UnindexedFiles, repo_config
 
 PATH = "src/Storages/MergeTreeData.cpp"
 POST = """\
@@ -1732,7 +1732,7 @@ def run():
 OTHER_WAS = "from pkg.util import store\n\n\ndef other():\n    return store()\n"
 
 
-class _Index:
+class _Index(RepairState):
     """An index of `files` by the parser: the reads of the graph ops and of the overlay give
     its rows, and `reads` names each one made. As in the table, a name and signature that
     several files define has one row, of the last. `edges` are (caller, callee, path, line),

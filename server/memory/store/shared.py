@@ -21,7 +21,7 @@ from datetime import datetime
 from functools import partial
 from typing import Any
 
-from server.core import pg
+from server.core import pg, request_work
 from server.core.ch import decision_reads
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import served_row_value, sha256_value
@@ -63,9 +63,11 @@ async def insert_shared_row(
         async with shared_retirement(ch, row) as publish:
             if publish:
                 await ch.insert("loom.shared", [row], settings=mirrored_insert_settings())
+                request_work.note_accepted()
         return
     assert_shared_publication(row)
     await ch.insert("loom.shared", [row], settings=mirrored_insert_settings())
+    request_work.note_accepted()
 
 
 async def insert_shared_embedding(

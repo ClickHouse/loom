@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection, Iterable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Literal
 
@@ -178,6 +179,9 @@ class IdentityDirectory:
     def code_entry(self, org: str, namespace: str) -> RepoConfig | None:
         return repos.config_entry(org, namespace)
 
+    def code_entries_once(self) -> AbstractContextManager[None]:
+        return repos.derived_once()
+
     async def is_repository(
         self, org: str, namespace: str, *, self_service_off_too: bool = False
     ) -> bool:
@@ -271,6 +275,12 @@ class IdentityDirectory:
         if not keep:
             return live
         return namespace_kinds.keep_kinds(live, await namespace_kinds.kind_map(org), keep)
+
+    async def is_deleted(self, org: str, namespace: str) -> bool:
+        try:
+            return namespace in await namespace_kinds.deleted(org, fail_closed=True)
+        except BackendUnavailableError as e:
+            raise ClassificationUnavailable("the namespace directory could not be read") from e
 
     async def public_namespaces(self, org: str, namespaces: list[str]) -> set[str]:
         visibility = await namespace_visibility.visibility_map(org, namespaces)

@@ -35,6 +35,13 @@
         "source_resource_id": {
           "type": "string",
           "description": "Supporting source path, document identifier or URL."
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Namespaces the fact came from that this run did not read; [] for text from outside Loom, such as the user's words."
         }
       },
       "required": ["memory_key", "value"],
@@ -140,6 +147,13 @@
         "addition": {
           "type": "string",
           "description": "The line to add"
+        },
+        "labels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Namespaces the line came from that this run did not read; [] for text from outside Loom, such as the user's words."
         }
       },
       "required": ["addition"],

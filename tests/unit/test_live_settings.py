@@ -5,8 +5,9 @@ function or in a function that assigns a module global keeps the value it saw
 first. A field named by a string (the worker registry builds its specs once, at
 start) is read where the test cannot follow, except as the argument of
 `settings_overrides.row`, which reads the field's row when it is called, as the
-name `readiness.register` gives a check, and as the `setting` an answer's `Applied`
-or a `ValidationError` names, which read no setting. A field
+name `readiness.register` gives a check, as the `setting` an answer's `Applied`
+or a `ValidationError` names, or as a key or a value of a module-level census in
+`_CENSUSES`, on the side where that census names settings, which read no setting. A field
 passed as the fallback of a calibration (`embedder_calibration.effective_*`) is
 replaced by the calibrated value whenever there is one. A field with any of these
 is not LIVE.
@@ -22,6 +23,7 @@ import ast
 import json
 import os
 from pathlib import Path
+from typing import Literal
 
 from server.memory.app import embedder_calibration
 from server.settings import Settings
@@ -35,6 +37,13 @@ LIVE_FIELDS = frozenset(n for n, f in Settings.model_fields.items() if is_live(f
 _ONCE = {"__init__", "__post_init__"}
 # The calibration helpers that return the calibrated value over their fallback.
 CALIBRATED = frozenset(n for n in dir(embedder_calibration) if n.startswith("effective_"))
+# Module-level dicts that name settings and read none (`_reads`), by module and name, with
+# the side whose strings name them; a string on the other side, or in another module, counts.
+_CENSUSES: dict[tuple[str, str], Literal["keys", "values"]] = {
+    ("server/core/governance_fields.py", "GOVERNED_SETTINGS"): "keys",
+    ("server/llm/job_models.py", "NOT_JOBS"): "keys",
+    ("server/knowledge/domain/archive_jobs.py", "ARCHIVE_SETTINGS"): "values",
+}
 
 
 def _cached(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -70,7 +79,7 @@ def _row_lookup(node: ast.AST) -> ast.Constant | None:
     return named if isinstance(named, ast.Constant) else None
 
 
-def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str]]:
+def _reads(tree: ast.Module, fields: frozenset[str], path: str) -> list[tuple[str, int, str]]:
     """(field, line, where) for every `x.<field>` and every string naming a field but
     four: the key of a dict whose value there is `settings.<the same field>` (an answer
     that names a setting by its own name, `/v1/health`, whose read the attribute is
@@ -78,9 +87,12 @@ def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str
     (`readiness.register("<name>", check)`), the setting an answer's `Applied` names as
     the bound of an option (`Applied(..., setting="<name>")`) or a refusal names as the
     bound it hit (`ValidationError(..., setting="<name>")`,
-    `LimitExceededError(..., setting="<name>")`), and a key of the governance
-    inventory's `GOVERNED_SETTINGS`, which names a setting whose override it classifies:
-    the last three read no setting.
+    `LimitExceededError(..., setting="<name>")`), and a key or a value of a module-level
+    census that `_CENSUSES` names for `path`, the module's path from the repository root,
+    on the side `_CENSUSES` gives for it (the governance inventory's `GOVERNED_SETTINGS`,
+    which names a setting whose override it classifies, `job_models.NOT_JOBS`, which says
+    why a model setting has no job, and `archive_jobs.ARCHIVE_SETTINGS`, the setting
+    behind an archive import's count): the last three read no setting.
     `where` is "call" for a read in a plain function body."""
     out: list[tuple[str, int, str]] = []
     not_reads = (
@@ -109,12 +121,12 @@ def _reads(tree: ast.Module, fields: frozenset[str]) -> list[tuple[str, int, str
             if keyword.arg == "setting"
         }
         | {
-            id(key)
+            id(named)
             for node in tree.body
             if isinstance(node, ast.AnnAssign)
-            and ast.unparse(node.target) == "GOVERNED_SETTINGS"
             and isinstance(node.value, ast.Dict)
-            for key in node.value.keys
+            and (side := _CENSUSES.get((path, ast.unparse(node.target))))
+            for named in (node.value.keys if side == "keys" else node.value.values)
         }
     )
 
@@ -165,8 +177,9 @@ def _all_reads(fields: frozenset[str]) -> dict[str, list[tuple[str, str]]]:
         if SETTINGS_DIR in path.parents and path.name != "budgets.py":
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for field, line, where in _reads(tree, fields):
-            by_field[field].append((f"{path.relative_to(ROOT)}:{line}", where))
+        module = path.relative_to(ROOT).as_posix()
+        for field, line, where in _reads(tree, fields, module):
+            by_field[field].append((f"{module}:{line}", where))
     return by_field
 
 
@@ -191,6 +204,18 @@ def test_a_live_setting_is_read_only_at_call_time() -> None:
         "a LIVE setting must be read inside a function body each time it is used; "
         "drop LIVE from the field or move the read:\n" + "\n".join(problems)
     )
+
+
+def test_a_census_names_settings_only_on_its_listed_side() -> None:
+    """A census's strings on the side `_CENSUSES` gives read no setting; a string on its
+    other side still counts."""
+    fields = frozenset("ab")
+    for path, census, counted in (
+        ("server/llm/job_models.py", "NOT_JOBS", "b"),
+        ("server/knowledge/domain/archive_jobs.py", "ARCHIVE_SETTINGS", "a"),
+    ):
+        tree = ast.parse(f'{census}: Final = {{"a": "b"}}\n')
+        assert {(f, w) for f, _, w in _reads(tree, fields, path)} == {(counted, "a string")}
 
 
 def test_no_secret_is_live() -> None:
@@ -233,8 +258,12 @@ def t():
     return Applied(field="x", requested=2, served=1, setting="t"), Refusal(setting="u")
 def v():
     raise ValidationError("too many", reason="limit_exceeded", setting="v")
+GOVERNED_SETTINGS: Final = {"w": "an override it classifies"}
+NOT_JOBS: Final = {"z": "why no job reads it"}
+OTHER: Final = {"y": "a spec"}
 """
-    seen = {(f, w) for f, _, w in _reads(ast.parse(src), frozenset("abcdefghijklmnopqrstuv"))}
+    fields = frozenset("abcdefghijklmnopqrstuvwyz")
+    seen = {(f, w) for f, _, w in _reads(ast.parse(src), fields, "server/llm/job_models.py")}
     assert seen == {
         ("a", "module level"),
         ("b", "class level"),
@@ -259,4 +288,8 @@ def v():
         # So does the setting an `Applied` or a `ValidationError` names; another call's
         # `setting` still counts.
         ("u", "a string"),
+        # And a key of the census `_CENSUSES` names for this module; the key of another
+        # dict, or of a census `_CENSUSES` names for another module, still counts.
+        ("w", "a string"),
+        ("y", "a string"),
     }

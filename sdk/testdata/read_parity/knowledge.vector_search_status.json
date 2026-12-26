@@ -102,7 +102,7 @@
       {
         "vector_class": "other",
         "default": "codes_first",
-        "exact_tables": ["events", "query_nodes"],
+        "exact_tables": ["query_nodes"],
         "embedding_model": "fake-ngram-3072",
         "embedding_dim": 3072,
         "vector_copy": null,

@@ -1,9 +1,12 @@
 """memory.changes with a stubbed store: the bounds, the cursor, the erasure fence, and
 that a statement, a barrier or a ledger that fails fails the request with no partial
-answer. Each case names the defect that fails it."""
+answer. Two cases run the store's statements on clickhouse-local: the head check a read
+by key applies, and a key stored again as it was. Each case names the defect that fails
+it."""
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -15,14 +18,22 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import LabelScope
+from server.core.past_time import record_bound_ns
 from server.memory.api.models_temporal import MemoryChange, MemoryChangesInput
 from server.memory.app import changes
-from server.memory.app.past_time import Fence, HistoryStart
-from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery
+from server.memory.app.past_time import Fence, HistoryStart, head_verdict
+from server.memory.domain.lineage import EXTRACTOR_AGENT
+from server.memory.store.past_time import ChangedKey, ChangedPage, ChangeQuery, Head, KeyBounds
+from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 
 SINCE = datetime(2020, 5, 1, 12, 0, tzinfo=UTC)
 UNTIL = SINCE + timedelta(hours=3)
 _VERSION = 1_900_000_000_000_000_000
+
+
+# A key's bounds and head when its newest version is its live head.
+_PLAIN = KeyBounds(_VERSION, None, None, None, False, SINCE, "", "active")
+_NEWEST = Head(_VERSION, None, None, SINCE)
 
 
 class _Down(RuntimeError):
@@ -54,7 +65,12 @@ class _Store:
     """A namespace that holds `held`; every statement and the ledger answer, except
     `failing`, which raises. `erasures` is what each read of the ledger holds, the
     last one for every read after. `registration` is the namespace's directory row,
-    and `due` the epoch second a key passes its deadline under a retention window."""
+    `due` the epoch second a key passes its deadline under a retention window, and
+    `heads` and `bounds` a key's head (None: it has none) and history bounds by name
+    where they are not those of a key whose newest version is its live head. The
+    statements judge the heads ClickHouse holds, as `store._changes` does: those of
+    `heads`, but where `mirror` names another one, for a key whose head under the
+    Postgres authority is ahead of ClickHouse's."""
 
     def __init__(
         self,
@@ -71,6 +87,10 @@ class _Store:
         self.ledger_since: list[int] = []
         self.registration: Any = None
         self.due: dict[str, int] = {}
+        self.heads: dict[str, Head | None] = {}
+        self.mirror: dict[str, Head | None] = {}
+        self.bounds: dict[str, KeyBounds] = {}
+        self.head_reads: list[list[Any]] = []
         for owner, name, stub in (
             (changes, "_admit", self._admit),
             (changes.store, "bounds_and_heads", self._directory),
@@ -90,14 +110,30 @@ class _Store:
             # The statement's retention clause: judged at the query's own now.
             return query.retention_days is not None and self.due.get(k.key[3], 2**62) <= query.now_s
 
-        return [k for k in self.held if k.key[1].lower() not in query.fenced_users and not due(k)]
+        def fenced(k: ChangedKey) -> bool:
+            extractor = k.key[:3] == (EXTRACTOR_AGENT, "-", "-")
+            return k.key[1].lower() in query.fenced_users or (query.fenced_extractor and extractor)
+
+        def served(k: ChangedKey) -> bool:
+            # The statement's head check, on ClickHouse's heads.
+            name = k.key[3]
+            head = self.mirror[name] if name in self.mirror else self.heads.get(name, _NEWEST)
+            now = datetime.fromtimestamp(query.now_s, UTC)
+            return head_verdict(head, self.bounds.get(name, _PLAIN), None, now) == "serve"
+
+        return [k for k in self.held if not fenced(k) and not due(k) and served(k)]
 
     async def _admit(self, *_a: Any) -> None:
         self._fail("admit")
 
-    async def _directory(self, *_a: Any, **_k: Any) -> Any:
+    async def _directory(self, _org: str, _ns: str, ids: list[Any], *_a: Any, **_k: Any) -> Any:
         self._fail("bounds_and_heads")
-        return {}, {}, self.registration
+        if not ids:
+            return {}, {}, self.registration
+        self.head_reads.append(list(ids))
+        bounds = {key: self.bounds.get(key[3], _PLAIN) for key in ids}
+        heads = {key: self.heads.get(key[3], _NEWEST) for key in ids}
+        return bounds, {key: h for key, h in heads.items() if h is not None}, self.registration
 
     async def _history(self, *_a: Any, **_k: Any) -> HistoryStart:
         self._fail("history_start")
@@ -441,6 +477,111 @@ async def test_an_erasure_of_the_namespace_answers_as_an_empty_namespace(
     assert empty_store.queries
 
 
+async def test_a_speaker_erasure_leaves_out_the_extractors_keys(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A speaker erasure whose decision reach covers the namespace: the statements run
+    again without the extractor's keys (its agent, no user, no session), which hold the
+    decisions it purges, so neither the page nor the counts hold one; every other key,
+    the extractor's under a user among them, is listed. A continuation counts again
+    under the fence. Fails when the fence's extractor is not carried into the
+    statements: the read then ends under that fence with the decisions still listed."""
+    from dataclasses import replace
+
+    decision = replace(_key("-", "d1"), key=(EXTRACTOR_AGENT, "-", "-", "d1"))
+    of_a_user = replace(_key("bob", "d2"), key=(EXTRACTOR_AGENT, "bob", "-", "d2"))
+    store = _Store(monkeypatch, [*_FOUR, decision, of_a_user])
+    before = await changes.handle_memory_changes(_input(limit=2))
+    assert before.counts["added"] == 5 and before.next_cursor
+
+    store.erasures, store.ledger_since, store.queries = [Fence(extractor=True)], [], []
+    out = await changes.handle_memory_changes(_input())
+    assert [c.memory_key for c in out.changes] == ["k1", "k2", "k3", "k4", "d2"]
+    assert out.counts["added"] == 4
+    assert [q.fenced_extractor for _, q in store.queries] == [False, False, True, True]
+
+    later = await changes.handle_memory_changes(_input(limit=2, cursor=before.next_cursor))
+    assert [c.memory_key for c in later.changes] == ["k3", "k4"]
+    assert later.counts == out.counts
+
+
+async def test_a_key_a_read_by_key_would_not_serve_has_no_entry_and_no_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key with no head (or one the caller may not read), one an erasure stamped
+    deleted in place and a `high` key past its own expiry have no entry, no trace and no
+    count, and the exposure ledger names none of them; a writer's own delete is listed.
+    A count of such a key would tell the caller that a key it cannot read changed. A
+    page of one entry then holds the next key a read by key serves, not an empty page.
+    Fails when the counts are of the history alone, or the page is served by it."""
+    from server.memory.app import query
+
+    store = _Store(monkeypatch, _FOUR)
+    store.heads = {
+        "k1": None,
+        "k2": Head(_VERSION, SINCE, None, SINCE),
+        "k3": Head(_VERSION, SINCE, None, SINCE),
+        "k4": Head(_VERSION, None, SINCE, SINCE),
+    }
+    store.bounds = {
+        "k2": KeyBounds(_VERSION, _VERSION, None, None, False, SINCE, "", "active"),
+        "k4": KeyBounds(_VERSION, None, None, None, True, SINCE, "", "active"),
+    }
+    exposed: list[list[str]] = []
+    monkeypatch.setattr(query, "_record_read_exposure", lambda _op, _in, keys: exposed.append(keys))
+    out = await changes.handle_memory_changes(_input())
+    assert [c.memory_key for c in out.changes] == ["k2"]
+    assert out.counts == {"added": 0, "revised": 0, "retired": 0, "deleted": 1, "restored": 0}
+    assert store.head_reads == [[_FOUR[1].key]] and exposed == [["k2"]]
+
+    first = await changes.handle_memory_changes(_input(limit=1))
+    assert ([c.memory_key for c in first.changes], first.truncated) == (["k2"], False)
+
+
+async def test_a_key_whose_head_a_read_by_key_judges_otherwise_has_no_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page's keys are judged again by the heads a read by key reads, the Postgres
+    authority's under it: a key whose head there has gone while ClickHouse still holds
+    it has no entry and no trace, though the statements counted it, and the cursor
+    continues after it, so a page of one may be empty and truncated. Fails when the
+    page is served on ClickHouse's heads alone."""
+    store = _Store(monkeypatch, _FOUR)
+    store.heads = {"k1": None}
+    store.mirror = {"k1": _NEWEST}
+    out = await changes.handle_memory_changes(_input())
+    assert [c.memory_key for c in out.changes] == ["k2", "k3", "k4"]
+    assert (out.counts["added"], out.counts["deleted"]) == (3, 1)
+
+    first = await changes.handle_memory_changes(_input(limit=1))
+    assert (first.changes, first.truncated) == ([], True)
+    second = await changes.handle_memory_changes(_input(limit=1, cursor=first.next_cursor))
+    assert [c.memory_key for c in second.changes] == ["k2"]
+
+
+async def test_a_cursor_reads_back_only_for_its_audience(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A page read for an audience binds its cursor to it: the counts the cursor carries
+    were read for that audience. Sent for another audience, or for none, the cursor is
+    refused as not issued; for the same one it continues. A read for the caller alone
+    binds none, so its cursor is the one a build that reads no audience issues."""
+    from server.auth import reach
+
+    _Store(monkeypatch, _FOUR)
+    group = reach.Reach(org="o", audience=reach.Audience("group", "g", "group:g"))
+    with reach.bound(group):
+        first = await changes.handle_memory_changes(_input(limit=1))
+        again = await changes.handle_memory_changes(_input(limit=1, cursor=first.next_cursor))
+    assert [c.memory_key for c in again.changes] == ["k2"]
+    with reach.bound(reach.Reach(org="o", audience=reach.Audience("everyone", sent="everyone"))):
+        with pytest.raises(ValidationError, match="cursor is not one this op issued"):
+            await changes.handle_memory_changes(_input(limit=1, cursor=first.next_cursor))
+    with pytest.raises(ValidationError, match="cursor is not one this op issued"):
+        await changes.handle_memory_changes(_input(limit=1, cursor=first.next_cursor))
+    assert len(changes._cursor_scope(_input())) == 7
+    with reach.bound(group):
+        assert changes._cursor_scope(_input())[7:] == ["audience:group:g"]
+
+
 async def test_a_read_whose_every_reading_meets_a_new_erasure_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -461,9 +602,12 @@ async def test_a_read_whose_every_reading_meets_a_new_erasure_is_refused(
 
 
 def test_an_entry_and_the_answer_carry_no_value() -> None:
-    """The op returns no text: no field of an entry or of the answer holds a value, a
-    preview, a hash, a tag or an entity."""
+    """The op returns no memory text: no field of an entry or of the answer holds a value,
+    a preview, a hash, a tag or an entity. Its one content is the free text each after
+    version's writer sent as `source_trace`, so the op is a content read: it takes the
+    audience and echoes it."""
     from server.memory.api.models_temporal import MemoryChangesOutput
+    from server.operations.content import content_fields
 
     content = {
         "value",
@@ -486,8 +630,10 @@ def test_an_entry_and_the_answer_carry_no_value() -> None:
         "truncated",
         "next_cursor",
         "coverage",
+        "audience",
     }
     assert MemoryChangesOutput.model_fields["coverage"].is_required()
+    assert content_fields(MemoryChangesOutput) == ["changes[].source_trace"]
 
 
 async def test_an_entry_dates_a_judged_retirement_by_its_own_time(
@@ -575,21 +721,58 @@ def test_the_statement_binds_every_value() -> None:
         assert value in bound, value
     assert "k'y" in bound
     assert "FROM loom.memory_versions FINAL" in sql
-    # The aggregate, its narrow pass and the keys the fence drops read the namespace by
-    # its names alone; the aggregate judges by their label columns the version each bound
-    # resolves to, the deletes and the versions in the window.
-    assert sql.count("namespace IN {lk_n:Array(String)}") == 4
-    assert sql.count("(namespace = {ls_t0:String})") == 4
+    # The aggregate, the heads, the narrow pass of each and the keys the fence drops from
+    # each of the four read the namespace by its names alone; the aggregate judges by
+    # their label columns the version each bound resolves to, the deletes and the
+    # versions in the window, and the heads leg judges each head by its own.
+    assert sql.count("namespace IN {lk_n:Array(String)}") == 8
+    assert sql.count("(namespace = {ls_t0:String})") == 5
     assert "HAVING versions_in_window > 0 AND after.4" in sql
-    assert sql.count("has(tags, 'consolidated')") == 2
+    assert sql.count("has(tags, 'consolidated')") == 4
+
+
+def test_the_statement_leaves_out_the_extractors_keys_under_a_speaker_fence() -> None:
+    """Under a speaker erasure's fence the aggregate and its narrow pass both leave out
+    the keys of the extractor's agent with no user and no session, by a bound value;
+    with no such fence neither names the agent. Fails when one of them reads those keys:
+    the page or the counts then hold a decision the erasure purges."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.past_time import _changes
+
+    asked: dict[str, Any] = {
+        "org": "o",
+        "namespace": "n",
+        "agent": None,
+        "user_id": None,
+        "session_id": None,
+        "since_ns": 11,
+        "until_ns": _VERSION,
+        "now_s": 1_900_000_123,
+    }
+    label = LabelScope(targets=("n",))
+    left_out = "NOT (agent = {fenced_agent:String} AND user_id = '-' AND session_id = '-')"
+    plain, params = _changes(ChangeQuery(**asked), scope=WHOLE_NAMESPACE, label=label, after=None)
+    assert left_out not in plain and "fenced_agent" not in params
+    fenced, params = _changes(
+        ChangeQuery(**asked, fenced_extractor=True),
+        scope=WHOLE_NAMESPACE,
+        label=label,
+        after=None,
+    )
+    # The range of the aggregate and of the heads, and the narrow pass of each.
+    assert fenced.count(left_out) == 4 and EXTRACTOR_AGENT not in fenced
+    assert params["fenced_agent"] == EXTRACTOR_AGENT
 
 
 def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> None:
     """The aggregate reads past the lives begun by `until`, and the narrow pass keeps
-    that bound. With a retention window in force the deadline is the head's, and the
-    statement tests the life of the version that counts at `until` too. Fails when the
-    head is read from the lives begun by `until`: a key written again later is then
-    judged by a life that is not its head's."""
+    that bound. With a retention window in force the deadline is that of the head a read
+    by key serves, tested in the outer `WHERE` after the join and not in the heads leg,
+    below its pick of one head a key, and the aggregate's `HAVING` tests the life of the
+    version that counts at `until`. Fails when the head is read from the lives begun by
+    `until`: a key written again later is then judged by a life that is not its head's;
+    or when a head term is tested in the heads leg, below `LIMIT 1 BY`, which then passes
+    over a due head to another."""
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
     from server.memory.store.past_time import _changes
 
@@ -602,21 +785,31 @@ def test_under_a_retention_window_the_aggregate_reads_every_life_of_a_key() -> N
         "session_id": None,
         "since_ns": 11,
         "until_ns": _VERSION,
+        "now_s": 1_900_000_123,
     }
     label = LabelScope(targets=("n",))
     plain, _ = _changes(ChangeQuery(**asked), scope=WHOLE_NAMESPACE, label=label, after=None)
-    assert "AS head" not in plain and "after_born" not in plain
+    expiry = "AND (head_expires_at IS NULL OR head_expires_at > "
+    assert "after_born" not in plain and "head_created_at +" not in plain
+    assert expiry not in plain
     kept, _ = _changes(
-        ChangeQuery(**asked, retention_days=30, now_s=1_900_000_123),
+        ChangeQuery(**asked, retention_days=30),
         scope=WHOLE_NAMESPACE,
         label=label,
         after=None,
     )
     for sql in (plain, kept):
-        aggregate, narrow_pass = sql.split(" IN (\n")
-        assert bound not in aggregate and bound in narrow_pass
-    assert "argMax((expires_at, created_at), version) AS head" in aggregate
-    assert "AND after_born + toIntervalDay({n:UInt32}) > " in kept
+        aggregate, narrow_pass, heads_pass = sql.split(" IN (\n")
+        assert bound not in aggregate and bound in narrow_pass and bound in heads_pass
+    _, rest = kept.split("HAVING ")
+    having, rest = rest.split(") AS changed")
+    heads_leg, outer_where = rest.split(") AS heads USING")
+    assert "AND after_born + toIntervalDay({n:UInt32}) > " in having
+    # Neither head term, the first write's nor the expiry's, is tested below the pick.
+    assert "toIntervalDay" not in heads_leg
+    assert "{now_s:UInt32}" not in heads_leg
+    assert "AND head_created_at + toIntervalDay({n:UInt32}) > " in outer_where
+    assert expiry in outer_where
 
 
 async def test_the_history_start_statements_leave_out_what_the_fence_drops() -> None:
@@ -694,7 +887,14 @@ async def test_a_page_reads_up_to_the_key_that_ends_it() -> None:
     from tests.unit.ch_fake import RecordingCH
 
     query = ChangeQuery(
-        org="o", namespace="ns", agent=None, user_id=None, session_id=None, since_ns=11, until_ns=99
+        org="o",
+        namespace="ns",
+        agent=None,
+        user_id=None,
+        session_id=None,
+        since_ns=11,
+        until_ns=99,
+        now_s=1_900_000_123,
     )
     end = {"agent": "a", "user_id": "-", "session_id": "-"}
     ch = (
@@ -735,7 +935,8 @@ async def test_a_page_reads_up_to_the_key_that_ends_it() -> None:
     ]
     assert [s.params["page"] for s in pages] == [3, 1, 1]
     for sent in pages[:2]:
-        assert sent.sql.count("memory_key <= {e_key:String}") == 2
+        # The range of the aggregate and of the heads, and the narrow pass of each.
+        assert sent.sql.count("memory_key <= {e_key:String}") == 4
     assert "e_key" not in pages[2].sql
 
     # A page the first span fills sends one statement of each.
@@ -753,6 +954,102 @@ async def test_a_page_reads_up_to_the_key_that_ends_it() -> None:
     assert full.statements("AS kind")[0].params["page"] == 3
     assert len(full.statements("LIMIT 1 OFFSET")) == len(full.statements("AS kind")) == 1
     assert full.statements("AS kind")[0].params["kinds"] == ["added"]
+
+
+async def test_the_page_and_the_counts_cap_the_touched_keys_they_look_up() -> None:
+    """The heads leg of a page reads the keys after the cursor and up to the span's end,
+    as the history does, and the page and the counts statements look their sets of
+    touched keys up in the index only up to the cap (`sql.INDEX_SET_CAP`). Fails when
+    the heads are read by the set alone, which reads the whole namespace's heads for a
+    page past the cap, or when a statement has no cap: for 100,000 touched keys the
+    counts then take seconds (`store._changes`)."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+    from server.memory.store.sql import INDEX_SET_CAP
+    from tests.unit.ch_fake import RecordingCH
+
+    query = ChangeQuery(
+        org="o",
+        namespace="ns",
+        agent=None,
+        user_id=None,
+        session_id=None,
+        since_ns=11,
+        until_ns=99,
+        now_s=1_900_000_123,
+    )
+    end = {"agent": "a", "user_id": "-", "session_id": "-", "memory_key": "k4"}
+    ch = (
+        RecordingCH()
+        .on("LIMIT 1 OFFSET", [end])
+        .on("GROUP BY kind", [{"kind": "added", "n": 1}])
+        .on("AS kind", _page_rows(["k1"]))
+        .on("content_sha256", _detail_rows)
+    )
+    await store.changed_keys(
+        query, scope=WHOLE_NAMESPACE, kinds=[], after=("a", "-", "-", "k0"), limit=1, ch=ch
+    )
+    assert await store.change_counts(query, scope=WHOLE_NAMESPACE, ch=ch) == {"added": 1}
+    page, counts = ch.statements("AS kind")[0], ch.statements("GROUP BY kind")[0]
+    heads = page.sql.split("FROM loom.memory FINAL", 1)[1]
+    assert "memory_key > {c_key:String}" in heads and "memory_key <= {e_key:String}" in heads
+    for sent in (page, counts):
+        assert sent.sql.rstrip().endswith(INDEX_SET_CAP)
+
+
+def _stored(name: str, at: datetime, text: str, *, table: str = "memory_versions") -> str:
+    """One active version of key `name` that holds `text`, stamped at `at`, in a life
+    begun before the window, written to `table`."""
+    born = SINCE - timedelta(days=1)
+    return (
+        f"INSERT INTO loom.{table} (org, namespace, agent, user_id, session_id,"
+        " memory_key, memory_type, value, content_sha256, version, created_at, actor) VALUES"
+        f" ('o', 'ns', 'a', '-', '-', '{name}', 'semantic', '{text}',"
+        f" '{hashlib.sha256(text.encode()).hexdigest()}', {record_bound_ns(at)},"
+        f" '{born:%Y-%m-%d %H:%M:%S}', 'svc')"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_a_key_stored_again_as_it_was_is_revised_with_its_text_unchanged() -> None:
+    """A key stored again with the text and status it had has a newer version, so the
+    statement lists it as `revised`, and its two versions hold one content hash, so
+    `text_changed` is false: the entry a client marks `text unchanged`. A key stored
+    with another text is `revised` with the flag set. Each key's head is its newer
+    version. Run on clickhouse-local against the production tables. Fails when a key
+    stored again is not listed, is of another kind, or reads as a change of its text."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+
+    earlier, inside = SINCE - timedelta(hours=1), SINCE + timedelta(hours=1)
+    ch = LocalCH(
+        ddl("memory_versions"),
+        ddl("memory"),
+        _stored("rewritten", earlier, "old text"),
+        _stored("rewritten", inside, "new text"),
+        _stored("stored-again", earlier, "same text"),
+        _stored("stored-again", inside, "same text"),
+        _stored("rewritten", inside, "new text", table="memory"),
+        _stored("stored-again", inside, "same text", table="memory"),
+    )
+    query = ChangeQuery(
+        org="o",
+        namespace="ns",
+        agent=None,
+        user_id=None,
+        session_id=None,
+        since_ns=record_bound_ns(SINCE),
+        until_ns=record_bound_ns(UNTIL),
+        now_s=int(UNTIL.timestamp()),
+    )
+    got = await store.changed_keys(
+        query, scope=WHOLE_NAMESPACE, kinds=[], after=None, limit=10, ch=ch
+    )
+    assert got is not None
+    assert [(k.key[3], k.kind, k.text_changed) for k in got.keys] == [
+        ("rewritten", "revised", True),
+        ("stored-again", "revised", False),
+    ]
 
 
 def _real_page(monkeypatch: pytest.MonkeyPatch, ch: Any, counted: int) -> _Store:
@@ -871,3 +1168,93 @@ async def test_a_later_page_under_a_retention_window_counts_again(
     assert {q.now_s for _, q in store.queries} == {
         int((first_now + timedelta(hours=2)).timestamp())
     }
+
+
+# Three versions of a key an hour apart, and when the heads' expiries fall around the
+# read's now.
+_T0 = datetime(2026, 1, 1, tzinfo=UTC)
+_V1, _V2, _V3 = (int((_T0 + timedelta(hours=h)).timestamp()) * 1_000_000_000 for h in (1, 2, 3))
+_NOW = _T0 + timedelta(hours=12)
+_PAST, _LATER = _T0 + timedelta(hours=5), _T0 + timedelta(days=2)
+# (key, its history as (version, deleted, high), its head as (version, deleted, expires)
+# or None for none): one key per test of the head check.
+_HEAD_CASES: list[tuple[str, list[tuple[int, bool, bool]], tuple[int, bool, Any] | None]] = [
+    ("served", [(_V1, False, False), (_V2, False, False)], (_V2, False, None)),
+    ("purged", [(_V1, False, False), (_V2, False, False)], None),
+    ("stamped_by_an_erasure", [(_V1, False, False), (_V2, False, False)], (_V2, True, None)),
+    ("deleted_by_its_writer", [(_V1, False, False), (_V2, True, False)], (_V2, True, None)),
+    ("history_behind", [(_V1, False, False), (_V2, False, False)], (_V3, False, None)),
+    ("high_past_expiry", [(_V1, False, True), (_V2, False, False)], (_V2, False, _PAST)),
+    ("high_before_expiry", [(_V1, False, True), (_V2, False, False)], (_V2, False, _LATER)),
+    ("past_expiry_not_high", [(_V1, False, False), (_V2, False, False)], (_V2, False, _PAST)),
+]
+
+
+def _row(key: str, version: int, *, deleted: bool, high: bool = False, expires: Any = None) -> str:
+    def at(t: datetime | None) -> str:
+        return "NULL" if t is None else f"'{t:%Y-%m-%d %H:%M:%S}'"
+
+    return (
+        f"('o', 'ns', 'a', '-', '-', '{key}', generateUUIDv4(), 'semantic', '{version}',"
+        f" {version}, '2026-01-01 00:00:00', {at(_T0 if deleted else None)}, {at(expires)},"
+        f" '{'high' if high else ''}')"
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_statements_head_check_is_the_one_a_read_by_key_applies() -> None:
+    """For each test of the head check, the change statement lists and counts a key when
+    `head_verdict` serves it over the same head and history, on clickhouse-local
+    against the production tables. Fails when the statement judges the versions alone,
+    or tests the head otherwise than a read by key does."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+
+    columns = (
+        "org, namespace, agent, user_id, session_id, memory_key, memory_id, memory_type,"
+        " value, version, created_at, tombstoned_at, expires_at, sensitivity"
+    )
+    versions = [
+        _row(key, v, deleted=d, high=h) for key, history, _ in _HEAD_CASES for v, d, h in history
+    ]
+    heads = [
+        _row(key, head[0], deleted=head[1], expires=head[2])
+        for key, _, head in _HEAD_CASES
+        if head is not None
+    ]
+    ch = LocalCH(
+        ddl("memory_versions"),
+        ddl("memory"),
+        f"INSERT INTO loom.memory_versions ({columns}) VALUES " + ", ".join(versions),
+        f"INSERT INTO loom.memory ({columns}) VALUES " + ", ".join(heads),
+    )
+    query = ChangeQuery("o", "ns", None, None, None, _V1 - 1, _V3 + 1, now_s=int(_NOW.timestamp()))
+    page = await store.changed_keys(
+        query, scope=WHOLE_NAMESPACE, kinds=[], after=None, limit=20, ch=ch
+    )
+    counts = await store.change_counts(query, scope=WHOLE_NAMESPACE, ch=ch)
+
+    def serves(history: list[tuple[int, bool, bool]], head: Any) -> bool:
+        deletes = [v for v, d, _ in history if d]
+        bounds = KeyBounds(
+            max(v for v, _, _ in history),
+            max(deletes) if deletes else None,
+            None,
+            None,
+            any(h for _, _, h in history),
+            _T0,
+            "",
+            "active",
+        )
+        held = None if head is None else Head(head[0], _T0 if head[1] else None, head[2], _T0)
+        return head_verdict(held, bounds, None, _NOW) == "serve"
+
+    served = sorted(key for key, history, head in _HEAD_CASES if serves(history, head))
+    assert served == [
+        "deleted_by_its_writer",
+        "high_before_expiry",
+        "past_expiry_not_high",
+        "served",
+    ]
+    assert page is not None and [k.key[3] for k in page.keys] == served
+    assert counts == {"added": 3, "deleted": 1}

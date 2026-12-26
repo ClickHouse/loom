@@ -139,7 +139,7 @@ def _registry(root: Path) -> dict[str, str]:
     """Project folder name -> project root, from `projects.json` (path -> name)."""
     try:
         data = json.loads((root / "projects.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):  # nested past the parser's depth
         return {}
     projects = data.get("projects", data) if isinstance(data, dict) else {}
     if not isinstance(projects, dict):

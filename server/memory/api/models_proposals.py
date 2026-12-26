@@ -25,10 +25,11 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput
+from server.memory.api.models_common import ReviewedVersion
 from server.memory.domain.memory_stage import MemoryStage, SaidBy
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.provenance import SourceState
@@ -155,7 +156,8 @@ class ProposalSource(BaseModel):
     write carried and does not verify that the text came from it."""
 
     # The class the server stamped on the row: `asserted`, `extracted`, `observed`,
-    # `derived`, `imported` or `external`; "" for a row with none.
+    # `derived`, `imported` or `external`; "" for a row that names none, written before
+    # rows stored a class. The fence reads this record by the proposal's class then.
     source_class: str = ""
     # What the trace names: `conversation`, `learning`, `run`, `contrast` (two sessions
     # compared), `document`, `memory` (a memory of another namespace), `extracted`,
@@ -192,11 +194,16 @@ class ReplacedMemory(BaseModel):
     # with the user's, without decision:proposed. [] for a high row, which is never
     # revised.
     kept_tags: Annotated[list[str], CONTENT] = Field(default_factory=list)
+    # `imported` or `external` when its text was copied from outside Loom, `imported` for
+    # a row that names no class (`provenance.fenced_class`); "" for Loom's own text.
+    source_class: str = ""
 
 
 class MemoryProposal(BaseModel):
     memory_key: str
     memory_id: str
+    # Decimal version of the listed revision. Compare with the full read before deciding.
+    version_text: str = ""
     # The stored content hash; "" for a high row, whose hash comes with its value
     # (memory.get_by_id).
     content_sha256: str = ""
@@ -301,6 +308,11 @@ class MemoryProposal(BaseModel):
     # The one parenthetical a printed line carries before its text, `(undecided)` or
     # `(undecided, said=assistant)`; "" for none. The answer's `legend` explains it.
     label: str = ""
+    # `imported` or `external` when its text was copied from outside Loom, `imported` for
+    # a row that names no class (`provenance.fenced_class`), where `source.source_class`
+    # is ""; "" for Loom's own text. It is `source.source_class` when that is a copied
+    # class.
+    source_class: str = ""
 
 
 class MemoryProposalsOutput(AudienceEcho):
@@ -328,6 +340,13 @@ class MemoryProposalsOutput(AudienceEcho):
     legend: str = ""
 
 
+class ReviewedProposal(BaseModel):
+    # The row and content the reviewer read. Version can be its decimal text.
+    memory_id: str = Field(min_length=1, max_length=64)
+    version: ReviewedVersion
+    content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class MemoryProposalDecideInput(BaseModel):
     org: str
     namespace: str
@@ -338,15 +357,28 @@ class MemoryProposalDecideInput(BaseModel):
     # on trial); `reject` sets it `rejected`; `reopen` sets a rejected proposal waiting
     # again.
     decision: Literal["accept", "reject", "reopen"]
-    # Required to decide a key: its `content_sha256` for the text the reviewer read, as
+    # Unless using `approved_rows`, send each key's `content_sha256` as
     # `memory.get_by_id` or `memory.proposals` served it; a key with no hash is left
     # undecided (`hash_required`). An accept takes the hash `memory.get_by_id` served, a
     # reject that one or the one `memory.proposals` served, and a reopen the hash the
     # proposal held when it was rejected (the `content_sha256` the listing served).
     # Among several rows of a key, the hash names the one.
     approved_sha256: dict[str, str] = Field(default_factory=dict, max_length=500, fail_fast=True)
+    # To hold every decision to the exact version reviewed, send this map instead of
+    # approved_sha256. Each key needs memory_id, version and content_sha256.
+    approved_rows: dict[str, ReviewedProposal] = Field(
+        default_factory=dict, max_length=500, fail_fast=True
+    )
     # Why; stored as the rejection reason on `reject` ("proposal rejected" when empty).
     reason: Annotated[str, LEDGER_WITHHELD] = Field(default="", max_length=512)
+
+    @model_validator(mode="after")
+    def _one_review(self) -> MemoryProposalDecideInput:
+        if self.approved_rows and (
+            self.approved_sha256 or set(self.approved_rows) != set(self.memory_keys)
+        ):
+            raise ValueError("use approved_rows for every memory key and leave out approved_sha256")
+        return self
 
 
 class MemoryProposalDecision(BaseModel):
@@ -357,7 +389,7 @@ class MemoryProposalDecision(BaseModel):
     # Why the key was left as it is, as a sentence; "" when decided.
     reason: str = ""
     # The same as a word: "" when decided, else `not_found`, `not_proposed`,
-    # `hash_required`, `changed` (the hash names no pending row of the key), `ambiguous`
+    # `hash_required`, `changed` (the reviewed content or version no longer matches), `ambiguous`
     # (several pending rows match), `not_independent` (the reviewer proposed it, and the
     # namespace's review rule is on or the call is not the reviewer's own),
     # `proposer_unknown`, `value_refused` (an earlier deletion refuses the text, which
@@ -369,6 +401,8 @@ class MemoryProposalDecision(BaseModel):
     code: str = ""
     # The row decided or judged; "" when the key named none.
     memory_id: str = ""
+    # The version this decision wrote, as decimal text. Empty when no row changed.
+    version_text: str = ""
     # True when the reviewer accepted a proposal they made, which the namespace's review
     # rule `off` allows from the dashboard, the CLI or an SDK, never over an agent's tool
     # connection. Such an acceptance records no verifier, and its audit row says

@@ -33,6 +33,12 @@ def is_corpus_task(query: str) -> bool:
     return bool(_CORPUS_TASK.search(query or ""))
 
 
+def document_of(hit: Any) -> tuple[str, str]:
+    """The document a knowledge hit is of, as `pick_documents` names it: (namespace,
+    source_uri), '' for either the hit does not name."""
+    return str(getattr(hit, "namespace", "") or ""), str(getattr(hit, "source_uri", "") or "")
+
+
 def pick_documents(
     hits: Iterable[Any],
     *,
@@ -49,10 +55,9 @@ def pick_documents(
     counts: Counter[tuple[str, str]] = Counter()
     order: dict[tuple[str, str], int] = {}
     for i, h in enumerate(hits):
-        uri = str(getattr(h, "source_uri", "") or "")
-        if not uri:
+        doc = document_of(h)
+        if not doc[1]:
             continue
-        doc = (str(getattr(h, "namespace", "") or ""), uri)
         counts[doc] += 1
         order.setdefault(doc, i)
     if not counts:

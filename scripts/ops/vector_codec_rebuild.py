@@ -84,6 +84,25 @@ and the swap removes it first (refusing when it cannot): a later run names a
 twin with that UUID a leftover never exchanged in while the live table still has
 the recorded UUID, which any exchange changes.
 
+`--plain` moves `loom.chunks.embedding` off the codec, the other way, and is valid
+only with `--table chunks --columns embedding`. Every other document chunk's vector
+is in `loom.chunk_ivf`, and a coded column would store a placeholder as large as a
+vector in its place:
+
+    …  --table chunks --columns embedding --plain --dry-run
+    …  --table chunks --columns embedding --plain --yes
+    …  --table chunks --columns embedding --plain --drop-pre-rebuild --yes
+
+The twin declares the column `Array(BFloat16) CODEC(NONE)`, as a fresh install does,
+and keeps the vector of an access mirror's and a derived shadow's chunks alone; every
+other row is copied with an empty array, its `embedding_dim` kept. The copy runs one
+partition a statement. The consistency gate hashes the source's vectors as the twin
+stores them, so it compares each kept vector bit for bit, and there is no recall gate:
+the twin holds no codes. Besides the preconditions above, the run refuses unless the
+migration ledger records `chunk_vectors_in_copy.sql`, before which the runner completed
+every copy, and every live server process of every deployment runs that release: an
+older one reads the chunks' vectors. Without `--plain`, a rebuild of `chunks` exits 2.
+
 Exit codes (shared with table_rebuild): 0 done or nothing to do, 2 aborted,
 3 refused (widths among them), 4 needs `--yes`, 5 a gate failed (consistency,
 recall, patch parts, the pre-swap checks), 7 postcondition failed, 130 interrupted.
@@ -92,7 +111,7 @@ recall, patch parts, the pre-swap checks), 7 postcondition failed, 130 interrupt
 from __future__ import annotations
 
 import argparse
-import datetime as _dt
+import asyncio
 import math
 import os
 import re
@@ -101,7 +120,6 @@ import statistics
 import sys
 import threading
 import time
-import uuid
 from collections.abc import Callable
 from functools import cached_property
 from pathlib import Path
@@ -131,6 +149,12 @@ from server.core.schema.vector_codec_ddl import (
     CodecSettings,
     statement_settings,
 )
+from server.core.vectors.placeholders import EMPTY_VECTOR_SQL
+from server.knowledge.domain.vector_copy import (
+    VECTORS_IN_COPY_MIGRATION,
+    VECTORS_IN_COPY_RECORDED,
+    keeps_vector_sql,
+)
 
 # Fixed-arity `Quantized(method, dim, 0)` methods of ClickHouse 26.7+ (`prefix` /
 # `product` take their own arguments and are not a rebuild target).
@@ -143,9 +167,11 @@ COPY_EXECUTION_TIME_S = COPY_RECEIVE_TIMEOUT_S - 200
 DEFAULT_CLUSTER = "default"
 # not a setting: the default of this operator tool's --statement-timeout-s flag
 DEFAULT_STATEMENT_TIMEOUT_S = 1800.0
-# The defaults of the recall gate's flags; a printed next step names any other.
+# The defaults of the recall gate's flags; a printed next step names any other. The
+# multiplier is the default every class's codes-first scan serves
+# (`vector_codes_first_multiplier_<class>`).
 # not a setting: the defaults of this operator tool's --gate-fetch-multiplier and --probes flags
-DEFAULT_GATE_FETCH_MULTIPLIER = 3.0
+DEFAULT_GATE_FETCH_MULTIPLIER = 5.0
 DEFAULT_PROBES = 20
 COUNT_SETTLE_ATTEMPTS = 8
 COUNT_SETTLE_SLEEP_S = 15
@@ -171,6 +197,16 @@ ZERO_UUID = "00000000-0000-0000-0000-000000000000"
 # A codec clause with one level of nested parentheses: CODEC(Quantized('rabitq', 3072, 0), LZ4).
 _CODEC = r"CODEC\((?:[^()]|\([^()]*\))*\)"
 
+# `--plain`: the one table and column that move off the codec, and the rows whose vector
+# the plain twin keeps (an access mirror's and a derived shadow's chunks): every other
+# document chunk's vector is in loom.chunk_ivf.
+PLAIN_TABLE, PLAIN_COLUMN = "chunks", "embedding"
+PLAIN_KEEP = keeps_vector_sql()
+PLAIN_ONLY = "only chunks moves off the codec: its vectors are in chunk_ivf"
+CHUNKS_STAY_PLAIN = "chunks keeps a plain vector column; use --plain"
+PLAIN_FLEET = "every replica must run this release before chunks gives up its vectors"
+_PARTITION = re.compile(r"[\w-]+")
+
 
 def pad(dim: int) -> str:
     """A fixed-length all-zero placeholder vector."""
@@ -180,25 +216,6 @@ def pad(dim: int) -> str:
 def rows_settled(twin_rows: int, source_rows: int, tolerance: float = 0.005) -> bool:
     """The twin holds the source's rows (both counted under FINAL for a Replacing engine)."""
     return twin_rows >= source_rows * (1 - tolerance)
-
-
-def sql_literal(v: Any) -> str:
-    """A version-column value as a ClickHouse literal for the delta WHERE."""
-    if isinstance(v, _dt.datetime):
-        return f"toDateTime('{v:%Y-%m-%d %H:%M:%S}')"
-    if isinstance(v, str):  # repr() may pick double quotes, which ClickHouse reads as an identifier
-        return "'" + v.replace("\\", "\\\\").replace("'", "\\'") + "'"
-    return str(v)
-
-
-def key_literal(v: Any) -> str:
-    """A sorting-key value as a ClickHouse literal for a repair's key list. Pure."""
-    if isinstance(v, uuid.UUID):
-        return f"toUUID('{v}')"
-    return sql_literal(v)
-
-
-REPAIR_BATCH = 500  # keys per repair INSERT: a literal list the statement carries
 
 
 def patch_parts_sql(name: str) -> str:
@@ -300,6 +317,37 @@ def rewrite_ddl(
     return with_granularity(out, granularity) if granularity > 0 else out
 
 
+def rewrite_ddl_plain(ddl: str, table: str, twin: str, columns: list[str]) -> str:
+    """The `--plain` twin's CREATE: same DDL, name swapped, each vector column re-declared
+    `Array(BFloat16) CODEC(NONE)`, its DEFAULT kept, as a fresh install declares it. Pure."""
+    out = re.sub(rf"^CREATE TABLE {re.escape(table)}\b", f"CREATE TABLE {twin}", ddl, count=1)
+    for col in columns:
+        out, n = _column_re(col).subn(
+            lambda m, c=col: f"`{c}` Array(BFloat16){m.group(1)} CODEC(NONE)", out, count=1
+        )
+        if n != 1:
+            raise SystemExit(f"column {col} not found as a vector column in the DDL")
+    return out
+
+
+def on_plain(ddl: str, columns: list[str]) -> bool:
+    """Whether every named column already has the `--plain` declaration. Pure."""
+    want = rewrite_ddl_plain(ddl, "_", "_", columns)
+    return all(column_shape(ddl, c) == column_shape(want, c) for c in columns)
+
+
+def plain_vector(column: str, keep: str) -> str:
+    """A source vector as the `--plain` twin stores it: kept where `keep` holds, else an
+    empty array. Pure."""
+    return f"if({keep}, {column}, {EMPTY_VECTOR_SQL})"
+
+
+def plain_select(columns: list[str], keep: str) -> str:
+    """The `--plain` copy's SELECT: each named column through `plain_vector`. Pure."""
+    vecs = ", ".join(f"{plain_vector(c, keep)} AS {c}" for c in columns)
+    return f"SELECT * REPLACE ({vecs})"
+
+
 def on_target(
     ddl: str,
     columns: list[str],
@@ -383,10 +431,11 @@ def consistency_sql(
     vectors: list[str],
     *,
     dim: int,
+    stored: Callable[[str], str] | None = None,
 ) -> str:
     """Compare versions or per-key counts, and a hash per key of the `hashed` columns and
-    the rebuilt `vectors` (the source's as the copy writes them), separating absent keys
-    from mismatches. The hash catches a change that keeps the key and its version (an
+    the rebuilt `vectors` (the source's as the copy writes them: `stored`, by default
+    `stored_vector`), separating absent keys from mismatches. The hash catches a change that keeps the key and its version (an
     UPDATE of any column, an erasure tombstone), whether or not its patch part is still
     there; `tuple` keeps a NULL from making the hash NULL. join_use_nulls=0 supplies
     default values for the missing side. Pure."""
@@ -405,7 +454,8 @@ def consistency_sql(
         vcmp = f"(s.{version} != t.{version} OR s.__hash != t.__hash)"
     else:
         vcmp = "(s.n != t.n OR s.__hash != t.__hash)"
-    src_side = side(src, [stored_vector(c, dim=dim) for c in vectors])
+    stored = stored or (lambda c: stored_vector(c, dim=dim))
+    src_side = side(src, [stored(c) for c in vectors])
     twin_side = side(twin, [f"`{c}`" for c in vectors])
     return (
         f"SELECT countIf(s.__present = 1 AND t.__present = 1 AND {vcmp}) AS mismatched, "
@@ -460,12 +510,13 @@ def tied_keys_sql(src: str, version: str, key: list[str]) -> str:
     )
 
 
-def tied_failure(table: str, n: int) -> str:
-    """The gate's message for keys with more than one row at their newest version. Pure."""
+def tied_failure(table: str, n: int, db: str) -> str:
+    """The gate's message for keys with more than one row at their newest version, its
+    statement naming `db` (`statement_db`). Pure."""
     return (
         f"GATE FAILED: {n} key(s) of loom.{table} hold more than one row at their newest "
         "version, and FINAL can keep a different one of them in the twin; no swap. Inside the "
-        f"window run OPTIMIZE TABLE loom.{table} FINAL, then rerun with --restart"
+        f"window run OPTIMIZE TABLE {db}.{table} FINAL, then rerun with --restart"
     )
 
 
@@ -511,6 +562,19 @@ def replicas_source(cluster: str) -> Callable[[str], str]:
     return lambda t: f"clusterAllReplicas('{cluster}', system.{t})"
 
 
+class _AsyncReads:
+    """The async `query_all` the server's heartbeat read takes, over this run's client."""
+
+    def __init__(self, ch: Any) -> None:
+        self.ch = ch
+
+    async def query_all(
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
+    ) -> list[dict[str, Any]]:
+        result = self.ch.query(sql, parameters=params or {})
+        return [dict(zip(result.column_names, row, strict=True)) for row in result.result_rows]
+
+
 class ReplicaBehind(RuntimeError):
     """A read after the drain was answered by a replica that has not fetched every part,
     or the twin's sync before such a read failed."""
@@ -524,6 +588,7 @@ class VectorRebuild:
         self.twin, self.pre = self.t + tr.TWIN_SUFFIX, self.t + tr.PRE_SUFFIX
         self.cols = [x.strip() for x in args.columns.split(",") if x.strip()]
         self.chain = args.chain or None
+        self.plain = bool(args.plain)
         self.abort = Path(args.abort_file)
         # the UUIDs of the twin this tool created and of the live table then, which a
         # later run reads
@@ -548,8 +613,8 @@ class VectorRebuild:
             ).result_rows
         )
 
-    def cmd(self, sql: str, **st: Any) -> None:
-        self.ch.command(sql, settings=st or None)
+    def cmd(self, sql: str, parameters: dict[str, Any] | None = None, **st: Any) -> None:
+        self.ch.command(sql, parameters=parameters, settings=st or None)
 
     def q_drained(self, sql: str, tables: list[str], **st: Any) -> list[Any]:
         """The rows of `sql`, which reads `tables`. On a ReplicatedMergeTree the same
@@ -582,8 +647,6 @@ class VectorRebuild:
         )
         try:
             self.q("SELECT count() FROM system.replication_queue WHERE 0")
-        except tr.Interrupted:
-            raise
         except Exception as e:  # an unreadable queue refuses, never passes
             raise ReplicaBehind(
                 f"could not read system.replication_queue ({str(e)[:160]}); the run needs "
@@ -596,8 +659,6 @@ class VectorRebuild:
                     "SELECT count() FROM system.zookeeper WHERE path = {p:String}",
                     parameters={"p": path.rstrip("/") + "/log"},
                 )[0][0]
-            except tr.Interrupted:
-                raise
             except Exception as e:  # an unreadable log refuses, never passes
                 raise ReplicaBehind(
                     f"could not read the replication log of loom.{table} in system.zookeeper "
@@ -640,6 +701,8 @@ class VectorRebuild:
         """None when `loom.<name>` is absent, else whether it is on the target layout."""
         if not self.exists(name):
             return None
+        if self.plain:
+            return on_plain(self.ddl(name), self.cols)
         return on_target(
             self.ddl(name),
             self.cols,
@@ -671,7 +734,8 @@ class VectorRebuild:
         gate, cluster and timeout flags, up to its action flags."""
         line = (
             f"python -P -m scripts.ops.vector_codec_rebuild --table {self.t} "
-            f"--columns {','.join(self.cols)} --method {self.a.method}"
+            f"--columns {','.join(self.cols)} "
+            + ("--plain" if self.plain else f"--method {self.a.method}")
         )
         if self.chain:
             line += f" --chain {shlex.quote(self.chain)}"
@@ -703,11 +767,13 @@ class VectorRebuild:
             return None
         if self.twin_never_exchanged():
             return None
-        live = self.ddl(self.t)
+        live, twin = self.ddl(self.t), self.ddl(self.twin)
         coded = [c for c in vector_columns(live) if vector_dim(live, c) is not None]
         if not coded:
-            return None
-        twin = self.ddl(self.twin)
+            # a `--plain` swap leaves a plain live table: a twin still coded on the named
+            # columns is the old table
+            plain_swap = self.plain and any(vector_dim(twin, c) is not None for c in self.cols)
+            return False if plain_swap else None
         return any(vector_dim(twin, c) is not None for c in coded)
 
     def twin_of_another_layout(self) -> str:
@@ -771,14 +837,14 @@ class VectorRebuild:
         if not self.exists(self.pre) and self.exists(self.t) and self.exists(self.twin):
             twin = self.twin_after_exchange()
             if twin is not None:
-                return tr.guidance(self.t, self.run_line, True, twin, None)
+                return tr.guidance(self.t, self.run_line, True, twin, None, db=tr.statement_db())
             if self.twin_never_exchanged():
                 # a twin never exchanged in is not the old table, whatever layout this
                 # run names
                 return (
                     f"not swapped; loom.{self.twin} is a leftover never exchanged in: "
                     f"`{self.run_line} --restart --yes` copies again, or "
-                    f"DROP TABLE loom.{self.twin} SYNC"
+                    f"DROP TABLE {tr.statement_db()}.{self.twin} SYNC"
                 )
         return tr.guidance(
             self.t,
@@ -786,6 +852,7 @@ class VectorRebuild:
             self.target_state(self.t),
             self.target_state(self.twin),
             self.target_state(self.pre),
+            db=tr.statement_db(),
         )
 
     # -- preconditions ---------------------------------------------------------
@@ -803,7 +870,7 @@ class VectorRebuild:
             return f"every replica must run one ClickHouse release; found {sorted(vers)}"
         if refusal := preflight.floor_refusal(next(iter(vers))):
             return refusal
-        if why := self.codec_refusal():
+        if why := self.plain_refusal() if self.plain else self.codec_refusal():
             return why
         ro = self.q(
             f"SELECT hostName(), is_readonly FROM {self.replicas('replicas')} "
@@ -853,10 +920,50 @@ class VectorRebuild:
         vectors and the codes, so neither sees a twin of another layout."""
         twin = self.ddl(self.twin)
         granularity = self.a.index_granularity or index_granularity(ddl)
-        return (
-            on_target(twin, self.cols, self.chain, self.a.method, self.dim, granularity)
-            and parse_engine(twin)[1:] == parse_engine(ddl)[1:]
+        if self.plain:
+            layout = on_plain(twin, self.cols) and index_granularity(twin) == granularity
+        else:
+            layout = on_target(twin, self.cols, self.chain, self.a.method, self.dim, granularity)
+        return layout and parse_engine(twin)[1:] == parse_engine(ddl)[1:]
+
+    def plain_refusal(self) -> str:
+        """Why `--plain` cannot empty the chunks' vectors yet, or ''. The migration ledger
+        records `chunk_vectors_in_copy.sql` only once its runner completed every document
+        copy, and every chunk write since stores its copy row first; an older server
+        process still reads the chunks' vectors."""
+        if not int(self.q(VECTORS_IN_COPY_RECORDED)[0][0]):
+            return (
+                "the migration ledger does not record chunk_vectors_in_copy.sql: run "
+                "loom migrate with this release first"
+            )
+        return self.fleet_refusal()
+
+    def fleet_refusal(self) -> str:
+        """Why a live server process of some deployment may read the chunks' vectors, or
+        '': one runs a release before `VECTORS_IN_COPY_MIGRATION`, or the processes cannot
+        be read. None live (every server stopped for the window) passes."""
+        from server.core import instances, pg
+
+        async def live() -> list[dict[str, Any]]:
+            try:
+                return await instances.read_live(
+                    _AsyncReads(self.ch), all_deployments=True, cache=False
+                )
+            finally:
+                if pg.enabled():
+                    await pg.close_pool()
+
+        try:
+            rows = asyncio.run(live())
+        except Exception as e:  # noqa: BLE001 — a fleet that cannot be read refuses
+            return f"the live server processes could not be read ({str(e)[:160]}); {PLAIN_FLEET}"
+        older = sorted(
+            str(r.get("host") or r.get("instance_id"))
+            for r in instances.rows_below(rows, VECTORS_IN_COPY_MIGRATION)
         )
+        if older:
+            return f"{PLAIN_FLEET}; an older release runs on {', '.join(older[:5])}"
+        return ""
 
     def mutation_refusal(self, reused: bool) -> str:
         """A stopped writer can leave mutations running on ClickHouse. The gate before the
@@ -881,8 +988,6 @@ class VectorRebuild:
         missing grant refuses before the copy rather than failing after the gates."""
         try:
             self.drain(engine)
-        except tr.Interrupted:
-            raise
         except Exception as e:  # noqa: BLE001 - any refusal of the drain refuses the run
             return (
                 f"the pre-swap drain failed ({str(e)[:160]}); one cause is a missing grant: "
@@ -965,18 +1070,23 @@ class VectorRebuild:
             "dimension",
             self.dim,
             "method",
-            codec_method(self.a.method),
+            "plain" if self.plain else codec_method(self.a.method),
         )
-        twin_ddl = rewrite_ddl(
-            ddl,
-            f"loom.{self.t}",
-            f"loom.{self.twin}",
-            self.cols,
-            self.chain,
-            self.a.method,
-            self.a.index_granularity,
-            dim=self.dim,
-        )
+        if self.plain:
+            twin_ddl = rewrite_ddl_plain(ddl, f"loom.{self.t}", f"loom.{self.twin}", self.cols)
+            if self.a.index_granularity:
+                twin_ddl = with_granularity(twin_ddl, self.a.index_granularity)
+        else:
+            twin_ddl = rewrite_ddl(
+                ddl,
+                f"loom.{self.t}",
+                f"loom.{self.twin}",
+                self.cols,
+                self.chain,
+                self.a.method,
+                self.a.index_granularity,
+                dim=self.dim,
+            )
         if self.twin_after_exchange() is not None:
             # Any ALTER of the live table also moves its metadata time past the twin's, so
             # the time alone does not show an exchange; the codecs do. An older twin under
@@ -987,17 +1097,13 @@ class VectorRebuild:
             # table with no coded vector column the twin is a leftover.
             log("REFUSED:", self.report_state())
             return REFUSED
-        if (
-            on_target(
-                ddl,
-                self.cols,
-                self.chain,
-                self.a.method,
-                self.dim,
-                self.a.index_granularity,
+        if self.plain:
+            on = on_plain(ddl, self.cols)
+        else:
+            on = on_target(
+                ddl, self.cols, self.chain, self.a.method, self.dim, self.a.index_granularity
             )
-            and not self.a.require_patch_free
-        ):
+        if on and not self.a.require_patch_free:
             log("already on the target layout; nothing to do")
             return OK
         if self.aborted():
@@ -1058,27 +1164,50 @@ class VectorRebuild:
         row = tr.table_row(self.ch, self.twin)
         return row is not None and row[1] == self.twin_uuid
 
+    def highest(self, table: str, version: str, limit_s: float) -> Any:
+        """The highest `version` loom.`table` holds, read under `limit_s` seconds."""
+        return self.q(f"SELECT max({version}) FROM loom.{table}", max_execution_time=limit_s)[0][0]
+
     def delta_into(
-        self, dst: str, src: str, sel: str, version: str | None, key: list[str], limit_s: float
+        self,
+        dst: str,
+        src: str,
+        sel: str,
+        version: str | None,
+        key: list[str],
+        limit_s: float,
+        *,
+        ties: bool,
+        floor: Any = None,
     ) -> int:
-        """Copy the rows of `src` that `dst` lacks (newer versions, or absent keys); the
-        reads that find them and the INSERT each run under `limit_s` seconds."""
+        """Copy the rows of `src` that `dst` lacks: the versions above `floor`, by default
+        `dst`'s highest read now, and with `ties` those at it too, or, without `version`, the
+        keys `dst` lacks. The reads that find them and the INSERT each run under `limit_s`
+        seconds. With `ties`, or a `floor` read before rows landed in `dst`, rows `dst` holds
+        are copied again: another key written later at that version is among them, and a
+        row copied twice collapses under the `FINAL` every check reads with. How many rows,
+        those copied again included."""
+        params: dict[str, Any] | None = None
         if version:
-            above = self.q(f"SELECT max({version}) FROM loom.{dst}", max_execution_time=limit_s)[0][
-                0
-            ]
+            above = self.highest(dst, version, limit_s) if floor is None else floor
             if above is None:
                 return 0
-            cond = f"{version} > {sql_literal(above)}"
+            (vtype,) = tr.column_types(tr.columns(self.ch, src), [version])
+            cond, params = f"{version} {'>=' if ties else '>'} {{above:{vtype}}}", {"above": above}
         else:
             ident = ", ".join(key)
             cond = f"({ident}) NOT IN (SELECT {ident} FROM loom.{dst})"
         n = int(
-            self.q(f"SELECT count() FROM loom.{src} WHERE {cond}", max_execution_time=limit_s)[0][0]
+            self.q(
+                f"SELECT count() FROM loom.{src} WHERE {cond}",
+                parameters=params,
+                max_execution_time=limit_s,
+            )[0][0]
         )
         if n:
             self.cmd(
                 f"INSERT INTO loom.{dst} {sel} FROM loom.{src} WHERE {cond}",
+                parameters=params,
                 **self.codec_on(),
                 **self.reads,
                 max_execution_time=limit_s,
@@ -1089,11 +1218,11 @@ class VectorRebuild:
     def repair_into(self, sel: str, version: str | None, key: list[str]) -> int:
         """Copy the live table's rows for every key the twin lacks or holds at an older
         version; a key that differs only by content or row count is left for the gate to
-        fail. `delta_into` takes the rows above the twin's highest version, which misses a row
-        written during a long copy with a version below a row the copy already took. The
-        keys come back to the client and each INSERT names them as literals: on a shared
-        cluster an `IN (subquery)` INSERT runs the subquery on other replicas, which a
-        user without cluster-wide grants is refused."""
+        fail. `delta_into` takes the rows at or above the twin's highest version, which misses
+        a row written during a long copy with a version below a row the copy already took.
+        The keys come back to the client and each INSERT binds a batch of them
+        (`tr.keys_in`): on a shared cluster an `IN (subquery)` INSERT runs the subquery on
+        other replicas, which a user without cluster-wide grants is refused."""
         ident, fin = ", ".join(key), self.fin
         vsel = f", {version}" if version else ""
         newer = f"s.{version} > t.{version} OR t.__present = 0" if version else "t.__present = 0"
@@ -1103,13 +1232,13 @@ class VectorRebuild:
             f"USING ({ident}) WHERE {newer}"
         )
         keys = self.q(diverged, join_use_nulls=0)
-        for i in range(0, len(keys), REPAIR_BATCH):
-            batch = keys[i : i + REPAIR_BATCH]
-            lits = ", ".join("(" + ", ".join(key_literal(v) for v in k) + ")" for k in batch)
-            self.cmd(
-                f"INSERT INTO loom.{self.twin} {sel} FROM loom.{self.t} WHERE ({ident}) IN ({lits})",
-                **self.codec_on(),
-                max_execution_time=self.a.statement_timeout_s,
+        types = tr.column_types(tr.columns(self.ch, self.t), key) if keys else []
+        for where, params in tr.keys_in(key, types, keys):
+            tr.insert_bound(
+                self.ch,
+                f"INSERT INTO loom.{self.twin} {sel} FROM loom.{self.t} WHERE {where}",
+                params,
+                {**self.codec_on(), "max_execution_time": self.a.statement_timeout_s},
             )
         self.rows_copied += len(keys)
         return len(keys)
@@ -1140,7 +1269,10 @@ class VectorRebuild:
         source's vectors are hashed as the copy writes them."""
         source, copy = source or self.t, copy or self.twin
         hashed = [c for c in tr.insertable_columns(self.ch, self.t) if c not in self.cols]
-        sql = consistency_sql(source, copy, self.fin, version, key, hashed, self.cols, dim=self.dim)
+        stored = (lambda c: plain_vector(c, PLAIN_KEEP)) if self.plain else None
+        sql = consistency_sql(
+            source, copy, self.fin, version, key, hashed, self.cols, dim=self.dim, stored=stored
+        )
         row = self.q_drained(sql, [source, copy], join_use_nulls=0)[0]
         return int(row[0]), int(row[1]), int(row[2])
 
@@ -1151,8 +1283,6 @@ class VectorRebuild:
         if self.replicated:
             try:
                 self.cmd(f"SYSTEM SYNC REPLICA loom.{self.twin} LIGHTWEIGHT")
-            except tr.Interrupted:
-                raise
             except Exception as e:  # a failed twin sync fails the gate, not the run
                 raise ReplicaBehind(
                     f"SYSTEM SYNC REPLICA loom.{self.twin} LIGHTWEIGHT failed "
@@ -1172,7 +1302,7 @@ class VectorRebuild:
         if not (mismatched or source_only):
             return ""
         if version and (n := int(self.q(tied_keys_sql(self.t, version, key))[0][0])):
-            return tied_failure(self.t, n)
+            return tied_failure(self.t, n, tr.statement_db())
         return why
 
     def drain(self, engine: str) -> None:
@@ -1229,6 +1359,20 @@ class VectorRebuild:
             drec.append(distance_recall([r[0] for r in ex], [r[0] for r in tw]))
         return drec
 
+    def copy_parts(self) -> list[str]:
+        """The WHERE of each copy statement: one for the whole table, or under `--plain`
+        one per partition of the live table, oldest first, so the abort file stops the
+        copy between two partitions."""
+        if not self.plain:
+            return [""]
+        parts = [str(p) for (p,) in self.q(f"SELECT DISTINCT _partition_id FROM loom.{self.t}")]
+        wheres = []
+        for part in sorted(parts):
+            if not _PARTITION.fullmatch(part):
+                raise SystemExit(f"not a partition id of loom.{self.t}: {part!r}")
+            wheres.append(f" WHERE _partition_id = '{part}'")
+        return wheres
+
     def copy_and_swap(self, ddl: str, twin_ddl: str) -> int:
         why, reused = self.create_twin(twin_ddl)
         if why:
@@ -1237,7 +1381,11 @@ class VectorRebuild:
         engine, version, key = parse_engine(ddl)
         log("engine", engine, "version column", version, "sorting key", key)
         fin = self.fin
-        sel = replace_select(self.cols, dim=self.dim)
+        sel = (
+            plain_select(self.cols, PLAIN_KEEP)
+            if self.plain
+            else replace_select(self.cols, dim=self.dim)
+        )
         if self.aborted():
             raise Aborted("abort file present before the copy; the twin is left")
         since = self.metadata_time(self.twin) if reused else self.since
@@ -1246,13 +1394,16 @@ class VectorRebuild:
             threading.Thread(target=self.monitor, args=(stop,), daemon=True).start()
             t0 = time.time()
             try:
-                self.cmd(
-                    f"INSERT INTO loom.{self.twin} {sel} FROM loom.{self.t}",
-                    **self.codec_on(),
-                    max_insert_threads=4,
-                    max_execution_time=COPY_EXECUTION_TIME_S,
-                    max_threads=8,
-                )
+                for where in self.copy_parts():
+                    if where and self.aborted():
+                        raise Aborted("abort file present during the copy; the twin is left")
+                    self.cmd(
+                        f"INSERT INTO loom.{self.twin} {sel} FROM loom.{self.t}{where}",
+                        **self.codec_on(),
+                        max_insert_threads=4,
+                        max_execution_time=COPY_EXECUTION_TIME_S,
+                        max_threads=8,
+                    )
             finally:
                 stop.set()
             self.rows_copied += tr.row_count(self.ch, self.t)
@@ -1271,7 +1422,11 @@ class VectorRebuild:
             log("GATE FAILED: the twin is short of rows")
             return GATE_FAILED
         limit = self.a.statement_timeout_s
-        log("delta-1 rows into twin:", self.delta_into(self.twin, self.t, sel, version, key, limit))
+        at = " (at or above its highest version)" if version else ""
+        log(
+            f"delta-1 rows into twin{at}:",
+            self.delta_into(self.twin, self.t, sel, version, key, limit, ties=True),
+        )
         cons = self.twin_consistent(version, key)
         log("consistency (mismatched, source_only, twin_only):", cons)
         if cons[0] or cons[1]:
@@ -1285,8 +1440,10 @@ class VectorRebuild:
         if failure := self.gate_failure(cons, version, key, diverged):
             log(failure)
             return GATE_FAILED
-        drec = self.recall(ddl)
-        if drec:
+        drec = [] if self.plain else self.recall(ddl)
+        if self.plain:
+            log("recall gate: none for a plain twin, whose kept vectors the hash compared")
+        elif drec:
             log(
                 f"recall gate: distance recall mean {statistics.mean(drec):.3f} min {min(drec):.3f}"
             )
@@ -1297,7 +1454,8 @@ class VectorRebuild:
             # a rerun fails the same way, so the table keeps its layout until it holds embeddings
             self.next_step = (
                 f"not swapped; loom.{self.t} holds no real vectors to probe, so keep its layout: "
-                f"run DROP TABLE loom.{self.twin} SYNC and skip its line until it holds embeddings"
+                f"run DROP TABLE {tr.statement_db()}.{self.twin} SYNC and skip its line until it "
+                "holds embeddings"
             )
             log(f"GATE FAILED: no probe rows with a full-length vector; {self.next_step}")
             return GATE_FAILED
@@ -1319,7 +1477,7 @@ class VectorRebuild:
         # the flush in swap_in then has nothing left to add after the checks below
         self.drain(engine)
         self.reads = dict(tr.CONSISTENT)
-        self.delta_into(self.twin, self.t, sel, version, key, limit)
+        self.delta_into(self.twin, self.t, sel, version, key, limit, ties=True)
         # writers and erasure must be stopped; check again that nothing landed during the gates
         if why := self.width_refusal(ddl):
             log(f"GATE FAILED: {why}; no swap")
@@ -1387,8 +1545,6 @@ class VectorRebuild:
             log("live patch parts after:", self.q(patch_parts_sql(self.t))[0][0])
         try:
             why, rollback = self.rollback_copy_change(engine, version, key, since)
-        except tr.Interrupted:
-            raise
         except Exception as e:  # noqa: BLE001 - checks that cannot run keep the copy
             self.next_step = self.recheck_step()
             log(
@@ -1473,8 +1629,10 @@ class VectorRebuild:
             if same:
                 why.append(same)
             return (
-                "; ".join(why) + ". --rollback would drop a change the new table holds, "
-                "since it copies back only newer versions and absent keys"
+                "; ".join(why) + ". --rollback would lose such a change or bring back a row "
+                "the old table deleted: it copies back only the versions above the old "
+                "table's highest, or on a table without a version column the keys the old "
+                "table lacks"
             ), False
         # a delete in the new table after the swap also leaves keys only in the copy
         if live_mutations := self.mutations_since(self.t, since):
@@ -1526,12 +1684,11 @@ class VectorRebuild:
             )
             log(f"REFUSED: loom.{self.t} is not on the layout this line names; {self.next_step}")
             return REFUSED
-        # the copy back takes only newer versions or absent keys, so a change only the
-        # new table holds, or a mutation on it, would be lost
+        # the copy back takes only the versions above the old table's highest, or the keys
+        # the old table lacks on a table without a version column, so it would lose a change
+        # only the new table holds, or a mutation on it, or bring back a row the old deleted
         try:
             why, restores = self.swapped_change()
-        except tr.Interrupted:
-            raise
         except Exception as e:  # noqa: BLE001 - checks that cannot run refuse the rollback
             self.next_step = self.recheck_step("--rollback")
             log(f"REFUSED: the checks could not run ({str(e)[:160]}); {self.next_step}")
@@ -1545,16 +1702,25 @@ class VectorRebuild:
             log("plan only: pass --yes to roll back")
             return UNCONFIRMED
         _, version, key = parse_engine(self.ddl(self.pre))
+        # The floor of both passes, read before the exchange. Not the rows at it: the checks
+        # found no row the new table holds that the old one lacks, and a copy of one would
+        # land past a mutation pending on the old table, which then leaves the copy in place
+        # of the row it deletes or changes. Every row above it: a write in flight at the
+        # exchange may land at the version the first pass reached.
+        floor = self.highest(self.pre, version, COPY_EXECUTION_TIME_S) if version else None
         self.cmd(f"EXCHANGE TABLES loom.{self.t} AND loom.{self.pre}")
         # The old layout takes the new one's vectors as they are (an INSERT casts
         # coded arrays to its plain Array column).
         cols = ", ".join(f"`{c}`" for c in tr.insertable_columns(self.ch, self.t))
         sel = f"({cols}) SELECT {cols}"
+        at = f" (above the old table's highest version, {floor})" if version else ""
         for i in range(2):  # the second pass: writes in flight at the exchange
             if i:
                 time.sleep(self.a.settle_s)
-            n = self.delta_into(self.t, self.pre, sel, version, key, COPY_EXECUTION_TIME_S)
-            log("rows copied back:", n)
+            n = self.delta_into(
+                self.t, self.pre, sel, version, key, COPY_EXECUTION_TIME_S, ties=False, floor=floor
+            )
+            log(f"rows copied back{at}:", n)
         try:
             self.cmd(f"SYSTEM START MERGES loom.{self.t}")
         except Exception as e:  # noqa: BLE001 - merges resume on the next restart anyway
@@ -1659,8 +1825,6 @@ class VectorRebuild:
                 log(f"REFUSED: {self.next_step}")
                 return REFUSED
             why, rollback = self.swapped_change() if swapped else (self.rolled_back_change(), False)
-        except tr.Interrupted:
-            raise
         except Exception as e:  # noqa: BLE001 - checks that cannot run keep the copy
             self.next_step = self.recheck_step()
             log(f"REFUSED: the checks could not run ({str(e)[:160]}); {self.next_step}")
@@ -1715,6 +1879,14 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     )
     ap.add_argument("--probes", type=int, default=DEFAULT_PROBES)
     ap.add_argument(
+        "--plain",
+        action="store_true",
+        help=(
+            "move chunks.embedding off the codec, keeping the vectors of access mirrors and "
+            "derived shadows alone (--table chunks --columns embedding only)"
+        ),
+    )
+    ap.add_argument(
         "--require-patch-free",
         action="store_true",
         help="refuse to EXCHANGE unless the twin has zero patch parts; log the live count before and after",
@@ -1753,6 +1925,11 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--abort-file", default=default_abort_file())
     a = ap.parse_args(argv)
     a.table = a.table.removeprefix("loom.")
+    columns = [x.strip() for x in a.columns.split(",") if x.strip()]
+    if a.plain and (a.table != PLAIN_TABLE or columns != [PLAIN_COLUMN] or a.chain):
+        ap.error(PLAIN_ONLY)
+    if a.table == PLAIN_TABLE and not (a.plain or a.rollback or a.drop_pre_rebuild):
+        ap.error(CHUNKS_STAY_PLAIN)
     if a.cluster and not _CLUSTER_NAME.fullmatch(a.cluster):
         ap.error(f"--cluster: not a cluster name: {a.cluster!r}")
     if not math.isfinite(a.statement_timeout_s) or a.statement_timeout_s <= 0:

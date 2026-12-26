@@ -1,8 +1,9 @@
 """The statements ops.incidents reads, on clickhouse-local over the production tables:
 the failure streaks of this deployment's enabled workers, the org's calls per SLO class
 that failed on the server (with, in the ClickHouse-only mode, the objectives' windows),
-the org's document sources whose last turn failed, and its Slack sources whose oldest
-followed channel waits for its notice past the cutoff."""
+the org's document sources whose last turn failed, its sources whose latest archive
+import failed with nothing decided since, and its Slack sources whose oldest followed
+channel waits for its notice past the cutoff."""
 
 from __future__ import annotations
 
@@ -610,3 +611,61 @@ async def test_a_private_channel_waiting_for_its_notice_is_named_by_its_time_alo
             }
         ],
     )
+
+
+# Archive import rows, the times in hours before now: (org, namespace, source, source id,
+# job, row kind, state, created, ended, version).
+_A, _B, _C, _D, _E, _F, _G = (f"{i}1111111-2222-4333-8444-555555555555" for i in range(1, 8))
+_IMPORT_ROWS = [
+    # Failed a day ago; its job row's earlier version read running. A checkpoint's index row
+    # written after the failure decides nothing.
+    ("o1", "team", "chat", _A, "j1", "job", "running", 48, None, 1),
+    ("o1", "team", "chat", _A, "j1", "job", "failed", 48, 24, 2),
+    ("o1", "team", "chat", _A, "j1", "preview", "", 48, None, 1),
+    ("o1", "team", "chat", _A, "j1", "confirm", "", 47, None, 1),
+    ("o1", "team", "chat", _A, "j1", "index", "", 1, None, 1),
+    # Failed two hours ago: the newest failure.
+    ("o1", "ops", "alerts", _B, "j2", "job", "failed", 30, 2, 1),
+    # A later job of the source: the latest job decides.
+    ("o1", "team", "again", _C, "j3", "job", "failed", 72, 70, 1),
+    ("o1", "team", "again", _C, "j4", "job", "previewing", 10, None, 1),
+    # An undo dry run on the failed job since it ended.
+    ("o1", "team", "undone", _D, "j5", "job", "failed", 72, 70, 1),
+    ("o1", "team", "undone", _D, "j5", "undo_preview", "", 5, None, 1),
+    # Failed more than a week ago.
+    ("o1", "team", "stale", _E, "j6", "job", "failed", 200, 190, 1),
+    # Done, and another org's failure.
+    ("o1", "team", "done", _F, "j7", "job", "done", 30, 3, 1),
+    ("o2", "team", "chat", _G, "j8", "job", "failed", 30, 3, 1),
+]
+
+
+def _import_rows() -> list[str]:
+    def at(hours: int | None) -> str:
+        return "NULL" if hours is None else f"now64(3) - toIntervalHour({hours})"
+
+    values = ", ".join(
+        f"('{o}', '{ns}', '{name}', '{sid}', '{job}', '{kind}', '{state}', {at(created)}, "
+        f"{at(ended)}, {v})"
+        for o, ns, name, sid, job, kind, state, created, ended, v in _IMPORT_ROWS
+    )
+    return [
+        ddl("knowledge_source_archive_imports"),
+        "INSERT INTO loom.knowledge_source_archive_imports (org, namespace, source_name, "
+        "source_id, job_id, row_kind, state, created_at, ended_at, version) VALUES " + values,
+    ]
+
+
+async def test_the_failed_imports_read_takes_each_source_s_latest_job_undecided_since() -> None:
+    from server.knowledge.store import archive_imports
+
+    ch: Any = LocalCH(*_import_rows())
+
+    assert await archive_imports.failing("o1", limit=10, ch=ch) == [
+        {"namespace": "ops", "name": "alerts", "source_id": _B},
+        {"namespace": "team", "name": "chat", "source_id": _A},
+    ]
+    assert await archive_imports.failing("o1", limit=1, ch=ch) == [
+        {"namespace": "ops", "name": "alerts", "source_id": _B}
+    ]
+    assert await archive_imports.failing("o3", limit=10, ch=ch) == []

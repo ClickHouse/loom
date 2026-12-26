@@ -713,7 +713,7 @@ async def _ship_command(args: argparse.Namespace) -> int:
 
 
 async def _started(args: argparse.Namespace) -> int:
-    from server.cli._ch import connect_code_plane
+    from server.cli._ch import CellStateUnanswered, connect_code_plane
     from server.code.app.index import mirrors
     from server.code.app.index.repo_registry import REGISTRY_UNREAD_MESSAGE
     from server.code.store.index import CodeRepo
@@ -732,8 +732,11 @@ async def _started(args: argparse.Namespace) -> int:
         # Before declaring the org: an unconfigured entry records nothing.
         cfg = _local_entry(_repo_cfg(args))
         await connect_code_plane(get_client(), args)
-    except SystemExit as e:  # an entry not shipped from here; an unread registry is retried
-        raise Stop(RETRY if e.code == REGISTRY_UNREAD_MESSAGE else REFUSED, str(e.code)) from None
+    except SystemExit as e:
+        # An entry not shipped from here, or an org refused; an unread registry, or a
+        # cell state Postgres did not answer, is retried.
+        retry = isinstance(e, CellStateUnanswered) or e.code == REGISTRY_UNREAD_MESSAGE
+        raise Stop(RETRY if retry else REFUSED, str(e.code)) from None
     git_dir = await mirrors.dir_on_disk(cfg)
     if not git_dir:
         raise Stop(

@@ -87,12 +87,14 @@ TITLE_SEPARATOR = " · "
 # and the last completed one started, whether a stopped channel's documents are all
 # handed to removal (`removal` "done"), the ts of the oldest message Slack returned to the
 # last completed walk (`oldest_seen`) and to the pending walk so far (`walk_oldest`), the
-# highest top the pending walk listed from (`walk_top`), and how many stored copies below
-# `oldest_seen` that walk kept (`beyond_api_window`, decimal). A channel a follow item
-# reads also holds its state there (`follow`, one of FOLLOW_STATES; '' for a channel item),
-# when the follow item first matched it (`followed_since`), when it began to wait for its
-# notice (`pending_since`), the confirmation it is read under (`confirmed_at` and the
-# notice's `notice_sha256`), and how many complete resolutions in a row missed it
+# highest top the pending walk listed from (`walk_top`), how many stored copies below
+# `oldest_seen` that walk kept (`beyond_api_window`, decimal), and how many documents the
+# pending walk, else the last completed one, counted as walked (`walk_documents`, decimal;
+# `source_passes.walked_documents`). A channel a follow item reads also holds its state
+# there (`follow`, one of FOLLOW_STATES; '' for a channel item), when the follow item
+# first matched it (`followed_since`), when it began to wait for its notice
+# (`pending_since`), the confirmation it is read under (`confirmed_at` and the notice's
+# `notice_sha256`), and how many complete resolutions in a row missed it
 # (`absent_resolutions`, decimal). A channel a propose item offered holds `origin`
 # "propose" ('' for any other), when it was offered (`proposed_since`) and, while nothing
 # of it is read, whether the app was in it at the last turn that listed the app's
@@ -115,6 +117,7 @@ ENTRY_DEFAULTS = {
     "walk_oldest": "",
     "walk_top": "",
     "beyond_api_window": "",
+    "walk_documents": "0",
     "follow": "",
     "followed_since": "",
     "pending_since": "",
@@ -234,6 +237,13 @@ ANSWER_APP_AUTHOR = "answer_app"
 # not a setting: the wire's bound, and a list one build stored is read by every other
 EXCLUDE_AUTHORS_MAX = 100
 EXCLUDE_AUTHOR_RE = re.compile(r"^[A-Za-z0-9_]{1,64}$")
+# At most this many channels, and as many authors, whose bot-only threads a source keeps
+# (`source_controls.BotThreads`).
+# not a setting: the wire's bound, as EXCLUDE_AUTHORS_MAX
+BOT_THREAD_KEEPS_MAX = 100
+# The `excluded_author` removal's entry for a thread the bot thread rule left out: no
+# member or bot id, whose sha256 a removal records, nor `answer_app`, is this word.
+BOT_THREAD_MARK = "bot_thread"
 _DAY_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
 _NOT_A_CHANNEL = "not a channel link; link the channel (…/archives/C…)"
 
@@ -511,6 +521,14 @@ def mining_hold_of(detail: Mapping[str, Any], *, source_mines: bool) -> Callable
     return lambda channel: mining_hold(entries, channel, source_mines=source_mines)
 
 
+def walks_read(entry: Mapping[str, Any]) -> bool:
+    """Whether the source's walks read the channel of `entry`, as stored or filled
+    (`channel_entry`): a channel item or its follow item reads it, and its last check read
+    it `ok`. Their finished walks date the source's full listing (`full_listed_at`), and
+    its listing's progress counts them as its items (`source_passes`)."""
+    return entry.get("status", "ok") == "ok" and entry.get("follow", "") in ("", "reading")
+
+
 def parse_link(url: str) -> SlackLink | str:
     """The channel, and message, a Slack link names; a str saying why it names no public
     channel. A workspace's `https://<ws>.slack.com/archives/<C…>[/p<16 digits>]` (with a
@@ -704,6 +722,9 @@ class Person:
     email: str = ""
     # A bot, app, integration or webhook account, never a person.
     non_human: bool = False
+    # Slack says the member confirmed `email`; an unconfirmed address is only what the
+    # profile shows, and may be someone else's.
+    email_verified: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -788,6 +809,12 @@ def excluded_by(messages: Sequence[Mapping[str, Any]], entries: Collection[str])
     they emptied records them (its `rule_id`)."""
     named = set().union(*(excluding_entries(m, entries) for m in _written(messages)))
     return ",".join(sorted(excluded_mark(e) for e in named))
+
+
+def bot_written(rendered: Rendered) -> bool:
+    """Whether a bot, app, integration or webhook wrote every message of a render: each
+    of its turns has author kind `bot` (`render`)."""
+    return all(turn.author_kind == "bot" for turn in rendered.turn_map.turns)
 
 
 MEMBER_RE = re.compile(r"[UW][A-Z0-9]{6,20}")  # a workspace member's id
@@ -911,7 +938,7 @@ def people_label(message: Mapping[str, Any], people: Mapping[str, Person]) -> Pe
     if user in people:
         known = people[user]
         label = _clean_label(known.name) or user
-        return Person(store_id, label, known.email, known.non_human)
+        return Person(store_id, label, known.email, known.non_human, known.email_verified)
     if bot := _bot_label(message):
         return Person(store_id, bot, non_human=True)
     if user:
@@ -1197,6 +1224,7 @@ def render(
                     who.store_id,
                     non_human=who.non_human,
                     store_kind="slack" if who.store_id else "",
+                    email_verified=who.email_verified,
                 )
             )
         parts = _parts(m, people)
@@ -1731,6 +1759,8 @@ __all__ = [
     "ADDRESS_PREFIX",
     "ANSWER_APP_AUTHOR",
     "ANSWER_APP_EVENT",
+    "BOT_THREAD_KEEPS_MAX",
+    "BOT_THREAD_MARK",
     "CHANNEL_STATUSES",
     "ENTRY_DEFAULTS",
     "EXCLUDE_AUTHORS_MAX",
@@ -1754,6 +1784,7 @@ __all__ = [
     "Rendered",
     "SlackAddress",
     "SlackLink",
+    "bot_written",
     "channel_entry",
     "channel_floor",
     "channel_of",
@@ -1813,5 +1844,6 @@ __all__ = [
     "utc_day",
     "valid_optout",
     "waits_for_mining_notice",
+    "walks_read",
     "with_authors",
 ]

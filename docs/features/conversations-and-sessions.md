@@ -40,8 +40,9 @@ evidence for the memories it writes, and [session search](#searching-past-sessio
 them by words.
 `loom ingest-transcript` uses these two operations; what it prints when logging is off
 is in [import chat history](../guides/import-chat-history.md#limits).
-If the turn is removed while its embedding runs, append skips the late vector and
-answers `stored: false, reason: "deleted"`.
+If the turn is removed while its embedding runs, the late vector is not stored, and
+`conversation.import`, which embeds before it answers, answers
+`stored: false, reason: "deleted"`.
 
 ### Writing turns
 
@@ -65,16 +66,38 @@ read untitled, so its `title_refused` mark never replaces the caller's keys.
   from. Rows written by earlier builds keep 240 characters, and a re-embed works from
   those. `system` and `tool` turns stay in the transcript unindexed, except a
   compaction's summary.
-- **The embed is fail-open.** A failed embed still stores the turn, with the error
-  recorded on its embedding row. Search finds the turn by its words but not by meaning
-  until a re-sent `conversation.import` of the same turn, within the namespace's
-  retention, embeds it again; a re-sent `conversation.append` does not.
-- **The reply says whether the turn is searchable by vector.** `indexed` is true when
-  the turn holds a search vector after the call, written now or already there on a
-  duplicate; a duplicate is judged on the stored turn, not the re-sent text. A stored
-  turn without one names why in `not_indexed`: `embed_failed` (no vector under the
-  current embedder: the embed raised or did not finish), `high_sensitivity` or `role`
-  (a `system` or `tool` turn). A turn that is not stored is never `indexed`.
+- **`conversation.append` answers once the turn is stored**; its vector is built and stored
+  after the answer, so a search finds the turn by its words at once and by its meaning a
+  moment later. Turns one caller (the org, namespace, token subject and user a model call is
+  for) appends to a thread while that caller's earlier turns there are still being embedded,
+  up to 30 seconds after the first of them, are embedded 10 at a time, each batch in one
+  provider call and stored under one take of the thread's write lock. A turn whose vector
+  does not land after the answer, whatever the cause, is left without one: the
+  `conversation_embed_repair` worker tries such a turn once, when it is five minutes old and
+  younger than `LOOM_CONVERSATION_EMBED_REPAIR_WINDOW_SECONDS` (a day by default), and a
+  turn spends that try only on a failure of its own text ([repair
+  workers](../architecture/failure-and-recovery.md#repair-workers) has the rest of the
+  walk's rules). How far the walk trails is `loom.conversation.embed_repair_lag_seconds`,
+  and above an hour for 30 minutes it fires
+  [`LoomConversationEmbedRepairBehind`](../operations/alerts.md#loomconversationembedrepairbehind).
+  `conversation.import` embeds before it answers.
+- **The embed is fail-open.** A failed embed still stores the turn, with the error recorded
+  on its embedding row. Search finds the turn by its words but not by meaning until it is
+  embedded again: an appended turn by the repair worker's try, and an imported one, stored
+  at its own earlier time, which the walk has usually passed, by a re-sent
+  `conversation.import` of the same turn within the namespace's retention. A re-sent
+  `conversation.append` embeds neither.
+- **The reply says whether the turn is searchable by vector.** `indexed` is true when the
+  turn holds a search vector after the call, written now or already there on a duplicate; a
+  duplicate is judged on the stored turn, not the re-sent text. A stored turn without one
+  names why in `not_indexed`: `pending` (an appended turn whose vector is built after the
+  answer, or one with no embedding row and no vector of another model yet that is younger
+  than five minutes or that the repair worker still reaches, one it left for a later pass
+  included), `embed_failed` (no vector under the current embedder: the embed raised, the
+  org's model calls are switched off, the turn holds another model's vector that a re-embed
+  replaces, or it is past the repair's reach), `high_sensitivity` or `role` (a `system` or
+  `tool` turn). A turn that is not stored is never `indexed`. A Rust client built before
+  `pending` fails to parse an append's answer, though the turn is stored.
 - **A turn that reads as high is not embedded.** A turn whose text holds a high shape (a
   pasted API key, a `password=` assignment, a card number, an SSN or a stated PIN) is
   stored as written but gets no embedding row, and its text is never sent to the embedder.
@@ -593,6 +616,7 @@ provider the turns are still recorded.
 | `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY`                                   | The cosine floor of `conversation.search` ([Knowledge → Conversations](../reference/configuration.md#conversations)).                                                     |
 | `LOOM_CONVERSATION_SEARCH_EXCERPT_CHARS`                                    | How much of a turn a search hit or a saved-message listing shows, live ([Knowledge → Conversations](../reference/configuration.md#conversations)).                        |
 | `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`                                   | The most turns the words ranking scores before it reads only the newest months, live ([Knowledge → Conversations](../reference/configuration.md#conversations)).          |
+| `LOOM_CONVERSATION_EMBED_REPAIR_*`                                          | The embedding repair worker's switch, cadence and window ([Knowledge → Conversations](../reference/configuration.md#conversations)).                                      |
 | `LOOM_CONVERSATION_TITLER_*`                                                | The titler worker's switch, cadence, window and per-pass cap ([Knowledge → Conversations](../reference/configuration.md#conversations)).                                  |
 | `LOOM_RETENTION_CONVERSATIONS_DAYS`, `LOOM_TIERING_CONVERSATIONS_WARM_DAYS` | Opt-in TTL and warm-volume move for transcripts ([Retention](../reference/configuration.md#retention), [storage tiering](../reference/configuration.md#storage-tiering)). |
 | `LOOM_SESSION_BRIEF_LLM`, `…_LLM_MODEL`, `…_WINDOW_CHARS`, `…_MAX_WINDOWS`  | How briefs are condensed ([Context](../reference/configuration.md#context)).                                                                                              |

@@ -16,11 +16,11 @@ from typing import Any
 import pytest
 from pydantic import BaseModel
 
-from server.auth import field_access
+from server.auth import authz, field_access, reach, sharing
 from server.core import label_scope
 from server.core.errors import AuthInsufficientError, NotFoundError, ValidationError
 from server.core.evidence import TextRange
-from server.core.field_classes import EVERY, MASKED, Declaration, Held
+from server.core.field_classes import EVERY, MASKED, Declaration, Held, OrgClasses
 from server.insights.api.models_analysis import InsightsQueryInput
 from server.insights.app import analysis
 from server.knowledge.api.models_anchors import DraftOut
@@ -29,7 +29,7 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckInput,
     KnowledgeCitationsCheckOutput,
 )
-from server.knowledge.api.models_discussion import DiscussionHit, Turn
+from server.knowledge.api.models_discussion import DiscussionDocument, DiscussionHit, Turn
 from server.knowledge.api.models_docset import DocSetSpec
 from server.knowledge.api.models_grep import GrepLine
 from server.knowledge.api.models_knowledge import (
@@ -57,11 +57,13 @@ from server.knowledge.app import (
     field_masking,
     ingest,
     ingest_jobs,
+    item_labels,
     sources,
     synthesize,
 )
 from server.knowledge.app.search import HybridSearchQuery
 from server.knowledge.domain.discussion import CitedSpan
+from server.knowledge.domain.docset import FacetPredicate
 from server.knowledge.domain.facet_counts import DeclaredField
 from server.knowledge.domain.grep_match import CUT, LINE_CHARS_MAX
 from server.knowledge.domain.hidden_text import Served
@@ -80,6 +82,7 @@ from server.operations.content import content_names
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
 from tests.unit._field_class_world import ClassedWorld, classed_world
+from tests.unit.principals import acting_as, over_http, principal
 
 ORG = "acme"
 DECLARED = [Declaration("support", "customer", "customer_id", "facet:tickets/customer")]
@@ -387,6 +390,34 @@ async def test_a_fetch_whose_text_holds_no_value_keeps_its_digest(world: Classed
     await field_masking.mask_document(ORG, out, ("support", "t/1"))
     assert out.content == "Ticket text." and out.content_sha256 == "0" * 64
     assert out.facets == {"customer": [MASKED], "priority": ["high"]}
+
+
+@pytest.mark.parametrize(("past_start", "machine"), [(0, False), (1, True)])
+async def test_a_program_turn_moves_with_the_masked_text_a_page_counts(
+    world: ClassedWorld, past_start: int, machine: bool
+) -> None:
+    """A masked value shorter than the one it replaces comes before the bot's turn. A page
+    of the masked text that ends at the turn's start serves none of it, and one that ends a
+    character past its start serves part of it, so only that page is machine-authored."""
+    world.value("t/1", "ACME-1234")
+    text = "Ana: ACME-1234 is late.\nBot: Filed it."
+    bot = text.index("Bot")
+    out = _fetched(text)
+    out.discussion = DiscussionDocument(
+        kind="chat",
+        time_precision="turn",
+        turns=[
+            Turn(turn_id=1, speaker="Ana", char_start=0, char_end=bot - 1),
+            Turn(turn_id=2, speaker="Bot", author_kind="bot", char_start=bot, char_end=len(text)),
+        ],
+    )
+    out.discussion._machine_spans = ((bot, len(text)),)
+    await field_masking.mask_document(ORG, out, ("support", "t/1"))
+    assert out.content == f"Ana: {MASKED} is late.\nBot: Filed it." and out.discussion
+    turn = out.discussion.turns[1]
+    assert out.content[turn.char_start : turn.char_end] == "Bot: Filed it."
+    out.range = TextRange(char_start=0, char_end=turn.char_start + past_start)
+    assert item_labels.served_by_machine(out) is machine
 
 
 def _draft(title: str, content: str) -> DraftOut:
@@ -1117,7 +1148,10 @@ MASKING_OPS = {
 # `knowledge.query` first reads which of its items the caller reads (`_live_items`).
 REFUSING_READS: dict[str, dict[str, Any]] = {
     "knowledge.inspect": {},
+    "knowledge.dedup_list": {},
+    "knowledge.links.audit": {"action": "sample", "source": "tickets", "extractor": "ticket_refs"},
     "knowledge.source.inspect": {"name": "tickets"},
+    "knowledge.source.held": {"name": "tickets"},
     "knowledge.query": {"datasets": [{"source_uri": "t/1", "dataset_id": "d1"}]},
     "insights.query": {"sql": "SELECT title FROM documents"},
 }
@@ -1173,14 +1207,18 @@ def _live_items(
 async def test_a_read_that_cannot_mask_refuses_where_a_class_is_hidden(
     world: ClassedWorld, monkeypatch: pytest.MonkeyPatch, op: str
 ) -> None:
-    """Refused before any read of the items' text or rows, none of which the test stubs."""
+    """Refused before any read of the items' text or rows, none of which the test stubs.
+    Each is called as a person over HTTP, which a sample of the links audit needs."""
     _live_items(monkeypatch)
     world.value("t/1", VALUE)
     (declared,) = [o for o in ALL_OPERATIONS if o.name == op]
     body = declared.input_model.model_validate(
         {"org": ORG, "namespace": "support", **REFUSING_READS[op]}
     )
-    with pytest.raises(AuthInsufficientError) as refused:
+    person = principal(
+        "admin", org=ORG, namespaces=("support",), subject="ci", service_account=False
+    )
+    with acting_as(person), over_http(), pytest.raises(AuthInsufficientError) as refused:
         await declared.handler(body)
     assert refused.value.extra["reason"] == "field_class_not_granted"
     assert "customer_id" in refused.value.message
@@ -1195,6 +1233,72 @@ async def test_a_caller_who_reads_the_class_or_an_item_with_no_value_is_not_refu
     world.held["support"] = Held(False, frozenset({"customer_id"}))
     await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
     await field_masking.refuse_classed_items(ORG, [("support", "t/1")], "knowledge.query")
+
+
+async def test_each_field_class_refusal_names_the_grants_that_may_lack_the_class(
+    world: ClassedWorld,
+) -> None:
+    """Fails when a `field_class_not_granted` refusal says the caller's grant lacks the
+    class, or names a value: a request reads a class only where each of its parties does,
+    so each of the four names the grants that may lack it and not which one does."""
+    world.value("t/1", VALUE)
+    with pytest.raises(AuthInsufficientError) as hidden:
+        await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
+    masking = await field_masking.masking_for(ORG, ["support"])
+    with pytest.raises(AuthInsufficientError) as filtered:
+        field_masking.refuse_hidden_filters(
+            masking, [FacetPredicate(field="customer", values=(VALUE,))]
+        )
+    with pytest.raises(AuthInsufficientError) as computed:
+        await field_masking.refuse_classed_items(ORG, [("support", "t/1")], "knowledge.query")
+    item = await field_masking.item_masking(ORG, ("support", "t/1"))
+    assert item is not None
+    refusals = [hidden.value, filtered.value, computed.value, field_masking.original_refused(item)]
+    grants = (
+        "yours",
+        "a bot or trusted caller the request runs through",
+        "the audience it reads for",
+    )
+    for refused in refusals:
+        assert refused.status_code == 403
+        assert field_masking._GRANT_STEP in refused.message and "customer_id" in refused.message
+        assert all(w in refused.message for w in grants)
+        assert not any(w in refused.message for w in ("your access", "your grant", VALUE))
+    assert [r.extra for r in refusals] == [
+        {"reason": "field_class_not_granted"},
+        {"reason": "field_class_not_granted", "field": "customer"},
+        {"reason": "field_class_not_granted"},
+        {"reason": "field_class_not_granted"},
+    ]
+
+
+async def test_a_read_that_masks_nothing_refuses_an_admin_whose_audience_lacks_a_class(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a read that masks nothing serves an admin of the namespace a request
+    narrowed to a group whose grants do not list a declared class, or refuses the admin's
+    request for itself. `field_access.held` is the real one here: the gate admits the
+    caller as admin, and the grants of the group's principals list no class."""
+
+    async def org_classes(org: str) -> OrgClasses:
+        return OrgClasses.build(DECLARED)
+
+    async def admitted(org: str, namespace: str, role: Role) -> bool:
+        return True
+
+    async def granted_classes(org: str, subjects: Any, namespace: str) -> frozenset[str]:
+        return frozenset()
+
+    monkeypatch.setattr(field_masking, "org_classes", org_classes)
+    monkeypatch.setattr(authz, "row_reach", admitted)
+    monkeypatch.setattr(sharing, "granted_classes", granted_classes)
+    group = reach.Reach(ORG, audience=reach.Audience("group", "g", "group:g"))
+    with acting_as(principal("viewer", subject="u1", service_account=False)):
+        await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
+        with reach.bound(group), pytest.raises(AuthInsufficientError) as refused:
+            await field_masking.refuse_hidden(ORG, ["support"], "knowledge.inspect")
+    assert refused.value.extra["reason"] == "field_class_not_granted"
+    assert "customer_id" in refused.value.message
 
 
 async def test_an_analysis_is_refused_only_where_its_rows_can_serve_a_documents_title(

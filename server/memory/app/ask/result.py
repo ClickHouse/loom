@@ -4,11 +4,13 @@ answer, the grounding label and the synthesis pool's composition."""
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import field as dc_field
 from typing import Any, Literal
 
 from server.memory.app.ask.prompts import _INFERENCE_MARK, _WORLD_KNOWLEDGE_MARK
+from server.memory.domain import provenance
 from server.memory.domain.ask_definitions import other_claims
 
 AnswerGrounding = Literal["", "memory", "mixed"]
@@ -28,6 +30,10 @@ def answer_grounding(answer: str, *, allow_world: bool) -> AnswerGrounding:
 @dataclass
 class MemoryAskResult:
     answer: str = ""
+    # The copied class of the records the answer, its notes and the entities it followed
+    # were built from (`answer_class`); `imported` until a route names them: a precedent,
+    # a record or a route that reads them otherwise is served as copied.
+    source_class: str = "imported"
     # synthesized | retrieval_only | abstained | record
     source: str = "synthesized"
     abstain: bool = False
@@ -151,6 +157,28 @@ class MemoryAskResult:
     # The ANSWER count was rewritten from the model's own ITEMS verdicts:
     # the list said N, the model said something else.
     count_recomputed: bool = False
+
+
+def answer_class(rows: Iterable[Any], passages: Iterable[Any] = ()) -> str:
+    """The class an answer built from `rows` (memory hits), the other claims of the
+    definitions among them and the knowledge `passages` is served under: the copied class
+    of the strictest of them (`provenance.copied_of`). A hit and a passage carry the class
+    their row stores, or none: a code hit keeps none, and a row stored before rows kept a
+    class, or read by a statement that selects none, holds ''. So '' is no class, and
+    counts as copied. Another claim carries the class it is served under, `imported` for a
+    head that stores none (`provenance.fenced_class`). Some hits carry a computed class
+    instead. A chunk, session digest, entity summary or observation hit names the copied
+    class of the text it repeats, so its '' is Loom's own text and adds none
+    (`provenance.hit_class`). A search's derived aggregate names the copied class of the
+    memories it counts, and `derived` for '', their being written in Loom
+    (`search.evidence._derived_evidence_hit`), so it never holds ''."""
+    listed = list(rows)
+    held = [*(claim for m in listed for claim in other_claims(m)), *passages]
+    classes = [
+        *(c for r in listed if (c := provenance.hit_class(r)) is not None),
+        *(str(getattr(r, "source_class", "") or "") for r in held),
+    ]
+    return provenance.copied_of(*classes)
 
 
 def _by_keys(memories: list[Any], keys: list[str]) -> list[Any]:

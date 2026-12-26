@@ -12,6 +12,7 @@ from typing import Any
 
 from tests.integration.test_source_worker_turn_ch import (
     HOME,
+    NONE_LEFT_OUT,
     WORKER,
     _assign_notes,
     _assigned,
@@ -74,7 +75,7 @@ def test_a_moved_link_rewrites_the_row_and_an_id_names_one_document_per_source(
     chunk_rows = _chunk_rows(ch_client, org, uri)
 
     moved = put(worker, mine, revision=_revision(_B), source_link=_B)
-    assert moved == {"status": "unchanged", "source_uri": uri}
+    assert moved == {"status": "unchanged", "source_uri": uri, **NONE_LEFT_OUT}
     after = _copy_row(ch_client, org, uri)
     assert json.loads(after["metadata"])["source_link"] == _B
     assert json.loads(after["metadata"])["source_revision"] == _revision(_B)

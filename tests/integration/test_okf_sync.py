@@ -24,7 +24,10 @@ source; the chunks and digests of
 one call under one user and under two, of which those that quote a text their own user
 deleted are left out and no other; two tenants that both write and exchange their own rows
 through a folder each (`loom export --own`), for three rounds, through each delete and each
-edit of a copy, and when one of them holds copies only; rows the target stores with other
+edit of a copy, and when one of them holds copies only; a restore of a namespace that
+holds the session digests of three agents, which stores each under its own agent with its
+keys in the order the source holds them, and such a bundle coming home, which stores no
+digest of a session its namespace wrote in; rows the target stores with other
 tags or another type
 than the bundle sends, which are written once; and the commands with no token on a server
 without sign-in, as Loom Lite runs."""
@@ -50,6 +53,10 @@ from server.memory.domain.procedural_contract import RETYPE_TAG
 from server.memory.domain.record_kinds import is_reserved
 from tests.integration._eventually import wait_until
 from tests.integration._resources import unique_org
+
+# Its clients declare no session protection: it needs a deployment without the mirror
+# latch, and runs before any mirror is made (`_session_protection`).
+pytestmark = pytest.mark.undeclared
 
 SRC_ORG, DST_ORG = unique_org("okfsrc"), unique_org("okfdst")
 ROOT = Path(__file__).resolve().parents[2]
@@ -138,6 +145,7 @@ def test_reimport_writes_nothing_and_prune_removes_deleted_copies(
                 "memory_key": k,
                 "memory_type": "semantic",
                 "value": f"{k}: the test fails when the part count passes {len(k) * 100}.",
+                "wait_for_verdict": True,
                 "tags": ["lesson"],
                 "entities": ["MergeTree"],
                 # Compared through memory.bulk_get rather than memory.list.
@@ -630,10 +638,13 @@ def test_a_pin_reaches_the_copy_beside_its_duplicates(
     reworded = rule.replace("raise the retry", "raise retry")
     pinned = {"agent": "claude", "memory_key": "rules/retry-limit"}
     fact = {"namespace": src, **pinned, "value": rule}
-    _op(url, token, org, "memory.set", fact)
+    # Waiting stores its search document before the duplicates' checks read the documents.
+    _op(url, token, org, "memory.set", {**fact, "wait_for_verdict": True})
     for key, value in (("notes/retry-limit", rule), ("chats/retry-limit", reworded)):
         row = {"agent": "claude", "memory_key": key, "value": value, "run_id": "another-run"}
-        stored = _op(url, token, org, "memory.set", {"namespace": src, **row})
+        stored = _op(
+            url, token, org, "memory.set", {"namespace": src, **row, "wait_for_verdict": True}
+        )
         assert stored["status"] == "duplicate"
     _op(url, token, org, "memory.pin", fact)
 
@@ -647,7 +658,7 @@ def test_a_pin_reaches_the_copy_beside_its_duplicates(
         assert (got["value"], got["pinned"], got["status"]) == (rule, True, "active")
 
     theirs = {"agent": "codex", "memory_key": "talks/retry-limit", "value": reworded}
-    _op(url, token, org, "memory.set", {"namespace": held, **theirs})
+    _op(url, token, org, "memory.set", {"namespace": held, **theirs, "wait_for_verdict": True})
     idle = "rules-retry-limit.md: stored as a duplicate of another memory; its pin guards nothing"
     for _run in (1, 2):
         ran = _loom(url, token, "import", bundle, "--org", org, "--namespace", held)
@@ -678,7 +689,8 @@ def test_a_text_two_users_hold_is_copied_with_its_pin(
     ]
     for user, key, value, pinned in rows:
         row = {"agent": "claude", "user_id": user, "memory_key": key, "value": value}
-        _op(url, token, org, "memory.set", {"namespace": src, **row, "pinned": pinned})
+        row |= {"namespace": src, "pinned": pinned, "wait_for_verdict": True}
+        _op(url, token, org, "memory.set", row)
 
     bundle = str(tmp_path / "bundle")
     _loom(url, token, "export", "--org", org, "--namespace", src, "--out", bundle)
@@ -721,6 +733,8 @@ def test_a_merge_made_by_an_import_reinforces_its_row_once(
     held: dict[str, str] = {}
     for key, value in (("rules/billing-export", exact), ("rules/cache-flush", near)):
         row = {"namespace": ns, "agent": "local", "memory_key": key, "value": value}
+        # Waiting stores its search document before the import's checks read the documents.
+        row["wait_for_verdict"] = True
         held[key] = str(_op(url, local, DST_ORG, "memory.set", row)["memory_id"])
     billing, cache = held["rules/billing-export"], held["rules/cache-flush"]
     for key, value in (("notes/billing-export", exact), ("notes/cache-flush", reworded)):
@@ -750,6 +764,7 @@ def test_a_merge_made_by_an_import_reinforces_its_row_once(
         "agent": "local",
         "memory_key": "reviews/billing-export",
         "value": exact,
+        "wait_for_verdict": True,
     }
     for run in (1, 2, 3):
         ran = _loom(url, writer, *imp)
@@ -786,6 +801,7 @@ def test_a_conflict_settled_at_the_source_fails_no_copy_and_carries_no_retired_p
     ids: dict[str, str] = {}
     for key, value in ((pinned, rule.format(3)), (won, rule.format(5))):
         row = {"namespace": src, "agent": "claude", "memory_key": key, "value": value}
+        row["wait_for_verdict"] = True
         ids[key] = _op(url, token, org, "memory.set", row)["memory_id"]
     held = {"namespace": src, "agent": "claude", "memory_key": pinned, "value": rule.format(3)}
     _op(url, token, org, "memory.pin", held)
@@ -1167,15 +1183,16 @@ def test_a_chunk_that_quotes_a_copy_deleted_at_the_target_is_left_out_and_fails_
     assert named == (["sess-deleted:0"], ["sess-deleted"])
 
 
-def test_an_imported_raw_chunk_carries_the_mark_of_its_file_and_an_own_chunk_keeps_its_source(
+def test_an_imported_raw_chunk_carries_the_mark_of_its_file_and_a_held_chunk_keeps_its_source(
     control_plane_url: str, mint_test_token: Any, tmp_path: Path
 ) -> None:
     """A bundle carries two raw chunks: one whose source its writer named, one stored
-    with the default source. The target holds a chunk of its own, of another session.
-    After one import and after two, the target serves each copy once, under the import's
-    agent, with `source_url` `okf:` and the path of its file in the bundle and every other
-    field as the source serves it, and its own chunk as it was written. An export of the
-    target then writes the mark in each copy's file and the own chunk's source in its
+    with the default source. Each is stored under a source that reads as imported, its
+    writer's behind `okf:`. The target holds a chunk of another session. After one import
+    and after two, the target serves each copy once, under the import's agent, with
+    `source_url` `okf:` and the path of its file in the bundle and every other field as
+    the source serves it, and the chunk it held as it was written. An export of the
+    target then writes the mark in each copy's file and the held chunk's source in its
     file."""
     url = control_plane_url
     ns = f"okf-mark-{uuid.uuid4().hex[:6]}"
@@ -1189,7 +1206,7 @@ def test_an_imported_raw_chunk_carries_the_mark_of_its_file_and_an_own_chunk_kee
     sent = [{**named, "source_url": "transcript:sess-named"}, plain]
     at_source = {"namespace": ns, "agent": "writer-a", "chunks": sent}
     assert _op(url, seed, SRC_ORG, "memory.import_evidence", at_source)["chunks_written"] == 2
-    own = {"session_id": "sess-own", "content": "A note this Loom wrote about the harbour."}
+    own = {"session_id": "sess-own", "content": "A note the target holds about the harbour."}
     at_target = {"namespace": ns, "agent": "local", "chunks": [own | {"source_url": "notes:own"}]}
     assert _op(url, writer, DST_ORG, "memory.import_evidence", at_target)["chunks_written"] == 1
 
@@ -1201,9 +1218,10 @@ def test_an_imported_raw_chunk_carries_the_mark_of_its_file_and_an_own_chunk_kee
 
     origin = served(seed, SRC_ORG)
     sources = {session: c["source_url"] for session, c in origin.items()}
-    assert sources == {"sess-named": "transcript:sess-named", "sess-plain": "okf-import"}
+    assert sources == {"sess-named": "okf:transcript:sess-named", "sess-plain": "okf:import"}
     before = served(writer, DST_ORG)
-    assert (before["sess-own"]["agent"], before["sess-own"]["source_url"]) == ("local", "notes:own")
+    held = (before["sess-own"]["agent"], before["sess-own"]["source_url"])
+    assert held == ("local", "okf:notes:own")
     bundle = tmp_path / "bundle"
     _loom(url, seed, "export", "--org", SRC_ORG, "--namespace", ns, "--out", str(bundle))
     files = {
@@ -1228,7 +1246,7 @@ def test_an_imported_raw_chunk_carries_the_mark_of_its_file_and_an_own_chunk_kee
     back = tmp_path / "back"
     _loom(url, writer, "export", "--org", DST_ORG, "--namespace", ns, "--out", str(back))
     exported, _digests = okf_ev.parse_files(okf_lint.read_bundle(back))
-    assert {c.session_id: c.source_url for c in exported} == marks | {"sess-own": "notes:own"}
+    assert {c.session_id: c.source_url for c in exported} == marks | {"sess-own": "okf:notes:own"}
 
 
 @pytest.mark.parametrize("users", [("-",), ("ana", "ben")], ids=["one user", "two users"])
@@ -1321,7 +1339,8 @@ class _Machine:
     def state(self, key: str, value: str, agent: str = "", **more: Any) -> None:
         """`memory.set` of a fact, under this machine's own agent unless one is named."""
         body = {"agent": agent or self.agent, "memory_key": key, "memory_type": "semantic"}
-        assert self.op("memory.set", **(body | more), value=value)["status"] == "active"
+        body |= {"value": value, "wait_for_verdict": True}
+        assert self.op("memory.set", **(body | more))["status"] == "active"
 
     def row(self, agent: str, key: str) -> dict[str, Any]:
         """The row `agent` holds at `key`. memory.get answers another agent's row of the
@@ -1396,8 +1415,9 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
     control_plane_url: str, mint_test_token: Any, tmp_path: Path
 ) -> None:
     """Two tenants stand for two machines, each with rows of its own, one of them under a
-    key both hold, dev-a with a raw chunk and two session digests, one of a named session
-    and one of the default session, and dev-b with a digest of the default session.
+    key both hold, dev-a with a raw chunk an import wrote, which an own export leaves
+    home, and two session digests, one of a named session and one of the default
+    session, and dev-b with a digest of the default session.
     Round 1: dev-a exports; dev-b exports, then imports dev-a's folder and exports.
     Round 2: dev-a imports dev-b's folder. Round 3: nothing changed.
     Fails when a machine does not end with its own rows and one copy of each of the
@@ -1407,7 +1427,8 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
     session under the import's agent, when its import does not count the two so, when an
     export does not count the copies or name the evidence it left out, or when the round
     with nothing changed adds a version to a row or changes a file. Each import sends
-    the folder's chunks and digests again, as any import does. The case also states what
+    the folder's chunks again, as any import does, and of its digests the one whose rows
+    it places in the digest's own session: the default session's. The case also states what
     the evidence export does with two digests of one session id: it serves the one
     written last, so dev-b's own export writes dev-b's digest before dev-b stores dev-a's
     and not after."""
@@ -1441,20 +1462,22 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
 
     # Round 1: dev-b has no folder yet, so dev-a's run is its export alone.
     skipped, exported = a.turn(b)
-    assert skipped == "" and "wrote 3 concepts, 1 raw chunks, 2 session digests, " in exported
+    assert skipped == "" and "wrote 3 concepts, 0 raw chunks, 2 session digests, " in exported
     assert "removed), 0 rows left out as copies (--own)" in exported
+    chunk_home = "1 raw chunk(s) an import wrote or memory.set derived from a value"
+    assert f"  --own left out {chunk_home}" in exported.splitlines()
     # Before dev-b has imported anything, its own export carries its digest.
     b_digest = b.folder() / "digests" / "untitled.md"
     assert "wrote 2 concepts, 0 raw chunks, 1 session digests, " in b.export_own()
     assert b_digest.is_file() and b.digests() == [("ben", "-", "-", ["b-fact"])]
     imported, exported = b.turn(a)
     assert "3 written, 0 unchanged, 0 failed (" in imported
-    # Both digests are sent and embedded. The import stores a digest where it finds the
-    # rows the digest repeats, under its agent in the digest's own session, and the copies
-    # are in session `-`: the default session's digest is stored, the named session's not.
+    # A digest travels with its rows: the import places every copy in session `-` under
+    # its agent, so it sends the default session's digest, which the target embeds and
+    # stores beside the copy it repeats, and does not send the named session's.
     evidence = (
-        "  evidence: 1/1 raw chunks (1 links), "
-        "1/2 session digests re-embedded by the server, 1 skipped"
+        "  evidence: 0/0 raw chunks (0 links), "
+        "1/2 session digests re-embedded by the server, 1 digest(s) not sent"
     )
     assert [line for line in imported.splitlines() if line.startswith("  evidence: ")] == [evidence]
     # The evidence export serves one digest for each session id, the one written last:
@@ -1465,10 +1488,7 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
     assert "wrote 2 concepts, 0 raw chunks, 0 session digests, " in exported
     assert not b_digest.exists()
     assert "removed), 3 rows left out as copies (--own)" in exported
-    left = (
-        "  --own left out 1 raw chunk(s) an import wrote or memory.set derived from a value, "
-        "1 session digest(s) not built from this Loom's own rows alone"
-    )
+    left = "  --own left out 1 session digest(s) not built from this Loom's own rows alone"
     assert left in exported.splitlines()
 
     # Round 2: dev-a takes dev-b's rows, and dev-b finds nothing new in dev-a's folder.
@@ -1497,14 +1517,11 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
         assert theirs["source_trace"] == "okf:semantic/shared.md"
     assert a.concepts() == ["semantic/a-fact.md", "semantic/a-talk.md", "semantic/shared.md"]
     assert b.concepts() == ["semantic/b-fact.md", "semantic/shared.md"]
-    # dev-a's chunk is on dev-a once, as it was written; dev-b holds it with an import's
-    # mark, and dev-b's folder holds no evidence.
+    # dev-a's chunk is on dev-a once, under the source the import stored; dev-b holds
+    # none, and dev-b's folder holds no evidence.
     served = {m.name: m.op("memory.export_evidence")["chunks"] for m in (a, b)}
     sources = {name: [(c["agent"], c["source_url"]) for c in page] for name, page in served.items()}
-    assert sources == {
-        "dev-a": [("ana", "transcript:sess-a")],
-        "dev-b": [("okf-dev-a", "okf:evidence/sess-a/00000.md")],
-    }
+    assert sources == {"dev-a": [("ana", "okf:transcript:sess-a")], "dev-b": []}
     assert okf_ev.parse_files(okf_lint.read_bundle(b.folder())) == ([], [])
     # dev-a's two digests are in dev-a's folder and stored on dev-a. dev-b stores the
     # default session's, once, under the import's agent.
@@ -1529,7 +1546,7 @@ def test_two_tenants_that_both_write_exchange_their_own_rows_and_a_quiet_round_w
         assert ", 0 pruned" in imported
         assert "(0 new files, " in exported
         assert f", 0 removed), {copies} rows left out as copies (--own)" in exported
-    # The last import, dev-b's, sent dev-a's chunk and digests again.
+    # The last import, dev-b's, sent the default session's digest again.
     assert evidence in imported.splitlines()
     after, versions_after, days_after = state()
     assert versions_after == versions
@@ -1732,6 +1749,141 @@ def test_a_machine_that_holds_copies_only_exports_an_empty_folder_which_the_othe
     assert a.rows()[("okf-dev-b", "b-last")] == "copy"
     assert ", 1 pruned" in a.import_from(b)
     assert a.rows() == {("ana", "plan"): "own", ("ana", "choice"): "own"}
+
+
+_PAGER = "The pager rotation for the storage team starts on Wednesday."
+_REVIEW = "The capacity review for the storage team is held in March."
+_Digests = list[tuple[str, str, str, list[str]]]
+
+
+def _with_digests(url: str, mint: Any, tmp_path: Path) -> tuple[_Machine, _Digests]:
+    """A tenant that holds the rows of three agents, one of them `-`, and a session digest
+    of each, with the digests it holds: `ana`'s of two keys, held in an order that is not
+    the sorted one, and one of one key for `ben` and for `-`."""
+    old = _Machine(url, mint, "old", "ana", f"okf-restore-{uuid.uuid4().hex[:6]}", tmp_path)
+    alone = "The staging cluster for the ledger service runs three replicas."
+    plain = "The backup of the invoices database is verified each Sunday."
+    old.state("b-first", _PAGER, session_id="s-two")
+    old.state("a-second", _REVIEW, session_id="s-two")
+    old.state("c-alone", alone, agent="ben", session_id="s-one")
+    old.state("d-plain", plain, agent="-", session_id="s-none")
+    two = {"session_id": "s-two", "summary_text": f"{_PAGER}\n{_REVIEW}"}
+    two |= {"key_facts": [_PAGER, _REVIEW], "derived_from": ["b-first", "a-second"]}
+    one = {"session_id": "s-one", "summary_text": alone}
+    one |= {"key_facts": [alone], "derived_from": ["c-alone"]}
+    none = {"session_id": "s-none", "summary_text": plain}
+    none |= {"key_facts": [plain], "derived_from": ["d-plain"]}
+    for agent, digest in (("ana", two), ("ben", one), ("-", none)):
+        stored = old.op("memory.import_evidence", agent=agent, digests=[digest])
+        assert stored["digests_written"] == 1, stored
+    held = [
+        ("-", "-", "s-none", ["d-plain"]),
+        ("ana", "-", "s-two", ["b-first", "a-second"]),
+        ("ben", "-", "s-one", ["c-alone"]),
+    ]
+    assert old.digests() == held
+    return old, held
+
+
+def _exported(machine: _Machine, out: Path, concepts: int) -> Path:
+    """`loom export` of every row of the machine's namespace, with its three digests."""
+    exported = _loom(machine.url, machine.token, "export", *machine.where, "--out", str(out))
+    assert f"wrote {concepts} concepts, 0 raw chunks, 3 session digests, " in exported
+    return out
+
+
+def _evidence_lines(printed: str) -> list[str]:
+    """What an import printed of its evidence: each item the target left out, then the
+    counts."""
+    return [
+        line for line in printed.splitlines() if line.startswith(("  skipped ", "  evidence: "))
+    ]
+
+
+def test_a_restore_stores_each_session_digest_under_its_own_agent_with_its_keys_in_order(
+    control_plane_url: str, mint_test_token: Any, tmp_path: Path
+) -> None:
+    """`loom export` of a namespace, then `loom import` of the folder with no `--agent`
+    into another tenant, as a restore on a new machine runs it, and that import again.
+    The namespace holds the rows of three agents, one of them `-`, and a session digest
+    of each: one of two keys, held in an order that is not the sorted one, and two of
+    one key.
+    Fails when a digest file names its keys in another order than the source holds them,
+    when either import does not store the three digests, each under its own agent with
+    its keys in that order, or when its evidence line does not count them as written.
+    The target stores a digest only where it finds the rows the digest repeats: under
+    the agent of the call, where the restore puts each row under its writer's, and with
+    the row of each key holding the key fact at the same position. The second import
+    finds the rows of the first, which are copies, so it sends each digest again."""
+    url = control_plane_url
+    old, held = _with_digests(url, mint_test_token, tmp_path)
+    out = _exported(old, tmp_path / "bundle", 4)
+    _chunks, digests = okf_ev.parse_files(okf_lint.read_bundle(out))
+    assert sorted((d.agent, d.user_id, d.session_id, d.derived_from) for d in digests) == held
+
+    new = _Machine(url, mint_test_token, "new", "ana", old.ns, tmp_path)
+    for rows in ("4 written, 0 unchanged, 0 failed (", "0 written, 4 unchanged, 0 failed ("):
+        imported = _loom(url, new.token, "import", str(out), *new.where)
+        assert rows in imported
+        assert _evidence_lines(imported) == [
+            "  evidence: 0/0 raw chunks (0 links), 3/3 session digests re-embedded by the server"
+        ]
+        assert new.digests() == held
+    copies = [("-", "d-plain"), ("ana", "a-second"), ("ana", "b-first"), ("ben", "c-alone")]
+    assert new.rows() == dict.fromkeys(copies, "copy")
+
+
+def _digest_rows(ch_client: Any, machine: _Machine) -> list[tuple[Any, ...]]:
+    """Each session digest of the machine's namespace as stored: `(agent, session_id,
+    derived_from, run_id, created_at, version)`. A digest stored again is a new version
+    of its row, with the time and the run of that write."""
+    res = ch_client.query(
+        "SELECT agent, session_id, derived_from, run_id, created_at, version "
+        "FROM loom.session_summaries FINAL "
+        "WHERE org = {org:String} AND namespace = {ns:String} "
+        "ORDER BY agent, session_id",
+        parameters={"org": machine.org, "ns": machine.ns},
+    )
+    return [tuple(row) for row in res.result_rows]
+
+
+def test_a_bundle_coming_home_stores_no_digest_of_a_session_its_namespace_wrote_in(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, tmp_path: Path
+) -> None:
+    """`loom export` of a namespace, then `loom import` of the folder with no `--agent`
+    into that namespace: the round trip on one machine. One session's digest changed
+    between the two: the export wrote its digest of two keys, and the namespace then
+    stored one of three, the third a row the bundle holds.
+    Fails when the import stores a digest again: the rows each one repeats are where
+    the export read them, unchanged, so the target takes it, as a new version written
+    at the time of the import under no run, and the bundle's digest of two keys takes
+    the place of the session's digest of three. Fails also when the evidence line does
+    not count the three digests as not sent, or when the import writes a row or exits
+    1."""
+    url = control_plane_url
+    old, held = _with_digests(url, mint_test_token, tmp_path)
+    third = "The retro for the ledger migration is held on the last Friday of the month."
+    old.state("c-third", third, session_id="s-two")
+    out = _exported(old, tmp_path / "bundle", 5)
+    three = {"session_id": "s-two", "summary_text": f"{_PAGER}\n{_REVIEW}\n{third}"}
+    three |= {"key_facts": [_PAGER, _REVIEW, third]}
+    three |= {"derived_from": ["b-first", "a-second", "c-third"]}
+    stored = old.op("memory.import_evidence", agent="ana", digests=[three])
+    assert stored["digests_written"] == 1, stored
+    grown = [held[0], ("ana", "-", "s-two", three["derived_from"]), held[2]]
+    rows = _digest_rows(ch_client, old)
+    assert old.digests() == grown and [row[:3] for row in rows] == [
+        (agent, session, keys) for agent, _user, session, keys in grown
+    ]
+
+    imported = _loom(url, old.token, "import", str(out), *old.where)
+    assert "0 written, 5 unchanged, 0 failed (" in imported
+    assert _evidence_lines(imported) == [
+        "  evidence: 0/0 raw chunks (0 links), "
+        "0/3 session digests re-embedded by the server, 3 digest(s) not sent"
+    ]
+    assert _digest_rows(ch_client, old) == rows
+    assert old.digests() == grown
 
 
 def test_without_a_token_a_server_without_sign_in_takes_an_export_and_a_pruning_import(

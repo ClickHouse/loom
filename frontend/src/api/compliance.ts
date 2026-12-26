@@ -6,7 +6,17 @@ import { postStreaming } from "./assistantChat";
 export const PACK_PATH = "/v1/compliance/pack";
 
 /** The sections a caller selects; `read_rows` alone adds the read-audit rows file. */
-export const SECTIONS = ["audit", "reads_summary", "erasures", "canaries"] as const;
+export const SECTIONS = [
+  "audit",
+  "reads_summary",
+  "erasures",
+  "grants",
+  "bots",
+  "credentials",
+  "governance",
+  "residency",
+  "canaries",
+] as const;
 export type Section = (typeof SECTIONS)[number];
 
 export interface ComplianceExportInput {

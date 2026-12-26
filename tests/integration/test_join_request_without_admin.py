@@ -6,9 +6,9 @@ namespace admin can decide a request there. The request waits on the org's admin
 `grants.pending_for_me` lists it to an org admin of the same org, marked
 `has_admin: false`, and their `grants.approve` takes it. A namespace with an admin keeps
 its requests with that admin, and an org admin of another org sees nothing.
-A revoked admin grant is no admin, and a namespace restricted or deactivated since a
-request leaves the list. A restricted namespace, which no org authority reaches, refuses
-a request while it has no admin.
+A revoked admin grant is no admin, and a namespace deactivated since a request leaves
+the list. A restricted namespace with no admin takes a request the same way: an org admin
+administers access there.
 """
 
 from __future__ import annotations
@@ -25,8 +25,6 @@ import pytest
 
 from tests.integration._resources import unique_org
 from tests.integration._spawn import loom_server
-
-pytestmark = pytest.mark.lite_zero_server_uuid  # each case starts a Loom server of its own
 
 _SECRET = secrets.token_urlsafe(48)
 _KID = "default"  # the root secret signs as `default`
@@ -153,10 +151,11 @@ def test_a_request_on_a_namespace_with_no_admin_waits_on_the_org_admin(
     assert _waiting(base, _org_admin(), ns) == []
 
 
-def test_a_restricted_namespace_with_no_admin_refuses_a_request(base: str, ch_client: Any) -> None:
-    """No org authority reaches a restricted namespace, so a request there with no admin
-    could never be decided: it is refused with 409 `no_admin`, over HTTP and over MCP, and
-    nothing is filed."""
+def test_a_request_on_a_restricted_namespace_with_no_admin_waits_on_the_org_admin(
+    base: str, ch_client: Any
+) -> None:
+    """An org admin administers access on a restricted namespace of its org, so a request
+    there with no admin is filed, listed to the org admin, and decided by its approval."""
     ns = f"rn-{uuid.uuid4().hex[:8]}"
     assert _writes(base, _token("sa:harness", ["*"]), ns) == 200
     # Bob is a viewer by the org admin's approval, then the namespace is restricted.
@@ -169,62 +168,35 @@ def test_a_restricted_namespace_with_no_admin_refuses_a_request(base: str, ch_cl
     assert approved.status_code == 200, approved.text
     _rewrite_directory_row(ch_client, ns, "'restricted' AS classification")
 
-    refused = _call(base, "namespace.join", bob, namespace=ns, role="writer")
-    assert refused.status_code == 409, refused.text
-    detail = refused.json()["detail"]
-    assert (detail["code"], detail["reason"]) == ("PRECONDITION_FAILED", "no_admin"), detail
+    asked = _call(base, "namespace.join", bob, namespace=ns, role="writer")
+    assert asked.status_code == 200, asked.text
+    assert (asked.json()["status"], asked.json()["pending_admins"]) == ("pending", [])
+    (row,) = _waiting(base, _org_admin(), ns)
+    assert (row["subject"], row["requested_role"], row["has_admin"]) == ("bob", "writer", False)
 
-    over_mcp = httpx.post(
-        f"{base}/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "loom_op",
-                "arguments": {
-                    "op": "namespace.join",
-                    "arguments": {"org": ORG, "namespace": ns, "role": "writer"},
-                },
-            },
-        },
-        headers={"Authorization": f"Bearer {bob}", "Accept": "application/json"},
-        timeout=30.0,
+    approved = _call(
+        base, "grants.approve", _org_admin(), namespace=ns, subject="bob", decision="approve"
     )
-    assert over_mcp.status_code == 200, over_mcp.text
-    result = over_mcp.json()["result"]
-    refusal = result["structuredContent"]
-    assert result["isError"] is True, result
-    assert (refusal["code"], refusal["reason"], refusal["status"]) == (
-        "PRECONDITION_FAILED",
-        "no_admin",
-        409,
-    ), refusal
-
+    assert approved.status_code == 200, approved.text
     held = ch_client.query(
         "SELECT role, toString(status), pending_role FROM loom.namespace_grants FINAL "
         "WHERE org = {org:String} AND namespace = {ns:String} AND subject = 'bob'",
         parameters={"org": ORG, "ns": ns},
     ).result_rows
-    assert held == [("viewer", "active", None)]
+    assert held == [("writer", "active", None)]
+    assert _waiting(base, _org_admin(), ns) == []
 
 
-@pytest.mark.parametrize(
-    "change",
-    ["'restricted' AS classification", "false AS active"],
-    ids=["restricted", "deactivated"],
-)
-def test_a_namespace_restricted_or_deactivated_since_the_request_leaves_the_list(
-    base: str, ch_client: Any, change: str
+def test_a_namespace_deactivated_since_the_request_leaves_the_list(
+    base: str, ch_client: Any
 ) -> None:
     """The org admin's list reads the directory row as it is now: a request waiting on a
-    namespace with no admin leaves the list once the namespace is restricted, which no org
-    authority reaches, or deactivated."""
+    namespace with no admin leaves the list once the namespace is deactivated."""
     ns = f"rd-{uuid.uuid4().hex[:8]}"
     assert _writes(base, _token("sa:harness", ["*"]), ns) == 200
     _request(base, "bob", ns)
     assert [r["subject"] for r in _waiting(base, _org_admin(), ns)] == ["bob"]
-    _rewrite_directory_row(ch_client, ns, change)
+    _rewrite_directory_row(ch_client, ns, "false AS active")
     assert _waiting(base, _org_admin(), ns) == []
 
 

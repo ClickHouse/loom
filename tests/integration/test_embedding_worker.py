@@ -564,7 +564,8 @@ async def test_a_restored_memory_is_filled_as_memory_set_wrote_it(
     ]
     for key, memory_type, value in facts:
         row = {"namespace": source, "agent": "a", "memory_key": key, "value": value}
-        ok(control_plane_url, token, "memory.set", {"org": org, "memory_type": memory_type, **row})
+        row |= {"memory_type": memory_type, "wait_for_verdict": True}  # its document is read below
+        ok(control_plane_url, token, "memory.set", {"org": org, **row})
     snapshot = ok(control_plane_url, token, "namespace.snapshot", {"org": org, "namespace": source})
     restore = {"org": org, "target_namespace": target, "payload": snapshot}
     assert ok(control_plane_url, token, "namespace.restore", restore)["restored"] is True

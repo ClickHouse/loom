@@ -88,6 +88,23 @@ def test_parse_judgement_reads_json_and_never_invents_a_label() -> None:
     assert so.parse_judgement('{"outcome":"positive","confidence":7}')[1] == 1.0
 
 
+@pytest.mark.parametrize(
+    "confidence",
+    ["NaN", "Infinity", "-Infinity", "1e999", pytest.param("1" + "0" * 400, id="past a float")],
+)
+def test_a_confidence_that_is_no_finite_number_is_zero(confidence: str) -> None:
+    """Fails when a confidence the JSON parser reads as not finite is clamped to 1.0, or
+    an integer past a float raises out of the parse."""
+    reply = f'{{"outcome":"positive","confidence":{confidence}}}'
+    assert so.parse_judgement(reply) == ("positive", 0.0, "")
+
+
+def test_a_reply_nested_past_the_parsers_depth_reads_as_no_reply() -> None:
+    deep = "[" * 100000 + "]" * 100000
+    assert so.parse_judgement(f'{{"outcome":"positive","x":{deep}}}') == ("unclear", 0.0, "")
+    assert so.parse_lessons(deep) == ([], "")
+
+
 def test_judge_prompt_reads_a_required_stop_as_unclear_not_negative() -> None:
     system, _ = so.judge_prompt(
         "The change is implemented and CI is green. It is not merged: the user approves every merge.",

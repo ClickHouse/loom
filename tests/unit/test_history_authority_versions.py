@@ -34,6 +34,7 @@ def _version(version: int, next_version: int | None = None) -> HistoryVersion:
             "agent": "a",
             "confidence": 1.0,
             "source_trace": "",
+            "source_class": "",
             "created_at": datetime(2026, 1, 2, tzinfo=UTC),
             "_next": next_version,
         }

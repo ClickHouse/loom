@@ -1,0 +1,37 @@
+{
+  "op": "knowledge.catalog",
+  "answer": {
+    "sources": [
+      {
+        "name": "team-chat",
+        "namespace": "handbook",
+        "kind": "slack",
+        "engine": "native",
+        "owner": "namespace",
+        "state": "current",
+        "description": "Conversations of the design team's public channels. Read once a day.",
+        "pending_notice": [
+          {
+            "namespace": "handbook",
+            "source": "team-chat",
+            "item_key": "channel:C0DESIGN",
+            "name": "design",
+            "private": false,
+            "pending_since": "2026-05-01T08:00:00Z",
+            "age_s": 262800
+          }
+        ]
+      },
+      {
+        "name": "wiki",
+        "namespace": "handbook",
+        "kind": "web",
+        "engine": "native",
+        "owner": "namespace",
+        "state": "current",
+        "description": "Runbooks and decisions of the platform team.",
+        "pending_notice": []
+      }
+    ]
+  }
+}

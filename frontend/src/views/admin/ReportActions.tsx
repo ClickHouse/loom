@@ -32,6 +32,7 @@ import {
   ADD_SUITE_CASE,
   CHANGED_ELSEWHERE,
   DISMISS_LEAVES_OPEN,
+  hasReportedWriter,
   OPEN_STATES,
   REFLECTION,
   REFLECTION_ID,
@@ -245,7 +246,7 @@ export function ReportActions({ org, namespace, report, correctionOpen, onChange
   const unresolvable =
     report.target_readable === false
       ? TARGET_UNREADABLE
-      : report.target_kind === "memory" && !report.target_agent
+      : report.target_kind === "memory" && !hasReportedWriter(report)
         ? TARGET_ROW_UNSERVED
         : null;
   // The dialog stays over a report read again while that report still offers Resolve. One

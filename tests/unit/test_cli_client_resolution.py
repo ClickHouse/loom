@@ -1191,6 +1191,7 @@ def test_every_client_command_declares_the_three_flags() -> None:
 _CLIENT_COMMAND_MODULES = (
     "knowledge_source.py",
     "knowledge_source_inspect.py",
+    "knowledge_source_locate.py",
     "knowledge_source_push.py",
     "knowledge_schema_checks.py",
     "knowledge_query_history.py",
@@ -1226,12 +1227,16 @@ _NO_NOTES = {
     "fixed set of ops, not a transfer",
     "doctor.py": "hands the call to the client checks, which grade each probe: a fixed set "
     "of probes, not a transfer",
+    "instance_merge.py": "a transfer from a source that runs this build's release, checked "
+    "before the first op (`_same_release`): no field it is sent goes unapplied, and the "
+    "bundle it answers is checked against its plan",
     "up.py": "prints an example and sends nothing",
 }
 # In a module that prints the notes, the one function that puts an op on the wire.
 _SENDERS = {
     "_client.py": {"post_op"},
     "knowledge_source.py": {"_call"},
+    "knowledge_source_archive.py": {"_Run.send"},
     "knowledge_schema_checks.py": {"_Calls._post"},
     "shell.py": {"_search_post"},
 }
@@ -1573,6 +1578,25 @@ def test_any_other_detail_reads_as_its_own_line(status: int, detail: Any, line: 
     assert _client.detail_line(status, reason, detail) == line
 
 
+@pytest.mark.parametrize(
+    ("raw", "detail"),
+    [
+        (b'{"detail": {"code": "X", "reason": "y"}}', {"code": "X", "reason": "y"}),
+        (b"", {}),
+        (b"<html>bad gateway</html>", {}),
+        (b"\xff", {}),
+        (b"null", {}),
+        (b"[]", {}),
+        (b'{"detail": "upstream said no"}', {}),
+        (b'{"detail": [{"loc": ["body"], "msg": "Field required"}]}', {}),
+    ],
+)
+def test_a_refusals_detail_is_its_error_object_or_empty(raw: bytes, detail: Any) -> None:
+    """Fails when a body that is not Loom's error envelope (a proxy's page, a body that is
+    not JSON, a plain or listed `detail`) raises or reads as an error object."""
+    assert _client.refusal_detail(raw) == detail
+
+
 def test_a_refusals_words_are_cut_and_escaped_and_its_count_is_kept() -> None:
     """Fails when the count is lost to the 200-character cut, or when a character of the
     server's text that is not printable reaches the terminal as it is."""
@@ -1603,6 +1627,8 @@ _NAME_NOTE = " (at a name that is not shown)"
         (["filter", "k" * 2044], _WRONG, f"filter{_NAME_NOTE}: {_WRONG}"),
         (["filter", "k" * 93], _WRONG, f"filter.{'k' * 93}: {_WRONG}"),
         (["filter", "k" * 94], _WRONG, f"filter{_NAME_NOTE}: {_WRONG}"),
+        # The share bounds the field up to its last name: an index after it can pass it.
+        (["filter", "k" * 93, 0], _WRONG, f"filter.{'k' * 93}.0: {_WRONG}"),
         # Counted as the line writes it: each escape takes four characters.
         (["filter", "\x1b" * 23], _WRONG, f"filter.{'\\x1b' * 23}: {_WRONG}"),
         (["filter", "\x1b" * 24], _WRONG, f"filter{_NAME_NOTE}: {_WRONG}"),
@@ -1619,6 +1645,7 @@ _NAME_NOTE = " (at a name that is not shown)"
         "listed",
         "at-the-share",
         "past-the-share",
+        "index-past-the-share",
         "escaped-at",
         "escaped-past",
         "noted",
@@ -1632,8 +1659,9 @@ def test_a_refusals_line_names_a_key_whole_or_not_at_all_and_keeps_the_reason(
     loc: list[Any], msg: str, said: str
 ) -> None:
     """Fails when the line of a refusal cuts a segment of its field, loses the reason to
-    a long key, or loses the note to a long reason: a segment that would take the field
-    past its 100 characters ends it at its parent, and the note follows the field."""
+    a long key, or loses the note to a long reason: a name that would take the field past
+    its 100 characters ends it at its parent, while an index after the last name may take
+    it past, and the note follows the field."""
     detail = {**_INVALID, "errors": [{"loc": loc, "msg": msg}], "errors_more": 2}
     assert _client.detail_line(422, "", detail) == (
         f"HTTP 422 VALIDATION_FAILED: {said}; and 2 more not listed"

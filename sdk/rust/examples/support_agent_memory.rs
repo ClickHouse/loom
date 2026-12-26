@@ -55,9 +55,14 @@ async fn run() -> Result<()> {
         let mut plan_id = String::new();
         for who in 0..2 {
             for (key, value) in facts[who] {
-                let receipt = common::write_owned(
-                    clients[who], MemorySetInput::new(key, value).tags(["support"]), &mut owned[who],
-                ).await?;
+                // What the customer said, not read through Loom: an empty `labels` declares
+                // content from outside Loom, which a bot's write that read nothing must do.
+                // It answers once the search below finds the memory.
+                let input = MemorySetInput::new(key, value)
+                    .tags(["support"])
+                    .labels(Vec::<String>::new())
+                    .wait_for_verdict(true);
+                let receipt = common::write_owned(clients[who], input, &mut owned[who]).await?;
                 if who == 0 && key == "plan" {
                     plan_id = receipt.memory_id;
                 }

@@ -1,8 +1,8 @@
 """The lexical candidates of namespaces an audience cut are counted, not searched.
 
-`lexical_candidate_counts` counts, per namespace, the chunks the lexical leg would
-score above 0 for the same tokens, prefix and scope, at most `cap` each: it reads no
-content, ranks nothing and binds parameters of its own.
+`lexical_candidate_counts` counts, per namespace, the chunks the lexical leg would admit for
+the same tokens, prefix and scope, at most `cap` each: it reads no content, ranks nothing
+and binds parameters of its own.
 """
 
 from __future__ import annotations
@@ -53,21 +53,17 @@ async def test_one_statement_counts_every_namespace_and_reads_no_content() -> No
         "model": "m",
         "wh_tokens": ["quota", "parse"],
         "wh_cap": 200,
-        "wh_gate": "quota parse",
         "wh_prefix": "src/",
     }
-    assert settings == {"max_execution_time": 0.5}
+    assert settings == {
+        "max_execution_time": 0.5,
+        "query_plan_direct_read_from_text_index": 1,
+        "use_skip_indexes_if_final": 1,
+        "use_skip_indexes_if_final_exact_mode": 1,
+    }
     assert "content" not in sql and "ORDER BY" not in sql
     assert "LIMIT {wh_cap:UInt32} BY namespace" in sql
-    assert "hasAnyTokens(lexemes, {wh_gate:String})" in sql
-
-
-@pytest.mark.asyncio
-async def test_an_underscore_only_token_drops_the_text_index_gate() -> None:
-    ch = _Recorder([])
-    await CodeRepo(ch).lexical_candidate_counts("acme", ["s"], "m", ["__"])  # type: ignore[arg-type]
-    sql, params, _ = ch.calls[0]
-    assert "hasAnyTokens" not in sql and "wh_gate" not in params
+    assert "hasAnyTokens(lexemes, {wh_tokens:Array(String)})" in sql
 
 
 @pytest.mark.asyncio

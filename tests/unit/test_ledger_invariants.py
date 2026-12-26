@@ -504,3 +504,68 @@ def test_the_live_call_bound_is_the_live_query_inputs() -> None:
     from server.live.api.models import CALLS_WIRE_MAX
 
     assert ledger._LIVE_CALLS_MAX == CALLS_WIRE_MAX
+
+
+def test_the_part_statuses_a_row_keeps_are_the_call_statuses() -> None:
+    from typing import get_args
+
+    from server.live.api.models import CallStatus
+
+    assert set(get_args(CallStatus)) == ledger.CALL_STATUSES
+
+
+def _composite(name: str, parts: list[tuple[str, str, int]], **over: Any) -> dict[str, Any]:
+    return {
+        "id": name,
+        "op": f"n/composite/{name}",
+        "status": "ok",
+        "composite": {"name": name, "digest": name[0] * 64, "receipt": "r" * 64},
+        "parts": [{"id": p, "kind": "search", "status": s, "elapsed_ms": ms} for p, s, ms in parts],
+        **over,
+    }
+
+
+def test_a_live_query_row_keeps_each_composite_parts_status_and_milliseconds(
+    emitter: _Emitter,
+) -> None:
+    from server.core.read_envelope import Coverage
+    from server.live.api.models import CompositePart, LiveCallResult, LiveQueryOutput
+
+    read = Coverage(complete=True, summary="")
+    blockers = CompositePart(
+        id="blockers", kind="search", status="ok", coverage=read, elapsed_ms=12
+    )
+    late = CompositePart(id="fixes", kind="fetch", status="cut_off", coverage=read, elapsed_ms=1500)
+    composite = LiveCallResult(
+        id="c0", op="n/composite/blocker_fixes", status="partial", parts=[blockers, late]
+    )
+    live = LiveCallResult(id="c1", op="n/events/daily", status="ok", rows=[[1]], row_count=1)
+    answer = LiveQueryOutput(request_id="r", calls=[composite, live])
+    row = _private_row(emitter, "live.query", answer)
+    assert row["out_composite_parts"] == "ok:12,cut_off:1500"
+    assert row["out_composite_part_states"] == "cut_off=1,ok=1"
+    # Over dicts alike, in call order; neither a part's id nor a composite's name is kept.
+    weekly = _composite("weekly", [("rows", "ok", 3)])
+    both = {"calls": [_composite("blocker_fixes", [("blockers", "ok", 12)]), weekly]}
+    row = _private_row(emitter, "live.query", both)
+    assert {k: v for k, v in row.items() if k.startswith("out_composite")} == {
+        "out_composite_parts": "ok:12,ok:3",
+        "out_composite_part_states": "ok=2",
+    }
+    assert not {"blockers", "rows", "weekly", "blocker_fixes"} & {
+        word for value in row.values() for word in value.replace(":", ",").split(",")
+    }
+    # A call without parts adds nothing.
+    assert "out_composite_parts" not in _private_row(emitter, "live.query", {"calls": [live]})
+
+
+def test_the_composite_measurements_are_bounded_and_closed(emitter: _Emitter) -> None:
+    calls = [_composite(f"read{i}", [(f"part{j}", "ok", 7) for j in range(12)]) for i in range(6)]
+    row = _private_row(emitter, "live.query", {"calls": calls})
+    assert row["out_composite_parts"].split(",") == ["ok:7"] * 32
+    assert row["out_composite_part_states"] == "ok=72"
+    # A status outside the closed set, and a time that is no count, name nothing.
+    odd = _composite("odd", [("a", "the plan for acme", 5), ("b", "ok", True)])
+    row = _private_row(emitter, "live.query", {"calls": [odd]})
+    assert row["out_composite_parts"] == "other:5,ok:0"
+    assert row["out_composite_part_states"] == "ok=1,other=1"

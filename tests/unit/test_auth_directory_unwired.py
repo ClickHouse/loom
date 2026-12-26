@@ -4,7 +4,8 @@ the same answer an unreadable directory gets."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, nullcontext
 
 import pytest
 
@@ -40,14 +41,22 @@ def test_an_unwired_lookup_raises_the_unavailable_class(unwired: None) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "block", [nullcontext, directory.code_entries_once], ids=["outside", "inside_the_block"]
+)
 async def test_the_authorization_gate_refuses(
-    unwired: None, monkeypatch: pytest.MonkeyPatch
+    unwired: None,
+    monkeypatch: pytest.MonkeyPatch,
+    block: Callable[[], AbstractContextManager[object]],
 ) -> None:
+    """Outside the code-entries block and inside it: the block opens in a process with no
+    directory, and a check in it still refuses."""
+
     async def _grant(org: str, ns: str, subject: str) -> Role:
         return Role.ADMIN
 
     monkeypatch.setattr(authz, "grant_role_for", _grant)
-    with pytest.raises(PermissionError, match="cannot access"):
+    with block(), pytest.raises(PermissionError, match="cannot access"):
         await authz.check_authorized(_auth(), Role.VIEWER, org=ORG, namespace=NS)
 
 

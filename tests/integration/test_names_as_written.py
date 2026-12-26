@@ -153,23 +153,17 @@ async def test_a_bulk_write_stores_the_names_as_written(ch: Any, ns: tuple[str, 
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
     org, namespace = ns
+    entry = _BulkSetEntry(
+        memory_key="job",
+        value="Tom works at Acme Corp.",
+        entities=ENTITIES,
+        relations=[RELATION],
+        derived=[{"subject": "Tom", "predicate": "works_at", "object": "Acme Corp"}],
+    )
+    # The types an extraction would give, as `memory.set_from_messages` hands them on.
+    entry._types = {"tom": "person", "acme corp": "organization"}
     await handle_memory_bulk_set(
-        MemoryBulkSetInput(
-            org=org,
-            namespace=namespace,
-            agent=AGENT,
-            entries=[
-                _BulkSetEntry(
-                    memory_key="job",
-                    value="Tom works at Acme Corp.",
-                    entities=ENTITIES,
-                    relations=[RELATION],
-                    derived=[{"subject": "Tom", "predicate": "works_at", "object": "Acme Corp"}],
-                )
-            ],
-        ),
-        # The types an extraction would give, as `memory.set_from_messages` hands them on.
-        entity_types={"job": {"tom": "person", "acme corp": "organization"}},
+        MemoryBulkSetInput(org=org, namespace=namespace, agent=AGENT, entries=[entry])
     )
     tables = {
         "loom.memory",

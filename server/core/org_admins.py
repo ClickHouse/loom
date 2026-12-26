@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from server.core import governance_journal, leases, pg
-from server.core.ch import get_client, sequential_reads
+from server.core.ch import decision_reads, get_client, sequential_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.core.listed_names import quoted_name
 from server.settings import settings
@@ -294,5 +294,8 @@ async def is_admin(org: str, subject: str) -> bool:
         return bool(await pg.fetchval(_LIVE, org, subject))
     if not local():
         return False
-    row = await get_client().query_one(_CH_ADMIN, params={"org": org, "subject": subject})
+    # A decision statement: it grants org admin authority, and JIT's `free_name` takes a
+    # name no live admin row names.
+    with decision_reads():
+        row = await get_client().query_one(_CH_ADMIN, params={"org": org, "subject": subject})
     return row is not None and row["revoked_at"] is None

@@ -16,19 +16,24 @@ credential's, and `past_rate_limit_sync` does so for a blocking client.
 `past_admission_contention` sends a write again after a 503 `ADMISSION_CONTENDED`
 refuses it as contended. `as_person` runs an in-process handler call as a person's token.
 `letters_id` draws a random id of letters alone, for a value the server is to grade no
-sensitivity. `auth_on` tells whether the server checks bearers. `register_rows` writes
-namespace registry rows where the server keeps them, and `seed_namespaces` does so for a
-sync test seeding an org no server has read. `grant_row` builds a live grant row for
-`grant_rows` to write. `in_postgres` runs a Postgres call from a sync helper.
+sensitivity. `auth_on` tells whether the server checks bearers, and
+`require_mirrored_sources` skips a case on a server that takes no new mirrored source.
+`register_rows` writes namespace registry rows where the server keeps them, and
+`seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
+builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres call from
+a sync helper.
+`from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import re
 import secrets
 import time
+import typing
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -99,6 +104,49 @@ async def past_admission_contention(
     return await send()
 
 
+# What a write may declare its content derives from: any one of them is a declaration.
+_DECLARATIONS = ("labels", "derived_from", "derived_from_run")
+
+
+@functools.cache
+def _declaring_ops() -> tuple[frozenset[str], frozenset[str]]:
+    """The ops that compute a write's label from its request's declaration, and those
+    that compute one for each bulk entry from the entry's: from the registry."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    writes: set[str] = set()
+    bulk: set[str] = set()
+    for op in ALL_OPERATIONS:
+        if not op.stores_content:
+            continue
+        fields = op.input_model.model_fields
+        if "labels" in fields:
+            writes.add(op.name)
+            continue
+        (entry,) = typing.get_args(fields["entries"].annotation)
+        if "labels" in entry.model_fields:
+            bulk.add(op.name)
+    return frozenset(writes), frozenset(bulk)
+
+
+def from_outside(op: str, body: dict[str, Any]) -> dict[str, Any]:
+    """`body` of `op`, with `labels: []` on the write, or on each bulk entry, that
+    declares nothing: content from outside Loom, such as a test's seed. With auth on, a
+    bot's write that declares nothing after reading nothing is refused 422
+    `derivation_required`; one that declares `labels: []` after reading another namespace
+    is too, so a caller sends it only from a token that read nothing else."""
+
+    def declared(item: dict[str, Any]) -> dict[str, Any]:
+        return item if any(k in item for k in _DECLARATIONS) else {**item, "labels": []}
+
+    writes, bulk = _declaring_ops()
+    if op in writes:
+        return declared(body)
+    if op in bulk:
+        return {**body, "entries": [declared(e) for e in body["entries"]]}
+    return body
+
+
 def unique_org(label: str) -> str:
     """A fresh org id `it-<label>-<8 hex>`, registered for the session purge."""
     org = f"it-{label}-{secrets.token_hex(4)}"
@@ -142,6 +190,22 @@ def auth_on_sync(url: str) -> bool:
     """`auth_on` for a synchronous fixture. Sent straight to the server, never through a
     proxy the environment names, whose answer would not be the server's."""
     return httpx.get(f"{url}{_AUTH_PROBE}", timeout=10.0, trust_env=False).status_code == 401
+
+
+def require_mirrored_sources(url: str, token: str) -> None:
+    """Skip unless the server takes new mirrored sources, as `ops.capabilities` answers:
+    one with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED off refuses a new mirrored assignment
+    with `mirrored_sources_off`. CI runs the cases that make one on servers with the
+    setting on; `make test` runs against one with it off (docs/development/testing.md)."""
+    caps = httpx.post(
+        f"{url}/v1/ops.capabilities",
+        json={},
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=30,
+    )
+    assert caps.status_code == 200, caps.text[:300]
+    if caps.json().get("mirrored_sources") is not True:
+        pytest.skip("needs a server with LOOM_KNOWLEDGE_MIRRORED_SOURCES_ENABLED=true")
 
 
 def worker_history_orgs(client: Any, orgs: Iterable[str] | None = None) -> dict[str, int]:
@@ -222,6 +286,14 @@ def ch_client_from_env(**kwargs: Any) -> Any:
     import clickhouse_connect
 
     return clickhouse_connect.get_client(**{**ch_target(), **kwargs})
+
+
+def vector_copy_settings(ch_client: Any) -> dict[str, int]:
+    """CREATE TABLE AS checks the inherited Quantized codec on the copy too."""
+    from server.core.schema.vector_codec_ddl import CODEC_SETTING, CODEC_SETTINGS_SQL, CodecSettings
+
+    codec = CodecSettings.from_rows(ch_client.query(CODEC_SETTINGS_SQL).result_rows)
+    return {CODEC_SETTING: 1} if codec.settable(CODEC_SETTING) else {}
 
 
 async def register_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
@@ -309,6 +381,8 @@ def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, An
         "role": role,
         "granted_at": datetime.now(UTC).replace(microsecond=0, tzinfo=None),
         "granted_by": "it",
+        "expires_at": None,
+        "reason": "",
         "version": time.time_ns(),
     }
 
@@ -316,9 +390,11 @@ def grant_row(org: str, namespace: str, subject: str, role: str) -> dict[str, An
 async def grant_rows(ch: Any, rows: list[dict[str, Any]]) -> None:
     """Grant rows as a server stores them: under the Postgres authority in the head, in a
     transaction that moves each org's grants generation; else in `loom.namespace_grants`
-    through `ch`, a `server.core.ch` client."""
+    through `ch`, a `server.core.ch` client. A seed that names no expiry or no reason is
+    written with none: the head's write refuses a row that leaves either out."""
     from server.core import pg, pg_grants
 
+    rows = [{"expires_at": None, "reason": "", **row} for row in rows]
     if pg.enabled():
         await pg_grants.write(rows)
     else:

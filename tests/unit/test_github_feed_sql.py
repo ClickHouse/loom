@@ -90,7 +90,7 @@ async def test_late_comment_publication_advances_the_saved_tracker_cursor(view, 
         def __init__(self):
             self.db = "loom"
 
-        def repos(self):
+        async def repos(self):
             return ["widgets/repo"]
 
         def _item_scope(self, alias=""):
@@ -211,7 +211,9 @@ async def test_contract_reader_keeps_publication_privacy_when_repository_metadat
         owner,
         "00000000-0000-0000-0000-000000000002",
         stream,
-        domain.Scan(1, {table: [item if publication == "item" else comment]}, [], now.isoformat()),
+        domain.Scan(
+            1, {table: [item if publication == "item" else comment]}, [], now.isoformat(), True
+        ),
         app._Observation(7, bool(published_private), now, ""),
     )
     # One replica has learned the raw publication but still holds the previous
@@ -450,7 +452,7 @@ def test_linear_rows_read_through_the_issue_view_as_private_issues():
         def __init__(self):
             self.db = "loom"
 
-        def repos(self):
+        async def repos(self):
             return ["acme/ENG"]
 
         def _item_scope(self, alias=""):

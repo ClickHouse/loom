@@ -357,8 +357,8 @@ describe("NamespaceSettingsDialog document vector search", () => {
   });
 
   // Fails when a namespace that follows a graph default cannot ask for its graph, which
-  // no build begins until a set names it, or when such a namespace is read again and
-  // again although nothing moves it.
+  // no build begins until a set names it, when its state reads as queued for a build, or
+  // when such a namespace is read again and again although nothing moves it.
   it("a pick of the default's own method is a change, and a default is not read again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const detail =
@@ -374,7 +374,7 @@ describe("NamespaceSettingsDialog document vector search", () => {
       }),
     );
     expect(screen.getByLabelText(CONTROL)).toHaveTextContent(GRAPH);
-    expect(state().textContent).toBe(`Queued. ${detail}`);
+    expect(state().textContent).toBe(detail);
     await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
     expect(sent("knowledge.vector_search_status")).toHaveLength(1);
     await pick(GRAPH);
@@ -516,6 +516,38 @@ describe("NamespaceSettingsDialog document vector search", () => {
     expect(copyLine()?.textContent).toBe("Vector copy: ready");
     await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
     expect(sent("knowledge.vector_search_status")).toHaveLength(2);
+  });
+
+  // Fails when a replica that has not loaded the graph reads as loaded, or a restart's
+  // load time is lost.
+  it("a warming graph shows each replica and whether it has loaded the graph", async () => {
+    const detail =
+      "A ClickHouse replica has not loaded the graph since it started, has dropped it from its cache, or read it too slowly; compressed scan serves until the index worker finds it loaded on every replica.";
+    await open(
+      answer({
+        ...built(),
+        serving: "codes_first",
+        phase: "warming",
+        reason: "warming",
+        detail,
+        replicas: [
+          { replica: "1", warm: true, warmed_at: ago(4), warmup_seconds: 41.6 },
+          { replica: "2", warm: false, warmed_at: null, warmup_seconds: null },
+        ],
+      }),
+    );
+    expect(state().textContent).toBe(`Warming. ${detail}`);
+    const rows = within(within(block()).getByTestId("vector-search-replicas")).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "Replica 1: loaded 4m ago, 42 s after a restart",
+      "Replica 2: not loaded yet, searches scan",
+    ]);
+  });
+
+  // Fails when a scope without replicas draws an empty list.
+  it("a scope without replicas shows no replica rows", async () => {
+    await open(answer(built()));
+    expect(within(block()).queryByTestId("vector-search-replicas")).toBeNull();
   });
 
   // Fails when a viewer is offered a set the server refuses, or is shown no state.

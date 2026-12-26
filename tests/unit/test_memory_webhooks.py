@@ -28,11 +28,13 @@ from pydantic import ValidationError as PydanticValidationError
 import server.memory.store as memory_repo
 from server.core import webhooks as signed
 from server.core.ch import sequential_reads_var
-from server.core.errors import ValidationError
+from server.core.errors import OverloadedError, ValidationError
 from server.memory.api.models_webhook import WebhookRegisterInput
 from server.memory.app import webhooks as app
 from server.memory.domain.webhook_events import (
+    ERASURE_NOTICE,
     EVENT_TYPES,
+    MEMORY_EVENT_TYPES,
     backoff_seconds,
     event_body,
     memory_change,
@@ -120,6 +122,39 @@ def test_the_body_names_the_change_and_never_its_content() -> None:
         assert content not in text
 
 
+def test_an_erasure_notice_names_the_source_and_the_count_and_no_memory() -> None:
+    # The outbox row of a notice holds the source's name, id and document count in the
+    # memory columns; the body names them as what they are.
+    change = {
+        "org": "acme",
+        "namespace": "chat",
+        "agent": "-",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "pages",
+        "memory_id": "11111111-2222-4333-8444-555555555555",
+        "version": 1234,
+        "erasure_id": "er-1",
+    }
+    row = app._outbox_row(ERASURE_NOTICE, "wh1", change, actor="", request_id="", now=NOW)
+    body = json.loads(event_body(row))
+    assert list(body) == [
+        "type",
+        "event_id",
+        "org",
+        "namespace",
+        "source",
+        "source_id",
+        "documents",
+        "erasure_id",
+        "raw_copy",
+        "occurred_at",
+    ]
+    assert (body["type"], body["source"], body["documents"]) == (ERASURE_NOTICE, "pages", 1234)
+    assert (body["raw_copy"], body["erasure_id"]) == ("owner_managed", "er-1")
+    assert "memory_key" not in body and "version" not in body
+
+
 def test_a_repeat_of_one_event_shares_its_id_and_nothing_else_does() -> None:
     same = app.event_id("wh1", "memory.tombstoned", _change())
     assert same == app.event_id("wh1", "memory.tombstoned", _change())
@@ -141,8 +176,69 @@ def test_a_repeat_of_one_event_shares_its_id_and_nothing_else_does() -> None:
     )
 
 
+def test_a_notice_has_one_id_per_webhook_erasure_and_source() -> None:
+    """Two sources sharing an owner webhook get a notice each; a notice sent again, with
+    whatever count, repeats its id."""
+    notice = {"erasure_id": "er-1", "memory_id": "src-1", "version": 3}
+    same = app.event_id("wh1", ERASURE_NOTICE, notice)
+    assert same == app.event_id("wh1", ERASURE_NOTICE, {**notice, "version": 4})
+    others = {
+        app.event_id("wh1", ERASURE_NOTICE, {**notice, "memory_id": "src-2"}),
+        app.event_id("wh1", ERASURE_NOTICE, {**notice, "erasure_id": "er-2"}),
+        app.event_id("wh2", ERASURE_NOTICE, notice),
+    }
+    assert same not in others and len(others) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_notice_is_one_outbox_row_to_its_webhook_and_a_failed_insert_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    inserted: list[dict[str, Any]] = []
+
+    async def insert_outbox(rows: list[dict[str, Any]]) -> None:
+        inserted.extend(rows)
+
+    monkeypatch.setattr(store, "insert_outbox", insert_outbox)
+    event_id = await app.announce_notice(
+        "acme", "chat", "wh1", source="pages", source_id="src-1", documents=12, erasure_id="er-1"
+    )
+    (row,) = inserted
+    assert (row["event_id"], row["event_type"], row["webhook_id"]) == (
+        event_id,
+        ERASURE_NOTICE,
+        "wh1",
+    )
+    assert (row["memory_key"], row["memory_id"], row["memory_version"]) == ("pages", "src-1", 12)
+    assert (row["user_id"], row["actor"], row["request_id"]) == ("-", "-", "")
+
+    async def refused(rows: list[dict[str, Any]]) -> None:
+        raise RuntimeError("insert refused")
+
+    monkeypatch.setattr(store, "insert_outbox", refused)
+    with pytest.raises(RuntimeError):
+        await app.announce_notice(
+            "acme", "chat", "wh1", source="pages", source_id="src-1", documents=1, erasure_id="e"
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_notice_outcome_is_its_newest_attempts_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def ended_events(ids: Any, *, since: datetime) -> dict[str, tuple[str, str]]:
+        return {
+            "ev-1": ("delivered", ""),
+            "ev-2": ("dead", worker.REMOVED_REASON),
+            "ev-3": ("dead", "HTTP 500"),
+        }
+
+    monkeypatch.setattr(store, "ended_events", ended_events)
+    got = await app.notice_outcomes([("acme", e) for e in ("ev-1", "ev-2", "ev-3", "ev-4")])
+    assert got == {"ev-1": "delivered", "ev-2": "removed", "ev-3": "dead"}
+    assert await app.notice_outcomes([]) == {}
+
+
 def test_an_event_type_outside_the_fixed_set_is_refused() -> None:
-    assert set(EVENT_TYPES) == {
+    assert set(MEMORY_EVENT_TYPES) == {
         "memory.written",
         "memory.revised",
         "memory.tombstoned",
@@ -150,13 +246,15 @@ def test_an_event_type_outside_the_fixed_set_is_refused() -> None:
         "memory.redacted",
         "memory.erased",
     }
+    assert set(EVENT_TYPES) == {*MEMORY_EVENT_TYPES, ERASURE_NOTICE}
     with pytest.raises(PydanticValidationError):
         WebhookRegisterInput(
             org="acme", namespace="chat", url="https://x", secret_ref=REF, events=["memory.read"]
         )
+    # The notice goes only to a webhook that names it.
     assert WebhookRegisterInput(
         org="acme", namespace="chat", url="https://x", secret_ref=REF
-    ).events == list(EVENT_TYPES)
+    ).events == list(MEMORY_EVENT_TYPES)
 
 
 # ------------------------------------------------------------ the registry copy
@@ -178,6 +276,8 @@ def _registration(webhook_id: str, namespace: str = "chat", **over: Any) -> dict
         "url": f"https://{namespace}.example/hooks/{webhook_id}",
         "secret_ref": REF,
         "events": list(EVENT_TYPES),
+        "required_tag": "",
+        "tagged_events": [],
         "created_at": NOW,
         "is_deleted": 0,
         "version": 1,
@@ -302,12 +402,25 @@ async def test_a_change_made_during_a_read_reads_the_registry_again_on_the_next_
 
 
 @pytest.mark.asyncio
-async def test_a_loaded_copy_serves_while_a_refresh_is_under_way() -> None:
-    hooks = {("acme", "chat"): (("wh1", frozenset(EVENT_TYPES)),)}
+async def test_a_loaded_copy_serves_while_a_refresh_is_under_way(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hooks: app.Registry = {("acme", "chat"): (app.Subscription("wh1", frozenset(EVENT_TYPES)),)}
+    reading, release = asyncio.Event(), asyncio.Event()
+
+    async def live() -> list[dict[str, Any]]:
+        reading.set()
+        await release.wait()
+        return [_registration("wh1")]
+
+    monkeypatch.setattr(store, "live_webhooks", live)
     app._registry._reset_for_tests(hooks, read_age_s=0.0, due_in_s=0.0)  # due again
-    async with app._registry._lock:  # another write is refreshing
-        got = await asyncio.wait_for(app.subscribers("acme", "chat", "memory.written"), 1)
+    refreshing = asyncio.create_task(app.subscribers("acme", "chat", "memory.written"))
+    await reading.wait()  # another write is refreshing
+    got = await asyncio.wait_for(app.subscribers("acme", "chat", "memory.written"), 1)
     assert got == ["wh1"]
+    release.set()
+    assert await refreshing == ["wh1"]
 
 
 # ------------------------------------------------------------ announcing
@@ -318,8 +431,8 @@ async def test_announce_writes_one_row_per_subscribed_webhook(
     monkeypatch: pytest.MonkeyPatch, registry: dict[tuple[str, str], Any]
 ) -> None:
     registry[("acme", "chat")] = (
-        ("wh1", frozenset({"memory.written"})),
-        ("wh2", frozenset({"memory.tombstoned"})),
+        app.Subscription("wh1", frozenset({"memory.written"})),
+        app.Subscription("wh2", frozenset({"memory.tombstoned"})),
     )
     ch = RecordingCH().install(monkeypatch)
     wrote = await app.announce([("memory.written", _change(session_id="s1", value="secret text"))])
@@ -342,7 +455,7 @@ async def test_announce_writes_one_row_per_subscribed_webhook(
 async def test_a_background_pass_is_the_actor_of_its_changes(
     monkeypatch: pytest.MonkeyPatch, registry: dict[tuple[str, str], Any]
 ) -> None:
-    registry[("acme", "chat")] = (("wh1", frozenset({"memory.tombstoned"})),)
+    registry[("acme", "chat")] = (app.Subscription("wh1", frozenset({"memory.tombstoned"})),)
     ch = RecordingCH().install(monkeypatch)
     pass_context.begin("memory_expiry_sweep")
     try:
@@ -357,7 +470,7 @@ async def test_a_pass_is_the_actor_of_a_row_another_principal_wrote(
     monkeypatch: pytest.MonkeyPatch, registry: dict[tuple[str, str], Any]
 ) -> None:
     # A version row carries its writer's actor forward; the event names the pass.
-    registry[("acme", "chat")] = (("wh1", frozenset({"memory.tombstoned"})),)
+    registry[("acme", "chat")] = (app.Subscription("wh1", frozenset({"memory.tombstoned"})),)
     ch = RecordingCH().install(monkeypatch)
     tombstone = memory_repo.build_memory_version_row(
         _memory_row("user/pref/tea", actor="user:alice"), version=20, tombstoned_at=NOW
@@ -384,7 +497,7 @@ async def test_a_namespace_without_webhooks_pays_no_insert(
 async def test_a_failed_outbox_insert_never_fails_the_write(
     monkeypatch: pytest.MonkeyPatch, registry: dict[tuple[str, str], Any]
 ) -> None:
-    registry[("acme", "chat")] = (("wh1", frozenset({"memory.written"})),)
+    registry[("acme", "chat")] = (app.Subscription("wh1", frozenset({"memory.written"})),)
 
     async def broken(rows: Any) -> None:
         raise RuntimeError("ClickHouse is away")
@@ -407,9 +520,9 @@ async def test_a_failed_registry_read_sends_no_rows(monkeypatch: pytest.MonkeyPa
 async def test_a_users_erasure_names_the_erasure_only(
     monkeypatch: pytest.MonkeyPatch, registry: dict[tuple[str, str], Any]
 ) -> None:
-    registry[("acme", "chat")] = (("wh1", frozenset({"memory.erased"})),)
-    registry[("acme", "notes")] = (("wh2", frozenset({"memory.written"})),)
-    registry[("globex", "chat")] = (("wh3", frozenset({"memory.erased"})),)
+    registry[("acme", "chat")] = (app.Subscription("wh1", frozenset({"memory.erased"})),)
+    registry[("acme", "notes")] = (app.Subscription("wh2", frozenset({"memory.written"})),)
+    registry[("globex", "chat")] = (app.Subscription("wh3", frozenset({"memory.erased"})),)
     ch = RecordingCH().install(monkeypatch)
     await app.announce_erasure("acme", None, "er-1")
     rows = ch.inserted("memory_webhook_outbox")
@@ -422,7 +535,7 @@ async def test_a_users_erasure_names_the_erasure_only(
 async def test_an_erased_event_names_no_principal(
     monkeypatch: pytest.MonkeyPatch, registry: dict[tuple[str, str], Any]
 ) -> None:
-    registry[("acme", "chat")] = (("wh1", frozenset({"memory.erased"})),)
+    registry[("acme", "chat")] = (app.Subscription("wh1", frozenset({"memory.erased"})),)
     monkeypatch.setattr(app.provenance, "writer_actor", lambda *_: "human:dpo@acme.test")
     token = app.request_id_var.set("r-1")
     try:
@@ -768,7 +881,7 @@ async def test_a_rollback_names_its_caller_not_the_historical_writer(
     from server.memory.app import namespace_rollback as rb
     from server.memory.domain.rollback import RollbackAction, RollbackPlan
 
-    registry[("acme", "chat")] = (("wh1", frozenset({"memory.revised"})),)
+    registry[("acme", "chat")] = (app.Subscription("wh1", frozenset({"memory.revised"})),)
     historical = [_memory_row("changed", 10, actor="user:alice")]
 
     async def fetch(*a: Any, **k: Any) -> list[MemoryRow]:
@@ -815,7 +928,7 @@ async def test_a_blacklist_sweep_announces_the_rows_it_tombstones(
 
     class _Matches:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            return [{"memory_id": mid, "namespace": "chat"} for mid in rows]
+            return [{"memory_id": mid, "namespace": "chat", "served": 1} for mid in rows]
 
     async def get(memory_id: str, **k: Any) -> MemoryRow:
         return rows[memory_id]
@@ -862,6 +975,7 @@ def _scanned_head(key: tuple[str, ...], memory_id: str) -> Any:
         session_id=session_id,
         memory_key=memory_key,
         memory_id=memory_id,
+        tags=["review"],
         version=1,
     )
 
@@ -908,6 +1022,7 @@ async def test_a_sweep_cut_short_announces_the_rows_it_relabelled_in_one_insert(
         ("memory.revised", "zero"),
         ("memory.revised", "first"),
     }
+    assert all("review" in c["tags"] and "value" not in c for _, c in call)
 
 
 @pytest.mark.asyncio
@@ -972,7 +1087,7 @@ async def test_run_retention_announces_the_rows_it_revises(
     from server.memory.app import apply as memory_apply
     from server.memory.app import run_retention
 
-    live = {"m-a": _memory_row("run/a"), "m-b": _memory_row("run/b")}
+    live = {"m-a": _memory_row("run/a", tags=["review"]), "m-b": _memory_row("run/b")}
     written: list[dict[str, Any]] = []
 
     async def load(*a: Any, **k: Any) -> list[dict[str, Any]]:
@@ -991,7 +1106,7 @@ async def test_run_retention_announces_the_rows_it_revises(
     monkeypatch.setattr(run_retention, "load_run_rows", load)
     monkeypatch.setattr(run_retention, "promoted_keys_of", no_promoted)
     monkeypatch.setattr(memory_repo, "write_versions_by_ids", write)
-    monkeypatch.setattr(memory_apply, "_mirror", mirror)
+    monkeypatch.setattr(memory_apply, "mirror", mirror)
     await run_retention.apply(
         org="acme",
         namespace="chat",
@@ -1002,12 +1117,14 @@ async def test_run_retention_announces_the_rows_it_revises(
         demote_factor=0.5,
         demote_floor=0.1,
         expire_days=7,
+        source_operation="run.complete",
     )
     (call,) = announced  # one insert for the run
     assert {(e, c["memory_key"]) for e, c in call} == {
         ("memory.revised", "run/a"),
         ("memory.revised", "run/b"),
     }
+    assert [c["memory_key"] for _, c in call if "review" in c["tags"]] == ["run/a"]
     # Each event names the version its row was written at.
     assert {c["version"] for _, c in call} == {w["version"] for w in written}
 
@@ -1424,6 +1541,16 @@ async def test_an_erasure_event_names_no_key_and_is_sent(fake: FakeStore) -> Non
             event_id="ev-e", event="memory.erased", erasure_id="er-1", memory_key="", user_id="-"
         )
     ]
+    fake.history = set()
+    assert (await _pass(lambda r: httpx.Response(204))).delivered == 1
+
+
+@pytest.mark.asyncio
+async def test_a_notice_names_a_source_not_a_memory_and_is_sent(fake: FakeStore) -> None:
+    """A notice's key column holds its source's name, which no memory history holds."""
+    change = _change(memory_key="pages", user_id="-", erasure_id="er-1")
+    row = app._outbox_row(ERASURE_NOTICE, "wh1", change, actor="-", request_id="", now=NOW)
+    fake.outbox = [row]
     fake.history = set()
     assert (await _pass(lambda r: httpx.Response(204))).delivered == 1
 
@@ -2126,6 +2253,122 @@ async def test_a_namespace_holds_ten_webhooks_and_a_url_again_replaces_its_own(
         await _register("https://chat.example/10")
     again = await _register("https://chat.example/0")
     assert again.webhook_id == first.webhook_id and len(registered) == 10
+
+
+@pytest.mark.parametrize(
+    "events",
+    [
+        {"types": ["memory.written"], "require_tag": "review", "author": "not-a-filter"},
+        {"types": ["memory.written"], "require_tag": ""},
+        {"types": ["memory.written"], "require_tag": "  "},
+        {"types": ["memory.written"], "require_tag": "a b"},
+        {"types": ["memory.written"], "require_tag": "x" * 129},
+        {"types": ["memory.tombstoned"], "require_tag": "team"},
+        {"types": ["memory.erased"], "require_tag": "team"},
+        {"types": ["source.erasure_notice"], "require_tag": "team"},
+        {"types": [], "require_tag": "team"},
+        {"require_tag": "team"},
+    ],
+)
+def test_a_filtered_subscription_needs_a_tag_and_at_least_one_write_event(events: Any) -> None:
+    with pytest.raises(PydanticValidationError):
+        WebhookRegisterInput(
+            org="acme", namespace="chat", url="https://x", secret_ref=REF, events=events
+        )
+
+
+def test_webhook_registration_takes_the_dashboard_and_sdk_call_fields() -> None:
+    data = {
+        "org": "acme",
+        "namespace": "chat",
+        "agent": "editor",
+        "consumer": "dashboard",
+        "session_id": "s",
+        "url": "https://x",
+        "secret_ref": REF,
+        "events": {"types": ["memory.written"], "require_tag": "review"},
+    }
+    parsed = WebhookRegisterInput.model_validate(data)
+    assert parsed.model_dump()["events"] == data["events"]
+
+
+@pytest.mark.parametrize("name", ["tag", "tags", "require_tag", "required_tag", "filter"])
+def test_a_filter_outside_events_cannot_subscribe_to_all_changes(name: str) -> None:
+    with pytest.raises(PydanticValidationError):
+        WebhookRegisterInput.model_validate(
+            {
+                "org": "acme",
+                "namespace": "chat",
+                "url": "https://x",
+                "secret_ref": REF,
+                name: "team",
+            }
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_tag_filter_checks_the_version_before_building_an_event(
+    monkeypatch: pytest.MonkeyPatch, registered: list[dict[str, Any]]
+) -> None:
+    from server.auth import machines
+
+    url = "https://chat.example/opt-in"
+
+    async def install(tag: str) -> Any:
+        return await app.handle_webhook_register(
+            WebhookRegisterInput.model_validate(
+                {
+                    "org": "acme",
+                    "namespace": "chat",
+                    "url": url,
+                    "secret_ref": REF,
+                    "events": {"types": ["memory.revised", "memory.written"], "require_tag": tag},
+                }
+            )
+        )
+
+    ch = RecordingCH().install(monkeypatch)
+    ready = False
+
+    async def at_migration(client: Any, migration: int) -> bool:
+        assert migration == app.TAG_FILTER_MIGRATION
+        return ready
+
+    monkeypatch.setattr(machines, "fleet_at", at_migration)
+    with pytest.raises(OverloadedError):
+        await install("team:blue")
+    assert not registered
+    ready = True
+    info = (await install("team:blue")).webhook
+    assert info.events == ["memory.revised", "memory.written"]
+    assert info.require_tag == "team:blue"
+    assert registered[0]["events"] == []  # a server that reads only events sends nothing
+    assert registered[0]["tagged_events"] == info.events
+    assert (await install("team:blue")).webhook.webhook_id == info.webhook_id
+    with pytest.raises(ValidationError, match="different tag"):
+        await install("team:red")
+    with pytest.raises(ValidationError, match="different tag"):
+        await _register(url)
+
+    async def live() -> list[dict[str, Any]]:
+        return registered
+
+    monkeypatch.setattr(store, "live_webhooks", live)
+    _unread_registry()
+    for tags in (None, [], ["team:Blue"], ["team:blueish"], "team:blue"):
+        assert not await app.announce([("memory.written", _change(tags=tags))])
+    assert not await app.announce([("memory.revised", _change())])
+    assert not ch.inserted("memory_webhook_outbox")
+    assert await app.announce(
+        [
+            ("memory.written", _change(tags=["other"])),
+            ("memory.revised", _change(tags=["other", "team:blue"], value="a private note")),
+            ("memory.tombstoned", _change(tags=["team:blue"])),
+        ]
+    )
+    (event,) = ch.inserted("memory_webhook_outbox")
+    assert event["event_type"] == "memory.revised" and event["webhook_id"] == info.webhook_id
+    assert "team:blue" not in str(event) and "a private note" not in str(event)
 
 
 @pytest.mark.asyncio

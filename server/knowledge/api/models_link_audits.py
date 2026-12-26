@@ -53,7 +53,8 @@ class LinkAuditEnd(BaseModel):
     """An item a sample names: its owner, or one end of its link."""
 
     address: str
-    # Its title, for an item the caller may read; null for an entity.
+    # Its title, for an item the caller may read; `masked` for a titled end stored in a
+    # namespace where a field class is hidden from the request; null for an entity.
     title: Annotated[str | None, CONTENT] = None
     # The namespace to read it in; null for an entity.
     namespace: str | None = None
@@ -121,6 +122,6 @@ class KnowledgeLinksAuditOutput(AudienceEcho):
     # an inline rule, those that lift a shipped rule's share of correct labels to the
     # floor. Null when they serve strong already, for an earlier version, and when no
     # number does (a floor of 1.0).
-    labels_to_pass: int | None = None
+    labels_to_promote: int | None = None
     # The samples the caller may read: every owner and end readable.
     samples: list[LinkAuditSample] = Field(default_factory=list)

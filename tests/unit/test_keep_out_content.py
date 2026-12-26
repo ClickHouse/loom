@@ -174,6 +174,32 @@ async def test_a_long_text_is_hashed_off_the_event_loop(monkeypatch: pytest.Monk
     assert len(threads) == 1 and threads[0] != threading.main_thread().name
 
 
+async def test_every_entry_whose_form_a_version_writes_holds_it_off_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a document two entries keep out names only the first, an entry whose form
+    the text does not write is named, or the text is hashed on the event loop."""
+    ben = dataclasses.replace(
+        _entry(forms=frozenset({person_hash(ORG, "form", "ben@acme.com")})), entry_id="sx_2"
+    )
+    cy = dataclasses.replace(
+        _entry(forms=frozenset({person_hash(ORG, "form", "cy@acme.com")})), entry_id="sx_3"
+    )
+    threads: list[str] = []
+    real = keep_out.holders
+
+    def recorded(*args: Any) -> Any:
+        threads.append(threading.current_thread().name)
+        return real(*args)
+
+    monkeypatch.setattr(keep_out, "holders", recorded)
+    s = suppression.Suppressor.of(ORG, [_entry(), ben, cy])
+    held = await s.holders(URI, "Onboarding", "Ask ben@acme.com or ana@acme.com")
+    assert [e.entry_id for e in held] == ["sx_1", "sx_2"]
+    assert await s.holders("gdrive://acme/f/other", "Onboarding", "ana@acme.com") == ()
+    assert len(threads) == 1 and threads[0] != threading.main_thread().name
+
+
 def test_a_texts_forms_are_hashed_as_they_are_read() -> None:
     hashes = keep_out.form_hashes(ORG, "Questions go to Ana@Acme.com, and more words")
     assert next(hashes) == person_hash(ORG, "form", "ana@acme.com")

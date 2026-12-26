@@ -207,15 +207,16 @@ async def test_the_vector_scan_counts_its_copies_under_a_tally(monkeypatch: Any)
         return HELD
 
     monkeypatch.setattr(copy_freshness, "withheld", withheld)
-    ch = RecordingCH(strict=False).on(
-        "AS held", [_hit("a"), _hit(_copy(ONE, 1), held=True), _hit("b")]
-    )
+    ranked = [_hit("a"), _hit(_copy(ONE, 1), held=True), _hit("b")]
+    ch = RecordingCH(strict=False).on("FROM loom.chunk_ivf", ranked).on("AS held", ranked)
     with coverage_tally.collect() as tally:
         hits = await search._scan(_query(), ch)
     assert [h.source_uri for h in hits] == ["a", "b"]
     assert tally.counts() == {"unverified_copy": 1}
-    [statement] = ch.calls
-    assert "NOT (" not in statement.sql
+    # The copy's ranking and the read of its ranked rows both read the withheld copy.
+    ranking, read = ch.calls
+    assert "FROM loom.chunk_ivf" in ranking.sql and " AS held" in read.sql
+    assert "NOT (" not in ranking.sql and "NOT (" not in read.sql
 
     ch = RecordingCH(strict=False)
     await search._scan(_query(), ch)

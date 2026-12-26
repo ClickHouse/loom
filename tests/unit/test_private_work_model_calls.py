@@ -801,6 +801,7 @@ def mirrored_answer(
     `run(org, question, reads_mirrors=)` answers for `org`, admitted as the assistant
     route admits it."""
     from server.assistant.app import runtime
+    from server.assistant.domain.answer_set import AnswerSet
     from server.llm import agent as model
     from server.llm import agent_http
 
@@ -825,18 +826,20 @@ def mirrored_answer(
         genai.set_identity(
             org=org, namespace="open", operation=runtime.ASSISTANT_OP, capture_level="off"
         )
+        alone = AnswerSet("open", ("open",))
         ticket = runtime.Ticket(
             org,
             "open",
             "t",
             0,
             "viewer",
+            alone,
             mirrored=True,
             reads_mirrors=reads_mirrors,
             reader_digest="reader",
         )
         asked = [{"role": "user", "content": question}]
-        async for _ in runtime.stream(ticket, asked, runtime.Answer()):
+        async for _ in runtime.stream(ticket, asked, runtime.Answer(alone)):
             pass
 
     return run
@@ -994,6 +997,40 @@ def test_a_keyless_fallback_model_built_where_diagnostics_are_not_public_is_not_
     assert [r.getMessage() for r in caplog.records] == [
         "LOOM_LLM_PROVIDER=anthropic but its API key is not set; falling back to the fake "
         "LLM client for stage override model='claude-fallback-x'."
+    ]
+
+
+@pytest.mark.parametrize("kind", NOT_PUBLIC)
+def test_a_fake_fallback_left_out_where_diagnostics_are_not_public_is_logged_by_a_later_build(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch, kind: NotPublic
+) -> None:
+    """A keyed model whose LOOM_LLM_FALLBACK_MODEL names the fake: the default client and a
+    `mid_model`'s, built where the line is dropped, are built again, so the next ordinary
+    build of each logs once that the fallback is left out."""
+    from server.llm import client as llm_client
+
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    monkeypatch.setattr(settings, "llm_provider", "anthropic")
+    monkeypatch.setattr(settings, "llm_model", "claude-sonnet-x")
+    monkeypatch.setattr(settings, "llm_fallback_model", "fake-echo-1")
+    monkeypatch.setattr(llm_client, "_cached", None)
+    monkeypatch.setattr(llm_client, "_override_cache", {})
+    monkeypatch.setattr(llm_client, "_wrapped_cache", {})
+    caplog.handler.addFilter(public_log)  # as the server's logging config installs it
+    log = logging.getLogger(llm_client.__name__)
+    lines = unfiltered_lines(monkeypatch, log)  # what caplog's filter would hide
+    with caplog.at_level(logging.WARNING, logger=log.name):
+        with not_public(kind):
+            llm_client.get_llm_client()
+            llm_client.get_llm_client_for_model("claude-opus-x")
+        assert lines == []
+        for _ in range(2):
+            llm_client.get_llm_client()
+            llm_client.get_llm_client_for_model("claude-opus-x")
+    assert [r.getMessage() for r in caplog.records] == [
+        f"LOOM_LLM_FALLBACK_MODEL=fake-echo-1 is left out for the model {model}: "
+        "it is the fake model"
+        for model in ("claude-sonnet-x", "claude-opus-x")
     ]
 
 

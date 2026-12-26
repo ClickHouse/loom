@@ -18,6 +18,7 @@ import {
   PROTECTION_COVERS,
   protectionEffect,
   protectionReason,
+  setsProtection,
   TURNING_ON,
   useTurningOn,
   watchTurnOn,
@@ -30,6 +31,7 @@ import { NotServed } from "./namespaceSettings/NotServed";
 import { fieldServed } from "./namespaceSettings/tabs";
 
 /** The review rules `namespace.register` takes. */
+export type WriterProposals = NonNullable<NamespaceRegisterFields["writer_proposals"]>;
 export type ReviewPolicy = NonNullable<NamespaceRegisterFields["review_policy"]>;
 
 /** Shows `stored`, the fields a save is known to have stored, on the row the dialog has, then
@@ -38,6 +40,7 @@ export type RereadOr = (stored: Partial<NamespaceInfo>) => Promise<void>;
 
 interface Props {
   org: string;
+  admin: boolean;
   namespace: NamespaceInfo;
   locked: boolean;
   /** Why the dialog is locked for the caller; null for a caller who may change it. */
@@ -45,6 +48,7 @@ interface Props {
   /** Saves the patch: the fields the server answered without, whose drafts stay typed. */
   save: (patch: Partial<NamespaceRegisterFields>) => Promise<string[]>;
   /** Saves the review rule and reads the row again: the refusal's words, or null once saved. */
+  saveWriterProposals: (value: WriterProposals) => Promise<string | null>;
   saveReviewPolicy: (value: ReviewPolicy) => Promise<string | null>;
   /** The same for the protection rule; null also for a turn-on that waits. */
   saveMemoryProtection: (value: MemoryProtection) => Promise<string | null>;
@@ -86,7 +90,7 @@ const CLEAN_UP_AUTO: ReadonlyArray<readonly [value: string, label: string, store
 
 // Which writers the rule covers, as `loom proposals review-policy` says it.
 const REVIEW_COVERS =
-  "Shared-memory writes by service accounts (tokens made for agents, scripts and CI) and by Loom's own pipelines wait for a person. An agent signed in as a person writes as that person and is not covered. While it is off, an admin also accepts their own proposals and publishes their own skill drafts, recorded as their own.";
+  "Turn this on to require a different admin to accept a proposal or publish a skill draft. It also sends new facts from service accounts and pipelines to Proposals. Leave it off if admins should be able to approve their own work.";
 const SIGN_IN_OFF = "Sign-in is off on this server, so independent review cannot be turned on.";
 const NOT_A_PERSON = "A service account cannot change this. Sign in as a person.";
 
@@ -208,6 +212,39 @@ function PersonRuleControl<On extends string>({
 }
 
 type RuleControlProps<On extends string> = Pick<PersonRuleProps<On>, "stored" | "locked" | "lockedReason" | "save">;
+
+function WriterProposalsControl({
+  ready,
+  admin,
+  ...props
+}: RuleControlProps<"required"> & { ready?: boolean; admin: boolean }) {
+  const whoami = useStore((s) => s.whoami);
+  const [refused, setRefused] = useState<string | null>(null);
+  let reason = null;
+  if (whoami && !setsProtection(whoami))
+    reason = whoami.authenticated ? "Use your own sign-in to change this rule." : "This rule requires sign-in.";
+  else if (!admin && !props.lockedReason) reason = "Only an admin can change who must submit proposals.";
+  else if (ready === false && props.stored === "off")
+    reason = "Wait until every server supports writer proposals, then reopen settings.";
+  return (
+    <PersonRuleControl
+      {...props}
+      id="ns-writer-proposals"
+      label={NAMESPACE_FIELD_LABELS.writer_proposals}
+      hint="When required, new shared memories from writers and agents wait in Review queue → Proposals until an admin publishes them. Admins can still save directly."
+      on={{ value: "required", label: "Required" }}
+      ownReason={reason}
+      refused={refused}
+      setRefused={setRefused}
+    >
+      <p className="m-0">
+        Only admins using their own sign-in can change shared facts directly. Writers and agents can suggest corrections
+        to existing facts.
+      </p>
+      <p className="m-0">Personal and session memories, skill publishing and existing proposals stay as they are.</p>
+    </PersonRuleControl>
+  );
+}
 
 /** Whether new shared memory from a writer who is not a person waits for one. */
 function ReviewPolicyControl(props: RuleControlProps<"independent">) {
@@ -366,7 +403,18 @@ function CleanUpAutoControl({
 /** A memory namespace's proposal policy, its review and protection rules, its coverage
  *  sweep, its user corrections and its daily clean-up, in the settings dialog. */
 export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(function NamespacePolicyControls(
-  { org, namespace, locked, lockedReason, save, saveReviewPolicy, saveMemoryProtection, rereadOr },
+  {
+    org,
+    namespace,
+    admin,
+    locked,
+    lockedReason,
+    save,
+    saveWriterProposals,
+    saveReviewPolicy,
+    saveMemoryProtection,
+    rereadOr,
+  },
   ref,
 ) {
   const policy = namespace.proposal_policy ?? DEFAULT_POLICY;
@@ -429,6 +477,17 @@ export const NamespacePolicyControls = forwardRef<PolicyControlsHandle, Props>(f
     <>
       <fieldset className="min-w-0 space-y-3">
         <legend className="mb-1 text-sm text-text">{NAMESPACE_FIELD_LABELS.proposal_policy}</legend>
+        <div>
+          <WriterProposalsControl
+            admin={admin}
+            stored={namespace.writer_proposals || "off"}
+            ready={namespace.writer_proposals_ready}
+            locked={lockedFor("writer_proposals")}
+            lockedReason={lockedReason}
+            save={saveWriterProposals}
+          />
+          <NotServed info={namespace} field="writer_proposals" />
+        </div>
         <div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             {countField("min_passes", "ns-proposal-min-passes", "Passed graded runs needed", "ns-proposal-ready-hint")}

@@ -311,6 +311,8 @@ def _hit(key: str, **kw: Any) -> _MemoryForFileHit:
         value=f'"Decided {key}."',
         tags=kw.pop("tags", ["decision"]),
         namespace="code-widgets",
+        # written in Loom: a row that stores no class prints fenced as copied text
+        source_class=kw.pop("source_class", "asserted"),
         **kw,
     )
 

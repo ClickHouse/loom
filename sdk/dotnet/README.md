@@ -19,7 +19,8 @@ Against a single-user install on this machine (`http://localhost:7777`, `dev/loc
 using ClickHouse.Loom;
 
 using var loom = new LoomClient(new LoomClientOptions { BaseUrl = "http://localhost:7777", Org = "dev", Namespace = "local", Agent = "dotnet-demo" });
-await loom.SetAsync("seat_pref", "Prefers an aisle seat on long flights.");
+// wait_for_verdict: answers once a search finds the memory
+await loom.SetAsync("seat_pref", "Prefers an aisle seat on long flights.", new Dictionary<string, object?> { ["wait_for_verdict"] = true });
 Console.WriteLine((await loom.GetAsync("seat_pref")).Value);
 foreach (var hit in (await loom.SearchAsync("which seat should I book?", 5)).Hits) Console.WriteLine(hit.MemoryKey);
 await loom.DeleteAsync("seat_pref");

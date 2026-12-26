@@ -15,14 +15,17 @@ import asyncio
 import json
 import re
 import time
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
+from urllib.parse import urlsplit
 
 from server.clients._checked_access import Credential
 from server.clients._http import get_client
 from server.clients._vendor import (
+    CappedStream,
     CredentialRefused,
     NotFound,
     RateLimited,
@@ -32,10 +35,14 @@ from server.clients._vendor import (
     exchange_token,
     get_capped,
     json_object,
+    stream_capped,
 )
 
 _TOKEN_URL = "https://oauth2.googleapis.com/token"
-_FILES_URL = "https://www.googleapis.com/drive/v3/files"
+_FILES_HOST = "www.googleapis.com"
+_FILES_URL = f"https://{_FILES_HOST}/drive/v3/files"
+# The upstream a source of this kind reads, as an evidence pack's governance file names it.
+ORIGIN = _FILES_URL
 _DRIVES_URL = "https://www.googleapis.com/drive/v3/drives"
 _SLIDES_URL = "https://slides.googleapis.com/v1/presentations"
 _SCOPE = "https://www.googleapis.com/auth/drive.readonly"
@@ -196,26 +203,36 @@ def quoted(value: str) -> str:
     return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
-def _mime_clause(mime_types: list[str]) -> str:
-    return "(" + " or ".join(f"mimeType = {quoted(m)}" for m in mime_types) + ")"
+def _mime_clause(mime_types: list[str], prefixes: list[str] | tuple[str, ...] = ()) -> str:
+    """The query's file-type clause: each of `mime_types` exactly, and each media type
+    starting with one of `prefixes` (`audio/`), which names a family of types."""
+    terms = [f"mimeType = {quoted(m)}" for m in mime_types]
+    terms += [f"mimeType contains {quoted(p)}" for p in prefixes]
+    return "(" + " or ".join(terms) + ")"
 
 
-def folder_query(folder_ids: list[str], mime_types: list[str]) -> str:
-    """The listing query for files of `mime_types` in any of `folder_ids`, not trashed.
-    The ids were checked by the caller (`parse_items`)."""
+def folder_query(
+    folder_ids: list[str], mime_types: list[str], prefixes: list[str] | tuple[str, ...] = ()
+) -> str:
+    """The listing query for files of `mime_types` (or of a type under one of `prefixes`)
+    in any of `folder_ids`, not trashed. The ids were checked by the caller
+    (`parse_items`)."""
     parents = " or ".join(f"{quoted(f)} in parents" for f in folder_ids)
-    return f"({parents}) and trashed = false and {_mime_clause(mime_types)}"
+    return f"({parents}) and trashed = false and {_mime_clause(mime_types, prefixes)}"
 
 
-def drive_query(mime_types: list[str]) -> str:
-    """The listing query for a shared drive's files of `mime_types`, not trashed."""
-    return f"trashed = false and {_mime_clause(mime_types)}"
+def drive_query(mime_types: list[str], prefixes: list[str] | tuple[str, ...] = ()) -> str:
+    """The listing query for a shared drive's files of `mime_types` (or of a type under one
+    of `prefixes`), not trashed."""
+    return f"trashed = false and {_mime_clause(mime_types, prefixes)}"
 
 
-def filter_query(item: dict[str, Any], mime_types: list[str]) -> str:
+def filter_query(
+    item: dict[str, Any], mime_types: list[str], prefixes: list[str] | tuple[str, ...] = ()
+) -> str:
     """The listing query of a `filter` item: each field it names, every value
     quoted, so a field never widens the query past what it says."""
-    parts = ["trashed = false", _mime_clause(mime_types)]
+    parts = ["trashed = false", _mime_clause(mime_types, prefixes)]
     if "name_contains" in item:
         parts.append(f"name contains {quoted(item['name_contains'])}")
     if "modified_after" in item:
@@ -280,12 +297,14 @@ async def list_all(
     folder_ids: list[str],
     mime_types: list[str],
     *,
+    prefixes: list[str] | tuple[str, ...] = (),
     modified_after: str = "",
     fields: str = LISTED,
     pace_s: float = PAGE_PACE_S,
     limit: int | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Every file of `mime_types` in any of `folder_ids`, oldest change first, or only
+    """Every file of `mime_types` (or of a type under one of `prefixes`) in any of
+    `folder_ids`, oldest change first, or only
     those changed after `modified_after` (a `valid_stamp`), and whether the store
     searched everything (`list_query`); MAX_PARENTS folders per query. With `limit`,
     no folder is searched once more than `limit` files are in, and the flag does not
@@ -295,7 +314,7 @@ async def list_all(
     for start in range(0, len(folder_ids), MAX_PARENTS):
         if limit is not None and len(files) > limit:
             break
-        query = folder_query(folder_ids[start : start + MAX_PARENTS], mime_types)
+        query = folder_query(folder_ids[start : start + MAX_PARENTS], mime_types, prefixes)
         found, complete = await list_query(
             token,
             query,
@@ -539,6 +558,29 @@ async def download(token: Credential, file_id: str, *, max_bytes: int) -> bytes:
     )
 
 
+def _store_host(url: str) -> bool:
+    """Whether `url` is on the store's file host over https, the only place a streamed
+    download goes, its redirects included."""
+    parts = urlsplit(url)
+    return parts.scheme == "https" and (parts.hostname or "").lower() == _FILES_HOST
+
+
+@asynccontextmanager
+async def stream(token: Credential, file_id: str, *, max_bytes: int) -> AsyncIterator[CappedStream]:
+    """An uploaded file's bytes as chunks, never held whole (`stream_capped`): TooLarge past
+    `max_bytes`."""
+    async with stream_capped(
+        get_client(),
+        _file_url(file_id),
+        token,
+        f"download {file_id}",
+        max_bytes=max_bytes,
+        params={"alt": "media", "supportsAllDrives": "true"},
+        allowed=_store_host,
+    ) as body:
+        yield body
+
+
 __all__ = [
     "COMMENTS_MAX",
     "COMMENT_FIELDS",
@@ -546,6 +588,7 @@ __all__ = [
     "LISTED",
     "LISTED_WITH_PERMISSIONS",
     "MAX_PARENTS",
+    "ORIGIN",
     "PAGE_PACE_S",
     "SHEETS_EXPORT_MAX_BYTES",
     "CredentialRefused",
@@ -575,6 +618,7 @@ __all__ = [
     "quoted",
     "require_drive",
     "require_folder",
+    "stream",
     "subfolders",
     "valid_file_id",
     "valid_stamp",

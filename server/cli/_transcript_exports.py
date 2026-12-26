@@ -569,7 +569,7 @@ def read_export_zip(path: Path) -> tuple[str, list[ExportConversation]]:
             raise ValueError(f"invalid zip archive {path}: {e}") from e
         try:
             records = json.loads(raw_bytes.decode("utf-8-sig"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as e:
+        except (ValueError, RecursionError) as e:  # UnicodeDecodeError is a ValueError
             raise ValueError(f"invalid JSON in {member}: {e}") from e
     if not isinstance(records, list):
         raise ValueError(f"expected a JSON array in {member}")

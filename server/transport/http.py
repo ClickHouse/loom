@@ -75,7 +75,7 @@ from server.memory.domain.request_repo import (
     set_request_repo,
     set_request_repos,
 )
-from server.observability import capture_consent, genai, invocation, otel
+from server.observability import capture_consent, genai, inflight, invocation, otel
 from server.observability.consumer import (
     bind_current_consumer,
     explicit_consumer,
@@ -114,7 +114,12 @@ from server.transport._common import (
     validation_note,
 )
 from server.transport.arg_check import header_value as arg_header_value
-from server.transport.arg_check import ignored_block, named_argument_error, unservable_name
+from server.transport.arg_check import (
+    ignored_block,
+    named_argument_error,
+    response_notes,
+    unservable_name,
+)
 from server.transport.arg_check import response_body as arg_response_body
 from server.transport.mcp_op import UNKNOWN_OP
 from server.transport.post_rows import post_handler_rows
@@ -317,6 +322,7 @@ def _begin_request(op: Operation, request: Request, response: Response) -> str:
     if trace_id:
         response.headers["X-Trace-Id"] = trace_id
     bind_request(op.name, request_id)
+    inflight.note_request(request_id)
 
     # Fresh per-op cost accumulator so one op's spend doesn't leak into
     # another's tally; _emit_event drains it at op end.
@@ -647,6 +653,21 @@ def _hold_tenant_slot(
         ) from e
 
 
+async def _token_org_admitted(
+    op: Operation, request: Request, call: _HttpCall, slots: ExitStack
+) -> str | None:
+    """The org the call's token acts in (`ratelimit.caller_org`), with one of its in-flight
+    slots held in `slots`, and the call's idempotency key noted with that org's label
+    state read (`gates.key_sent`). The parse, the charge and the slot keep no argument;
+    every later refusal row keeps the call's, so a keyed resend's keeps none until its key
+    is read. None for a token that names no org, whose slot waits for its target."""
+    token_org = ratelimit.caller_org(call.auth)
+    if token_org:
+        _hold_tenant_slot(op, call, None, slots)
+    await gates.key_sent(op, request.headers.get("Idempotency-Key") or "", token_org)
+    return token_org
+
+
 async def _audience(
     op: Operation, request: Request, call: _HttpCall, payload: Any
 ) -> tuple[reach.Reach, str | None]:
@@ -804,10 +825,9 @@ async def _bind_context_and_policy(
     # before any rule is evaluated for that user, and the policy sees the pinned input.
     try:
         payload = gates.read_scope(op, auth, payload)
-    except IdentityIncompleteError as e:
-        raise _refuse(op, call, 400, error_code="IDENTITY_INCOMPLETE", e=e) from e
-    except AuthInsufficientError as e:
-        raise _refuse(op, call, 403, error_code=gates.ROLE_REFUSAL_CODE, e=e) from e
+    except (IdentityIncompleteError, AuthInsufficientError) as e:
+        # An audience refusal's `reason` goes in the body, as MCP answers it.
+        raise _refuse_error(op, call, e) from e
     # The client names its build and marks a read it makes on its own.
     gates.per_item(
         op,
@@ -1121,7 +1141,17 @@ async def _handled_within_budget(
     """The handler and its answer under the call's reply budget, which binds the handler,
     the fit and the receipts, which wait for the fitted reply. Returns the response body,
     noted served for the bound reach (`reach.note_served`) once it is built."""
-    budget = reply_budget(getattr(payload, "reply_chars", None), None, mcp=False)
+
+    # Optional declarations must fit beside the notes before any file can carry them.
+    def added(answer: dict[str, Any]) -> dict[str, Any]:
+        return response_notes(answer, ignored_block(op, call.raw_body))
+
+    budget = reply_budget(
+        getattr(payload, "reply_chars", None),
+        None,
+        mcp=False,
+        sent_adds=added if getattr(payload, "include_declarations", False) else None,
+    )
     with read_envelope.bind_budget(budget), read_receipts.deferring(), parked_refs(op.name, budget):
         result, elapsed_ms, handler_ms = await _run_handler(op, payload, call)
         _success_headers(response, elapsed_ms, handler_ms, op, call.raw_body, result)
@@ -1158,9 +1188,7 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
         with ExitStack() as slots:
             slots.callback(request_work.drop_policy_call)  # the call ends with this block
             slots.enter_context(ratelimit.charged(_charge(op, response, call, body)))
-            token_org = ratelimit.caller_org(auth)
-            if token_org:
-                _hold_tenant_slot(op, call, None, slots)
+            token_org = await _token_org_admitted(op, request, call, slots)
             await gates.session_content(op, auth, body)
             if isinstance(body, dict):  # before a check of the body leaves a row
                 private_notes.file_apart(op.name, body, auth)

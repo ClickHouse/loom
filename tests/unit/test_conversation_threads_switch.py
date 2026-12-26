@@ -18,8 +18,9 @@ from typing import Any
 
 import pytest
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.errors import ValidationError
+from server.core.schema import table_rebuild
 from server.erasure.store import exports
 from server.knowledge.app import (
     conversation_undo,
@@ -98,6 +99,27 @@ async def test_clickhouse_only_reads_its_table_and_never_postgres(
     await thread_heads.namespace_titles("o", "n", ["t"])
     await thread_heads.session_titles("o", [("n", "t")])
     assert len(ch.statements("loom.conversation_threads")) == 3
+
+
+async def test_a_head_title_reads_the_label_scope_only_for_a_head_with_removals(
+    postgres: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    heads = {"t": _HEAD, "r": _HEAD._replace(thread_id="r", reach_removed=("user:bob",))}
+    scoped: list[list[str]] = []
+
+    async def head(_org: str, _ns: str, thread_id: str) -> pg_threads.Head:
+        return heads[thread_id]
+
+    async def scope(_org: str, targets: list[str]) -> label_scope.LabelScope:
+        scoped.append(list(targets))
+        return label_scope.LabelScope(targets=("n",), unheld={"n": ("user:bob",)})
+
+    monkeypatch.setattr(pg_threads, "fetch_head", head)
+    monkeypatch.setattr(label_scope, "scope", scope)
+    assert await thread_heads.head_title("o", "n", "t") == "a title"
+    assert scoped == []
+    assert await thread_heads.head_title("o", "n", "r") == ""
+    assert scoped == [["n"]]
 
 
 async def test_create_and_update_write_the_head_alone(
@@ -314,7 +336,9 @@ _CANDIDATE = {"org": "o", "namespace": "n", "thread_id": "t", "agent": "a", "n":
 
 
 def _turns(*users: str) -> list[dict[str, Any]]:
-    return [{"role": "user", "content": f"said by {u}", "user_id": u} for u in users]
+    # Plain turns of the target, as `thread_turns.opening_turns` reads them.
+    label = {"namespace": "n", "label_set_id": 0, "reach_removed": []}
+    return [{"role": "user", "content": f"said by {u}", "user_id": u, **label} for u in users]
 
 
 @pytest.fixture
@@ -605,6 +629,31 @@ def test_a_copied_row_with_content_is_projected() -> None:
     assert pg_threads.copied_projected({**row, "title": "x"})
 
 
+async def test_the_boot_copy_carries_a_titles_label_and_removals() -> None:
+    """A head the boot copies keeps the removals its title carries, and a newer row's update
+    replaces them: a head that lost them would serve its title to every reader."""
+    sent: list[tuple[Any, ...]] = []
+
+    class Conn:
+        async def execute(self, sql: str, *args: Any) -> str:
+            sent.append((sql, *args))
+            return "INSERT 0 1"
+
+    row = {
+        **{c: "-" for c in pg_threads._TEXT_COLUMNS},
+        "metadata": "{}",
+        "created_at": _AT,
+        "updated_at": _AT,
+        "label_set_id": 2**64 - 1,
+        "reach_removed": ["ops#5:everyone"],
+    }
+    assert await pg_threads.copy_rows(Conn(), [row]) == (1, 0)
+    ((sql, *columns),) = sent
+    assert columns[-2:] == [[-1], ['["ops#5:everyone"]']]
+    assert "reach_removed = EXCLUDED.reach_removed" in sql
+    assert "label_set_id = EXCLUDED.label_set_id" in sql
+
+
 # --- retention --------------------------------------------------------------------------
 
 
@@ -813,7 +862,7 @@ async def test_the_rebuild_drops_a_leftover_twin_first_and_its_own_on_failure(
     assert executed[-1].startswith("DROP TABLE")
     assert ("EXCHANGE TABLES loom.conversation_threads" in executed) is not fails
     assert [
-        r["title"] for r in ch.inserted(thread_rebuild.PROJECTION + thread_turns.TWIN_SUFFIX)
+        r["title"] for r in ch.inserted(thread_rebuild.PROJECTION + table_rebuild.TWIN_SUFFIX)
     ] == ([] if fails else ["a title"])
 
 

@@ -26,6 +26,7 @@ from server.memory.api import models_conflicts
 HASH_A, HASH_B = "a" * 64, "b" * 64
 REVIEW_SETTINGS: dict[str, Any] = {
     "review_policy": "independent",
+    "writer_proposals": "required",
     "curator_mode": "findings",
     "reminder_inbox": "",
     "proposal_policy": {"mode": "auto", "min_passes": 2, "max_fails": 0, "reject_after_fails": 3},
@@ -41,6 +42,9 @@ def _requests(call: Callable[[Agent], Any]) -> list[httpx.Request]:
 
     def reply(request: httpx.Request) -> httpx.Response:
         sent.append(request)
+        if request.url.path == "/v1/namespace.register":
+            rule = json.loads(request.content).get("writer_proposals", "off")
+            return httpx.Response(200, json={"status": "ok", "writer_proposals": rule})
         return httpx.Response(200, json={"status": "ok", "rows": [], "resolved": True})
 
     async def run() -> None:
@@ -91,12 +95,25 @@ def test_the_decision_type_is_the_servers() -> None:
 
 def test_register_sends_each_review_setting_only_when_given() -> None:
     """An empty inbox turns the reminder off and False stops the corrections, so both
-    are values: fails when `register` drops a falsy setting, or sends one of the six
+    are values: fails when `register` drops a falsy setting, or sends one of them
     on a call that names none, which would overwrite the stored value."""
     body = _body(lambda a: a.namespaces.register(owner_email="ops@example.com", **REVIEW_SETTINGS))
     assert {name: body[name] for name in REVIEW_SETTINGS} == REVIEW_SETTINGS
     plain = _body(lambda a: a.namespaces.register(owner_email="ops@example.com"))
     assert not set(REVIEW_SETTINGS) & set(plain)
+
+
+@pytest.mark.parametrize("owner", ["", "ops@example.com"])
+def test_register_checks_the_owner_only_when_given(owner: str) -> None:
+    plain = _body(lambda a: a.namespaces.register(owner_email="ops@example.com"))
+    assert "expected_owner_email" not in plain
+    guarded = _body(
+        lambda a: a.namespaces.register(
+            owner_email=owner, expected_owner_email=owner, writer_proposals="required"
+        )
+    )
+    assert guarded["expected_owner_email"] == owner
+    assert "tags" not in guarded
 
 
 def test_register_sends_tags_only_when_given() -> None:

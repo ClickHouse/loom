@@ -5,10 +5,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Mapping
 from dataclasses import replace
 from functools import partial
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core.background import create_deferred_task
 from server.knowledge.app.hit_documents import any_rolling, stored_at
@@ -37,6 +37,7 @@ from server.memory.app.ask.pool import (
     _complete_facets,
     _complete_options,
     _ground_and_cut,
+    _hold_out_unattested,
     _inject_named_evidence,
     _mark_definitions,
     _omitted_rows,
@@ -53,6 +54,7 @@ from server.memory.app.ask.reader import _answer_chars, _AskReader, _check_premi
 from server.memory.app.ask.result import (
     MemoryAskResult,
     _keys_of,
+    answer_class,
     answer_grounding,
     pool_composition,
 )
@@ -65,16 +67,19 @@ from server.memory.app.ask.source_context import (
 from server.memory.app.ask.state import (
     _LAST_COUNT_RECOMPUTED,
     _LAST_SYNTH_MODEL,
-    _premise_verdict_of_last_call,
     _retain_task_result,
     _set_request_overrides,
     _synth_telemetry,
 )
 from server.memory.domain import ask_attribution as _attr
+from server.memory.domain import probation
 from server.memory.domain.ask_definitions import holds_definitions_of_one_name
 from server.memory.domain.request_repo import without_request_repo
 from server.memory.domain.search_types import governed_after_computed
 from server.observability import degradations
+
+if TYPE_CHECKING:
+    from server.core.label_scope import LabelScope
 
 logger = logging.getLogger(__name__)
 
@@ -104,11 +109,12 @@ def _pin_identity(search_input: Any, precedent_key: str) -> tuple[Any, str]:
 
 
 async def _fast_precedent(
-    search_input: Any, precedent_key: str, precedent_shape: str, settings: Any
+    run: _AskRun, precedent_key: str, precedent_shape: str
 ) -> MemoryAskResult | None:
-    """The stored answer for this question+shape when nothing it read has
-    moved since; None sends the ask on to retrieval."""
-    _settings = settings
+    """The stored answer for this question+shape when nothing it read, in the namespaces
+    the key read (`run.precedent_scopes`) or the window's, has moved since; None sends
+    the ask on to retrieval."""
+    search_input, _settings = run.search_input, run.settings
     # Fast precedent path: when no plane this namespace reads
     # has been written since the stored answer's window was retrieved, the
     # window IS that window and retrieval is skipped. Misses fall through to
@@ -122,6 +128,8 @@ async def _fast_precedent(
             namespace=getattr(search_input, "namespace", "") or "",
             shape_sha256=precedent_shape,
             max_age_hours=int(_settings.memory_ask_precedents_fast_max_age_hours),
+            targets=sorted(run.precedent_scopes or ()),
+            held_out=bool(_settings.memory_ask_exclude_unverified_external),
         )
         if _prior is not None:
             return MemoryAskResult(
@@ -164,6 +172,7 @@ async def _reuse_precedent(
             shape_sha256=precedent_shape,
             max_age_hours=int(_settings.memory_ask_precedents_max_age_hours),
             retrieved_at=run.retrieved_at,
+            held_out=bool(_settings.memory_ask_exclude_unverified_external),
         )
         if prior is not None:
             _shown_keys = _keys_of(run.memories)
@@ -185,6 +194,19 @@ async def _reuse_precedent(
     return None
 
 
+def _answer_class(run: _AskRun, reader: _AskReader, ans: _AskAnswer, block: AskBlock) -> str:
+    """The class a synthesized answer is served under (`answer_class`): that of the pool's
+    rows, the rows its bridge entities were read from and the knowledge passages, or
+    `imported` when a synthesis read text it cannot class: the working-memory blocks of
+    the run the ask names, which name no class and can hold a tool's output, or session
+    turns (the order window's, the not-recorded second reading's or the deep pass's),
+    whose stored class the ask does not read."""
+    turns = reader.order_turns_text or ans.when_turns_used > 0 or ans.answered_depth == "raw"
+    if reader.scratchpad or turns:
+        return "imported"
+    return answer_class([*run.ranked, *run.memories, *run.followed_from], block.passages)
+
+
 def _synthesized_result(
     run: _AskRun,
     reader: _AskReader,
@@ -201,6 +223,7 @@ def _synthesized_result(
     _pool_facts, _pool_chunks = pool_composition(run.memories)
     return MemoryAskResult(
         answer=ans.answer,
+        source_class=_answer_class(run, reader, ans, block),
         source="synthesized",
         pool_facts=_pool_facts,
         pool_chunks=_pool_chunks,
@@ -219,7 +242,7 @@ def _synthesized_result(
         deferred_consistency=deferred_run,
         premise_conflict=premise.memory_key if premise.conflict else "",
         premise_note=premise_text,
-        premise_verdict=_premise_verdict_of_last_call(),
+        premise_verdict=ans.premise_verdict,
         attribution_note=str(_attr.LAST_ATTRIBUTION.get() or ""),
         identifier_chase_hops=run.chase_hops_done,
         identifier_chase_added=len(run.chase_added),
@@ -283,13 +306,16 @@ def _start_knowledge_read(
 async def _fill_pool(
     run: Any, *, llm: Any, llm_cheap: Any, decompose: str | None
 ) -> tuple[bool, bool, bool]:
-    """Retrieval, the question-shaped legs and the completions that add rows,
-    then the hard tag belt after the last of them; sets the run's results and
-    synthesis pool. Returns the reader notes the question's shape switched on
-    (inference, temporal derive, chain)."""
+    """Retrieval, the question-shaped legs and the completions that add rows, each
+    passing what it adds through probation, then a last probation pass and the hard
+    tag belt after the last of them; sets the run's results and synthesis pool.
+    Returns the reader notes the question's shape switched on (inference, temporal
+    derive, chain)."""
     # Loom's model answers from this pool and never read the request's instruction file:
-    # the searches leave out nothing that file carries.
-    with without_request_repo():
+    # the searches leave out nothing that file carries. A pool that holds unattested
+    # external rows out has the aggregate the searches compute leave them out too.
+    held = bool(run.settings.memory_ask_exclude_unverified_external)
+    with without_request_repo(), probation.holding_out(held):
         await _retrieve(run)
         notes = await _widen_by_question(run, llm=llm, llm_cheap=llm_cheap, decompose=decompose)
         await _order_pool(run)
@@ -301,7 +327,10 @@ async def _fill_pool(
 
         await _complete_facets(run)
 
-    # The hard tag belt and the authority's check, after the last leg that adds a row.
+    # Probation, the hard tag belt and the authority's check, after the last leg that adds
+    # a row. Each leg already held out what it added; this pass is the last check over
+    # the whole pool.
+    run.ranked = _hold_out_unattested(run, run.ranked)
     run.ranked = await _tag_belt(run.ranked, run.search_input)
     run.ranked = await _served_pool(run.ranked, run.search_input)
     # The reranks and injections above order by recency and identifiers: a governed
@@ -459,6 +488,7 @@ async def ask(
     gh_items_fallback: bool | None = None,
     precedent_key: str = "",
     precedent_shape: str = "",
+    precedent_scopes: Mapping[str, LabelScope] | None = None,
     scratchpad: str = "",
     world_knowledge: str | None = None,
     recent_messages: list[dict[str, Any]] | None = None,
@@ -496,13 +526,15 @@ async def ask(
     this ask. Right before synthesis the stored answer for that key is
     served, without an LLM call, if the synthesis window is byte-identical
     to the evidence it was written from; after a fresh answer that cites,
-    the answer is stored as the new precedent."""
+    the answer is stored as the new precedent, unless its window holds a row that
+    `precedent_scopes`, the label scopes the key was hashed from, leave out."""
     if prepared_knowledge is None:
         prepared_knowledge = await prepare_knowledge(
             search_input, question or search_input.query, enabled=knowledge
         )
     with prepared_knowledge.scope():
-        if prepared_knowledge.plan.marked:
+        # Run notes are no part of a precedent's key or evidence.
+        if prepared_knowledge.plan.marked or scratchpad:
             precedent_key = ""
         recent_block = recent_turns_block(recent_messages or [])
         search_input, precedent_key = _pin_identity(_unmarked(search_input), precedent_key)
@@ -534,9 +566,8 @@ async def ask(
                 set_window=set_window,
                 settings=_settings,
             )
-            _prior_result = await _fast_precedent(
-                run.search_input, precedent_key, precedent_shape, _settings
-            )
+            run.precedent_scopes = precedent_scopes
+            _prior_result = await _fast_precedent(run, precedent_key, precedent_shape)
             if _prior_result is not None:
                 return _prior_result
             inference_note, temporal_derive, chain_note = await _fill_pool(

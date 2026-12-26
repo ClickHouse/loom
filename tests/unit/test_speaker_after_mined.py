@@ -6,7 +6,7 @@ again by key from that row by each later pass until a purge confirms them."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
@@ -162,6 +162,53 @@ async def test_a_key_left_unconfirmed_fails_the_try_and_the_next_purges_it_by_ke
     assert len(world.waits) == 1  # only the pass that found the key writes it on the row
 
 
+def _placed_onto(world: Any) -> Any:
+    """The meeting's mined change placed onto another document's decision as a version
+    said before its current one (r1) and as a superseded proposal (prop-1), both quoting
+    Ana: the current version (r2) does not, so the decision is not one to purge."""
+    from tests.unit import speaker_world as sw
+
+    [mined] = world.quoting[URI]
+    placed = replace(mined, quoting=False, quoted=frozenset({"r1", "prop-1"}))
+    world.quoting[URI] = [placed]
+    proposal = replace(sw.version("prop-1", sw.SHIP), status="superseded", proposal=True)
+    world.decision_versions[placed.key] = [
+        sw.version("r1", sw.SHIP, memory_versions=(2,)),
+        sw.version("r2", "We ship after the review", current=True, memory_versions=(3,)),
+        proposal,
+    ]
+    return placed
+
+
+async def test_a_held_meetings_change_placed_as_an_earlier_version_or_a_proposal_is_scrubbed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a held meeting's mining leaves the person's words in a version that is
+    not current or in a proposal it placed onto another document's decision: the decision
+    stays, that version scrubbed and that proposal deleted as `speaker.decisions` keeps
+    one, and nothing is purged or written on the wait row."""
+    world, _se = await _world(monkeypatch, held=True)
+    placed = _placed_onto(world)
+    assert await speaker_saga.after_mined("o", "eng", URI) == 0
+    assert world.waits == [] and world.purged_keys == []
+    assert world.kept_changes == [
+        ("restamp", placed.key, (["r1"], [])),
+        ("scrub", placed.key, {"r1": [2]}),
+        ("proposals", placed.key, ["prop-1"]),
+    ]
+    assert placed.key in world.stored_keys
+
+
+async def test_a_scrub_left_by_a_held_meetings_mining_fails_its_try(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world, _se = await _world(monkeypatch, held=True)
+    _placed_onto(world)
+    world.stamp_left = 1
+    with pytest.raises(speaker_saga.SpeakerPurgeIncomplete):
+        await speaker_saga.after_mined("o", "eng", URI)
+
+
 async def test_an_unheld_meeting_leaves_its_decisions_to_the_saga(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -171,7 +218,7 @@ async def test_an_unheld_meeting_leaves_its_decisions_to_the_saga(
 
 
 def _cache_drop(monkeypatch: pytest.MonkeyPatch, first: Any = None) -> dict[str, Any]:
-    """Stand-ins for the three deletes of `_drop_answer_caches` and its write-mark bump:
+    """Stand-ins for the three deletes of `drop_answer_caches` and its write-mark bump:
     each records the removal path it runs inside and whether its writes are quorum writes.
     `first` runs inside the first delete."""
     from server.core import ch, governance_journal, namespace_write_marks
@@ -220,7 +267,7 @@ async def test_the_answer_cache_drop_deletes_inside_the_erasure_request_path(
     seen = _cache_drop(monkeypatch)
     monkeypatch.setattr(governance_journal, "journalled_by", journalled_by)
     monkeypatch.setattr(governance_journal, "record", record)
-    await speaker_saga._drop_answer_caches("org-a", ["team"])
+    await speaker_saga.drop_answer_caches("org-a", ["team"])
     path = (frozenset({governance_journal.ALL}), True)
     assert seen == {
         "llm_response_cache": path,
@@ -250,6 +297,6 @@ async def test_the_answer_cache_drops_delete_is_inside_its_removal_path(
         await client.execute("DELETE FROM loom.llm_response_cache WHERE org = {org:String}")
 
     seen = _cache_drop(monkeypatch, first=delete)
-    await speaker_saga._drop_answer_caches("org-a", ["team"])
+    await speaker_saga.drop_answer_caches("org-a", ["team"])
     assert "code_answers" in seen
     assert governance_journal.bypasses() == []

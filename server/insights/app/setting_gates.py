@@ -30,11 +30,13 @@ from server.core.vectors.index.ivf import CENTROIDS_MIGRATION
 from server.erasure.domain.keep_out import KEEP_OUT_BEFORE_GATE, KEEP_OUT_UIDS_MIGRATION
 from server.knowledge.domain.sources import DOCUMENTS_BEFORE_GATE, MAX_DOCUMENTS_MIGRATION
 from server.memory.domain.read_receipts import RECEIPT_COMMIT_MIGRATION
+from server.memory.domain.vector_index import KEY_LEG_MIGRATION
 from server.settings import (
     AUDIT_READS_REQUIRED_SETTING,
     DOCUMENTS_METHOD_DEFAULT_SETTING,
     KEEP_OUT_MAX_SETTING,
     MAX_DOCUMENTS_SETTING,
+    MEMORY_METHOD_DEFAULT_SETTING,
     OUTBOUND_HOSTS_ALLOWLIST_SETTING,
     OUTBOUND_HOSTS_IMPLICIT_SETTING,
     OUTBOUND_HOSTS_MODE_SETTING,
@@ -84,6 +86,10 @@ FLEET_GATED: dict[str, Gate] = {
     DOCUMENTS_METHOD_DEFAULT_SETTING: Gate(
         lambda: CENTROIDS_MIGRATION, lambda method: method != "ivf"
     ),
+    # A process before the memory key leg's migration has no `hnsw` in its field, so it
+    # ignores the override and keeps its own default: one started with `exact` would scan
+    # at full precision where the others read the codes first.
+    MEMORY_METHOD_DEFAULT_SETTING: Gate(lambda: KEY_LEG_MIGRATION, lambda method: method != "hnsw"),
 }
 
 # What each outbound host setting holds where `enforce` is in force with no allowlist

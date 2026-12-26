@@ -1,7 +1,7 @@
 """Removal requests: filing one as a viewer (the target read as the caller reads it, the id
-a link and its address share, a declined one asked again), resolving one with
-`resolution_action` through `knowledge.reports.update`, and a speaker erasure that takes
-one and resolves it when it finishes.
+a link and its address share, a declined one asked again), what a read says its item is,
+resolving one with `resolution_action` through `knowledge.reports.update`, and a speaker
+erasure that takes one and resolves it when it finishes.
 
 These tests fail when a removal request is filed before every replica stores its columns,
 when an item the caller cannot read is told apart from an absent one, when the note is
@@ -29,6 +29,8 @@ from server.erasure.app import hold_waits, speaker_saga
 from server.erasure.store import hold_waits as hold_waits_store
 from server.knowledge.api.models_reports import (
     KnowledgeReportsEvidenceInput,
+    KnowledgeReportsGetInput,
+    KnowledgeReportsListInput,
     KnowledgeReportsRequestRemovalInput,
     KnowledgeReportsUpdateInput,
 )
@@ -275,7 +277,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(document_removals, "removal_of", removal_of)
 
     async def heads(org: str, namespace: str, keys: Any) -> dict[str, Any]:
-        return {k: SimpleNamespace(deleted=w.heads[k]) for k in keys if k in w.heads}
+        return {
+            k: SimpleNamespace(deleted=w.heads[k], metadata=w.documents.get(k, {}))
+            for k in keys
+            if k in w.heads
+        }
 
     monkeypatch.setattr(document_state, "head_facts", heads)
 
@@ -416,6 +422,42 @@ async def test_a_document_that_is_no_discussion_is_refused(world: _World) -> Non
     assert _refused(refused) == "not_discussion"
 
 
+_PAGE = "https://wiki.example.com/acme/Launch-plan-0123456789abcdef"
+
+
+@pytest.mark.parametrize(
+    ("address", "metadata"),
+    [
+        (
+            "https://tracker.example.com/acme/billing/issues/12",
+            {"source_item_type": "issue_thread"},
+        ),
+        (
+            "github://acme/billing/pull/7",
+            {"source_kind": "github", "source_item_type": "issue_thread"},
+        ),
+        ("https://mail.example.com/acme/threads/4f2a", {"source_item_type": "email_thread"}),
+        (_PAGE, {"source_kind": "notion", "source_item_type": "other_document"}),
+    ],
+)
+async def test_an_issue_change_request_email_thread_or_page_is_asked_about_like_a_chat_thread(
+    world: _World, address: str, metadata: dict[str, str]
+) -> None:
+    """An issue's, a change request's or an email thread's messages, and a page's blocks by
+    their authors, are turns a person erasure reaches: the item's address files a request
+    about the person's words in it, which a speaker erasure then answers."""
+    world.addresses[address] = address
+    world.documents[address] = metadata
+    out = await _ask(target={"source_uri": address})
+    [row] = world.inserts
+    assert (row["report_id"], row["target_kind"], row["target_key"]) == (
+        out.report_id,
+        "document",
+        address,
+    )
+    assert row["remove_what"] == "my_words"
+
+
 async def test_a_thread_asked_by_its_link_and_by_its_address_is_one_request(
     world: _World,
 ) -> None:
@@ -461,6 +503,74 @@ async def test_a_decision_is_asked_by_its_id_in_its_own_namespace(world: _World)
         with pytest.raises(ValidationError) as refused:
             await _ask(target={"memory_id": memory_id})
         assert _refused(refused) == "not_discussion"
+
+
+@pytest.mark.parametrize("read", ["list", "get"])
+async def test_a_request_names_its_document_as_its_newest_version_says(
+    world: _World, monkeypatch: pytest.MonkeyPatch, read: str
+) -> None:
+    """Fails when the item a request names is guessed from its address, which says nothing
+    of an issue thread, or is read for a decision by anyone but the namespace's admins. A
+    deleted head still names its document; a purged one is named by the action that
+    removed it, and by nothing when none recorded it."""
+    issue, purged = "https://tracker.example.com/acme/billing/issues/12", "zoom://acme/gone"
+    removed = "zoom://acme/removed"
+    world.documents[issue] = {"source_item_type": "issue_thread"}
+    world.documents[_PAGE] = {"source_kind": "notion", "source_item_type": "other_document"}
+    world.heads.update({ADDRESS: False, issue: True, _PAGE: False})
+    action = rules.resolution_action_text("deleted_for_good", "", "", removed, item="meeting")
+    rows = [
+        world.report("rep-1", target_copy=""),
+        world.report("rep-2", target_key=issue, target_copy=""),
+        world.report("rep-3", target_key=purged, target_copy=""),
+        world.report("rep-4", target_kind="memory", target_key="decisions/pricing"),
+        world.report(
+            "rep-5", target_key=removed, target_copy="", state="resolved", resolution_action=action
+        ),
+        world.report("rep-6", target_key=_PAGE, target_copy=""),
+    ]
+    if read == "list":
+        monkeypatch.setattr(reports_app, "_listed_people", AsyncMock(return_value=("", "")))
+        page = SimpleNamespace(rows=[dict(r) for r in rows], capped=False)
+        monkeypatch.setattr(reports_store, "list_reports", AsyncMock(return_value=page))
+        known = {(r["target_key"], "") for r in rows}
+        monkeypatch.setattr(reports_app, "_known_documents", AsyncMock(return_value=known))
+        listed = await reports_app.handle_knowledge_reports_list(
+            KnowledgeReportsListInput(org=ORG, namespace=NS)
+        )
+        served = {r.report_id: r.removal_item for r in listed.reports}
+        assert served == {
+            "rep-1": "meeting",
+            "rep-2": "chat",
+            "rep-3": "",
+            "rep-4": "",
+            "rep-5": "meeting",
+            "rep-6": "page",
+        }
+        return
+    from server.knowledge.app import report_refs
+
+    monkeypatch.setattr(report_refs, "readable", AsyncMock(return_value=[]))
+    monkeypatch.setattr(reports_app, "_readable_reports", AsyncMock(return_value=set()))
+    monkeypatch.setattr(reports_app, "_served_search", AsyncMock(return_value=None))
+    monkeypatch.setattr(app, "admin_fields", AsyncMock(return_value=(ANA, issue)))
+    for row, admin, item in [
+        (rows[0], False, "meeting"),
+        (rows[1], False, "chat"),
+        (rows[2], False, ""),
+        (rows[4], False, "meeting"),
+        (rows[5], False, "page"),
+        # A decision's item is the document it cites, read by the namespace's admins alone.
+        (rows[3], True, "chat"),
+        (rows[3], False, ""),
+    ]:
+        read_now = reports_app.ReportRead(row, ANA, True, admin, None, True)
+        monkeypatch.setattr(reports_app, "report_for_reader", AsyncMock(return_value=read_now))
+        got = await reports_app.handle_knowledge_reports_get(
+            KnowledgeReportsGetInput(org=ORG, namespace=NS, report_id=row["report_id"])
+        )
+        assert got.report is not None
+        assert got.report.removal_item == item, (row["report_id"], admin)
 
 
 async def test_asking_again_with_another_note_answers_the_same_request(world: _World) -> None:
@@ -570,7 +680,13 @@ async def test_excluded_resolves_once_the_head_is_gone_and_keeps_the_address(
     out = await _update(action="resolve", resolution_action={"kind": "excluded"})
     assert out.state == "resolved"
     stored = json.loads(world.rows["rep-1"]["resolution_action"])
-    assert stored == {"kind": "excluded", "ref": "", "reason": "", "address": ADDRESS}
+    assert stored == {
+        "kind": "excluded",
+        "ref": "",
+        "reason": "",
+        "address": ADDRESS,
+        "item": "meeting",
+    }
     # Reads serve no address.
     served = reports_app.served_action(world.rows["rep-1"]["resolution_action"])
     assert served is not None and "address" not in served.model_dump()

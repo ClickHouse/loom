@@ -19,6 +19,7 @@ import { Agent } from "./agent.js";
 import { canonicalJson } from "./canonical-json.js";
 import {
   BackendUnavailable,
+  DelegationRequired,
   LoomError,
   NotAppliedError,
   RateLimited,
@@ -42,6 +43,162 @@ async function refused(p: Promise<unknown>): Promise<unknown> {
   }
   throw new Error("expected a refusal");
 }
+
+describe("ToolsetTools compactPaths", () => {
+  const search = { query: "parsers", bodies: "paths" };
+  const answer = {
+    results: [{ path: "src/z@1/a+b.ts" }, { path: "a/$name_2.py" }],
+    retrieval_risk: "low",
+    retrieval_confidence: 0.8,
+    as_of: { commit: "abcdef0" },
+    trace_run_id: "0123456789abcdef".repeat(2),
+  };
+  const text = JSON.stringify(answer, null, 2);
+  function endpoint(result = toolResult(answer, text)) {
+    return new FakeMcp({
+      tools: [...LISTING, { name: "loom_code_search", description: "Search code.", inputSchema: {} }],
+      onCall: () => result,
+    });
+  }
+
+  it("saves the original receipt only for the opted-in call and preserves rank", async () => {
+    const fake = endpoint();
+    const tools = fake.agent().tools({}, { toolset: "context" });
+    const compactPaths = vi.fn();
+    const result = await tools.execute("loom_code_search", search, { compactPaths, toolCallId: "t1" });
+    expect(result).toBe("src/z@1/a+b.ts\na/$name_2.py");
+    expect(compactPaths).toHaveBeenCalledExactlyOnceWith(text);
+    expect(args(fake.calls()[0])).toEqual(search);
+    expect(fake.calls()[0].headers.get("x-loom-tool-call-id")).toBe("t1");
+    expect(await tools.execute("loom_code_search", search)).toBe(text);
+    expect(compactPaths).toHaveBeenCalledTimes(1);
+  });
+
+  it("accepts reordered members and keeps the original receipt", async () => {
+    const reversed = JSON.stringify(Object.fromEntries(Object.entries(answer).reverse()));
+    const tools = endpoint(toolResult(answer, reversed)).agent().tools({}, { toolset: "context" });
+    const compactPaths = vi.fn();
+    expect(await tools.execute("loom_code_search", search, { compactPaths })).toBe("src/z@1/a+b.ts\na/$name_2.py");
+    expect(compactPaths).toHaveBeenCalledExactlyOnceWith(reversed);
+  });
+
+  it.each(['{"retrieval_risk":"high",' + text.slice(1), text.replace('"path":', '"path":"conflict","path":')])(
+    "does not shorten conflicting members (%#)",
+    async (ambiguous) => {
+      const tools = endpoint(toolResult(answer, ambiguous)).agent().tools({}, { toolset: "context" });
+      const compactPaths = vi.fn();
+      expect(await tools.execute("loom_code_search", search, { compactPaths })).toBe(ambiguous);
+      expect(compactPaths).not.toHaveBeenCalled();
+    },
+  );
+
+  it("keeps the follow-up after the paths through loom_op and awaits receipt storage", async () => {
+    const note = "More hits with bodies=auto.";
+    const paths = ["x", "y", "z", ".gitignore", "a".repeat(1024)];
+    const full = {
+      ...answer,
+      results: paths.map((path) => ({ path })),
+      retrieval_confidence: 1,
+      as_of: { commit: "a".repeat(64) },
+      note,
+    };
+    const receipt = JSON.stringify(full);
+    const tools = endpoint(toolResult(full, receipt)).agent().tools({}, { toolset: "context" });
+    const call = { op: "code.search", arguments: { ...search, explain: false } };
+    const compactPaths = vi.fn(async () => {});
+    expect(await tools.execute("loom_op", call, { compactPaths })).toBe([...paths, note].join("\n"));
+    expect(compactPaths).toHaveBeenCalledExactlyOnceWith(receipt);
+    const failure = new Error("receipt storage failed");
+    await expect(
+      tools.execute("loom_op", call, {
+        compactPaths: async () => {
+          throw failure;
+        },
+      }),
+    ).rejects.toBe(failure);
+  });
+
+  it("preserves other calls and checks the applied audience before handing off a receipt", async () => {
+    const fake = endpoint();
+    const tools = fake.agent().tools({}, { toolset: "context" });
+    const compactPaths = vi.fn();
+    for (const input of [{ query: "a" }, { ...search, bodies: "auto" }, { ...search, explain: true }])
+      expect(await tools.execute("loom_code_search", input, { compactPaths })).toBe(text);
+    expect(await tools.execute("loom_search", search, { compactPaths })).toBe(text);
+    const scoped = fake.agent("support", "group:support").tools({}, { toolset: "context" });
+    await expect(scoped.execute("loom_code_search", search, { compactPaths })).rejects.toThrow(NotAppliedError);
+    expect(compactPaths).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { retrieval_risk: "high" },
+    { retrieval_confidence: -0.1 },
+    { retrieval_confidence: 1.1 },
+    { retrieval_confidence: "0.5" },
+    { retrieval_confidence: null },
+    { as_of: { commit: "deadbe" } },
+    { as_of: { commit: "A".repeat(40) } },
+    { as_of: { commit: "a".repeat(65) } },
+    { as_of: { ...answer.as_of, stale: true } },
+    { trace_run_id: undefined },
+    { trace_run_id: "0".repeat(31) },
+    { trace_run_id: "F".repeat(32) },
+    { note: "More hits" },
+    { note: null },
+    { partial: true },
+    { results: [] },
+    { results: [null] },
+    { results: [{ path: "a", line: 5 }] },
+    { results: [{ path: "a" }, { path: "a" }] },
+    { results: Array.from("abcdef", (path) => ({ path })) },
+    ...[
+      "",
+      1,
+      ".",
+      "..",
+      "a/./b",
+      "a/../b",
+      "/a",
+      "a/",
+      "a//b",
+      "-a",
+      "a b",
+      "x\n",
+      "x\u0000",
+      "x\u202e",
+      "x\\y",
+      "a".repeat(1025),
+    ].map((path) => ({ results: [{ path }] })),
+  ])("keeps the full reply for an ineligible answer (%#)", async (change) => {
+    const body = { ...answer, ...change };
+    const original = JSON.stringify(body);
+    const tools = endpoint(toolResult(body, original)).agent().tools({}, { toolset: "context" });
+    const compactPaths = vi.fn();
+    expect(await tools.execute("loom_code_search", search, { compactPaths })).toBe(original);
+    expect(compactPaths).not.toHaveBeenCalled();
+  });
+
+  it("keeps refusals, metadata, multiple blocks, missing or mismatched answers and cut text", async () => {
+    const block = { type: "text", text };
+    const reply = toolResult(answer, text);
+    const compactPaths = vi.fn();
+    for (const result of [
+      toolResult(answer, text, true),
+      toolResult(undefined, text),
+      toolResult({ ...answer, retrieval_confidence: 0 }, text),
+      { ...reply, _meta: {} },
+      { ...reply, content: [{ ...block, annotations: {} }] },
+      { ...reply, content: [block, { type: "image" }] },
+    ]) {
+      const tools = endpoint(result).agent().tools({}, { toolset: "context" });
+      expect(await tools.execute("loom_code_search", search, { compactPaths })).toBe(text);
+    }
+    const cut = text.slice(0, -1);
+    const tools = endpoint(toolResult(answer, cut)).agent().tools({}, { toolset: "context" });
+    expect(await tools.execute("loom_code_search", search, { compactPaths })).toBe(cut);
+    expect(compactPaths).not.toHaveBeenCalled();
+  });
+});
 
 describe("ToolsetTools", () => {
   it("serves every call from one session and one paged listing", async () => {
@@ -518,6 +675,24 @@ describe("ToolsetTools", () => {
     const err = await refused(tools.execute("loom_search", { query: "q" }));
     expect((err as LoomError).message).toContain("MCP error -32602");
     expect((err as LoomError).detail.rpc_code).toBe(-32602);
+  });
+
+  it("throws DelegationRequired for a consent refusal, with no message holding its link", async () => {
+    const link = "https://loom.example/consent/abc";
+    const data = { code: "AUTH_INVALID", reason: "delegation_required", consent_link: link, status: 401 };
+    const error = { code: -32000, message: "loom_search failed. AUTH_INVALID", data };
+    const fake = new FakeMcp({
+      onCall: () =>
+        new Response(JSON.stringify({ jsonrpc: "2.0", id: 9, error }), {
+          headers: { "Content-Type": "application/json" },
+        }),
+    });
+    const tools = fake.agent().tools({}, { toolset: "context" });
+    const err = await refused(tools.execute("loom_search", { query: "q" }));
+    expect(err).toBeInstanceOf(DelegationRequired);
+    expect((err as DelegationRequired).consentLink).toBe(link);
+    expect((err as DelegationRequired).reason).toBe("delegation_required");
+    expect((err as DelegationRequired).message).not.toContain(link);
   });
 
   it("throws a Loom code's typed error for a JSON-RPC error that names one", async () => {

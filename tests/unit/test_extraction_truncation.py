@@ -44,6 +44,17 @@ def test_salvage_recovers_complete_prefix_objects() -> None:
     assert [o["key"] for o in objs] == ["k1", "k2"]
 
 
+def test_salvage_stops_at_an_object_the_json_reader_refuses() -> None:
+    """Fails when the salvage lets out an error of the decoder that is no JSON error: a
+    reply cut inside an integer of more digits than `int` converts, or inside nesting past
+    the interpreter's limit. The complete objects before it are kept, as for any cut."""
+    kept = '{"key": "k1", "value": "first complete fact"}'
+    for cut in ('{"key": "k2", "value": ' + "9" * 5000, '{"key": "k2", "value": ' + "[" * 100_000):
+        assert _salvage_fact_objects('{"facts": [' + kept + ", " + cut) == [
+            {"key": "k1", "value": "first complete fact"}
+        ]
+
+
 def test_salvage_returns_none_when_nothing_complete() -> None:
     assert _salvage_fact_objects('{"facts": [{"key": "k1", "va') is None
     assert _salvage_fact_objects("prose, no facts array") is None

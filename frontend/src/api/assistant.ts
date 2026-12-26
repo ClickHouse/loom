@@ -3,7 +3,10 @@
 // and read-only; namespace.tune's one draft that calls a model, entity types, is asked
 // for only when an admin turns it on in the tune card. The types mirror their server
 // models. Its writes are namespace.tune_apply (WRITER), sent from the tune card's
-// dialog, and namespace.register_ontology (ADMIN), an ontology draft's Accept or Reject.
+// dialog; namespace.register_ontology (ADMIN), an ontology draft's Accept or Reject; and
+// namespace.apply_ontology (ADMIN, api/structure.ts), one per namespace for the rejects
+// still held as the page goes (`heldRejects`): it keeps the entry of a name stored since
+// the drafts were read, where the reject's register is refused.
 import { post } from "../api";
 import type { RequestOpts } from "../api";
 
@@ -331,12 +334,12 @@ export async function tuneNamespace(
 
 /** An ontology draft's own write, its `apply` (accepted) or its `reject` (tombstoned), sent
  *  as namespace.tune drafted it to POST /v1/namespace.register_ontology, an admin's op.
- *  `keepalive`: sent as the page goes, and allowed to finish after it. */
-export async function decideOntologyDraft(
-  write: TuneApply,
-  opts: { keepalive?: boolean } = {},
-): Promise<{ registered: boolean }> {
-  return post("/v1/namespace.register_ontology", write.args, undefined, opts);
+ *  Both carry `if_match_sha256: "absent"`: once the namespace stores an entry of the drafted
+ *  kind and name the write is refused with 409 (`termMoved`), and a server a release behind
+ *  stores it without the check and names `if_match_sha256` in `ignored_args`. The rejects
+ *  held as the page goes are sent as one `namespace.apply_ontology` instead (`heldRejects`). */
+export async function decideOntologyDraft(write: TuneApply): Promise<{ registered: boolean; ignored_args?: string[] }> {
+  return post("/v1/namespace.register_ontology", write.args);
 }
 
 // ===== namespace.tune_apply (server/identity/api/models_namespace_tune.py) =====
@@ -355,6 +358,9 @@ export interface TuneApplyResult {
   /** For an applied guide draft, the guarded write that puts the guide back: its
    *  `expected_revision` is the revision the draft wrote. */
   undo: { op: string; restore_revision: number; expected_revision: number } | null;
+  /** For an applied category draft, the guarded removal that takes it back, sent with the
+   *  draft's name; absent from a server that does not answer it. */
+  undo_category?: { op: string; if_match_sha256: string } | null;
 }
 
 /** Apply the drafts a person selected, each named by its id: the body carries no value and

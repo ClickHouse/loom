@@ -159,6 +159,36 @@ def test_one_entry_is_the_plain_single_namespace_search_on_it(
     assert e.value.args[0] == ("acme", "solo")
 
 
+@pytest.mark.parametrize("scope", [{"namespaces": ["solo"]}, {"repo_group": "one"}])
+def test_single_repository_keeps_connectivity(
+    monkeypatch: pytest.MonkeyPatch, scope: dict[str, Any]
+) -> None:
+    async def group(inp: CodeSearchInput) -> tuple[str, list[str]]:
+        return inp.org, ["solo"]
+
+    async def single(inp: CodeSearchInput, org: str, ns: str, started: float) -> CodeSearchOutput:
+        assert ns == "solo" and inp.connectivity == "support"
+        return _out(ns, 1)
+
+    monkeypatch.setattr(fo, "group_scope", group)
+    monkeypatch.setattr(h, "_single_search", single)
+    asyncio.run(h.handle_code_search(_inp(**scope, connectivity="support")))
+
+
+def test_multi_repository_ignores_relative_focus_paths() -> None:
+    single = _Single({"a": _out("a", 1), "b": _out("b", 1)})
+    hint = dict(path="src/one.py", start_line=1, end_line=2, commit="a" * 40, blob_sha="b" * 40)
+    _fan(_inp(namespaces=["a", "b"], focus_paths=["src/one.py"], delivered_ranges=[hint]), single)
+    assert [call.delivered_ranges for call in single.calls] == [[], []]
+    assert [call.focus_paths for call in single.calls] == [[], []]
+
+
+def test_multi_repository_skips_connectivity() -> None:
+    single = _Single({"a": _out("a", 1), "b": _out("b", 1)})
+    _fan(_inp(namespaces=["a", "b"], connectivity="weighted"), single)
+    assert [call.connectivity for call in single.calls] == ["off", "off"]
+
+
 def test_handler_dispatches_two_namespaces_to_the_fan_out(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[tuple[list[str], Any]] = []
 

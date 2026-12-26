@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from server.assistant.domain.budgets import Budget, Projection, wrap_up_due
+from server.assistant.domain.budgets import Budget, Projection, time_spent, wrap_up_due
 
 UNDER = Budget(0, 1, 100)
 OVER = Budget(90, 1, 100)
@@ -25,6 +25,19 @@ def test_a_budget_crosses_once_its_next_step_passes_the_share(used: int, crosses
 def test_a_step_that_lands_on_the_share_does_not_cross() -> None:
     assert not Budget(7, 1, 10).crosses(0.8)
     assert Budget(7, 1.5, 10).crosses(0.8)
+
+
+def test_what_is_left_before_the_share_is_reached() -> None:
+    assert Budget(70, 5, 100).left(0.8) == pytest.approx(10)
+    # Past the share nothing is left: a step that needs time has none.
+    assert Budget(90, 0, 100).left(0.8) < 0
+    assert not Budget(70, 10, 100).crosses(0.8) and Budget(70, 10.5, 100).crosses(0.8)
+
+
+def test_an_answer_s_time_is_spent_from_its_start() -> None:
+    # Cut at loop time 130 after 100 s, read at 100: 70 s are spent, its next step's 4 s next.
+    assert time_spent(130.0, 100.0, 100.0, 4.0) == Budget(70.0, 4.0, 100.0)
+    assert time_spent(130.0, 100.0, 100.0).left(0.8) == pytest.approx(10)
 
 
 def test_a_zero_limit_never_crosses() -> None:

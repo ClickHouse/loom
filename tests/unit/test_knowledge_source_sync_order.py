@@ -692,7 +692,7 @@ def test_a_listing_kept_in_the_kind_s_state_dates_its_first_full_listing_once() 
     `full_listed_at`). The time a source held before it was dated is no new listing."""
     t = [f"2026-06-01T00:{m:02}:00+00:00" for m in range(6)]
     detail: dict[str, Any] = {}
-    record = source_sync._record_turn
+    record = functools.partial(source_sync._record_turn, transcribing=False)
     record(detail, source_sync.TurnResult(full=True, complete=False, started_at=t[0]), t[1])
     assert detail["changes_from"] == t[0] and "first_full_at" not in detail
     record(

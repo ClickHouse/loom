@@ -169,8 +169,9 @@ def test_an_assigned_source_names_the_prefix_its_copies_are_stored_under(
 
 
 class _Chunks:
-    """A chunk table that answers a search leg by the `startsWith(source_uri, ...)`
-    ranges the statement carries: the rows whose address starts with a bound prefix."""
+    """A chunk table and its copy that answer a search leg by the `startsWith(source_uri,
+    ...)` ranges the statement carries: the rows whose address starts with a bound
+    prefix, to the copy's ranking and to the read of the ranked rows alike."""
 
     def __init__(self, *addresses: str) -> None:
         self.addresses = addresses
@@ -224,7 +225,8 @@ def test_a_search_with_the_prefix_returns_only_that_sources_copies(sources: _Sou
         )
         return [hit.source_uri for hit in asyncio.run(hybrid_search(query, ch=chunks))]
 
-    assert search(body.uri_prefix) == copies
+    # The hits tie on distance, so they come in key order.
+    assert search(body.uri_prefix) == sorted(copies)
     # The same search with no prefix reads every document of the namespace.
     assert len(search([])) == len(chunks.addresses)
 
@@ -281,7 +283,14 @@ def test_the_sources_listing_prints_each_sources_prefix(
     monkeypatch.setattr(cli, "connect", lambda args: ("t", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda url, op, body, token: (200, answer))
-    args = SimpleNamespace(token="t", org=ORG, namespace=HOME, server_url="http://loom.invalid")
+    args = SimpleNamespace(
+        token="t",
+        org=ORG,
+        namespace=HOME,
+        server_url="http://loom.invalid",
+        progress=False,
+        unread=False,
+    )
     assert cli._cmd_list(args) == 0
     printed = {
         row["name"]: row["uri_prefix"] for row in json.loads(capsys.readouterr().out)["sources"]

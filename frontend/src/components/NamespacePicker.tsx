@@ -2,11 +2,9 @@ import { Suspense, forwardRef, lazy, useEffect, useRef, useState, type Component
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Popover } from "@clickhouse/click-ui/Popover";
-import { markNamespaceSeen } from "../api";
 import type { PickerDialogOpen } from "./NamespacePickerList";
-import { invalidateShared } from "../lib/sharedReads";
-import { savePick, useStore } from "../lib/state";
-import { WILDCARD_NAMESPACE, sameAnswer } from "../lib/namespace";
+import { useStore } from "../lib/state";
+import { WILDCARD_NAMESPACE } from "../lib/namespace";
 import { Loading } from "./ui/Loading";
 import { PopoverTrigger } from "./ui/Menu";
 import { useClamped } from "./ui/useClamped";
@@ -27,7 +25,6 @@ const PickerDialog = lazy(() => loadList().then((m) => ({ default: m.PickerDialo
 export function NamespacePicker() {
   const whoami = useStore((s) => s.whoami);
   const identity = useStore((s) => s.identity);
-  const setIdentity = useStore((s) => s.setIdentity);
   const pickerRequested = useStore((s) => s.namespacePickerOpen);
   const openNamespacePicker = useStore((s) => s.openNamespacePicker);
   const stored = useStore((s) => s.myNamespaces);
@@ -64,48 +61,6 @@ export function NamespacePicker() {
   const allowed = (whoami?.namespaces || []).filter((ns) => ns !== WILDCARD_NAMESPACE);
   if (!whoami || (allowed.length === 0 && !stored)) return null;
 
-  const onPick = (ns: string) => {
-    if (!identity) return;
-    // Picking a namespace takes it up: one not in the caller's sessions is badged until it
-    // is picked here once. A namespace a token inherits is its creator's to take up, so a
-    // pick marks nothing for it. Read the store now, not this render's copy, so a list
-    // read that landed since is kept.
-    const { myNamespaces, setMyNamespaces } = useStore.getState();
-    const picked = myNamespaces?.find((r) => r.namespace === ns);
-    const takesUp = picked?.in_sessions === false && !picked.inherited;
-    if (myNamespaces && picked && (picked.is_new || takesUp)) {
-      const taken = { ...picked, is_new: false, ...(takesUp ? { in_sessions: true } : {}) };
-      setMyNamespaces(
-        sameAnswer(
-          myNamespaces,
-          myNamespaces.map((r) => (r === picked ? taken : r)),
-        ),
-      );
-      markNamespaceSeen(identity.org, ns)
-        .then(() => invalidateShared("mine:"))
-        // A visit that was not recorded took nothing up: the row this pick wrote says what it
-        // said before. A row written since holds a newer answer and stays.
-        .catch(() => {
-          const now = useStore.getState();
-          if (now.myNamespaces?.includes(taken)) {
-            now.setMyNamespaces(
-              sameAnswer(
-                now.myNamespaces,
-                now.myNamespaces.map((r) => (r === taken ? picked : r)),
-              ),
-            );
-          }
-        });
-    }
-    // An org namespace no row of the person's names opens as a link through the reach does.
-    const { orgNamespaces, addReachedNamespace } = useStore.getState();
-    const orgRow = orgNamespaces.find((r) => r.namespace === ns);
-    if (orgRow && !picked) addReachedNamespace(orgRow);
-    setIdentity({ ...identity, namespace: ns });
-    savePick(ns);
-    setOpen(false);
-  };
-
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger>
@@ -131,7 +86,6 @@ export function NamespacePicker() {
           <NamespacePickerList
             inputRef={inputRef}
             triggerRef={triggerRef}
-            onPick={onPick}
             onClose={() => setOpen(false)}
             onCreate={() => {
               setOpen(false);

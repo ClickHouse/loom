@@ -54,7 +54,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "A delivery to ClickHouse is parked"
-          description: "ClickHouse kept refusing a delivery or a task event, a restore reconcile holds a knowledge delivery, or a delivery has nothing to send; its last_error says which."
+          description: "ClickHouse kept refusing a delivery or a task event, a restore reconcile holds a knowledge delivery, a publication withheld a knowledge delivery at an address with a purged privacy removal, or a delivery has nothing to send; its last_error says which."
           runbook_url: __RUNBOOK_URL__#loomdeliveryparked
       - alert: LoomDeliveriesIsolated
         expr: max(loom_pg_isolated_deliveries_ratio{job="__JOB__"}) > 100

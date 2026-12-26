@@ -33,9 +33,17 @@ def test_natural_language_is_hybrid() -> None:
     assert classify_query_shape("insert") == "hybrid"
 
 
-def test_file_pointers_are_symbol_shaped() -> None:
+def test_file_pointers_are_symbol_shaped_whatever_their_ending() -> None:
     assert classify_query_shape("src/Columns/IColumn.h") == "symbol"
     assert classify_query_shape("src/Columns/IColumn.h:120") == "symbol"
+    assert classify_query_shape("src/server/app.py:42") == "symbol"
+    assert classify_query_shape("pkg/index.go:10") == "symbol"
+    assert classify_query_shape("web/[id]/App.tsx:18") == "symbol"
+    assert classify_query_shape("deploy/values.yaml") == "symbol"
+    # a slash or a link alone is no file
+    assert classify_query_shape("read/write") == "hybrid"
+    assert classify_query_shape("https://example.com/a.html") == "hybrid"
+    assert classify_query_shape("what does src/server/app.py do") == "hybrid"
 
 
 def test_screaming_case_is_hybrid() -> None:

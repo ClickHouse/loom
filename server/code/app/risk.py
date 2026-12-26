@@ -146,11 +146,11 @@ def symbols_of(units: list[CodeUnit], symbol_rows: list[dict[str, Any]]) -> list
 
 
 async def _read_path_facts(repo: CodeRepo, org: str, ns: str, paths: list[str]) -> _PathFacts:
-    """Churn and symbol rows for `paths`: two independent keyed reads awaited together
-    (one round trip of wall, not two). The symbol read is the slow one either way —
-    code_symbols sorts by (tier, qualified_name), so a path is a skip-index scan — and
-    it costs the same whether it returns the file's every function or the few a span
-    filter would keep (a span filter saves nothing and would break the two-tier merge)."""
+    """Churn and symbol rows for `paths`: two independent keyed reads awaited together (one
+    round trip of wall, not two). The symbol read is the slow one: code_symbols sorts by
+    (tier, qualified_name), so it finds the paths' keys through the path index first
+    (`final_reads.keyed_by_index`). It returns the file's every function, not the few a span
+    filter would keep: a span filter would break the two-tier merge."""
     facts = _PathFacts(paths=set(paths))
     if not paths:
         return facts

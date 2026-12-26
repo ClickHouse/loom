@@ -223,6 +223,14 @@ def test_parse_dt_handles_iso_epoch_and_garbage() -> None:
     assert _recall_parse_dt("") is None
 
 
+@pytest.mark.parametrize("stamp", ["\u00b2", "1735786800.\u00b2"])
+def test_parse_dt_reads_an_epoch_from_ascii_digits(stamp: str) -> None:
+    """Fails when a numeric string is recognised with `str.isdigit` alone, which passes
+    digits `float` refuses: the import would raise on that row, where a stamp that is
+    neither an epoch nor ISO-8601 has no time."""
+    assert _recall_parse_dt(stamp) is None
+
+
 def test_normalize_role_maps_to_loom_vocabulary() -> None:
     assert _recall_normalize_role("human") == "user"
     assert _recall_normalize_role("AI") == "assistant"
@@ -259,6 +267,7 @@ def test_map_memory_row_produces_correct_payload() -> None:
     assert payload["source_trace"] == "recall://memories/1"
     assert payload["source_resource_id"] == "recall:memories:1"
     assert payload["source_class"] == "imported"
+    assert payload["wait_for_verdict"] is True
     assert "source:recall" in payload["tags"]
     assert "recall_id:1" in payload["tags"]
     assert "ui" in payload["tags"]
@@ -793,3 +802,26 @@ async def test_a_write_made_in_process_is_counted_into_no_run(monkeypatch, capsy
         assert (await writer("memory.set", {}))["degraded"] == ["zz_part"]
     await closer()
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize(
+    "confidence",
+    ["1e999", "9" * 400, "NaN", '"high"'],
+    ids=["infinite", "an integer past a float", "nan", "text"],
+)
+def test_a_confidence_that_is_no_finite_number_imports_as_certain(confidence: str) -> None:
+    """Fails when a metadata confidence no float holds raises out of the row's mapping,
+    which stops the import before any write, or is sent on as infinity."""
+    row = {"id": 1, "content": "c", "metadata": '{"confidence": ' + confidence + "}"}
+    colmap = {"content": "content", "metadata": "metadata", "id": "id"}
+    payload = _recall_map_memory_row(row, colmap, table="memories")
+    assert payload is not None and payload["confidence"] == 1.0
+
+
+def test_metadata_nested_past_the_parsers_depth_is_dropped() -> None:
+    """Fails when metadata the JSON parser refuses for its depth raises out of the row's
+    mapping: it is dropped as metadata that is no JSON is."""
+    row = {"id": 1, "content": "c", "metadata": "[" * 100_000 + "]" * 100_000}
+    colmap = {"content": "content", "metadata": "metadata", "id": "id"}
+    payload = _recall_map_memory_row(row, colmap, table="memories")
+    assert payload is not None and payload["value"] == "c" and payload["confidence"] == 1.0

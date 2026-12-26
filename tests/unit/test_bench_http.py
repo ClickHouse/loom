@@ -135,6 +135,16 @@ def test_an_extra_header_is_sent_and_cannot_replace_the_authorization_header(
     assert [r.headers["authorization"] for r in seen] == ["Bearer t", "Bearer t"]
 
 
+def test_content_goes_as_the_body_with_params_as_the_query(slept: list[float]) -> None:
+    seen, handler = _script(httpx.Response(201, json={"upload_id": "u"}))
+    with httpx.Client(transport=httpx.MockTransport(handler)) as c:
+        r = _http.post(
+            c, "http://loom/v1/knowledge.upload", None, params={"filename": "a.md"}, content=b"# A"
+        )
+    assert r.json() == {"upload_id": "u"}
+    assert seen[0].content == b"# A" and seen[0].url.params["filename"] == "a.md"
+
+
 def test_transport_errors_propagate(slept: list[float]) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("refused", request=request)

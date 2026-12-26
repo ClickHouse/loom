@@ -30,7 +30,6 @@ are not grouping and are never checked."""
 from __future__ import annotations
 
 import asyncio
-import difflib
 import logging
 import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
@@ -43,11 +42,10 @@ from server.core.background import retrieve_task
 from server.core.ch import caller_shaped, query_tag, sequential_reads
 from server.core.diagnostics import private_work
 from server.core.errors import (
-    NEAREST_SOURCES_MAX,
     LoomServerError,
     ScopeTooLargeError,
     ValidationError,
-    unknown_source,
+    refuse_unknown_source,
 )
 from server.core.listed_names import quoted_name, quoted_names
 from server.core.logging_config import log_value
@@ -393,17 +391,18 @@ async def declared(
 async def declared_of(org: str, live: Live) -> dict[str, DeclaredField]:
     """{field: its declared value types and an enum's values} of the active facet rules
     of the sources `live`, with the default rules of their kinds each one applies
-    (`_default_fields`): the rules from one statement per parameter's worth of them. A
-    failed read raises, so a filter is never dropped unsaid; a field past the statement's
-    bound reads as undeclared, which refuses."""
+    (`_default_fields`), the two read side by side: the rules from one statement per
+    parameter's worth of them. A failed read raises, so a filter is never dropped unsaid;
+    a field past the statement's bound reads as undeclared, which refuses."""
     if not live:
         return {}
-    found, cut = await source_rules.declared_facets(
-        org, [(ns, name, sid) for (ns, name), sid in live.items()]
+    (found, cut), defaults = await asyncio.gather(
+        source_rules.declared_facets(org, [(ns, name, sid) for (ns, name), sid in live.items()]),
+        _default_fields(org, live),
     )
     if cut:
         log.warning("declared facet fields of org %s reached the read's bound", log_value(org))
-    for field, decl in (await _default_fields(org, live)).items():
+    for field, decl in defaults.items():
         held = found.get(field, DeclaredField(frozenset()))
         found[field] = DeclaredField(held.types | decl.types, held.enum_values | decl.enum_values)
     return {field: decl for field, decl in found.items() if decl.types}
@@ -875,18 +874,17 @@ async def _selected_sources(
     )
     if not names:
         return live
-    held = {name for _, name in live}
-    for index, name in enumerate(names):
-        if name not in held:
-            nearest = difflib.get_close_matches(name, sorted(held), n=NEAREST_SOURCES_MAX)
-            raise unknown_source("sources", index, nearest, kinds=kinds)
+    refuse_unknown_source(names, {name for _, name in live}, kinds=kinds)
     return {k: sid for k, sid in live.items() if k[1] in names}
 
 
 def _source_tags(sources: Live) -> list[str]:
-    """The tags that mark the copies of `sources`: `source:<name>` for a namespace
-    source's and `source-id:<id>` for a mirrored source's (`copy_tag`), each source
-    named both ways, which the access mode it was registered under need not be read for."""
+    """The tags that mark the copies of `sources` (`copy_tag`): a namespace source's
+    copies carry `source:<name>` in its namespace, a mirrored source's carry
+    `source-id:<id>` in its mirror. Both tags are sent for every source, so the access
+    mode each was registered under is not read. In a mirror the admission term
+    (`document_facets.admission_sql`) keeps only the copies of admitted source ids, so
+    a removed source's copies under the same name stay out."""
     return sorted(
         {t for (_, name), sid in sources.items() for t in (source_tag(name), source_id_tag(sid))}
     )

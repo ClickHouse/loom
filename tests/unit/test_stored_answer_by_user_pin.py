@@ -4,9 +4,10 @@ the op and the client's key.
 
 Tokens of one org and subject pinned to two end users, or one pinned and one with no pin,
 are two callers: under one key each runs its own call and is answered from its own stored
-answer. A repeat by the same caller, under any token of the same org, subject and pin, is
-answered as the first, over either transport. A token with no pin has the key the org, the
-subject, the op and the client's key alone hash to."""
+answer. A repeat by the same caller, under any token of the same org, subject and pin
+through the same parties, is answered as the first, over either transport. A token with no
+pin and through no party has the key the org, the subject, the op and the client's key
+alone hash to."""
 
 from __future__ import annotations
 

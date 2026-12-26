@@ -35,13 +35,13 @@ def source_state(
         schedule="worker" if is_assigned(src) else "pull",
         interval_s=sync_interval_s,
         age_factor=age_factor,
-        admin_paused=_paused(src),
+        admin_paused=admin_paused(src),
         budget_paused_until=budget_paused_until,
         now=now,
     )
 
 
-def _paused(src: KnowledgeSource) -> bool:
+def admin_paused(src: KnowledgeSource) -> bool:
     """Whether an administrator paused `src`: a native source by its row, an assignment by
     its config; a row whose assignment does not decode is not paused, and its state
     decides."""

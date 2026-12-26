@@ -22,6 +22,7 @@ from server.code.app.index.ingest_stats import shown_index_error
 from server.code.app.index.symbol_forms import natural_name
 from server.code.app.registrations import CALLED_INDIRECTLY, spanned_registrations
 from server.code.app.spans import code_span, set_code_span_attributes, span_attrs
+from server.code.app.symbol.boundaries import MAX_OWNERS, dispatch_boundaries
 from server.code.app.symbol.coverage import _ctor_edges_absent, _has_ctor_seed, _scip_coverage
 from server.code.app.symbol.edges import _GRAPH_EDGE_KINDS
 from server.code.app.symbol.resolve import (
@@ -184,6 +185,7 @@ async def bfs_callees(
     want: str,
     want_is_path: bool,
     depth: int,
+    boundary_frontier: dict[str, str] | None = None,
 ) -> tuple[list[dict[str, Any]] | None, int, bool]:
     """Bounded forward BFS over `calls` edges, compiler tier preferred per pair. Returns
     (chain to the first match or None, nodes visited, exhausted): `exhausted` is true when
@@ -264,6 +266,12 @@ async def bfs_callees(
                 chain.reverse()
                 return chain, len(visited), False
             frontier.append(dst)
+    if boundary_frontier is not None:
+        # Look at the last callees discovered without another walk.
+        for sid in reversed(parents):
+            boundary_frontier[sid] = str(parents[sid][1]["to_qualified_name"])
+            if len(boundary_frontier) >= MAX_OWNERS:
+                break
     return None, len(visited), bool(frontier) or read_capped
 
 
@@ -364,6 +372,7 @@ async def _verify_unused(
                 for r in rows[:10]
             ],
         )
+    sites = await dispatch_boundaries(repo, org, ns, seeds, op="code.verify")
     if _has_ctor_seed(seeds):
         seed_paths = [str(s.get("path") or "") for s in seeds]
         scip_paths = await _scip_coverage(repo, org, ns, seed_paths, seeds)
@@ -371,6 +380,7 @@ async def _verify_unused(
             return CodeVerifyOutput(
                 verdict="not_established",
                 reason="ctor_edges_absent",
+                **sites,
                 explanation=f"no caller edges recorded for {input.subject}, a constructor, "
                 "in an index that may lack constructor calls through factories "
                 "(std::make_shared<T>, std::make_unique<T>) — the class may "
@@ -391,6 +401,7 @@ async def _verify_unused(
         floors=graph_floors,
         registrations=list(found.facts),
         registrations_more=found.more,
+        **sites,
     )
 
 
@@ -433,6 +444,8 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
             raise await _symbol_not_found(repo, org, ns, name, role)
         return rows
 
+    frontier: dict[str, str] = {}
+
     async def _bfs_callees(
         seed_ids: list[str], *, want: str, want_is_path: bool
     ) -> tuple[list[dict[str, Any]] | None, int, bool]:
@@ -444,6 +457,7 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
             want=want,
             want_is_path=want_is_path,
             depth=input.depth,
+            boundary_frontier=frontier,
         )
         if chain is None:
             return None, visited, exhausted
@@ -481,6 +495,7 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                 f"{len(chain)} hop(s); the chain is the evidence.",
                 evidence=chain,
             )
+        sites = await dispatch_boundaries(repo, org, ns, seeds, op="code.verify", frontier=frontier)
         # Distinguish "no such edge" from "cannot tell". A direct-call claim
         # is refuted when the subject is compiler-indexed (scip), the object
         # resolved, and the object's bare name does not occur anywhere in the
@@ -507,6 +522,7 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                 return CodeVerifyOutput(
                     verdict="not_established",
                     reason="no_edge_subject_unqualified",
+                    **sites,
                     explanation=f"no call edge from {input.subject} to {input.object}; the "
                     f"subject was given as a bare name and resolved to "
                     f"{', '.join(str(s['qualified_name']) for s in seeds[:3])} — qualify it "
@@ -517,6 +533,7 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                 return CodeVerifyOutput(
                     verdict="refuted",
                     reason="no_edge_no_mention",
+                    **sites,
                     explanation=f"{input.subject} does not directly call {input.object}: no "
                     f"edge in either tier, no chain within depth {input.depth}, and `{bare}` "
                     f"does not appear anywhere in the subject's definition text (transitive "
@@ -543,7 +560,7 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
                     floors={"visited_symbols": visited, "depth": input.depth, **graph_floors},
                 )
                 if gap is not None:
-                    return gap
+                    return gap.model_copy(update=sites)
             if mentioned:
                 reason, why = (
                     "no_edge_name_mentioned",
@@ -571,11 +588,12 @@ async def _verify(input: CodeVerifyInput, repo: CodeRepo, org: str, ns: str) -> 
             return CodeVerifyOutput(
                 verdict="not_established",
                 reason=reason,
+                **sites,
                 explanation=f"no call chain from {input.subject} to {input.object} within "
                 f"depth {input.depth}; {why}.",
                 floors={"visited_symbols": visited, "depth": input.depth, **graph_floors},
             )
-        return _no_chain_answer(input, visited, exhausted, graph_floors)
+        return _no_chain_answer(input, visited, exhausted, graph_floors).model_copy(update=sites)
 
     if input.kind == "unused":
         seeds = await _need_symbol(input.subject, "subject")

@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 
 from server.memory.app import speaker_decisions
+from server.memory.domain.decision_verdicts import PersonWords
 from server.memory.domain.lineage import LineageEdge
 from server.memory.store import MemoryRow, decision_sources
 from tests.unit import speaker_world as sw
@@ -32,11 +33,11 @@ def _edge(revision: int, turn: int, *, uri: str = PLANNING, state: str = "live")
 
 def test_a_quote_is_the_persons_turn_only_in_the_map_of_the_revision_its_edge_cites() -> None:
     edge = _edge(2, 1)
-    assert speaker_decisions._quotes_turn([edge], {}, {(PLANNING, 2): frozenset({1})})
+    assert speaker_decisions._turn_quotes([edge], {}, {(PLANNING, 2): frozenset({1})})
     # Turn 1 of another revision is another turn, and the person's turn 2 is not quoted.
-    assert not speaker_decisions._quotes_turn([edge], {}, {(PLANNING, 3): frozenset({1})})
-    assert not speaker_decisions._quotes_turn([edge], {}, {(PLANNING, 2): frozenset({2})})
-    assert not speaker_decisions._quotes_turn([edge], {}, {(STANDUP, 2): frozenset({1})})
+    assert not speaker_decisions._turn_quotes([edge], {}, {(PLANNING, 3): frozenset({1})})
+    assert not speaker_decisions._turn_quotes([edge], {}, {(PLANNING, 2): frozenset({2})})
+    assert not speaker_decisions._turn_quotes([edge], {}, {(STANDUP, 2): frozenset({1})})
 
 
 # Fails when the judge of a decision needs a run of the person's words or a label at the
@@ -61,24 +62,23 @@ def test_a_document_reached_only_below_its_head_is_judged_by_the_cited_turns() -
         expires_at=None,
         entities=[],
     )
-    record: dict[str, object] = {"outcome": "ship on Friday"}
-    needles = sw.run_of(sw.stored(sw.request())).person.needles
-    rest = (
+    versions = [sw.version("r1", "ship on Friday", current=True)]
+    words = PersonWords(
+        sw.NS,
         {PLANNING: set()},
         {STANDUP: frozenset({"ana ruiz"})},
         {(PLANNING, 2): frozenset({1})},
-        needles,
-        False,
     )
+    rest = (versions, words, sw.run_of(sw.stored(sw.request())).person.needles)
     hers, his = _edge(2, 1), _edge(2, 3)
-    [found] = speaker_decisions._judged(hers.key, row, record, [hers], None, *rest)
+    [found] = speaker_decisions._judged(hers.key, row, [hers], None, *rest)
     assert found.quoting and not found.naming and found.source_uri == PLANNING
     assert found.source_class == ""
-    assert speaker_decisions._judged(his.key, row, record, [his], None, *rest) == []
+    assert speaker_decisions._judged(his.key, row, [his], None, *rest) == []
     # A decision copied from outside Loom names its class, so the preview's outcome of it
     # is fenced.
     copied = row.model_copy(update={"source_class": "imported"})
-    [found] = speaker_decisions._judged(hers.key, copied, record, [hers], None, *rest)
+    [found] = speaker_decisions._judged(hers.key, copied, [hers], None, *rest)
     assert found.source_class == "imported"
 
 
@@ -140,7 +140,6 @@ async def test_find_decisions_judges_the_given_edges_of_its_documents_alone(
         person_labels={},
         person_turn_ids={(PLANNING, 2): frozenset({1})},
         needles=sw.run_of(sw.stored(sw.request())).person.needles,
-        include_naming=False,
         edges=[planning, standup],
     )
     assert found == []

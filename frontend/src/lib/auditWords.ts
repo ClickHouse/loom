@@ -37,6 +37,9 @@ export const newestOf = (loaded: number, period: string) =>
   `${newest(loaded)} of the last ${period}. Load more to look further back.`;
 
 export const noEventsIn = (period: string) => `No audit events in the last ${period}.`;
+/** In place of `noEventsIn` over a page with no row while older pages remain. */
+export const noEventsLoadedIn = (period: string) =>
+  `No audit events loaded yet from the last ${period}. Load more to look further back.`;
 
 export const ACTOR_FILTER_IGNORED =
   "This server is a release behind and ignored the actor filter. The list shows every actor.";
@@ -53,6 +56,11 @@ export const newestOfTerm = (loaded: number, name: string) =>
 /** In its place when the server ignored the term: the rows are every event, with no period. */
 export const newestOfAll = (loaded: number) => `${newest(loaded)}. Load more to look further back.`;
 export const noEventsFor = (name: string) => `No audit events for ${name}.`;
+/** In place of `noEventsFor` over a page with no row while older pages remain. */
+export const noEventsLoadedFor = (name: string) =>
+  `No audit events loaded yet for ${name}. Load more to look further back.`;
+/** In their place when the server ignored the term. */
+export const NO_EVENTS_LOADED = "No audit events loaded yet. Load more to look further back.";
 /** Under `noEventsFor`, from the term's registry entry: "Updated 2d ago by ann." */
 export const TERM_UPDATED = "Updated";
 export const termUpdatedBy = (who: string) => ` by ${who}.`;
@@ -88,6 +96,9 @@ export const ITEM_KEY = "Item key";
 /** Under the Item key field while a kind is picked and no key is typed. */
 export const ITEM_KEY_NEEDED = "Type the item's key to filter by one item, or pick Any kind.";
 export const REQUEST_ID = "Request id";
+export const RUN_ID = "Run id";
+export const RUN_FILTER_IGNORED =
+  "This server is a release behind and ignored the run filter. The list shows the reads of every run.";
 export const APPLY_FILTERS = "Apply filters";
 export const CLEAR_FILTERS = "Clear filters";
 export const OPEN_REQUEST = "Open request";

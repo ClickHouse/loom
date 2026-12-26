@@ -62,11 +62,10 @@ pub async fn demo_scope() -> Result<(String, String)> {
     }
     let namespace = format!("rust-example-{}", uuid::Uuid::new_v4());
     let bootstrap = client(&org, &namespace, "example-bootstrap", "-", "-", None)?;
+    // The example does not know its token's subject, and a server that requires a
+    // token refuses an owner who is nobody in the org; "" registers no owner.
     let receipt = bootstrap
-        .namespace_register(
-            NamespaceRegisterInput::new("example@loom.test")
-                .kind(NamespaceRegisterInputKind::Bench),
-        )
+        .namespace_register(NamespaceRegisterInput::new("").kind(NamespaceRegisterInputKind::Bench))
         .await?;
     require(
         receipt.registered && receipt.namespace == namespace,

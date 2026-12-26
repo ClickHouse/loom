@@ -1,7 +1,8 @@
 """The links a source's profile declares of a stored item
 (docs/architecture/links.md#profiles-and-trust): field rules read stored metadata
-(`declared`, asserter `field:<name>`), and absolute URLs in the text are `references`
-links (`stated`, asserter `stated:text`). Both are link writer contributors: they read
+(`declared`, asserter `field:<name>`), absolute URLs in the text are `references`
+links (`stated`, asserter `stated:text`), and a worker's row may declare its own
+(`entry_links`, asserter `field:links`). All are link writer contributors: they read
 the stored row only, never a fetch, and answer links that carry the trust policy's
 authority. Pure: no I/O."""
 
@@ -19,6 +20,7 @@ from server.knowledge.domain.addresses import (
     is_person_address,
     person_address,
 )
+from server.knowledge.domain.entry_links import ENTRY_LINKS_KEY, ENTRY_LINKS_MAX
 from server.knowledge.domain.item_links import (
     STATED_ASSERTER,
     Basis,
@@ -41,6 +43,10 @@ URL_RE: Final = re.compile(r"https?://[^\s<>\"'`()\[\]{}|\\^]+")
 _TRAILING: Final = ".,;:!?*~"
 STATED_RULE: Final = "text"
 STATED_RELATION: Final = "references"
+# The origin a trust entry names for the links a worker's row declares, and their asserter.
+ENTRY_RULE: Final = "entry"
+ENTRY_FIELD: Final = "links"
+ENTRY_LINKS_ASSERTER: Final = field_asserter(ENTRY_FIELD)
 
 
 def _values(metadata: Mapping[str, Any], path: str) -> list[Any]:
@@ -195,4 +201,62 @@ def stated(inp: DeriveInput) -> Contribution:
                 authority_rule=entry,
             )
         )
+    return Contribution(links=tuple(links), counts=dict(counts))
+
+
+def _entry_link(value: object) -> tuple[str, str, dict[str, str]] | None:
+    """One link as the put keeps it (`entry_links.EntryLink`): its relation, target and
+    attributes; None for anything else."""
+    if not isinstance(value, Mapping):
+        return None
+    relation, target = value.get("relation"), value.get("target")
+    attributes = value.get("attributes") or {}
+    if (
+        not isinstance(relation, str)
+        or not isinstance(target, str)
+        or not isinstance(attributes, Mapping)
+        or not all(isinstance(k, str) and isinstance(v, str) for k, v in attributes.items())
+    ):
+        return None
+    return relation, target, dict(attributes)
+
+
+def entry_links(inp: DeriveInput) -> Contribution:
+    """The links a worker's row declares of its document, as its copy keeps them
+    (`entry_links.ENTRY_LINKS_KEY`): one from the item to each target, at most
+    ENTRY_LINKS_MAX, under the trust policy's origin `entry` and field `links`. The write
+    checks each against the relation registry (`item_links_write._checked`), so an unknown
+    relation, an attribute of another type or a target that is no address is counted
+    there and never stored. A target that holds a contact is counted here
+    (`contact_dropped`), and so, while `person_edges` is off, is one whose address is a
+    person's (`person_edges_off`), as for a field rule's value."""
+    p = inp.profile.profile
+    raw = inp.metadata.get(ENTRY_LINKS_KEY)
+    if not p.link_edges or not isinstance(raw, list) or not raw:
+        return Contribution()
+    auth, entry = decide(p.trust, origin_of(inp, rule=ENTRY_RULE, field=ENTRY_FIELD))
+    counts: Counter[str] = Counter()
+    links: list[LinkAssertion] = []
+    for value in raw[:ENTRY_LINKS_MAX]:
+        if (link := _entry_link(value)) is None:
+            counts["field_value"] += 1
+            continue
+        relation, target, attributes = link
+        if holds_contact(target):
+            counts["contact_dropped"] += 1
+        elif not p.person_edges and is_person_address(target):
+            counts["person_edges_off"] += 1
+        else:
+            links.append(
+                LinkAssertion(
+                    relation=relation,
+                    from_address=inp.owner_address,
+                    to_address=target,
+                    basis=Basis.DECLARED,
+                    authority=auth,
+                    asserter=ENTRY_LINKS_ASSERTER,
+                    attributes=attributes,
+                    authority_rule=entry,
+                )
+            )
     return Contribution(links=tuple(links), counts=dict(counts))

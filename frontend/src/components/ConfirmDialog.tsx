@@ -117,7 +117,8 @@ export function ConfirmViewport() {
       }}
       title={pending?.title ?? ""}
       description={pending?.message}
-      className="max-w-[440px]"
+      // A message may name an id wider than the dialog: it wraps inside the word.
+      className="max-w-[440px] break-words"
       layer="confirm"
       onOpenAutoFocus={(e) => {
         e.preventDefault();

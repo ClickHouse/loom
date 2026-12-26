@@ -6,8 +6,10 @@
 // rendered block as additionalContext. These helpers decide WHICH paths to ask
 // about and WHETHER to ask again — the same file read or edited ten times in a
 // session should cost one lookup, not ten — and WHICH rows of an answer the
-// session is given: a record it was handed already, whole with a prompt or as
-// the same line in another file's block, is not printed again.
+// session is given: a row it was handed already, as the same line in another
+// file's block or, for a row of one line, whole with a prompt, is not printed
+// again unless it is binding. A row printed with lines under it (check lines,
+// or a disputed definition's other definitions) is held only by its line.
 
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -191,10 +193,13 @@ const MEMORY_CITE = "memory:";
 /**
  * Keep the records a recall handed the main thread, or the subagent `agentId`,
  * whole: `citations` are the recall's for them (renderRecall's `whole`), and a
- * `memory:<namespace>/<key>` one names its record as recordId does. A citation
- * that also names the record's source (`…#<source>`) matches no row, and a
- * decision or a procedure is another rendering of its row: those are still
- * printed at their file.
+ * `memory:<namespace>/<key>` one names its record as recordId does. A record
+ * kept so holds only a row printed on one line: a recall gives the record's own
+ * text, not the lines the server prints under a row (check lines, or a disputed
+ * definition's other definitions), so a row printed with lines under it is held
+ * only by its line. A citation that also names the record's source
+ * (`…#<source>`) matches no row, and a decision or a procedure is another
+ * rendering of its row: those are still printed at their file.
  */
 export function holdPromptRecords(sessionId, citations, { agentId = "", now = Date.now() } = {}) {
   const keys = citations
@@ -348,7 +353,7 @@ function fileRulesGuidance(has, { rel = "", teamNamespace = "" } = {}) {
  * A file's answer without the rows the session holds: `answer` is
  * lookupFileContext's, `held(row)` says whether a row it prints was handed
  * already. Returns {rendered, rows}: the server's text with each held row's
- * line taken out, and the rows it still prints. `rendered` is "" when every
+ * lines taken out, and the rows it still prints. `rendered` is "" when every
  * row it printed is held and it names none it left out: a block with nothing
  * new is not sent. The sentence on what was compared, after the header,
  * goes when no row left says a code state (a legend of labels there stays).
@@ -360,10 +365,12 @@ export function withoutHeld(answer, held) {
   const lines = answer.rendered.split("\n");
   const out = [];
   for (const row of answer.rows) {
-    // The header is never a row's line.
-    const at = held(row) ? lines.indexOf(row.line, 1) : -1;
+    // A row with check lines, or a disputed definition with the other definitions
+    // under it, prints on several lines, which go with it.
+    const own = row.line.split("\n");
+    const at = held(row) ? linesAt(lines, own) : -1;
     if (at < 1) continue;
-    lines.splice(at, 1);
+    lines.splice(at, own.length);
     out.push(row);
   }
   if (!out.length) return answer;
@@ -373,6 +380,15 @@ export function withoutHeld(answer, held) {
   const rendered = lines.join("\n");
   const has = footerLines(rendered);
   return { rendered: rows.length || has.more || has.whole ? rendered : "", rows };
+}
+
+/** Where `own` stands whole in `lines`, after the header, which is never a
+ *  row's line; -1 when it does not. */
+function linesAt(lines, own) {
+  for (let at = lines.indexOf(own[0], 1); at >= 1; at = lines.indexOf(own[0], at + 1)) {
+    if (own.every((line, i) => lines[at + i] === line)) return at;
+  }
+  return -1;
 }
 
 /** `text` without the sentence on the markers of copied text. */

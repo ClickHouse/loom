@@ -54,10 +54,13 @@ describe("Browse: code indexes you manage", () => {
     expect(fold).toHaveAttribute("aria-expanded", "false");
     expect(fold.closest("section")).toHaveTextContent("2");
     expect(screen.queryByText("ClickHouse/ClickHouse @ master")).toBeNull();
+    // With a managed repository the hint sits inside the folded section, not under the page's description.
+    expect(screen.queryByRole("button", { name: "Repositories page" })).toBeNull();
 
     fireEvent.click(fold);
     expect(fold).toHaveAttribute("aria-expanded", "true");
     const body = document.getElementById(fold.getAttribute("aria-controls") ?? "")!;
+    expect(within(body).getByRole("button", { name: "Repositories page" })).toBeInTheDocument();
     // The repository is the row's first line, the namespace its second, as code.
     const repo = within(body).getByText("ClickHouse/ClickHouse @ master");
     expect(within(body).getByText("code-ch").tagName).toBe("CODE");

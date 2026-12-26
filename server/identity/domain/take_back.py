@@ -34,6 +34,7 @@ _KEPT_COLUMNS = (
     "retention_lengthened_at",
     "review_policy",
     "memory_protection",
+    "writer_proposals",
     "clean_up_auto",
     "daily_cost_cap_usd",
     "daily_user_cost_cap_usd",

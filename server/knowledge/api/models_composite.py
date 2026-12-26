@@ -124,13 +124,15 @@ class CompositeSetInput(BaseModel):
 
 
 class FieldError(BaseModel):
-    # Where the op's input refuses the part's request: `request.top_k`, or a live part's
-    # `request.params.days`. It stops at the parent of a key whose name an answer cannot
-    # repeat, such as an empty one.
+    # Where the part's request is refused: `request.top_k`, or a live part's
+    # `request.params.days`; `kind` when this server does not serve the part's op. It
+    # stops at the parent of a key whose name an answer cannot repeat, such as an empty one.
     loc: str
-    # Why, in the input model's words; never the value sent. It ends with " (at a key
-    # whose name is not shown)" when `loc` stops at such a key's parent. Keys the op has
-    # no field for that cannot all be listed are one error at `request`, whose `msg` says
+    # Why, never the value sent: the input model's words, `<op> has no such field` for a
+    # key the op would drop, or `<op> is not served by this server` at `kind`. The input
+    # model's words end with " (at a key whose name is not shown)" when the error's own
+    # place runs through such a key and `loc` stops at its parent. Keys the op has no
+    # field for that cannot all be listed are one error at `request`, whose `msg` says
     # their names are not shown.
     msg: str
 

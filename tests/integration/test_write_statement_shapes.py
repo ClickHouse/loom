@@ -206,10 +206,12 @@ def _document(n: int) -> str:
 
 
 async def _stored(call: Call, ident: dict[str, str], keys: list[str]) -> list[dict[str, Any]]:
-    """Each key set once, with a text of its own; the answers, in order."""
+    """Each key set once, with a text of its own and its search document stored; the
+    answers, in order."""
     out = []
     for i, key in enumerate(keys):
         body = {**ident, "memory_key": key, "memory_type": "semantic", "value": _text(100 + i)}
+        body["wait_for_verdict"] = True
         out.append(await call("memory.set", body))
     return out
 
@@ -777,8 +779,10 @@ _BODIES: dict[str, Bodies] = {
     "memory_schema.approve": _schema_approve,
     "memory.record.write": _record_write,
     "decision.record": _decision_record,
-    "memory.get": _same_read({"memory_key": _KEYS[0]}),
-    "memory.get.authenticated": _same_read({"memory_key": _KEYS[0]}),
+    # Another agent's key: the get answers from its any-agent lookup, whether that was sent
+    # at once or, refused a slot, after the own row's miss.
+    "memory.get": _same_read({"memory_key": _KEYS[0], "agent": "reader"}),
+    "memory.get.authenticated": _same_read({"memory_key": _KEYS[0], "agent": "reader"}),
     "memory.list": _same_read({}),
     "memory.search": _same_read({"query": _text(100, 4)}),
     "knowledge.get": _knowledge_get,

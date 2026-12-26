@@ -109,6 +109,25 @@ def test_an_item_that_sets_pulls_writes_its_pull_requests_with_their_reviews(
     )
 
 
+def test_a_source_removed_while_a_pull_request_is_written_stops_the_turn(
+    world: _World, hub: FakeGitHub, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a pull request's write reads its removed source as that pull request's
+    failure: the turn would record a wait for it and write the next one."""
+    _items(world, pulls=True)
+    hub.permissions = dict(READS_PULLS)
+    hub.issue(API, 2, updated=11, pull_request=True)
+    hub.issue(API, 4, updated=12, pull_request=True)
+
+    async def gone(src: Any) -> Any:
+        raise source_sync.SourceGone(src.name)
+
+    monkeypatch.setattr(source_sync, "require_current", gone)
+    _sync()
+    assert hub.pull_numbers() == [2] and world.upserts == []
+    assert "decks" not in world.states
+
+
 def test_without_pulls_or_the_permission_a_pull_request_is_passed_over(
     world: _World, hub: FakeGitHub
 ) -> None:
@@ -357,6 +376,24 @@ def test_an_installation_that_no_longer_reads_pull_requests_revalidates_none(
     assert _detail(world)["revalidate"]["last"]["skipped"] == 1
 
 
+def test_a_repository_the_turn_left_withdrawn_revalidates_none_of_its_pull_requests(
+    world: _World, hub: FakeGitHub
+) -> None:
+    """Fails when the pass reads a repository the turn stopped reading: one that left the
+    installation is `withdrawn_pending`, which ends no turn."""
+    _items(world, pulls=True)
+    hub.permissions = dict(READS_PULLS)
+    hub.issue(API, 2, updated=11, pull_request=True)
+    _sync()
+    hub.repos[API].installed = False
+    _revalidation_due(world, PULL)
+    hub.requests.clear()
+    _sync()
+    assert _state(world)["status"] == "withdrawn_pending"
+    assert hub.pull_numbers() == []
+    assert _detail(world)["revalidate"]["last"]["skipped"] == 1
+
+
 def _pulls_due(world: _World, hub: FakeGitHub, *numbers: int) -> list[str]:
     """Open pull requests `numbers` of API, written by a turn, each reviewed since with no
     change to its listing, and due for revalidation: their addresses."""
@@ -582,7 +619,12 @@ def test_the_changes_a_turn_of_an_earlier_build_listed_are_listed_again(
     hub.issue(API, 1, updated=10, node_id="I_1")
     _sync()
     left = _state(world)["stamp"]
-    assert _state(world)["cursors_left"] == [left, "", _state(world)["full_listed_at"], ""]
+    assert _state(world)["cursors_left"] == {
+        "stamp": left,
+        "full_since": "",
+        "full_listed_at": _state(world)["full_listed_at"],
+        "ignore_digest": "",
+    }
     # An earlier build's turn wrote issues 3 and 4 without their node ids, passed over
     # pull request 2 and moved the stamp past all three.
     hub.issue(API, 3, updated=21, node_id="I_3")
@@ -598,7 +640,7 @@ def test_the_changes_a_turn_of_an_earlier_build_listed_are_listed_again(
     assert PULL in world.docs and hub.pull_numbers() == [2]
     ids = {n: world.docs[github.address(API, n)]["metadata"].get(DOCUMENT_ID_KEY) for n in (3, 4)}
     assert ids == {3: "I_3", 4: "I_4"}
-    assert _state(world)["cursors_left"][0] == _state(world)["stamp"] != left
+    assert _state(world)["cursors_left"]["stamp"] == _state(world)["stamp"] != left
 
 
 def test_a_backfill_whose_full_listing_an_earlier_build_ended_lists_whole_again(

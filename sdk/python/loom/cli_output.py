@@ -55,13 +55,22 @@ from loom._not_applied import not_applied
 from loom.cli_declaration import WITHHELD_HINT, refusal_hint
 from loom.cli_docs import CLI_TEXT, _escaped, refused_lines
 from loom.credentials import config_value, held_elsewhere, signed_in_server
-from loom.errors import LoomError, NotAppliedError, NotFound, OlderReplicaError
+from loom.errors import (
+    DelegationRequired,
+    LoomError,
+    NotAppliedError,
+    NotFound,
+    OlderReplicaError,
+)
 from loom.session_protection import SessionProtectionUnavailable
 
 # What a request that fails raises, a declared command's withheld answer included.
 FAILURES = (LoomError, httpx.HTTPError, ValueError, OSError, SessionProtectionUnavailable)
 # The code of a 404 for a POST to `/v1/<op>` that no route serves.
 UNKNOWN_OP = "UNKNOWN_OP"
+# A refusal for the consent of the person a call acts for: the link is that person's
+# alone, so no stream a command writes to carries it.
+DELEGATION_LINE = "  consent required; open the link sent to the person"
 # The op a refused change of a pinned or protected memory offers (`next`): it asks a person.
 SUGGEST_OP = "memory.suggest_change"
 
@@ -307,7 +316,8 @@ def _suggestion(detail: Mapping[str, Any], args: argparse.Namespace) -> str:
 
 def report(cmd: str, e: Exception, args: argparse.Namespace) -> None:
     """Why `loom <cmd>` failed, on standard error: one line, then what the refusal's detail
-    adds (its reason, the command that suggests a refused change instead, with the session
+    adds (its reason; its next step, or for `DelegationRequired` a line that never holds
+    the link; the command that suggests a refused change instead, with the session
     options of the run's `args`, each error it lists and how many more it counted) and the
     notes on the exception (`add_note`), then the hint of an answer withheld or of a call
     refused for want of a declaration. A field the call sent that the server did not apply
@@ -328,6 +338,11 @@ def report(cmd: str, e: Exception, args: argparse.Namespace) -> None:
     if isinstance(reason, str) and reason:
         # The detail's `reason`: on a refused resolve the code a script reads.
         print(f"  reason: {_escaped(reason)}", file=sys.stderr)
+    step = detail.get("next_step")
+    if isinstance(e, DelegationRequired):
+        print(DELEGATION_LINE, file=sys.stderr)
+    elif isinstance(step, str) and step:
+        print(f"  next: {_escaped(step)}", file=sys.stderr)
     if command := _suggestion(detail, args):
         print(f"  to suggest the change instead: {command}", file=sys.stderr)
     for named in refused_lines(detail):
@@ -357,7 +372,8 @@ def refused_call(
         print(f"{command}: {not_served}", file=sys.stderr)
         return 1
     if json_out:
-        print(json.dumps({"code": e.code, **e.detail}, indent=2, default=str))
+        shown = {k: v for k, v in e.detail.items() if k != "consent_link"}
+        print(json.dumps({"code": e.code, **shown}, indent=2, default=str))
     elif lines:
         print("\n".join(lines))
     # A script reads standard output alone, and reads it whole before this line.

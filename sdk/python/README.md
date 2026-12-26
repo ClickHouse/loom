@@ -33,7 +33,9 @@ from loom import Agent
 
 async def main() -> None:
     async with Agent(org="dev", namespace="local", agent="my-agent") as agent:
-        await agent.memory.set("deploy_window", "Deploy Tue/Thu, never Friday")
+        await agent.memory.set(  # waits until a search finds it
+            "deploy_window", "Deploy Tue/Thu, never Friday", wait_for_verdict=True
+        )
         got = await agent.memory.get("deploy_window")  # by key
         hits = await agent.memory.search("when do we deploy")  # by meaning
         print(got["value"] if got else "not found")
@@ -125,15 +127,22 @@ other anonymous caller to the ledger, the mentor and the cost views.
 The Loom assistant answers a question about a namespace as your token: it reads
 only what you may read, and each answer spends from the namespace's daily model
 cost cap. `stream` yields the text as it is written, then one `AssistantAnswer`
-whose citations the server checked against Loom:
+whose citations the server checked against Loom. `citation_retry=True` gives a
+citation or name that fails its check one correction turn, which voids the text
+so far: the pieces yielded before it stay yielded, `stream(progress=True)` yields
+an `AssistantTextRetry` where it starts, and the answer's `text` holds only what
+follows.
 
 ```python
-from loom import AssistantText
+from loom import AssistantAnswer, AssistantText, AssistantTextRetry
 
-async for event in bot.assistant.stream("When are production deploys frozen?"):
+question = "When are production deploys frozen?"
+async for event in bot.assistant.stream(question, citation_retry=True, progress=True):
     if isinstance(event, AssistantText):
         print(event.text, end="")
-    elif not event.verified:
+    elif isinstance(event, AssistantTextRetry):  # the text so far is void
+        print("\n(the answer is written again)")
+    elif isinstance(event, AssistantAnswer) and not event.verified:
         print("\n(no verified citation: treat the answer as unsupported)")
 ```
 
@@ -214,6 +223,43 @@ The compact `loom_remember` schema does not expose these fields: use the direct 
 when file or repository association matters. Linking is asynchronous, so a saved receipt
 does not confirm a resolved link. Read the link state before relying on the claim; see
 [memories linked to code](https://github.com/ClickHouse/loom/blob/main/docs/concepts/memory.md#memories-linked-to-code).
+
+## Push documents from your own service
+
+A push source is a document source your own service sends to Loom; a namespace admin
+assigns it to the service account your service runs as, with reader `push` and
+`PUSH_PROFILE_DIGEST`. `PushSession` runs one turn: it skips each document already
+stored at its revision, sends the rest in batches and records the progress. A full
+session (`full=True`) replaces the source's set: `finish()` retires every copy it did not
+name. A turn lasts the server's `knowledge_source_sync_max_pass_seconds`, so load a large
+set with incremental sessions, then run one full session that names the unchanged
+documents with `keep()`. On a source assigned `mirrored`, `keep()` returns the ids whose
+stored access list is older than half the source's `permission_lag_bound_s`: send those
+again with `put()`, with their current `access`.
+
+```python
+from loom import PushSession
+
+for start in range(0, len(pages), 20_000):  # the first load, a turn each
+    async with PushSession(agent, namespace="handbook", source="pages") as push:
+        for page in pages[start : start + 20_000]:
+            await push.put(
+                {"id": page.id, "title": page.title, "text": page.text, "revision": page.etag}
+            )
+        await push.finish()
+
+async with PushSession(agent, namespace="handbook", source="pages", full=True) as push:
+    due = set(await push.keep(p.id for p in pages if not p.changed))
+    for page in (p for p in pages if p.changed or p.id in due):
+        await push.put(
+            {"id": page.id, "title": page.title, "text": page.text, "revision": page.etag}
+        )
+    result = await push.finish()  # status "ok", or "held" when the share guard holds a loss
+```
+
+A dependency the server reports down raises `PushError` with its `retry_after_s`: run the
+session again after it. See
+[documents an owner's service pushes](https://github.com/ClickHouse/loom/blob/main/docs/guides/document-worker-as-a-service.md#documents-an-owners-service-pushes).
 
 ## Retries and logging
 

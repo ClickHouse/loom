@@ -4,7 +4,8 @@
 A worker calls its upstream itself, outside every Loom process, so it cannot draw a call
 at a time as a native turn does: its turn holds a reservation instead. The claim reserves
 a share for the turn, each later exchange that asks for one renews it (`put`, `stored`,
-`commit` and `knowledge.source.worker.renew`), and the turn's last commit releases it.
+`commit`, `put_identities` and `knowledge.source.worker.renew`), and the turn's last
+commit, or an identity turn's last page, releases it.
 The share is the `sync` principal's, so every turn on one worker connection, and a native
 turn on the same budget, split one share; it runs at the rate a namespace admin declared
 for the source when there is one. The rate-limit answers an exchange reports are counted
@@ -34,6 +35,14 @@ from server.settings import settings
 
 # The word that says a put takes `created_at` and `source_author` and stores them.
 PUT_DATES: Final = "put_dates"
+# The word that says `knowledge.source.worker.put_batch` is served.
+PUT_BATCH: Final = "put_batch"
+# The word that says a claim's `name` and `namespace` pick the one source it is offered,
+# and that a push source's turn is full only on its owner's request.
+PUSH_CONTRACT: Final = "push_contract"
+# The word that says a commit takes the error `api_version_changed` with its
+# `observed_api_version`, and holds the source blocked with both versions shown.
+API_VERSION_HOLD: Final = "api_version_hold"
 # The words every claim answers as `server_features`: what this server serves of the
 # worker protocol. A worker sends a field only when its word is listed. The claim adds
 # a word that holds only while every live process serves it, as `access_lists`.
@@ -43,6 +52,9 @@ WORKER_FEATURES: Final = (
     PUT_DATES,
     CONTRACT_DECLARED,
     LINK_PATTERNS,
+    PUT_BATCH,
+    PUSH_CONTRACT,
+    API_VERSION_HOLD,
 )
 # Whom a worker turn's reservation is held for: the share every sync turn of the budget
 # splits.

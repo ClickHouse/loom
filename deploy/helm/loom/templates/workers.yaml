@@ -130,11 +130,17 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- include "loom.waitForDevClickhouse" . | nindent 6 }}
+      {{- with include "loom.faultProxyHostAliases" . }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      {{- include "loom.initContainers" (dict "root" .) | nindent 6 }}
       containers:
-        {{- include "loom.container" (dict "root" . "serves" false "resources" $g.resources "resourcesPath" $g.path "group" $g) | nindent 8 }}
+        {{- include "loom.container" (dict "root" . "serves" false "resources" $g.resources "resourcesPath" $g.path "group" $g "faultProxy" true) | nindent 8 }}
       volumes:
         {{- include "loom.volumes" (dict "root" . "workers" true) | nindent 8 }}
+        {{- with include "loom.faultProxyVolume" . }}
+        {{- . | nindent 8 }}
+        {{- end }}
   {{- if eq $cache.volume "claimTemplate" }}
   # Immutable: the labels name no chart version, or every later upgrade would fail.
   volumeClaimTemplates:

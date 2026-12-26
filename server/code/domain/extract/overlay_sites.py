@@ -54,8 +54,10 @@ _IMPORT = re.compile(
 )
 _PROSE = re.compile(r"comment|^regex|^(?:jsx_)?text$|^jsx_closing_element$|^preproc_arg$")
 _STRING = re.compile(r"string|heredoc|escape|char|rune_|str_text")
-_ALIAS = re.compile(r"([\w$]+)\s+(?:as|=>)\s+([\w$]+)")
-_PAIR = re.compile(r"""([\w$]+)["']?\s*:\s*([\w$]+)""")  # `{ x: y }` of a script's pattern
+# `a as b` or `a => b`, and a script's `{ x: y }`. A match starts only at a name's start:
+# one tried from each character of a long name reads the rest of it each time.
+_ALIAS = re.compile(r"(?<![\w$])([\w$]+)\s+(?:as|=>)\s+([\w$]+)")
+_PAIR = re.compile(r"""(?<![\w$])([\w$]+)["']?\s*:\s*([\w$]+)""")
 # What a script can write around the module it imports: `(await import("./x")).y as Z`
 _AROUND_MODULE = frozenset(
     {"member_expression", "parenthesized_expression", "await_expression", "as_expression"}

@@ -4,6 +4,7 @@ never one the host holds. Which failures before an answer's end are retried."""
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,7 @@ import httpx
 import jwt
 import loom
 import pytest
-from conftest import eventually
+from conftest import Clock, eventually
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from fake_loom import FakeLoom
@@ -231,3 +232,61 @@ def test_no_room_waits_loom_s_named_wait_at_least_a_second_else_five_seconds(
     assert isinstance(busy, Overloaded)
     act = classify(LoomFailure.of(busy, "chat-0"), help_pointer="", lease_ttl_s=30, backoff_s=5)
     assert act == Requeue(wait, "overloaded")
+
+
+@pytest.mark.parametrize(
+    ("status", "code", "kept"),
+    [(503, "OVERLOADED", True), (429, "RATE_LIMITED", True), (500, "INTERNAL_ERROR", False)],
+)
+async def test_a_refusal_for_want_of_room_is_kept_with_its_time(
+    fake_loom: FakeLoom, tmp_path: Path, status: int, code: str, kept: bool
+) -> None:
+    token = tmp_path / "token"
+    token.write_text("token-1")
+    clock = Clock()
+    client = LoomClient(app_config(fake_loom, token_file=str(token)), monotonic=clock)
+    fake_loom.errors[QUESTION] = (status, {"code": code, "message": "no room"})
+    try:
+        assert not client.no_room_within(math.inf)
+        with pytest.raises(LoomFailure):
+            await answer(client, "turn-1")
+        clock.now += 300
+        assert client.no_room_within(300) is kept
+        clock.now += 1
+        assert not client.no_room_within(300)
+    finally:
+        await client.close()
+
+
+async def test_a_whoami_refused_for_want_of_room_is_kept_too(
+    fake_loom: FakeLoom, tmp_path: Path
+) -> None:
+    token = tmp_path / "token"
+    token.write_text("token-1")
+    client = LoomClient(app_config(fake_loom, token_file=str(token)), monotonic=Clock())
+    # A wait of 0: the SDK resends a rate-limited request after the wait Loom names.
+    fake_loom.who_error = (429, {"code": "RATE_LIMITED", "message": "no room", "retry_after_s": 0})
+    try:
+        with pytest.raises(LoomFailure):
+            await client.whoami(on_behalf_of="ada@example.com", request_id="r-1")
+        assert client.no_room_within(0)
+    finally:
+        await client.close()
+
+
+async def test_a_call_names_the_unmapped_person_only_when_it_acts_for_no_one(
+    fake_loom: FakeLoom, tmp_path: Path
+) -> None:
+    token = tmp_path / "token"
+    token.write_text("token-1")
+    client = LoomClient(app_config(fake_loom, token_file=str(token)))
+    try:
+        await client.call("knowledge.catalog", {}, request_id="r-1", unmapped_person="U1")
+        await client.call("knowledge.catalog", {}, request_id="r-2", on_behalf_of="ada@example.com")
+    finally:
+        await client.close()
+    sent = [headers for _, headers in fake_loom.catalog_asked]
+    assert [(h["X-Loom-Unmapped-Person"], h["X-Loom-On-Behalf-Of"]) for h in sent] == [
+        ("U1", ""),
+        ("", "ada@example.com"),
+    ]

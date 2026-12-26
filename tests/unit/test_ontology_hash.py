@@ -62,6 +62,7 @@ def test_a_hashed_field_at_its_default_hashes_as_the_term_without_it() -> None:
         {"code_refs_hidden": 0},
         {"attributes": []},
         {"entity": None},
+        {"parent_type": ""},
     ):
         assert term_sha256({**bare, **default}) == term_sha256(bare), default
         assert term_sha256({**bare, **{k: "set" for k in default}}) != term_sha256(bare)
@@ -77,6 +78,7 @@ def test_order_authors_and_times_change_no_digest_and_content_does() -> None:
         {"aliases": ["client_of"]},
         {"code_refs_hidden": 1},
         {"attributes": [{"name": "tier", "type": "keyword"}]},
+        {"parent_type": "service"},
     ):
         assert term_sha256({**TERM, **change}) != term_sha256(TERM), change
 

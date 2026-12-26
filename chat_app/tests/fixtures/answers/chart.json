@@ -1,0 +1,87 @@
+{
+  "object": "loom.chart",
+  "id": "run-chart",
+  "choices": [],
+  "chart": {
+    "title": "Escalations per month",
+    "mark": "bar",
+    "x": "month",
+    "y": "count",
+    "color": null,
+    "receipt": "sha256:5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e/80",
+    "points": 12,
+    "lower_bound": false,
+    "spec": {
+      "$schema": "https://vega.github.io/schema/vega-lite/v5.json",
+      "title": "Escalations per month",
+      "data": {
+        "values": [
+          {
+            "x": "2026-01",
+            "y": 12
+          },
+          {
+            "x": "2026-02",
+            "y": 7
+          },
+          {
+            "x": "2026-03",
+            "y": 15
+          },
+          {
+            "x": "2026-04",
+            "y": 9
+          },
+          {
+            "x": "2026-05",
+            "y": 11
+          },
+          {
+            "x": "2026-06",
+            "y": 18
+          },
+          {
+            "x": "2026-07",
+            "y": 6
+          },
+          {
+            "x": "2026-08",
+            "y": 14
+          },
+          {
+            "x": "2026-09",
+            "y": 10
+          },
+          {
+            "x": "2026-10",
+            "y": 13
+          },
+          {
+            "x": "2026-11",
+            "y": 8
+          },
+          {
+            "x": "2026-12",
+            "y": 16
+          }
+        ]
+      },
+      "mark": {
+        "type": "bar"
+      },
+      "encoding": {
+        "x": {
+          "field": "x",
+          "type": "ordinal",
+          "sort": null,
+          "title": "month"
+        },
+        "y": {
+          "field": "y",
+          "type": "quantitative",
+          "title": "count"
+        }
+      }
+    }
+  }
+}

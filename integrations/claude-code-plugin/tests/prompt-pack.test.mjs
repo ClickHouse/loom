@@ -39,6 +39,23 @@ import {
 } from "../lib/prompt-pack.mjs";
 import { TEST_QUERY } from "../lib/pointers-status.mjs";
 
+test("compact code planning leaves memory recall independent for a fenced prompt", () => {
+  const before = process.env.LOOM_PROMPT_PLAN;
+  try {
+    process.env.LOOM_PROMPT_PLAN = "compact";
+    const prompt = "Fix this function in the repo\n```py\nassert func() == 3\n```";
+    assert.equal(codeLookup(prompt, "", { compact: true }), null);
+    assert.equal(shouldRecall(prompt, false), true);
+    const report = "Fix a bug causing unhandled errors inside the checkout class at regular intervals";
+    // The memory-only hooks ask the classifier without opting into the code planner.
+    assert.equal(pickAsked(codeLookup(report, ""), ""), true);
+    assert.equal(pickAsked(codeLookup(report, "", { compact: true }), ""), false);
+  } finally {
+    if (before === undefined) delete process.env.LOOM_PROMPT_PLAN;
+    else process.env.LOOM_PROMPT_PLAN = before;
+  }
+});
+
 // What the hook's rule shares with the index, checked against the server by
 // tests/unit/test_plugin_code_query_contract.py.
 const INTENT = JSON.parse(readFileSync(new URL("./fixtures/search-intent.json", import.meta.url), "utf8"));
@@ -65,6 +82,36 @@ test("shouldAsk skips short prompts and slash commands", () => {
   assert.equal(shouldAsk("yes"), false);
   assert.equal(shouldAsk("/compact"), false);
   assert.equal(shouldAsk("where do we retry s3 uploads"), true);
+});
+
+test("only a whole continuation skips the code lookup, leaving recall independent", () => {
+  for (const prompt of [
+    "Please continue.",
+    "  YES,  please proceed! ",
+    "Okay, keep going.",
+    "Go ahead, please.",
+    "Please resume the same task.",
+    "Continue where you left off.",
+    "Please continue with the same task and let me know when done.",
+  ]) {
+    assert.equal(shouldRecall(prompt, false), true, prompt);
+    assert.equal(codeLookup(prompt, ""), null, prompt);
+    assert.equal(pickAsked(codeLookup(prompt, ""), ""), false, prompt);
+  }
+  const explicit = "Please continue. Reply with the names of the parser files.";
+  assert.equal(searchQuery(explicit), "Please continue.");
+  assert.equal(codeLookup(explicit, "")?.op, "code.search");
+  for (const prompt of [
+    "Please continue fixing the parser code.",
+    "Please continue. Recheck the tests.",
+    "Keep going and verify the implementation again.",
+    "Please continue with the same task and check parser.py.",
+    "Continue where you left off. Read src/app.py:12 again.",
+    'Find the string "Please continue." in the code.',
+    "Please continue.\n\nWhich files handle timeouts?",
+  ]) {
+    for (const compact of [false, true]) assert.equal(codeLookup(prompt, "", { compact })?.op, "code.search", prompt);
+  }
 });
 
 test("accept follows the index's own abstain and risk label, or a named confidence", () => {
@@ -1232,4 +1279,50 @@ test("historyQuery drops every cue phrase and keeps the topic", () => {
   // A prompt without a cue is its search query; one of cue phrases alone has no search words.
   assert.equal(historyQuery("why does this test fail"), searchQuery("why does this test fail"));
   assert.equal(historyQuery("why did we, last time?"), "");
+});
+
+test("compact overlap only changes close, independent hybrid candidates on the verified commit", () => {
+  const first = { path: "a.cpp", kind: "function", symbol: "computeCost", start_line: 10, end_line: 13, score: 1 };
+  const next = { path: "b.cpp", kind: "function", symbol: "assess", start_line: 5, end_line: 7, score: 0.98 };
+  const spans = new Map([["a.cpp", new Set([9, 10, 11, 14])]]);
+  const overlap = { spans, commit: "indexed" };
+  const answer = { results: [first, next], retrieval_risk: "low", route: "hybrid", as_of: { commit: "indexed" } };
+  const pick = (extra = {}, prompt = "Which functions compute the order total?", options = {}) =>
+    pointerBlock({ query: prompt }, { ...answer, ...extra }, prompt, { topK: 1, overlap, ...options }).pointers;
+  assert.deepEqual(pick(), [next]);
+  assert.deepEqual(pick({}, undefined, { overlap: undefined }), [first]);
+  assert.deepEqual(pick({}, "Does computeCost use the order discount?"), [first]);
+  assert.deepEqual(pick({}, "Which functions in a.cpp compute the total?"), [first]);
+  const short = { ...first, symbol: "f" };
+  assert.deepEqual(pick({ results: [short, next] }, "How does f get the order total?"), [short]);
+  assert.deepEqual(pick({ results: [first] }), [first]);
+  for (const extra of [
+    { route: "symbol_exact" },
+    { pick_confidence: "high" },
+    { partial: true },
+    { epistemic: "partial" },
+    { as_of: undefined },
+    { as_of: { commit: "other" } },
+    { as_of: { commit: "indexed", stale: true } },
+    { as_of: { commit: "indexed", memo_commit: "other" } },
+    { as_of: { commit: "indexed", page_stale: true } },
+  ])
+    assert.deepEqual(pick(extra), [first]);
+  for (const extra of [
+    { score: 0.97 },
+    { score: 0 },
+    { score: undefined },
+    { start_line: 0 },
+    { end_line: 0 },
+    { kind: "file_header" },
+    { path: "a.cpp", start_line: 10, end_line: 11 },
+    { path: "test/foo.py" },
+  ])
+    assert.deepEqual(pick({ results: [first, { ...next, ...extra }] }), [first]);
+  for (const extra of [{ abstain: true }, { retrieval_risk: "medium" }, { pick_confidence: "low" }])
+    assert.deepEqual(pick(extra), []);
+  spans.set("b.cpp", new Set([5, 6, 7]));
+  assert.deepEqual(pick(), [first]);
+  spans.clear();
+  assert.deepEqual(pick(), [first]);
 });

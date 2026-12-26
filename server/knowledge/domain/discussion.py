@@ -49,8 +49,10 @@ AUTHOR_KINDS: tuple[AuthorKind, ...] = get_args(AuthorKind)
 # The prefixes of a speaker key, each a kind a person hash takes.
 SpeakerKeyKind = Literal["email", "slack_id", "name", "uid"]
 # The source kinds whose map builders set `Participant.store_kind`: a participant's store
-# id under one of them is an upstream author id, keyed `uid:<kind>:<id>`.
-UID_KINDS: tuple[str, ...] = ("slack", "github", "linear", "notion")
+# id under one of them is an upstream author id, keyed `uid:<kind>:<id>`. It is a chat
+# member id under the chat kind, and a user id under the others (USER_ID_KINDS).
+USER_ID_KINDS: tuple[str, ...] = ("github", "linear", "notion")
+UID_KINDS: tuple[str, ...] = ("slack", *USER_ID_KINDS)
 MAX_HIT_TURNS = 20  # not a setting: wire contract, the cited turns one hit may list
 # The author a hit names for a passage with no speaker label.
 UNKNOWN_AUTHOR = "unknown"
@@ -82,6 +84,10 @@ class Participant:
     # The participant's person identity: the sorted person keys (`keyed_hash.person_key`)
     # of its own verified identifiers; () when none is known.
     person_keys: tuple[str, ...] = ()
+    # The composer's word that the upstream attests `email` (an email a workspace's member
+    # directory says its member confirmed, an account the store authenticated), never what
+    # a profile, a file or a header claims: only such an email keys the participant.
+    email_verified: bool = False
 
     @property
     def upstream_id(self) -> str:
@@ -538,6 +544,7 @@ __all__ = [
     "TURNS_PAGE",
     "TURN_MAPPED_DOC_SQL",
     "UID_KINDS",
+    "USER_ID_KINDS",
     "AuthorKind",
     "CitedSpan",
     "DiscussionItem",

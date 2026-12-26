@@ -22,6 +22,7 @@ import ast
 import asyncio
 import contextvars
 import inspect
+import math
 from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -38,7 +39,7 @@ from server.code.api.models_repos import CodeReposInput
 from server.code.app import index_status
 from server.code.app import repos as listing
 from server.code.domain.index import repos as code_repos
-from server.core import ttl_cache
+from server.core import cut_deadline, pg, ttl_cache
 from server.insights.api.models_mentor import MentorBriefInput, MentorBriefOutput
 from server.insights.app import mentor as m
 from server.insights.app import mentor_brief as handler
@@ -72,6 +73,7 @@ _AGENT_READ = [
     tm.M_EVERY_AGENT_READS,
     tm.M_FIRST,
     tm.M_OUT,
+    tm.M_LATE_DUP,
     tm.M_RELY,
     tm.M_MISS,
     tm.M_HOT,
@@ -760,7 +762,7 @@ def test_a_tokens_entry_ends_when_the_agents_read_is_dropped_so_a_hint_is_said_o
     codes = [h.code for h in mine.hints]
     assert len(codes) == 2
     # The cap drops the agent's read while the token's entry is kept.
-    assert m._reads.pop((ORG, NS, AGENT, m.WINDOW_SECONDS_DEFAULT)) is not None
+    assert m._reads.pop((ORG, NS, AGENT, m.WINDOW_SECONDS_DEFAULT, ())) is not None
     assert m.cached_profile(ORG, NS, AGENT, auth=TOKEN_A) is None
     assert _call(TOKEN_A, "s0") is None
     # Another token's read is a new read of the agent; the first token's entry is then
@@ -824,8 +826,9 @@ def test_the_agents_read_runs_outside_the_callers_context(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every token of the agent is told from the agent's read: its statements carry
-    their own tag, the org's quota key and no caller's deadline. The token's own
-    statements stay the caller's."""
+    their own tag, the org's quota key and no caller's statement timeout. The token's part
+    runs on past the caller that started it, so its statements carry their own tag; they
+    keep that caller's quota key and statement timeout."""
     from server.core import ch as ch_mod
 
     ch = world.store(_CALLS)
@@ -855,7 +858,41 @@ def test_the_agents_read_runs_outside_the_callers_context(
     assert asyncio.run(pack()) == "context.pack req-1"
     assert ch.statements() == [*_AGENT_READ, *_TOKEN_ENTRY]
     assert set(seen[:-2]) == {("insights.mentor_read", f"{ORG}:", 0.0)}
-    assert set(seen[-2:]) == {("context.pack req-1", f"{ORG}:{SUBJECT_A}", 0.5)}
+    assert set(seen[-2:]) == {("insights.mentor_profile", f"{ORG}:{SUBJECT_A}", 0.5)}
+
+
+def test_the_tokens_part_runs_as_background_work(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token's part keeps none of its caller's best-effort deadline or cut, and waits
+    for a Postgres connection as background work does."""
+    from server.core import ch as ch_mod
+
+    ch = world.store(_CALLS)
+    seen: list[tuple[float, float, float, float]] = []
+    for name in ("query_all", "query_one"):
+        sent = getattr(ch, name)
+
+        async def noted(sql: str, params: Any = None, _sent: Any = sent) -> Any:
+            timeouts = (ch_mod.class_timeout_s("read"), pg.acquire_wait_s())
+            seen.append((*timeouts, cut_deadline.left_s(), cut_deadline.fixed_at()))
+            return await _sent(sql, params)
+
+        monkeypatch.setattr(ch, name, noted)
+
+    async def pack() -> None:
+        pg.answer_request()
+        past = ch_mod.BestEffortClaim(
+            ch_mod.BestEffortSlots(limit=1), asyncio.Semaphore(1), deadline=1.0
+        )
+        cut = asyncio.get_running_loop().time() - 1
+        with ch_mod.best_effort(past), cut_deadline.cut_at(cut):
+            await m.mentor_profile(ORG, NS, AGENT, auth=TOKEN_A)
+
+    asyncio.run(pack())
+    assert ch.statements() == [*_AGENT_READ, *_TOKEN_ENTRY]
+    background = (float(settings.ch_timeout_read_s), settings.pg_statement_timeout_ms / 1000)
+    assert set(seen[-2:]) == {(*background, math.inf, math.inf)}
 
 
 def test_the_handshake_line_and_a_background_read_are_for_the_token_handed_in(

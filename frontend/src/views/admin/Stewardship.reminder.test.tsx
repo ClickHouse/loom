@@ -11,6 +11,7 @@ import type { Inbox } from "../../api/tasks";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
+import { phoneLayout } from "../../test/phone";
 import { StewardshipPanel } from "./Stewardship";
 
 // The register below the line: an empty namespace, read once.
@@ -138,7 +139,7 @@ async function open(
     });
   });
   const view = render(<StewardshipPanel />);
-  await screen.findByText("No stewards yet", undefined, WAIT);
+  await screen.findByText("No review owners yet", undefined, WAIT);
   await settle();
   return view;
 }
@@ -239,6 +240,36 @@ describe("the Stewardship tab's weekly reminder", () => {
     await settle();
     expect(registered()).toHaveLength(0);
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("keeps focus on the reminder control across layout changes", async () => {
+    const resize = phoneLayout(false);
+    await open({ reminder_inbox: "ops" });
+    turnOff()?.focus();
+    expect(turnOff()).toHaveFocus();
+    for (const phone of [true, false]) {
+      await resize(phone);
+      expect(turnOff()).toBeVisible();
+      expect(turnOff()).toHaveFocus();
+    }
+  });
+
+  it("keeps the reminder status in view and opens setup on request on a phone", async () => {
+    phoneLayout();
+    try {
+      await open({ reminder_inbox: "" }, []);
+      const reminder = screen.getByText("Weekly reminder: Off");
+      expect(reminder).toBeVisible();
+      const setup = reminder.closest("details");
+      expect(setup).toBeInTheDocument();
+      expect(setup).not.toHaveAttribute("open");
+      expect(screen.getByText("This namespace owns no inbox.")).not.toBeVisible();
+      await userEvent.click(reminder);
+      expect(setup).toHaveAttribute("open");
+      expect(screen.getByRole("button", { name: "Register an inbox on the Tasks page" })).toBeVisible();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   // Fails when a namespace without an inbox offers an empty selector, or no way to register one.
@@ -346,14 +377,14 @@ describe("the Stewardship tab's weekly reminder", () => {
     expect(screen.queryByText(/Weekly reminder/)).toBeNull();
     expect(screen.queryByText(WHO_SEES)).toBeNull();
     // The register under it is drawn as before.
-    expect(screen.getByText(/Fallback steward/)).toBeInTheDocument();
+    expect(screen.getByText(/Backup owner/)).toBeInTheDocument();
   });
 
   // Fails when a failed read of the setting hides the register, or cannot be retried.
   it("a failed read of the setting says so with Retry and leaves the register", async () => {
     await open(null);
     expect(screen.getByText("The reminder setting could not be read.")).toBeInTheDocument();
-    expect(screen.getByText(/Fallback steward/)).toBeInTheDocument();
+    expect(screen.getByText(/Backup owner/)).toBeInTheDocument();
     stored = { ...base, reminder_inbox: "ops" };
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await settle();
@@ -371,6 +402,19 @@ describe("the Stewardship tab's weekly reminder", () => {
     await userEvent.click(screen.getByRole("button", { name: "Retry" }));
     await settle();
     expect(selector()).toHaveTextContent("ops");
+  });
+
+  it("keeps a refused reminder save focused on a phone", async () => {
+    phoneLayout();
+    await open();
+    await userEvent.click(screen.getByText("Weekly reminder: Off"));
+    await pick("ops");
+    register = () => answer({ detail: "reminder_inbox: ops is not an inbox of team" }, 422);
+    const button = save();
+    await userEvent.click(button);
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(button).toHaveFocus();
+    expect(button).toBeEnabled();
   });
 
   // Fails when a refused save shows the picked inbox as stored, hides the server's words,

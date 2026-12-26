@@ -1,0 +1,60 @@
+{
+  "namespace": "people",
+  "kind": "member",
+  "spec": {
+    "key_pattern": "[A-Za-z0-9-]{2,40}",
+    "names": ["name"],
+    "match_keys": [{ "name": "email", "contact": true }],
+    "person": true
+  },
+  "records": [
+    {
+      "origin": "stream:chat",
+      "key": "U01ADA",
+      "names": ["Ada Ruiz"],
+      "match_values": { "email": ["ada@example.com", "ada.ruiz@example.org"] }
+    },
+    {
+      "origin": "stream:chat",
+      "key": "U02NAMES",
+      "names": ["Ada Ruiz"]
+    },
+    {
+      "origin": "catalog:staff/list",
+      "key": "U03BEA",
+      "names": ["Bea Ode"],
+      "match_values": { "email": ["bea@example.com"] }
+    },
+    {
+      "origin": "stream:tracker",
+      "key": "a0000001-aaaa-4aaa-8aaa-000000000001",
+      "names": ["Ada Ruiz"],
+      "match_values": { "email": ["ada@example.com"] }
+    },
+    {
+      "origin": "stream:tracker",
+      "key": "a0000002-aaaa-4aaa-8aaa-000000000002",
+      "names": ["Ada Ruiz"]
+    }
+  ],
+  "chat_members": [
+    { "store_id": "U01ADA", "name": "Ada Ruiz", "email": "ada@example.com", "email_verified": true },
+    { "store_id": "U02NAMES", "name": "Ada Ruiz", "email": "", "email_verified": false },
+    { "store_id": "U03BEA", "name": "Bea Ode", "email": "", "email_verified": false },
+    { "store_id": "U04CY", "name": "Cy Lee", "email": "ada@example.com", "email_verified": false }
+  ],
+  "tracker_authors": [
+    { "store_id": "a0000001-aaaa-4aaa-8aaa-000000000001", "name": "Ada Ruiz" },
+    { "store_id": "a0000002-aaaa-4aaa-8aaa-000000000002", "name": "Ada Ruiz" }
+  ],
+  "meeting_participants": [
+    {
+      "name": "Ada Ruiz",
+      "email": "ada@example.com",
+      "store_id": "meeting-user-1",
+      "email_verified": true
+    },
+    { "name": "Bea Ode", "email": "bea@example.com", "store_id": "", "email_verified": false },
+    { "name": "Cy Lee", "email": "", "store_id": "", "email_verified": false }
+  ]
+}

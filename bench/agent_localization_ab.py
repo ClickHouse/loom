@@ -86,17 +86,22 @@ def gold_files(patch: str) -> list[str]:
 
 
 def answer_files(text: str) -> list[str]:
-    for line in reversed(text.strip().splitlines()):
-        m = re.search(r"\[.*\]", line)
-        if not m:
+    """The first three paths in the reply's last JSON string list, in rank order."""
+    decoder = json.JSONDecoder()
+    files: list[str] = []
+    end = 0
+    for match in re.finditer(r"[\[{]", text):
+        # Consume whole values so brackets in a path and lists nested in
+        # an evidence object cannot start a separate answer.
+        if match.start() < end:
             continue
         try:
-            got = json.loads(m.group(0))
+            got, end = decoder.raw_decode(text, match.start())
         except ValueError:
             continue
-        if isinstance(got, list):
-            return [str(p).lstrip("./") for p in got][:3]
-    return []
+        if isinstance(got, list) and all(isinstance(p, str) for p in got):
+            files = [p.lstrip("./") for p in got[:3]]
+    return files
 
 
 def answer_callers(text: str) -> list[str]:
@@ -143,7 +148,12 @@ def run_arm(
     namespace: str,
     prompt: str = PROMPT,
     answer: tuple[str, Any] = ("files", answer_files),
+    navigation: bool = False,
 ) -> dict[str, Any]:
+    if navigation:
+        from bench.navigation_receipts import measure, pin
+
+        revision = pin(cwd)
     note = TOOLS_NOTE.format(org=args.org, namespace=namespace) if arm == "with" else ""
     cmd = [
         "claude",
@@ -168,6 +178,7 @@ def run_arm(
     ]
     allowed = list(BUILTIN)
     env = dict(os.environ)
+    cfg = None
     if arm == "with":
         token = Path(args.token_file).read_text().strip()
         config = {
@@ -179,8 +190,9 @@ def run_arm(
                 }
             }
         }
-        cfg = Path(tempfile.mkstemp(suffix=".json")[1])
-        cfg.write_text(json.dumps(config))
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as output:
+            cfg = Path(output.name)
+            json.dump(config, output)
         cmd += ["--mcp-config", str(cfg), "--strict-mcp-config"]
         # Tool search loads the deferred MCP definitions in a stock session.
         allowed += ["ToolSearch", "mcp__loom"]
@@ -196,27 +208,53 @@ def run_arm(
     # The tool flags take several values, so the prompt goes on stdin.
     cmd += ["--allowedTools", ",".join(allowed)]
     t0 = time.monotonic()
-    proc = subprocess.run(
-        cmd,
-        cwd=cwd,
-        input=prompt.format(tools_note=note, issue=issue) + run_tag(args),
-        capture_output=True,
-        text=True,
-        timeout=args.timeout_s,
-        check=False,
-        env=env,
-    )
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd,
+            input=prompt.format(tools_note=note, issue=issue) + run_tag(args),
+            capture_output=True,
+            text=True,
+            timeout=args.timeout_s,
+            check=False,
+            env=env,
+        )
+    except subprocess.TimeoutExpired as exc:
+        partial = exc.stdout or ""
+        if isinstance(partial, bytes):
+            partial = partial.decode(errors="replace")
+        result, tools, _ = stream_trace(partial)
+        return {
+            "arm": arm,
+            "error": "timeout",
+            "tool_calls": tools,
+            "incomplete_tool_log": True,
+            "wall_s": round(time.monotonic() - t0, 1),
+            "cost_usd": result.get("total_cost_usd"),
+        }
+    finally:
+        if cfg is not None:
+            cfg.unlink(missing_ok=True)
     wall = time.monotonic() - t0
     out, tools, steps = stream_trace(proc.stdout)
     if not out:
-        return {"arm": arm, "error": (proc.stderr or proc.stdout)[-500:], "wall_s": round(wall, 1)}
+        return {
+            "arm": arm,
+            "error": (proc.stderr or proc.stdout)[-500:] or "missing result",
+            "tool_calls": tools,
+            "wall_s": round(wall, 1),
+        }
     usage = out.get("usage") or {}
     fresh = int(usage.get("input_tokens") or 0)
     cache_write = int(usage.get("cache_creation_input_tokens") or 0)
     cache_read = int(usage.get("cache_read_input_tokens") or 0)
     return {
         "arm": arm,
-        "error": "" if not out.get("is_error") else str(out.get("result"))[:500],
+        "error": str(out.get("result") or "client error")[:500]
+        if out.get("is_error")
+        else f"client exit {proc.returncode}"
+        if proc.returncode
+        else "",
         answer[0]: answer[1](str(out.get("result") or "")),
         # the reply itself, for a judge to grade against a reference answer
         "answer_text": str(out.get("result") or "")[:20000],
@@ -224,12 +262,18 @@ def run_arm(
         "tool_calls": tools,
         "loom_calls": sum(n for name, n in tools.items() if name.startswith("mcp__loom")),
         "steps": steps,
+        **(
+            {"navigation": measure(proc.stdout, cwd, revision, namespace, args.code_repo)}
+            if navigation
+            else {}
+        ),
+        "incomplete_tool_log": bool(out.get("incomplete_tool_log")),
         "input_tokens": fresh + cache_write + cache_read,
         "input_fresh": fresh,
         "input_cache_write": cache_write,
         "input_cache_read": cache_read,
         "output_tokens": int(usage.get("output_tokens") or 0),
-        "cost_usd": float(out.get("total_cost_usd") or 0.0),
+        "cost_usd": out.get("total_cost_usd"),
         "wall_s": round(wall, 1),
     }
 
@@ -255,14 +299,28 @@ def stream_trace(stdout: str) -> tuple[dict[str, Any], dict[str, int], list[dict
     tools: dict[str, int] = {}
     steps: list[dict[str, Any]] = []
     pending: dict[str, dict[str, Any]] = {}
+    seen: set[str] = set()
+    incomplete = False
     for line in stdout.splitlines():
         try:
             event = json.loads(line)
         except ValueError:
+            incomplete |= bool(line.strip())
+            continue
+        if not isinstance(event, dict):
+            incomplete = True
             continue
         kind = event.get("type")
+        if not isinstance(kind, str) or not kind:
+            incomplete = True
+            continue
+        if result and kind in ("result", "user", "assistant"):
+            incomplete = True
         if kind == "assistant":
-            message = event.get("message") or {}
+            message = event.get("message")
+            if not isinstance(message, dict) or not isinstance(message.get("content"), list):
+                incomplete = True
+                continue
             usage = message.get("usage") or {}
             step: dict[str, Any] = {
                 "context": sum(
@@ -276,22 +334,57 @@ def stream_trace(stdout: str) -> tuple[dict[str, Any], dict[str, int], list[dict
                 "calls": [],
             }
             for block in message.get("content") or []:
+                if (
+                    not isinstance(block, dict)
+                    or not isinstance(block.get("type"), str)
+                    or not block["type"]
+                    or (
+                        block.get("type") == "tool_use"
+                        and (not isinstance(block.get("name"), str) or not block["name"].strip())
+                    )
+                ):
+                    incomplete = True
+                    continue
                 if block.get("type") == "text" and block.get("text"):
                     step["text"] = str(block["text"])[:300]
                 if block.get("type") == "tool_use":
                     tools[block["name"]] = tools.get(block["name"], 0) + 1
                     call = {"tool": block["name"], "input": json.dumps(block.get("input"))[:160]}
+                    if (
+                        not isinstance(block.get("id"), str)
+                        or not block["id"]
+                        or block["id"] in seen
+                    ):
+                        incomplete = True
+                    seen.add(str(block.get("id")))
                     pending[str(block.get("id"))] = call
                     step["calls"].append(call)
             steps.append(step)
         elif kind == "user":
-            for block in (event.get("message") or {}).get("content") or []:
+            message = event.get("message")
+            if not isinstance(message, dict) or not isinstance(message.get("content"), (str, list)):
+                incomplete = True
+                continue
+            content = message["content"]
+            for block in content if isinstance(content, list) else []:
+                if (
+                    not isinstance(block, dict)
+                    or not isinstance(block.get("type"), str)
+                    or not block["type"]
+                ):
+                    incomplete = True
+                    continue
                 if block.get("type") == "tool_result":
-                    call = pending.pop(str(block.get("tool_use_id")), None)
-                    if call is not None:
-                        call["result_tokens"] = len(json.dumps(block.get("content"))) // 4
+                    key = block.get("tool_use_id")
+                    matched = pending.pop(key, None) if isinstance(key, str) else None
+                    if matched is None:
+                        incomplete = True
+                    else:
+                        matched["result_tokens"] = len(json.dumps(block.get("content"))) // 4
         elif kind == "result":
             result = event
+    if result and (incomplete or pending or not steps):
+        result["incomplete_tool_log"] = True
     return result, tools, steps
 
 
@@ -346,6 +439,29 @@ def score_callers(row: dict[str, Any], gold: list[str]) -> dict[str, Any]:
     return row
 
 
+def delegation_audit(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Count requests even on error rows. Tool use alone cannot establish execution or billing."""
+    arms: dict[str, dict[str, int]] = {}
+    for row in rows:
+        counts = arms.setdefault(
+            row["arm"], {"sessions": 0, "flagged": 0, "calls": 0, "unknown": 0}
+        )
+        counts["sessions"] += 1
+        tools = row.get("tool_calls")
+        if not isinstance(tools, dict) or any(
+            type(count) is not int or count < 0 for count in tools.values()
+        ):
+            counts["unknown"] += 1
+            continue
+        calls = tools.get("Agent", 0) + tools.get("Task", 0)
+        counts["calls"] += calls
+        counts["flagged"] += int(calls > 0)
+        if row.get("error") or row.get("incomplete_tool_log"):
+            counts["unknown"] += 1
+    verified = bool(arms) and all(not (c["calls"] or c["unknown"]) for c in arms.values())
+    return {"verified": verified, "arms": arms}
+
+
 def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for arm in ("without", "with"):
@@ -386,7 +502,9 @@ def summarize(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "input_tokens_mean": round(sum(r["input_tokens"] for r in rs) / n),
             "output_tokens_mean": round(sum(r["output_tokens"] for r in rs) / n),
             "turns_mean": round(sum(r["turns"] for r in rs) / n, 1),
-            "cost_usd_mean": round(sum(r["cost_usd"] for r in rs) / n, 4),
+            "cost_usd_mean": round(sum(r["cost_usd"] for r in rs) / n, 4)
+            if all(r.get("cost_usd") is not None for r in rs)
+            else None,
             "wall_s_mean": round(sum(r["wall_s"] for r in rs) / n, 1),
             "loom_calls_mean": round(sum(r.get("loom_calls", 0) for r in rs) / n, 1),
             "runs_calling_loom": sum(bool(r.get("loom_calls")) for r in rs),
@@ -503,6 +621,11 @@ def main() -> int:
         action="store_true",
         help="end each run's prompt with its own run id, as a real session's prompt is unique",
     )
+    ap.add_argument(
+        "--navigation",
+        action="store_true",
+        help="Check repeated native reads against the indexed source shown in each run.",
+    )
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     tasks = tasks_from_questions(args) if args.questions else tasks_from_swebench(args)
@@ -516,6 +639,7 @@ def main() -> int:
                     t["text"],
                     args,
                     t["namespace"],
+                    navigation=args.navigation,
                     prompt=t["prompt"],
                     answer=t.get("answer", ("files", answer_files)),
                 )
@@ -540,8 +664,14 @@ def main() -> int:
                         }
                     )
                 )
-    print(json.dumps(summarize(rows), indent=1))
-    return 0
+    audit = delegation_audit(rows)
+    report = {"delegation_audit": audit, **summarize(rows)}
+    if args.navigation:
+        from bench.navigation_receipts import summarize_navigation
+
+        report["navigation"] = summarize_navigation(rows)
+    print(json.dumps(report, indent=1))
+    return 0 if audit["verified"] else 1
 
 
 if __name__ == "__main__":

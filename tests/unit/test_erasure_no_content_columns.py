@@ -55,10 +55,14 @@ _REVIEWED: dict[str, dict[str, str]] = {
     },
     "loom.erasure_requests": {
         "scope_value": "the erasure ledger naming its own scope",
-        "detail": "a speaker saga's timestamps and counts",
+        "detail": "a speaker saga's timestamps and counts, the namespaces past its scope "
+        "where it erased or scrubbed a row (`reached`) and the steps that recorded the copies "
+        "they left (`outside_recorded`)",
     },
     "loom.speaker_erasure_items": {
-        "value": "a document address, a revision read, a decision key or turn hash prefixes"
+        "value": "a document address, a revision read, a decision key or turn hash prefixes, "
+        "a copy left outside the reach (its kind, basis, label set id, org-salted run hashes "
+        "and version) and a previewed decision's org-salted hashes of its quotes (`quotes`)"
     },
     "loom.erasure_reversals": {"scope_value": "the reversal ledger naming its own scope"},
     "loom.oauth_signin_state": {
@@ -67,6 +71,10 @@ _REVIEWED: dict[str, dict[str, str]] = {
     "loom.policy_decisions": {"detail": "rule ids and error codes, no memory text"},
     "loom.qa_link_candidates": {"bm25_body": "titles of the public tracker record"},
     "loom.revoked_tokens": {"reason": "why a token was revoked"},
+    "loom.stored_advice": {
+        "body": "context.pack's advice as JSON: counts, shares, flags and the server's own "
+        "codes and texts (`namespace_health._compute`, `mentor._compute`)"
+    },
     "loom.security_canaries": {
         "detail": "a status code and a bounded refusal code (`security_canary.detail`), or a "
         "fixed word for why a check did not run, naming a canary namespace found taken"

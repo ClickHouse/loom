@@ -5,13 +5,25 @@ the turn's share, and a document turn never calls the identity reader."""
 from __future__ import annotations
 
 import asyncio
+import json
+import logging
 import random
 from collections.abc import AsyncIterator
+from pathlib import Path
 from typing import Any, Literal
 
+import jsonschema
+import pytest
+from loom_source_worker import sync
 from loom_source_worker.budget import FEATURE
+from loom_source_worker.loom_client import LoomError
 from loom_source_worker.sync import (
+    EMAILS_PER_GROUP,
+    EMAILS_PER_USER,
     GROUPS_PER_PUT,
+    HELD_GROUPS_PER_GROUP,
+    HELD_GROUPS_PER_PUT,
+    IDENTITY_PUT_MIN_BYTES,
     IDENTITY_RESERVE_S,
     MEMBERS_PER_GROUP,
     USERS_PER_PUT,
@@ -28,8 +40,15 @@ from loom_source_worker.sync_types import (
     SourceReader,
     SyncDocument,
 )
-from turn_fakes import DIGEST
+from turn_fakes import DIGEST, closed
 from turn_fakes import Loom as DocumentLoom
+
+# `put_identities`' input as the server's model declares it, every object closed: a put
+# with a key the op does not take, or past one of its bounds, fails the turn's test.
+_WIRE = json.loads((Path(__file__).parent / "fixtures" / "worker_ops.json").read_text())
+_PUT = jsonschema.Draft202012Validator(
+    closed(_WIRE["knowledge.source.worker.put_identities"]["input"])
+)
 
 SOURCE = {
     "namespace": "team",
@@ -96,6 +115,7 @@ class IdentityLoom:
         return answer
 
     async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        _PUT.validate({"org": self.org, **arguments})  # with the org the client adds
         self.ops.append(("put_identities", arguments))
         return self._share(arguments, {"status": "ok"})
 
@@ -109,6 +129,9 @@ class IdentityLoom:
     async def put(self, arguments: dict[str, Any]) -> dict[str, Any]:
         raise AssertionError("an identity turn uploads no document")
 
+    async def put_batch(self, arguments: dict[str, Any], *, key: str) -> dict[str, Any]:
+        raise AssertionError("an identity turn uploads no document")
+
     async def commit(self, arguments: dict[str, Any]) -> dict[str, Any]:
         raise AssertionError("an identity turn ends with its last page")
 
@@ -118,6 +141,7 @@ class _NoDocuments:
     read that no document turn may call."""
 
     budgeted = True
+    absence_retires = True
 
     def __init__(self, directory: Directory) -> None:
         self.directory = directory
@@ -177,7 +201,13 @@ def _users(start: int, count: int) -> tuple[IdentityUser, ...]:
     )
 
 
-def _turn(loom: Any, backend: Any, clock: _Clock | None = None) -> Any:
+def _bytes(most: int | None) -> SyncLimits:
+    return SyncLimits(max_put_bytes=most)
+
+
+def _turn(
+    loom: Any, backend: Any, clock: _Clock | None = None, limits: SyncLimits | None = None
+) -> Any:
     clock = clock or _Clock()
     return asyncio.run(
         run_turn(
@@ -185,7 +215,7 @@ def _turn(loom: Any, backend: Any, clock: _Clock | None = None) -> Any:
             backend,
             readers=["people"],
             digests=[DIGEST],
-            limits=SyncLimits(),
+            limits=limits or SyncLimits(),
             now=clock.now,
             sleep=clock.sleep,
             rand=random.Random(7),
@@ -244,6 +274,219 @@ def test_a_member_longer_than_an_email_is_left_out() -> None:
     assert (group["members"], group["complete"]) == (["u0@example.com"], True)
 
 
+def test_a_directorys_addresses_deactivations_and_held_groups_are_sent() -> None:
+    long = "a" * 321 + "@example.com"
+    ana = IdentityUser(
+        "u0",
+        email="ana@example.com",
+        email_verified=True,
+        emails=("ana@old.example.com", "", long, "ana@old.example.com", "a.n@example.com"),
+        active=False,
+    )
+    eng = IdentityGroup(
+        "eng",
+        members=("ana@example.com",),
+        display_name="Engineering",
+        emails=("eng@example.com", "", long),
+        member_groups=("platform", "", "x" * 321, "platform", "infra"),
+    )
+    loom = IdentityLoom()
+    _turn(loom, Directory([IdentityPage(users=_users(1, 1) + (ana,), groups=(eng,))]))
+    last = loom.sent("put_identities")[-1]
+    # A user or group the reader gives none of these sends the row it always sent.
+    assert last["users"] == [
+        {"id": "u1", "name": "User 1", "email": "u1@example.com", "email_verified": True},
+        {
+            "id": "u0",
+            "name": "",
+            "email": "ana@example.com",
+            "email_verified": True,
+            "emails": ["ana@old.example.com", "a.n@example.com"],
+            "active": False,
+        },
+    ]
+    assert last["groups"] == [
+        {
+            "id": "eng",
+            "members": ["ana@example.com"],
+            "complete": True,
+            "display_name": "Engineering",
+            "emails": ["eng@example.com"],
+            "member_groups": ["platform", "infra"],
+        }
+    ]
+
+
+def test_a_users_and_a_groups_addresses_and_a_display_name_past_the_ops_bounds_are_cut() -> None:
+    many = tuple(f"a{n}@example.com" for n in range(EMAILS_PER_USER + 5))
+    user = IdentityUser("u0", email="u0@example.com", email_verified=True, emails=many)
+    group = IdentityGroup("eng", emails=many, display_name="E" * 300)
+    loom = IdentityLoom()
+    _turn(loom, Directory([IdentityPage(users=(user,), groups=(group,))]))
+    last = loom.sent("put_identities")[-1]
+    assert last["users"][0]["emails"] == list(many[:EMAILS_PER_USER])
+    assert last["groups"][0]["emails"] == list(many[:EMAILS_PER_GROUP])
+    assert last["groups"][0]["display_name"] == "E" * 256
+
+
+def test_a_put_carries_at_most_the_channels_bytes() -> None:
+    users = tuple(
+        IdentityUser(
+            f"u{n}",
+            email=f"u{n}@example.com",
+            email_verified=True,
+            emails=tuple(f"u{n}.{k}@example.com" for k in range(10)),
+        )
+        for n in range(100)
+    )
+    groups = tuple(
+        IdentityGroup(f"g{n}", members=tuple(f"u{k}@example.com" for k in range(100)))
+        for n in range(20)
+    )
+    loom = IdentityLoom()
+    _turn(
+        loom,
+        Directory([IdentityPage(users=users, groups=groups)]),
+        limits=_bytes(IDENTITY_PUT_MIN_BYTES),
+    )
+    puts = loom.sent("put_identities")
+    assert len(puts) > 2 and all(len(json.dumps(p)) <= IDENTITY_PUT_MIN_BYTES for p in puts)
+    assert [u["id"] for p in puts for u in p["users"]] == [u.id for u in users]
+    assert [len(g["members"]) for p in puts for g in p["groups"]] == [100] * 20
+    assert puts[-1]["complete"]
+
+
+def test_without_a_channel_bound_a_put_carries_at_most_the_identity_bytes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sync, "IDENTITY_PUT_BYTES", IDENTITY_PUT_MIN_BYTES)
+    groups = tuple(
+        IdentityGroup(f"g{n}", member_groups=tuple(f"h{k}" for k in range(300))) for n in range(30)
+    )
+    loom = IdentityLoom()
+    _turn(loom, Directory([IdentityPage(groups=groups)]), limits=_bytes(None))
+    puts = loom.sent("put_identities")
+    assert len(puts) > 2 and all(len(json.dumps(p)) <= IDENTITY_PUT_MIN_BYTES for p in puts)
+    assert [len(g["member_groups"]) for p in puts for g in p["groups"]] == [300] * 30
+
+
+def test_a_row_too_long_for_a_put_alone_is_narrowed() -> None:
+    # JSON writes each of these characters as 6 bytes, so each address is over 1.6 KiB.
+    long = tuple(f"{'é' * 280}.{k}@example.com" for k in range(30))
+    user = IdentityUser("u0", email="u0@example.com", email_verified=True, emails=long)
+    group = IdentityGroup(
+        "eng",
+        members=long,
+        display_name="Engineering",
+        emails=long[:2],
+        member_groups=("platform",),
+    )
+    loom = IdentityLoom()
+    report = _turn(
+        loom,
+        Directory([IdentityPage(users=(user,), groups=(group,))]),
+        limits=_bytes(IDENTITY_PUT_MIN_BYTES),
+    )
+    last = loom.sent("put_identities")[-1]
+    # Only narrower: no other address, and a group without its own addresses that admits
+    # nobody.
+    assert last["users"] == [
+        {"id": "u0", "name": "", "email": "u0@example.com", "email_verified": True}
+    ]
+    assert last["groups"] == [
+        {"id": "eng", "members": [], "complete": False, "display_name": "Engineering"}
+    ]
+    assert (last["complete"], report.counts) == (True, {"users": 1, "groups": 1})
+
+
+def test_a_group_holding_more_groups_than_one_carries_is_sent_incomplete() -> None:
+    held = tuple(f"g{n}" for n in range(HELD_GROUPS_PER_GROUP + 1))
+    big = IdentityGroup(
+        "big", members=("u0@example.com",), emails=("big@example.com",), member_groups=held
+    )
+    loom = IdentityLoom()
+    _turn(loom, Directory([IdentityPage(groups=(big,))]))
+    (group,) = loom.sent("put_identities")[-1]["groups"]
+    # It admits nobody, as a group past one row's members does; its addresses still go.
+    assert group == {
+        "id": "big",
+        "members": [],
+        "complete": False,
+        "emails": ["big@example.com"],
+    }
+
+
+def test_a_put_carries_at_most_the_ops_held_groups_in_all() -> None:
+    per = HELD_GROUPS_PER_PUT // HELD_GROUPS_PER_GROUP
+    held = tuple(f"h{n}" for n in range(HELD_GROUPS_PER_GROUP))
+    groups = tuple(IdentityGroup(f"g{n}", member_groups=held) for n in range(per + 1))
+    loom = IdentityLoom()
+    _turn(loom, Directory([IdentityPage(groups=groups)]))
+    puts = loom.sent("put_identities")
+    assert [len(p["groups"]) for p in puts] == [per, 1]
+    assert all(
+        sum(len(g["member_groups"]) for g in p["groups"]) <= HELD_GROUPS_PER_PUT for p in puts
+    )
+
+
+def _longest(row: str, field: str) -> int:
+    """The longest `field` of the op's `row` (`IdentityUser`, `IdentityGroup`)."""
+    defs = _WIRE["knowledge.source.worker.put_identities"]["input"]["$defs"]
+    longest: int = defs[f"KnowledgeSourceWorker{row}"]["properties"][field]["maxLength"]
+    return longest
+
+
+def test_the_longest_rows_fit_the_shortest_put_a_turn_runs_with() -> None:
+    # JSON writes this character longest: a 12-byte surrogate pair.
+    wide = "\U0010ffff"
+    addresses = tuple(wide * 300 + str(k) for k in range(60))
+    user = IdentityUser(
+        wide * _longest("IdentityUser", "id"),
+        name=wide * _longest("IdentityUser", "name"),
+        email=wide * _longest("IdentityUser", "email"),
+        email_verified=True,
+        active=False,
+        emails=addresses,
+    )
+    group = IdentityGroup(
+        wide * _longest("IdentityGroup", "id"),
+        members=addresses,
+        display_name=wide * _longest("IdentityGroup", "display_name"),
+        emails=addresses,
+        member_groups=addresses,
+    )
+    loom = IdentityLoom()
+    report = _turn(
+        loom,
+        Directory([IdentityPage(users=(user,), groups=(group,))]),
+        limits=_bytes(IDENTITY_PUT_MIN_BYTES),
+    )
+    puts = loom.sent("put_identities")
+    assert (puts[-1]["complete"], report.counts) == (True, {"users": 1, "groups": 1})
+    sent = [row for p in puts for row in (*p["users"], *p["groups"])]
+    # Each fits the room a put leaves beside its frame, whatever the frame's length.
+    room = IDENTITY_PUT_MIN_BYTES - sync._IDENTITY_FRAME_BYTES
+    assert all(len(json.dumps(row)) + 2 <= room for row in sent)
+    assert [sorted(row) for row in sent] == [
+        ["active", "email", "email_verified", "id", "name"],
+        ["complete", "display_name", "id", "members"],
+    ]
+
+
+@pytest.mark.parametrize("most", [0, 1, IDENTITY_PUT_MIN_BYTES - 1])
+def test_a_channel_too_short_for_the_longest_row_ends_the_turn_before_it_reads(
+    most: int,
+) -> None:
+    directory = Directory([IdentityPage(users=_users(0, 2))])
+    loom = IdentityLoom()
+    report = _turn(loom, directory, limits=_bytes(most))
+    (only,) = loom.sent("put_identities")
+    # No put ends the turn complete, so the server retires none of the source's rows.
+    assert (only["done"], only["complete"], only["error"]) == (True, False, "internal")
+    assert (only["users"], only["groups"], directory.read) == ([], [], 0)
+    assert (report.error, report.counts) == ("internal", {"users": 0, "groups": 0})
+
+
 def test_no_identity_reader_ends_the_turn_at_once() -> None:
     loom = IdentityLoom()
     report = _turn(loom, Directory([IdentityPage(users=_users(0, 1))], present=False))
@@ -260,6 +503,67 @@ def test_a_reader_error_ends_the_turn_with_its_code_and_what_was_read() -> None:
     assert (only["done"], only["complete"], only["error"]) == (True, False, "timeout")
     assert [u["id"] for u in only["users"]] == ["u0"]
     assert report.error == "timeout"
+
+
+class _Refusing(IdentityLoom):
+    """An identity server that refuses the puts before the last, the last put, or both."""
+
+    def __init__(self, *, pages: bool = False, last: bool = False) -> None:
+        super().__init__()
+        self.pages, self.last = pages, last
+
+    async def put_identities(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        refused = self.last if arguments["done"] else self.pages
+        if refused:
+            raise LoomError("BACKEND_UNAVAILABLE")
+        return await super().put_identities(arguments)
+
+
+def test_an_identity_turn_loom_refuses_names_its_code_in_the_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+
+    def lines() -> list[str]:
+        logged = [r.getMessage() for r in caplog.records if r.name.startswith("loom_source")]
+        return [line for line in logged if " code=" in line]
+
+    # A put before the last is refused: the identity status says only `failed`.
+    report = _turn(
+        _Refusing(pages=True), Directory([IdentityPage(users=_users(0, USERS_PER_PUT + 1))])
+    )
+    assert (report.outcome, report.error) == ("done", "internal")
+    assert lines() == ["identity turn failed: source='team/directory' code=BACKEND_UNAVAILABLE"]
+    # The last put is refused: the identity status stays `failed`, as its claim left it.
+    caplog.clear()
+    report = _turn(_Refusing(last=True), Directory([IdentityPage(users=_users(0, 1))]))
+    assert report.outcome == "stopped"
+    assert lines() == [
+        "identity turn not committed: source='team/directory' code=BACKEND_UNAVAILABLE"
+    ]
+
+
+class _NoSource(IdentityLoom):
+    """An identity server whose claim answer leaves its source out."""
+
+    async def claim(
+        self, readers: list[str], digests: list[str], kinds: Any = ("documents",)
+    ) -> dict[str, Any]:
+        answer = await super().claim(readers, digests, kinds)
+        del answer["source"]
+        return answer
+
+
+def test_an_identity_claim_answer_the_engine_does_not_read_is_logged(
+    caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(sync, "_claim_failed_logged_at", {})
+    loom = _NoSource()
+    report = _turn(loom, Directory([]))
+    assert report.outcome == "stopped" and loom.sent("put_identities") == []
+    lines = [r.getMessage() for r in caplog.records if r.name.startswith("loom_source")]
+    assert lines == ["source claim failed: code=UNREADABLE"]
 
 
 def test_each_page_waits_for_the_share_and_a_renewal_rides_the_put_of_held_pages() -> None:

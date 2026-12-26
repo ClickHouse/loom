@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app.retrieval import SearchHit, fusion
 from server.memory.app.retrieval import pool as S
 from server.memory.app.retrieval.pool import (
@@ -23,6 +24,8 @@ from server.memory.app.retrieval.pool import (
     fold_set_chunks,
     fold_shared_set_chunks,
 )
+from server.memory.app.search.vector_legs import _stamp_row_fields
+from server.memory.domain.probation import is_probationary
 from server.memory.domain.search_types import hit_row_key, row_key_of
 
 
@@ -233,7 +236,9 @@ def _writer_chunk(user: str, excerpt: str = "") -> SearchHit:
 def test_a_chunk_folds_onto_the_row_it_was_cut_from() -> None:
     mine = replace(_hit("lesson_a", 0.5), identity=("a", "u1", "s1"))
     theirs = replace(_hit("lesson_a", 0.4), identity=("a", "u2", "s2"))
-    rows = {ChunkId("a", "u2", "lesson_a", 0, _SHA): SetChunkRow(("a", "u2", "s2"), 7, ())}
+    rows = {
+        ChunkId("a", "u2", "lesson_a", 0, _SHA): SetChunkRow(("a", "u2", "s2"), 7, (), "", False)
+    }
     out = fold_set_chunks([mine, theirs, _writer_chunk("u2")], rows)
     by_writer = {h.identity: h for h in out}
     assert len(out) == 2
@@ -244,7 +249,7 @@ def test_a_chunk_folds_onto_the_row_it_was_cut_from() -> None:
 def test_a_chunk_of_a_newer_value_leaves_an_older_session_row_alone() -> None:
     # the chunks hold the writer's newest value (s2); only the s1 row is pooled
     older = replace(_hit("lesson_a", 0.5), identity=("a", "u", "s1"))
-    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, ())}
+    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, (), "", False)}
     out = fold_set_chunks([older, _writer_chunk("u", "the s2 passage")], rows)
     by_session = {h.identity[2]: h for h in out}
     assert by_session["s1"].content_excerpt == "lesson_a"
@@ -253,14 +258,16 @@ def test_a_chunk_of_a_newer_value_leaves_an_older_session_row_alone() -> None:
 
 
 def test_a_hit_made_from_a_chunk_carries_its_rows_tags() -> None:
-    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, ("t",))}
+    rows = {
+        ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, ("t",), "", False)
+    }
     (hit,) = fold_set_chunks([_writer_chunk("u")], rows)
     assert hit.tags == ["t"]
 
 
 def test_a_named_chunk_never_folds_onto_a_fact_that_names_no_row() -> None:
     bare = _hit("lesson_a", 0.5)  # a leg that read no identity
-    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, ())}
+    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, (), "", False)}
     out = fold_set_chunks([bare, _writer_chunk("u")], rows)
     assert {h.identity for h in out} == {None, ("a", "u", "s2")}
 
@@ -270,6 +277,164 @@ def test_under_shared_scope_a_chunk_folds_onto_a_fact_of_its_key() -> None:
     shared = replace(_hit("lesson_a", 0.5), identity=("_shared", "-", "-"))
     (folded,) = fold_shared_set_chunks([shared, _writer_chunk("u", "the passage")])
     assert (folded.identity, folded.content_excerpt) == (("_shared", "-", "-"), "the passage")
+
+
+@pytest.mark.parametrize(
+    ("fact", "chunk", "served"),
+    [
+        # Another writer's copied chunk lifted onto an asserted fact: its class goes with it.
+        ("asserted", "imported", "imported"),
+        ("asserted", "external", "external"),
+        ("external", "imported", "imported"),
+        ("imported", "external", "imported"),
+        # A chunk of Loom's own text names '': the fact keeps the class it stores.
+        ("asserted", "", "asserted"),
+        ("extracted", "", "extracted"),
+    ],
+)
+def test_a_lifted_passage_keeps_the_class_of_its_copied_text(
+    fact: str, chunk: str, served: str
+) -> None:
+    """Under shared scope a chunk folds onto a fact of its key whoever wrote it, so a copied
+    passage that out-scores the fact is served under the stricter class of the two, and a
+    lower chunk, whose passage is not served, leaves the fact's class alone."""
+    shared = replace(_hit("lesson_a", 0.5), identity=("_shared", "-", "-"), source_class=fact)
+    lifted = replace(_writer_chunk("u", "the passage"), source_class=chunk)
+    (folded,) = fold_shared_set_chunks([shared, lifted])
+    assert (folded.content_excerpt, folded.source_class) == ("the passage", served)
+    (kept,) = fold_shared_set_chunks([replace(shared, rank_score=0.95), lifted])
+    assert (kept.content_excerpt, kept.source_class) == ("lesson_a", fact)
+
+
+def _held(h: SearchHit) -> bool:
+    """Whether memory.ask's probation holds `h` out, read from its wire hit."""
+    wire = _MemorySearchHit(
+        memory_key=h.memory_key,
+        memory_type=h.memory_type,
+        content_excerpt=h.content_excerpt,
+        distance=h.distance,
+        similarity=1.0 - h.distance,
+        rank_score=h.rank_score,
+        source_class=h.source_class,
+        verified=h.verified,
+    )
+    return is_probationary(_stamp_row_fields(h, wire))
+
+
+@pytest.mark.parametrize(("chunk", "repeats"), [("imported", False), ("external", True)])
+def test_under_private_scope_a_lifted_passage_keeps_the_row_s_class_and_attestation(
+    chunk: str, repeats: bool
+) -> None:
+    """Under private scope a chunk folds only onto the row whose current value cuts it
+    (`_set_chunk_rows`), so its passage is that row's text: the row keeps its own class and
+    attestation, where the chunk's are read over every writer's rows at the key."""
+    row = replace(
+        _hit("lesson_a", 0.5), identity=("a", "u", "s2"), source_class="asserted", verified=True
+    )
+    copied = replace(
+        _writer_chunk("u", "the passage"), source_class=chunk, repeats_unattested_external=repeats
+    )
+    rows = {ChunkId("a", "u", "lesson_a", 0, _SHA): SetChunkRow(("a", "u", "s2"), 7, (), "", False)}
+    (folded,) = fold_set_chunks([row, copied], rows)
+    assert (folded.content_excerpt, folded.rank_score) == ("the passage", 0.9)
+    assert (folded.source_class, folded.verified, folded.repeats_unattested_external) == (
+        "asserted",
+        True,
+        None,
+    )
+    assert not _held(folded)
+
+
+@pytest.mark.parametrize(
+    ("fact", "verified", "chunk", "repeats", "held"),
+    [
+        # The chunk's key holds an `external` row nobody attested: held, whatever the fact's
+        # attestation and whatever class the passage names.
+        ("external", True, "external", True, True),
+        ("asserted", True, "imported", True, True),
+        # An unattested `external` fact that shows an imported passage names `imported`,
+        # and is still held.
+        ("external", False, "imported", False, True),
+        ("external", False, "imported", True, True),
+        # An attested `external` fact or key beside an imported row is kept.
+        ("external", True, "imported", False, False),
+        ("external", True, "external", False, False),
+        ("asserted", False, "imported", False, False),
+    ],
+)
+def test_a_lifted_copied_passage_is_held_when_it_or_its_fact_repeats_an_unattested_external_row(
+    fact: str, verified: bool, chunk: str, repeats: bool, held: bool
+) -> None:
+    """Under shared scope the passage a copied chunk lifts onto a fact may be another
+    writer's text, so the fact hit is held when the chunk's key holds an `external` row
+    nobody attested, or the fact is one, whatever the stricter class of the two names."""
+    shared = replace(
+        _hit("lesson_a", 0.5),
+        identity=("_shared", "-", "-"),
+        source_class=fact,
+        verified=verified,
+    )
+    copied = replace(
+        _writer_chunk("u", "the passage"), source_class=chunk, repeats_unattested_external=repeats
+    )
+    (folded,) = fold_shared_set_chunks([shared, copied])
+    assert (folded.content_excerpt, folded.repeats_unattested_external) == ("the passage", held)
+    assert _held(folded) is held
+
+
+def test_a_passage_of_loom_s_own_text_or_a_lower_chunk_leaves_the_fact_to_its_own_class() -> None:
+    """A passage of Loom's own text, or a chunk that does not out-score the fact, sets no
+    flag: the fact is held as any memory row is, by its own class and attestation."""
+    shared = replace(_hit("lesson_a", 0.5), identity=("_shared", "-", "-"), source_class="external")
+    own = replace(_writer_chunk("u", "the passage"), source_class="")
+    (folded,) = fold_shared_set_chunks([shared, own])
+    assert (folded.content_excerpt, folded.repeats_unattested_external) == ("the passage", None)
+    assert _held(folded)
+    copied = replace(own, source_class="imported", repeats_unattested_external=False)
+    (kept,) = fold_shared_set_chunks([replace(shared, rank_score=0.95, verified=True), copied])
+    assert (kept.content_excerpt, kept.repeats_unattested_external) == ("lesson_a", None)
+    assert not _held(kept)
+
+
+@pytest.mark.parametrize(("chunk", "repeats"), [("imported", False), ("external", True)])
+def test_under_shared_scope_a_copied_set_chunk_made_its_row_s_hit_keeps_its_class(
+    chunk: str, repeats: bool
+) -> None:
+    """Under shared scope a copied set chunk that becomes its key's hit, no fact of its key
+    being pooled, names the copied class of its text and whether that repeats an unattested
+    `external` row, as the key's promoted row is not read."""
+    copied = replace(
+        _writer_chunk("u", "the passage"), source_class=chunk, repeats_unattested_external=repeats
+    )
+    (hit,) = fold_shared_set_chunks([copied])
+    assert (hit.memory_key, hit.source, hit.content_excerpt) == ("lesson_a", "fact", "the passage")
+    assert (hit.source_class, hit.repeats_unattested_external) == (chunk, repeats)
+    assert _held(hit) is repeats
+
+
+@pytest.mark.parametrize(
+    ("stored", "verified", "held"),
+    [("asserted", False, False), ("external", True, False), ("external", False, True)],
+)
+@pytest.mark.parametrize("chunk", ["imported", "external"])
+def test_under_private_scope_a_set_chunk_made_its_row_s_hit_takes_its_row_s_class(
+    stored: str, verified: bool, held: bool, chunk: str
+) -> None:
+    """Under private scope a set chunk is cut from the caller's own current value
+    (`_set_chunk_rows`), so the hit it becomes names that row's class and attestation, read
+    with it, not the chunk's, read over every writer's rows at the key."""
+    copied = replace(
+        _writer_chunk("u", "the passage"), source_class=chunk, repeats_unattested_external=True
+    )
+    row = SetChunkRow(("a", "u", "s2"), 7, (), stored, verified)
+    (hit,) = fold_set_chunks([copied], {ChunkId("a", "u", "lesson_a", 0, _SHA): row})
+    assert (hit.memory_key, hit.source, hit.content_excerpt) == ("lesson_a", "fact", "the passage")
+    assert (hit.source_class, hit.verified, hit.repeats_unattested_external) == (
+        stored,
+        verified,
+        None,
+    )
+    assert _held(hit) is held
 
 
 def test_a_chunk_no_row_is_named_for_is_dropped() -> None:

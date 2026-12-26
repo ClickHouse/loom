@@ -9,7 +9,9 @@ start already states. It rewrites a line Loom wrote earlier whose memory changed
 one whose memory went away or is out of date (a PR or issue its text calls unfinished merged
 or closed since), and marks a line that already states a rule with that rule's marker. Rules
 close in meaning to a file line are listed, not added: an embedding cannot tell a paraphrase
-from a contradiction.
+from a contradiction. Agents read the file as trusted, so a memory whose text was copied from
+outside Loom is never written into it: the plan names it in `copied`, for a person to review
+and write again as their own.
 
 It writes nothing. The answer is line edits of the target as received, the new text and a
 diff; the client applies them to its own file while that file still hashes to
@@ -24,7 +26,7 @@ import posixpath
 import re
 import shlex
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 from uuid import UUID
@@ -32,9 +34,14 @@ from uuid import UUID
 import numpy as np
 
 from server.code.app.index.instructions_lint import is_instruction_file
+from server.core import label_scope
 from server.core.ch import get_client
+from server.core.ch_params import chunks
 from server.core.datetimes import naive_utc_now, to_naive_utc
-from server.core.errors import ValidationError
+from server.core.errors import BackendUnavailableError, ValidationError
+from server.core.ifc import copied_class
+from server.core.naming import target_of
+from server.core.per_item_scope import Rows
 from server.embedding.documents import fit_inputs
 from server.embedding.embedder import get_embedder, no_semantic_embedder
 from server.identity.app.namespace import namespace_is_own
@@ -42,6 +49,7 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_instructions import (
     MAX_FILE_BYTES,
+    InstructionCopied,
     InstructionEdit,
     InstructionLine,
     InstructionRefusal,
@@ -80,12 +88,17 @@ from server.memory.domain.instruction_lines import (
     unified_diff,
 )
 from server.memory.domain.memory_stage import person_attested, said_by_of, stage_of
+from server.memory.domain.provenance import fenced_class
 from server.memory.domain.sensitivity import HIGH, MEDIUM, detect_sensitivity
 from server.memory.domain.trust import hash_is_set, row_content_sha256
 from server.memory.store import instructions as store
 from server.memory.store.curator import served_days_of
 from server.memory.store.instructions import Located, LocateTooBroad, RefRow
-from server.memory.store.reads import heads_by_ids, memory_rows_by_identity_keys
+from server.memory.store.reads import (
+    heads_by_ids,
+    label_heads_by_identity_keys,
+    memory_rows_by_identity_keys,
+)
 from server.memory.store.rows import IdentityKey, MemoryRow
 from server.observability import degradations
 from server.observability.metrics import record_instruction_plan
@@ -108,9 +121,21 @@ CODEX_MAX_BYTES = 32_768  # not a setting: Codex's own read limit
 LONG_FILE_LINES = 200
 # Candidates past `limit` the selection looks at, so `more_ready` can say more are ready.
 _LOOKAHEAD = 10
+# The passes a plan takes: a pass that read in full a head the label scope leaves out is
+# void, and the plan reads once more from the locate (`_plan`).
+_PASSES = 2
 
 _ID12 = re.compile(r"^[0-9a-f]{12}$")
 _CHANGED = "that memory changed since it was added"
+# Why a memory whose text was copied from outside Loom is no rule (`InstructionCopied`).
+_COPIED_LEFT_OUT = (
+    "copied from outside Loom, so never written into an instruction file: a person who "
+    "reviews it and writes it again with memory.set stores it as their own"
+)
+_COPIED_NOT_REWRITTEN = (
+    "changed to text copied from outside Loom, so its line keeps the file's text: a person "
+    "who reviews it and writes it again with memory.set stores it as their own"
+)
 # The statuses a located memory counts in `repo_tagged` with.
 _SCANNED_STATUSES = ("active", "conflicted", "proposed")
 _SKILL_COMMAND = (
@@ -158,6 +183,13 @@ class _Files:
     @property
     def old_text(self) -> str:
         return self.texts.get(self.target, "")
+
+    @property
+    def marked(self) -> set[str]:
+        """The 12 hex digits each marker of a startup file names."""
+        return {
+            marker_id for path in self.startup for _, marker_id, _ in file_markers(self.docs[path])
+        }
 
     def editable(self, path: str, index: int) -> bool:
         """Whether the plan edits line `index` of `path`: a target line outside a generated
@@ -212,6 +244,11 @@ def _named_ids(memory_ids: Iterable[str]) -> list[tuple[str, str]]:
 # ---- memories
 
 
+def _identity(org: str, row: Located | RefRow) -> IdentityKey:
+    """The identity key of a located key, or of the memory a ref names."""
+    return org, row.namespace, row.agent, row.user_id, row.session_id, row.memory_key
+
+
 @dataclass(frozen=True, slots=True)
 class _Memory:
     """A memory the plan may read: its namespace, id and identity key."""
@@ -244,7 +281,7 @@ class _Memory:
         return cls(
             namespace=r.namespace,
             memory_id=r.memory_id,
-            identity=(org, r.namespace, r.agent, r.user_id, r.session_id, r.memory_key),
+            identity=_identity(org, r),
             pinned=r.pinned,
             reinforcement=r.reinforcement_count,
             updated=r.updated_at.timestamp(),
@@ -255,7 +292,7 @@ class _Memory:
         return cls(
             namespace=r.namespace,
             memory_id=r.memory_id,
-            identity=(org, r.namespace, r.agent, r.user_id, r.session_id, r.memory_key),
+            identity=_identity(org, r),
         )
 
     @classmethod
@@ -363,8 +400,22 @@ class _FileLine:
 # ---- the plan
 
 
+@dataclass(frozen=True)
+class _Copied:
+    """The verdict on a memory whose text was copied from outside Loom: its class."""
+
+    source_class: str
+
+
+def _copied_class(head: MemoryRow) -> str:
+    """The class of a memory whose text was copied from outside Loom, '' for Loom's own: a
+    row stored with no class, or one this build does not know, counts as copied
+    (`provenance.fenced_class`)."""
+    return copied_class(fenced_class(head.source_class))
+
+
 class _Planner:
-    """One plan, step by step. `_plan` calls the steps in order; each
+    """One pass of a plan, step by step. `_pass` calls the steps in order; each
     fills the answer `out` and the state the later steps read."""
 
     def __init__(
@@ -430,8 +481,6 @@ class _Planner:
                 )
             )
         self.scanned.truncated |= len(self.located) >= LOCATE_CAP
-        for r in self.located:
-            self.by_id12[id12(r.memory_id)][(r.namespace, r.memory_id)] = r
 
     def _names(self) -> str:
         return ", ".join(self.namespaces)
@@ -440,18 +489,61 @@ class _Planner:
         return "holds" if len(self.namespaces) == 1 else "hold"
 
     async def read_refs(self) -> None:
-        """The repository's refs in the plan's namespaces, watermark rows left out. Under a
-        token narrowed to one user only that user's: a ref copies its memory's identity, so
-        another user's memory never shapes this plan."""
+        """The repository's refs under the names the locate reads, watermark rows left
+        out: the plan's namespaces and their readable derived shadows, since a ref is
+        stored under its memory's own namespace. Under a token narrowed to one user only
+        that user's: a ref copies its memory's identity, so another user's memory never
+        shapes this plan."""
         stored = await store.refs_for_repo(self.org, self.tag.removeprefix("repo:"))
+        names = label_scope.read_names(await label_scope.scope(self.org, self.namespaces))
         for key, ref in stored.items():
             if (
-                key[0] in self.namespaces
+                key[0] in names
                 and key[1] != NIL_ID
                 and row_in_read_scope(self.scope, ref.user_id, ref.session_id)
             ):
                 self.refs[key] = ref
-                self.refs_by_id12[id12(key[1])].append(ref)
+
+    async def forget_unreadable(self) -> None:
+        """Forget each located key, and each ref a marker of a startup file names, whose
+        head the request's label scope leaves out (`label_scope.admits`, inside the plan's
+        per-item ceiling), before any step reads either. Such a memory answers as one the
+        locate did not return: by name, in every count and as a cited line.
+
+        The locate judges a key's newest tagged version, and the key's head can be a later
+        one. It judges no memory that only a ref names.
+
+        A head is judged by its label columns, read with no value and a deleted head
+        included (`label_heads_by_identity_keys`): the plan reads in full only the heads
+        it serves (`read_heads`). A scope that reads no label column holds of every
+        version of a key alike, so it leaves out no head and nothing is read."""
+        label = await label_scope.scope(self.org, self.namespaces)
+        if not label.reads_labels:
+            return
+        marked = self.files.marked
+        keys = [_identity(self.org, r) for r in self.located]
+        keys += [
+            _identity(self.org, ref) for ref in self.refs.values() if id12(ref.memory_id) in marked
+        ]
+        hidden: set[IdentityKey] = set()
+        with traced("instructions.labels"):
+            # A call takes one form field of keys: under Postgres it binds them all in one
+            # statement, which would grow with the keys the locate returned.
+            for part in chunks(list(dict.fromkeys(keys))):
+                found = await label_heads_by_identity_keys(part, include_tombstoned=True)
+                hidden |= {k for k, head in found.items() if not label_scope.admits(head, label)}
+        self.located = [r for r in self.located if _identity(self.org, r) not in hidden]
+        self.refs = {
+            key: ref for key, ref in self.refs.items() if _identity(self.org, ref) not in hidden
+        }
+
+    def index(self) -> None:
+        """The located keys and the refs by the first 12 hex digits of their memory id,
+        which a named id and a marker find them by."""
+        for r in self.located:
+            self.by_id12[id12(r.memory_id)][(r.namespace, r.memory_id)] = r
+        for ref in self.refs.values():
+            self.refs_by_id12[id12(ref.memory_id)].append(ref)
 
     # -- 2. the named memories and the automatic candidates
 
@@ -473,8 +565,9 @@ class _Planner:
             await self._name_by_head(unlocated)
 
     def _first(self, rows: Sequence[Located]) -> Located:
-        """The row of the earliest namespace in the plan's order."""
-        return min(rows, key=lambda r: self.namespaces.index(r.namespace))
+        """The row of the earliest namespace in the plan's order, where a derived shadow's
+        row takes its target's place: the plan names targets alone."""
+        return min(rows, key=lambda r: self.namespaces.index(target_of(r.namespace)))
 
     def _name_by_prefix(self, as_named: str, prefix: str) -> None:
         found = list(self.by_id12[prefix].values())
@@ -591,20 +684,34 @@ class _Planner:
             found.setdefault(ref.key, _Memory.of_ref(self.org, ref))
         return [m for m in found.values() if m.user_id in ("-", "", self.input.user_id)]
 
-    async def read_heads(self) -> None:
-        """The current version of each candidate and cited memory, deleted ones included;
-        Postgres heads when that authority is on."""
+    async def read_heads(self) -> bool:
+        """The current version of each named, ranked and cited memory not read yet, deleted
+        ones included; Postgres heads when that authority is on. The read is by key and
+        holds no label condition, so each head is judged by the request's label scope
+        (`label_scope.admits`, inside the plan's per-item ceiling).
+
+        False when the scope leaves one out, which makes the pass void. Only a scope that
+        reads a label column leaves a head out, and under one `forget_unreadable` judged
+        the key readable, or found no row of it: the head changed since. The pass
+        resolved, counted and ranked a memory the request may not read, so no answer
+        built on it is the one a plan gives without that memory."""
         wanted = [m for _, m in self.named] + self.pool + [c.memory for c in self.cited]
         keys = list(dict.fromkeys(m.identity for m in wanted if m.identity not in self.heads))
         with traced("instructions.heads"):
-            self.heads |= await memory_rows_by_identity_keys(keys, include_tombstoned=True)
+            found = await memory_rows_by_identity_keys(keys, include_tombstoned=True)
+        label = await label_scope.scope(self.org, self.namespaces)
+        if not all(label_scope.admits(head, label) for head in found.values()):
+            return False
+        self.heads |= found
+        return True
 
     async def read_out_of_date(self) -> None:
         """Which named, pool and cited memories are out of date: one read per namespace
-        that holds any, side by side. A namespace whose read failed stays out of
-        `out_of_date_read`: nothing from it is added, rewritten or removed as out of date,
-        an `unavailable` line names it, and the note `out_of_date_unread` lets a CI plan
-        write nothing."""
+        that holds any, a derived shadow's rows apart from its target's, side by side. A
+        namespace whose read failed stays out of `out_of_date_read`: nothing from it is
+        added, rewritten or removed as out of date, and an `unavailable` line names it.
+        The note `out_of_date_unread`, given when any read failed, lets a CI plan write
+        nothing."""
         by_namespace: dict[str, list[_Memory]] = {ns: [] for ns in self.namespaces}
         for memory in [
             *(m for _, m in self.named),
@@ -631,7 +738,7 @@ class _Planner:
                 continue
             self.out_of_date_read.add(ns)
             self.out_of_date.update(((ns, memory_id), flag) for memory_id, flag in flags.items())
-        if len(self.out_of_date_read) < len(self.namespaces):
+        if any(flags is None for _, flags, _ in results):
             self.out.notes.append("out_of_date_unread")
 
     def _out_of_date_words(self, memory: _Memory) -> str:
@@ -658,6 +765,11 @@ class _Planner:
             self.eligible.append(verdict)
             self.scanned.eligible += 1
             return
+        if isinstance(verdict, _Copied):
+            self._copied(memory, verdict.source_class, _COPIED_LEFT_OUT)
+            if not named or memory.key in self.in_scan:
+                self.scanned.other += 1
+            return
         reason, detail = verdict
         if as_named is not None:
             self._refuse(as_named, reason, detail)
@@ -666,9 +778,10 @@ class _Planner:
 
     def _judge(
         self, memory: _Memory, head: MemoryRow | None, *, named: bool
-    ) -> _Rule | tuple[RefusalReason, str]:
+    ) -> _Rule | _Copied | tuple[RefusalReason, str]:
         """The rule of an eligible memory, else (reason, detail) of the first check it
-        fails, in order."""
+        fails, in order, else, when its text was copied from outside Loom, its class
+        (`_Copied`): last, so a memory listed in `copied` needs only a person's write."""
         if head is None or _gone(memory, head) or head.status != "active":
             proposed = head is not None and head.status == "proposed"
             return "not_active", "waiting for review" if proposed else ""
@@ -678,7 +791,22 @@ class _Planner:
         refusal = self._refusal(memory, head, read, named=named)
         if refusal is not None:
             return refusal
+        if cls := _copied_class(head):
+            return _Copied(cls)
         return _Rule(memory, read.text, read.sha, named)
+
+    def _copied(self, memory: _Memory, source_class: str, reason: str) -> None:
+        """List `memory` in `copied`, once."""
+        if all(c.memory_id != memory.memory_id for c in self.out.copied):
+            self.out.copied.append(
+                InstructionCopied(
+                    memory_id=memory.memory_id,
+                    key=memory.memory_key,
+                    namespace=memory.namespace,
+                    source_class=source_class,
+                    reason=reason,
+                )
+            )
 
     def _refusal(
         self, memory: _Memory, head: MemoryRow, read: _Reading, *, named: bool
@@ -752,14 +880,18 @@ class _Planner:
             assert head is not None  # `_removal` answers for a missing head
             read = _reading(head)
             sha8 = read.sha[:8]
-            # A version waiting for review or in conflict is never written into the file.
+            # A version waiting for review or in conflict is never written into the file,
+            # nor text copied from outside Loom.
             if (
                 cited.sha8 != sha8
                 and head.status == "active"
                 and not declined_at(ref, sha8)
                 and REDACTED not in line_text
             ):
-                self._rewrite(cited, line_text, read, applied=applied)
+                if cls := _copied_class(head):
+                    self._copied(cited.memory, cls, _COPIED_NOT_REWRITTEN)
+                else:
+                    self._rewrite(cited, line_text, read, applied=applied)
 
     def _remove(self, cited: _Cited, line_text: str, reason: str, *, applied: bool) -> None:
         marker = f"loom:{id12(cited.memory.memory_id)}.{cited.sha8}"
@@ -814,11 +946,7 @@ class _Planner:
         marked on that line when the line is in the target. Only startup files count: a
         rule stated elsewhere alone is added, and `also_in` names that line."""
         self.start_lines, other_lines = self._file_lines()
-        stated = {
-            marker_id
-            for path in self.files.startup
-            for _, marker_id, _ in file_markers(self.files.docs[path])
-        }
+        stated = self.files.marked
         need = CLIENT_BIT.get(self.input.client, BOTH)
         seen: set[tuple[str, ...]] = set()
         batch: list[_Rule] = []
@@ -987,10 +1115,12 @@ class _Planner:
         cluster's), which is derived from rule lines. Without one (calibration off or not
         ready, or published by a build before the cut) the namespace's conflict gate for
         the rule's type. A namespace's own `conflict_threshold` is a write-time gate and
-        does not move the cut."""
-        key = (rule.memory.namespace, self.heads[rule.memory.identity].memory_type)
+        does not move the cut. The cut of a derived shadow's row is resolved by the
+        shadow's target: a shadow has no calibration, type or namespace row."""
+        namespace = target_of(rule.memory.namespace)
+        key = (namespace, self.heads[rule.memory.identity].memory_type)
         if key not in self.thresholds:
-            calibration = await resolve_calibration(self.org, rule.memory.namespace)
+            calibration = await resolve_calibration(self.org, namespace)
             if calibration is not None and calibration.instruction_close_threshold > 0:
                 self.thresholds[key] = calibration.instruction_close_threshold
             else:
@@ -1077,7 +1207,8 @@ class _Planner:
 
     async def _label_in(self, ns: str, entries: list[InstructionLine]) -> None:
         own, days = await asyncio.gather(
-            namespace_is_own(self.org, ns),
+            # A derived shadow has no directory row: its target is the one a caller owns.
+            namespace_is_own(self.org, target_of(ns)),
             served_days_of(
                 self.org, ns, [e.memory_id for e in entries], window_days=SERVED_WINDOW_DAYS
             ),
@@ -1170,6 +1301,13 @@ def _outcome(out: InstructionsPlanOutput) -> str:
 
 
 async def handle_instructions_plan(input: InstructionsPlanInput) -> InstructionsPlanOutput:
+    # The plan's text lands in a repository file, read by whoever reads the repository,
+    # whom no item's check ran for: it reads no row whose label carries items.
+    with label_scope.per_item_ceiling(Rows.NONE):
+        return await _instructions_plan(input)
+
+
+async def _instructions_plan(input: InstructionsPlanInput) -> InstructionsPlanOutput:
     tag = normalise_repo(input.repo)
     files = _read_files(input)
     named_ids = _named_ids(input.memory_ids)
@@ -1189,21 +1327,43 @@ async def handle_instructions_plan(input: InstructionsPlanInput) -> Instructions
         out.reason = "no_namespace"
     else:
         out.scanned.namespaces = namespaces
-        out = await _plan(_Planner(input, tag, namespaces, files, named_ids, out))
+        empty = out  # the answer before any pass: each pass fills a copy of its own
+        out = await _plan(
+            lambda: _Planner(input, tag, namespaces, files, named_ids, empty.model_copy(deep=True))
+        )
     # A refused count_only call shows under its reason, as any refused plan does.
     counted = input.count_only and out.reason not in ("not_readable", "no_namespace")
     record_instruction_plan(outcome="counted" if counted else _outcome(out))
     return out
 
 
-async def _plan(p: _Planner) -> InstructionsPlanOutput:
+async def _plan(new: Callable[[], _Planner]) -> InstructionsPlanOutput:
+    """The answer of the first pass of the plan that is not void (`_pass`), each pass on a
+    planner of its own (`new`), so a void one leaves nothing behind. The next pass locates
+    again, and its judgement of the label columns forgets the key whose head changed.
+    When every pass is void the call is refused, to be sent again."""
+    for _ in range(_PASSES):
+        answer = await _pass(new())
+        if answer is not None:
+            return answer
+    raise BackendUnavailableError(
+        "each pass of the plan read a memory that changed between its two reads; resend the call",
+        operation=_PLAN,
+    )
+
+
+async def _pass(p: _Planner) -> InstructionsPlanOutput | None:
+    """One pass of the plan's steps in order; None for a void pass (`read_heads`)."""
     await p.locate()
     await p.read_refs()
+    await p.forget_unreadable()
+    p.index()
     await p.resolve_named()
     p.classify()
     await p.rank()
     p.find_cited()
-    await p.read_heads()
+    if not await p.read_heads():
+        return None
     await p.read_out_of_date()
     p.judge_all()
     p.plan_cited()

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import itertools
 import re
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -27,6 +28,7 @@ from server.core.ch import get_client
 from server.core.ch_params import FIELD_BYTES, chunks
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import sha256_value as _content_sha256
+from server.core.instances import fleet_at_cached
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_observe import (
     ObserveCrystallizeInput,
@@ -47,11 +49,17 @@ from server.memory.domain.observation_tags import (
     is_self_referential,
 )
 from server.memory.store.inserts import insert_memory_versions
-from server.memory.store.rows import MemoryRow, build_memory_version_row, version_over
+from server.memory.store.rows import (
+    Identity,
+    MemoryRow,
+    build_memory_version_row,
+    version_over,
+)
 from server.observability import degradations
 
 # A (memory_id, version) pair renders in at most 64 bytes with its ", ".
 _PAIRS_PER_FIELD = FIELD_BYTES // 64
+_CAPTURE_DEMOTION_MIGRATION = 414
 # 16 rows take 16 key fences and one refusal stripe of each scope.
 _ROWS_PER_WRITE = 16
 
@@ -332,6 +340,17 @@ def _narrated(input: ObserveRecordInput, kind: str) -> tuple[str, list[str]]:
     return narrative, _extract_paths(input.tool_input, input.file_paths, narrative)
 
 
+async def _capture_demote_days(input: ObserveRecordInput) -> int | None:
+    """Schedule only once every live worker can carry the timer."""
+    from server.settings import settings
+
+    if input.demote_after_capture and await fleet_at_cached(_CAPTURE_DEMOTION_MIGRATION):
+        days = max(0, settings.memory_run_complete_expire_days)
+        # A setting outside the UInt32 interval cannot be stored. Still record the step.
+        return days if days < 2**32 else None
+    return None
+
+
 async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutput:
     """Zero-token ambient capture. ONE insert into the episodic plane.
 
@@ -407,17 +426,20 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
     # An observation with no date is dated at the request time.
     from server.core.datetimes import parse_iso_dt
     from server.memory.domain.observation_date import resolve_observation_date
-    from server.settings import settings as _od_settings
+    from server.settings import settings
 
     observation_date, _od_source = resolve_observation_date(
         input.observation_date or input.observed_at,
-        default=str(_od_settings.memory_extract_observation_date_default),
+        default=str(settings.memory_extract_observation_date_default),
     )
     valid_at: datetime | None = parse_iso_dt(observation_date) if observation_date else None
 
     serialized = _json.dumps(value)
     import server.memory.store as memory_repo
 
+    # Keep confidence independent of expires_at. A later table TTL would otherwise
+    # turn this timer into a deletion deadline.
+    days = await _capture_demote_days(input)
     row = memory_repo.build_first_version_row(
         {
             "org": input.org,
@@ -431,6 +453,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
             "value": serialized,
             "value_json": serialized,
             "confidence": 1.0,
+            "capture_demote_days": days,
             "source_trace": "observe.record",
             "actor": writer_actor(),
             "source_class": "observed",
@@ -457,6 +480,7 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
         has_error=has_error,
         narrative_chars=len(narrative),
         skipped_reason=skipped,
+        capture_demote_days=days,
     )
 
 
@@ -466,6 +490,29 @@ def _ready_version(existing: MemoryRow) -> dict[str, Any]:
     if CRYSTALLIZE_READY_TAG not in new_tags:
         new_tags.append(CRYSTALLIZE_READY_TAG)
     return build_memory_version_row(existing, version=version_over(existing), tags=new_tags)
+
+
+async def _mark_ready(identity: Identity, read: Sequence[MemoryRow], *, ch: Any) -> int:
+    """Tag the pending observations `read` READY in one write, and how many were: with one
+    deleted since the read, the rest are read again and written without it."""
+    import server.memory.store as memory_repo
+
+    keys = [row.memory_key for row in read]
+    heads: Sequence[MemoryRow] | None = read
+
+    async def write() -> int:
+        nonlocal heads
+        rows, heads = heads, None
+        if rows is None:
+            rows = await memory_repo.get_many_by_keys(
+                identity, keys, scope=WHOLE_NAMESPACE, strong=True
+            )
+        if rows:
+            ready = [_ready_version(existing) for existing in rows]
+            await memory_repo.insert_versions_over_heads(ready, rows, ch=ch)
+        return len(rows)
+
+    return await memory_repo.past_deletions(write)
 
 
 async def handle_observe_crystallize(
@@ -542,8 +589,6 @@ async def handle_observe_crystallize(
                 identity, part, scope=WHOLE_NAMESPACE, strong=True
             )
             for group in itertools.batched(heads, _ROWS_PER_WRITE):
-                version_rows = [_ready_version(existing) for existing in group]
-                await memory_repo.insert_versions_over_heads(version_rows, group, ch=ch)
-                enqueued += len(version_rows)
+                enqueued += await _mark_ready(identity, group, ch=ch)
 
     return ObserveCrystallizeOutput(enqueued=enqueued, session_id=input.session_id)

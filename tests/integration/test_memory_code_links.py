@@ -130,6 +130,7 @@ async def _remember(namespace: str, key: str, value: str, **kw: Any) -> str:
             memory_key=key,
             value=value,
             tags=[repo_tag(REMOTE), *kw.pop("tags", [])],
+            wait_for_verdict=True,  # the searches below read it
             **kw,
         )
     )
@@ -4901,7 +4902,6 @@ async def test_a_user_erasure_waits_out_a_pass_about_to_publish_its_cursor(
     assert not [v for (v,) in cursors if user in v]
 
 
-@pytest.mark.lite_zero_server_uuid
 @pytest.mark.parametrize(
     ("scoped", "tag_kind"),
     [

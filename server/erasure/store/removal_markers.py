@@ -151,7 +151,7 @@ async def _mark_slice(ch: _CHClient, table: str, where: str, piece: dict[str, An
             settings=QUORUM_SETTINGS,
             dedup=False,
         )
-        # A read, not the insert's rows written: chDB's summary of a command has none.
+        # A read, not the insert's rows written, which cannot show a receipt it missed.
         checked = await ch.query_one(_unmarked_sql(table, where), params=piece)
         assert checked is not None  # an aggregate with no GROUP BY answers one row
         unmarked = int(checked["unmarked"])

@@ -62,14 +62,26 @@ class ObserveRecordInput(PerItemInput, AudienceInput):
     # The moment the tool ran, so a capture posted later is dated when it
     # happened. Read only when `observation_date` is absent.
     observed_at: str = Field(default="", max_length=64)
+    demote_after_capture: bool = Field(
+        default=False,
+        description=(
+            "Lower the observation's confidence once after the run expiry interval from receipt, "
+            "even without a run. This leaves the deletion schedule unchanged."
+        ),
+    )
 
 
 class ObserveRecordOutput(AudienceEcho):
     # Key of the episodic row, `obs:<session_id>:<hash prefix>`; a re-fired hook for the
     # same call gets the same key.
     memory_key: str
-    # Always empty: the row's id is assigned by the table and not read back.
     memory_id: str = ""
+    capture_demote_days: int | None = Field(
+        default=None,
+        description=(
+            "Days from receipt to a single confidence reduction. Null when none is scheduled."
+        ),
+    )
     # file_edit / command_run / error / web_fetch / file_read / tool_use.
     kind: str = ""
     # The tags stored on the row (at most 32).

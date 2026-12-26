@@ -1,5 +1,5 @@
-"""The `instance.*` operations: a platform admin's exports, uploads and imports of whole
-orgs, which the transfer worker runs. Wire models are in models_instance.py."""
+"""The `instance.*` operations: a platform admin's exports, uploads, imports and absorbs of
+whole orgs, which the transfer worker runs. Wire models are in models_instance.py."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from server.identity.api.models_instance import (
     BundleGetPartInput,
     BundlePart,
     BundlePutPartInput,
+    InstanceAbsorbInput,
     InstanceExportInput,
     InstanceImportInput,
     Transfer,
@@ -35,6 +36,17 @@ def _import_subject(inp: InstanceImportInput, response: Any) -> dict[str, Any]:
     }
 
 
+def _absorb_subject(inp: InstanceAbsorbInput, response: Any) -> dict[str, Any]:
+    """The source's addresses as the transfer keeps them: no password, nor its sealing root."""
+    return {
+        "transfer_id": response["id"],
+        "orgs": inp.orgs,
+        "source": response["source"],
+        "apply": inp.apply,
+        "abandon": inp.abandon,
+    }
+
+
 def _part_subject(inp: BundleGetPartInput | BundlePutPartInput, response: Any) -> dict[str, Any]:
     """An upload's first part names no transfer: it is the one the part started."""
     return {"transfer_id": inp.transfer_id or response["id"], "seq": inp.seq}
@@ -42,6 +54,8 @@ def _part_subject(inp: BundleGetPartInput | BundlePutPartInput, response: Any) -
 
 def _op(name: str, inp: Any, out: Any, handler: Any, **kw: Any) -> Operation:
     # Every one is a platform admin's, on no namespace; the handler refuses any other token.
+    # Each acts on the deployment, so a token with a role map, at most admin on a namespace,
+    # is refused for its role rather than for naming no namespace.
     return Operation(
         name=name,
         input_model=inp,
@@ -49,6 +63,7 @@ def _op(name: str, inp: Any, out: Any, handler: Any, **kw: Any) -> Operation:
         handler=handler,
         required_role=Role.PLATFORM_ADMIN,
         skip_namespace_authz=True,
+        deployment_scoped=True,
         maturity="experimental",
         **kw,
     )
@@ -56,7 +71,7 @@ def _op(name: str, inp: Any, out: Any, handler: Any, **kw: Any) -> Operation:
 
 # Their answers name other orgs' rows (a map, a plan, a bundle's bytes): the replay cache,
 # filed under the admin's org, keeps none of them (`replays`), so an erasure of those orgs
-# leaves no copy. A resent export or import starts another transfer.
+# leaves no copy. A resent export, import or absorb starts another transfer.
 OPERATIONS: list[Operation] = [
     _op(
         "instance.export",
@@ -77,6 +92,18 @@ OPERATIONS: list[Operation] = [
         replays=False,
         audit=True,
         audit_subject=_import_subject,
+    ),
+    _op(
+        "instance.absorb",
+        InstanceAbsorbInput,
+        Transfer,
+        h.handle_absorb,
+        idempotent=False,
+        replays=False,
+        audit=True,
+        audit_subject=_absorb_subject,
+        # Two passwords and a sealing root: no diagnostic keeps them, whatever capture says.
+        retains_no_payload=True,
     ),
     # The rest change nothing a replay must reproduce.
     _op(

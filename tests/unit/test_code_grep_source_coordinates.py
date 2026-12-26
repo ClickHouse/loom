@@ -191,7 +191,7 @@ async def test_requested_grep_context_crosses_declaration_boundaries(
     async def present(_):
         return "verified-mirror"
 
-    async def blob(git_dir, blob_path, commit, digest, *, max_bytes):
+    async def blob(git_dir, blob_path, commit, digest, *, max_bytes, batch=None):
         calls.append((git_dir, blob_path, commit, digest, max_bytes))
         raw = source.encode()
         return raw, len(raw)
@@ -215,6 +215,391 @@ async def test_requested_grep_context_crosses_declaration_boundaries(
     assert window["start_line"] == (1 if verified else 3)
     assert window["end_line"] == (5 if verified else 4)
     assert window["text"] == (source if verified else chunk["content"])
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "complete",
+        "moved",
+        "mixed",
+        "no revision",
+        "no room",
+        "missing",
+        "marker",
+        "multi",
+        "multi marker",
+        "scoped",
+        "sql",
+        "sql missing",
+        "sql marker",
+        "sql shifted",
+        "literal note",
+        "literal suffix",
+    ],
+)
+async def test_grep_confirms_a_split_line_before_reporting_it(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    from server.code.app import grep, read
+
+    revision = "a" * 40
+    path = "flags.yaml"
+    source = "header\n  - flag: target" + "a" * 9012 + "\nuntouched\n"
+    chunk = {
+        "path": path,
+        "kind": "other",
+        "scope": "",
+        "start_line": 2,
+        "end_line": 2,
+        "content": "  - flag: target" + "a" * 100 + " … … line continues\n",
+        "indexed_commit": "" if mode == "no revision" else revision,
+    }
+    multi = mode.startswith("multi")
+    if multi:
+        source = "header\nflags:\n  - flag: target\nuntouched\n"
+        chunk.update(end_line=3, content="flags:\n  - flag: target\n… continued at line 4\n")
+    if mode.startswith("literal"):
+        note = "… continued at line 3" if mode == "literal note" else "… line continues"
+        chunk["content"] = f"target genuine note here {note}\n"
+        source = f"header\n{chunk['content']}untouched\n"
+    other = dict(chunk, indexed_commit="b" * 40) if mode == "mixed" else dict(chunk)
+    if mode == "scoped":
+        from server.code.domain.extract.chunker import _split_oversized
+
+        path = "flags.py"
+        source = "def flags():\n    s = 'target" + "a" * 9012 + "target'\n    return s\n"
+        windows = _split_oversized(source, "def flags():", 1, 6000, leader="#")
+        chunk, other = [
+            dict(chunk, path=path, kind="function", scope="flags", symbol_ids=["id"], content=text)
+            for text, start, end in windows
+            if start == end == 2 and "target" in text
+        ]
+    if mode.startswith("sql"):
+        from server.code.domain.extract.lang_sql import _split_lines
+
+        path = "flags.sql"
+        source = "-- header\nINSERT INTO flags VALUES ('target" + "a" * 7200 + "'),\n('b');\n"
+        text, start, end = _split_lines(source.split("\n", 1)[1], 2, 6000)[0]
+        chunk = dict(chunk, path=path, start_line=start, end_line=end, content=text)
+        if mode == "sql shifted":
+            from server.code.domain.extract.lang_sql import parse_sql, sql_units
+
+            # SQL can count a separator inside a string as a line break.
+            source = (
+                "SELECT 'foo\u2028"
+                + "x" * 5600
+                + "',\n  'target"
+                + "a" * 1500
+                + "',\n  '"
+                + "b" * 5100
+                + "',\n  'last';\n"
+            )
+            units = sql_units(parse_sql(path, source.encode()), max_chars=6000)
+            [piece] = [c for c in units.chunks if "target" in c.content]
+            assert piece.start_line == 3 and "target" in source.split("\n")[1]
+            chunk.update(
+                start_line=piece.start_line, end_line=piece.end_line, content=piece.content
+            )
+        other = dict(chunk)
+    calls = []
+
+    async def spans(org, ns, ids):
+        assert ids == ["id"]
+        return [{"path": path, "symbol_id": "id", "start_line": 1, "end_line": 3}]
+
+    async def paths(org, ns, wanted):
+        assert (org, ns, wanted) == ("org", "ns", [path])
+        return {
+            path: {
+                "indexed_commit": "b" * 40 if mode == "moved" else revision,
+                "blob_sha": "blob",
+                "chunk_count": 3,
+                "lang": "config",
+            }
+        }
+
+    async def present(_):
+        return "mirror"
+
+    async def blob(git_dir, blob_path, commit, digest, *, max_bytes, batch=None):
+        calls.append((git_dir, blob_path, commit, digest, max_bytes))
+        if mode in {"missing", "sql missing"}:
+            return None, 0
+        return source.encode(), len(source.encode())
+
+    monkeypatch.setattr(read, "repo_for_namespace", lambda *_: SimpleNamespace(path_prefixes=()))
+    monkeypatch.setattr(read, "present_dir", present)
+    monkeypatch.setattr(read, "_verified_blob", blob)
+    if mode == "no room":
+        monkeypatch.setattr(grep, "_LINE_SCAN_MAX_CHARS", 250)
+    pattern = "line continues" if mode == "marker" else "target"
+    if mode == "multi marker":
+        pattern = "continued at line 4"
+    if mode == "sql marker":
+        pattern = "continued at line 3"
+    pool, matches, commits, _ = await grep._read_line_matches(
+        cast(CodeRepo, SimpleNamespace(file_rows_for_paths=paths, symbol_spans_by_ids=spans)),
+        "org",
+        "ns",
+        [chunk, other],
+        CodeGrepInput(pattern=pattern, context_lines=0),
+        None,
+        10,
+        None,
+    )
+    recoverable = (
+        multi
+        or mode.startswith(("sql", "literal"))
+        or mode in {"complete", "marker", "missing", "scoped"}
+    )
+    if mode == "scoped":
+        assert [(m["scope"], m["scope_start_line"], m["scope_end_line"]) for m in matches] == [
+            ("flags", 1, 3)
+        ]
+    assert len(calls) == int(recoverable)
+    if mode.startswith("literal") or mode in {"complete", "multi", "scoped", "sql"}:
+        line = 3 if multi else 2
+        assert [(m["path"], m["line"], m["text"]) for m in matches] == [
+            (path, line, source.splitlines()[line - 1].strip()[:300])
+        ]
+        assert commits == {(path, line): revision}
+    else:
+        assert not matches
+    if recoverable and not mode.endswith("missing") and mode != "sql shifted":
+        assert len(pool) == 1 and pool[0]["content"] == "".join(
+            source.splitlines(keepends=True)[1:-1]
+        )
+        assert not grep._line_coverage_fields(pool, None).get("partial")
+    else:
+        assert grep._line_coverage_fields(pool, None)["partial"]
+
+
+@pytest.mark.parametrize("language", ["python", "sql"])
+async def test_one_matching_first_fragment_keeps_its_enclosing_span(
+    monkeypatch: pytest.MonkeyPatch, language: str
+) -> None:
+    from server.code.app import grep, grep_source
+    from server.code.domain.extract.chunker import _split_oversized
+    from server.code.domain.extract.lang_sql import _split_lines
+
+    if language == "python":
+        source = "def flags(value='" + "a" * 190 + "needle" + "b" * 7200 + "'):\n    return value\n"
+        pieces = _split_oversized(source, source.splitlines()[0], 1, 6000, leader="#")
+    else:
+        source = "INSERT INTO flags VALUES ('needle" + "a" * 3800 + "'),\n('" + "b" * 3700 + "');\n"
+        pieces = _split_lines(source, 1, 6000)
+    [(text, start, end)] = [piece for piece in pieces if "needle" in piece[0]]
+    assert start == end == 1
+    path = "flags.py" if language == "python" else "flags.sql"
+    chunk = {
+        "path": path,
+        "start_line": start,
+        "end_line": end,
+        "content": text,
+        "scope": "flags",
+        "symbol_ids": ["id"],
+        "indexed_commit": "a" * 40,
+        "kind": "function" if language == "python" else "other",
+    }
+
+    async def spans(org, ns, ids):
+        assert ids == ["id"]
+        return [{"path": path, "symbol_id": "id", "start_line": 1, "end_line": 2}]
+
+    async def fill(repo, org, ns, ranges, **kwargs):
+        from server.code.app.read import _fill_ranges
+
+        _fill_ranges(source.encode(), ranges, len(source))
+
+    monkeypatch.setattr(grep_source, "fill_verified_ranges", fill)
+    _, hits, _, _ = await grep._read_line_matches(
+        cast(CodeRepo, SimpleNamespace(symbol_spans_by_ids=spans)),
+        "org",
+        "ns",
+        [chunk],
+        CodeGrepInput(pattern="needle"),
+        None,
+        10,
+        None,
+    )
+    assert [(hit["line"], hit["scope_start_line"], hit["scope_end_line"]) for hit in hits] == [
+        (1, 1, 2)
+    ]
+
+
+async def test_split_decorator_belongs_to_the_enclosing_function(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import grep, grep_source, read
+    from server.code.domain.extract.lang_python import parse_python
+    from server.code.domain.extract.py_decorated_chunks import python_chunks
+
+    source = ("@command('needle" + "a" * 7100 + "')\ndef flags():\n    return True\n").encode()
+    path = "commands.py"
+    parsed = parse_python(path, source)
+    [symbol] = [s for s in parsed.symbols if s.kind == "function"]
+    [piece] = [c for c in python_chunks(parsed, max_chars=6000) if "needle" in c.content]
+    row = {
+        "path": path,
+        "start_line": piece.start_line,
+        "end_line": piece.end_line,
+        "content": piece.content,
+        "scope": piece.scope,
+        "symbol_ids": piece.symbol_ids,
+        "indexed_commit": "a" * 40,
+        "kind": piece.kind,
+    }
+
+    async def spans(org, ns, ids):
+        return [
+            {
+                "path": path,
+                "symbol_id": ids[0],
+                "start_line": symbol.start_line,
+                "end_line": symbol.end_line,
+            }
+        ]
+
+    async def fill(repo, org, ns, ranges, **kwargs):
+        read._fill_ranges(source, ranges, len(source))
+
+    monkeypatch.setattr(grep_source, "fill_verified_ranges", fill)
+    pool, hits, _, _ = await grep._read_line_matches(
+        cast(CodeRepo, SimpleNamespace(symbol_spans_by_ids=spans)),
+        "org",
+        "ns",
+        [row],
+        CodeGrepInput(pattern="needle"),
+        None,
+        10,
+        None,
+    )
+    assert not grep._line_coverage_fields(pool, None).get("partial")
+    assert [(hit["line"], hit["scope_start_line"], hit["scope_end_line"]) for hit in hits] == [
+        (1, 1, 3)
+    ]
+
+
+@pytest.mark.parametrize("expired", [True, False])
+async def test_split_unit_lookup_keeps_other_results_at_the_deadline(expired: bool) -> None:
+    import asyncio
+
+    from server.code.app import grep
+    from server.code.domain.deadline import Budget
+
+    budget = Budget(200, started=0) if expired else Budget(100)
+    looked_up = []
+
+    async def spans(org, ns, ids):
+        looked_up.extend(ids)
+        await asyncio.sleep(1)
+        raise AssertionError("lookup outlived the budget")
+
+    chunk = {
+        "path": "commands.py",
+        "start_line": 1,
+        "end_line": 1,
+        "content": "@command('needle # … line continues\n",
+        "scope": "flags",
+        "symbol_ids": ["s"],
+        "indexed_commit": "a" * 40,
+        "kind": "function",
+    }
+    ordinary = dict(chunk, path="z.py", scope="ok", symbol_ids=[], content="needle = 1\n")
+    pool, hits, _, _ = await grep._read_line_matches(
+        cast(CodeRepo, SimpleNamespace(symbol_spans_by_ids=spans)),
+        "org",
+        "ns",
+        [chunk, ordinary],
+        CodeGrepInput(pattern="needle"),
+        None,
+        10,
+        budget,
+    )
+    assert looked_up == ([] if expired else ["s"])
+    assert [hit["path"] for hit in hits] == ["z.py"]
+    assert "symbol spans" in grep._line_coverage_fields(pool, budget)["partial_reason"]
+
+
+async def test_a_symbol_read_failure_keeps_the_hits_already_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.code.app import grep
+    from server.core.errors import BackendTimeoutError
+
+    failed = BackendTimeoutError("the statement ran past its deadline")
+    recorded = []
+    monkeypatch.setattr(grep.degradations, "partial", lambda *args: recorded.append(args))
+
+    async def spans(org, ns, ids):
+        raise failed
+
+    chunk = {
+        "path": "commands.py",
+        "start_line": 1,
+        "end_line": 1,
+        "content": "@command('needle # … line continues\n",
+        "scope": "flags",
+        "symbol_ids": ["s"],
+        "kind": "function",
+    }
+    ordinary = dict(chunk, path="z.py", scope="ok", symbol_ids=[], content="needle = 1\n")
+    pool, hits, _, _ = await grep._read_line_matches(
+        cast(CodeRepo, SimpleNamespace(symbol_spans_by_ids=spans)),
+        "org",
+        "ns",
+        [chunk, ordinary],
+        CodeGrepInput(pattern="needle"),
+        None,
+        10,
+        None,
+    )
+    assert [hit["path"] for hit in hits] == ["z.py"]
+    assert recorded == [("code_index", "declaration_extents_unread", failed)]
+    assert grep._line_coverage_fields(pool, None)["partial"]
+
+
+@pytest.mark.parametrize(
+    "ending", ["\r", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029"]
+)
+async def test_verified_last_line_keeps_a_non_lf_separator(
+    monkeypatch: pytest.MonkeyPatch, ending: str
+) -> None:
+    from server.code.app import grep, grep_source, read
+    from server.code.domain.extract.chunker import _cut_line
+
+    text = "needle" + "a" * 7200 + "needle" + ending
+    chunks = [
+        {
+            "path": "raw.txt",
+            "scope": "",
+            "start_line": 1,
+            "end_line": 1,
+            "kind": "other",
+            "content": piece,
+            "indexed_commit": "a" * 40,
+        }
+        for piece in _cut_line(text, 6000, "…")
+    ]
+
+    async def fill(repo, org, ns, ranges, **kwargs):
+        read._fill_ranges(text.encode(), ranges, len(text.encode()))
+
+    monkeypatch.setattr(grep_source, "fill_verified_ranges", fill)
+    pool, hits, _, _ = await grep._read_line_matches(
+        cast(CodeRepo, object()),
+        "org",
+        "ns",
+        chunks,
+        CodeGrepInput(pattern="needle"),
+        None,
+        10,
+        None,
+    )
+    assert len(pool) == 1 and pool[0]["content"] == text
+    assert [(hit["line"], hit["text"]) for hit in hits] == [(1, text[: grep.GREP_MATCH_TEXT_CHARS])]
+    assert not grep._line_coverage_fields(pool, None).get("partial")
 
 
 async def test_cursor_does_not_recover_across_mixed_source_revisions(

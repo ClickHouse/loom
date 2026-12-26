@@ -887,14 +887,22 @@ def _cand(n: int, title: str, **over: Any) -> dict[str, Any]:
 
 
 class _Src:
+    on_loom = False  # an external database's source
+
     def __init__(self, *, item, lexical, vector, edges=(), fixes=(), stored_vec=None):
         self.item, self.lexical, self.vector = item, lexical, vector
         self.edges, self.fixes, self.stored_vec = list(edges), list(fixes), stored_vec
         self.cfg = type("C", (), {"restricted": False})()
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
-    def repos(self):
+    async def repos(self):
         return [REPO]
+
+    async def reads_loom(self) -> bool:
+        return False
+
+    async def admitted_on_loom(self) -> bool:
+        return await self.reads_loom()
 
     async def similar_item(self, org, ns, number):
         return self.item
@@ -917,7 +925,7 @@ class _Src:
     populated = False
 
     async def similar_mentions(
-        self, org, ns, *, numbers, kinds, before, exclude="", max_numbers=10
+        self, org, ns, *, numbers, kinds, before, exclude="", max_numbers=10, refs=()
     ):
         # the hydration read of the fresh candidates (the table holds no text)
         self.calls.append(("mentions", {"numbers": list(numbers), "before": before}))
@@ -928,7 +936,7 @@ class _Src:
         return self.populated
 
     async def similar_vector_local(
-        self, org, ns, *, vector, dim, kinds, before, exclude, limit=50, repo=None
+        self, org, ns, *, vector, dim, kinds, before, exclude, limit=50, repo=None, model=""
     ):
         self.calls.append(
             (

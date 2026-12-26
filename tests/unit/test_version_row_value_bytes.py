@@ -28,6 +28,7 @@ from server.memory.app import stack as _stack_mod
 from server.memory.store import MEMORY_PERSISTED_COLS, MemoryRow
 from server.memory.store.sql import SERVED_VALUE
 from tests.unit.claims_fake import fake_key_locks
+from tests.unit.memory_store import pair_read_from
 
 pytestmark = pytest.mark.usefixtures("no_blacklisted_values")
 
@@ -145,6 +146,7 @@ def _wire(monkeypatch: pytest.MonkeyPatch, existing: MemoryRow) -> _CH:
         return existing
 
     monkeypatch.setattr(mr, "get_by_key", _get_by_key)
+    pair_read_from(monkeypatch, _get_by_key)
     return ch
 
 

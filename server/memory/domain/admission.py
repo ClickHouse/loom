@@ -7,11 +7,28 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from server.core.errors import BackendUnavailableError, ChecksRequiredError
-from server.memory.domain import suite_gate
-from server.memory.domain.proposal_review import enforce_review
+from server.memory.domain import protection as memory_protection
+from server.memory.domain import review_policy, suite_gate
+from server.memory.domain.proposal_review import enforce_review, other_name, row_identity
 from server.memory.domain.protection import Protection, enforce_protection
 from server.memory.domain.review_policy import Rules, enforce_policy
 from server.memory.domain.suite_gate import SuiteAnswer
+
+
+def other_names(
+    rows: Sequence[Mapping[str, Any]], rules: Rules, protection: Protection, suite: SuiteAnswer
+) -> list[tuple[str, str, str, str, str, str]]:
+    """The identity keys whose heads `admit` compares `rows` with beside their own: the same
+    keys under their other name, a target's or its derived shadow's. A commit function reads
+    them in the statement that reads the rows' own; none where no rule is on and no required
+    suite holds a row of a shadow."""
+    return [
+        other_name(row_identity(r))
+        for r in rows
+        if memory_protection.compared(r, protection)
+        or review_policy.compared(r, rules)
+        or suite_gate.compared(r, suite)
+    ]
 
 
 def admit(
@@ -23,17 +40,19 @@ def admit(
     protection: Protection,
     suite: SuiteAnswer,
 ) -> None:
-    """Admit `rows` over `current`, the heads read for their identity keys, or raise the
-    first refusal. The order is fixed:
+    """Admit `rows` over `current`, the heads read for their identity keys and for their
+    `other_names`, or raise the first refusal. The order is fixed:
 
     1. the pending-content permit: pending content is activated, or its review state
        dropped, only under a reviewer's exact permit (`enforce_review`);
     2. the namespace's memory protection: where it is on, a write that is not a person's
        own call changes no memory a person pinned or verified (`enforce_protection` over
        `protection`, read with the review rule);
-    3. the namespace's review rule: with the rule on, new shared content from a
-       `writer` who is not a person is refused (`enforce_policy` over `rules`, the
-       answer of the read the commit function made before its commit section);
+    3. the namespace's review rule: new shared content is refused from a `writer` who
+       is not a person while a rule is on, and from any writer `rules` names `required`
+       for, a person who is not the namespace's admin included (`enforce_policy` over
+       `rules`, the answer of the read the commit function made before its commit
+       section);
     4. the required regression suite: new served content under a key a required suite
        covers needs satisfied checks for that content (`suite`, the answer of the read
        the commit function made before its commit section).

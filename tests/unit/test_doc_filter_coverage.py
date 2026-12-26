@@ -3,10 +3,10 @@ why not: a census `Substrate` whose table has a `source_uri` or `owner_uri` colu
 `DOC_FILTER_KINDS` or `DOC_FILTER_EXEMPT` (never both), each exemption is such a table,
 each filtered table is deleted by a step of `DOCUMENT_STEPS` (the steps `beside_holds`
 wraps), and `steps_held.ADDRESS_TABLES`, where a user's held addresses are read, lists
-every `doc` table but `loom.chunk_vectors`, plus `loom.chunk_terms` and every `owner_doc`
-table (rows held by the item that owns them), less the copies whose rows it reads
-through their owner-keyed table. A later census table with either column joins a dict
-in the same change."""
+every `doc` table but `loom.chunk_vectors` and its staging table, plus `loom.chunk_terms`
+and every `owner_doc` table (rows held by the item that owns them), less the copies whose
+rows it reads through their owner-keyed table. A later census table with either column
+joins a dict in the same change."""
 
 from __future__ import annotations
 
@@ -33,6 +33,8 @@ def _substrates() -> list[_Sub]:
 
 # The columns naming the document a row is of, or the item that owns it.
 _ADDRESS_COLUMNS = ("source_uri", "owner_uri")
+# Tables whose rows go by partition drop, never by a document's address.
+_BY_PARTITION = {"loom.chunk_vectors", "loom.chunk_vectors_staging"}
 # Tables whose rows ADDRESS_TABLES reads through their owner-keyed table, which holds the
 # same rows and is deleted after them: their sort keys put an address key or a field
 # before the owner, so no read by owner prunes them.
@@ -73,7 +75,7 @@ def _problems(
             if step and step not in steps:
                 out.append(f"{s.table}: step {step} is not a document step")
     want = {t for t, k in kinds.items() if k in ("doc", "owner_doc")}
-    want -= {"loom.chunk_vectors", *_READ_BY_OWNER}
+    want -= {*_BY_PARTITION, *_READ_BY_OWNER}
     want |= {"loom.chunk_terms"}
     if set(addresses) != want:
         out.append(f"ADDRESS_TABLES differs: {sorted(set(addresses) ^ want)}")

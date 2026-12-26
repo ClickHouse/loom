@@ -23,8 +23,9 @@ rows before it ends, a re-verify that goes on from one begun before its census, 
 recorded cluster dropped while the serving generation is stored under another model, a
 centroid left computed from a row of the user the retention TTL took, also where the
 user has no row left, and an erasure that moves every cluster and, run again, starts
-over, moves again a namespace it ended in, or goes on after another writer moved a
-cluster it had moved.
+over, moves again a namespace it ended in, goes on after another writer moved a cluster
+it had moved, or skips a namespace it ended in after another writer moved a cluster
+there.
 """
 
 from __future__ import annotations
@@ -370,6 +371,34 @@ async def test_an_erasure_run_again_starts_over_once_another_writer_moved_its_cl
     sent.clear()
     assert await _erase_whole(w, "bob", "e1") == 11
     assert sent == [[1], [2], [3]]
+    _all_of_members(w)
+
+
+async def test_an_erasure_run_again_moves_every_cluster_once_another_writer_moved_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bob's erasure moved every cluster, then its delete failed, so his rows stay. A
+    purge records cluster 1, another erasure re-centres it with every row it holds, bob's
+    among them, and the TTL takes all of his rows: run again, his step finds none and
+    still moves every cluster, so cluster 1 holds none of his vectors."""
+    monkeypatch.setattr(upkeep, "get_embedder", lambda: SimpleNamespace(model_name=MODEL))
+    w = _namespace(monkeypatch)
+
+    async def failed(ns: str, model: str) -> int:
+        raise cw.Crash(0)
+
+    bob = CopyRows("user_id = {uid:String}", {"uid": "bob"})
+    with pytest.raises(cw.Crash):
+        await upkeep.recentre_and_delete(ORG, bob, failed, whole=[NS], erasure="e1")
+    assert w.slots[cw.GEN]["detail"][upkeep.RECENTRED_BY]
+    alice = sorted(k[2] for k, r in w.copy.items() if k[1] == 1 and r["user_id"] == "alice")
+    await w.purge(alice[0])
+    assert await _erase(w, "dave") == 0
+    assert upkeep.RECENTRED_BY not in w.slots[cw.GEN]["detail"]
+    _expire(w, sorted(k[2] for k, r in w.copy.items() if r["user_id"] == "bob"))
+
+    assert await _erase_whole(w, "bob", "e1") == 0
+
     _all_of_members(w)
 
 

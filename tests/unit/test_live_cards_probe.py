@@ -14,8 +14,9 @@ from server.live.app import broker, registrations
 from server.live.app import cards as live_cards
 from server.live.domain import probes
 from server.live.store import specs as spec_store
+from server.settings import settings
 from tests.fixtures.live.clickhouse import clickhouse_registration, source_row
-from tests.fixtures.live.registrations import reach
+from tests.fixtures.live.registrations import reach, stored_override
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.test_live_cards import _keys_spec
 
@@ -100,14 +101,20 @@ async def test_a_hidden_operation_failing_marks_its_card_failed_in_three_stateme
 async def test_a_registration_that_does_not_serve_keeps_its_own_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when a pending, refused or failing registration's card reads current, or one
+    held for its environment tier reads as serving, though every call answers
+    `unavailable: tier_mismatch`."""
+    monkeypatch.setattr(settings, "environment_tier", "staging")
     failing = probes.PROBE_FAILURES_FAILED
     _world(
         monkeypatch,
-        3,
+        5,
         failures={(f"src{i:03d}", "recent"): failing for i in range(3)},
         rows_kw={
             "src000": {"check_state": "pending"},
             "src001": {"check_state": "refused"},
+            "src003": {"tier": "production"},
+            "src004": {"tier": "production", "tier_override": stored_override()},
         },
     )
     monkeypatch.setattr(broker, "request_reach", lambda auth: reach())
@@ -116,4 +123,6 @@ async def test_a_registration_that_does_not_serve_keeps_its_own_state(
         "src000": "unknown",
         "src001": "not_syncing",
         "src002": "failed",
+        "src003": "not_syncing",
+        "src004": "current",
     }

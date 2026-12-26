@@ -68,16 +68,28 @@ export async function probe(
  */
 export class Capabilities {
   readonly ops: ReadonlyMap<string, OpCapability>;
+  readonly buildCommit: string;
+  readonly schemaVersion: string;
+  readonly claims: TokenClaims | undefined;
+  readonly fetchedAt: number;
+  /** `enforced` once every replica labels the writes it stores (`writeLabelsOf`). */
+  readonly writeLabels: WriteLabels;
+  // Fields written out, not parameter properties: the transport imports this module, and
+  // the sign-in modules that import the transport load under Node's type stripping.
   constructor(
     ops: Iterable<OpCapability>,
-    readonly buildCommit: string,
-    readonly schemaVersion: string,
-    readonly claims: TokenClaims | undefined,
-    readonly fetchedAt: number = Date.now(),
-    /** `enforced` once every replica labels the writes it stores (`writeLabelsOf`). */
-    readonly writeLabels: WriteLabels = "pending",
+    buildCommit: string,
+    schemaVersion: string,
+    claims: TokenClaims | undefined,
+    fetchedAt: number = Date.now(),
+    writeLabels: WriteLabels = "pending",
   ) {
     this.ops = new Map(Array.from(ops, (o) => [o.name, o]));
+    this.buildCommit = buildCommit;
+    this.schemaVersion = schemaVersion;
+    this.claims = claims;
+    this.fetchedAt = fetchedAt;
+    this.writeLabels = writeLabels;
   }
 
   /** The deployment serves this op. */

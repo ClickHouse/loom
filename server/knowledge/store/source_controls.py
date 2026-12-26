@@ -37,7 +37,8 @@ NIL_SOURCE_ID = "00000000-0000-0000-0000-000000000000"
 _CONTROLS_COLUMNS = (
     "source_name, toString(source_id) AS source_id, retention_days, retention_scope, "
     "follow_store, recording_links, optout_reaction, secret_policy, secret_allow_patterns, "
-    "exclude_authors, updated_by, updated_at, version"
+    "exclude_authors, bot_threads_exclude, bot_threads_keep_channels, bot_threads_keep_authors, "
+    "backfill_days, unfurl_json, updated_by, updated_at, version"
 )
 
 
@@ -98,6 +99,11 @@ def controls_row(
         "secret_policy": controls.secret_policy,
         "secret_allow_patterns": list(controls.secret_allow_patterns),
         "exclude_authors": list(controls.exclude_authors),
+        "bot_threads_exclude": int(controls.bot_threads.exclude),
+        "bot_threads_keep_channels": list(controls.bot_threads.keep_channels),
+        "bot_threads_keep_authors": list(controls.bot_threads.keep_authors),
+        "backfill_days": controls.backfill_days,
+        "unfurl_json": controls.unfurl_json,
         "updated_by": actor,
         "updated_at": utc_now(),
         "version": version,

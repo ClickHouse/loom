@@ -100,9 +100,9 @@ describe("MemoryInspector conflicts read", () => {
     await waitFor(() => expect(conflictKeys).toHaveBeenCalledTimes(1));
   });
 
-  it("an admin claim reads conflicts even when list_mine failed", async () => {
+  it("an admin claim that reaches every namespace reads conflicts even when list_mine failed", async () => {
     vi.mocked(listMine).mockRejectedValue(new Error("403"));
-    seed({ ...viewer, roles: ["ADMIN"] }, null);
+    seed({ ...viewer, roles: ["ADMIN"], namespaces: ["*"], reads_org: true }, null);
     open();
     await settled();
     await waitFor(() => expect(conflictKeys).toHaveBeenCalledTimes(1));

@@ -15,6 +15,7 @@ from server.settings import settings
 from server.tracker.domain import contract as rc
 from server.tracker.domain import mapping as m
 from server.tracker.domain.relation_names import RelationNames
+from server.tracker.domain.scope import ReadScope
 from server.tracker.store import source as src
 from server.tracker.store.source import base, contract_reports
 from tests.unit import clickhouse_local
@@ -148,8 +149,17 @@ class _LocalGate:
     async def refresh_sources(self) -> None:
         return None
 
-    def credential_configured(self, credential: str) -> bool:
+    async def active_binding(self, cfg: Any) -> Any:
+        return cfg
+
+    def configured(self, cfg: Any) -> bool:
         return True
+
+    async def read_scope(self, cfg: Any) -> ReadScope:
+        return ReadScope(digest=cfg.scope_key)
+
+    async def edges(self, source: Any, refs: Any, rel_types: Any) -> list[dict[str, Any]]:
+        return []
 
     async def ensure_contract(self, cfg: Any) -> None:
         return None

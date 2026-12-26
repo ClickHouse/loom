@@ -272,3 +272,23 @@ def test_a_pack_keeps_its_knowledge_leg_searched_when_its_reads_counted(
     assert others and all(state == ("partial", "audience") for state in others)
     assert cov.withheld == {"audience": 1} and cov.complete is False
     assert "1" not in cov.summary
+
+
+def test_a_namespace_withheld_for_its_label_is_counted_and_an_audience_cut_is_not() -> None:
+    """A namespace cut because the audience does not read its default label's namespaces
+    counts under `withheld.labelled_namespace`, apart from a section's rows under
+    `withheld.label`; one the audience alone does not read only marks the legs."""
+    leg = LegCoverage(leg="memory", state="searched")
+    results = [SectionResult("memory", None, leg, withheld={"label": 2})]
+    group = reach.Reach(org="acme", audience=reach.Audience("group", "g", "group:g"))
+    with reach.bound(group):
+        reach.note_withheld("team", "labelled_namespace")
+        reach.note_withheld("col-k")
+        counted = reach.withheld_counts()
+        cov = fanout._coverage(results, {}, {}, cut=reach.audience_cut(), withheld=counted)
+    assert counted == {"labelled_namespace": 1}
+    assert cov.withheld == {"labelled_namespace": 1, "label": 2}
+    assert [(leg.state, leg.reason) for leg in cov.legs] == [("partial", "audience")]
+    shown = present_coverage(cov.legs, withheld=cov.withheld, empty=False, view="full")
+    counts = "2 labelled for other readers, 1 namespace labelled for other readers"
+    assert shown.complete is False and counts in shown.summary

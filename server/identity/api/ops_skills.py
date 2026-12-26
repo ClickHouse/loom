@@ -15,12 +15,14 @@ from server.identity.api.models_skills import (
     SkillGetOutput,
     SkillListInput,
     SkillListOutput,
+    SkillReviewInput,
+    SkillReviewOutput,
     SkillSaveInput,
     SkillSaveOutput,
     SkillUsageInput,
     SkillUsageOutput,
 )
-from server.identity.app.skill_decide import handle_skill_decide
+from server.identity.app.skill_decide import handle_skill_decide, handle_skill_review
 from server.identity.app.skill_delete import handle_skill_delete
 from server.identity.app.skill_fork import fork_audit_subject, handle_skill_fork
 from server.identity.app.skill_save import handle_skill_save, save_audit_subject
@@ -68,7 +70,7 @@ skill_get = Operation(
     # continues by replay.
     reply_shape=ReplyShape(
         kind="items",
-        paths=("files", "unserved_files", "operations", "evidence", "history"),
+        paths=("files", "unserved_files", "operations", "evidence", "history", "approvals"),
         lead=("content", "unserved_content"),
         narrow=("include_files", "path", "history", "include_evidence"),
         resume=OFFSET,
@@ -132,6 +134,18 @@ skill_decide = Operation(
     audit=False,
 )
 
+skill_review = Operation(
+    name="skill.review",
+    maturity="experimental",
+    input_model=SkillReviewInput,
+    output_model=SkillReviewOutput,
+    handler=handle_skill_review,
+    required_role=Role.WRITER,
+    idempotent=True,
+    # The handler waits for the audit row before recording either act.
+    audit=False,
+)
+
 skill_usage = Operation(
     name="skill.usage",
     maturity="experimental",
@@ -151,5 +165,6 @@ OPERATIONS: list[Operation] = [
     skill_fork,
     skill_delete,
     skill_decide,
+    skill_review,
     skill_usage,
 ]

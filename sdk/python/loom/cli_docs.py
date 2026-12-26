@@ -20,8 +20,10 @@
   loom docs deleted docs/
 
 Every command acts in `--namespace` (default: your token's default namespace, as
-`loom call` reads it; for `from-code`, the repository's trunk). `--repo` names a
-repository by its code namespace, owner/name, host/owner/name, remote URL or id. A
+`loom call` reads it; for `from-code`, the repository's trunk). `ls`, `grep`, `covering`
+and `search` take a comma-separated list there (`--namespace docs,docs-internal`): they act
+in the first name and also read the others; every other command takes one name. `--repo`
+names a repository by its code namespace, owner/name, host/owner/name, remote URL or id. A
 document is its source_uri, its `knowledge:<namespace>/<source_uri>` address, or with
 `--repo` its path in the repository; with neither `--namespace` nor `--repo`, a file of
 the current checkout is that repository's document when the checkout's origin is a
@@ -121,6 +123,12 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.location": "[{uri}] {section}",
     "cli.location_document": "(whole document)",
     "cli.scope_usage": "loom docs {cmd}: name --repo or --namespace, not both",
+    # `--namespace` split at its commas (`split_namespace`).
+    "cli.namespace_one": (
+        "--namespace names one namespace here; ls, grep, covering and search take a "
+        "comma-separated list"
+    ),
+    "cli.namespace_none": "--namespace lists no namespace",
     "cli.stale_ahead": ", your {trunk} is {n} commits ahead",
     "cli.stale_refresh_hint": " (--refresh checks now)",
     "cli.stale_refresh_refused": (
@@ -338,6 +346,10 @@ CLI_TEXT: Mapping[str, str] = {
     # What --fresh says of each document printed, after the documents: `outcome` is
     # changed or unchanged, or the state of one no longer present at its source.
     "cli.files.fresh": "{address}: fresh: read {read_at}, {outcome}",
+    # For an entity, how many rows its live operation read (--json prints them), and
+    # whether rows were left out.
+    "cli.files.fresh_rows": "{address}: fresh: read {read_at}, rows: {n}",
+    "cli.files.fresh_rows_cut": "{address}: fresh: read {read_at}, rows: {n}, more left out",
     "cli.files.fresh_unavailable": "{address}: fresh unavailable: {reason}",
     "cli.files.no_turns": "loom docs cat: {address}: no turns (time_precision: {precision})",
     "cli.files.not_discussion": "loom docs cat: {address}: not a meeting or chat document",
@@ -378,11 +390,14 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.search.vector_scanned": "vector search {methods} ({reasons})",
     "cli.search.method.hnsw": "hnsw index",
     "cli.search.method.brute_force": "brute force",
-    # Why a search ranked an indexed namespace by the exact scan, by the server's word.
+    # Why a search ranked a namespace by a scan rather than by its method, by the
+    # server's word.
     "cli.search.skip.building": "index building",
     "cli.search.skip.merging": "index merging",
     "cli.search.skip.filtered": "filtered search",
+    "cli.search.skip.permission": "label removals",
     "cli.search.skip.page_size": "large page",
+    "cli.search.skip.version_resolved": "past record time",
     "cli.search.skip.requested": "brute force requested",
     "cli.search.skip.unverified": "index not verified",
     "cli.search.skip.failed": "index failed",
@@ -628,14 +643,18 @@ def add_parser(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     common = common_options("the namespace to act in (default: your token's default namespace)")
+    listing = common_options(
+        "the namespace to act in, or a comma-separated list: the first is acted in and the "
+        "rest are read too (default: your token's default namespace)"
+    )
     actions = p.add_subparsers(dest="action", required=True)
-    cli_docs_files.add_ls_parser(actions, common)
+    cli_docs_files.add_ls_parser(actions, listing)
     cli_docs_files.add_cat_parser(actions, common)
-    cli_docs_files.add_grep_parser(actions, common)
-    cli_docs_search.add_search_parser(actions, common)
+    cli_docs_files.add_grep_parser(actions, listing)
+    cli_docs_search.add_search_parser(actions, listing)
     cli_docs_marks.add_stale_parser(actions, common)
     cli_docs_marks.add_confirm_parser(actions, common)
-    cli_docs_covering.add_covering_parser(actions, common)
+    cli_docs_covering.add_covering_parser(actions, listing)
     cli_docs_check.add_check_parser(actions, common)
     cli_docs_from_code.add_parser(
         actions, common_options("write into this namespace instead of the repository's trunk")
@@ -668,6 +687,46 @@ def common_options(namespace_help: str) -> argparse.ArgumentParser:
     )
     common.add_argument("--json", action="store_true", help="print the operation's answer")
     return common
+
+
+# The `loom docs` commands whose operation also reads other namespaces (`namespaces`), each
+# with the attribute of its arguments that holds them: their `--namespace` takes a
+# comma-separated list (`split_namespace`). Every other command acts in one namespace.
+NAMESPACE_LISTS: Mapping[str, str] = {
+    "ls": "also",
+    "grep": "also",
+    "covering": "namespaces",
+    "search": "namespaces",
+}
+# Of those, the commands whose operation reads exactly `namespace` and `namespaces` when
+# `namespaces` is set, and fans out over the caller's other namespaces when it is empty: a
+# list that leaves one name is sent as that name in `namespaces`, so a typed list always
+# keeps the command to the names given.
+NAMED_SET_ONLY = frozenset({"search"})
+
+
+def split_namespace(args: argparse.Namespace) -> None:
+    """Read a comma-separated `--namespace`: each name stripped, an empty one left out and a
+    repeat kept once (the operations read each name once). The first becomes
+    `args.namespace`; for a command of `NAMESPACE_LISTS` the rest come before the names its
+    `--in` gave, or for one of `NAMED_SET_ONLY` the first alone when no other is left. A
+    value with no comma is one name, left as typed. No namespace name holds a comma
+    (`server/core/naming.py`). Raises ValueError for a list of more than one name where the
+    command acts in one namespace, or for one that names none."""
+    text = args.namespace or ""
+    if "," not in text:
+        return
+    names = list(dict.fromkeys(name for part in text.split(",") if (name := part.strip())))
+    if not names:
+        raise ValueError(CLI_TEXT["cli.namespace_none"])
+    others = NAMESPACE_LISTS.get(args.action)
+    if len(names) > 1 and others is None:
+        raise ValueError(CLI_TEXT["cli.namespace_one"])
+    args.namespace = names[0]
+    rest = names[1:] or (names if args.action in NAMED_SET_ONLY else [])
+    if others is not None and rest:
+        given = getattr(args, others, None) or []
+        setattr(args, others, list(dict.fromkeys([*rest, *given])))
 
 
 def add_command(
@@ -801,6 +860,11 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         "deleted": (cli_docs_deleted.run_deleted, "listed"),
     }
     runner, done = commands[args.action]
+    try:
+        split_namespace(args)
+    except ValueError as e:
+        warn("cli.usage", cmd=args.action, message=e)
+        return EXIT_FAILED
 
     async def go() -> int:
         try:

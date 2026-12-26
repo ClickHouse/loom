@@ -8,12 +8,14 @@ user with no grant on `system.processes`, and the stop reads unconfirmed."""
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 
 import pytest
 
 from server.live.app.engines import clickhouse
+from tests.integration._eventually import eventually
 from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     LiveTargets,
     live_targets,
@@ -74,32 +76,53 @@ async def test_a_statement_past_its_deadline_is_killed_on_the_target(
     login = user["login"]
     live_targets.ch.command(f"ALTER USER {login} SETTINGS PROFILE '{login}_p', max_block_size = 1")
     viewer = token(mint_test_token, org, "analytics", "viewer")
-    began = time.monotonic()
     # The call's statement stops about 0.7 s in, before the 1 s the source's own time
-    # limit allows it.
-    answered = await post(
-        served,
-        viewer,
-        "live.query",
-        {
-            "org": org,
-            "calls": [{"op": "analytics/events/slow", "params": {"pause": 0.1}}],
-            "deadline_ms": 1500,
-        },
-    )
-    assert answered.status_code == 200, answered.text[:800]
-    assert time.monotonic() - began < 2.5
-    out = answered.json()
-    [call] = out["calls"]
-    assert (call["status"], call["reason"], call.get("rows")) == ("cut_off", "deadline", None)
-    assert call["stats"]["rows_read"] is None
-    sent = _statements(live_targets, out["request_id"])
-    assert set(sent) == {"estimate", "run", "kill"}
-    if _kills_own_statements(live_targets.version):
-        assert call["stats"]["cancel_confirmed"] is True
+    # limit allows it. Under load the estimate can spend the call's 1.5 s before the run
+    # is sent, which leaves nothing to kill: such a call is repeated, at most 3 calls in
+    # all, and the checks below read the first call that sent its run.
+    upstream: list[int] = []
+    for _ in range(3):
+        began = time.monotonic()
+        answered = await post(
+            served,
+            viewer,
+            "live.query",
+            {
+                "org": org,
+                "calls": [{"op": "analytics/events/slow", "params": {"pause": 0.1}}],
+                "deadline_ms": 1500,
+            },
+        )
+        assert answered.status_code == 200, answered.text[:800]
+        assert time.monotonic() - began < 2.5
+        out = answered.json()
+        [call] = out["calls"]
+        assert (call["status"], call["reason"], call.get("rows")) == ("cut_off", "deadline", None)
+        assert call["stats"]["rows_read"] is None
+        upstream.append(call["stats"]["upstream_calls"])
+        if upstream[-1] == 2:
+            break
+    else:
+        pytest.fail(
+            "each of 3 calls was cut off before it sent its run: upstream calls "
+            f"{upstream}, where the estimate and the run make 2"
+        )
+    kills_own = _kills_own_statements(live_targets.version)
+    assert call["stats"]["cancel_confirmed"] is kills_own
+
+    # A refused kill can finish before the statement it tried to stop. The query log
+    # has no terminal row for that statement until it ends on the target.
+    expected = {"estimate", "run", "kill"}
+
+    async def finished() -> dict[str, int]:
+        rows = await asyncio.to_thread(_statements, live_targets, out["request_id"])
+        return rows if expected <= rows.keys() else {}
+
+    sent = await eventually(finished, description="the estimate, run and kill to finish")
+    if kills_own:
         assert sent == {"estimate": 0, "run": 394, "kill": 0}
         assert cancels == [True]
     else:
-        assert call["stats"]["cancel_confirmed"] is False
-        assert sent["kill"] == 497
+        # The kill is refused (497); the run is cancelled (394) when Loom drops its connection.
+        assert sent == {"estimate": 0, "run": 394, "kill": 497}
         assert cancels == [False]

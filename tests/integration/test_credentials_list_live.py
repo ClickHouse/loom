@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from server.core import instances
 from tests.integration._live_targets import (  # noqa: F401 — fixture reuse
     LiveTargets,
     head,
@@ -36,12 +37,11 @@ NS, NAME = "analytics", "events"
 def every_replica_current(monkeypatch: pytest.MonkeyPatch) -> None:
     """This process sends no heartbeat: a replica a past run left in the fleet table does
     not hold a write back."""
-    from server.auth import machines
 
     async def current(ch: Any, migration: int) -> bool | None:
         return True
 
-    monkeypatch.setattr(machines, "fleet_state", current)
+    monkeypatch.setattr(instances, "fleet_state", current)
 
 
 def _spec() -> dict[str, Any]:

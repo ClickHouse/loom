@@ -1,0 +1,228 @@
+{
+  "busy-shared:365d:write0": {
+    "calls": {
+      "auth.test": 35619,
+      "conversations.history": 715490,
+      "conversations.replies": 1534893,
+      "users.conversations": 35619,
+      "users.info": 65010
+    },
+    "calls_by_leg": {
+      "leg1:conversations.history": 712182,
+      "leg1:conversations.replies": 250898,
+      "leg1:ended_429": 10,
+      "leg1:users.info": 17845,
+      "probe:auth.test": 35619,
+      "probe:users.conversations": 35619,
+      "recheck:conversations.replies": 1276674,
+      "recheck:ended_429": 34848,
+      "recheck:users.info": 46322,
+      "walk:conversations.history": 3308,
+      "walk:conversations.replies": 7321,
+      "walk:ended_429": 747,
+      "walk:users.info": 843
+    },
+    "channels_finished": 0,
+    "days_left_unwalked": 6694.0,
+    "days_to_finish": null,
+    "done": false,
+    "pass_interval_s": 900.0,
+    "scenario": "busy-shared",
+    "seconds_by_leg": {
+      "leg1": 966019,
+      "recheck": 1507384,
+      "walk": 11692
+    },
+    "shape": {
+      "channels": 20,
+      "days": 365,
+      "foreign_per_minute": 10,
+      "latency_s": 0.25,
+      "members": 500,
+      "messages": 200,
+      "replies": 6,
+      "thread_share": 0.15,
+      "write_s": 0.0
+    },
+    "threads_stored": 257462,
+    "throttled_429": {
+      "conversations.replies": 35605
+    },
+    "turn_share_s": 112.5,
+    "turns": {
+      "rate_limited": 35605,
+      "share": 14
+    },
+    "virtual_days": 400.0,
+    "walk_calls_at_tier_pace_hours": 3.7,
+    "walk_s_per_turn_median": 52.0,
+    "wall_s": 3583.6
+  },
+  "busy:365d:write0": {
+    "calls": {
+      "auth.test": 9960,
+      "conversations.history": 210092,
+      "conversations.replies": 779957,
+      "users.conversations": 9960,
+      "users.info": 34230
+    },
+    "calls_by_leg": {
+      "leg1:conversations.history": 199079,
+      "leg1:conversations.replies": 54119,
+      "leg1:users.info": 3310,
+      "probe:auth.test": 9960,
+      "probe:users.conversations": 9960,
+      "recheck:conversations.replies": 492584,
+      "recheck:users.info": 12981,
+      "walk:conversations.history": 11013,
+      "walk:conversations.replies": 233254,
+      "walk:users.info": 17939
+    },
+    "channels_finished": 20,
+    "days_left_unwalked": 0,
+    "days_to_finish": 116.8,
+    "done": true,
+    "pass_interval_s": 900.0,
+    "scenario": "busy",
+    "seconds_by_leg": {
+      "leg1": 253396,
+      "recheck": 584127,
+      "walk": 286262
+    },
+    "shape": {
+      "channels": 20,
+      "days": 365,
+      "foreign_per_minute": 0,
+      "latency_s": 0.25,
+      "members": 500,
+      "messages": 200,
+      "replies": 6,
+      "thread_share": 0.15,
+      "write_s": 0.0
+    },
+    "threads_stored": 287373,
+    "throttled_429": {},
+    "turn_share_s": 112.5,
+    "turns": {
+      "done": 1,
+      "share": 9959
+    },
+    "virtual_days": 116.81,
+    "walk_calls_at_tier_pace_hours": 84.4,
+    "walk_s_per_turn_median": 27.6,
+    "wall_s": 1249.5
+  },
+  "busy:365d:write0:walk-first": {
+    "calls": {
+      "auth.test": 7740,
+      "conversations.history": 163508,
+      "conversations.replies": 604868,
+      "users.conversations": 7740,
+      "users.info": 25819
+    },
+    "calls_by_leg": {
+      "leg1:conversations.history": 154679,
+      "leg1:conversations.replies": 39859,
+      "leg1:users.info": 2467,
+      "probe:auth.test": 7740,
+      "probe:users.conversations": 7740,
+      "recheck:conversations.replies": 331755,
+      "recheck:users.info": 6926,
+      "walk:conversations.history": 8829,
+      "walk:conversations.replies": 233254,
+      "walk:ended_429": 3,
+      "walk:users.info": 16426
+    },
+    "channels_finished": 20,
+    "days_left_unwalked": 0,
+    "days_to_finish": 90.77,
+    "done": true,
+    "pass_interval_s": 900.0,
+    "scenario": "busy",
+    "seconds_by_leg": {
+      "leg1": 195061,
+      "recheck": 392115,
+      "walk": 286000
+    },
+    "shape": {
+      "channels": 20,
+      "days": 365,
+      "foreign_per_minute": 0,
+      "latency_s": 0.25,
+      "members": 500,
+      "messages": 200,
+      "replies": 6,
+      "thread_share": 0.15,
+      "walk_first": true,
+      "write_s": 0.0
+    },
+    "threads_stored": 273113,
+    "throttled_429": {
+      "users.info": 3
+    },
+    "turn_share_s": 112.5,
+    "turns": {
+      "done": 1,
+      "rate_limited": 3,
+      "share": 7736
+    },
+    "virtual_days": 90.78,
+    "walk_calls_at_tier_pace_hours": 83.4,
+    "walk_s_per_turn_median": 28.8,
+    "wall_s": 873.1
+  },
+  "small:365d:write0": {
+    "calls": {
+      "auth.test": 250,
+      "conversations.history": 1540,
+      "conversations.replies": 22489,
+      "users.conversations": 250,
+      "users.info": 351
+    },
+    "calls_by_leg": {
+      "leg1:conversations.history": 1250,
+      "leg1:conversations.replies": 187,
+      "leg1:users.info": 24,
+      "probe:auth.test": 250,
+      "probe:users.conversations": 250,
+      "recheck:conversations.replies": 5875,
+      "recheck:users.info": 52,
+      "walk:conversations.history": 290,
+      "walk:conversations.replies": 16427,
+      "walk:users.info": 275
+    },
+    "channels_finished": 5,
+    "days_left_unwalked": 0,
+    "days_to_finish": 2.92,
+    "done": true,
+    "pass_interval_s": 900.0,
+    "scenario": "small",
+    "seconds_by_leg": {
+      "leg1": 1365,
+      "recheck": 6842,
+      "walk": 19796
+    },
+    "shape": {
+      "channels": 5,
+      "days": 365,
+      "foreign_per_minute": 0,
+      "latency_s": 0.25,
+      "members": 60,
+      "messages": 40,
+      "replies": 4,
+      "thread_share": 0.2,
+      "write_s": 0.0
+    },
+    "threads_stored": 16614,
+    "throttled_429": {},
+    "turn_share_s": 112.5,
+    "turns": {
+      "done": 1,
+      "share": 249
+    },
+    "virtual_days": 2.93,
+    "walk_calls_at_tier_pace_hours": 5.6,
+    "walk_s_per_turn_median": 80.4,
+    "wall_s": 19.2
+  }
+}

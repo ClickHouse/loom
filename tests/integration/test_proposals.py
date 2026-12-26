@@ -119,6 +119,7 @@ async def test_a_decision_with_the_hash_its_read_served_decides_every_kind_of_va
 
         decided = await review.decide(decision, hashes, keys=list(_VALUES))
         status = "rejected" if decision == "reject" else "active"
+        written = {key: await review.whole(mid) for key, mid in ids.items()}
         assert decided == {
             "decided": len(_VALUES),
             "results": [
@@ -129,6 +130,7 @@ async def test_a_decision_with_the_hash_its_read_served_decides_every_kind_of_va
                     "reason": "",
                     "code": "",
                     "memory_id": ids[key],
+                    "version_text": str(written[key]["version"]),
                     # The reviewer proposed none of them.
                     "self_accepted": False,
                     # No proposal here cites a document.
@@ -139,8 +141,7 @@ async def test_a_decision_with_the_hash_its_read_served_decides_every_kind_of_va
         }
         assert await review.pending() == []
         # The decision changed the status and nothing of the text.
-        for key, mid in ids.items():
-            after = await review.whole(mid)
+        for key, after in written.items():
             assert (after["value"], after["content_sha256"]) == (
                 before[key]["value"],
                 before[key]["content_sha256"],
@@ -320,6 +321,7 @@ async def test_a_profile_proposal_is_accepted_from_its_review(control_plane_url:
             reviewer,
         )
         assert decided["decided"] == 1, decided
+        got = await call("memory.get", identity, author)
         assert decided["results"] == [
             {
                 "memory_key": "drinks",
@@ -328,6 +330,7 @@ async def test_a_profile_proposal_is_accepted_from_its_review(control_plane_url:
                 "reason": "",
                 "code": "",
                 "memory_id": wrote["memory_id"],
+                "version_text": str(got["version"]),
                 "self_accepted": False,
                 # The proposal cites no document.
                 "citation_check": None,
@@ -335,7 +338,6 @@ async def test_a_profile_proposal_is_accepted_from_its_review(control_plane_url:
         ]
 
         assert await pending() == []
-        got = await call("memory.get", identity, author)
         assert got["found"] is True
         assert (got["status"], got["memory_type"], got["value"]) == ("active", "profile", value)
         assert got["memory_id"] == wrote["memory_id"]

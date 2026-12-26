@@ -4,6 +4,7 @@ others with their client functions replaced. No network."""
 
 from __future__ import annotations
 
+import json
 import time
 from typing import Any
 
@@ -12,13 +13,15 @@ import pytest
 
 from server.clients import gdrive, linear, notion, slack
 from server.clients.upstream_draw import DrawScope
+from server.core.datetimes import parse_iso_aware
 from server.core.errors import AuthInsufficientError
 from server.knowledge.app import connected_accounts, read_item, source_sync
 from server.knowledge.app import read_item_native as native
 from server.knowledge.app.read_item import ItemRead, ReadOptions, ReadUnavailable
 from server.knowledge.domain import access_list
 from server.knowledge.domain import slack as slack_domain
-from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource
+from server.knowledge.domain.kinds import linear as linear_kind
+from server.knowledge.domain.sources import MIRRORED_ACCESS, KnowledgeSource, mirror_uri
 from tests.unit.connected_account_fake import checked, connect
 from tests.unit.slack_fake import TEAM, TOKEN, FakeSlack, refused
 
@@ -234,7 +237,7 @@ def _linear(
 ) -> list[str]:
     calls: list[str] = []
 
-    async def document_state(key: Any, document_id: str) -> dict[str, Any]:
+    async def document_reach(key: Any, document_id: str) -> dict[str, Any]:
         calls.append("state")
         if isinstance(state, Exception):
             raise state
@@ -246,7 +249,7 @@ def _linear(
             raise doc
         return doc or {}
 
-    monkeypatch.setattr(linear, "document_state", document_state)
+    monkeypatch.setattr(linear, "document_reach", document_reach)
     monkeypatch.setattr(linear, "document", document)
     return calls
 
@@ -369,6 +372,422 @@ async def test_a_linear_copy_with_no_document_id_reads_unknown(
         _source("linear"), "https://linear.example.com/acme/document/x", _opts(upstream_id="x")
     )
     assert got == ItemRead(state="unknown") and calls == []
+
+
+# --- linear issues -----------------------------------------------------------------------
+
+ISSUE_ID = "3c4d5e6f-1111-4222-8333-444455556666"
+TEAM_ID = "7e8f9a0b-1111-4222-8333-444455556666"
+ISSUE_ADDRESS = linear_kind.address("org-1", "issue", ISSUE_ID)
+ISSUE_UPDATED = "2026-02-01T10:00:00.000Z"
+ATTESTED = {
+    "private_teams": {"access": "namespace"},
+    "private_teams_attested": {"at": "2026-01-01T00:00:00Z", "sha256": "ab" * 32},
+}
+
+
+def _team_source(**over: Any) -> KnowledgeSource:
+    over.setdefault("items", [{"type": "team", "id": TEAM_ID}])
+    return KnowledgeSource("acme", "team", "tracker", "linear", "src-1", **over)
+
+
+def _issue_state(*comments: str, **over: Any) -> dict[str, Any]:
+    """An issue as its state read answers it, its comments' change times newest first."""
+    return {
+        "id": ISSUE_ID,
+        "trashed": False,
+        "archivedAt": None,
+        "updatedAt": ISSUE_UPDATED,
+        "url": "https://linear.example.com/acme/issue/ENG-7/login-fails",
+        "team": {"id": TEAM_ID, "visibility": "public"},
+        "comments": {"nodes": [{"updatedAt": at} for at in comments[:1]]},
+        **over,
+    }
+
+
+def _linear_issue(monkeypatch: pytest.MonkeyPatch, state: dict[str, Any] | Exception) -> list[str]:
+    asked: list[str] = []
+
+    async def issue_state(key: Any, issue_id: str) -> dict[str, Any]:
+        asked.append(issue_id)
+        if isinstance(state, Exception):
+            raise state
+        return state
+
+    monkeypatch.setattr(linear, "issue_state", issue_state)
+    return asked
+
+
+@pytest.mark.parametrize(
+    ("address", "binds"),
+    [
+        (ISSUE_ADDRESS, True),
+        (mirror_uri(ISSUE_ADDRESS, "src-1"), True),  # a source's own copy
+        ("https://linear.example.com/acme/document/plan-1c2d", True),
+        (linear_kind.address("org-1", "project", ISSUE_ID), False),
+        (linear_kind.address("org-1", "project-update", ISSUE_ID), False),
+        (linear_kind.address("org-1", "customer-request", ISSUE_ID), False),
+    ],
+)
+def test_the_linear_reader_binds_an_issue_and_a_document(address: str, binds: bool) -> None:
+    entry = read_item.reader_for("linear")
+    assert entry is not None and entry.binds(address) is binds
+
+
+async def test_a_linear_issue_reads_its_change_and_link_in_one_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Read through the kind's registered reader, as a fresh read reads it, with nothing
+    asked of the document reader."""
+    asked = _linear_issue(monkeypatch, _issue_state())
+    calls = _linear(monkeypatch, _LINEAR_STATE)
+    entry = read_item.reader_for("linear")
+    assert entry is not None
+    opts = _opts(upstream_id=ISSUE_ID, stored_revision=ISSUE_UPDATED)
+    got = await entry.reader(_team_source(), ISSUE_ADDRESS, opts)
+    assert got == ItemRead(
+        state="present",
+        revision=ISSUE_UPDATED,
+        source_modified_at=parse_iso_aware(ISSUE_UPDATED),
+        permalink="https://linear.example.com/acme/issue/ENG-7/login-fails",
+    )
+    assert (asked, calls) == ([ISSUE_ID], [])
+
+
+COMMENTED = "2026-02-02T10:00:00.000Z"
+LATER = "2026-02-03T10:00:00.000Z"
+
+
+@pytest.mark.parametrize(
+    ("state", "stored", "recorded", "revision"),
+    [
+        # A team's first turn stamps the copy with the issue's own change and records its
+        # later comment, which no comment stream named: unchanged.
+        (_issue_state(COMMENTED), ISSUE_UPDATED, COMMENTED, ISSUE_UPDATED),
+        # The comment stream moved the copy's revision to its comment.
+        (_issue_state(COMMENTED), COMMENTED, COMMENTED, COMMENTED),
+        # A comment changed since the copy recorded its newest one.
+        (_issue_state(LATER), ISSUE_UPDATED, COMMENTED, LATER),
+        # The first comment on an issue whose copy recorded none.
+        (_issue_state(COMMENTED), ISSUE_UPDATED, "", COMMENTED),
+        # The issue changed since the copy.
+        (_issue_state(COMMENTED, updatedAt=LATER), COMMENTED, COMMENTED, LATER),
+        # The newest comment was deleted: the copy's revision stays, as a turn keeps it.
+        (_issue_state(), COMMENTED, COMMENTED, COMMENTED),
+        # A copy that recorded no comment change compares the issue's own time alone.
+        (_issue_state(LATER), ISSUE_UPDATED, None, ISSUE_UPDATED),
+        (_issue_state(COMMENTED, updatedAt=LATER), ISSUE_UPDATED, None, LATER),
+    ],
+)
+async def test_a_linear_issue_reads_the_revision_its_turn_stamps(
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, Any],
+    stored: str,
+    recorded: str | None,
+    revision: str,
+) -> None:
+    _linear_issue(monkeypatch, state)
+    kept = {} if recorded is None else {"commented_at": recorded}
+    opts = _opts(upstream_id=ISSUE_ID, stored_revision=stored, stored=kept)
+    got = await native.linear_issue_item(_team_source(), ISSUE_ADDRESS, opts)
+    assert isinstance(got, ItemRead)
+    assert (got.state, got.revision, got.source_modified_at) == (
+        "present",
+        revision,
+        parse_iso_aware(revision),
+    )
+
+
+@pytest.mark.parametrize(
+    ("metadata", "kept"),
+    [
+        ({"source_commented_at": COMMENTED}, {"commented_at": COMMENTED}),
+        ({"source_commented_at": ""}, {"commented_at": ""}),  # written with no comment
+        ({"source_revision": ISSUE_UPDATED}, {}),  # written without the field
+    ],
+)
+def test_a_linear_copy_hands_its_reader_the_comment_change_it_recorded(
+    metadata: dict[str, Any], kept: dict[str, str]
+) -> None:
+    entry = read_item.reader_for("linear")
+    assert entry is not None and entry.stored(metadata) == kept
+
+
+@pytest.mark.parametrize(
+    ("state", "src", "expected"),
+    [
+        (_issue_state(trashed=True), _team_source(), ItemRead(state="gone", status="deleted")),
+        # In a team the source does not read: nothing of it is answered.
+        (
+            _issue_state(team={"id": "another", "visibility": "public"}),
+            _team_source(),
+            ItemRead(state="moved"),
+        ),
+        (_issue_state(team=None), _team_source(), ItemRead(state="moved")),
+        # A workspace item that reads no issues.
+        (
+            _issue_state(),
+            _team_source(items=[{"type": "workspace", "include": ["projects"]}]),
+            ItemRead(state="moved"),
+        ),
+        # Private now, on a source that withholds private teams.
+        (
+            _issue_state(team={"id": TEAM_ID, "visibility": "private"}),
+            _team_source(),
+            ItemRead(state="moved"),
+        ),
+        (
+            _issue_state(archivedAt=LATER),
+            _team_source(kind_options={"archived": "retire"}),
+            ItemRead(state="gone", status="archived"),
+        ),
+        (
+            linear.NotFound("issue", "not_found"),
+            _team_source(),
+            ItemRead(state="gone", status="deleted"),
+        ),
+        (
+            linear.RateLimited("issue", "rate_limited", status=429),
+            _team_source(),
+            ReadUnavailable("rate_limited"),
+        ),
+        (
+            linear.CredentialRefused("issue", "http_401", status=401),
+            _team_source(),
+            ReadUnavailable("credential"),
+        ),
+        (
+            linear.LinearError("issue", "forbidden", kind="forbidden"),
+            _team_source(),
+            ItemRead(state="no_access"),
+        ),
+        (
+            linear.LinearError("issue", "http_500", status=500),
+            _team_source(),
+            ReadUnavailable("unavailable"),
+        ),
+    ],
+)
+async def test_a_linear_issue_state(
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, Any] | Exception,
+    src: KnowledgeSource,
+    expected: ItemRead | ReadUnavailable,
+) -> None:
+    _linear_issue(monkeypatch, state)
+    opts = _opts(upstream_id=ISSUE_ID, stored_revision=ISSUE_UPDATED)
+    assert await native.linear_issue_item(src, ISSUE_ADDRESS, opts) == expected
+
+
+@pytest.mark.parametrize(
+    ("state", "src", "status"),
+    [
+        # Archived, on a source that keeps archived issues marked.
+        (_issue_state(archivedAt=LATER), _team_source(), "archived"),
+        # Any team on a workspace item that reads issues.
+        (_issue_state(), _team_source(items=[{"type": "workspace"}]), None),
+        # A private team, on a source whose namespace readers a person attested.
+        (
+            _issue_state(team={"id": TEAM_ID, "visibility": "private"}),
+            _team_source(kind_options=ATTESTED),
+            None,
+        ),
+    ],
+)
+async def test_a_linear_issue_the_source_reads_is_present(
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, Any],
+    src: KnowledgeSource,
+    status: str | None,
+) -> None:
+    _linear_issue(monkeypatch, state)
+    opts = _opts(upstream_id=ISSUE_ID, stored_revision=ISSUE_UPDATED)
+    got = await native.linear_issue_item(src, ISSUE_ADDRESS, opts)
+    assert isinstance(got, ItemRead) and (got.state, got.status) == ("present", status)
+
+
+@pytest.mark.parametrize(("upstream_id", "credential"), [("ENG-7", "key-acme"), (ISSUE_ID, "")])
+async def test_a_linear_issue_read_sends_nothing_it_cannot_ask(
+    monkeypatch: pytest.MonkeyPatch, upstream_id: str, credential: str
+) -> None:
+    """A copy whose upstream id is no issue id reads `unknown`, and a source with no
+    credential `credential`, with nothing sent."""
+    asked = _linear_issue(monkeypatch, _issue_state())
+    opts = _opts(upstream_id=upstream_id, credential=credential)
+    got = await native.linear_issue_item(_team_source(), ISSUE_ADDRESS, opts)
+    assert got == (ItemRead(state="unknown") if credential else ReadUnavailable("credential"))
+    assert asked == []
+
+
+# --- a linear project document on a team or workspace source ----------------------------
+
+OTHER_TEAM = "5a6b7c8d-1111-4222-8333-444455556666"
+PUBLIC = (TEAM_ID, "public")
+PRIVATE = (TEAM_ID, "private")
+ELSEWHERE = (OTHER_TEAM, "public")
+DOC_UPDATED = "2026-02-01T10:00:00.000Z"
+DOC_LINK = "https://linear.example.com/acme/document/plan"
+
+
+def _document_reach(
+    *teams: tuple[str, str], more: bool = False, paged: bool = True
+) -> dict[str, Any]:
+    """A document as its reach read answers it, its project reached by `teams` (each an id
+    and a visibility), `more` when the project has teams past those; without the teams'
+    page info unless `paged`."""
+    nodes = [{"id": team_id, "visibility": visibility} for team_id, visibility in teams]
+    page: dict[str, Any] = {"nodes": nodes}
+    if paged:
+        page["pageInfo"] = {"hasNextPage": more}
+    project = {"id": PROJECT, "teams": page}
+    return {"project": project, "updatedAt": DOC_UPDATED, "url": DOC_LINK}
+
+
+# A reach read whose project names no teams.
+UNTEAMED = {"project": {"id": PROJECT}, "updatedAt": DOC_UPDATED, "url": DOC_LINK}
+
+
+@pytest.mark.parametrize(
+    ("state", "src", "expected"),
+    [
+        # A project item reads its project's documents, whatever teams reach it.
+        (_document_reach(ELSEWHERE), _source("linear"), "present"),
+        # A team item that reads documents by default, or names them, and reaches it.
+        (_document_reach(PUBLIC), _team_source(), "present"),
+        (
+            _document_reach(ELSEWHERE, PUBLIC),
+            _team_source(items=[{"type": "team", "id": TEAM_ID, "include": ["documents"]}]),
+            "present",
+        ),
+        # Any public team on a workspace item that reads documents.
+        (_document_reach(ELSEWHERE), _team_source(items=[{"type": "workspace"}]), "present"),
+        # A private team, on a source whose namespace readers a person attested.
+        (_document_reach(PRIVATE), _team_source(kind_options=ATTESTED), "present"),
+        # The first page of teams names one the source reads: the rest cannot undo it, nor
+        # an answer without page info.
+        (_document_reach(PUBLIC, more=True), _team_source(), "present"),
+        (_document_reach(PUBLIC, paged=False), _team_source(), "present"),
+        # Moved to a project out of the source's teams, or one no team reaches.
+        (_document_reach(ELSEWHERE), _team_source(), "moved"),
+        (_document_reach(), _team_source(), "moved"),
+        (_document_reach(), _team_source(items=[{"type": "workspace"}]), "moved"),
+        # A team or workspace item that does not read documents.
+        (
+            _document_reach(PUBLIC),
+            _team_source(items=[{"type": "team", "id": TEAM_ID, "include": ["issues"]}]),
+            "moved",
+        ),
+        (
+            _document_reach(ELSEWHERE),
+            _team_source(items=[{"type": "workspace", "include": ["issues"]}]),
+            "moved",
+        ),
+        # A private team the source withholds, named by a team item or on a workspace.
+        (_document_reach(PRIVATE), _team_source(), "moved"),
+        (_document_reach(PRIVATE), _team_source(items=[{"type": "workspace"}]), "moved"),
+        # A private team on a source in the mirror, whose document copies admit anyone.
+        (
+            _document_reach(PRIVATE),
+            _team_source(
+                access=MIRRORED_ACCESS, kind_options={"private_teams": {"access": "members"}}
+            ),
+            "moved",
+        ),
+        # More teams than were read, none of them one the source reads, or an answer that
+        # does not say whether more follow or names no teams: no evidence.
+        (_document_reach(ELSEWHERE, more=True), _team_source(), "unknown"),
+        (_document_reach(ELSEWHERE, paged=False), _team_source(), "unknown"),
+        (UNTEAMED, _team_source(), "unknown"),
+        (UNTEAMED, _team_source(items=[{"type": "workspace"}]), "unknown"),
+    ],
+)
+async def test_a_linear_document_is_in_reach_while_a_team_the_source_reads_reaches_it(
+    monkeypatch: pytest.MonkeyPatch, state: dict[str, Any], src: KnowledgeSource, expected: str
+) -> None:
+    """A team or workspace source reads a project's documents through the project's teams,
+    as its documents stream does (`kinds.linear.set_filter`); a project item reads its own
+    project's. Nothing but the state is read."""
+    calls = _linear(monkeypatch, state)
+    got = await native.linear_document_item(src, DOC_LINK, _opts(upstream_id=DOC_ID))
+    assert isinstance(got, ItemRead) and got.state == expected
+    if expected == "present":
+        assert got == ItemRead(
+            state="present",
+            revision=DOC_UPDATED,
+            source_modified_at=parse_iso_aware(DOC_UPDATED),
+            permalink=DOC_LINK,
+        )
+    else:
+        assert got == ItemRead(state=got.state)  # its state and nothing else
+    assert calls == ["state"]
+
+
+ARCHIVED_AT = "2026-02-02T10:00:00.000Z"
+ARCHIVED_PRESENT = ItemRead(
+    state="present",
+    revision=DOC_UPDATED,
+    source_modified_at=parse_iso_aware(DOC_UPDATED),
+    status="archived",
+    permalink=DOC_LINK,
+)
+
+
+@pytest.mark.parametrize(
+    ("teams", "src", "expected"),
+    [
+        # A team or workspace source's turn keeps the copy, marked archived: on a team item
+        # that reads documents and no issues too, and on a source that retires archived
+        # issues, since that option applies to issues alone.
+        ((PUBLIC,), _team_source(), ARCHIVED_PRESENT),
+        ((ELSEWHERE,), _team_source(items=[{"type": "workspace"}]), ARCHIVED_PRESENT),
+        (
+            (PUBLIC,),
+            _team_source(items=[{"type": "team", "id": TEAM_ID, "include": ["documents"]}]),
+            ARCHIVED_PRESENT,
+        ),
+        ((PUBLIC,), _team_source(kind_options={"archived": "retire"}), ARCHIVED_PRESENT),
+        # Out of its reach, it is moved first.
+        ((ELSEWHERE,), _team_source(), ItemRead(state="moved")),
+        # A project item's turn retires it.
+        ((PUBLIC,), _source("linear"), ItemRead(state="gone", status="archived")),
+    ],
+)
+async def test_an_archived_linear_document_reads_as_its_turn_keeps_it(
+    monkeypatch: pytest.MonkeyPatch,
+    teams: tuple[tuple[str, str], ...],
+    src: KnowledgeSource,
+    expected: ItemRead,
+) -> None:
+    calls = _linear(monkeypatch, {**_document_reach(*teams), "archivedAt": ARCHIVED_AT})
+    got = await native.linear_document_item(src, DOC_LINK, _opts(upstream_id=DOC_ID))
+    assert got == expected
+    assert calls == ["state"]
+
+
+async def test_the_reach_read_asks_for_the_projects_teams_archived_ones_too(
+    monkeypatch: pytest.MonkeyPatch, draw_scope: DrawScope
+) -> None:
+    """The fresh read's own query asks for the project's first 50 teams, archived ones too,
+    as a turn lists teams; the state read the turn's lookup and the live search's
+    revalidation send asks for no teams. Each sends the document's id alone."""
+    sent: list[dict[str, Any]] = []
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"data": {"document": {"id": DOC_ID}}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+    monkeypatch.setattr(linear, "get_client", lambda: client)
+    await linear.document_reach("key-acme", DOC_ID)
+    await linear.document_state("key-acme", DOC_ID)
+    reach, state = (" ".join(body["query"].split()) for body in sent)
+    assert reach.startswith("query DocumentReach(")
+    assert (
+        "project { id teams(first: 50, includeArchived: true) "
+        "{ nodes { id visibility } pageInfo { hasNextPage } } }"
+    ) in reach
+    assert state.startswith("query DocumentState(") and "teams" not in state
+    assert [body["variables"] for body in sent] == [{"id": DOC_ID}, {"id": DOC_ID}]
 
 
 # --- notion ------------------------------------------------------------------------------

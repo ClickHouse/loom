@@ -32,8 +32,9 @@ PG_SITES: dict[tuple[str, str], str] = {
     ("memory/store/pg_memory.py", "redact"): (
         "liveness-neutral: a redaction scrubs a head's text and keeps its tombstoned_at"
     ),
-    ("core/content_keys.py", "_update"): (
-        "liveness-neutral: the boot seal rewrites a head's row in place, sealed"
+    ("core/content_keys.py", "update_rows"): (
+        "liveness-neutral: the boot seal rewrites a head's row in place, sealed, and a key"
+        " rotation seals a source's deliveries and published copies again, no head"
     ),
     ("cli/authority_mover.py", "copy_scope"): (
         "covered by the recount: the pre-copy Postgres serves no write, and its "
@@ -56,6 +57,9 @@ PG_SITES: dict[tuple[str, str], str] = {
     ),
     ("knowledge/store/pg_documents.py", "_purge_by_uris"): (
         "liveness-neutral: a removed document's purge deletes only deleted heads"
+    ),
+    ("knowledge/store/pg_documents.py", "copy_texts"): (
+        "liveness-neutral: the upgrade's copy stores each head without its text"
     ),
     ("core/authority_copy.py", "_batch_sql"): (
         "a deleted org's rows of the pre-copy, which serves no write: covered by the recount"
@@ -115,7 +119,9 @@ def test_every_postgres_head_write_applies_its_usage_change() -> None:
         ("memory/store/pg_memory.py", "delete_pg_memory_keys"),
         ("knowledge/store/pg_documents.py", "commit"),
         ("knowledge/store/pg_documents.py", "drop_purged"),
+        ("knowledge/store/pg_documents.py", "drop_unbacked"),
         ("knowledge/store/pg_documents.py", "drop_version"),
+        ("knowledge/store/pg_documents.py", "follow_clickhouse"),
         ("erasure/store/steps_pg.py", "_erase_page"),
         ("erasure/store/steps_pg.py", "_erase_knowledge_once"),
     }

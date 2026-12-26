@@ -249,13 +249,19 @@ async def receipt_filters(input: AuditReadsInput) -> tuple[str, dict[str, Any]]:
         source_id=input.source_id,
         item=(input.item.kind, input.item.key) if input.item else None,
         request_id=input.request_id,
+        run_id=input.run,
     )
 
 
 def _filters_as_given(input: AuditReadsInput) -> dict[str, Any]:
-    return input.model_dump(
+    """The filters a continuation's digest binds. `run` joins them only when sent, so a
+    cursor of a call without it digests alike on a build that does not know the field."""
+    filters = input.model_dump(
         mode="json", include={"actor", "bot", "person", "source_id", "item", "request_id"}
     )
+    if input.run is not None:
+        filters["run"] = input.run
+    return filters
 
 
 def _cursor_scope(

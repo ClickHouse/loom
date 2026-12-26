@@ -1,0 +1,1663 @@
+{
+  "org": "acme",
+  "namespace": "eng",
+  "source": "eng-chat",
+  "source_id": "0b6c1f8e-6d3a-4d55-9a3e-2f7c51a0c9d4",
+  "now": "2026-12-20T12:00:00+00:00",
+  "jobs": {
+    "previewed": {
+      "job": {
+        "job_id": "ai_1a2b3c4d5e6f708192a3b4c5",
+        "state": "previewed",
+        "created_at": "2026-12-20T09:00:00+00:00",
+        "changed_at": "2026-12-20T10:00:00+00:00",
+        "team_id": "T0ACME001",
+        "started_at": "2026-12-20T09:05:00+00:00",
+        "preview": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 120,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "live_window": 300,
+            "exists_live": 80,
+            "opted_out": 20
+          },
+          "not_read": {
+            "not_read_live": 12,
+            "channel_private": 5,
+            "conversation_not_read": 30
+          },
+          "by_channel": {
+            "C0DESIGN01": {
+              "name": "design",
+              "messages": 2400,
+              "documents": 80
+            },
+            "C0RELEASE1": {
+              "name": "releases",
+              "messages": 1000,
+              "documents": 40
+            },
+            "C0RANDOM01": {
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "days": 12
+            },
+            "C0LEADS001": {
+              "name": "leads",
+              "reason": "channel_private",
+              "days": 5
+            }
+          },
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "preview_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "expires_at": "2026-12-21T10:00:00+00:00",
+        "counts": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 120,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "live_window": 300,
+            "exists_live": 80,
+            "opted_out": 20
+          },
+          "not_read": {
+            "not_read_live": 12,
+            "channel_private": 5,
+            "conversation_not_read": 30
+          },
+          "by_channel": {
+            "C0DESIGN01": {
+              "name": "design",
+              "messages": 2400,
+              "documents": 80
+            },
+            "C0RELEASE1": {
+              "name": "releases",
+              "messages": 1000,
+              "documents": 40
+            },
+            "C0RANDOM01": {
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "days": 12
+            },
+            "C0LEADS001": {
+              "name": "leads",
+              "reason": "channel_private",
+              "days": 5
+            }
+          },
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        }
+      },
+      "decisions": [
+        {
+          "row_kind": "preview",
+          "decided_by": "ada@example.com",
+          "created_at": "2026-12-20T09:00:00+00:00"
+        }
+      ],
+      "inspect": {
+        "job_id": "ai_1a2b3c4d5e6f708192a3b4c5",
+        "state": "previewed",
+        "error": "",
+        "error_reason": "",
+        "paused_reason": "",
+        "requested_by": "ada@example.com",
+        "confirmed_by": "",
+        "cancelled_by": "",
+        "undone_by": "",
+        "created_at": "2026-12-20T09:00:00+00:00",
+        "confirmed_at": "",
+        "started_at": "2026-12-20T09:05:00+00:00",
+        "ended_at": "",
+        "preview": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 120,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "exists_live": 80,
+            "live_window": 300,
+            "opted_out": 20
+          },
+          "not_read": {
+            "channel_private": 5,
+            "conversation_not_read": 30,
+            "not_read_live": 12
+          },
+          "by_channel": [
+            {
+              "channel_id": "C0DESIGN01",
+              "name": "design",
+              "reason": "",
+              "live_status": "",
+              "messages": 2400,
+              "documents": 80,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RELEASE1",
+              "name": "releases",
+              "reason": "",
+              "live_status": "",
+              "messages": 1000,
+              "documents": 40,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RANDOM01",
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "messages": 0,
+              "documents": 0,
+              "days": 12
+            },
+            {
+              "channel_id": "C0LEADS001",
+              "name": "leads",
+              "reason": "channel_private",
+              "live_status": "",
+              "messages": 0,
+              "documents": 0,
+              "days": 5
+            }
+          ],
+          "channels_omitted": 0,
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "preview_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "preview_expires_at": "2026-12-21T10:00:00+00:00",
+        "counts": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 120,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "exists_live": 80,
+            "live_window": 300,
+            "opted_out": 20
+          },
+          "not_read": {
+            "channel_private": 5,
+            "conversation_not_read": 30,
+            "not_read_live": 12
+          },
+          "by_channel": [
+            {
+              "channel_id": "C0DESIGN01",
+              "name": "design",
+              "reason": "",
+              "live_status": "",
+              "messages": 2400,
+              "documents": 80,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RELEASE1",
+              "name": "releases",
+              "reason": "",
+              "live_status": "",
+              "messages": 1000,
+              "documents": 40,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RANDOM01",
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "messages": 0,
+              "documents": 0,
+              "days": 12
+            },
+            {
+              "channel_id": "C0LEADS001",
+              "name": "leads",
+              "reason": "channel_private",
+              "live_status": "",
+              "messages": 0,
+              "documents": 0,
+              "days": 5
+            }
+          ],
+          "channels_omitted": 0,
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "changed_channels": [],
+        "undo": null
+      }
+    },
+    "running": {
+      "job": {
+        "job_id": "ai_2b3c4d5e6f708192a3b4c5d6",
+        "state": "running",
+        "created_at": "2026-12-20T06:00:00+00:00",
+        "changed_at": "2026-12-20T11:58:00+00:00",
+        "team_id": "T0ACME001",
+        "started_at": "2026-12-20T07:30:00+00:00",
+        "preview": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 120,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "live_window": 300,
+            "exists_live": 80,
+            "opted_out": 20
+          },
+          "not_read": {
+            "not_read_live": 12,
+            "channel_private": 5,
+            "conversation_not_read": 30
+          },
+          "by_channel": {
+            "C0DESIGN01": {
+              "name": "design",
+              "messages": 2400,
+              "documents": 80
+            },
+            "C0RELEASE1": {
+              "name": "releases",
+              "messages": 1000,
+              "documents": 40
+            },
+            "C0RANDOM01": {
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "days": 12
+            },
+            "C0LEADS001": {
+              "name": "leads",
+              "reason": "channel_private",
+              "days": 5
+            }
+          },
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "preview_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "expires_at": "2026-12-21T07:00:00+00:00",
+        "counts": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 1300,
+          "threads": 70,
+          "documents": 40,
+          "documents_held_live": 3,
+          "days_total": 40,
+          "days_read": 30,
+          "skipped": {
+            "live_window": 100,
+            "exists_live": 20
+          },
+          "not_read": {
+            "not_read_live": 12,
+            "channel_private": 5,
+            "conversation_not_read": 30
+          },
+          "by_channel": {
+            "C0DESIGN01": {
+              "name": "design",
+              "messages": 1300,
+              "documents": 40
+            },
+            "C0RANDOM01": {
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "days": 12
+            },
+            "C0LEADS001": {
+              "name": "leads",
+              "reason": "channel_private",
+              "days": 5
+            }
+          },
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-10-14T16:00:00.000Z"
+        },
+        "checkpoint": {
+          "channel": "C0DESIGN01",
+          "member": "design/2026-10-14.json",
+          "phase": "items"
+        }
+      },
+      "decisions": [
+        {
+          "row_kind": "preview",
+          "decided_by": "ada@example.com",
+          "created_at": "2026-12-20T06:00:00+00:00"
+        },
+        {
+          "row_kind": "confirm",
+          "decided_by": "ada@example.com",
+          "created_at": "2026-12-20T07:20:00+00:00",
+          "decided_sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+        }
+      ],
+      "inspect": {
+        "job_id": "ai_2b3c4d5e6f708192a3b4c5d6",
+        "state": "running",
+        "error": "",
+        "error_reason": "",
+        "paused_reason": "",
+        "requested_by": "ada@example.com",
+        "confirmed_by": "ada@example.com",
+        "cancelled_by": "",
+        "undone_by": "",
+        "created_at": "2026-12-20T06:00:00+00:00",
+        "confirmed_at": "2026-12-20T07:20:00+00:00",
+        "started_at": "2026-12-20T07:30:00+00:00",
+        "ended_at": "",
+        "preview": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 120,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "exists_live": 80,
+            "live_window": 300,
+            "opted_out": 20
+          },
+          "not_read": {
+            "channel_private": 5,
+            "conversation_not_read": 30,
+            "not_read_live": 12
+          },
+          "by_channel": [
+            {
+              "channel_id": "C0DESIGN01",
+              "name": "design",
+              "reason": "",
+              "live_status": "",
+              "messages": 2400,
+              "documents": 80,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RELEASE1",
+              "name": "releases",
+              "reason": "",
+              "live_status": "",
+              "messages": 1000,
+              "documents": 40,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RANDOM01",
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "messages": 0,
+              "documents": 0,
+              "days": 12
+            },
+            {
+              "channel_id": "C0LEADS001",
+              "name": "leads",
+              "reason": "channel_private",
+              "live_status": "",
+              "messages": 0,
+              "documents": 0,
+              "days": 5
+            }
+          ],
+          "channels_omitted": 0,
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "preview_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "preview_expires_at": "2026-12-21T07:00:00+00:00",
+        "counts": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 1300,
+          "threads": 70,
+          "documents": 40,
+          "documents_held_live": 3,
+          "days_total": 40,
+          "days_read": 30,
+          "skipped": {
+            "exists_live": 20,
+            "live_window": 100
+          },
+          "not_read": {
+            "channel_private": 5,
+            "conversation_not_read": 30,
+            "not_read_live": 12
+          },
+          "by_channel": [
+            {
+              "channel_id": "C0DESIGN01",
+              "name": "design",
+              "reason": "",
+              "live_status": "",
+              "messages": 1300,
+              "documents": 40,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RANDOM01",
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "messages": 0,
+              "documents": 0,
+              "days": 12
+            },
+            {
+              "channel_id": "C0LEADS001",
+              "name": "leads",
+              "reason": "channel_private",
+              "live_status": "",
+              "messages": 0,
+              "documents": 0,
+              "days": 5
+            }
+          ],
+          "channels_omitted": 0,
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-10-14T16:00:00.000Z"
+        },
+        "changed_channels": [],
+        "undo": null
+      }
+    },
+    "done_undo_previewed": {
+      "job": {
+        "job_id": "ai_3c4d5e6f708192a3b4c5d6e7",
+        "state": "done",
+        "created_at": "2026-12-18T09:00:00+00:00",
+        "changed_at": "2026-12-19T08:00:00+00:00",
+        "team_id": "T0ACME001",
+        "started_at": "2026-12-18T10:00:00+00:00",
+        "ended_at": "2026-12-19T08:00:00+00:00",
+        "preview": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 120,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "live_window": 300,
+            "exists_live": 80,
+            "opted_out": 20
+          },
+          "not_read": {
+            "not_read_live": 12,
+            "channel_private": 5,
+            "conversation_not_read": 30
+          },
+          "by_channel": {
+            "C0DESIGN01": {
+              "name": "design",
+              "messages": 2400,
+              "documents": 80
+            },
+            "C0RELEASE1": {
+              "name": "releases",
+              "messages": 1000,
+              "documents": 40
+            },
+            "C0RANDOM01": {
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "days": 12
+            },
+            "C0LEADS001": {
+              "name": "leads",
+              "reason": "channel_private",
+              "days": 5
+            }
+          },
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "preview_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "expires_at": "2026-12-19T09:30:00+00:00",
+        "counts": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 118,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "live_window": 300,
+            "exists_live": 86,
+            "opted_out": 20
+          },
+          "not_read": {
+            "not_read_live": 12,
+            "channel_private": 5,
+            "conversation_not_read": 30
+          },
+          "by_channel": {
+            "C0DESIGN01": {
+              "name": "design",
+              "messages": 2400,
+              "documents": 80
+            },
+            "C0RELEASE1": {
+              "name": "releases",
+              "reason": "not_read_live",
+              "live_status": "stopped",
+              "messages": 0,
+              "days": 9
+            },
+            "C0RANDOM01": {
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "days": 12
+            },
+            "C0LEADS001": {
+              "name": "leads",
+              "reason": "channel_private",
+              "days": 5
+            }
+          },
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z",
+          "changed_channels": ["C0RELEASE1"]
+        }
+      },
+      "decisions": [
+        {
+          "row_kind": "preview",
+          "decided_by": "ada@example.com",
+          "created_at": "2026-12-18T09:00:00+00:00"
+        },
+        {
+          "row_kind": "confirm",
+          "decided_by": "bo@example.com",
+          "created_at": "2026-12-18T09:45:00+00:00",
+          "decided_sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+        },
+        {
+          "row_kind": "undo_preview",
+          "decided_by": "ada@example.com",
+          "created_at": "2026-12-20T11:50:00+00:00",
+          "preview": {
+            "as_of": "2026-12-20T11:50:00.000Z",
+            "documents": 116
+          },
+          "preview_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+          "expires_at": "2026-12-20T12:50:00+00:00"
+        }
+      ],
+      "inspect": {
+        "job_id": "ai_3c4d5e6f708192a3b4c5d6e7",
+        "state": "done",
+        "error": "",
+        "error_reason": "",
+        "paused_reason": "",
+        "requested_by": "ada@example.com",
+        "confirmed_by": "bo@example.com",
+        "cancelled_by": "",
+        "undone_by": "",
+        "created_at": "2026-12-18T09:00:00+00:00",
+        "confirmed_at": "2026-12-18T09:45:00+00:00",
+        "started_at": "2026-12-18T10:00:00+00:00",
+        "ended_at": "2026-12-19T08:00:00+00:00",
+        "preview": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 120,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "exists_live": 80,
+            "live_window": 300,
+            "opted_out": 20
+          },
+          "not_read": {
+            "channel_private": 5,
+            "conversation_not_read": 30,
+            "not_read_live": 12
+          },
+          "by_channel": [
+            {
+              "channel_id": "C0DESIGN01",
+              "name": "design",
+              "reason": "",
+              "live_status": "",
+              "messages": 2400,
+              "documents": 80,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RELEASE1",
+              "name": "releases",
+              "reason": "",
+              "live_status": "",
+              "messages": 1000,
+              "documents": 40,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RANDOM01",
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "messages": 0,
+              "documents": 0,
+              "days": 12
+            },
+            {
+              "channel_id": "C0LEADS001",
+              "name": "leads",
+              "reason": "channel_private",
+              "live_status": "",
+              "messages": 0,
+              "documents": 0,
+              "days": 5
+            }
+          ],
+          "channels_omitted": 0,
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "preview_sha256": "5555555555555555555555555555555555555555555555555555555555555555",
+        "preview_expires_at": "2026-12-19T09:30:00+00:00",
+        "counts": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 118,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "exists_live": 86,
+            "live_window": 300,
+            "opted_out": 20
+          },
+          "not_read": {
+            "channel_private": 5,
+            "conversation_not_read": 30,
+            "not_read_live": 12
+          },
+          "by_channel": [
+            {
+              "channel_id": "C0DESIGN01",
+              "name": "design",
+              "reason": "",
+              "live_status": "",
+              "messages": 2400,
+              "documents": 80,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RANDOM01",
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "messages": 0,
+              "documents": 0,
+              "days": 12
+            },
+            {
+              "channel_id": "C0RELEASE1",
+              "name": "releases",
+              "reason": "not_read_live",
+              "live_status": "stopped",
+              "messages": 0,
+              "documents": 0,
+              "days": 9
+            },
+            {
+              "channel_id": "C0LEADS001",
+              "name": "leads",
+              "reason": "channel_private",
+              "live_status": "",
+              "messages": 0,
+              "documents": 0,
+              "days": 5
+            }
+          ],
+          "channels_omitted": 0,
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "changed_channels": ["C0RELEASE1"],
+        "undo": {
+          "documents": 116,
+          "confirmed": 0,
+          "removed": 0,
+          "held": 0,
+          "rewritten": 0,
+          "outcome": "",
+          "preview_sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+          "expires_at": "2026-12-20T12:50:00+00:00"
+        }
+      }
+    },
+    "undone": {
+      "job": {
+        "job_id": "ai_4d5e6f708192a3b4c5d6e7f8",
+        "state": "undone",
+        "created_at": "2026-12-10T09:00:00+00:00",
+        "changed_at": "2026-12-15T10:00:00+00:00",
+        "team_id": "T0ACME001",
+        "started_at": "2026-12-10T10:00:00+00:00",
+        "ended_at": "2026-12-15T10:00:00+00:00",
+        "preview": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 90,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "live_window": 300,
+            "exists_live": 80,
+            "opted_out": 20
+          },
+          "not_read": {
+            "not_read_live": 12,
+            "channel_private": 5,
+            "conversation_not_read": 30
+          },
+          "by_channel": {
+            "C0DESIGN01": {
+              "name": "design",
+              "messages": 2400,
+              "documents": 80
+            },
+            "C0RELEASE1": {
+              "name": "releases",
+              "messages": 1000,
+              "documents": 40
+            },
+            "C0RANDOM01": {
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "days": 12
+            },
+            "C0LEADS001": {
+              "name": "leads",
+              "reason": "channel_private",
+              "days": 5
+            }
+          },
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "preview_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+        "expires_at": "2026-12-11T09:30:00+00:00",
+        "counts": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 90,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "live_window": 300,
+            "exists_live": 86,
+            "opted_out": 20
+          },
+          "not_read": {
+            "not_read_live": 12,
+            "channel_private": 5,
+            "conversation_not_read": 30
+          },
+          "by_channel": {
+            "C0DESIGN01": {
+              "name": "design",
+              "messages": 2400,
+              "documents": 80
+            },
+            "C0RELEASE1": {
+              "name": "releases",
+              "reason": "not_read_live",
+              "live_status": "stopped",
+              "messages": 0,
+              "days": 9
+            },
+            "C0RANDOM01": {
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "days": 12
+            },
+            "C0LEADS001": {
+              "name": "leads",
+              "reason": "channel_private",
+              "days": 5
+            }
+          },
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z",
+          "changed_channels": [],
+          "undo": {
+            "documents": 90,
+            "removed": 85,
+            "held": 3,
+            "rewritten": 2,
+            "outcome": "undone"
+          }
+        },
+        "checkpoint": {
+          "undo_of": "2026-12-15T08:10:00+00:00"
+        }
+      },
+      "decisions": [
+        {
+          "row_kind": "preview",
+          "decided_by": "ada@example.com",
+          "created_at": "2026-12-10T09:00:00+00:00"
+        },
+        {
+          "row_kind": "confirm",
+          "decided_by": "ada@example.com",
+          "created_at": "2026-12-10T09:40:00+00:00",
+          "decided_sha256": "7777777777777777777777777777777777777777777777777777777777777777"
+        },
+        {
+          "row_kind": "undo_preview",
+          "decided_by": "ada@example.com",
+          "created_at": "2026-12-15T08:00:00+00:00",
+          "preview": {
+            "as_of": "2026-12-15T08:00:00.000Z",
+            "documents": 90
+          },
+          "preview_sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+          "expires_at": "2026-12-15T09:00:00+00:00"
+        },
+        {
+          "row_kind": "undo",
+          "decided_by": "ada@example.com",
+          "created_at": "2026-12-15T08:10:00+00:00",
+          "decided_sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+          "preview": {
+            "as_of": "2026-12-15T08:00:00.000Z",
+            "documents": 90
+          }
+        }
+      ],
+      "inspect": {
+        "job_id": "ai_4d5e6f708192a3b4c5d6e7f8",
+        "state": "undone",
+        "error": "",
+        "error_reason": "",
+        "paused_reason": "",
+        "requested_by": "ada@example.com",
+        "confirmed_by": "ada@example.com",
+        "cancelled_by": "",
+        "undone_by": "ada@example.com",
+        "created_at": "2026-12-10T09:00:00+00:00",
+        "confirmed_at": "2026-12-10T09:40:00+00:00",
+        "started_at": "2026-12-10T10:00:00+00:00",
+        "ended_at": "2026-12-15T10:00:00+00:00",
+        "preview": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 90,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "exists_live": 80,
+            "live_window": 300,
+            "opted_out": 20
+          },
+          "not_read": {
+            "channel_private": 5,
+            "conversation_not_read": 30,
+            "not_read_live": 12
+          },
+          "by_channel": [
+            {
+              "channel_id": "C0DESIGN01",
+              "name": "design",
+              "reason": "",
+              "live_status": "",
+              "messages": 2400,
+              "documents": 80,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RELEASE1",
+              "name": "releases",
+              "reason": "",
+              "live_status": "",
+              "messages": 1000,
+              "documents": 40,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RANDOM01",
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "messages": 0,
+              "documents": 0,
+              "days": 12
+            },
+            {
+              "channel_id": "C0LEADS001",
+              "name": "leads",
+              "reason": "channel_private",
+              "live_status": "",
+              "messages": 0,
+              "documents": 0,
+              "days": 5
+            }
+          ],
+          "channels_omitted": 0,
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "preview_sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+        "preview_expires_at": "2026-12-11T09:30:00+00:00",
+        "counts": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 90,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "exists_live": 86,
+            "live_window": 300,
+            "opted_out": 20
+          },
+          "not_read": {
+            "channel_private": 5,
+            "conversation_not_read": 30,
+            "not_read_live": 12
+          },
+          "by_channel": [
+            {
+              "channel_id": "C0DESIGN01",
+              "name": "design",
+              "reason": "",
+              "live_status": "",
+              "messages": 2400,
+              "documents": 80,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RANDOM01",
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "messages": 0,
+              "documents": 0,
+              "days": 12
+            },
+            {
+              "channel_id": "C0RELEASE1",
+              "name": "releases",
+              "reason": "not_read_live",
+              "live_status": "stopped",
+              "messages": 0,
+              "documents": 0,
+              "days": 9
+            },
+            {
+              "channel_id": "C0LEADS001",
+              "name": "leads",
+              "reason": "channel_private",
+              "live_status": "",
+              "messages": 0,
+              "documents": 0,
+              "days": 5
+            }
+          ],
+          "channels_omitted": 0,
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "changed_channels": [],
+        "undo": {
+          "documents": 90,
+          "confirmed": 90,
+          "removed": 85,
+          "held": 3,
+          "rewritten": 2,
+          "outcome": "undone",
+          "preview_sha256": "",
+          "expires_at": ""
+        }
+      }
+    },
+    "refused": {
+      "job": {
+        "job_id": "ai_5e6f708192a3b4c5d6e7f809",
+        "state": "refused",
+        "created_at": "2026-12-19T15:00:00+00:00",
+        "changed_at": "2026-12-19T15:02:00+00:00",
+        "team_id": "T0ACME001",
+        "started_at": "2026-12-19T15:01:00+00:00",
+        "ended_at": "2026-12-19T15:02:00+00:00",
+        "error": "archive_unreadable",
+        "counts": {
+          "error_reason": "too_many_members"
+        }
+      },
+      "decisions": [
+        {
+          "row_kind": "preview",
+          "decided_by": "ada@example.com",
+          "created_at": "2026-12-19T15:00:00+00:00"
+        }
+      ],
+      "inspect": {
+        "job_id": "ai_5e6f708192a3b4c5d6e7f809",
+        "state": "refused",
+        "error": "archive_unreadable",
+        "error_reason": "too_many_members",
+        "paused_reason": "",
+        "requested_by": "ada@example.com",
+        "confirmed_by": "",
+        "cancelled_by": "",
+        "undone_by": "",
+        "created_at": "2026-12-19T15:00:00+00:00",
+        "confirmed_at": "",
+        "started_at": "2026-12-19T15:01:00+00:00",
+        "ended_at": "2026-12-19T15:02:00+00:00",
+        "preview": null,
+        "preview_sha256": "",
+        "preview_expires_at": "",
+        "counts": {
+          "channels_found": 0,
+          "channels_importable": 0,
+          "messages": 0,
+          "threads": 0,
+          "documents": 0,
+          "documents_held_live": 0,
+          "days_total": 0,
+          "days_read": 0,
+          "skipped": {},
+          "not_read": {},
+          "by_channel": [],
+          "channels_omitted": 0,
+          "oldest_at": "",
+          "newest_at": ""
+        },
+        "changed_channels": [],
+        "undo": null
+      }
+    },
+    "confirmer_erased": {
+      "job": {
+        "job_id": "ai_6f708192a3b4c5d6e7f8091a",
+        "state": "done",
+        "created_at": "2026-12-05T09:00:00+00:00",
+        "changed_at": "2026-12-06T08:00:00+00:00",
+        "team_id": "T0ACME001",
+        "started_at": "2026-12-05T10:00:00+00:00",
+        "ended_at": "2026-12-06T08:00:00+00:00",
+        "preview": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 60,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "live_window": 300,
+            "exists_live": 80,
+            "opted_out": 20
+          },
+          "not_read": {
+            "not_read_live": 12,
+            "channel_private": 5,
+            "conversation_not_read": 30
+          },
+          "by_channel": {
+            "C0DESIGN01": {
+              "name": "design",
+              "messages": 2400,
+              "documents": 80
+            },
+            "C0RELEASE1": {
+              "name": "releases",
+              "messages": 1000,
+              "documents": 40
+            },
+            "C0RANDOM01": {
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "days": 12
+            },
+            "C0LEADS001": {
+              "name": "leads",
+              "reason": "channel_private",
+              "days": 5
+            }
+          },
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "preview_sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+        "expires_at": "2026-12-06T09:30:00+00:00",
+        "counts": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 60,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "live_window": 300,
+            "exists_live": 86,
+            "opted_out": 20
+          },
+          "not_read": {
+            "not_read_live": 12,
+            "channel_private": 5,
+            "conversation_not_read": 30
+          },
+          "by_channel": {
+            "C0DESIGN01": {
+              "name": "design",
+              "messages": 2400,
+              "documents": 80
+            },
+            "C0RELEASE1": {
+              "name": "releases",
+              "reason": "not_read_live",
+              "live_status": "stopped",
+              "messages": 0,
+              "days": 9
+            },
+            "C0RANDOM01": {
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "days": 12
+            },
+            "C0LEADS001": {
+              "name": "leads",
+              "reason": "channel_private",
+              "days": 5
+            }
+          },
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z",
+          "changed_channels": []
+        }
+      },
+      "decisions": [
+        {
+          "row_kind": "preview",
+          "decided_by": "",
+          "created_at": "2026-12-05T09:00:00+00:00"
+        },
+        {
+          "row_kind": "confirm",
+          "decided_by": "",
+          "created_at": "2026-12-05T09:45:00+00:00",
+          "decided_sha256": "9999999999999999999999999999999999999999999999999999999999999999"
+        }
+      ],
+      "inspect": {
+        "job_id": "ai_6f708192a3b4c5d6e7f8091a",
+        "state": "done",
+        "error": "",
+        "error_reason": "",
+        "paused_reason": "",
+        "requested_by": "",
+        "confirmed_by": "",
+        "cancelled_by": "",
+        "undone_by": "",
+        "created_at": "2026-12-05T09:00:00+00:00",
+        "confirmed_at": "2026-12-05T09:45:00+00:00",
+        "started_at": "2026-12-05T10:00:00+00:00",
+        "ended_at": "2026-12-06T08:00:00+00:00",
+        "preview": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 60,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "exists_live": 80,
+            "live_window": 300,
+            "opted_out": 20
+          },
+          "not_read": {
+            "channel_private": 5,
+            "conversation_not_read": 30,
+            "not_read_live": 12
+          },
+          "by_channel": [
+            {
+              "channel_id": "C0DESIGN01",
+              "name": "design",
+              "reason": "",
+              "live_status": "",
+              "messages": 2400,
+              "documents": 80,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RELEASE1",
+              "name": "releases",
+              "reason": "",
+              "live_status": "",
+              "messages": 1000,
+              "documents": 40,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RANDOM01",
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "messages": 0,
+              "documents": 0,
+              "days": 12
+            },
+            {
+              "channel_id": "C0LEADS001",
+              "name": "leads",
+              "reason": "channel_private",
+              "live_status": "",
+              "messages": 0,
+              "documents": 0,
+              "days": 5
+            }
+          ],
+          "channels_omitted": 0,
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "preview_sha256": "9999999999999999999999999999999999999999999999999999999999999999",
+        "preview_expires_at": "2026-12-06T09:30:00+00:00",
+        "counts": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 60,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "exists_live": 86,
+            "live_window": 300,
+            "opted_out": 20
+          },
+          "not_read": {
+            "channel_private": 5,
+            "conversation_not_read": 30,
+            "not_read_live": 12
+          },
+          "by_channel": [
+            {
+              "channel_id": "C0DESIGN01",
+              "name": "design",
+              "reason": "",
+              "live_status": "",
+              "messages": 2400,
+              "documents": 80,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RANDOM01",
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "messages": 0,
+              "documents": 0,
+              "days": 12
+            },
+            {
+              "channel_id": "C0RELEASE1",
+              "name": "releases",
+              "reason": "not_read_live",
+              "live_status": "stopped",
+              "messages": 0,
+              "documents": 0,
+              "days": 9
+            },
+            {
+              "channel_id": "C0LEADS001",
+              "name": "leads",
+              "reason": "channel_private",
+              "live_status": "",
+              "messages": 0,
+              "documents": 0,
+              "days": 5
+            }
+          ],
+          "channels_omitted": 0,
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "changed_channels": [],
+        "undo": null
+      }
+    },
+    "stopped_queued": {
+      "job": {
+        "job_id": "ai_708192a3b4c5d6e7f8091a2b",
+        "state": "previewed",
+        "created_at": "2026-12-17T09:00:00+00:00",
+        "changed_at": "2026-12-17T10:00:00+00:00",
+        "team_id": "T0ACME001",
+        "started_at": "2026-12-17T09:05:00+00:00",
+        "preview": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 120,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "live_window": 300,
+            "exists_live": 80,
+            "opted_out": 20
+          },
+          "not_read": {
+            "not_read_live": 12,
+            "channel_private": 5,
+            "conversation_not_read": 30
+          },
+          "by_channel": {
+            "C0DESIGN01": {
+              "name": "design",
+              "messages": 2400,
+              "documents": 80
+            },
+            "C0RELEASE1": {
+              "name": "releases",
+              "messages": 1000,
+              "documents": 40
+            },
+            "C0RANDOM01": {
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "days": 12
+            },
+            "C0LEADS001": {
+              "name": "leads",
+              "reason": "channel_private",
+              "days": 5
+            }
+          },
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "preview_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "expires_at": "2026-12-18T10:00:00+00:00",
+        "counts": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 120,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "live_window": 300,
+            "exists_live": 80,
+            "opted_out": 20
+          },
+          "not_read": {
+            "not_read_live": 12,
+            "channel_private": 5,
+            "conversation_not_read": 30
+          },
+          "by_channel": {
+            "C0DESIGN01": {
+              "name": "design",
+              "messages": 2400,
+              "documents": 80
+            },
+            "C0RELEASE1": {
+              "name": "releases",
+              "messages": 1000,
+              "documents": 40
+            },
+            "C0RANDOM01": {
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "days": 12
+            },
+            "C0LEADS001": {
+              "name": "leads",
+              "reason": "channel_private",
+              "days": 5
+            }
+          },
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        }
+      },
+      "decisions": [
+        {
+          "row_kind": "preview",
+          "decided_by": "ada@example.com",
+          "created_at": "2026-12-17T09:00:00+00:00"
+        },
+        {
+          "row_kind": "confirm",
+          "decided_by": "bo@example.com",
+          "created_at": "2026-12-17T10:30:00+00:00",
+          "decided_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        {
+          "row_kind": "cancel",
+          "decided_by": "bo@example.com",
+          "created_at": "2026-12-17T10:40:00+00:00"
+        }
+      ],
+      "inspect": {
+        "job_id": "ai_708192a3b4c5d6e7f8091a2b",
+        "state": "cancelled",
+        "error": "",
+        "error_reason": "",
+        "paused_reason": "",
+        "requested_by": "ada@example.com",
+        "confirmed_by": "bo@example.com",
+        "cancelled_by": "bo@example.com",
+        "undone_by": "",
+        "created_at": "2026-12-17T09:00:00+00:00",
+        "confirmed_at": "2026-12-17T10:30:00+00:00",
+        "started_at": "2026-12-17T09:05:00+00:00",
+        "ended_at": "",
+        "preview": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 120,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "exists_live": 80,
+            "live_window": 300,
+            "opted_out": 20
+          },
+          "not_read": {
+            "channel_private": 5,
+            "conversation_not_read": 30,
+            "not_read_live": 12
+          },
+          "by_channel": [
+            {
+              "channel_id": "C0DESIGN01",
+              "name": "design",
+              "reason": "",
+              "live_status": "",
+              "messages": 2400,
+              "documents": 80,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RELEASE1",
+              "name": "releases",
+              "reason": "",
+              "live_status": "",
+              "messages": 1000,
+              "documents": 40,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RANDOM01",
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "messages": 0,
+              "documents": 0,
+              "days": 12
+            },
+            {
+              "channel_id": "C0LEADS001",
+              "name": "leads",
+              "reason": "channel_private",
+              "live_status": "",
+              "messages": 0,
+              "documents": 0,
+              "days": 5
+            }
+          ],
+          "channels_omitted": 0,
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "preview_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "preview_expires_at": "2026-12-18T10:00:00+00:00",
+        "counts": {
+          "channels_found": 4,
+          "channels_importable": 2,
+          "messages": 3400,
+          "threads": 210,
+          "documents": 120,
+          "documents_held_live": 8,
+          "days_total": 40,
+          "days_read": 40,
+          "skipped": {
+            "exists_live": 80,
+            "live_window": 300,
+            "opted_out": 20
+          },
+          "not_read": {
+            "channel_private": 5,
+            "conversation_not_read": 30,
+            "not_read_live": 12
+          },
+          "by_channel": [
+            {
+              "channel_id": "C0DESIGN01",
+              "name": "design",
+              "reason": "",
+              "live_status": "",
+              "messages": 2400,
+              "documents": 80,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RELEASE1",
+              "name": "releases",
+              "reason": "",
+              "live_status": "",
+              "messages": 1000,
+              "documents": 40,
+              "days": 0
+            },
+            {
+              "channel_id": "C0RANDOM01",
+              "name": "random",
+              "reason": "not_read_live",
+              "live_status": "not_held",
+              "messages": 0,
+              "documents": 0,
+              "days": 12
+            },
+            {
+              "channel_id": "C0LEADS001",
+              "name": "leads",
+              "reason": "channel_private",
+              "live_status": "",
+              "messages": 0,
+              "documents": 0,
+              "days": 5
+            }
+          ],
+          "channels_omitted": 0,
+          "oldest_at": "2026-09-01T08:00:00.000Z",
+          "newest_at": "2026-11-30T17:30:00.000Z"
+        },
+        "changed_channels": [],
+        "undo": null
+      }
+    }
+  }
+}

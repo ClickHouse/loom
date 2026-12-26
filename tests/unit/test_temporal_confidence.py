@@ -27,6 +27,9 @@ from server.memory.domain import temporal_confidence as tc
         (0.35, True, 0.35),
         (7, True, 1.0),  # clamped
         (-2, True, 0.0),  # clamped
+        (float("inf"), True, 1.0),  # clamped
+        (10**400, True, 1.0),  # past a float: clamped as an infinity is
+        (-(10**400), True, 0.0),
         (None, True, tc.UNSCORED),
         ("high", True, tc.UNSCORED),
         (True, True, tc.UNSCORED),  # bools are not grades

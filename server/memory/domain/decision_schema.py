@@ -33,6 +33,11 @@ PROPOSED_TAG = "decision:proposed"
 OWNER_TAG: Final = "decision:owner:"
 MAKER_TAG: Final = "decision:maker:"
 PEOPLE_FAMILY: Final = (OWNER_TAG, MAKER_TAG)
+# The record keys of the owner and decision maker refs: compact JSON strings whose `keys`
+# are the person keys (`decision_people.to_record`).
+REF_FIELDS: Final = ("owner_ref", "decision_maker_ref")
+# The texts a person erasure empties in a scrubbed version's record and its field rows.
+SCRUBBED_FIELDS: Final = ("scenario", "reasoning", "outcome", "alternatives", "due_text")
 # How a people field is known: quoted from a source (stated), read from a source's own
 # field (field), sent with no support (asserted), sent by a person signed in (reviewed), or
 # the writing agent itself (self, the decision maker only).
@@ -42,6 +47,10 @@ BASES: Final[tuple[Basis, ...]] = ("stated", "field", "asserted", "reviewed", "s
 # build, the record keys and the people tags above. A writer of any of them waits for
 # every live replica to run it (tests/unit/test_decision_lineage_migration_constant.py).
 DECISION_LINEAGE_MIGRATION: Final = 298
+# The migration after which every live replica stamps each decision record it writes with
+# the key's revision; a record carries one only once every live replica runs it
+# (tests/unit/test_decision_gates.py).
+DECISION_REVISION_MIGRATION: Final = 449
 # The tag on a decision read back from a merged pull request's description.
 PR_SOURCE_TAG: Final = "source-kind:pr_description"
 # A decision's stage: chosen, or put forward and not yet chosen or built.

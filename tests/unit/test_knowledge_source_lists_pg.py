@@ -497,6 +497,10 @@ def test_the_namespace_erasure_deletes_the_queue_and_the_lists(
     fake_pg.on("DELETE FROM loom.knowledge_source_exclusions", "DELETE 3")
 
     assert asyncio.run(steps_pg.retire_pg_sources_by_namespace(ORG, [NS, MIRROR])) == 6
+    # A registry row still holding an admin's tier override is retired too, and loses it.
+    ((_, retire_sql, _),) = [c for c in fake_pg.calls if "UPDATE loom.knowledge_sources" in c[1]]
+    assert "tier_override = ''" in retire_sql
+    assert retire_sql.endswith(f"AND {steps_pg._UNRETIRED}") and "tier_override <> ''" in retire_sql
     queue = [c for c in fake_pg.calls if "knowledge_source_retirements" in c[1]]
     lists = [c for c in fake_pg.calls if "knowledge_source_exclusions" in c[1]]
     ((_, queue_sql, queue_args),) = queue

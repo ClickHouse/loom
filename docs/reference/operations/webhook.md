@@ -53,7 +53,7 @@ Register a URL that is told when memory in the namespace changes.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `url` | `str` | required | Where events are POSTed: an https URL (http only where the deployment allows it) whose host resolves to public addresses. |
 | `secret_ref` | `str` | required | Name of the environment variable holding the signing secret (never the secret): `LOOM_WEBHOOK_SECRET_<ORG>__<NAME>`, ORG the org id upper-cased with every byte other than a-z and 0-9 as `_` plus two hex digits. |
-| `events` | `list[Literal['memory.written', 'memory.revised', 'memory.tombstoned', 'memory.restored', 'memory.redacted', 'memory.erased']]` | *(computed)* | The event types to send; default every one. |
+| `events` | `list[Literal['memory.written', 'memory.revised', 'memory.tombstoned', 'memory.restored', 'memory.redacted', 'memory.erased', 'source.erasure_notice']] \| TaggedEvents` | *(computed)* | List events (all memory events by default), or send types and require_tag to filter writes and revisions. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |

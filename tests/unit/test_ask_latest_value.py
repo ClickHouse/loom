@@ -62,6 +62,25 @@ def test_reader_choice_stated_earlier_yields_to_the_later_statement() -> None:
     assert prefer_latest_statement(a, Q, tie).changed is False
 
 
+def test_an_old_fact_imported_later_does_not_overturn_the_latest_statement() -> None:
+    from server.memory.app.ask.completion import _completion_hits
+
+    current = H(
+        memory_key="father_job",
+        content_excerpt="My father is a corporate attorney.",
+        valid_at="2025-06-01 09:00:00",
+    )
+    imported = {
+        "memory_key": "father_first_job",
+        "content_excerpt": "My father is a corporate paralegal.",
+        "valid_at": "2023-03-01 00:00:00",
+        "created_at": "2026-12-20 10:00:00",
+    }
+    pool = [current, *_completion_hits([imported], [current], "bridge completion")]
+    assert len(pool) == 2
+    assert prefer_latest_statement("B) Corporate Attorney", Q, pool).changed is False
+
+
 def test_comparisons_are_not_value_updates() -> None:
     from server.memory.domain.ask_latest_value import is_value_update_question
     from server.memory.domain.ask_option_guard import parse_options

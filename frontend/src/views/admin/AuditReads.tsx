@@ -12,6 +12,7 @@ import {
   type ReceiptRow,
   type WhoAmI,
 } from "../../api";
+import { Alert } from "../../components/ui/Alert";
 import { fieldError } from "../../components/ui/fieldError";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
@@ -25,7 +26,7 @@ import { utcDate } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
 import { adminEverywhere, hasOrgAdminClaim, rowRole, tokenRolesUnread } from "../../lib/role";
-import { useStore } from "../../lib/state";
+import { setViewParam, urlParam, useStore } from "../../lib/state";
 
 const PAGE_SIZE = 50;
 const DAY_MS = 86_400_000;
@@ -42,6 +43,7 @@ export interface ReadFilters {
   kind: string;
   key: string;
   request: string;
+  run: string;
 }
 
 const NO_FILTERS: ReadFilters = {
@@ -53,6 +55,7 @@ const NO_FILTERS: ReadFilters = {
   kind: "",
   key: "",
   request: "",
+  run: "",
 };
 
 /** A query's first page: its window and the filters in force. No namespace unless one is
@@ -66,6 +69,7 @@ export function firstInput(org: string, f: ReadFilters, since: Date, until: Date
   const source = f.source.trim();
   const key = f.key.trim();
   const request = f.request.trim();
+  const run = f.run.trim();
   if (f.namespace) input.namespace = f.namespace;
   if (actor) input.actor = [actor];
   if (person) input.person = person;
@@ -73,6 +77,7 @@ export function firstInput(org: string, f: ReadFilters, since: Date, until: Date
   if (source) input.source_id = source;
   if (f.kind && key) input.item = { kind: f.kind, key };
   if (request) input.request_id = request;
+  if (run) input.run = run;
   return input;
 }
 
@@ -209,8 +214,11 @@ export function AuditReads({
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
   const namespaces = useMemo(() => administered(whoami, mine), [whoami, mine]);
-  const [draft, setDraft] = useState<ReadFilters>(NO_FILTERS);
-  const [applied, setApplied] = useState<ReadFilters>(NO_FILTERS);
+  // `?run_id=` opens the tab filtered by that run, as a labelled output's "Reads of this
+  // run" link asks; the address then names the run filter in force.
+  const [seeded] = useState<ReadFilters>(() => ({ ...NO_FILTERS, run: urlParam("run_id") ?? "" }));
+  const [draft, setDraft] = useState(seeded);
+  const [applied, setApplied] = useState(seeded);
   // The request whose receipts the drawer lists, "" while it is closed.
   const [request, setRequest] = useState("");
   // The window is taken when the query starts, so every page of it reads the same one.
@@ -224,14 +232,18 @@ export function AuditReads({
   // the key rather than list every kind under a kind it shows as applied.
   const keyMissing = draft.kind !== "" && !draft.key.trim();
   const set = (change: Partial<ReadFilters>) => setDraft((d) => ({ ...d, ...change }));
+  const applyFilters = (f: ReadFilters) => {
+    setApplied(f);
+    setViewParam("run_id", f.run.trim() || null);
+  };
   const apply = (e: FormEvent) => {
     e.preventDefault();
     if (keyMissing) return;
-    setApplied({ ...draft, key: draft.kind ? draft.key : "" });
+    applyFilters({ ...draft, key: draft.kind ? draft.key : "" });
   };
   const clear = () => {
     setDraft(NO_FILTERS);
-    setApplied(NO_FILTERS);
+    applyFilters(NO_FILTERS);
   };
 
   return (
@@ -291,6 +303,7 @@ export function AuditReads({
             maxLength={128}
             onChange={(request) => set({ request })}
           />
+          <TextField label={words.RUN_ID} value={draft.run} maxLength={128} onChange={(run) => set({ run })} />
         </div>
         <div className="mt-3 flex gap-2">
           <Button type="primary" htmlType="submit" disabled={keyMissing}>
@@ -434,6 +447,9 @@ function ReceiptPages({
   const columns = onOpen ? pages.columns : pages.columns.filter((c) => c !== "request");
   return (
     <div>
+      {out.ignored_args?.includes("run") && (
+        <Alert state="warning" size="small" role="status" className="mb-3" text={words.RUN_FILTER_IGNORED} />
+      )}
       {kept && <p className="m-0 mb-2 text-xs text-text-muted">{kept}</p>}
       <p ref={range} tabIndex={-1} className="m-0 mb-2 text-xs text-text-muted tabular" aria-live="polite">
         {words.receiptRange(from, from + rows.length - 1)}

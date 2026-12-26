@@ -477,6 +477,43 @@ async def test_under_postgres_a_subject_two_accounts_hold_names_neither(
     }
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("authority", ["clickhouse", "postgres"])
+async def test_verified_tie_reads_a_deactivated_account_only_when_asked(
+    monkeypatch, authority: str
+) -> None:
+    """The tie keeps to active accounts, as before, unless the caller keys a departed
+    person: then the same statement leaves the active condition out, in either store."""
+    from server.core import pg
+
+    sent: list[str] = []
+    row = {"owner_email": "u-frank", "contact_email": "frank@example.com"}
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append(" ".join(sql.split()))
+        return [row]
+
+    ch = AsyncMock()
+
+    async def query_all(sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+        sent.append(" ".join(sql.split()))
+        return [row]
+
+    ch.query_all.side_effect = query_all
+    monkeypatch.setattr(pg, "enabled", lambda: authority == "postgres")
+    monkeypatch.setattr(pg, "fetch", fetch)
+    active = "AND n.active" if authority == "postgres" else "AND ifNull(active, true) = true"
+    tied = (["frank@example.com", "u-frank"], True)
+    assert await al.verified_tie("acme", "frank@example.com", ch=ch, with_aliases=False) == tied
+    assert (
+        await al.verified_tie(
+            "acme", "frank@example.com", ch=ch, with_aliases=False, include_inactive=True
+        )
+        == tied
+    )
+    assert [active in sql for sql in sent] == [True, False]
+
+
 # ---- every grant read the dashboard and the MCP identity make ----------------
 
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any
 
+from server.core.shielded import finish_cleanup
 from server.memory.api.models_apply import MemoryApplyInput, MemoryApplyOutput
 from server.memory.api.models_crud import MemorySweepExpiredInput, MemorySweepExpiredOutput
 from server.memory.domain import protection
@@ -46,6 +47,7 @@ def apply_audit_subject(input: MemoryApplyInput, response: Any) -> dict[str, Any
 
 async def handle_memory_apply(inp: MemoryApplyInput) -> MemoryApplyOutput:
     from server.memory.app.apply import PROTECTED_FROM, apply_named, apply_one, resolve
+    from server.memory.app.expiry import FailedMirrors
 
     rows, truncated = await resolve(inp)
     change = PROTECTED_FROM.get(inp.action)
@@ -61,14 +63,21 @@ async def handle_memory_apply(inp: MemoryApplyInput) -> MemoryApplyOutput:
         matched=len(rows),
         truncated=truncated,
     )
-    if inp.target.rows:
-        # Every row named, in the order sent, a key with no live head included.
-        heads = {row.memory_key: row for row in rows}
-        for ref in inp.target.rows:
-            out.rows.append(await apply_named(heads.get(ref.memory_key), ref, inp, leaves=leaves))
-    else:
-        for row in rows:
-            out.rows.append(await apply_one(row, inp, leaves=leaves))
+    # The rows' failed search mirrors, recorded once for the call, to its end through a
+    # cancellation (anyio cancels again at each await of a cancelled call).
+    failed = FailedMirrors("memory.apply")
+    try:
+        if inp.target.rows:
+            # Every row named, in the order sent, a key with no live head included.
+            heads = {row.memory_key: row for row in rows}
+            for ref in inp.target.rows:
+                head = heads.get(ref.memory_key)
+                out.rows.append(await apply_named(head, ref, inp, leaves=leaves, failed=failed))
+        else:
+            for row in rows:
+                out.rows.append(await apply_one(row, inp, leaves=leaves, failed=failed))
+    finally:
+        await finish_cleanup(failed.record(), name="memory.apply.mirror_failures")
     for r in out.rows:
         if r.status == "applied":
             out.applied += 1

@@ -10,29 +10,24 @@ import json
 import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import Backend, ask, eventually
+from conftest import Backend, Clock, ask, eventually
+from core.turns import audience_pass, passed
 from fake_loom import ABSENT, FakeLoom
-from loom_chat_app import adapters, app, metrics, readiness
-from loom_chat_app.adapters.base import PlatformError
-from loom_chat_app.adapters.testing import MemoryPlatform
+from loom_chat_app import adapters, alerts, app, audience, metrics, readiness
+from loom_chat_app.adapters.base import ConversationInfo, ConversationRef, PlatformError, Target
+from loom_chat_app.adapters.testing import MemoryPlatform, member
+from loom_chat_app.audience import GroupState
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.loom_client import LoomClient
 from loom_chat_app.readiness import CHECKS, Readiness
 from loom_chat_app.store.base import Store, StoreUnavailable
 
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
-
-
-class Clock:
-    def __init__(self) -> None:
-        self.now = time.time()
-
-    def __call__(self) -> float:
-        return self.now
 
 
 @dataclass
@@ -47,7 +42,7 @@ class World:
 
 @pytest.fixture
 def clock() -> Clock:
-    return Clock()
+    return Clock(time.time())
 
 
 @pytest.fixture
@@ -62,8 +57,12 @@ async def make_readiness(
 ) -> AsyncIterator[Callable[..., Readiness]]:
     clients: list[LoomClient] = []
 
-    def make(identity: dict[str, Any] | None = None) -> Readiness:
-        cfg = make_config(identity=identity)
+    def make(
+        identity: dict[str, Any] | None = None,
+        audience: dict[str, Any] | None = None,
+        loom: dict[str, Any] | None = None,
+    ) -> Readiness:
+        cfg = make_config(identity=identity, audience=audience, loom=loom)
         client = LoomClient(cfg)
         clients.append(client)
         return Readiness(cfg, client, world.store, world.platform, clock=world.clock)
@@ -81,6 +80,7 @@ class Gauges:
         self.not_ready: dict[str, int] = {}
         self.failures: dict[str, int] = {}
         self.days: list[float] = []
+        self.outside: dict[str, int] = {}
 
 
 @pytest.fixture
@@ -104,10 +104,15 @@ def gauges(monkeypatch: pytest.MonkeyPatch) -> Gauges:
         def set(self, value: float, attributes: dict[str, str] | None = None) -> None:
             seen.days.append(value)
 
+    class Outside:
+        def set(self, value: int, attributes: dict[str, str]) -> None:
+            seen.outside[attributes["group"]] = value
+
     monkeypatch.setattr(metrics, "READY", Ready())
     monkeypatch.setattr(metrics, "NOT_READY", NotReady())
     monkeypatch.setattr(metrics, "READINESS_FAILURES", Failures())
     monkeypatch.setattr(metrics, "TOKEN_DAYS_LEFT", Days())
+    monkeypatch.setattr(metrics, "AUDIENCE_GROUP_OUTSIDE", Outside())
     return seen
 
 
@@ -163,6 +168,13 @@ def _old_ask(w: World) -> None:
     }
 
 
+def _no_audience(w: World) -> None:
+    w.loom.capabilities = {
+        "audit_reads_required": "off",
+        "ops": [{"name": "assistant.ask", "request_fields": ["question", "turn_key"]}],
+    }
+
+
 def _no_ask(w: World) -> None:
     w.loom.capabilities = {"audit_reads_required": "off", "ops": []}
 
@@ -210,7 +222,7 @@ def _fix(w: World) -> None:
     w.loom.ceiling = [{"namespace": "handbook", "open": True, "granted": True}]
     w.loom.capabilities = {
         "audit_reads_required": "off",
-        "ops": [{"name": "assistant.ask", "request_fields": ["question", "turn_key"]}],
+        "ops": [{"name": "assistant.ask", "request_fields": ["question", "turn_key", "audience"]}],
     }
     w.loom.health_status = 200
     w.platform.scopes = w.platform.granted = frozenset()
@@ -227,6 +239,8 @@ async def test_a_replica_with_every_check_passing_is_ready(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
+    # The workspace's directory, which the pass starts reading: a read of no one fails.
+    world.platform.people = {"member-1": member("member-1")}
     check = make_readiness()
     state = await check.check_once()
     assert (state.ready, state.failures, state.warnings) == (True, (), ())
@@ -256,6 +270,28 @@ async def test_a_replica_with_every_check_passing_is_ready(
     # The catalogue is read from `assistant.ask`, cut to a few ops.
     [listed] = world.loom.capabilities_asked
     assert (listed["cursor"], listed["reply_chars"]) == ("assistant.as", 16_000)
+
+
+async def test_the_pass_keeps_the_longest_wait_for_a_slot_and_none_when_unread(
+    make_readiness: Callable[..., Readiness],
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world.platform.people = {"member-1": member("member-1")}
+    check = make_readiness()
+    monkeypatch.setattr(world.store, "slot_wait", _answers(42.5))
+    assert (await check.check_once()).slot_wait_s == 42.5
+    monkeypatch.setattr(world.store, "slot_wait", _answers(StoreUnavailable("down")))
+    assert (await check.check_once()).slot_wait_s == 0.0
+
+
+def _answers(result: object) -> Callable[[], Any]:
+    async def slot_wait() -> object:
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    return slot_wait
 
 
 @pytest.mark.parametrize("case", CASES.values(), ids=CASES.keys())
@@ -297,6 +333,7 @@ async def test_each_check_fails_by_name_and_clears_once_fixed(
     [
         (_who(namespaces=[]), "namespace_unreachable:handbook"),
         (_old_ask, "contract_too_old:turn_key"),
+        (_no_audience, "contract_too_old:audience"),
         (
             _who(namespaces=["handbook", "payroll"], ns_roles={"handbook": "viewer"}),
             "ceiling_not_answer_set:payroll",
@@ -317,6 +354,20 @@ async def test_the_log_names_what_a_failure_points_at(
     assert changed["failures"] == [logged_name]
     status = json.loads((tmp_path / "ready.json").read_text())
     assert status["failures"] == [logged_name.partition(":")[0]]
+
+
+async def test_a_namespace_set_needs_a_loom_that_reads_it(
+    make_readiness: Callable[..., Readiness], world: World
+) -> None:
+    world.loom.who = {"namespaces": ["handbook", "eng"], "ns_roles": {"handbook": "viewer"}}
+    world.loom.ceiling = [
+        {"namespace": ns, "open": True, "granted": True} for ns in ("handbook", "eng")
+    ]
+    failed = await make_readiness(loom={"namespaces": ["eng"]}).check_once()
+    assert [f.described for f in failed.failures] == ["contract_too_old:namespaces"]
+    served = ["question", "turn_key", "audience", "namespaces"]
+    world.loom.capabilities["ops"] = [{"name": "assistant.ask", "request_fields": served}]
+    assert (await make_readiness(loom={"namespaces": ["eng"]}).check_once()).ready
 
 
 async def test_a_refused_token_fails_token_invalid(
@@ -544,3 +595,375 @@ async def test_a_second_replica_on_the_embedded_file_waits_without_events(
     finally:
         serving.cancel()
         await asyncio.gather(serving, return_exceptions=True)
+
+
+OWNER = {"owner_contact": "owner-1"}
+MAP = {"map": {"channel-2": "group:eng"}}
+MAP_ALERT = ("owner_audience_map_public", {"conversation": "channel-2"})
+NOT_REGISTERED = (
+    403,
+    {"code": "AUTH_INSUFFICIENT", "message": "refused", "reason": "group_not_registered"},
+)
+UNCHECKED_ALERT = (
+    "owner_audience_group_unchecked",
+    {"group": "group:staff", "reason": "group_not_registered"},
+)
+INCOMPLETE_ALERT = ("owner_audience_group_incomplete", {"count": "1", "group": "group:staff"})
+
+
+def owner_posts(platform: MemoryPlatform) -> list[tuple[str, dict[str, str]]]:
+    return [
+        (p.payload.entry, dict(p.payload.vars))
+        for p in platform.posts
+        if p.target == Target.dm("owner-1")
+    ]
+
+
+async def test_a_public_conversation_the_map_lists_warns_and_alerts_the_owner_once(
+    make_readiness: Callable[..., Readiness], world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    world.platform.conversations["channel-2"] = ConversationInfo("public", external=False)
+    check = make_readiness(OWNER, MAP)
+    await audience_pass(check)
+    state = await check.check_once()
+    assert state.ready
+    assert [(w.name, w.detail) for w in state.warnings] == [("audience_map_public", "channel-2")]
+    # The pass posts nothing itself: the loop sends the alerts after it.
+    assert owner_posts(world.platform) == []
+    await check.alert_owner()
+    await passed(check)
+    assert owner_posts(world.platform) == [MAP_ALERT]
+    warned = [line for line in logged(capsys) if line["event"] == "audience_map_public"]
+    assert warned == [{"level": "warning", "event": "audience_map_public", "detail": "channel-2"}]
+    # Fixed, the warning clears; public again a period later, the owner hears again.
+    world.platform.conversations["channel-2"] = ConversationInfo("private", external=False)
+    world.backend.clock.advance(3600)
+    await audience_pass(check)
+    assert (await passed(check)).warnings == ()
+    world.platform.conversations["channel-2"] = ConversationInfo("public", external=False)
+    world.backend.clock.advance(3600)
+    await audience_pass(check)
+    await passed(check)
+    assert owner_posts(world.platform) == [MAP_ALERT, MAP_ALERT]
+
+
+async def test_every_replica_warns_and_alerts_from_the_map_one_replica_read(
+    make_readiness: Callable[..., Readiness], world: World
+) -> None:
+    world.platform.conversations["channel-2"] = ConversationInfo("public", external=False)
+    first = make_readiness(OWNER, MAP)
+    await audience_pass(first)
+    await passed(first)
+    # A second replica starting: it has read nothing, the period's lease is the first's,
+    # and it keeps the first's alert, so neither sends another.
+    second = make_readiness(OWNER, MAP)
+    state = await passed(second)
+    assert [(w.name, w.detail) for w in state.warnings] == [("audience_map_public", "channel-2")]
+    await audience_pass(second)
+    assert world.platform.lookups["conversation"] == 1
+    for _ in range(2):
+        await passed(second)
+        await passed(first)
+    assert owner_posts(world.platform) == [MAP_ALERT]
+    # A conversation that cannot be read keeps what it was last found.
+    world.platform.conversation_error = PlatformError("ratelimited", retryable=True)
+    world.backend.clock.advance(3600)
+    await audience_pass(second)
+    await passed(first)
+    assert [w.name for w in (await passed(second)).warnings] == ["audience_map_public"]
+    assert owner_posts(world.platform) == [MAP_ALERT]
+
+
+async def test_a_group_missing_full_members_warns_and_alerts_the_owner_once_counted(
+    make_readiness: Callable[..., Readiness], world: World, fake_loom: FakeLoom
+) -> None:
+    world.platform.people = {"ana": member("ana"), "bo": member("bo")}
+    fake_loom.members["group:staff"] = {"ana@example.com"}
+    check = make_readiness(OWNER, {"workspace": "group:staff"})
+    # Never counted, the group counts as incomplete for the answers, and tells no one.
+    state = await passed(check)
+    assert (state.warnings, state.groups) == ((), {"group:staff": GroupState(1, checked=False)})
+    await audience_pass(check)
+    state = await passed(check)
+    assert state.groups == {"group:staff": GroupState(1)}
+    assert [(w.name, w.detail) for w in state.warnings] == [
+        ("audience_group_incomplete", "group:staff=1")
+    ]
+    await passed(check)
+    assert owner_posts(world.platform) == [INCOMPLETE_ALERT]
+
+
+async def test_a_group_whose_count_failed_warns_and_alerts_the_owner_once(
+    make_readiness: Callable[..., Readiness], world: World, fake_loom: FakeLoom
+) -> None:
+    world.platform.people = {"ana": member("ana")}
+    fake_loom.members_error = NOT_REGISTERED
+    check = make_readiness(OWNER, {"private": "group:staff"})
+    await audience_pass(check)
+    state = await passed(check)
+    assert [(w.name, w.detail) for w in state.warnings] == [
+        ("audience_group_incomplete", "group:staff=unchecked")
+    ]
+    await passed(check)
+    assert owner_posts(world.platform) == [UNCHECKED_ALERT]
+    # Counted once the bot is registered: the alert names the count from then on.
+    fake_loom.members_error = None
+    await audience_pass(check)
+    state = await passed(check)
+    assert [(w.name, w.detail) for w in state.warnings] == [
+        ("audience_group_incomplete", "group:staff=1")
+    ]
+    assert owner_posts(world.platform) == [UNCHECKED_ALERT, INCOMPLETE_ALERT]
+
+
+async def test_a_count_that_fails_after_one_stood_warns_and_the_group_falls_back_later(
+    make_readiness: Callable[..., Readiness], world: World, fake_loom: FakeLoom, gauges: Gauges
+) -> None:
+    world.platform.people = {"ana": member("ana")}
+    fake_loom.members["group:staff"] = {"ana@example.com"}
+    check = make_readiness(OWNER, {"private": "group:staff"})
+    await audience_pass(check)
+    assert (await passed(check)).warnings == ()
+    assert gauges.outside == {"group:staff": 0}
+    fake_loom.members_error = NOT_REGISTERED
+    world.backend.clock.advance(3601)  # the period's lease ends
+    world.clock.now += 3600
+    await audience_pass(check)
+    state = await passed(check)
+    # The count stands for the answers, and the owner hears that counting fails.
+    assert state.groups == {"group:staff": GroupState(0, failed="group_not_registered")}
+    assert [(w.name, w.detail) for w in state.warnings] == [
+        ("audience_group_incomplete", "group:staff=unchecked")
+    ]
+    assert owner_posts(world.platform) == [UNCHECKED_ALERT]
+    # Past two periods after the count, with every count since failing, the group falls
+    # back.
+    world.clock.now += 3601
+    state = await passed(check)
+    assert state.groups == {
+        "group:staff": GroupState(1, checked=False, failed="group_not_registered")
+    }
+    # The gauge holds the count the answers use, not the last count that succeeded.
+    assert gauges.outside == {"group:staff": 1}
+    assert owner_posts(world.platform) == [UNCHECKED_ALERT]
+
+
+async def test_a_group_unchecked_for_a_while_is_not_alerted_incomplete_again(
+    make_readiness: Callable[..., Readiness], world: World, fake_loom: FakeLoom
+) -> None:
+    world.platform.people = {"ana": member("ana"), "bo": member("bo")}
+    fake_loom.members["group:staff"] = {"ana@example.com"}
+    check = make_readiness(OWNER, {"private": "group:staff"})
+    await audience_pass(check)
+    await passed(check)
+    # Every count fails for two periods, then one finds the same person outside: only a
+    # count that finds no one outside clears the first alert.
+    fake_loom.members_error = NOT_REGISTERED
+    world.backend.clock.advance(3601)
+    world.clock.now += 2 * 3600 + 1
+    await audience_pass(check)
+    assert not (await passed(check)).groups["group:staff"].checked
+    fake_loom.members_error = None
+    await audience_pass(check)
+    assert (await passed(check)).groups == {"group:staff": GroupState(1)}
+    assert owner_posts(world.platform) == [INCOMPLETE_ALERT, UNCHECKED_ALERT]
+
+
+async def test_a_long_map_read_never_delays_a_count_nor_lets_it_go_overdue(
+    make_readiness: Callable[..., Readiness],
+    world: World,
+    fake_loom: FakeLoom,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world.platform.people = {"ana": member("ana"), "bo": member("bo")}
+    fake_loom.members["group:staff"] = {"ana@example.com"}
+    reading = asyncio.Event()
+
+    async def endless(ref: ConversationRef) -> ConversationInfo:
+        reading.set()
+        await asyncio.Event().wait()
+        raise AssertionError("the map's read never ends")
+
+    real_wait = readiness.stop_within
+
+    async def quickly(stop: asyncio.Event, seconds: float) -> bool:
+        return await real_wait(stop, 0.01)
+
+    monkeypatch.setattr(world.platform, "conversation", endless)
+    monkeypatch.setattr(readiness, "stop_within", quickly)
+
+    async def counted_now() -> bool:
+        stored = json.loads(await world.store.meta_get("group_check:group:staff") or "{}")
+        return stored.get("checked_at") == datetime.fromtimestamp(world.clock.now, UTC).isoformat()
+
+    check = make_readiness(OWNER, {"private": "group:staff", "group_check_s": 600, **MAP})
+    stop = asyncio.Event()
+    running = asyncio.create_task(check.run(stop))
+    try:
+        for _ in range(3):
+            # Each period's count lands while the map's read still runs.
+            await eventually(counted_now)
+            await eventually(lambda: check.current().groups == {"group:staff": GroupState(1)})
+            await eventually(lambda: owner_posts(world.platform) == [INCOMPLETE_ALERT])
+            world.backend.clock.advance(601)  # the period's lease ends
+            world.clock.now += 600
+    finally:
+        stop.set()
+        await running
+    assert reading.is_set()
+    assert len(fake_loom.members_asked) == 3 * 3
+    assert owner_posts(world.platform) == [INCOMPLETE_ALERT]
+
+
+async def test_a_replica_whose_map_lacks_an_entry_leaves_its_alert_to_the_others(
+    make_readiness: Callable[..., Readiness], world: World
+) -> None:
+    world.platform.conversations["channel-2"] = ConversationInfo("public", external=False)
+    first = make_readiness(OWNER, MAP)
+    await audience_pass(first)
+    await passed(first)
+    # A replica of the next config, without the entry, beside it during a rolling change,
+    # reads the next period's map: the entry stays as the first found it.
+    second = make_readiness(OWNER, {"map": {"channel-3": "group:eng"}})
+    world.backend.clock.advance(3601)  # the period's lease ends
+    await audience_pass(second)
+    for _ in range(2):
+        assert (await passed(second)).warnings == ()
+        state = await passed(first)
+        assert [(w.name, w.detail) for w in state.warnings] == [
+            ("audience_map_public", "channel-2")
+        ]
+    assert owner_posts(world.platform) == [MAP_ALERT]
+    # A replica whose map lists nothing reads none and takes no lease.
+    assert "audience_map" not in make_readiness(OWNER, {}).audience_jobs()
+    # A claim no config of its own names goes once a day old: an entry back after leaving
+    # every config alerts again.
+    world.backend.clock.advance(alerts.STALE_CLAIM_S)
+    await passed(second)
+    await passed(first)
+    assert owner_posts(world.platform) == [MAP_ALERT, MAP_ALERT]
+
+
+async def test_an_entry_listed_again_after_leaving_every_config_is_not_named_public_from_before(
+    make_readiness: Callable[..., Readiness], world: World
+) -> None:
+    world.platform.conversations["channel-2"] = ConversationInfo("public", external=False)
+    first = make_readiness(OWNER, MAP)
+    await audience_pass(first)
+    await passed(first)
+    assert owner_posts(world.platform) == [MAP_ALERT]
+    # The owner removes the entry from every config and makes the conversation private;
+    # the replicas read the rest of the map the next period.
+    world.platform.conversations["channel-2"] = ConversationInfo("private", external=False)
+    rest = make_readiness(OWNER, {"map": {"channel-3": "group:eng"}})
+    world.backend.clock.advance(3601)
+    world.clock.now += 3601
+    await audience_pass(rest)
+    await passed(rest)
+    # Listed again two periods after a read last listed it, while the rest's lease
+    # stands: no warning and no alert until a read finds it public.
+    world.clock.now += 3600
+    again = make_readiness(OWNER, MAP)
+    assert (await passed(again)).warnings == ()
+    assert owner_posts(world.platform) == [MAP_ALERT]
+
+
+async def test_a_readiness_pass_starts_the_directory_s_read(
+    make_readiness: Callable[..., Readiness], world: World
+) -> None:
+    check = make_readiness()
+    await check.check_once()
+    await asyncio.sleep(0)
+    assert world.platform.lookups["people"] == 1
+    await check.check_once()
+    await asyncio.sleep(0)
+    assert world.platform.lookups["people"] == 1
+
+
+@pytest.mark.parametrize(
+    ("cls", "job"),
+    [(audience.MapCheck, "run"), (audience.GroupCheck, "run"), (Readiness, "alert_owner")],
+    ids=["map_read", "group_count", "owner_alerts"],
+)
+async def test_a_stopped_loop_waits_for_its_background_work_to_end(
+    make_readiness: Callable[..., Readiness],
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    cls: type,
+    job: str,
+) -> None:
+    check = make_readiness(OWNER, {"private": "group:staff", **MAP})
+    started, ended = asyncio.Event(), asyncio.Event()
+
+    async def long_pass(*args: Any, **kwargs: Any) -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            ended.set()
+
+    monkeypatch.setattr(cls, job, long_pass)
+    stop = asyncio.Event()
+    running = asyncio.create_task(check.run(stop))
+    await started.wait()
+    stop.set()
+    await running
+    assert ended.is_set()
+
+
+@pytest.mark.parametrize(
+    ("cls", "job", "kind"),
+    [
+        (audience.MapCheck, "run", "audience_map"),
+        (audience.GroupCheck, "run", "group_count:group:staff"),
+        (Readiness, "alert_owner", "owner_alerts"),
+    ],
+    ids=["map_read", "group_count", "owner_alerts"],
+)
+async def test_a_background_job_that_fails_is_logged_and_runs_again_after_the_next_pass(
+    make_readiness: Callable[..., Readiness],
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    cls: type,
+    job: str,
+    kind: str,
+) -> None:
+    check = make_readiness(OWNER, {"private": "group:staff", **MAP})
+    runs = 0
+
+    async def unavailable(*args: Any, **kwargs: Any) -> None:
+        nonlocal runs
+        runs += 1
+        raise StoreUnavailable("connection_refused")
+
+    real_wait = readiness.stop_within
+
+    async def quickly(stop: asyncio.Event, seconds: float) -> bool:
+        return await real_wait(stop, 0.01)
+
+    monkeypatch.setattr(cls, job, unavailable)
+    monkeypatch.setattr(readiness, "stop_within", quickly)
+    stop = asyncio.Event()
+    running = asyncio.create_task(check.run(stop))
+    try:
+        await eventually(lambda: runs >= 2)
+    finally:
+        stop.set()
+        await running
+    failed = [line for line in logged(capsys) if line["event"] == "background_job_failed"]
+    assert failed[:2] == 2 * [
+        {
+            "level": "warning",
+            "event": "background_job_failed",
+            "kind": kind,
+            "error": "StoreUnavailable",
+        }
+    ]
+
+
+async def test_a_public_workspace_audience_warns(
+    make_readiness: Callable[..., Readiness], world: World
+) -> None:
+    state = await make_readiness(None, {"workspace": "public"}).check_once()
+    assert state.ready and [w.name for w in state.warnings] == ["audience_workspace_public"]

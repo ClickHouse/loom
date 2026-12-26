@@ -31,9 +31,8 @@ the CRC, so a member that inflates past its size ends as `bad_zip` with bounded 
 `read_json` counts a member's JSON values before it parses them, as
 `server/core/admission.py` does, and refuses a member past `MEMBER_VALUES_MAX`. Peak
 memory is the central directory while it is parsed, one entry per member, two parts of
-at most `PART_MAX_BYTES`, and one member with, in `read_json`, its parse tree: up to 8
-times its bytes for its text and about 110 bytes for each of its values, as measured
-beside `slack_archive.MEMBER_MAX_BYTES`; about 0.77 GiB for one member at both bounds.
+at most `PART_MAX_BYTES`, and one member with, in `read_json`, its parse tree, within
+`parse_bound` of its bytes; about 0.77 GiB for one member at both bounds.
 
 Member names are keys only: nothing is written to disk, and no reason code, exception
 text or log line holds a member name, which can carry a channel's name.
@@ -217,6 +216,15 @@ class ArchiveReader:
             while chunk := f.read(FEED_BYTES):
                 chunks.append(chunk)
         return b"".join(chunks)
+
+
+def parse_bound(raw: bytes) -> int:
+    """The most memory json.loads takes to build `raw`, its parse tree included:
+    `slack_archive.PARSE_BYTE_FACTOR` times its bytes for its text, and
+    `slack_archive.PARSE_VALUE_BYTES` for each of its JSON values as `json_values` counts
+    them."""
+    values = json_values(raw)
+    return slack_archive.PARSE_BYTE_FACTOR * len(raw) + slack_archive.PARSE_VALUE_BYTES * values
 
 
 def _check_size(m: ArchiveMember) -> None:

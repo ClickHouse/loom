@@ -37,6 +37,7 @@ from server.erasure.domain.keep_out import KEEP_OUT_UIDS_MIGRATION
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.domain.scopes import (
     MIRROR_VERSIONS_MIGRATION,
+    PERSON_DECISION_MIGRATION,
     PERSON_SOURCES_MIGRATION,
     SCOPE_VERSIONS_MIGRATION,
     SPEAKER_ERASURE_MIGRATION,
@@ -139,7 +140,7 @@ async def test_the_refusals_answer_in_order_and_each_erases_nothing(world: World
         elif fix == "passage":
             world.add(sw.timed(PLANNING, [("Ana Ruiz", SHIP, 1_000), ("Ben Ode", DEMO, 9_000)]))
         elif fix == "fleet":
-            world.fleet_runs = SCOPE_VERSIONS_MIGRATION
+            world.fleet_runs = PERSON_DECISION_MIGRATION
     assert answers == [
         "suppressions_full",
         "preview_mismatch",
@@ -157,12 +158,12 @@ def _removed(world: World) -> None:
 
 @pytest.mark.parametrize("case", ["email", "upstream_id", "include", "leave", "removed_passage"])
 async def test_the_fleet_gate_closed_answers_503_for_every_request(world: World, case: str) -> None:
-    """A fleet at the release before judges a decision against the head alone, reads a
-    scope namespace past the listed documents by its heads, and parses no scope stored
-    with `scope_versions`, so a request by email alone with every passage in place waits
-    as one naming an upstream id, a mirror line or a removed passage does."""
+    """A fleet at the release before judges a decision by its active record alone and
+    parses no scope stored with `person_keys`, so a request by email alone with every
+    passage in place waits as one naming an upstream id, a mirror line or a removed
+    passage does."""
     _previewed(world)
-    world.fleet_runs = SCOPE_VERSIONS_MIGRATION - 1
+    world.fleet_runs = PERSON_DECISION_MIGRATION - 1
     if case == "removed_passage":
         _removed(world)
     body = _body(
@@ -184,7 +185,7 @@ async def test_a_stored_scope_holds_the_keys_a_replica_behind_refuses(
     world: World, choice: str | None
 ) -> None:
     """A fleet that reads a mirror by every version but judges a decision against the head
-    alone refuses every request; once every replica reads the versions below the heads,
+    alone refuses every request; once every replica judges a decision version by version,
     every scope holds `scope_versions`, and one that includes a mirror `mirror_versions`
     too, keys a replica behind refuses."""
     _previewed(world)
@@ -194,7 +195,7 @@ async def test_a_stored_scope_holds_the_keys_a_replica_behind_refuses(
         await speaker_saga.prepare(body, decisions_reach="scope")
     assert e.value.extra.get("reason") == "rollout_incomplete"
     assert world.calls == [] and world.entries == {}
-    world.fleet_runs = SCOPE_VERSIONS_MIGRATION
+    world.fleet_runs = PERSON_DECISION_MIGRATION
     stored = json.loads((await speaker_saga.prepare(body, decisions_reach="scope")).scope_value)
     assert stored["scope_versions"] is True
     assert stored.get("mirrors") == ({MIRROR: choice} if choice else None)
@@ -226,35 +227,34 @@ async def test_an_entry_holds_upstream_ids_only_once_every_replica_reads_them(
 ATTENDED = "zoom://acme/meetings/attended"
 
 
-async def test_a_selected_unnamed_entry_waits_for_every_replica_to_select_it(
-    world: World,
-) -> None:
+async def test_a_selected_unnamed_entry_waits_with_every_request(world: World) -> None:
     """Ana attended by email alone, with no name and no turn: her entry is listed under
-    `(unnamed)`, which a replica behind selects nothing by. A confirmation that selects it
-    refuses until every replica runs the build that does, writing nothing; one that leaves
-    the document out does not wait."""
+    `(unnamed)`, which a replica before UNNAMED_LABEL_MIGRATION selects nothing by. The
+    gate every confirmation waits for implies that one: past it, and short of the
+    confirmation's, a request selecting the entry refuses, writing nothing, as one that
+    leaves the document out does."""
     attended = sw.timed(
         ATTENDED, [("Ben Ode", DEMO, 9_000)], (sw.Participant("", sw.EMAIL, ""), sw.BEN)
     )
     world.add(attended)
     world.preview(attended)
-    world.fleet_runs = UNNAMED_LABEL_MIGRATION - 1
-    with pytest.raises(OverloadedError) as e:
-        await speaker_saga.prepare(_body(world), decisions_reach="scope")
-    assert e.value.extra.get("reason") == "rollout_incomplete"
-    assert world.calls == [] and world.entries == {}
+    world.fleet_runs = PERSON_DECISION_MIGRATION - 1
+    assert world.fleet_runs >= UNNAMED_LABEL_MIGRATION
     left = sm.preview_sha256({NS: sm.preview_namespace_sha256({ATTENDED: []}, {})})
-    assert await _answer(_body(world, sha=left, selection={NS: {ATTENDED: []}})) == "accepted"
-    world.fleet_runs = UNNAMED_LABEL_MIGRATION
+    for body in (_body(world), _body(world, sha=left, selection={NS: {ATTENDED: []}})):
+        with pytest.raises(OverloadedError) as e:
+            await speaker_saga.prepare(body, decisions_reach="scope")
+        assert e.value.extra.get("reason") == "rollout_incomplete"
+    assert world.calls == [] and world.entries == {}
+    world.fleet_runs = PERSON_DECISION_MIGRATION
     assert await _answer(_body(world)) == "accepted"
 
 
 def test_the_gates_name_their_migrations_in_order() -> None:
-    """A renumbered gate file fails here, not silently in the confirmation's gate, the
-    confirmation's gate implies the mirror's, the person sources', the one an entry's
-    upstream ids wait for, the speaker scope's and the read receipts' person columns, and
-    the gate of `(unnamed)`, which a request selecting it waits for instead, implies the
-    confirmation's."""
+    """A renumbered gate file fails here, not silently in the confirmation's gate, and the
+    confirmation's gate implies the gate of `(unnamed)`, the scope versions', the mirror's,
+    the person sources', the one an entry's upstream ids wait for, the speaker scope's and
+    the read receipts' person columns."""
     gate = MIGRATIONS_DIR / f"{PERSON_SOURCES_MIGRATION:03d}_person_erasure_sources_gate.sql"
     assert "PERSON_SOURCES_MIGRATION" in gate.read_text()
     assert PERSON_SOURCES_MIGRATION > KEEP_OUT_UIDS_MIGRATION
@@ -269,6 +269,9 @@ def test_the_gates_name_their_migrations_in_order() -> None:
     unnamed = MIGRATIONS_DIR / f"{UNNAMED_LABEL_MIGRATION:03d}_speaker_unnamed_label_gate.sql"
     assert "UNNAMED_LABEL_MIGRATION" in unnamed.read_text()
     assert UNNAMED_LABEL_MIGRATION > SCOPE_VERSIONS_MIGRATION
+    decisions = MIGRATIONS_DIR / f"{PERSON_DECISION_MIGRATION}_person_decision_versions_gate.sql"
+    assert decisions.is_file()
+    assert PERSON_DECISION_MIGRATION > UNNAMED_LABEL_MIGRATION
 
 
 async def test_a_passage_moved_into_another_authors_turn_is_stale(world: World) -> None:

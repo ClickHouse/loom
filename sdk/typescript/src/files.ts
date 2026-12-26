@@ -147,16 +147,19 @@ export function knowledgeFiles(transport: Transport): KnowledgeFiles {
         { signal },
       );
       if (!status.found || INGEST_DONE.has(status.state ?? "")) return status;
-      if (Date.now() >= deadline)
+      if (Date.now() >= deadline) {
+        // Only a job no run has taken yet reports no stage.
+        const stage = status.stage ? ` (${status.stage})` : "";
         // A wait that ran out, not a call that may have run: waiting again is safe.
         throw classed(
           new TimeoutError(
-            `ingestion ${ingestionId} is still ${status.state} after ${timeoutMs} ms; knowledge.ingest_status follows it`,
+            `ingestion ${ingestionId} is still ${status.state}${stage} after ${timeoutMs} ms; it continues on the server, and knowledge.ingest_status follows it`,
             { op: "knowledge.ingest_status" },
           ),
           "capacity",
           true,
         );
+      }
       // Real timers, not a Transport's injected `sleep`; an abort cuts the sleep short and
       // the next poll then throws the transport's "aborted by caller".
       await defaultSleep(pollMs, signal);

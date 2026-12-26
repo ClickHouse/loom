@@ -677,7 +677,7 @@ async def _golden(con: asyncpg.Connection, op: Operation, row: SourceRow) -> tup
 
 
 async def check_spec(
-    row: SourceRow, proposed: Spec, *, deadline: float, principal: str
+    row: SourceRow, proposed: Spec, *, deadline: float, principal: str, approver: str = ""
 ) -> CheckResult:
     """The golden check of `proposed` on the stored registration `row`: each operation in
     id order on one connection to the pinned host, in a read-only transaction that rolls
@@ -689,7 +689,8 @@ async def check_spec(
     (`Pinned.failed_item`: the host, 1, or TLS, 2, for a plain connection of a host that
     resolves off loopback) or the login (3). A login refused at the role's connection
     limit, with no idle connection of this process's pool to borrow (`_session`), raises
-    `ConnectionsInUse`. `principal` is unused."""
+    `ConnectionsInUse`. `principal` and `approver` are unused: an operation reads as its
+    registration."""
     pinned = await registrations.pin(row)
     if pinned.refusal:
         return pinned.failed_item("postgres")

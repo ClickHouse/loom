@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -95,7 +95,9 @@ def walks(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[str]]:
     async def marks(org: str, ns: str) -> LastWrite:
         return LastWrite(written=None, started=datetime.now(UTC))
 
-    async def walk(input: FactsTraverseInput, *, follow: Any, rmap: Any) -> FactsTraverseOutput:
+    async def walk(
+        input: FactsTraverseInput, *, follow: Any, rmap: Any, types: Any
+    ) -> FactsTraverseOutput:
         made.append(input.seed_entity)
         return FactsTraverseOutput(seed=input.seed_entity, nodes=[])
 
@@ -118,7 +120,7 @@ async def _counted(
     input: MemoryListInput, scope: ReadFilters = WHOLE_NAMESPACE, **ids: Any
 ) -> tuple[int, int]:
     """The counts of `input` as the listing asks for them under the read scope `scope`,
-    with these id filters."""
+    with the listing's own id filters, `ids` replacing any of them."""
     identity = memory_repo.Identity(
         org=input.org,
         namespace=input.namespace,
@@ -126,13 +128,7 @@ async def _counted(
         user_id=input.user_id,
         session_id=input.session_id,
     )
-    id_filter: Any = {
-        "ref_states": None,
-        "id_prefix": "",
-        "applies": "",
-        "ended_lineages": [],
-        "merged": [],
-    } | ids
+    id_filter = cast(Any, await query._memory_id_filter(input)) | ids
     return await query._list_counts(
         input,
         identity,
@@ -207,6 +203,10 @@ _LIST_CHANGES: list[tuple[dict[str, Any], dict[str, Any]]] = [
     ({"include_proposed": True}, {}),
     ({}, {"id_prefix": "0123"}),
     ({}, {"applies": "session"}),
+    # A person's private notes about one team, then about another, each apart from the
+    # listing of every row.
+    ({"private_to": "finance"}, {}),
+    ({"private_to": "legal"}, {}),
 ]
 
 

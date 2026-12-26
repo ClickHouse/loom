@@ -1,0 +1,126 @@
+# promtool tests for rules/answers.rules.yaml, run by `make check-alerts` against the
+# rendered rules (scripts/gates/alerts_promtool.py). Every series carries the job a
+# release named loom in namespace loom exports under, and every attribute its
+# instrument records. Samples and evaluations are ten minutes apart: a week's window of
+# samples a minute apart is more than promtool lets one query load. The change is at
+# minute 12000, so the week before (`[7d] offset 24h`, minutes 680 to 10760 at minute 12200)
+# lies inside the series; before the change one answer in eleven is unsupported, after it
+# one a minute. In the doubling case one answer in ten is unsupported before the change and
+# two after it: the 24-hour share passes 1.5 times the week's 12 hours after the change, so
+# the alert fires half an hour later and not at 12 hours 20 minutes.
+rule_files:
+  - alerts.rules.yaml
+evaluation_interval: 10m
+tests:
+  - name: unsupported answers rise within a day of a build change
+    interval: 10m
+    input_series:
+      - series: loom_answer_support_total{job="loom/loom.loom",instance="web-1",grade="supported",check_failed="false",abstain="false"}
+        values: "0+10x1220"
+      - series: loom_answer_support_total{job="loom/loom.loom",instance="web-1",grade="unsupported",check_failed="false",abstain="false"}
+        values: "0+1x1200 1210+10x19"
+      - series: loom_config_changed_at_seconds{job="loom/loom.loom",instance="web-1"}
+        values: "0x1199 720000x20"
+    alert_rule_test:
+      - eval_time: 12050m
+        alertname: LoomAnswerQualityShift
+        exp_alerts: []
+      - eval_time: 12200m
+        alertname: LoomAnswerQualityShift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Answers lost support after a build or settings change
+              description: Over the last 24 hours the share of answers that are unsupported or have a citation or name that failed its check is above 1.5 times its share over the 7 days before, within 24 hours of a build or live-settings change.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomanswerqualityshift
+  - name: the same rise long after any change
+    interval: 10m
+    input_series:
+      - series: loom_answer_support_total{job="loom/loom.loom",instance="web-1",grade="supported",check_failed="false",abstain="false"}
+        values: "0+10x1220"
+      - series: loom_answer_support_total{job="loom/loom.loom",instance="web-1",grade="unsupported",check_failed="false",abstain="false"}
+        values: "0+1x1200 1210+10x19"
+      - series: loom_config_changed_at_seconds{job="loom/loom.loom",instance="web-1"}
+        values: "0x1220"
+    alert_rule_test:
+      - eval_time: 12200m
+        alertname: LoomAnswerQualityShift
+        exp_alerts: []
+  - name: the same rise over too few answers
+    interval: 10m
+    input_series:
+      - series: loom_answer_support_total{job="loom/loom.loom",instance="web-1",grade="supported",check_failed="false",abstain="false"}
+        values: "0+0.2x1220"
+      - series: loom_answer_support_total{job="loom/loom.loom",instance="web-1",grade="unsupported",check_failed="false",abstain="false"}
+        values: "0+0.02x1200 24.2+0.2x19"
+      - series: loom_config_changed_at_seconds{job="loom/loom.loom",instance="web-1"}
+        values: "0x1199 720000x20"
+    alert_rule_test:
+      - eval_time: 12200m
+        alertname: LoomAnswerQualityShift
+        exp_alerts: []
+  - name: supported answers with a failed check rise within a day of a build change
+    interval: 10m
+    input_series:
+      - series: loom_answer_support_total{job="loom/loom.loom",instance="web-1",grade="supported",check_failed="false",abstain="false"}
+        values: "0+10x1220"
+      - series: loom_answer_support_total{job="loom/loom.loom",instance="web-1",grade="supported",check_failed="true",abstain="false"}
+        values: "0+1x1200 1210+10x19"
+      - series: loom_config_changed_at_seconds{job="loom/loom.loom",instance="web-1"}
+        values: "0x1199 720000x20"
+    alert_rule_test:
+      - eval_time: 12200m
+        alertname: LoomAnswerQualityShift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Answers lost support after a build or settings change
+              description: Over the last 24 hours the share of answers that are unsupported or have a citation or name that failed its check is above 1.5 times its share over the 7 days before, within 24 hours of a build or live-settings change.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomanswerqualityshift
+  - name: a doubled share fires only once it passes the ratio over the whole day
+    interval: 10m
+    input_series:
+      - series: loom_answer_support_total{job="loom/loom.loom",instance="web-1",grade="supported",check_failed="false",abstain="false"}
+        values: "0+9x1200 10808+8x79"
+      - series: loom_answer_support_total{job="loom/loom.loom",instance="web-1",grade="unsupported",check_failed="false",abstain="false"}
+        values: "0+1x1200 1202+2x79"
+      - series: loom_config_changed_at_seconds{job="loom/loom.loom",instance="web-1"}
+        values: "0x1199 720000x80"
+    alert_rule_test:
+      - eval_time: 12740m
+        alertname: LoomAnswerQualityShift
+        exp_alerts: []
+      - eval_time: 12780m
+        alertname: LoomAnswerQualityShift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Answers lost support after a build or settings change
+              description: Over the last 24 hours the share of answers that are unsupported or have a citation or name that failed its check is above 1.5 times its share over the 7 days before, within 24 hours of a build or live-settings change.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomanswerqualityshift
+  - name: unsupported answers appear after a change with none in the week before
+    interval: 10m
+    input_series:
+      - series: loom_answer_support_total{job="loom/loom.loom",instance="web-1",grade="supported",check_failed="false",abstain="false"}
+        values: "0+10x1220"
+      - series: loom_answer_support_total{job="loom/loom.loom",instance="web-1",grade="unsupported",check_failed="false",abstain="false"}
+        values: "_x1200 0+10x20"
+      - series: loom_config_changed_at_seconds{job="loom/loom.loom",instance="web-1"}
+        values: "0x1199 720000x20"
+    alert_rule_test:
+      - eval_time: 12200m
+        alertname: LoomAnswerQualityShift
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: loom/loom.loom
+            exp_annotations:
+              summary: Answers lost support after a build or settings change
+              description: Over the last 24 hours the share of answers that are unsupported or have a citation or name that failed its check is above 1.5 times its share over the 7 days before, within 24 hours of a build or live-settings change.
+              runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomanswerqualityshift

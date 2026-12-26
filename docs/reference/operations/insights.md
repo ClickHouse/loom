@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 List the tables `insights.query` can read: each column with its type and meaning, how to read the table correctly (one live row per key, or one row per event), and the caps a statement runs under.
 
-`POST /v1/insights.catalog` · MCP `loom_insights_catalog` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+`POST /v1/insights.catalog` · MCP `loom_insights_catalog` · role `viewer` · read · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -23,8 +23,21 @@ List the tables `insights.query` can read: each column with its type and meaning
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `assistant`, `all` | `loom_insights_catalog` | `org`, `reply_chars`, `reply_item_offset`, `reply_offset`, `reply_set` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `coverage` | `Coverage \| None` | What the read covered and what it may leave out. |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked. |
+| `truncated` | `bool` | True when the answer was shortened. |
+| `cut` | `Cut \| None` | Where the answer was cut, and the call that reads the rest. |
+| `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
+| `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
 | `tables` | `list[CatalogTable]` | The tables insights.query reads, with their columns and how to read them; `documents` lists a document's `tags`, `source_link` and `dated_at` to count by, and no column of its text. |
 | `max_result_rows` | `int` | The most rows one statement returns; past it the answer is truncated. |
 | `max_execution_s` | `float` | The longest one statement runs before ClickHouse stops it (this replica's cap; during a roll the stored caps profile may differ). |
@@ -34,7 +47,7 @@ List the tables `insights.query` can read: each column with its type and meaning
 
 Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` lists, for questions no other read answers: counts, rankings and trends over memories, conflicts, usage, documents and the…
 
-`POST /v1/insights.query` · MCP `loom_insights_query` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+`POST /v1/insights.query` · MCP `loom_insights_query` · role `viewer` · read · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -47,17 +60,28 @@ Run one read-only SQL SELECT (or WITH) over the tables `insights.catalog` lists,
 | `doc_sets` | `dict[str, DocSetSpec] \| None` | `None` | Named document sets, each the documents the caller may read that its filters keep, which the statement reads as tables `docs_<name>` holding no text; at most `insights_doc_sets_max` sets (8 by default). |
 | `include_per_item` | `bool \| Literal['own'] \| None` | `None` | Per-item content (a mirrored document, a row derived from one): false serves none, "own" the rows you wrote, true all your access admits; unset, your own rows on a bulk read, none on a recall read, all your access admits on any other. |
 
+The options each MCP listing of this op leaves out; a call that sends one is served under that option's own rules ([toolsets](../mcp.md#toolsets)):
+
+| MCP toolset | Tool | Options not listed |
+| --- | --- | --- |
+| `readonly`, `assistant`, `all` | `loom_insights_query` | `audience`, `include_per_item`, `org`, `reply_chars` |
+
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `audience` | `str \| None` | The audience the answer was served for, as sent (lower-cased); left out when none was sent, so an answer for the caller alone, or a model nested in another answer, carries no such key. |
+| `coverage` | `Coverage \| None` | What the document sets' reads covered; absent without `doc_sets`. |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked. |
+| `truncated` | `bool` | More rows matched than `limit`; narrow the statement or aggregate. |
+| `cut` | `Cut \| None` | Where the answer was cut, and the call that reads the rest. |
+| `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
+| `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
 | `columns` | `list[AnalysisColumn]` | The statement's result columns, each with its ClickHouse type. |
 | `rows` | `list[list[Any]]` | One list per row, in `columns` order, read from ClickHouse's copy, which can trail a commit under the Postgres memory authority; dates, UUIDs and decimals as strings. |
 | `row_count` | `int` | How many rows `rows` holds, at most `limit`. |
-| `truncated` | `bool` | More rows matched than `limit`; narrow the statement or aggregate. |
 | `sql_digest` | `str` | The digest of `statement` (`sha256:<hex>/<length>`), which a citation of the statement is checked against; with no document set, the one the request ledger records for `sql`. |
 | `doc_sets` | `list[DocSetReport]` | The document sets the statement read, in name order; empty without `doc_sets`. |
 | `statement` | `str` | The statement that ran: the SQL headed by one comment line per document set naming what it selects; '' without `doc_sets`. |
-| `coverage` | `Coverage \| None` | What the document sets' reads covered; null without `doc_sets`. |
 
 ## `insights.sql_access`
 

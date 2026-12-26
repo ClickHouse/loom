@@ -134,9 +134,10 @@ async def newest_attempt(
 # it for ClickHouse (tests/unit/test_corrections_list_sql.py ties the two).
 INTERRUPTED = "(state = 'open' AND updated_at < now() - make_interval(secs => max_idle_s))"
 # The waiting index's predicate, and RESUMED_PLAN_STATES, as literals (a unit test ties
-# them to the migration and the domain).
+# them to the migration and the domain). `WAITING` reads the same on ClickHouse, where an
+# instance export counts the corrections it leaves behind by it.
 _RESUMED = "plan_state IN ('awaiting_review', 'partly_applied')"
-_WAITING = f"(state = 'open' OR {_RESUMED})"
+WAITING = f"(state = 'open' OR {_RESUMED})"
 # What a list row holds, `corrections.LIST_COLUMNS` (a unit test ties the two).
 LIST_COLUMNS: tuple[str, ...] = (
     "correction_id",
@@ -164,7 +165,7 @@ _NAMED_PAST_CAP = (
 _WAITING_ROWS = (
     "SELECT correction_id, plan_state, plan_items, applied_items, updated_at, "
     f"{INTERRUPTED} AS interrupted, count(*) OVER () AS total FROM {TABLE} "
-    f"WHERE org = $1 AND namespace = $2 AND {_WAITING} AND ({INTERRUPTED} OR {_RESUMED})"
+    f"WHERE org = $1 AND namespace = $2 AND {WAITING} AND ({INTERRUPTED} OR {_RESUMED})"
 )
 _NEWEST_BY_REPORTS = (
     "SELECT DISTINCT ON (r) r AS report_id, correction_id, state, result, plan_state, "
@@ -208,7 +209,7 @@ class _Filters(NamedTuple):
             or set(self.states or ()) == {"open"}
             or self.interrupted
         ):
-            return _WAITING
+            return WAITING
         return "TRUE"
 
     def where(self, args: pg.Args) -> list[str]:

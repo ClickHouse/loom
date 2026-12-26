@@ -171,7 +171,7 @@ async def refuse_new_name(org: str, namespace: str, *, ch: Any | None = None) ->
     known = _known.get((org, namespace))
     if known is False:
         raise NewNameRefused()
-    if known or await _registered(org, namespace, ch or _client()):
+    if known or await namespace_rows.registered(org, namespace, ch=ch or _client()):
         _remember(org, namespace)
         return
     await _refuse_unstored(org, namespace, ch)
@@ -190,27 +190,6 @@ def _client() -> Any:
     from server.core.ch import get_client
 
     return get_client()
-
-
-async def _registered(org: str, namespace: str, ch: Any) -> bool:
-    """Whether a registry row of (org, namespace) exists, one another replica wrote a
-    moment ago included."""
-    from server.core import pg, pg_registry
-    from server.core.ch import sequential_reads
-
-    if pg.enabled():
-        return bool(await pg_registry.exists(org, namespace))
-    with sequential_reads():
-        found = await ch.query_one(
-            """
-            SELECT 1 AS present
-            FROM loom.namespaces
-            WHERE org = {org:String} AND namespace = {ns:String}
-            LIMIT 1
-            """,
-            params={"org": org, "ns": namespace},
-        )
-    return found is not None
 
 
 def row_owner(org: str, auth: AuthInfo) -> str:
@@ -266,7 +245,7 @@ async def ensure_registered(
     try:
         ch = ch or _client()
 
-        if await _registered(org, namespace, ch):
+        if await namespace_rows.registered(org, namespace, ch=ch):
             _remember(org, namespace)
             return False
         import server.operations  # noqa: F401 — wires handlers before importing one

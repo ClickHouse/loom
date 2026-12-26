@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ast
 import re
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +28,7 @@ from tests.unit.test_chunk_terms_view import _chunk, _chunks_table, postings_sch
 
 ROOT = Path(__file__).resolve().parents[2]
 VIEW_SETTING = "deduplicate_blocks_in_dependent_materialized_views"
+AT = datetime(2026, 3, 4, 5, 6, 7)  # a copy's time
 needs_clickhouse = pytest.mark.skipif(
     not clickhouse_local.CLICKHOUSE, reason="clickhouse binary not installed"
 )
@@ -89,10 +91,18 @@ async def test_every_insert_into_loom_chunks_sends_the_view_deduplication_settin
         to_version=8,
         to_revision=1,
         stamp=(0, 0, 0),
+        created_at=AT,
         ch=ch,  # type: ignore[arg-type]
     )
     move = chunks_repo.RevisionMove("u", revision=1, upto_version=7, to_version=8, tags=["t"])
-    assert await chunks_repo.copy_revisions("o", "n", [move], stamp=(0, 0, 0), ch=ch)  # type: ignore[arg-type]
+    assert await chunks_repo.copy_revisions(
+        "o",
+        "n",
+        [move],
+        stamp=(0, 0, 0),
+        created_at=AT,
+        ch=ch,  # type: ignore[arg-type]
+    )
     [(table, insert_settings)] = ch.inserts
     [(copy, _, copy_settings), (copies, _, copies_settings)] = ch.executed
     assert table == "loom.chunks" and copy.startswith("INSERT INTO loom.chunks SELECT")

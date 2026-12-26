@@ -3,7 +3,7 @@
 Pipeline:
 
   1. Deterministic shape classifier — a symbol-shaped query (CamelCase /
-     snake_case identifier, `Foo::bar`, `file.cpp:123`) runs the exact
+     snake_case identifier, `Foo::bar`, `src/app.py`, `app.py:42`) runs the exact
      symbol route and returns WITHOUT computing an embedding. Compiler
      facts beat similarity wherever the question is symbol-shaped.
   2. Hybrid: BM25-ish lexical leg over identifier lexemes + brute-force

@@ -1,0 +1,33 @@
+{
+  "card_text": {
+    "converted_mailbox": "Refused: converted from a user mailbox",
+    "credential_too_wide": "Refused: the credential reaches more than the named mailboxes",
+    "credential_unscoped": "Refused: the credential's reach cannot be checked",
+    "mailbox_evidence_missing": "Refused: no type evidence and no attestation",
+    "mailbox_pending": "Waiting for the worker's evidence",
+    "mailbox_unmapped": "The worker's mapping does not name this mailbox",
+    "ok_attested": "Reading: attested ({purpose})",
+    "ok_directory": "Reading: {type} mailbox, from the directory",
+    "person_address": "Refused: its address is or was a person's address or alias",
+    "person_stores_unread": "Not checked: a store of people's addresses could not be read; the next pass checks again",
+    "scope_unverified": "Credential scope unverified",
+    "user_mailbox": "Refused: the directory reports a user mailbox"
+  },
+  "reasons": {
+    "converted_mailbox": "personal_mailbox",
+    "credential_too_wide": "credential_too_wide",
+    "mailbox_evidence_missing": "mailbox_evidence_missing",
+    "person_address": "personal_mailbox",
+    "person_stores_unread": "person_stores_unread",
+    "user_mailbox": "personal_mailbox"
+  },
+  "refusal_text": {
+    "converted_mailbox": "Mailbox {address} is refused: it was converted from a user mailbox. Shared, group, list and resource mailboxes can be read.",
+    "credential_too_wide": "The credential reaches more than the named mailboxes; scope it to them.",
+    "credential_unscoped": "The credential's reach cannot be checked against the named mailboxes; scope it to them, or have a person admin acknowledge the wide credential.",
+    "mailbox_evidence_missing": "Mailbox {address} has no type evidence from the directory and no attestation; attest its purpose and owner, or map its type.",
+    "person_address": "Mailbox {address} is refused: its address is or was a person's address or alias. Use a mailbox address no person holds.",
+    "person_stores_unread": "Mailbox {address} was not checked: a store of people's addresses could not be read. The next pass checks it again.",
+    "user_mailbox": "Mailbox {address} is refused: the directory reports it as a user mailbox. Shared, group, list and resource mailboxes can be read."
+  }
+}

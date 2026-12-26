@@ -10,23 +10,49 @@ import math
 import re
 import time
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
+from collections import Counter
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal
+
+import httpx
 
 from server.assistant.api.models import NO_OPTIONS, AskOptions
-from server.assistant.app import catalogue, prompt_cache, service
+from server.assistant.app import catalogue, charts, prompt_cache, service
 from server.assistant.app.catalogue import CatalogueRead
 from server.assistant.app.search_results import documents
 from server.assistant.app.tools import CallRecord, Prepared, Receipt, Tools
-from server.assistant.domain import budgets, context, corpus, corpus_context, fitting, instructions
-from server.assistant.domain.steps import Step, step_of
+from server.assistant.domain import (
+    budgets,
+    context,
+    corpus,
+    corpus_context,
+    corrections,
+    fitting,
+    instructions,
+)
+from server.assistant.domain.live_cites import LIVE_OP
+from server.assistant.domain.receipts import QUERY_OPS, query_receipts
+from server.assistant.domain.recoverable import LIVE_LEG
+from server.assistant.domain.steps import Step, declaration_step, step_of
+from server.assistant.domain.timings import untimed
+from server.auth import reach
 from server.code.app.history import holds_tracker_records
 from server.core import cut_deadline, shielded
 from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
-from server.core.errors import AssistantUpstreamError
+from server.core.errors import ANSWER_BOUNDS, AssistantUpstreamError
+from server.core.read_envelope import LegCoverage
+from server.live.app import engines
 from server.llm import agent as models
 from server.llm import endpoint_posture
 from server.memory.domain import prompt_fence
@@ -34,16 +60,46 @@ from server.memory.domain.ask_record_keys import record_kind
 from server.observability import cost_accumulator, genai, metrics, provider_budget
 from server.settings import settings
 
+if TYPE_CHECKING:
+    from server.assistant.app.evidence import Checked
+
 log = logging.getLogger(__name__)
 
 # An answer id as `new_run_id` mints it.
 RUN_ID = re.compile(r"assistant-[0-9a-f]{32}")
+# The refusals a correction turn meets as any turn does: a bound of the answer, or a
+# provider that refuses the request itself. Any other failure of its model call, such as a
+# provider that fails the request or cannot be reached, or a model stream that fails once
+# it began, ends the answer on its first text.
+_REFUSES_CORRECTION: Final = frozenset({*ANSWER_BOUNDS, "provider_refused"})
+# What a provider frame its route cannot read raises: a missing key, a value of the wrong
+# type, a payload that is not JSON (`invalid_response`).
+INVALID_FRAME: Final = (ValueError, KeyError, TypeError, AttributeError, IndexError)
 
 
 def new_run_id() -> str:
     """A fresh answer id, `assistant-` and 32 hex digits (`RUN_ID`): its tool calls'
     `run_id`."""
     return "assistant-" + uuid.uuid4().hex
+
+
+def invalid_response() -> AssistantUpstreamError:
+    """The refusal of an answer whose provider sent a frame its route cannot read
+    (`INVALID_FRAME`), or whose stream broke off: `model_failed`."""
+    return AssistantUpstreamError(
+        "the native assistant received an invalid provider response", reason="model_failed"
+    )
+
+
+def provider_refused(e: httpx.HTTPError) -> bool:
+    """Whether the model provider's HTTP error `e` refuses the request itself (a parameter,
+    a key, a model), which the same request meets again until the configuration changes: a
+    4xx status but a timeout or a rate limit. Any other status, no connection or a broken
+    stream is a failure the next request may not meet."""
+    if not isinstance(e, httpx.HTTPStatusError):
+        return False
+    status = e.response.status_code
+    return status < 500 and status not in (408, 429)
 
 
 @dataclass
@@ -84,8 +140,17 @@ class State:
     # The (org, namespace) pairs beyond the answer's own whose text its receipts hold:
     # each model turn is judged by them too (`endpoint_posture.carrying`).
     carried: set[tuple[str, str]] = field(default_factory=set)
-    # The provider citation spans of the answer's turns, unchecked until its checks run.
+    # The provider citation spans of the answer's text, unchecked until its checks run.
     spans: list[models.CitationSpan] = field(default_factory=list)
+    # The last check of the answer's text; None until its final text is checked. Its quote
+    # checks by result, summed over every check of its texts, how many correction turns it
+    # ran (one at most), and why that turn ended on the first text: the reason it would
+    # have refused the answer with, or `cannot_finish` (`_correction`; '' when it ran none
+    # or its text was checked).
+    checked: Checked | None = None
+    quote_checks: Counter[str] = field(default_factory=Counter)
+    corrections: int = 0
+    correction_ended: str = ""
     # The answer's fence nonce: random, drawn once, so text a tool returned cannot know
     # the marker that closes the block it sits in (`prompt_fence.fence_untrusted`).
     nonce: str = field(default_factory=prompt_fence.new_nonce)
@@ -96,13 +161,19 @@ class State:
     catalogue: CatalogueRead | None = None
     corpus: bool = False
     planned: list[str] = field(default_factory=list)
-    # Every tool call in call order, and the calls the tool budget counts: those sent
-    # (`Tools.calls_used`), never a repeat or a call after the wrap-up.
+    # Every tool call in the order it ran, each turn's chart declarations after its op
+    # calls, and the calls the tool budget counts: those sent (`Tools.calls_used`), never
+    # a repeat or a call after the wrap-up.
     calls: list[CallRecord] = field(default_factory=list)
     calls_used: int = 0
+    # The coverage legs the answer reports that no receipt holds, joined to its reads'
+    # (`searched.coverage_union`): the live sources a `live: false` request left out, then
+    # each live request refused for load, in call order (`CallRecord.leg`).
+    extra_legs: list[LegCoverage] = field(default_factory=list)
     # Whether the answer was asked to finish from what it holds, and the budget that asked
-    # (`budgets.WrapTrigger`, '' before); the model turns since whose calls were all or
-    # partly refused; the longest model turn with its tool round so far, in loop seconds.
+    # (`budgets.WrapTrigger`, '' before); the model turns since with a call refused or a
+    # chart declaration that drew no chart; the longest model turn with its tool round so
+    # far, in loop seconds.
     wrapped: bool = False
     wrap_up_trigger: str = ""
     refused_turns: int = 0
@@ -110,6 +181,9 @@ class State:
     # What the answer did with the caller's earlier messages to fit its history budget;
     # None before it fitted them.
     history_used: fitting.HistoryUsed | None = None
+    # The charts it declared over its query results and the receipts they may name; None
+    # when it is offered no chart tool.
+    charting: charts.Charting | None = None
 
     @property
     def reasoning(self) -> int | None:
@@ -118,8 +192,91 @@ class State:
         return self.reasoning_tokens if self.reasoning_known and self.turns else None
 
 
+@dataclass(frozen=True)
+class _Voided:
+    """An answer's first final text while its correction turn runs, with its check and how
+    long its turn took: what the answer ends with when the correction cannot finish."""
+
+    text: str
+    checked: Checked
+    took: float
+
+
+@dataclass
+class _Final:
+    """The final text a run of model turns ended with, and the loop time its turn started."""
+
+    text: str = ""
+    started: float = 0.0
+
+
+class _CannotFinish(Exception):
+    """A correction turn that cannot finish: the answer ends with its first text."""
+
+
+@dataclass(frozen=True)
+class _Turns:
+    """What each model turn of one answer is sent with, fixed before its first: the
+    answer's tools and route, the descriptors of the tools it offers and their names, the
+    host plan's call ids, the effort and thinking each turn asks for, whether the route may
+    clear old tool results, whether it sends search results, and the digest of the cached
+    prefix with the marker a route puts on it (None with caching off)."""
+
+    tools: Tools
+    definition: service.Definition
+    descriptors: list[dict[str, Any]]
+    offered: set[str]
+    call_ids: set[str]
+    effort: str
+    thinking: str
+    clearing: bool
+    sends_search_results: bool
+    digest: str
+    marker: dict[str, str] | None
+
+
 def _event(obj: str, state: State, **fields: Any) -> dict[str, Any]:
     return {"object": obj, "id": state.run_id, "choices": [], **fields}
+
+
+def _end(state: State, definition: service.Definition) -> Iterator[dict[str, Any]]:
+    """The answer's last chunks: the finish reason, then the usage of every turn."""
+    yield _event(
+        "chat.completion.chunk",
+        state,
+        model=definition.model,
+        choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}],
+    )
+    yield _event(
+        "chat.completion.chunk",
+        state,
+        usage={
+            "prompt_tokens": state.input_tokens,
+            "completion_tokens": state.output_tokens,
+            "total_tokens": state.input_tokens + state.output_tokens,
+        },
+    )
+
+
+def _restored(
+    state: State, voided: _Voided, definition: service.Definition, ended: str
+) -> Iterator[dict[str, Any]]:
+    """The text of an answer whose correction turn cannot finish, for the reason `ended`
+    (`State.correction_ended`): `loom.text_retry` again, which voids whatever the
+    correction turn streamed, then the first text, which keeps its check."""
+    state.checked, state.correction_ended = voided.checked, ended
+    log.info(
+        "assistant correction turn ended on the first text: run=%s reason=%s",
+        state.run_id,
+        ended,
+    )
+    yield _event("loom.text_retry", state)
+    yield _event(
+        "chat.completion.chunk",
+        state,
+        model=definition.model,
+        choices=[{"index": 0, "delta": {"content": voided.text}}],
+    )
 
 
 # What a route with search results sends in place of a tool message's `content`, which
@@ -171,6 +328,28 @@ def _reserve(state: State, size: int, definition: service.Definition) -> float:
     return reservation
 
 
+def _room(
+    state: State,
+    messages: list[dict[str, Any]],
+    descriptors: list[dict[str, Any]],
+    definition: service.Definition,
+    *,
+    took: float,
+) -> bool:
+    """Whether the answer has room for one more model turn: a turn is left under
+    `assistant_max_steps`, its request passes `_reserve`'s token, context and cost bounds,
+    and a turn that takes `took` seconds ends before the answer's cut (`State.ends`)."""
+    if state.turns >= settings.assistant_max_steps:
+        return False
+    if asyncio.get_running_loop().time() + took >= state.ends:
+        return False
+    try:
+        _reserve(state, _size(messages, descriptors), definition)
+    except AssistantUpstreamError:
+        return False
+    return True
+
+
 def _projection(
     state: State, size: int, definition: service.Definition, now: float
 ) -> budgets.Projection:
@@ -192,7 +371,7 @@ def _projection(
             _reservation(size, definition) if priced else 0.0,
             settings.assistant_answer_ceiling_usd,
         ),
-        time=budgets.Budget(ttl - (state.ends - now), state.longest_step_s, ttl),
+        time=budgets.time_spent(state.ends, now, ttl, state.longest_step_s),
     )
 
 
@@ -213,11 +392,11 @@ def _account(
     turn: models.Turn,
     model: str,
     reserve: float,
-    generation: Any,
+    generation: genai.ProviderCall,
 ) -> None:
     if not turn.sent:
         state.reasoning_known = False
-        generation.record_accounting(usage_status="not_sent", price_model=model)
+        generation.record_not_sent(model)
         return
     usage = turn.reported_usage()
     if usage is None:
@@ -295,8 +474,8 @@ async def _model(
             assistant_turn=str(state.turns),
             assistant_price_model=definition.price_model,
         ):
-            span = stack.enter_context(
-                genai.generation_span(
+            gen = stack.enter_context(
+                genai.provider_call(
                     provider=definition.provider, model=definition.model, attach=False
                 )
             )
@@ -316,11 +495,11 @@ async def _model(
             state.spans.extend(turn.citations)
         finally:
             if turn.sent:
-                span.note_attempt()
+                gen.sent(start_ns=turn.sent_ns)
                 # Whatever the turn's outcome: a failed answer's row names the effort its
                 # request carried.
                 state.effort = turn.effort_sent or state.effort
-            _account(state, turn, definition.price_model, reserve, span)
+            _account(state, turn, definition.price_model, reserve, gen)
     if state.spent > settings.assistant_answer_ceiling_usd:
         raise AssistantUpstreamError("the model exceeded its reserved cost", reason="cost_ceiling")
     if state.input_tokens + state.output_tokens > settings.assistant_max_tokens:
@@ -343,9 +522,14 @@ async def _model(
 async def _next_text(stream: AsyncIterator[str], carried: set[tuple[str, str]]) -> str | None:
     """The stream's next text, None at its end. The turn's request is sent inside, judged
     by the namespaces its receipts' text was read from; the block never spans a yield, so
-    a stream another task closes leaves nothing set."""
+    a stream another task closes leaves nothing set. A frame the provider's route cannot
+    read is an invalid provider response (`invalid_response`), which a correction turn
+    meets as any failure of its model stream (`_correction`)."""
     with endpoint_posture.carrying(carried):
-        return await anext(stream, None)
+        try:
+            return await anext(stream, None)
+        except INVALID_FRAME as e:
+            raise invalid_response() from e
 
 
 def _append(
@@ -358,10 +542,11 @@ def _append(
     provider_blocks: list[dict[str, Any]] | None = None,
     sends_search_results: bool = False,
 ) -> None:
-    """The model's tool calls and their results, the text of each item copied from outside
-    Loom or read live fenced with the answer's `nonce` (`prompt_fence.fence_untrusted`).
-    A turn's provider parts (`vertex_parts`) and blocks (`provider_blocks`, its reasoning
-    and the place of each call in it) ride on its message, for its route to send back.
+    """The model's tool calls and their results, each without the time its read took
+    (`timings.untimed`) and with the text of each item copied from outside Loom or read
+    live fenced with the answer's `nonce` (`prompt_fence.fence_untrusted`). A turn's
+    provider parts (`vertex_parts`) and blocks (`provider_blocks`, its reasoning and the
+    place of each call in it) ride on its message, for its route to send back.
     On a route that sends search results, a document read's message also carries the
     documents it read as `search_results`, the provider's own document blocks, and the
     rest of its result as `details`, both built from the fenced result; its `content`
@@ -377,7 +562,7 @@ def _append(
         message["provider_blocks"] = provider_blocks
     messages.append(message)
     for call, record in zip(calls, records, strict=True):
-        fenced, _ = prompt_fence.fence_untrusted(record.result, nonce)
+        fenced, _ = prompt_fence.fence_untrusted(untimed(record.result), nonce)
         tool_message: dict[str, Any] = {
             "role": "tool",
             "tool_call_id": call.id,
@@ -397,10 +582,15 @@ async def _send_checked(
     (`Tools.prepare`): those that passed sent together (`_dispatch_all`), then every
     record kept in call order, whatever order the calls ended in, with a step for each
     call that was sent or refused as the model can correct, and the other namespaces whose
-    text an answered call's result holds. When the batch ends the answer, the calls that
-    ended first are kept all the same, so a failed answer's row names what they read; the
-    call that failed and those cancelled are not."""
+    text an answered call's result holds. A call the checks refused as the model can
+    correct is counted in `loom.assistant.recoverable` here, as the dispatch counts one
+    the op refused: its record is kept and shown to the model. When the batch ends the
+    answer, the calls that ended first are kept all the same, so a failed answer's row
+    names what they read; the call that failed and those cancelled are not."""
     state.calls_used = tools.calls_used
+    for refused in checked:
+        if isinstance(refused, CallRecord) and refused.outcome == "recoverable":
+            metrics.record_assistant_recoverable(refused.code)
     prepared = [c for c in checked if isinstance(c, Prepared)]
     try:
         if prepared:
@@ -418,6 +608,8 @@ async def _send_checked(
 
 
 def _keep(tools: Tools, state: State, record: CallRecord) -> None:
+    if record.leg is not None:
+        state.extra_legs.append(record.leg)
     if record.outcome in ("ok", "recoverable"):
         ok = record.outcome == "ok"
         state.steps.append(
@@ -540,6 +732,14 @@ def _records_held(receipt: Receipt) -> set[endpoint_posture.RecordKind | Literal
 _ADDRESS_ARGS: Final = frozenset({"operation", "spec", "endpoint", "url"})
 
 
+def _check_tool_cost(state: State) -> None:
+    """Refuse a turn's tool calls once the answer spent its cost ceiling (`cost_ceiling`)."""
+    if state.spent >= settings.assistant_answer_ceiling_usd:
+        raise AssistantUpstreamError(
+            "the answer exhausted its tool cost budget", reason="cost_ceiling"
+        )
+
+
 async def _host_context(
     tools: Tools,
     state: State,
@@ -552,10 +752,7 @@ async def _host_context(
     recoverable refusal of a planned call is shown to the model like any result."""
     if not plan:
         return
-    if state.spent >= settings.assistant_answer_ceiling_usd:
-        raise AssistantUpstreamError(
-            "the answer exhausted its tool cost budget", reason="cost_ceiling"
-        )
+    _check_tool_cost(state)
     calls = [
         models.ToolCall(f"host-context-{index}", tools.name_of(op), json.dumps(args))
         for index, (op, args) in enumerate(plan)
@@ -566,6 +763,7 @@ async def _host_context(
     ]
     records = await _send_checked(tools, state, checked)
     for call, record in zip(calls, records, strict=True):
+        _show(tools, state, record)
         _append(
             messages, [call], [record], nonce=state.nonce, sends_search_results=sends_search_results
         )
@@ -589,23 +787,32 @@ async def _tool_turn(
     share: float,
     sends_search_results: bool,
 ) -> AsyncGenerator[dict[str, Any]]:
-    """The calls of one model turn: checked in call order, those that pass sent together
-    (`_send_checked`), then each announced as `loom.tool` and their results appended to
-    `messages`, in call order. The first call that would take the tool calls past `share`
-    of their budget is refused with the rest of the turn, and the wrap-up follows the
-    results. A turn whose calls are refused once the answer was wrapping up counts toward
-    switching its tools off."""
+    """The calls of one model turn: its op calls checked in call order and those that pass
+    sent together (`_send_checked`), then its chart declarations run in call order
+    (`_declare`), so one may name the result of a query sent beside it. Each call is then
+    announced as `loom.tool` in the order it ran, the declarations after the op calls as
+    `State.calls` keeps them, and their results appended to `messages` in call order. The
+    first op call that would take the tool calls past `share` of their budget, a live
+    request by each of its calls (`Tools.counts`), is refused with the rest of the turn's
+    op calls, and the wrap-up follows the results; a declaration spends nothing and is
+    never refused for it. Once the answer was wrapping up, a turn with an op call refused
+    for it, or with a declaration that drew no chart, counts toward switching its tools
+    off."""
     wrapped_before = state.wrapped
-    if state.spent >= settings.assistant_answer_ceiling_usd:
-        raise AssistantUpstreamError(
-            "the answer exhausted its tool cost budget", reason="cost_ceiling"
-        )
+    _check_tool_cost(state)
     checked: list[Prepared | CallRecord] = []
+    declared: list[tuple[str, dict[str, Any]]] = []
     pending: budgets.WrapTrigger | None = None
     for call in turn.calls:
         args = _arguments(call, offered, call_ids)
-        one_more = budgets.Budget(tools.calls_used, 1, settings.assistant_max_tool_calls)
-        if not (state.wrapped or pending) and one_more.crosses(share):
+        if call.name == charts.CHART_TOOL:
+            declared.append((call.id, args))
+            continue
+        # A live request counts each of its calls, so one request cannot take the tool
+        # calls past the share unasked.
+        counted = tools.counts(call.name, args)
+        more = budgets.Budget(tools.calls_used, counted, settings.assistant_max_tool_calls)
+        if not (state.wrapped or pending) and more.crosses(share):
             pending = "tool_calls"
         wrapped = state.wrapped or pending is not None
         checked.append(
@@ -613,7 +820,37 @@ async def _tool_turn(
         )
     records = await _send_checked(tools, state, checked)
     for record in records:
-        yield _event(
+        _show(tools, state, record)
+    records += [_declare(tools, state, call_id, args) for call_id, args in declared]
+    for event in _results(state, turn, messages, records, sends_search_results):
+        yield event
+    if wrapped_before and any(r.outcome == "wrapped_up" or _undrawn(r) for r in records):
+        state.refused_turns += 1
+    if pending:
+        yield _wrap_up(state, messages, pending)
+
+
+def _results(
+    state: State,
+    turn: models.Turn,
+    messages: list[dict[str, Any]],
+    records: list[CallRecord],
+    sends_search_results: bool,
+) -> list[dict[str, Any]]:
+    """A model turn's calls and their `records` appended to `messages` (`_append`) in call
+    order, and the `loom.tool` event of each record in the order it ran."""
+    by_call = {r.call_id: r for r in records}
+    _append(
+        messages,
+        turn.calls,
+        [by_call[call.id] for call in turn.calls],
+        nonce=state.nonce,
+        vertex_parts=turn.vertex_parts,
+        provider_blocks=turn.provider_blocks,
+        sends_search_results=sends_search_results,
+    )
+    return [
+        _event(
             "loom.tool",
             state,
             operation=record.op,
@@ -621,19 +858,128 @@ async def _tool_turn(
             duration_ms=record.duration_ms,
             outcome=record.outcome,
         )
-    if wrapped_before and any(r.outcome == "wrapped_up" for r in records):
-        state.refused_turns += 1
-    _append(
-        messages,
-        turn.calls,
-        records,
-        nonce=state.nonce,
-        vertex_parts=turn.vertex_parts,
-        provider_blocks=turn.provider_blocks,
-        sends_search_results=sends_search_results,
+        for record in records
+    ]
+
+
+def _retry(state: State, tools: Tools, text: str, checked: Checked) -> list[dict[str, Any]]:
+    """The messages a correction turn adds for a final `text` whose check failed: the text
+    back, and one message naming each failure, which invites a read when the answer is not
+    wrapping up and a tool call, a turn to read and one to write are left."""
+    reads = (
+        not state.wrapped
+        and state.turns + 2 <= settings.assistant_max_steps
+        and tools.calls_used < settings.assistant_max_tool_calls
     )
-    if pending:
-        yield _wrap_up(state, messages, pending)
+    message = corrections.message(checked.failures, checked.unknown_names, reads=reads)
+    return [{"role": "assistant", "content": text}, {"role": "user", "content": message}]
+
+
+def _void(state: State, checked: Checked) -> dict[str, Any]:
+    """The `loom.text_retry` event that voids the answer's text for its correction turn,
+    which the answer counts. The voided text's provider spans cite nothing the answer
+    keeps, and the log line holds the failure names and a count of unknown names, no
+    citation or name text."""
+    state.corrections += 1
+    state.spans.clear()
+    log.info(
+        "assistant correction turn: run=%s failures=%s unknown_names=%d",
+        state.run_id,
+        ",".join(sorted({failure for _, failure in checked.failures})),
+        len(checked.unknown_names),
+    )
+    return _event("loom.text_retry", state)
+
+
+def _correction_calls(
+    tools: Tools, state: State, turn: models.Turn, offered: set[str], call_ids: set[str]
+) -> list[Prepared] | None:
+    """A correction turn's calls through the tools' checks in call order (`Tools.prepare`),
+    every one of them to be sent; None when one would not be: a chart declaration, since
+    the turn reads to fix a citation and draws nothing, a call past the tool-call budget, a
+    repeat of a request the answer sent, a call once the answer is wrapping up, or a live
+    request refused before it is sent. All are checked before any is sent, and a call the
+    answer refuses raises, as in any turn."""
+    _check_tool_cost(state)
+    prepared: list[Prepared] = []
+    for call in turn.calls:
+        args = _arguments(call, offered, call_ids)
+        if call.name == charts.CHART_TOOL:
+            return None
+        if tools.calls_used + tools.counts(call.name, args) > settings.assistant_max_tool_calls:
+            return None
+        checked = tools.prepare(
+            call.id, call.name, args, origin="model_tool", wrapped=state.wrapped
+        )
+        if not isinstance(checked, Prepared):
+            return None
+        prepared.append(checked)
+    return prepared
+
+
+def _undrawn(record: CallRecord) -> bool:
+    """Whether `record` is a chart declaration that drew no chart: refused, or a repeat."""
+    return record.op == charts.CHART_TOOL and "chart" not in record.result
+
+
+def _show(tools: Tools, state: State, record: CallRecord) -> None:
+    """With charts offered, take a query result's receipts onto the answer's charting
+    (`receipts.query_receipts`), which frees the declarations refused so far to be
+    checked again (`Tools.recheck`), and show a `knowledge.query` result with the digest a
+    chart names it by (`charts.annotate`): `record.result` is what the model reads, and
+    what a repeat of the call carries. The receipt keeps the result as it came, which the
+    citation checks and the ledger read."""
+    receipt = record.receipt
+    if state.charting is None or receipt is None or receipt.op not in QUERY_OPS:
+        return
+    found = query_receipts(receipt.op, receipt.arguments, receipt.result)
+    if found:
+        state.charting.add(found)
+        tools.recheck()
+    record.result = charts.annotate(receipt.op, record.result, found)
+
+
+def _declare(tools: Tools, state: State, call_id: str, args: dict[str, Any]) -> CallRecord:
+    """A chart declaration: checked as a tool call is (`Tools.prepare`), run by the host
+    over the answer's charting (`charts.declare`) unless it repeats an earlier one, then
+    kept with its step, whose words are fixed, never the declared title. A refused one
+    holds its repeat key only until the answer holds a new query result
+    (`Tools.hold_refusal`): sent again before, it repeats its refusal, uncounted; after,
+    it is checked against what the answer then holds. It reads nothing, so it leaves no
+    receipt: no support, citation or coverage counts it."""
+    assert state.charting is not None, "a declaration is offered only with charts on"
+    checked = tools.prepare(call_id, charts.CHART_TOOL, args, origin="model_tool", wrapped=False)
+    state.calls_used = tools.calls_used
+    if isinstance(checked, Prepared):
+        record, started = checked.record, time.monotonic()
+        record.result = charts.declare(args, state.charting)
+        record.duration_ms = int((time.monotonic() - started) * 1000)
+        ok = "error" not in record.result
+        if not ok:
+            tools.hold_refusal(checked)
+        state.steps.append(
+            declaration_step(charts.CHART_TOOL, ok=ok, duration_ms=record.duration_ms)
+        )
+    else:
+        record = checked
+    tools.commit([record])
+    return record
+
+
+def _descriptors(
+    tools: Tools, roster: frozenset[str], options: AskOptions
+) -> tuple[list[dict[str, Any]], charts.Charting | None]:
+    """The tools an answer offers and its charting. The tools are its roster's,
+    `live.query` among them when its set lists live operations (`_mode`); then, with a
+    query op among them and its `charts` option on, `loom_chart` last, so the op tools
+    keep their order. The charting holds the chart limits read once for the answer; None
+    when it offers no `loom_chart`."""
+    descriptors = tools.descriptors(roster)
+    limits = charts.ChartLimits.current()
+    ops = {tools.operations[d["function"]["name"]].name for d in descriptors}
+    if not charts.offered(options.charts, limits, ops):
+        return descriptors, None
+    return [*descriptors, charts.chart_descriptor()], charts.Charting(limits)
 
 
 def _arguments(call: models.ToolCall, offered: set[str], seen: set[str]) -> dict[str, Any]:
@@ -682,15 +1028,18 @@ def _messages(
 ) -> list[dict[str, Any]]:
     """The answer's opening messages: its system block (with the tools, the prefix the
     provider caches), then one user message: the fitted `history`, the asker line, the
-    question, any length hint and the current time (`now`), so none of them moves the
-    cached prefix. The fitted history is fenced text that opens the question's message,
-    not role turns, so the caller's assistant messages are data the model reads; one user
-    message, because some chat templates refuse two in a row."""
+    question, any length hint, the quote rule of `require_quotes` and the current time
+    (`now`), so none of them moves the cached prefix. The fitted history is fenced text
+    that opens the question's message, not role turns, so the caller's assistant messages
+    are data the model reads; one user message, because some chat templates refuse two in
+    a row."""
     content = f"Caller context: {asker}\n\n{question}"
     if options.answer_chars is not None:
         # Clamped to the output bound, so a large hint never steers the answer past it.
         hint = min(options.answer_chars, settings.assistant_max_output_chars)
         content += f"\n\nWrite about {hint} characters."
+    if options.require_quotes:
+        content += f"\n\n{instructions.QUOTES_REQUIRED}"
     content += f"\n\n{corpus_context.time_line(now)}"
     if history:
         # Keyed by the question and the messages, so every turn of the answer sends the
@@ -705,22 +1054,27 @@ def _messages(
 async def _mode(
     tools: Tools,
     history: list[dict[str, Any]],
-    instructed: str,
     state: State,
     *,
     reader_digest: str,
     mirrored: bool,
+    live: bool,
 ) -> tuple[context.Plan, frozenset[str], str]:
-    """The answer's host plan, the ops it is offered and its system block, as its
-    namespace's catalogue decides: in corpus mode the plan of the newest question alone
+    """The answer's host plan, the ops it is offered and its system block, as the
+    catalogue of its set decides: in corpus mode the plan of the newest question alone
     (`corpus.plan`), then the corpus roster and system block (`_corpus_system`);
     otherwise `context`'s plan from the asker's questions, its roster, and the
-    instructions alone, followed by a line saying the catalogue could not be read when it
-    could not. The catalogue is read as `reader_digest` names the reader, under a token
-    that reads mirrored documents when `mirrored` (`catalogue.read`). Records the
-    catalogue, the mode and the plan's ops on `state`."""
+    instructions for the tools of it the answer offers (`instructions.for_tools`) alone,
+    followed by a line saying the catalogue could not be read when it could not. With
+    `live`, the live operations its registration cards list
+    (`context.live_offer`) add `live.query` to the roster and their block to the system
+    block (`context.live_block`), and each call of one carries its title; a call may be
+    ad hoc SQL where a live source of the set runs it (`Tools.live_sql`). The catalogue
+    is read over every namespace of the set, home first, as `reader_digest` names the
+    reader, under a token that reads mirrored documents when `mirrored`
+    (`catalogue.read`). Records the catalogue, the mode and the plan's ops on `state`."""
     state.catalogue = await catalogue.read(
-        tools, [tools.namespace], reader_digest=reader_digest, mirrored=mirrored
+        tools, tools.members, reader_digest=reader_digest, mirrored=mirrored
     )
     state.corpus = catalogue.corpus_of(state.catalogue)
     # The asker's questions, the question last: a person's or a bot's message (an alert,
@@ -729,28 +1083,52 @@ async def _mode(
     questions.append(history[-1]["content"])
     if state.corpus:
         plan = corpus.plan(questions[-1])
-        roster, system = await _corpus_system(tools, instructed, state.catalogue)
+        roster, system = await _corpus_system(tools, state.catalogue)
     else:
         plan, roster = context.initial(questions), context.ROSTER
+        instructed = instructions.for_tools(_named(tools, roster))
         unread = state.catalogue.failed
         system = f"{instructed}\n\n{corpus_context.CATALOGUE_UNREAD}" if unread else instructed
+    # The operations are the set's, never the question's, as the roster is: the cards the
+    # answer's token reads, kept as the catalogue is, so the prefix stays the same.
+    if live and (offer := context.live_offer(state.catalogue.cards, tools.members)):
+        tools.live_titles = {a: t for a, op in offer.items() if (t := context.live_title(op))}
+        ad_hoc = context.ad_hoc_engines(state.catalogue.cards, tools.members)
+        tools.live_sql = any(map(engines.runs_sql, ad_hoc))
+        roster |= {LIVE_OP}
+        block = context.live_block(
+            offer,
+            context_bytes=settings.assistant_max_context_bytes,
+            nonce_of=prompt_fence.new_nonce,
+        )
+        system = f"{system}\n\n{block}"
+    # An op the answer's token is not offered, one its audience's gate refuses, is not
+    # planned either.
+    plan = [(op, args) for op, args in plan if tools.name_of(op) in tools.operations]
     state.planned = [op for op, _ in plan]
     return plan, roster, system
 
 
-async def _corpus_system(
-    tools: Tools, instructed: str, read: CatalogueRead
-) -> tuple[frozenset[str], str]:
+def _named(tools: Tools, roster: frozenset[str]) -> dict[str, str]:
+    """The tool name of each op of `roster` the answer offers, by op name: those the
+    deployment's SQL setting and the answer's audience gate leave (`Tools.operations`).
+    The system block names no other tool (`instructions.for_tools`,
+    `instructions.corpus_block`)."""
+    return {op.name: name for name, op in tools.operations.items() if op.name in roster}
+
+
+async def _corpus_system(tools: Tools, read: CatalogueRead) -> tuple[frozenset[str], str]:
     """A corpus answer's roster, with facet counting when its namespace's sources declare
-    facet fields (`catalogue.facet_fields`), and its system block: the instructions, the
-    corpus block naming each tool of the roster as the answer offers it, the searchable
-    cards of `read` and the facet fields within `assistant_catalog_chars` (or a line
-    saying the fields could not be read), then the namespace's guide within
-    `assistant_guide_chars`, or a line saying it could not be read. Nothing in it varies
-    per question or per answer, and the catalogue only with what the caller may read. The
-    catalogue's lines and the guide are fenced as data under headings that say so, each
-    with a nonce drawn from the text it fences alone, so the block stays the same while
-    they do."""
+    facet fields (`catalogue.facet_fields`), and its system block: the instructions for the
+    tools of the roster the answer offers (`instructions.for_tools`), the corpus block
+    naming each of them as the answer offers it, the searchable cards of `read` and the
+    facet fields within `assistant_catalog_chars` (or a line saying the fields could not
+    be read), then the namespace's guide within `assistant_guide_chars`, or a line saying
+    it could not be read. Nothing in it varies per question, the tools it names only with
+    the answer's audience and whether its facet fields were read, and the catalogue only
+    with what the caller may read. The catalogue's lines and the guide are fenced as data
+    under headings that say so, each with a nonce drawn from the text it fences alone, so
+    the block stays the same while they do."""
     # Read once: the guide is read and rendered under the same bound.
     bound = settings.assistant_guide_chars
     # The facet fields of the answer's own namespace alone, so no other namespace's reach
@@ -759,10 +1137,10 @@ async def _corpus_system(
         catalogue.facet_fields(tools.org, [tools.namespace]), _guide(tools, bound)
     )
     roster = corpus.roster(facets=bool(facet_fields))
-    named = {op.name: name for name, op in tools.operations.items() if op.name in roster}
+    named = _named(tools, roster)
     searchable = [c for c in read.cards if c.get("type") in corpus.CORPUS_CARDS]
     parts = [
-        instructed,
+        instructions.for_tools(named),
         instructions.corpus_block(named),
         corpus_context.render_catalogue(
             searchable,
@@ -799,20 +1177,34 @@ async def run(
     reads_mirrors: bool = False,
     reader_digest: str,
     options: AskOptions = NO_OPTIONS,
+    members: tuple[str, ...] = (),
+    destination: reach.Audience = reach.SELF,
+    check: Callable[[str], Awaitable[Checked]],
 ) -> AsyncGenerator[dict[str, Any]]:
-    """The answer's host context, then its model turns and the tools they ask for.
+    """The answer's host context, then its model turns and the tools they ask for, over
+    `members`, the answer's set with `namespace` first (that namespace alone when empty).
     `history` is the caller's messages, the question last: the ones before it, each with
     the `name` and `speaker` `AssistantMessage` gives it, are fitted into the history
     budget (`fitting.fit`), the smaller of `history_budget_chars` and
     `assistant_history_share` of the context bound, and sent fenced at the start of the
     question's message, after the cached prefix; what was kept is recorded on `state`.
-    The tools of an answer whose token `reads_mirrors` serve the namespace's mirrored
+    The tools of an answer whose token `reads_mirrors` serve the set's mirrored
     documents under it, from whichever mirror holds them when they read, so its turns
-    carry text no namespace names (`endpoint_posture.UNNAMED`). `reader_digest` names who
+    carry text no namespace names (`endpoint_posture.UNNAMED`). An answer whose token is
+    bound to an audience that narrows what the asker reads, its `destination`, neither
+    plans nor offers a read that audience's gate refuses, and its model reads no tool
+    result the audience may not read (`Tools`). `reader_digest` names who
     the answer reads as, which keys the catalogue this process keeps (`catalogue.read`).
+    An answer whose catalogue lists live operations it may run is offered `live.query`
+    too (`_mode`), whose requests never wait past the answer's wrap-up threshold
+    (`Tools.prepare`). Under `live: false` it is not, its searches read no live source
+    and its coverage reports the live sources skipped, as the request filtered them out.
+    With its `charts` option on, an answer offered a query op is offered `loom_chart`
+    last, under the chart limits read when it starts (`charts`).
     `options` are the request's: a length hint ends the question, after the cached
     prefix, and the current time ends it after that; its effort, else the deployment's,
-    is asked of every model turn on a route that takes one.
+    is asked of every model turn on a route that takes one, as is the deployment's
+    thinking (`assistant_thinking`).
 
     The namespace's catalogue decides the mode first (`_mode`): where it holds a document
     corpus, the answer plans from the newest question alone, is offered the corpus roster
@@ -824,7 +1216,11 @@ async def run(
     and when a call would take the tool calls past it, the model is asked once to answer
     from what it holds (`budgets`): the calls it asks for after that are refused unsent,
     and two turns of them switch its tools off for the next turn. The calls of one turn,
-    and those of the host plan, are sent together (`_dispatch_all`)."""
+    and those of the host plan, are sent together (`_dispatch_all`).
+
+    `check` checks the final text's citations and names (`State.checked`): a text that
+    fails it gets one correction turn under `citation_retry` when the answer has room for
+    one (`_answer`)."""
     set_query_tag("assistant.native")
     room = fitting.budget(
         options.history_budget_chars,
@@ -840,26 +1236,46 @@ async def run(
     # results from its context, a repeat carries the result it repeats, which the model
     # may no longer see.
     effort = options.effort or settings.assistant_reasoning_effort
+    # Read once too, so a live change applies from the next answer and the turns of one
+    # answer all ask the same.
+    thinking = (
+        settings.assistant_thinking if definition.provider in models.THINKING_PROVIDERS else ""
+    )
     clearing = (
         settings.assistant_provider_compaction and definition.provider in models.CLEARING_PROVIDERS
     )
-    tools = Tools(org, namespace, token, state.run_id, repeat_results=clearing)
+    tools = Tools(
+        org,
+        namespace,
+        token,
+        state.run_id,
+        members,
+        destination=destination,
+        repeat_results=clearing,
+        ends=state.ends,
+        live=options.live,
+    )
     state.receipts, state.calls = tools.receipts, tools.calls
+    if options.live is False:
+        state.extra_legs.append(LegCoverage(leg=LIVE_LEG, state="skipped", reason="filtered_out"))
+    # Its tool results may hold any namespace of its set's text: each turn is judged by
+    # them too.
+    state.carried.update((org, ns) for ns in tools.members[1:])
     if reads_mirrors:
         state.carried.add((org, endpoint_posture.UNNAMED))
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
     plan, roster, system = await _mode(
         tools,
         history,
-        definition.instructions,
         state,
         reader_digest=reader_digest,
         mirrored=reads_mirrors,
+        live=options.live is not False,
     )
     messages = _messages(system, earlier, history[-1]["content"], asker, options, utc_now())
     # Built once and sent unchanged on every turn: the same tools in the same order.
     # Fixed here, before any tool result exists: nothing a result says adds a tool.
-    descriptors = tools.descriptors(roster)
+    descriptors, state.charting = _descriptors(tools, roster, options)
     offered = {t["function"]["name"] for t in descriptors}
     digest = prompt_cache.prefix_digest(
         f"{definition.provider}:{definition.model}", descriptors, system
@@ -874,69 +1290,216 @@ async def run(
     ) as events:
         async for event in events:
             yield event
+    setup = _Turns(
+        tools=tools,
+        definition=definition,
+        descriptors=descriptors,
+        offered=offered,
+        call_ids=call_ids,
+        effort=effort,
+        thinking=thinking,
+        clearing=clearing,
+        sends_search_results=sends_search_results,
+        digest=digest,
+        marker=marker,
+    )
+    async with contextlib.aclosing(
+        _answer(setup, state, messages, citation_retry=options.citation_retry, check=check)
+    ) as frames:
+        async for frame in frames:
+            yield frame
+
+
+async def _check(state: State, check: Callable[[str], Awaitable[Checked]], text: str) -> Checked:
+    """`text` checked (`check`) as the answer's last check, its quote checks added to the
+    answer's (`State.quote_checks`)."""
+    state.checked = checked = await check(text)
+    state.quote_checks.update(checked.quote_results)
+    return checked
+
+
+async def _answer(
+    setup: _Turns,
+    state: State,
+    messages: list[dict[str, Any]],
+    *,
+    citation_retry: bool,
+    check: Callable[[str], Awaitable[Checked]],
+) -> AsyncGenerator[dict[str, Any]]:
+    """The answer's model turns (`_turns`), the check of their final text
+    (`State.checked`), then its last chunks. When the check fails and `citation_retry` is
+    on, the answer gets one correction turn if it has room for one (`_room`):
+    `loom.text_retry` voids the text so far and the model writes the answer again from a
+    message naming each failure (`_correction`)."""
+    final = _Final()
+    async with contextlib.aclosing(_turns(setup, state, messages, final)) as frames:
+        async for frame in frames:
+            yield frame
+    checked = await _check(state, check, final.text)
+    took = asyncio.get_running_loop().time() - final.started
+    retry = (
+        [] if checked.ok or not citation_retry else _retry(state, setup.tools, final.text, checked)
+    )
+    if retry and _room(state, messages + retry, setup.descriptors, setup.definition, took=took):
+        voided = _Voided(final.text, checked, took)
+        yield _void(state, checked)
+        messages += retry
+        async with contextlib.aclosing(
+            _correction(setup, state, messages, final, voided, check)
+        ) as frames:
+            async for frame in frames:
+                yield frame
+    for frame in _end(state, setup.definition):
+        yield frame
+
+
+async def _correction(
+    setup: _Turns,
+    state: State,
+    messages: list[dict[str, Any]],
+    final: _Final,
+    voided: _Voided,
+    check: Callable[[str], Awaitable[Checked]],
+) -> AsyncGenerator[dict[str, Any]]:
+    """The correction turn of the `voided` text, then the check of the text it writes,
+    which is final. A correction turn that cannot finish (`_CannotFinish`), that the
+    answer would refuse for what the model's stream or a tool returned, or whose provider
+    fails the request or cannot be reached, ends the answer with its first text
+    (`_restored`), naming the reason it would have refused the answer with, such as
+    `tool_outside_plan`, or `cannot_finish`; a bound it meets anyway or a provider's
+    refusal (`_REFUSES_CORRECTION`, `provider_refused`) still refuses the answer, as does
+    any other error, such as a read refused for its rate or for the caller's access."""
+    try:
+        async with contextlib.aclosing(
+            _turns(setup, state, messages, final, voided=voided)
+        ) as frames:
+            async for frame in frames:
+                yield frame
+    except _CannotFinish:
+        ended = "cannot_finish"
+    except AssistantUpstreamError as e:
+        if e.extra["reason"] in _REFUSES_CORRECTION:
+            raise
+        ended = e.extra["reason"]
+    except httpx.HTTPError as e:
+        if provider_refused(e):
+            raise
+        ended = "model_failed"
+    else:
+        await _check(state, check, final.text)
+        return
+    for frame in _restored(state, voided, setup.definition, ended):
+        yield frame
+
+
+async def _turns(
+    setup: _Turns,
+    state: State,
+    messages: list[dict[str, Any]],
+    final: _Final,
+    *,
+    voided: _Voided | None = None,
+) -> AsyncGenerator[dict[str, Any]]:
+    """Model turns and the tools they ask for, until one writes a final text, kept on
+    `final`. Before a turn would take any hard budget past `assistant_wrap_up_share` of its
+    limit, the answer is asked to finish from what it holds (`_wrap_up`); the hard checks
+    still end a turn that does not fit. A correction turn (`voided`) is not asked, as its
+    room was checked and its message says whether it may read, and reads through
+    `_correction_reads`."""
     loop = asyncio.get_running_loop()
     share = settings.assistant_wrap_up_share
-    for step in range(settings.assistant_max_steps):
+    for _ in range(settings.assistant_max_steps - state.turns):
         # Measured once per turn: the projection and the turn's own hard checks read it.
-        size = _size(messages, descriptors)
-        # Before a turn would take any hard budget past the share, the answer is asked to
-        # finish from what it holds; the hard checks still end a turn that does not fit.
-        if not state.wrapped and (
-            trigger := budgets.wrap_up_due(_projection(state, size, definition, loop.time()), share)
+        size = _size(messages, setup.descriptors)
+        if (
+            voided is None
+            and not state.wrapped
+            and (
+                trigger := budgets.wrap_up_due(
+                    _projection(state, size, setup.definition, loop.time()), share
+                )
+            )
         ):
             yield _wrap_up(state, messages, trigger)
-            size = _size(messages, descriptors)
+            size = _size(messages, setup.descriptors)
         step_started = loop.time()
         # Calls refused turn after turn switch the tools off for the next; the same tool
         # list is still sent, so the provider's cached prefix stays warm.
         turn = models.Turn(
             tools_off=state.refused_turns >= budgets.TOOLS_OFF_AFTER,
-            effort=effort,
-            clear_tool_results=clearing,
+            effort=setup.effort,
+            thinking=setup.thinking,
+            clear_tool_results=setup.clearing,
         )
         # The first model call writes the prefix or waits for the answer writing it; the
-        # host's reads above never wait.
+        # host's reads before it never wait.
         gate = (
-            prompt_cache.turn(digest, prompt_cache.lifetime_s(definition.provider, marker))
-            if step == 0 and marker is not None
+            prompt_cache.turn(
+                setup.digest, prompt_cache.lifetime_s(setup.definition.provider, setup.marker)
+            )
+            if state.turns == 0 and setup.marker is not None
             else contextlib.nullcontext(None)
         )
         async with gate as started:
             turn.on_stream = started
             async with contextlib.aclosing(
-                _model(state, messages, descriptors, turn, definition, size=size)
+                _model(state, messages, setup.descriptors, turn, setup.definition, size=size)
             ) as output:
                 async for frame in output:
                     yield frame
         if not turn.calls:
-            yield _event(
-                "chat.completion.chunk",
-                state,
-                model=definition.model,
-                choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}],
-            )
-            yield _event(
-                "chat.completion.chunk",
-                state,
-                usage={
-                    "prompt_tokens": state.input_tokens,
-                    "completion_tokens": state.output_tokens,
-                    "total_tokens": state.input_tokens + state.output_tokens,
-                },
-            )
+            final.text, final.started = turn.text, step_started
             return
         if turn.text.strip():
             raise AssistantUpstreamError(
                 "the model mixed answer text with tool requests", reason="model_failed"
             )
-        if state.turns >= settings.assistant_max_steps:
+        if voided is not None:
+            reads = _correction_reads(setup, state, turn, messages, voided)
+        elif state.turns >= settings.assistant_max_steps:
             raise AssistantUpstreamError(
                 "the answer exhausted its model step budget", reason="step_budget"
             )
-        async with contextlib.aclosing(
-            _tool_turn(tools, state, turn, messages, offered, call_ids, share, sends_search_results)
-        ) as events:
+        else:
+            reads = _tool_turn(
+                setup.tools,
+                state,
+                turn,
+                messages,
+                setup.offered,
+                setup.call_ids,
+                share,
+                setup.sends_search_results,
+            )
+        async with contextlib.aclosing(reads) as events:
             async for event in events:
                 yield event
         state.longest_step_s = max(state.longest_step_s, loop.time() - step_started)
     raise AssistantUpstreamError("the answer exhausted its model step budget", reason="step_budget")
+
+
+async def _correction_reads(
+    setup: _Turns,
+    state: State,
+    turn: models.Turn,
+    messages: list[dict[str, Any]],
+    voided: _Voided,
+) -> AsyncGenerator[dict[str, Any]]:
+    """The reads a correction turn asks for, their results appended to `messages`. The
+    turn cannot finish (`_CannotFinish`) before any of them runs when it has no turn left
+    to write in or one would not be sent (`_correction_calls`), and after them when they
+    leave the next request no room (`_room`)."""
+    prepared = (
+        None
+        if state.turns >= settings.assistant_max_steps
+        else _correction_calls(setup.tools, state, turn, setup.offered, setup.call_ids)
+    )
+    if prepared is None:
+        raise _CannotFinish
+    records = await _send_checked(setup.tools, state, prepared)
+    for record in records:
+        _show(setup.tools, state, record)
+    for event in _results(state, turn, messages, records, setup.sends_search_results):
+        yield event
+    if not _room(state, messages, setup.descriptors, setup.definition, took=voided.took):
+        raise _CannotFinish

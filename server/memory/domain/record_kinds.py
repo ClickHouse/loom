@@ -240,6 +240,8 @@ class KindHead:
     version: int
     sensitivity: str
     text: str  # the decoded value, at most 400 characters
+    # Where its text came from, as stored (`ifc`); no default, which would read as trusted.
+    source_class: str
     reach_removed: tuple[str, ...] = ()  # the removal entries it carries (`assesses`)
 
     @property

@@ -15,6 +15,7 @@ from typing import Any
 
 import pytest
 
+from server.memory.app import after_write
 from tests.integration._resources import unique_org
 
 pytestmark = pytest.mark.skipif(
@@ -159,6 +160,7 @@ async def test_unsave_in_a_recorded_namespace_keeps_the_transcript_turn(
             user_id="u-1",
         )
     )
+    await after_write.drain(timeout_s=30)  # its vector row is stored after the answer
     await _save("itest-org", namespace)
 
     out = await _unsave("itest-org", namespace)
@@ -220,6 +222,7 @@ async def test_erasure_by_user_removes_every_version_of_a_recorded_turn_they_sav
             content=_CONTENT,
         )
     )
+    await after_write.drain(timeout_s=30)  # its vector row is stored after the answer
     await _save(org, namespace, user_id="u-erase")
     if removed:
         _recording(monkeypatch, False)

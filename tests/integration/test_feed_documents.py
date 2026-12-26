@@ -39,7 +39,7 @@ async def test_initialize_and_a_sync_write_documents_the_view_serves(feed_record
 
     f = feed_record
     await feed.initialize(f.record, f.org, f.owner)
-    assert (await store.owner(f.record))["schema_version"] == feed.SCHEMA_VERSION == 7
+    assert (await store.owner(f.record))["schema_version"] == feed.SCHEMA_VERSION == 8
     await f.deployment.execute(
         f"GRANT SELECT ON `{f.database}`.`documents` TO `{f.params['reader']}`"
     )
@@ -161,7 +161,7 @@ async def test_initialize_and_a_sync_write_documents_the_view_serves(feed_record
     report = await feed.documents(f.record, **options, rebuild=True)
     assert report == {
         "repositories": {REPO: {"documents": 1, "rebuild_cursor": None}},
-        "schema_version": 7,
+        "schema_version": 8,
     }
     rebuilt = [_aware(row) for row in await f.readonly.query_all(view)]
     assert rebuilt[0]["changed_at"] > served[0]["changed_at"]
@@ -304,12 +304,12 @@ async def test_initialize_upgrades_a_version_4_record_and_filters_apply(feed_rec
     # `init` again creates the table and then writes the marker; no document moves, and
     # every rebuild starts again, so the next sync composes each document once more.
     await feed.initialize(f.record, f.org, f.owner)
-    assert (await store.owner(f.record))["schema_version"] == feed.SCHEMA_VERSION == 7
+    assert (await store.owner(f.record))["schema_version"] == feed.SCHEMA_VERSION == 8
     assert "feed_filters" in {row["name"] for row in await f.record.query_all(tables)}
     assert [_aware(row) for row in await f.readonly.query_all(served)] == whole
     restarted = await feed.documents(f.record, **options)
     assert restarted["repositories"] == {REPO: {"documents": 3, "rebuild_cursor": 0}}
-    empty = {"labels": {}, "logins": {}, "comment_logins": {}, "schema_version": 7}
+    empty = {"labels": {}, "logins": {}, "comment_logins": {}, "schema_version": 8}
     assert await feed.ignore(f.record, **lists, add={}, remove={}) == empty
     assert await feed.sync(f.record, **options) == dict(items=3, comments=3, review_comments=0)
     assert [row["content_sha256"] for row in await f.readonly.query_all(served)] == [
@@ -327,7 +327,7 @@ async def test_initialize_upgrades_a_version_4_record_and_filters_apply(feed_rec
         "labels": {"spam": {"documents_hidden": 1}, "stale": {"documents_hidden": 0}},
         "logins": {"release-bot": {"documents_hidden": 1}},
         "comment_logins": {},
-        "schema_version": 7,
+        "schema_version": 8,
     }
     stored = await f.record.query_all(
         "SELECT * EXCEPT version FROM feed_filters FINAL ORDER BY kind, value"
@@ -389,7 +389,7 @@ async def test_initialize_upgrades_a_version_4_record_and_filters_apply(feed_rec
         "labels": {"stale": {"documents_hidden": 0}},
         "logins": {},
         "comment_logins": {},
-        "schema_version": 7,
+        "schema_version": 8,
     }
     rebuilt = await feed.documents(f.record, **options, rebuild=True)
     assert rebuilt["repositories"] == {REPO: {"documents": 3, "rebuild_cursor": None}}

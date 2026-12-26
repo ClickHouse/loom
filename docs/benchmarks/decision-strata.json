@@ -1,0 +1,42 @@
+{
+  "gold_version": "c368e29d00194441286dcebedb6c7e2244c762903fc2f24795cee3a339a11898",
+  "miner_model": "",
+  "origins": {
+    "meeting": {
+      "state": "not_run",
+      "gold": 177,
+      "verified": 0,
+      "quotes_unplaced": 0,
+      "figures": {}
+    },
+    "chat": {
+      "state": "not_run",
+      "gold": 126,
+      "verified": 0,
+      "quotes_unplaced": 0,
+      "figures": {}
+    },
+    "email": {
+      "state": "not_run",
+      "gold": 123,
+      "verified": 0,
+      "quotes_unplaced": 0,
+      "figures": {}
+    },
+    "issue": {
+      "state": "not_run",
+      "gold": 126,
+      "verified": 0,
+      "quotes_unplaced": 0,
+      "figures": {}
+    },
+    "document": {
+      "state": "not_run",
+      "gold": 118,
+      "verified": 0,
+      "quotes_unplaced": 0,
+      "figures": {}
+    }
+  },
+  "passing": []
+}

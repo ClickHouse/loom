@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping
+from dataclasses import asdict
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.core.errors import caller_text
@@ -464,30 +466,80 @@ MEMORY_TEXT_BUILD_COMMAND = (
 )
 
 
-async def _memory_text_index_check(ch: Any) -> OpsHealthCheck:
-    """`warn` while an active part of loom.memory_embeddings lacks one of memory search's
-    text indexes: memory.search's lexical pool reads such a part whole."""
+async def _text_index_check(
+    ch: Any,
+    name: str,
+    table: str,
+    indexes: dict[str, str],
+    *,
+    migration: int,
+    impact: str,
+    covered: str,
+    build: str,
+) -> OpsHealthCheck:
+    """`warn` while an active part of loom.<table> lacks one of `indexes` (name -> the
+    expression it indexes): the search that reads them reads such a part's indexed columns
+    instead of the index. `impact` heads the warning, `covered` is the detail when every
+    part carries them, `build` the command that builds them out of band."""
     try:
-        lacking = await ops_store.parts_lacking("memory_embeddings", MEMORY_TEXT_INDEXES, ch=ch)
+        lacking = await ops_store.parts_lacking(table, indexes, ch=ch)
     except Exception as e:  # noqa: BLE001 — a failing probe is a fail check; the others still run
         return OpsHealthCheck(
-            name="memory_text_indexes",
+            name=name,
             status="fail",
-            detail=_probe_error("memory_text_indexes", e),
-            repair="check SELECT on loom.memory_embeddings and migration 275",
+            detail=_probe_error(name, e),
+            repair=f"check SELECT on loom.{table} and migration {migration}",
         )
-    gaps = {name: n for name, n in lacking.items() if n}
+    gaps = {index: n for index, n in lacking.items() if n}
     return OpsHealthCheck(
-        name="memory_text_indexes",
+        name=name,
         status="warn" if gaps else "ok",
         detail=(
-            "partial: memory word search — old parts of loom.memory_embeddings lack "
-            + ", ".join(f"{name} ({n})" for name, n in gaps.items())
+            f"{impact} — old parts of loom.{table} lack "
+            + ", ".join(f"{index} ({n})" for index, n in gaps.items())
             if gaps
-            else "every part of loom.memory_embeddings carries memory search's text indexes"
+            else covered
         ),
         data={"parts_lacking": lacking},
-        repair=f"build them out of band: {MEMORY_TEXT_BUILD_COMMAND}" if gaps else "",
+        repair=f"build them out of band: {build}" if gaps else "",
+    )
+
+
+async def _memory_text_index_check(ch: Any) -> OpsHealthCheck:
+    """memory.search's lexical pool reads a part without its text indexes whole."""
+    return await _text_index_check(
+        ch,
+        "memory_text_indexes",
+        "memory_embeddings",
+        MEMORY_TEXT_INDEXES,
+        migration=275,
+        impact="partial: memory word search",
+        covered="every part of loom.memory_embeddings carries memory search's text indexes",
+        build=MEMORY_TEXT_BUILD_COMMAND,
+    )
+
+
+# code.search's lexical leg answers its token lookups from this index (migration 413). Parts
+# written before it lack it until scripts/ops/materialize_partitions.py builds it.
+CODE_TEXT_INDEXES = {"idx_code_chunks_lexeme_tokens": "lexemes"}
+CODE_TEXT_BUILD_COMMAND = (
+    "python -P -m scripts.ops.materialize_partitions --table code_chunks"
+    " --index idx_code_chunks_lexeme_tokens --yes"
+)
+
+
+async def _code_text_index_check(ch: Any) -> OpsHealthCheck:
+    """code.search's lexical leg reads the lexemes of a part without its text index, several
+    times slower."""
+    return await _text_index_check(
+        ch,
+        "code_text_indexes",
+        "code_chunks",
+        CODE_TEXT_INDEXES,
+        migration=413,
+        impact="slow: code lexical search",
+        covered="every part of loom.code_chunks carries code search's text index",
+        build=CODE_TEXT_BUILD_COMMAND,
     )
 
 
@@ -855,6 +907,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
 
     checks += [await _clickhouse_parts_check(ch), await _backups_check(ch)]
     checks.append(await _memory_text_index_check(ch))
+    checks.append(await _code_text_index_check(ch))
     checks.extend(await _served_session_search_checks(ch))
 
     if counted != "read":
@@ -1000,9 +1053,6 @@ def _governance_bypass_check() -> OpsHealthCheck:
 async def _governance_journal_check() -> OpsHealthCheck:
     """The governance journal's store, drain and recovery target: deployment-wide, so a
     platform admin's alone."""
-    from dataclasses import asdict
-    from datetime import datetime
-
     from server.workers import governance_journal_health
 
     h = await governance_journal_health.health()
@@ -1176,8 +1226,10 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
         ),
         egress=await egress.egress_state(),
         access_lists="enforced" if await assigned_sources.access_lists_stored() else "pending",
+        mirrored_sources=bool(settings.knowledge_mirrored_sources_enabled),
         bot_flags=await bot_flags.state(),
         audience=await reach.state(),
+        assistant_audience="enforced",
         write_labels=await namespace_labels.capability(),
         audit_reads_required=settings.audit_reads_required,
     )

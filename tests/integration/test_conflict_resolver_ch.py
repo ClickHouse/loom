@@ -393,7 +393,7 @@ async def test_a_write_with_a_peer_past_the_floor_is_owed_a_judgement(ch, wired)
     await _place(ch, org, "s1", "pet", _vec((10, 1.0)), owed=False)
 
     from server.embedding import get_embedder
-    from server.memory.app import set_commit
+    from server.memory.app import write as set_handler
 
     real = get_embedder()
 
@@ -413,10 +413,12 @@ async def test_a_write_with_a_peer_past_the_floor_is_owed_a_judgement(ch, wired)
             return [await self.embed(text) for text in texts]
 
     with pytest.MonkeyPatch.context() as m:
-        m.setattr(set_commit, "get_embedder", lambda: Placed())
-        await _set(org, "s2", "pet_new", "The user also has a cat named Tom")
-        await _set(org, "s2", "bird", "The user keeps a parrot named Kiwi")
-        await _set(org, "s2", "car", "The user drives a blue car")
+        m.setattr(set_handler, "get_embedder", lambda: Placed())
+        # Judged before each answers, so the marks are in when the write returns.
+        judged = {"wait_for_verdict": True}
+        await _set(org, "s2", "pet_new", "The user also has a cat named Tom", **judged)
+        await _set(org, "s2", "bird", "The user keeps a parrot named Kiwi", **judged)
+        await _set(org, "s2", "car", "The user drives a blue car", **judged)
     marks = await _marks(ch, org)
     assert marks["pet_new"] == 1 and marks["bird"] is None and marks["car"] is None
 
@@ -1251,7 +1253,8 @@ async def test_an_empty_user_is_the_anonymous_user_and_owes_no_other_session(
     hold for it: the same key from another session is owed no judgement."""
     from server.embedding import get_embedder
     from server.memory.api.models_bulk import MemoryBulkSetInput
-    from server.memory.app import after_write, bulk_set, set_commit
+    from server.memory.app import after_write, bulk_set
+    from server.memory.app import write as set_handler
     from server.memory.app.bulk_set import handle_memory_bulk_set
 
     org, _ = wired
@@ -1271,7 +1274,7 @@ async def test_an_empty_user_is_the_anonymous_user_and_owes_no_other_session(
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
             return [await self.embed(t) for t in texts]
 
-    monkeypatch.setattr(set_commit, "get_embedder", lambda: Apart())
+    monkeypatch.setattr(set_handler, "get_embedder", lambda: Apart())
     monkeypatch.setattr(bulk_set, "get_embedder", lambda: Apart(), raising=False)
 
     async def write(session: str, value: str) -> None:
@@ -1329,8 +1332,9 @@ async def test_the_anonymous_users_two_spellings_are_one_subject(ch, wired, monk
     from server.memory.store import conflict_resolver as queue
 
     org, _ = wired
-    await _set(org, "s1", "office_city", "The office is in Paris", user="-")
-    await _set(org, "s1", "office_location", "The office moved to Rome", stored_user="")
+    waits = {"wait_for_verdict": True}  # `_place` moves the search documents
+    await _set(org, "s1", "office_city", "The office is in Paris", user="-", **waits)
+    await _set(org, "s1", "office_location", "The office moved to Rome", stored_user="", **waits)
     await _place(ch, org, "s1", "office_city", _vec((90, 1.0)), owed=False, user="-")
     await _place(ch, org, "s1", "office_location", _vec((90, 0.8), (91, 0.6)), owed=True, user="")
     (row,) = [r for r in await queue.owed_rows(limit=50) if r["org"] == org]
@@ -1345,8 +1349,9 @@ async def test_a_spelling_twin_of_the_row_is_its_peer(ch, wired, monkeypatch) ->
     from server.memory.store import conflict_resolver as queue
 
     org, _ = wired
-    await _set(org, "-", "office", "The office is in Paris", stored_user="")
-    await _set(org, "-", "office", "The office moved to Rome", user="-")
+    waits = {"wait_for_verdict": True}  # `_place` moves the search documents
+    await _set(org, "-", "office", "The office is in Paris", stored_user="", **waits)
+    await _set(org, "-", "office", "The office moved to Rome", user="-", **waits)
     await _place(ch, org, "-", "office", _vec((92, 1.0)), owed=False, user="")
     await _place(ch, org, "-", "office", _vec((92, 0.8), (93, 0.6)), owed=True, user="-")
     (row,) = [r for r in await queue.owed_rows(limit=50) if r["org"] == org]
@@ -1394,7 +1399,8 @@ async def test_a_point_write_of_a_key_another_session_holds_is_owed(ch, wired, m
     judgement under auto_reinforce, though no peer sits near them."""
     from server.embedding import get_embedder
     from server.memory.api.models_crud import MemoryUpdateByIdInput
-    from server.memory.app import after_write, set_commit, update
+    from server.memory.app import after_write, update
+    from server.memory.app import write as set_handler
     from server.memory.workers.conflict_resolver import run_pass
 
     org, llm = wired
@@ -1414,7 +1420,7 @@ async def test_a_point_write_of_a_key_another_session_holds_is_owed(ch, wired, m
         async def embed_many(self, texts: list[str]) -> list[list[float]]:
             return [await self.embed(text) for text in texts]
 
-    monkeypatch.setattr(set_commit, "get_embedder", lambda: Apart())
+    monkeypatch.setattr(set_handler, "get_embedder", lambda: Apart())
     monkeypatch.setattr(update, "get_embedder", lambda: Apart(), raising=False)
     await _set(org, "s1", "office", "office: Paris")
     await _set(org, "s2", "car", "The user drives a blue car")
@@ -4441,7 +4447,7 @@ async def test_an_undelete_whose_answer_and_reread_were_lost_finishes_on_retry(
 
     org, _ = wired
     key = {"org": org, "namespace": NS, "agent": "bot", "user_id": USER, "session_id": "s1"}
-    await _set(org, "s1", "home3", "Ana lives in Braga")
+    await _set(org, "s1", "home3", "Ana lives in Braga", wait_for_verdict=True)
     await asyncio.sleep(1.0)
     await retire_reversibly(MemoryDeleteInput(**key, memory_key="home3"))
     await asyncio.sleep(1.0)

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -106,10 +107,53 @@ def test_the_labelled_set_is_large_enough() -> None:
 
 
 def test_no_keeper_is_dropped_and_most_narration_is() -> None:
-    dropped_keepers = [t for t in KEEP if af.is_activity_narration(t)]
+    dropped_keepers = [t for t in KEEP if af.is_activity_narration(t, coding=True)]
     assert dropped_keepers == [], dropped_keepers
-    caught = sum(af.is_activity_narration(t) for t in NARRATION)
+    caught = sum(af.is_activity_narration(t, coding=True) for t in NARRATION)
     assert caught / len(NARRATION) >= 0.85, f"recall {caught}/{len(NARRATION)}"
+
+
+# What a person did, in the verbs and nouns of tool activity.
+CHAT_FACTS: list[str] = [
+    "User opened a bakery downtown in March.",
+    "User ran a half marathon in Boston in April.",
+    "User is looking for a new apartment in Austin.",
+    "User's attempt to get a visa was refused in June.",
+    "Dana called her mother on Sunday.",
+    "The blood test results showed low iron.",
+    "The MRI results found a torn ACL.",
+    "The wedding guest list includes 80 people.",
+    "User checked into a hotel in Washington, D.C. on Monday.",
+    "User read D.H. Lawrence's Sons and Lovers.",
+    "User called the crisis line 3 times.",
+    "User ran tests for diabetes.",
+    "User retrieved his divorce files.",
+    "User tried to teach her dog new commands.",
+]
+
+
+@pytest.mark.parametrize("text", CHAT_FACTS)
+def test_what_a_person_did_is_narration_only_in_a_coding_session(text: str) -> None:
+    assert not af.is_activity_narration(text, coding=False)
+    assert af.is_activity_narration(text, coding=True)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "User opened /home/dev/notes/plan on her laptop.",
+        "User checked server/main.py.",
+        "User opened main.c.",
+        "User called memory.set twice.",
+        "User ran `make test`.",
+        "User looked at the retry_budget value.",
+        "User has now read all 14,758 lines.",
+        "User searched the codebase.",
+        "Assistant said the capital of Australia is Canberra.",
+    ],
+)
+def test_a_chat_sentence_about_code_files_or_the_assistant_is_narration(text: str) -> None:
+    assert af.is_activity_narration(text, coding=False)
 
 
 @pytest.mark.parametrize(
@@ -121,13 +165,13 @@ def test_no_keeper_is_dropped_and_most_narration_is() -> None:
     ],
 )
 def test_value_shapes(value: object) -> None:
-    assert af.is_activity_narration(value)
+    assert af.is_activity_narration(value, coding=False)
 
 
 def test_non_text_values_are_kept() -> None:
-    assert not af.is_activity_narration({"n": 3})
-    assert not af.is_activity_narration(42)
-    assert not af.is_activity_narration("")
+    assert not af.is_activity_narration({"n": 3}, coding=True)
+    assert not af.is_activity_narration(42, coding=True)
+    assert not af.is_activity_narration("", coding=True)
 
 
 def test_subject_to_agent_names_the_agent_not_the_person() -> None:
@@ -146,10 +190,13 @@ def test_subject_to_agent_names_the_agent_not_the_person() -> None:
     assert af.subject_to_agent("User ran X.", "*") == "User ran X."
 
 
-def _state(facts: list[dict], instructions: str = "") -> SimpleNamespace:
+def _state(
+    facts: list[dict], instructions: str = "", tags: tuple[str, ...] = ()
+) -> SimpleNamespace:
     return SimpleNamespace(
         extracted_facts=facts,
         extraction_instructions=instructions,
+        extra_tags=list(tags),
         agent="claude-code",
         skipped_activity=0,
     )
@@ -172,6 +219,20 @@ def test_the_pipeline_step_drops_narration_and_counts_it() -> None:
         < ids.index("loom.hash_dedup")
     )
     assert "loom.drop_activity_narration" in mp.registered_step_ids()
+
+
+def test_the_pipeline_step_drops_what_a_person_did_only_in_a_coding_session() -> None:
+    from server.memory.app import pipeline as mp
+    from server.memory.app.trajectory_notes import TRAJECTORY_EXTRACTION_INSTRUCTIONS
+
+    def skipped(*args: Any) -> int:
+        facts = [{"memory_key": "bakery", "value": "User opened a bakery downtown in March."}]
+        out = asyncio.run(mp._step_drop_activity_narration(_state(facts, *args), {}))
+        return out.skipped_activity
+
+    assert skipped() == 0
+    assert skipped("", ("source:codex-cli",)) == 1
+    assert skipped(TRAJECTORY_EXTRACTION_INSTRUCTIONS) == 1
 
 
 def test_a_trajectory_replay_names_the_agent_where_the_model_wrote_user() -> None:

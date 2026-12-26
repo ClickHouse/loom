@@ -13,6 +13,8 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 
+from server.memory.domain.prompt_fence import UNTRUSTED_NOTE, fence_data, new_nonce
+
 
 @dataclass(frozen=True)
 class Demonstration:
@@ -20,6 +22,9 @@ class Demonstration:
     text: str
     label: str
     similarity: float
+    # `imported` or `external` when the example's memory was copied from outside Loom;
+    # '' for any other.
+    source_class: str = ""
 
 
 @dataclass
@@ -57,15 +62,25 @@ def vote(demos: Sequence[Demonstration]) -> Vote:
 
 def few_shot_block(demos: Sequence[Demonstration], *, max_chars: int = 6000) -> str:
     """Demonstrations rendered for a prompt, nearest first, trimmed to a
-    budget so a long example set cannot flood the caller's context."""
+    budget so a long example set cannot flood the caller's context. A copied example's
+    pair is fenced whole as data (`fence_data`), under a nonce drawn from the pair under
+    the fence secret, so the same example renders the same bytes and its writer cannot
+    know the closing marker; a block that fences one opens with the sentence that says
+    what the markers mean (`UNTRUSTED_NOTE`), counted in the budget."""
     lines: list[str] = []
     used = 0
+    noted = False
     for d in demos:
         if not d.label:
             continue
         entry = f"Input: {d.text.strip()}\nLabel: {d.label}"
-        if used + len(entry) > max_chars and lines:
+        lead = 0
+        if d.source_class:
+            entry = fence_data("example", entry, new_nonce(entry))
+            lead = 0 if noted else len(UNTRUSTED_NOTE) + 2
+        if used + lead + len(entry) > max_chars and lines:
             break
         lines.append(entry)
-        used += len(entry) + 2
-    return "\n\n".join(lines)
+        used += lead + len(entry) + 2
+        noted = noted or bool(lead)
+    return "\n\n".join([UNTRUSTED_NOTE, *lines] if noted else lines)

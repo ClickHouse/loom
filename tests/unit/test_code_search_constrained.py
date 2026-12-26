@@ -136,7 +136,7 @@ class _StubCH:
         self.one: dict[str, Any] | None = {"n": 7}
 
     async def query_all(
-        self, sql: str, params: dict[str, Any] | None = None
+        self, sql: str, params: dict[str, Any] | None = None, **_: Any
     ) -> list[dict[str, Any]]:
         self.calls.append((sql, params or {}))
         return []

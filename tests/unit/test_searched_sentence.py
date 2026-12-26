@@ -106,6 +106,23 @@ async def test_only_the_caller_reads_that_their_notes_were_not_searched(
     )
 
 
+async def test_notes_an_entity_type_left_unread_are_named_to_the_team_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The caller's home holds no such type, so their notes were not searched: their
+    `type_check` names the home. Fails when the caller's sentence says the notes were
+    searched, or the team's sentence differs from that of a search that read them."""
+
+    async def asks(org: str, team: str) -> bool:
+        return True
+
+    monkeypatch.setattr(private_notes, "searched", asks)
+    told = await searched.told("memory.search", "o", "ns", ["ns"], notes="untyped")
+    read = await searched.told("memory.search", "o", "ns", ["ns"], notes="read")
+    assert told.own == "Nothing found. Searched: ns, nothing else."
+    assert told.team == read.team == read.own
+
+
 def _documents(*namespaces: str, repo: str = "", dropped: bool = False) -> Any:
     """The knowledge scope of a plan: documents of `namespaces`, and of `repo` when named,
     whose scope did not resolve when `dropped`."""

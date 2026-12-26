@@ -81,6 +81,29 @@ async def test_bounded_gather_starts_nothing_after_the_first_failure(
 
 
 @pytest.mark.asyncio
+async def test_bounded_gather_starts_no_sibling_after_a_failure_in_the_first_step() -> None:
+    """Fails when a failure in an awaitable's first step lets its siblings start, though
+    the limit leaves each a slot: their tasks run their first steps after the failure,
+    and their work would begin only to be cancelled. They are closed, not left to warn
+    that they were never awaited."""
+    started: list[str] = []
+
+    async def fails() -> None:
+        started.append("fails")
+        raise ValueError("first")
+
+    async def slow(name: str) -> None:
+        started.append(name)
+        await asyncio.sleep(60)
+
+    siblings = [slow("second"), slow("third")]
+    with pytest.raises(ValueError, match="first"):
+        await bounded_gather(4, [fails(), *siblings])
+    assert started == ["fails"]
+    assert [inspect.getcoroutinestate(aw) for aw in siblings] == [inspect.CORO_CLOSED] * 2
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("turns", [1, 2], ids=["before the tasks run", "while two wait"])
 @pytest.mark.parametrize("return_exceptions", [False, True])
 async def test_a_cancelled_bounded_gather_closes_every_coroutine_it_never_started(

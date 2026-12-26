@@ -23,14 +23,14 @@ from dataclasses import dataclass, field
 from server.core.ch_errors import store_wide
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError
-from server.knowledge.app import anchoring, copy_rewrite, source_profile
+from server.knowledge.app import anchoring, copy_rewrite, dependency_checks, source_profile
 from server.knowledge.app.item_links_write import (
     defer_links,
     read_turn_maps,
     sync_wrote,
     written_by_source,
 )
-from server.knowledge.domain import convert, hidden_text, machine_blocks
+from server.knowledge.domain import convert, failures, hidden_text, machine_blocks
 from server.knowledge.domain import source_profile as profiles
 from server.knowledge.domain.discussion import TurnMap
 from server.knowledge.domain.hidden_text import HiddenMarks
@@ -51,10 +51,11 @@ class Restrips:
     the stripped text, else the write path's refusal or a program's own error's type;
     the copies whose write failed as a later try may pass (`copy_rewrite.passes_later`),
     by that reason, which the turn does not derive and whose records read `pending` for a
-    later turn to strip them; and the copies left as they are: a person's write, one
-    stripped under the profile's rules already, one only a fetch makes whole, or one
-    whose stored text the rules leave whole. A copy any of them names is not tried again
-    in the turn. `texts_read` counts the stored rows read with their text."""
+    later turn to strip them, set aside for FAILED_RETRY_S when the failure was their
+    own; and the copies left as they are: a person's write, one stripped under the
+    profile's rules already, one only a fetch makes whole, or one whose stored text the
+    rules leave whole. A copy any of them names is not tried again in the turn.
+    `texts_read` counts the stored rows read with their text."""
 
     written: set[str] = field(default_factory=set)
     kept: dict[str, str] = field(default_factory=dict)
@@ -118,17 +119,21 @@ async def restrip(
     its deadline) joins `tried.later`, with the reason, and is counted deferred with its
     record marked `pending` once the call's writes ran (`item_links_write.defer_links`),
     logged once a call: the caller does not derive it, and the sync's catch-up of any
-    source kind strips it at a later turn. One whose stripped text the write refuses (a
-    required regression suite holds it, the write path refuses it), or that a program's
-    own error fails, which the pass records as failed, joins `tried.kept`, with the
-    reason: it keeps its stored text, which the caller derives with the rest, so its
-    record reads as derived and no later turn strips it again before it changes. A
-    failure of the store (`ch_errors.store_wide`) raises. A copy it leaves as it is
-    joins `tried.unchanged`; one only a fetch makes whole (`needs_refetch`) is the
-    caller's to count. One read of the copies' metadata, and of the text of the ones due
-    and the turn maps of the discussions among those it strips again; none while the
-    profile strips nothing. A write raced by another leaves its copy to the caller. A
-    stopped pass or a lost lease writes no further copy (`PassStopped`)."""
+    source kind strips it at a later turn. Its failure is charged to it, as a background
+    pass charges one, unless the dependency it names is confirmed down (`_charged`): a
+    charged copy's record counts it failed alone, so the catch-up leaves it for
+    FAILED_RETRY_S rather than strip it again at every turn. One whose stripped text the
+    write refuses (a required regression suite holds it, the write path refuses it), or
+    that a program's own error fails, which the pass records as failed, joins
+    `tried.kept`, with the reason: it keeps its stored text, which the caller derives
+    with the rest, so its record reads as derived and no later turn strips it again
+    before it changes. A failure of the store (`ch_errors.store_wide`) raises. A copy it
+    leaves as it is joins `tried.unchanged`; one only a fetch makes whole
+    (`needs_refetch`) is the caller's to count. One read of the copies' metadata, and of
+    the text of the ones due and the turn maps of the discussions among those it strips
+    again; none while the profile strips nothing. A write raced by another leaves its
+    copy to the caller. A stopped pass or a lost lease writes no further copy
+    (`PassStopped`)."""
     strip = source_profile.strip_of(stored, source=src.source_id)
     uris = [u for u in uris if u not in tried]
     if not uris or strip is None:
@@ -170,7 +175,7 @@ async def restrip(
         else:
             changed.append((r, c))
     maps = await read_turn_maps(src.org, [r for r, _ in changed])
-    later: list[DocumentRow] = []
+    later: list[tuple[DocumentRow, BaseException]] = []
     for row, cut in changed:
         pass_context.check_stop()
         turn_map = maps.get((namespace, row.source_uri, row.revision))
@@ -182,7 +187,7 @@ async def restrip(
             reason = copy_rewrite.refusal(e)
             if copy_rewrite.passes_later(e):
                 tried.later[row.source_uri] = reason
-                later.append(row)
+                later.append((row, e))
                 continue
             own = not isinstance(e, LoomServerError)  # a program's own error, not a refusal
             if own:
@@ -195,15 +200,41 @@ async def restrip(
             if landed:
                 tried.written.add(row.source_uri)
     if later:
-        if not mirror_synced(src):
-            why = ", ".join(sorted({tried.later[r.source_uri] for r in later}))
-            log.warning(
-                "copies of source %s left to strip again at a later turn: %d (%s)",
-                src.source_id,
-                len(later),
-                why,
-            )
-        await defer_links(src.org, namespace, later)
+        await _defer(src, namespace, later, tried)
+
+
+async def _defer(
+    src: KnowledgeSource,
+    namespace: str,
+    later: Sequence[tuple[DocumentRow, BaseException]],
+    tried: Restrips,
+) -> None:
+    """Log the copies `later` a later turn strips again, once by their reasons, and mark
+    their records `pending` (`defer_links`), each whose failure is its own (`_charged`)
+    counted failed alone."""
+    if not mirror_synced(src):
+        why = ", ".join(sorted({tried.later[r.source_uri] for r, _ in later}))
+        log.warning(
+            "copies of source %s left to strip again at a later turn: %d (%s)",
+            src.source_id,
+            len(later),
+            why,
+        )
+    charged = await _charged(src, later)
+    await defer_links(src.org, namespace, [r for r, _ in later], charged=charged)
+
+
+async def _charged(
+    src: KnowledgeSource, later: Sequence[tuple[DocumentRow, BaseException]]
+) -> set[str]:
+    """The addresses of the copies in `later` whose failure is their own, as a background
+    pass charges it: one that names no dependency, or names one that answers now, each
+    dependency asked once (`dependency_checks.down`). An extractor failure is charged: a
+    re-strip asks no extractor service."""
+    named = {r.source_uri: failures.dependency_of(e) for r, e in later}
+    asked = {d for d in named.values() if d is not None and d != "extractor"}
+    down = {d for d in sorted(asked) if await dependency_checks.down(d, src=src)}
+    return {uri for uri, d in named.items() if d not in down}
 
 
 async def _rewrite(row: DocumentRow, cut: _Cut, digest: str, turn_map: TurnMap | None) -> bool:

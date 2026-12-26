@@ -50,6 +50,7 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, LoomServerError, ValidationError
 from server.core.hashing import served_content_sha256
+from server.core.ifc import copied_class
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, row_in_read_scope
 from server.memory.api.models_crud import MemorySetInput
@@ -201,6 +202,7 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
         char_limit=source.char_limit,
         sensitivity=str(getattr(source, "sensitivity", "") or ""),  # type: ignore[arg-type]
         classify=False,
+        wait_for_verdict=True,  # the move reads whether the row merged, and into which
     )
 
 
@@ -455,6 +457,7 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
             if source.sensitivity == "high"
             else _value_text(set_input.value)[:_PREVIEW_CHARS],
             sensitivity=source.sensitivity,
+            source_class=copied_class(_prov.fenced_class(str(source.source_class or ""))),
         )
     if _carries_state(source):
         # The destination writes reserved tags, which wait until no build that drops them
@@ -485,7 +488,7 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         # holds at the new key, which belong to that row's claim.
         with (
             org_quota.retiring(0 if input.keep_redirect else 1),
-            review_policy.replacing(),
+            review_policy.require_publication(),
             _conflicts.renaming(source.memory_key),
             state_writer(RESERVED),
             # A moved hypothesis keeps the status it carries.

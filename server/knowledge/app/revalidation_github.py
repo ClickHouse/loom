@@ -10,12 +10,13 @@ turn composes it, and written again only when its composed text changed
 still matches. Its commits past the detail's own page are read only for one written
 (`github_issues.pull_commits`), so a check that writes nothing asks no commit page; the
 facts its links come from are stored with its text or at its next listing. A pull
-request GitHub answers missing for is reported gone; one of a repository whose item no
-longer sets `pulls`, or of an installation that no longer reads pull requests, is
-skipped, as the turn leaves it, and so is one whose read fails otherwise: a repository
-GitHub no longer answers for, or a page that fails with a server error or no answer,
-which the revalidator asks once (`page_step.ONCE`). A source none of whose items sets
-`pulls` runs no pass.
+request GitHub answers missing for is reported gone. One of a repository whose item no
+longer sets `pulls`, of one the turn left in a status other than `ok` (withdrawn from the
+installation, say), or of an installation that no longer reads pull requests is skipped,
+as the turn leaves it, so the pass reads nothing past what its turn reads; so is one whose
+read fails otherwise: a repository GitHub no longer answers for, or a page that fails with
+a server error or no answer, which the revalidator asks once (`page_step.ONCE`). A source
+none of whose items sets `pulls` runs no pass.
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ from server.knowledge.app.revalidation import (
     RevalidationCopy,
     RevalidationRun,
 )
-from server.knowledge.app.source_sync_github import write_pull
+from server.knowledge.app.source_sync_github import REPOSITORIES, write_pull
 from server.knowledge.domain.discussion import DOCUMENT_MAX_BYTES
 from server.knowledge.domain.kinds import github, github_pulls
 from server.knowledge.domain.sources import KnowledgeSource
@@ -57,12 +58,13 @@ class GithubChanges:
         result = RevalidateResult()
         # The pass follows only a turn that ended ok, which opened the installation.
         inst = run.turn.upstream
-        if not isinstance(inst, github_issues.Installation):
-            raise TypeError("the github turn handed over no installation")
+        assert isinstance(inst, github_issues.Installation)
         if not github.pulls_readable(inst.permissions):
             result.skipped = len(copies)
             return result
         items = github.repositories_of(src)
+        states = run.turn.kind_state.get(REPOSITORIES) or {}
+        readable = {k for k, state in states.items() if state.get("status") == "ok"}
         for copy in copies:
             if run.cut_by():
                 result.stopped = "deadline"
@@ -71,7 +73,7 @@ class GithubChanges:
             assert found is not None  # `selects` takes a pull request's address alone
             key = f"{found['owner']}/{found['repo']}"
             item = items.get(key)
-            if item is None or not github.takes_pulls(item):
+            if item is None or not github.takes_pulls(item) or key not in readable:
                 result.skipped += 1
                 continue
             number = int(found["number"])

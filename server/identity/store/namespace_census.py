@@ -11,6 +11,7 @@ from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch_names, pg_mirrors, pg_registry
 from server.core.cell_ch import LOG_TABLES, databases
+from server.core.ch import decision_reads
 from server.core.ch_errors import UNKNOWN_TABLE_CODE, error_code
 from server.core.grant_sql import LIVE_GRANT
 from server.core.repo_base import _CHClient, _default_client
@@ -89,11 +90,11 @@ _ERASURE_SCOPE = (
     " JSONExtract(scope_value, 'namespaces', 'Array(String)')), {ns:String}))"
     " OR (scope_type = 'session' AND JSONExtractString(scope_value, 'namespace') = {ns:String}))"
 )
-# Tables outside the erasure census whose live rows a later owner of the name would
+# Tables outside `census.namespace_tables` whose live rows a later owner of the name would
 # inherit (a grant, an outside target, a source, a mirror, a tree node, an identity
-# link, an open erasure), each with the condition that makes its row live. Every other
-# table keyed by namespace is counted by the census or exempt with a reason
-# (tests/unit/test_in_use_coverage.py).
+# link, an open erasure, a measurement task), each with the condition that makes its row
+# live. Every other table keyed by namespace is counted by the census or exempt with a
+# reason (tests/unit/test_in_use_coverage.py).
 STATE_TABLES: dict[str, str] = {
     "loom.namespace_grants": f"FINAL WHERE {_AT} AND {LIVE_GRANT}",
     "loom.memory_webhooks": f"FINAL WHERE {_AT} AND is_deleted = 0",
@@ -106,6 +107,12 @@ STATE_TABLES: dict[str, str] = {
     # A mirror outlives a deleted name until a namespace erasure: a new owner of the name
     # would inherit its mirrored documents.
     "loom.knowledge_mirrors": f"FINAL WHERE {_AT} AND NOT deleted",
+    # A composite read outlives a deleted name until a namespace erasure: a new owner of
+    # the name would take over each version not removed. An approved one serves its card
+    # to the name's readers, a pending one is listed to the next admin
+    # (`include_pending`), and a superseded one can be approved again by its digest,
+    # which the audit log keeps.
+    "loom.knowledge_composites": f"FINAL WHERE {_AT} AND state != 'removed'",
     "loom.code_repos": f"FINAL WHERE {_AT} AND active",
     # A repository's audience grants outlive its retirement until the erasure purges
     # them: a repository registered again under the name would be served to their groups
@@ -114,6 +121,11 @@ STATE_TABLES: dict[str, str] = {
     "loom.qa_sources": "FINAL WHERE org = {org:String} AND active"
     " AND JSONHas(namespaces_json, {ns:String})",
     "loom.collections": f"FINAL WHERE {_AT} AND NOT deleted",
+    # A deployment decision stratum's rows, which the census counts by the task's
+    # namespace or an item's (`STRATA_NS_EQ`). A later owner of the name would read the
+    # latest task back, its rule, drawer and report, and be refused a draw while it is
+    # open; every read takes a task's rows until their TTL drops them, so any row counts.
+    "loom.decision_strata": f"WHERE {_AT}",
     # sso_links, sql_access and erasure_requests are not sorted by the name. Each lists
     # the keys that ever had a row of the name, from a projection sorted by it (migration
     # 187), then reads those keys' newest versions through the table's own key. The
@@ -186,7 +198,8 @@ async def in_use(
         for table in tables
         if table not in pg_answered
     ]
-    with pg_mirrors.reading(pg_mirrors.orgs([org])):
+    # A decision statement: its answer decides whether a new owner may claim the name.
+    with pg_mirrors.reading(pg_mirrors.orgs([org])), decision_reads():
         row = await ch.query_one(
             f"SELECT 1 AS in_use FROM ({' UNION ALL '.join(branches)}) LIMIT 1",
             params={"org": org, "ns": namespace},
@@ -218,15 +231,17 @@ async def org_in_use(org: str, *, ch: _CHClient | None = None) -> bool:
     rows are what say it is taken. Two statements: the listing, then one probe whose
     branches each stop at one row; both again once if a listed table is gone by the probe."""
     ch = ch or _default_client()
-    try:
-        return await _org_probe(org, ch)
-    except DatabaseError as e:
-        # A table dropped between the listing and the probe, such as a table rebuild's
-        # twin, which holds only copies of a listed table's rows. An operator rebuild run
-        # drops one twin, so one retry covers it. List again.
-        if error_code(e) != UNKNOWN_TABLE_CODE:
-            raise
-        return await _org_probe(org, ch)
+    # Decision statements: their answer decides whether a new owner may claim the org.
+    with decision_reads():
+        try:
+            return await _org_probe(org, ch)
+        except DatabaseError as e:
+            # A table dropped between the listing and the probe, such as a table rebuild's
+            # twin, which holds only copies of a listed table's rows. An operator rebuild
+            # run drops one twin, so one retry covers it. List again.
+            if error_code(e) != UNKNOWN_TABLE_CODE:
+                raise
+            return await _org_probe(org, ch)
 
 
 async def _org_probe(org: str, ch: _CHClient) -> bool:
@@ -274,5 +289,7 @@ async def bench_gc_candidates(
     ) as registry:
         source = await registry.source(params)
         sql = BENCH_GC_CANDIDATES_SQL.replace("loom.namespaces FINAL", source)
-        rows = await ch.query_all(sql, params)
+        # A decision statement: the worker erases the names it answers without a recheck.
+        with decision_reads():
+            rows = await ch.query_all(sql, params)
     return [BenchGcCandidate.from_row(r) for r in rows]

@@ -14,20 +14,25 @@ KNOWLEDGE_SOURCE_LIVE = "knowledge.source.live"
 def test_the_ops_that_retain_no_payload() -> None:
     from server.operations.registry import retains_no_payload
 
-    # A worker subject's claim answers a bearer secret of one turn, and its upload
-    # carries a document's text; a worker account's listing answers ids and titles of a
-    # private source; an instance transfer's parts carry whole orgs' rows; an org's
-    # create, and an update that reissues it, answer its owner claim, a secret; an org's
-    # sign-in connection is set with its client secret; an org's SCIM token is answered
-    # once; an access explanation's arguments name a person's address and an item; a live
-    # query answers an upstream system's rows, read under the caller's access now.
+    # A worker subject's claim answers a bearer secret of one turn, its uploads carry
+    # documents' text, and a page of its identity turn carries people's names and
+    # addresses; a worker account's listing answers ids and titles of a private source;
+    # an instance transfer's parts carry whole orgs' rows, and an absorb is sent the
+    # source's passwords and root secret; an org's create, and an update that reissues
+    # it, answer its owner claim, a secret; an org's sign-in connection is set with its
+    # client secret; an org's SCIM token is answered once; an access explanation's
+    # arguments name a person's address and an item; a live query answers an upstream
+    # system's rows, read under the caller's access now.
     assert {op.name for op in ALL_OPERATIONS if op.retains_no_payload} == {
         KNOWLEDGE_SOURCE_LIVE,
         "knowledge.source.worker_resources",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.put",
+        "knowledge.source.worker.put_batch",
+        "knowledge.source.worker.put_identities",
         "instance.bundle.put_part",
         "instance.bundle.get_part",
+        "instance.absorb",
         "org.create",
         "org.update",
         "org.scim.issue",
@@ -197,6 +202,32 @@ def test_direct_live_call_still_refuses_a_narrow_protected_context(monkeypatch) 
     monkeypatch.setattr(protected, "current_auth", lambda: narrow)
     with pytest.raises(WorkerReadRefused, match="^denied$"):
         protected._require_context("test-org", narrow)
+
+
+@pytest.mark.parametrize("declared", [False, True])
+def test_direct_live_call_reads_the_declaration_its_transport_carries(
+    monkeypatch, declared: bool
+) -> None:
+    """Fails when `knowledge.source.live` reads a worker for a client that did not declare
+    session protection: the check reads the request's own declaration, not a stand-in."""
+    from server.auth.jwt import AuthInfo
+    from server.auth.session_protection import request_declaration
+    from server.knowledge.app import mcp_worker_protected as protected
+    from server.knowledge.app.mcp_worker_read import WorkerReadRefused
+
+    auth = AuthInfo(
+        subject="alice", org="test-org", namespaces=("docs",), roles=(), is_service_account=False
+    )
+    monkeypatch.setattr(type(protected.settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(protected.settings, "knowledge_mirrored_sources_enabled", True)
+    monkeypatch.setattr(protected, "current_auth", lambda: auth)
+    headers = [(b"x-loom-session-protection", b"v1")] if declared else []
+    with request_declaration({"headers": headers}):
+        if declared:
+            protected._require_context("test-org", auth)
+        else:
+            with pytest.raises(WorkerReadRefused, match="^denied$"):
+                protected._require_context("test-org", auth)
 
 
 @pytest.mark.parametrize(

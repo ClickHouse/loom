@@ -30,6 +30,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
+from server.core import ch as clickhouse
 from server.core import label_scope
 from server.core.ch_names import split_table
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -58,6 +59,29 @@ async def insert_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = None
         "loom.skills",
         rows,
         settings={"async_insert": 0, "wait_for_async_insert": 1},
+    )
+
+
+async def approvals(
+    org: str, namespace: str, name: str, revision: int, sha: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """One approval per person, with administrator approvals first."""
+    ch = ch or _default_client()
+    with clickhouse.decision_reads():
+        rows: list[dict[str, Any]] = await ch.query_all(
+            "SELECT actor, admin, at FROM loom.skill_reviews "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND name = {name:String} "
+            "AND revision = {rev:UInt32} AND content_sha256 = {sha:String} "
+            "ORDER BY admin DESC, at, actor LIMIT 1 BY actor LIMIT 100",
+            params={"org": org, "ns": namespace, "name": name, "rev": revision, "sha": sha},
+        )
+    return rows
+
+
+async def insert_approval(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
+    ch = ch or _default_client()
+    await ch.insert(
+        "loom.skill_reviews", [row], settings={"async_insert": 0, "wait_for_async_insert": 1}
     )
 
 

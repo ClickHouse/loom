@@ -269,6 +269,7 @@ async def _rewrite_target(
                 d.row.title,
                 turn_ids=m.turn_ids,
                 participants=m.participants,
+                unfurled=d.unfurled,
             )
             metadata, tags = kinds.author_kept(json_object(d.row.metadata), d.row.tags, r.turn_map)
             w = await speaker_documents.store_rewrite(

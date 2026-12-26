@@ -104,12 +104,42 @@ def test_memory_stack_records_its_stored_rows() -> None:
     assert keys == [("n", "pin1"), ("n", "r1"), ("proj-a", "deploy")]
 
 
+def _query_out(search: Any) -> Any:
+    """search.query's answer over `search`, its section's models kept beside the dumped
+    rows as the handler keeps them (`_memory_hits`, `_private_hits`)."""
+    from server.memory.api.models_loom_search import SearchOutput
+
+    out = SearchOutput.model_validate(
+        {"memory": search.model_dump(mode="json"), "coverage": SEARCHED}
+    )
+    out._memory_hits = list(search.results)
+    out._private_hits = list(getattr(search, "private_results", None) or [])
+    return out
+
+
 def test_search_query_records_the_memory_hits_it_kept() -> None:
+    """Each kept row is keyed by its hit, whose stored namespace a dumped row has lost: a
+    labelled row by its target's derived shadow. A hit past the section's rows, and one
+    with no key, record nothing."""
     inp = SimpleNamespace(namespace="n")
-    kept = SimpleNamespace(memory={"results": [{"memory_key": "a", "namespace": "n"}, {"x": 1}]})
-    assert served_reads.search_query_keys(inp, kept) == [("n", "a")]
+    labelled = SimpleNamespace(memory_key="s", namespace="n", _row_namespace="n~derived")
+    kept = SimpleNamespace(
+        memory={
+            "results": [{"memory_key": "a"}, {"x": 1}, {"memory_key": "s"}],
+            "private_results": [{"memory_key": "note"}],
+        },
+        _memory_hits=[_hit("a"), _hit(""), labelled, _hit("dropped")],
+        _private_hits=[_hit("note")],
+    )
+    assert served_reads.search_query_keys(inp, kept) == [
+        ("n", "a"),
+        ("n~derived", "s"),
+        ("n", "note"),
+    ]
     credited = SimpleNamespace(
-        memory={"reinforcement": "credited", "results": [{"memory_key": "a"}]}
+        memory={"reinforcement": "credited", "results": [{"memory_key": "a"}]},
+        _memory_hits=[_hit("a")],
+        _private_hits=[],
     )
     assert served_reads.search_query_keys(inp, credited) == [("n", "a")]
 
@@ -165,7 +195,7 @@ def _answers() -> dict[str, tuple[Any, Any]]:
     from server.memory.api.models_context import ContextPackInput, ContextPackOutput
     from server.memory.api.models_for_file import MemoryForFileInput, MemoryForFileOutput
     from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput
-    from server.memory.api.models_loom_search import SearchInput, SearchOutput
+    from server.memory.api.models_loom_search import SearchInput
     from server.memory.api.models_procedure import ProcedureMatchInput, ProcedureMatchOutput
     from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 
@@ -204,12 +234,7 @@ def _answers() -> dict[str, tuple[Any, Any]]:
     ident = {"org": "o", "namespace": "n", "agent": "codex"}
     return {
         "memory.search": (MemorySearchInput(**ident, query="q"), search),
-        "search.query": (
-            SearchInput(**ident, query="q"),
-            SearchOutput.model_validate(
-                {"memory": search.model_dump(mode="json"), "coverage": SEARCHED}
-            ),
-        ),
+        "search.query": (SearchInput(**ident, query="q"), _query_out(search)),
         "context.pack": (ContextPackInput(**ident, query="q"), pack),
         "memory.stack": (MemoryStackInput(**ident), stack),
         "memory.ask": (
@@ -424,7 +449,7 @@ def test_each_extractor_reads_its_ops_real_models() -> None:
     """A renamed field would make `records_served` log and record nothing, with every
     stand-in test green; these run the extractors on the models the ops answer with."""
     from server.memory.api.models_ask import MemoryAskInput, MemoryAskOutput
-    from server.memory.api.models_loom_search import SearchInput, SearchOutput
+    from server.memory.api.models_loom_search import SearchInput
     from server.memory.api.models_procedure import ProcedureMatchInput, ProcedureMatchOutput
     from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 
@@ -479,9 +504,7 @@ def test_each_extractor_reads_its_ops_real_models() -> None:
     assert served_reads.stack_keys(stack_in, stack_out) == [("n", "pin")]
 
     query_in = SearchInput(org="o", namespace="n", query="q")
-    query_out = SearchOutput.model_validate(
-        {"memory": search_out.model_dump(mode="json"), "coverage": SEARCHED}
-    )
+    query_out = _query_out(search_out)
     assert served_reads.search_query_keys(query_in, query_out) == [
         ("n", "a"),
         ("m", "b"),

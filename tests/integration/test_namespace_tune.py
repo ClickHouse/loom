@@ -11,17 +11,20 @@ were. A token narrowed to one user and a token for another namespace are refused
 namespace.tune_apply then applies the drafts a person selected, by id: the guide and the
 category are written once, a repeat changes nothing, a write to the namespace between the
 preview and the apply leaves the guide draft applicable, the answer's undo puts the guide
-back, no stored memory or document is rewritten, and two parallel applies of one plan
-write each draft once.
+back and its category undo removes the category, no stored memory or document is
+rewritten, and two parallel applies of one plan write each draft once.
 
 A relation three rows state through memory.bulk_set drafts a relation verb under the name
 facts.list serves for it; the draft's reject, sent as written, keeps the next tune from
-drafting it again.
+drafting it again. Once another admin registers the drafted name, the draft's accept and
+its reject are each refused and the entry stays as that admin stored it; on a name nothing
+is stored of the accept lands once and its repeat writes nothing.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import sys
 import uuid
@@ -204,6 +207,110 @@ async def test_a_stated_relation_drafts_its_verb_and_the_reject_stops_the_next_d
         assert await verb_drafts() == []
 
 
+class _Admins:
+    """One fresh namespace of ORG with two admins, and the calls the refused-draft test
+    makes as either."""
+
+    def __init__(self, c: httpx.AsyncClient, mint_test_token: Any) -> None:
+        self.c = c
+        self.base = {"org": ORG, "namespace": f"tv-{uuid.uuid4().hex[:6]}"}
+        self.tokens = {
+            subject: mint_test_token(
+                org=ORG, namespaces=[self.base["namespace"]], roles=["admin"], subject=subject
+            )
+            for subject in ("tune-reader", "tune-other")
+        }
+
+    async def send(
+        self, op: str, body: dict[str, Any], subject: str = "tune-reader"
+    ) -> httpx.Response:
+        """The op's answer; a call the namespace's rate limit refuses is sent again."""
+        return await past_rate_limit(
+            lambda: self.c.post(
+                f"/v1/{op}",
+                json={**self.base, **body},
+                headers={"Authorization": f"Bearer {self.tokens[subject]}"},
+            )
+        )
+
+    async def post(
+        self, op: str, body: dict[str, Any], subject: str = "tune-reader"
+    ) -> dict[str, Any]:
+        r = await self.send(op, body, subject)
+        assert r.status_code == 200, (op, r.text[:400])
+        return r.json()
+
+    async def verb_draft(self) -> dict[str, Any]:
+        """The draft of the relation verb three rows written here state."""
+        entries = [
+            {
+                "memory_key": f"ownership/service-{n}",
+                "value": f"Team {n} maintains service {n}.",
+                "memory_type": "semantic",
+                "relations": [[f"team-{n}", "maintains", f"service-{n}"]],
+            }
+            for n in range(3)
+        ]
+        await self.post("memory.bulk_set", {"agent": "importer", "entries": entries})
+
+        async def drafted() -> list[dict[str, Any]]:
+            tuned = await self.post("namespace.tune", {"min_rows": 3})
+            return [p for p in tuned["proposals"] if p["target"] == "namespace.ontology"]
+
+        (draft,) = await eventually(
+            drafted, max_wait=30, interval=0.2, description="the relation verb draft"
+        )
+        return draft
+
+    async def stored(self) -> list[dict[str, Any]]:
+        """The entries the namespace stores, at every status."""
+        listed = await self.post("namespace.list_ontology", {"status": None, "origin": "namespace"})
+        return listed["entries"]
+
+
+@pytest.mark.asyncio
+async def test_an_ontology_draft_is_refused_once_the_name_is_stored(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """Fails when an accept or a reject sent from drafts read earlier stores over the entry
+    another admin registered since."""
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        ns = _Admins(c, mint_test_token)
+        draft = await ns.verb_draft()
+        accept, reject = draft["apply"]["args"], draft["reject"]["args"]
+        assert accept["if_match_sha256"] == reject["if_match_sha256"] == "absent"
+        described = "Who keeps a service running."
+        theirs = {"kind": accept["kind"], "name": accept["name"], "status": "pending"}
+        registered = await ns.post(
+            "namespace.register_ontology", {**theirs, "description": described}, "tune-other"
+        )
+        assert registered["written"] is True
+
+        for write in (accept, reject):
+            r = await ns.send(draft["apply"]["op"], write)
+            assert r.status_code == 409, r.text[:400]
+            detail = r.json()["detail"]
+            assert (detail["code"], detail["reason"]) == (
+                "PRECONDITION_FAILED",
+                "ontology_entry_moved",
+            )
+            assert detail["changed_by"].endswith("tune-other") and detail["changed_at"], detail
+        (entry,) = await ns.stored()
+        assert (entry["name"], entry["status"], entry["description"]) == (
+            accept["name"],
+            "pending",
+            described,
+        )
+
+        # A name nothing is stored of: the accept lands, and its repeat writes nothing.
+        bare = _Admins(c, mint_test_token)
+        accept = (await bare.verb_draft())["apply"]["args"]
+        assert (await bare.post("namespace.register_ontology", accept))["written"] is True
+        assert (await bare.post("namespace.register_ontology", accept))["written"] is False
+        (entry,) = await bare.stored()
+        assert (entry["name"], entry["status"]) == (accept["name"], "accepted")
+
+
 @pytest.mark.asyncio
 async def test_a_narrowed_or_foreign_token_cannot_tune(
     control_plane_url: str, mint_test_token: Any
@@ -336,7 +443,9 @@ async def test_selected_drafts_apply_and_a_repeat_changes_nothing(
         assert (out["applied"], out["not_proposed"], out["failed"]) == (2, 0, 0)
         applied_category, applied_guide = out["results"]
         assert (applied_category["revision"], applied_category["undo"]) == (None, None)
-        assert applied_category["detail"].startswith("Corrected by registering the category again")
+        assert applied_category["detail"].startswith("Undone by removing the category")
+        assert applied_category["undo_category"]["op"] == "namespace.remove_category"
+        assert applied_guide["undo_category"] is None
         assert applied_guide["revision"] == 1
         assert applied_guide["undo"] == {
             "op": "namespace.guide_set",
@@ -449,6 +558,72 @@ async def test_an_applied_guide_draft_is_undone_by_the_write_its_answer_points_a
         )
         assert undone["written"]
         assert (await bare.post("namespace.guide_get"))["found"] is False
+
+
+@pytest.mark.asyncio
+async def test_a_partly_applied_plan_is_undone_draft_by_draft(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any
+) -> None:
+    """A guide draft and two category drafts, one of whose names another call registers
+    before the apply. Each of the two drafts applied answers the write that takes it
+    back, and those two writes leave the guide at its earlier text and the list with the
+    other call's category alone. Fails when an applied category draft answers no removal,
+    when the removal takes the category the other call registered, or when an apply or an
+    undo rewrites a memory row."""
+    org = unique_org("tune-undo")
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        ns = _Namespace(c, mint_test_token, org)
+        written = "# Notes\n\nWritten by hand: one row per invoice.\n"
+        first = await ns.post("namespace.guide_set", {"content": written, "expected_revision": 0})
+        assert first["written"] and first["revision"] == 1
+        await ns.write_rows("billing", 6)
+        await ns.write_rows("alerts", 6, tag="alerts")
+        proposals = (await ns.post("namespace.tune", {"sample_limit": 1}))["proposals"]
+        guide = next(p for p in proposals if p["target"] == "namespace.guide")
+        category = {p["proposed"]: p for p in proposals if p["target"] == "namespace.category"}
+        assert sorted(category) == ["alerts", "billing"]
+        before = memory_rows(ch_client, org)
+        assert len(before) == 12
+
+        # Another call registers one of the two names after the drafts were read.
+        theirs = {"name": "alerts", "description": "Pages and their follow-up."}
+        assert (await ns.post("namespace.register_category", theirs))["written"] is True
+
+        selected = _selected(guide, category["billing"], category["alerts"])
+        out = await ns.post("namespace.tune_apply", {"proposals": selected})
+        assert _statuses(out) == ["applied", "applied", "not_proposed"], out
+        applied_guide, applied_category, not_proposed = out["results"]
+        assert applied_guide["undo_category"] is None and not_proposed["undo_category"] is None
+        assert applied_category["undo"] is None and not_proposed["undo"] is None
+        registered = category["billing"]["apply"]["args"]["description"]
+        removal = applied_category["undo_category"]
+        assert removal == {
+            "op": "namespace.remove_category",
+            "if_match_sha256": hashlib.sha256(registered.encode()).hexdigest(),
+        }
+        listed = (await ns.post("namespace.list_categories"))["categories"]
+        assert sorted(x["name"] for x in listed) == ["alerts", "billing"]
+
+        undo = applied_guide["undo"]
+        earlier = await ns.post("namespace.guide_get", {"revision": undo["restore_revision"]})
+        undone = await ns.post(
+            undo["op"],
+            {"content": earlier["content"], "expected_revision": undo["expected_revision"]},
+        )
+        assert undone["written"]
+        removed = await ns.post(
+            removal["op"],
+            {
+                "name": category["billing"]["proposed"],
+                "if_match_sha256": removal["if_match_sha256"],
+            },
+        )
+        assert removed["removed"] is True
+
+        assert (await ns.post("namespace.guide_get"))["content"] == written
+        (kept,) = (await ns.post("namespace.list_categories"))["categories"]
+        assert (kept["name"], kept["description"]) == (theirs["name"], theirs["description"])
+        assert memory_rows(ch_client, org) == before
 
 
 @pytest.mark.asyncio

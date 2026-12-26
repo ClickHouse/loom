@@ -1,5 +1,6 @@
 """Every ClickHouse table the erasure census knows as holding content is labelled, a
-dependent of a labelled table, a labelled history, or listed in
+dependent of a labelled table, a labelled history, a derived table (`DERIVED_TABLES`,
+held to its rule by `test_derived_tables.py`), or listed in
 `label_scope.UNLABELLED_TABLES` with its reason, and every labelled table's columns are in
 `schemas/schema.sql` (docs/architecture/labels.md). A table added to the census fails here
 until it is classified, and a table that carries removals until the rollback note of
@@ -27,6 +28,7 @@ _LISTS = {
     "LABELLED_TABLES": frozenset(label_scope.LABELLED_TABLES),
     "DEPENDENT_TABLES": frozenset(label_scope.DEPENDENT_TABLES),
     "LABELLED_HISTORY": frozenset(label_scope.LABELLED_HISTORY),
+    "DERIVED_TABLES": frozenset(label_scope.DERIVED_TABLES),
     "UNLABELLED_TABLES": frozenset(label_scope.UNLABELLED_TABLES),
 }
 
@@ -49,7 +51,9 @@ def _short(table: str) -> str:
 
 def test_every_content_table_is_classified() -> None:
     missing = _unclassified(_content_tables())
-    assert not missing, f"add to label_scope (labelled, dependent or unlabelled): {missing}"
+    assert not missing, (
+        f"add to label_scope (labelled, dependent, derived or unlabelled): {missing}"
+    )
 
 
 def test_a_new_content_table_fails_until_classified() -> None:
@@ -95,7 +99,8 @@ def test_the_dependent_tables_carry_the_dependent_columns() -> None:
 
 def test_the_graph_index_copies_carry_no_label_column() -> None:
     # A graph table and its staging table must keep the same columns in the same order.
-    for table in ("chunk_vectors", "memory_vectors"):
+    classes = ("code", "conversations", "entities", "tracker", "other")
+    for table in ("chunk_vectors", "memory_vectors", *(f"{c}_hnsw" for c in classes)):
         assert table in tables()
         assert not set(_HEAD_TYPES) & set(columns(table)), table
 

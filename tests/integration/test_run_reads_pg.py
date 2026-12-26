@@ -2,8 +2,9 @@
 duplicate row adds nothing, another reader's read of the same namespace is a row of its
 own that erasing the first reader leaves, a run keeps the first begin row stored, a run
 begun again over its expired rows is recorded anew before the sweep reaches them, a
-retention pass deletes the rows past their expiry and keeps a fresh one, and the erasure
-steps leave none of their scope's rows. Runs in a database of its own; needs only
+retention pass deletes the rows past their expiry and keeps a fresh one, the erasure
+steps leave none of their scope's rows, and an org's deletion pages through its rows on the
+whole key, the readers' array included. Runs in a database of its own; needs only
 LOOM_PG_DSN."""
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import pytest
 
 from server.core import pg
 from server.core.datetimes import naive_utc_now
-from server.erasure.store import steps_pg
+from server.erasure.store import org_scope, steps_pg
 from server.memory.app import run_reads
 from server.memory.domain.labels import Claims, principal_of
 from server.memory.store import run_reads_pg
@@ -142,3 +143,34 @@ async def test_the_erasure_steps_leave_none_of_their_scope(monkeypatch: pytest.M
         assert await admin.fetchval(left) == ["r3", "r4"]
         await steps_pg.delete_pg_run_reads_by_user("acme", "sa:x", ["SA:X"])
         assert await admin.fetchval("SELECT count(*) FROM loom.run_reads") == 0
+
+
+async def test_an_orgs_deletion_pages_on_the_readers_array(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rows that differ only in `subjects`, some of whose elements the array's text form
+    quotes, go one a batch, in key order: each cursor reads back as the array it was taken
+    from (a `"null"` element as the string: a cursor of `{NULL}` sorts after the next row,
+    which the walk would then skip). Another org's row stays."""
+    async with _authority(monkeypatch) as admin:
+        row = _read("run:a", "r1")
+        # In key order.
+        readers: tuple[list[str], ...] = (
+            [],
+            ["ana lee", 'o"brien, {x}\\y'],
+            ["null"],
+            ["nz"],
+        )
+        await run_reads_pg.insert([{**row, "subjects": s} for s in readers])
+        await run_reads_pg.insert([{**row, "org": "beta"}])
+        (batch,) = [b for b in org_scope.PG_ORG_BATCHES if b.table == "loom.run_reads"]
+        after: list[str] | None = None
+        async with admin.transaction():
+            for subjects in readers:
+                n, _, after = await org_scope.delete_pg_batch(admin, "acme", batch, after, 1)
+                assert n == 1 and after is not None
+                assert await admin.fetchval("SELECT $1::text::text[]", after[-1]) == subjects
+            n, _, after = await org_scope.delete_pg_batch(admin, "acme", batch, after, 1)
+            assert (n, after) == (0, None)
+        assert "pg:loom.run_reads" not in await org_scope.pg_counts("acme")
+        assert await org_scope.pg_counts("beta") == {"pg:loom.run_reads": 1}

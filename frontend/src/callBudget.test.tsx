@@ -142,10 +142,10 @@ function stubNetwork(body: object = GENERIC): () => Map<string, number> {
   return () => calls;
 }
 
-function seed(view: View, namespaces: MyNamespaceEntry[] = mine) {
+function seed(view: View, namespaces: MyNamespaceEntry[] = mine, who: WhoAmI = whoami) {
   useStore.setState({
     authed: true,
-    whoami,
+    whoami: who,
     myNamespaces: namespaces,
     identity: { org: ORG, namespace: NS, agent: "loom-ui" },
     view,
@@ -163,6 +163,24 @@ async function settle() {
     });
 }
 
+/** What the shell (the sidebar and the header) reads on every page. The task inbox bell asks
+ *  for counts once per two minutes. */
+const SHELL_READS: Record<string, number> = {
+  // The Review queue badge's count: one count of every queue, no rows, in two calls of at
+  // most 20 kinds each.
+  "/v1/namespace.worklist": 2,
+  "/v1/cost.budget_status": 1,
+  "/v1/agents.connected": 1,
+  // Whether the namespace holds a watched edge, on the agents badge's ticks.
+  "/v1/memory.health": 1,
+  "/v1/grants.pending_for_me": 1,
+  "/v1/code.repos": 1,
+  "/v1/health": 1,
+  "/v1/task.counts": 1,
+  // The Runs rail badge: the viewer's runs that need them, in every namespace they read.
+  "/v1/run.active": 1,
+};
+
 /** page → the POST paths it may issue on load, and how many times each. */
 const BUDGET: Record<
   string,
@@ -174,6 +192,8 @@ const BUDGET: Record<
     body?: object;
     /** The membership list, when not `mine`. */
     mine?: MyNamespaceEntry[];
+    /** The caller, when not `whoami`. */
+    who?: WhoAmI;
   }
 > = {
   Setup: {
@@ -292,6 +312,22 @@ const BUDGET: Record<
     body: QUESTIONS_WAITING,
     allow: { "/v1/namespace.worklist": 1, "/v1/task.list": 1 },
   },
+  // A caller with labelled outputs to review: the badge adds one count of their kind.
+  "Sidebar for a caller who declassifies": {
+    render: () => <Sidebar />,
+    view: "memories",
+    who: { ...whoami, declassifies: true },
+    allow: {
+      // The Review queue badge's count of every queue, in two calls of at most 20 kinds each,
+      // and the labelled outputs' count.
+      "/v1/namespace.worklist": 3,
+      "/v1/cost.budget_status": 1,
+      "/v1/agents.connected": 1,
+      "/v1/memory.health": 1,
+      "/v1/health": 1,
+      "/v1/run.active": 1,
+    },
+  },
   "Sidebar + Header (every page)": {
     render: () => (
       <>
@@ -300,22 +336,19 @@ const BUDGET: Record<
       </>
     ),
     view: "memories",
-    // The task inbox bell asks for counts once per two minutes.
-    allow: {
-      // The Review queue badge's count: one count of every queue, no rows, in two calls of at
-      // most 20 kinds each.
-      "/v1/namespace.worklist": 2,
-      "/v1/cost.budget_status": 1,
-      "/v1/agents.connected": 1,
-      // Whether the namespace holds a watched edge, on the agents badge's ticks.
-      "/v1/memory.health": 1,
-      "/v1/grants.pending_for_me": 1,
-      "/v1/code.repos": 1,
-      "/v1/health": 1,
-      "/v1/task.counts": 1,
-      // The Runs rail badge: the viewer's runs that need them, in every namespace they read.
-      "/v1/run.active": 1,
-    },
+    allow: SHELL_READS,
+  },
+  // An org or platform admin in its own org: the header also reads the org's request alerts.
+  "Sidebar + Header for an org admin (every page)": {
+    render: () => (
+      <>
+        <Sidebar />
+        <Header />
+      </>
+    ),
+    view: "memories",
+    who: { ...whoami, roles: ["ORG_ADMIN"] },
+    allow: { ...SHELL_READS, "/v1/admin/requests.alerts": 1 },
   },
 };
 
@@ -374,7 +407,7 @@ describe("call budget: each page asks each question once on load", () => {
   for (const [page, spec] of Object.entries(BUDGET)) {
     it(`${page}`, async () => {
       const calls = stubNetwork(spec.body);
-      seed(spec.view, spec.mine);
+      seed(spec.view, spec.mine, spec.who);
       render(spec.render());
       await settle();
       const seen = Object.fromEntries(Array.from(calls().entries()).filter(([p]) => p.startsWith("/v1/")));

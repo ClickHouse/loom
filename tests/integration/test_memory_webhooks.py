@@ -118,7 +118,8 @@ class Ops:
             f"/v1/{op}", json=body, headers={"authorization": f"Bearer {self.token}"}
         )
         assert r.status_code == expect, (op, r.status_code, r.text)
-        return r.json()
+        reply: dict[str, Any] = r.json()
+        return reply
 
     async def register(self, url: str, **body: Any) -> dict[str, Any]:
         r = await self.client.post(
@@ -134,7 +135,7 @@ class Ops:
                 "LOOM_MEMORY_WEBHOOK_ALLOW_HTTP=true LOOM_MEMORY_WEBHOOK_PRIVATE_HOSTS=127.0.0.1"
             )
         assert r.status_code == 200, r.text
-        hook = r.json()["webhook"]
+        hook: dict[str, Any] = r.json()["webhook"]
         listed = await self("webhook.list")
         assert hook["webhook_id"] in [h["webhook_id"] for h in listed["webhooks"]]
         await self._until_announced(url)
@@ -174,7 +175,15 @@ class Ops:
 async def ops(control_plane_url: str, mint_test_token: Any) -> Any:
     ns = f"chat-{uuid.uuid4().hex[:6]}"
     # org_admin: a user's erasure spans the org's namespaces.
-    token = mint_test_token(org=ORG, namespaces=["*"], roles=["org_admin", "admin", "writer"])
+    # A person registers the hook and probes a second namespace. A service account
+    # would carry that read into the writes and restrict their delivery.
+    token = mint_test_token(
+        org=ORG,
+        namespaces=["*"],
+        roles=["org_admin", "admin", "writer"],
+        subject="owner@example.test",
+        is_service_account=False,
+    )
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as client:
         yield Ops(client, token, ns)
 
@@ -208,6 +217,110 @@ def _outbox(ch_client: Any, ns: str) -> list[tuple[str, str, int]]:
     return [(str(t), str(k), int(v)) for t, k, v in rows]
 
 
+async def test_only_tagged_versions_reach_the_receiver(
+    ops: Ops, receiver: Receiver, mint_test_token: Any
+) -> None:
+    tag = "share-with-team"
+    bad = await ops(
+        "webhook.register", url=receiver.url, secret_ref=REF, require_tag=tag, expect=422
+    )
+    assert "inside events" in json.dumps(bad)
+    await ops(
+        "webhook.register",
+        url=receiver.url,
+        secret_ref=REF,
+        expect=422,
+        events={"types": ["memory.written"], "require_tag": tag, "author": "writer"},
+    )
+    assert (await ops("webhook.list"))["webhooks"] == []
+    events = {"types": ["memory.written", "memory.revised"], "require_tag": tag}
+    hook = await ops.register(receiver.url, events=events, consumer="dashboard")
+    assert hook["require_tag"] == tag
+    assert (await ops("webhook.list"))["webhooks"][0]["require_tag"] == tag
+    await ops("webhook.register", url=receiver.url, secret_ref=REF, expect=422)
+    worker = Ops(
+        ops.client, mint_test_token(org=ORG, namespaces=[ops.ns], roles=["writer"]), ops.ns
+    )
+    await worker("memory.set", agent="member", memory_key="private", value="a personal note")
+    key: dict[str, Any] = {"agent": "member", "memory_key": "bill/runbook"}
+    await worker("memory.set", **key, value="research in progress", tags=["other"])
+    opted = await worker("memory.set", **key, value="open the item log", tags=[tag])
+    await _deliver_until(receiver, ops.ns, 1)
+    updated = await worker(
+        "memory.update_by_id", memory_id=opted["memory_id"], value="open today's item log"
+    )
+    await _deliver_until(receiver, ops.ns, 2)
+    await worker("memory.set", **key, value="back to private", tags=["other"])
+    mixed = await worker(
+        "memory.bulk_set",
+        agent="member",
+        entries=[
+            {"memory_key": "tea", "value": "use the glass cup", "tags": [tag + "-later"]},
+            {"memory_key": "hints", "value": "filter by source", "tags": ["other", tag]},
+        ],
+    )
+    await _deliver_until(receiver, ops.ns, 3)
+    sent = receiver.events()
+    selected = next(row for row in mixed["written"] if row["memory_key"] == "hints")
+    assert [(e["type"], e["memory_key"], e["version"]) for e in sent] == [
+        ("memory.revised", "bill/runbook", opted["version"]),
+        ("memory.revised", "bill/runbook", updated["new_version"]),
+        ("memory.written", "hints", selected["version"]),
+    ]
+    assert len((await ops("webhook.deliveries"))["deliveries"]) == 3
+    for headers, body in receiver.requests:
+        _verify(headers, body)
+        assert tag.encode() not in body and list(json.loads(body)) == BODY_KEYS
+
+
+async def test_a_tagged_proposal_announces_only_its_accepted_version(
+    ops: Ops, receiver: Receiver, mint_test_token: Any
+) -> None:
+    tag = "share-with-team"
+    await ops.register(receiver.url, events={"types": ["memory.written"], "require_tag": tag})
+    reviewer = Ops(
+        ops.client,
+        mint_test_token(
+            org=ORG,
+            namespaces=[ops.ns],
+            roles=["admin"],
+            subject="reviewer@example.test",
+            is_service_account=False,
+        ),
+        ops.ns,
+    )
+    shared: dict[str, Any] = {"agent": "writer", "proposed": True}
+    tagged = await ops(
+        "memory.set",
+        **shared,
+        memory_key="renewal",
+        value="Check dates with the owning team.",
+        tags=[tag],
+    )
+    local = await ops(
+        "memory.set",
+        **shared,
+        memory_key="invoice",
+        value="The dashboard updates each hour.",
+        tags=["local"],
+    )
+    assert tagged["status"] == local["status"] == "proposed"
+    assert not (await ops("webhook.deliveries"))["deliveries"]
+    approved = await reviewer(
+        "memory.proposal_decide",
+        decision="accept",
+        memory_keys=["renewal", "invoice"],
+        approved_sha256={"renewal": tagged["content_sha256"], "invoice": local["content_sha256"]},
+    )
+    assert approved["decided"] == 2
+    current = await ops("memory.get", agent="writer", memory_key="renewal")
+    await _deliver_until(receiver, ops.ns, 1)
+    assert [(e["type"], e["memory_key"], e["version"]) for e in receiver.events()] == [
+        ("memory.written", "renewal", current["version"])
+    ]
+    assert len((await ops("webhook.deliveries"))["deliveries"]) == 1
+
+
 async def test_set_and_delete_reach_the_receiver_signed_and_without_content(
     ops: Ops, receiver: Receiver
 ) -> None:
@@ -216,7 +329,7 @@ async def test_set_and_delete_reach_the_receiver_signed_and_without_content(
     listed = await ops("webhook.list")
     assert [h["webhook_id"] for h in listed["webhooks"]] == [hook["webhook_id"]]
 
-    ident = {"agent": "assistant", "user_id": "u-42", "memory_key": "user/pref/tea"}
+    ident: dict[str, Any] = {"agent": "assistant", "user_id": "u-42", "memory_key": "user/pref/tea"}
     written = await ops("memory.set", value="prefers green tea, no sugar", **ident)
     await _deliver_until(receiver, ops.ns, 1)
     await ops("memory.delete", **ident)
@@ -301,7 +414,7 @@ async def test_each_write_path_leaves_its_event_and_version(
     ops: Ops, receiver: Receiver, ch_client: Any
 ) -> None:
     await ops.register(receiver.url)
-    a = {"agent": "assistant"}
+    a: dict[str, Any] = {"agent": "assistant"}
     first = await ops("memory.set", memory_key="k/one", value="first value", **a)
     # The same value again is a restatement: no event.
     restated = await ops("memory.set", memory_key="k/one", value="first value", **a)
@@ -361,14 +474,20 @@ async def test_each_write_path_leaves_its_event_and_version(
     assert sorted(_outbox(ch_client, ops.ns)) == sorted(expected)
 
 
+@pytest.mark.parametrize("filtered", [False, True])
 async def test_clear_and_a_conflict_resolve_announce_what_they_retire(
-    ops: Ops, receiver: Receiver, ch_client: Any
+    ops: Ops, receiver: Receiver, ch_client: Any, filtered: bool
 ) -> None:
-    a = {"agent": "assistant"}
+    a: dict[str, Any] = {"agent": "assistant"}
     # 0.60 admits the fake n-gram embedder's distance for the two style texts below
     # (test_memory_conflicts uses the same pair).
-    await ops("namespace.register", owner_email="itest@loom", conflict_threshold=0.60, **a)
-    await ops.register(receiver.url, events=["memory.tombstoned", "memory.revised"])
+    await ops("namespace.register", owner_email="owner@example.test", conflict_threshold=0.60, **a)
+    if filtered:
+        await ops.register(
+            receiver.url, events={"types": ["memory.revised"], "require_tag": "style-guide"}
+        )
+    else:
+        await ops.register(receiver.url, events=["memory.tombstoned", "memory.revised"])
 
     # memory.clear: every live row of the user gets a tombstone version.
     await ops("memory.set", memory_key="k/kept", value="another user's value", **a)
@@ -385,7 +504,7 @@ async def test_clear_and_a_conflict_resolve_announce_what_they_retire(
 
     # conflicts.resolve(revise): the peer it supersedes, a version that is not a tombstone.
     first = "Always use 2-space indentation"
-    loser = await ops("memory.set", memory_key="style", value=first, **a)
+    loser = await ops("memory.set", memory_key="style", value=first, tags=["style-guide"], **a)
     for _ in range(60):
         hits = await ops("memory.search", query=first, **a)
         if "style" in json.dumps(hits):
@@ -404,11 +523,15 @@ async def test_clear_and_a_conflict_resolve_announce_what_they_retire(
     assert resolved["resolved"] is True and loser["memory_id"] in resolved["affected_memory_ids"]
 
     for _ in range(20):
-        if len(_outbox(ch_client, ops.ns)) >= 2:
+        if len(_outbox(ch_client, ops.ns)) >= (1 if filtered else 2):
             break
         await asyncio.sleep(0.25)
-    (clear_event, resolve_event) = sorted(_outbox(ch_client, ops.ns), key=lambda e: e[1])
-    assert clear_event == ("memory.tombstoned", "k/cleared", clear_version)
+    events = sorted(_outbox(ch_client, ops.ns), key=lambda e: e[1])
+    if filtered:
+        (resolve_event,) = events
+    else:
+        clear_event, resolve_event = events
+        assert clear_event == ("memory.tombstoned", "k/cleared", clear_version)
     assert resolve_event[:2] == ("memory.revised", "style")
     assert resolve_event[2] > loser["version"]
 

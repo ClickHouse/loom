@@ -172,12 +172,20 @@ async def test_a_persons_delete_names_them_to_a_writer_only(world: _World) -> No
 
 async def test_a_copied_deleted_document_names_its_class(world: _World) -> None:
     """Fails when a deleted document copied from outside Loom is listed with no class, so
-    the MCP fence cannot reach its title and preview."""
-    world.rows = [doc("q4.md", source_class="imported"), doc("notes.md")]
+    the MCP fence cannot reach its title and preview, or when one that stores no class, or
+    a class Loom does not know, names the stored class as it is."""
+    world.rows = [
+        doc("q4.md", source_class="imported"),
+        doc("notes.md", source_class="asserted"),
+        doc("old.md"),
+        doc("odd.md", source_class="mirrored"),
+    ]
     rows = (await world.page()).rows
     assert {r["source_uri"]: r["source_class"] for r in rows} == {
         "q4.md": "imported",
-        "notes.md": "",
+        "notes.md": "asserted",
+        "old.md": "imported",
+        "odd.md": "imported",
     }
 
 
@@ -308,6 +316,10 @@ def _thirty_days(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
         "secret_policy": "",
         "secret_allow_patterns": [],
         "exclude_authors": ["answer_app"],
+        "bot_threads_exclude": 0,
+        "bot_threads_keep_channels": [],
+        "bot_threads_keep_authors": [],
+        "backfill_days": None,
         "version": 1,
     }
 

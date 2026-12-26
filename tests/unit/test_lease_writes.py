@@ -3,13 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
+import time
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock
 
+import clickhouse_connect
 import pytest
+from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
 
+import server.core.ch as ch_mod
 from server.core import lease_writes as writes
+from server.core.ch_errors import error_code, refused_before_it_ran
+from server.core.errors import BackendTimeoutError
+from tests.unit.ch_fake import server_error
 from tests.unit.claims_fake import keys_one_by_one
 
 
@@ -941,3 +950,843 @@ async def test_a_send_that_is_not_uncertain_logs_no_fences_left(monkeypatch, cap
                 raise TimeoutError("after the send's answer")
     assert "left to expire" not in caplog.text
     assert not any(lease.let_expire.called for lease in made)
+
+
+class _FenceReads:
+    """The client a fence reads through: the key has no head and no deletion refuses it."""
+
+    async def query_all(self, *_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    async def query_one(self, *_a: Any, **_k: Any) -> None:
+        return None
+
+
+class _Store(_FenceReads):
+    """A memory client whose fence reads find nothing and whose inserts go through a real
+    `CHClient`."""
+
+    def __init__(self, client: ch_mod.CHClient) -> None:
+        self.insert = client.insert
+
+
+class _Resent:
+    """The answer to a batch the driver sent again by itself: a peer close cut the send
+    before it, which got no answer. With `built` False the answer came before the thread
+    that builds the body of that send asked for its blocks."""
+
+    def __init__(self, answer: BaseException, built: bool = True) -> None:
+        self.answer = answer
+        self.built = built
+
+
+class _Answers:
+    """The driver behind a real `CHClient`: each insert it is sent gets the next of
+    `answers` (an error, or None for rows written), and the last one again once they run
+    out. With `refuses`, only an insert into that table does: any other is written. For an
+    insert handed no column types it reads them first (`_read_types`). The client has read
+    them itself before the answers began, unless `cached` is False: its read is then
+    answered as the driver's is."""
+
+    def __init__(
+        self, *answers: BaseException | _Resent | None, refuses: str = "", cached: bool = True
+    ) -> None:
+        self.answers = answers
+        self.refuses = refuses
+        self.cached = cached
+        self.sends = 0
+        self.written: list[str] = []
+
+    async def query(self, sql: str, parameters: Any = None, settings: Any = None, **_k: Any) -> Any:
+        if "AS ms" in sql:  # the receiving server's clock, read before a guarded send
+            return SimpleNamespace(column_names=["ms"], result_rows=[(1000,)], summary={})
+        if sql.startswith("DESCRIBE TABLE"):
+            if not self.cached:
+                self._read_types(sql.split()[-1])
+            described = [("org", "String"), ("namespace", "String")]
+            return SimpleNamespace(column_names=["name", "type"], result_rows=described, summary={})
+        return SimpleNamespace(column_names=[], result_rows=[], summary={})  # nothing found
+
+    async def create_insert_context(
+        self, table: str, columns: Any, column_type_names: Any = None, settings: Any = None
+    ) -> Any:
+        from clickhouse_connect.datatypes.registry import get_from_name
+        from clickhouse_connect.driver.insert import InsertContext
+
+        if column_type_names is None:
+            self._read_types(table)
+        types = [get_from_name(t) for t in column_type_names or ["String"] * len(columns)]
+        return InsertContext(table, columns, types, settings=settings)
+
+    async def insert(self, table: str, *_a: Any, **_k: Any) -> Any:
+        """An insert as the client sends it outside a lease."""
+        return self._answer(table, lambda: None, lambda built: None)
+
+    async def data_insert(self, ctx: Any) -> Any:
+        """An insert as the client sends it under a lease or into a carried table, behind
+        its guard. As the driver does, it sets the context back to its first block before
+        a send it makes again, whose body a thread builds once it asks for the blocks."""
+
+        def body() -> None:
+            for _block in ctx.next_block():
+                pass
+
+        def again(built: bool) -> None:
+            ctx.current_row = ctx.current_block = 0
+            if built:
+                body()
+
+        return self._answer(ctx.table, body, again)
+
+    def _next(self, table: str) -> BaseException | _Resent | None:
+        """What the next insert into `table` is answered with."""
+        if self.refuses and table != self.refuses:
+            return None
+        return self.answers[min(self.sends, len(self.answers) - 1)]
+
+    def _read_types(self, table: str) -> None:
+        """A `DESCRIBE TABLE`, which a server refuses as it would the insert after it,
+        unless with a 497: that one names the insert's own grant, which no read needs."""
+        answer = self._next(table)
+        answer = answer.answer if isinstance(answer, _Resent) else answer
+        if answer is not None and error_code(answer) != 497:
+            raise answer
+
+    def _answer(self, table: str, body: Callable[[], None], again: Callable[[bool], None]) -> Any:
+        body()
+        answer = self._next(table)
+        if not self.refuses or table == self.refuses:
+            self.sends += 1
+        if isinstance(answer, _Resent):
+            again(answer.built)
+            answer = answer.answer
+        if answer is not None:
+            raise answer
+        self.written.append(table)
+        return SimpleNamespace(summary={})
+
+
+class _Unanswered(_Answers):
+    """`_Answers` whose guarded batch is sent and gets no answer while the client waits."""
+
+    async def data_insert(self, ctx: Any) -> Any:
+        self.sends += 1
+        await asyncio.Event().wait()
+
+
+@pytest.fixture
+def no_cached_column_types() -> Iterator[None]:
+    """The client's column types are read from the test's driver, and not kept after it."""
+    ch_mod.describe_cache_clear()
+    yield
+    ch_mod.describe_cache_clear()
+
+
+def _client(
+    monkeypatch: pytest.MonkeyPatch,
+    driver: _Answers,
+    reconnect: Callable[[], BaseException] | None = None,
+) -> ch_mod.CHClient:
+    """A real `CHClient` whose statements reach `driver`, behind no schema guard. Its
+    reconnect after a send that got no answer passes, or raises `reconnect()`."""
+
+    async def unguarded(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def reconnected(seen: int | None = None) -> None:
+        if reconnect is not None:
+            raise reconnect()
+
+    client = ch_mod.CHClient()
+    monkeypatch.setattr(type(client), "client", property(lambda self: driver))
+    monkeypatch.setattr(ch_mod, "guard_pending_schema", unguarded)
+    monkeypatch.setattr(client, "_reconnect", reconnected)
+    return client
+
+
+_USAGE = "loom.agent_turn_usage"  # the table the cases insert into
+
+
+def _missing_grant(grant: str) -> str:
+    """What the server's 497 says, after its code, to a user without `grant`."""
+    return (
+        "writer: Not enough privileges. To execute this query, it's necessary to have the "
+        f"grant {grant}. (ACCESS_DENIED)"
+    )
+
+
+def _denied(grant: str = f"INSERT(org, namespace) ON {_USAGE}") -> BaseException:
+    """The server's 497 for a user without `grant`, as the driver relays it: unless a case
+    names another, the `INSERT` grant on the table it inserts into, checked before the
+    statement runs."""
+    return server_error(_missing_grant(grant), 497)
+
+
+def _denied_by_a_view() -> BaseException:
+    """The 497 of a view's read of the block the insert wrote: the row is in the table."""
+    return _denied(f"SELECT(org, namespace) ON {_USAGE}: while pushing to view {_USAGE}_mv")
+
+
+def _no_answer() -> BaseException:
+    return OperationalError("Network Error: Server disconnected")
+
+
+def _sign_in_refused() -> BaseException:
+    return server_error(
+        "writer: Authentication failed: password is incorrect, or there is no user with such "
+        "name. (AUTHENTICATION_FAILED)",
+        516,
+    )
+
+
+def _timed_out() -> BaseException:
+    return server_error("Timeout exceeded: elapsed 30.5 seconds. (TIMEOUT_EXCEEDED)", 159)
+
+
+def _denied_at_a_resend() -> _Resent:
+    return _Resent(_denied())
+
+
+def _denied_before_a_resent_body() -> _Resent:
+    return _Resent(_denied(), built=False)
+
+
+def _cancelled() -> BaseException:
+    return asyncio.CancelledError("the caller was cancelled at a send")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("answers", "reconnect", "raised", "released"),
+    [
+        pytest.param([_denied], None, DatabaseError, True, id="every send refused its grant"),
+        pytest.param(
+            [_sign_in_refused],
+            None,
+            DatabaseError,
+            True,
+            id="every send and the read of the column types refused its sign-in",
+        ),
+        pytest.param(
+            [_sign_in_refused, _timed_out],
+            None,
+            DatabaseError,
+            True,
+            id="an attempt that ended at a read of the column types after a refused send",
+        ),
+        pytest.param(
+            [_sign_in_refused, _cancelled],
+            None,
+            asyncio.CancelledError,
+            False,
+            id="cancelled at a read of the column types after a refused send",
+        ),
+        pytest.param(
+            [_denied_by_a_view], None, DatabaseError, False, id="refused at a view's read"
+        ),
+        pytest.param([], None, RuntimeError, True, id="failed before any send"),
+        pytest.param([], None, asyncio.CancelledError, True, id="cancelled before any send"),
+        pytest.param(
+            [_no_answer, _denied], None, DatabaseError, False, id="refused after a send unanswered"
+        ),
+        pytest.param(
+            [_denied_at_a_resend],
+            None,
+            DatabaseError,
+            False,
+            id="refused at a send the driver made again",
+        ),
+        pytest.param(
+            [_denied_before_a_resent_body],
+            None,
+            DatabaseError,
+            False,
+            id="refused at a resend before its body was built",
+        ),
+        pytest.param([_no_answer], None, writes.BackendUnavailableError, False, id="no answer"),
+        pytest.param(
+            [_no_answer],
+            _sign_in_refused,
+            DatabaseError,
+            False,
+            id="reconnect refused after a send unanswered",
+        ),
+        pytest.param([_refused], None, DatabaseError, False, id="refused once it ran"),
+        pytest.param([_cancelled], None, asyncio.CancelledError, False, id="cancelled at a send"),
+    ],
+)
+async def test_a_failed_memory_write_keeps_its_fences_only_while_a_send_may_land(
+    monkeypatch,
+    caplog,
+    memory_insert_keeper,
+    no_cached_column_types,
+    answers,
+    reconnect,
+    raised,
+    released,
+) -> None:
+    """A write under `checked_write` whose body sends one insert through the real client.
+    Fails when a write whose every attempt wrote nothing leaves its fences to expire, so
+    the key's next write is refused busy until they do: one ClickHouse refused before the
+    statement ran at every send, one whose attempt after a refused send ended at the
+    driver's read of the column types, whatever that read was answered (the client sends a
+    refused batch again once the driver has read them), or one that started no attempt.
+    Fails too when a refusal releases them while a send may have landed: one that follows
+    a send with no answer, the client's or the driver's own, the 497 of a view's read,
+    which ClickHouse checks once the row is in the table, or a refused send whose next
+    attempt was cancelled at its read of the column types, which the count does not tell
+    from one cancelled at its send."""
+    import logging
+
+    from server.memory import store as memory_store
+    from server.memory.store import write_fence
+    from server.memory.store.rows import identity_key
+    from tests.unit.test_memory_verify import _row
+
+    client = _client(monkeypatch, _Answers(*(answer() for answer in answers)), reconnect)
+    row = memory_store.build_memory_version_row(_row())
+
+    def write() -> Any:
+        return write_fence.checked_write([row], expected_heads=None, ch=_FenceReads())
+
+    with caplog.at_level(logging.WARNING, logger=writes.__name__), pytest.raises(raised):
+        async with write():
+            if not answers:
+                raise raised("the write ended before it sent a statement")
+            await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
+    left = [r.getMessage() for r in caplog.records if "left to expire" in r.getMessage()]
+    assert len(left) == (0 if released else 1), left
+    key_fence = write_fence.lease_name(identity_key(row))
+    if released:
+        assert not memory_insert_keeper.keys
+        async with write():  # the key's next write is admitted at once
+            assert key_fence in memory_insert_keeper.keys
+    else:
+        assert key_fence in memory_insert_keeper.keys
+        with pytest.raises(writes.FenceUnavailableError):
+            async with write():
+                pytest.fail("a key whose send may still land was admitted")
+
+
+_ACKS = [writes.rmt_carry.ACK_TABLE] * 2  # a renewal publishes before and after it reads the lists
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refuses", "forget", "written", "released"),
+    [
+        pytest.param("loom.memory", False, _ACKS, True, id="a write refused at its insert"),
+        pytest.param(
+            "loom.memory_refusals", True, [], True, id="a forget refused at its refusal record"
+        ),
+        pytest.param(
+            "loom.memory",
+            True,
+            ["loom.memory_refusals", *_ACKS],
+            False,
+            id="a forget whose refusal record landed",
+        ),
+    ],
+)
+async def test_a_memory_write_refused_at_one_table_counts_the_sends_of_its_own_rows(
+    monkeypatch,
+    caplog,
+    memory_insert_keeper,
+    no_cached_column_types,
+    refuses,
+    forget,
+    written,
+    released,
+) -> None:
+    """`insert_memory_versions` by a user without `INSERT` on one table, in a process whose
+    carry acknowledgement is not current, so its insert into `loom.memory` renews it first.
+    Fails when the acknowledgement's inserts, which land, count as sends of the write: its
+    fences are then left to expire though ClickHouse refused every send of its rows. Fails
+    too when a forget whose refusal record landed releases them."""
+    import logging
+
+    from server.memory import store as memory_store
+    from server.memory.store.inserts import insert_memory_versions
+    from tests.unit.test_memory_verify import _row
+
+    driver = _Answers(_denied(f"INSERT ON {refuses}"), refuses=refuses)
+    store = _Store(_client(monkeypatch, driver))
+    row = memory_store.build_memory_version_row(_row())
+    writes.rmt_carry.reset_for_tests()
+    try:
+        with caplog.at_level(logging.WARNING, logger=writes.__name__):
+            with pytest.raises(DatabaseError):
+                await insert_memory_versions([row], ch=store, refuse_values=forget)
+    finally:
+        writes.rmt_carry.reset_for_tests()  # stops the watcher the write started
+    assert driver.written == written
+    left = [r.getMessage() for r in caplog.records if "left to expire" in r.getMessage()]
+    assert len(left) == (0 if released else 1), left
+    assert bool(memory_insert_keeper.keys) is not released
+
+
+@pytest.mark.asyncio
+async def test_a_write_its_own_check_refused_before_the_send_keeps_its_fences(
+    monkeypatch, caplog, memory_insert_keeper, no_cached_column_types
+) -> None:
+    """An attempt the block's check (`checked_attempts`) ends before it is sent counts as
+    started and not as refused, so its write keeps its fences: the safe reading of an
+    attempt the count does not tell from one that was sent. Fails when such a write
+    releases them as one that started no attempt."""
+    import logging
+
+    from server.memory import store as memory_store
+    from server.memory.store import write_fence
+    from server.memory.store.rows import identity_key
+    from tests.unit.test_memory_verify import _row
+
+    driver = _Answers(None)
+    client = _client(monkeypatch, driver)
+    row = memory_store.build_memory_version_row(_row())
+
+    def refuse() -> None:
+        raise RuntimeError("the attempt's check refused it")
+
+    with caplog.at_level(logging.WARNING, logger=writes.__name__), pytest.raises(RuntimeError):
+        async with write_fence.checked_write([row], expected_heads=None, ch=_FenceReads()):
+            with ch_mod.checked_attempts(refuse):
+                await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
+    assert driver.sends == 0
+    assert len([r for r in caplog.records if "left to expire" in r.getMessage()]) == 1
+    assert write_fence.lease_name(identity_key(row)) in memory_insert_keeper.keys
+
+
+@pytest.mark.asyncio
+async def test_a_write_refused_at_its_first_read_of_the_column_types_releases_its_fences(
+    monkeypatch, memory_insert_keeper, no_cached_column_types
+) -> None:
+    """A write refused its sign-in at every request, by a process that has not read the
+    table's column types: the client's read of them fails, so the driver reads them for
+    the one attempt, which ends there with no batch sent. Fails when that attempt reads
+    as one whose send may land, and the write leaves its fences to expire, or when the
+    block around the write's own does not count it."""
+    from server.memory import store as memory_store
+    from server.memory.store import write_fence
+    from tests.unit.test_memory_verify import _row
+
+    driver = _Answers(_sign_in_refused(), cached=False)
+    client = _client(monkeypatch, driver)
+    row = memory_store.build_memory_version_row(_row())
+    with ch_mod.write_attempts() as attempts, pytest.raises(DatabaseError):
+        async with write_fence.checked_write([row], expected_heads=None, ch=_FenceReads()):
+            await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
+    assert (attempts.started, attempts.wrote_nothing, driver.sends) == (1, 1, 0)
+    assert not memory_insert_keeper.keys
+
+
+def test_the_body_of_a_memory_version_write_awaits_one_insert_and_starts_no_task() -> None:
+    """`checked_write` reads the count when its block fails, which holds for a block that
+    awaits each statement it sends and starts no task. Fails when the block
+    `insert_memory_versions` runs under it, or the fence's own send in that block
+    (`refusals.record_clickhouse`), gains a second await, or a task."""
+    import ast
+    import inspect
+
+    from server.memory.store import inserts, refusals
+
+    def awaited(block: ast.AST) -> list[str]:
+        """The calls `block` awaits, which starts no task."""
+        named = {n.id for n in ast.walk(block) if isinstance(n, ast.Name)}
+        named |= {n.attr for n in ast.walk(block) if isinstance(n, ast.Attribute)}
+        assert not named & {"create_task", "ensure_future", "gather", "TaskGroup"}
+        calls = [n.value for n in ast.walk(block) if isinstance(n, ast.Await)]
+        return [ast.unparse(call.func) for call in calls]
+
+    function = ast.parse(inspect.getsource(inserts.insert_memory_versions))
+    [block] = [n for n in ast.walk(function) if isinstance(n, ast.AsyncWith | ast.AsyncFor)]
+    assert [ast.unparse(item) for item in block.items] == ["guard"]
+    assert awaited(block) == ["ch.insert"]
+    record = ast.parse(inspect.getsource(refusals.record_clickhouse))
+    assert awaited(record) == ["insert_clickhouse"]
+    assert awaited(ast.parse(inspect.getsource(refusals.insert_clickhouse))) == ["ch.insert"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("guarded", [True, False], ids=["under a lease", "outside a lease"])
+async def test_an_insert_refused_for_its_grant_reads_as_refused_only_behind_its_guard(
+    monkeypatch, no_cached_column_types, guarded
+) -> None:
+    """Fails when the batch the client sends again after it re-reads the column types is
+    not counted, when a guarded send ClickHouse refused does not read as refused, or when
+    an unguarded one does: the driver can send that one again unseen, so the refusal may
+    answer a resend that followed a send with no answer."""
+    driver = _Answers(_denied())
+    client = _client(monkeypatch, driver)
+    lease = writes.rmt_carry.under_lease(time.monotonic() + 60) if guarded else nullcontext()
+    with lease, ch_mod.write_attempts() as attempts, pytest.raises(DatabaseError):
+        await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
+    assert attempts.started == driver.sends == 2
+    assert attempts.wrote_nothing == (2 if guarded else 0)
+    assert attempts.none_may_land() is guarded
+
+
+async def _http_body(reader: asyncio.StreamReader, head: bytes) -> bytes:
+    """The body of the HTTP request whose head was read: chunked, or of a stated length."""
+    headers = dict(line.lower().split(b": ", 1) for line in head.split(b"\r\n")[1:] if line)
+    if headers.get(b"transfer-encoding") == b"chunked":
+        body = b""
+        while size := int(await reader.readline(), 16):
+            body += (await reader.readexactly(size + 2))[:-2]
+        await reader.readline()
+        return body
+    return await reader.readexactly(int(headers.get(b"content-length", b"0")))
+
+
+class _Peer:
+    """A ClickHouse HTTP endpoint on a socket of the test's own, for the real driver. It
+    answers the driver's sign-on and writes every insert but those into `table`: of these
+    it reads the first `unanswered` and closes their connections with no answer, and
+    refuses each later one the `INSERT` grant on `columns` of the table."""
+
+    def __init__(self, table: str, columns: Iterable[str], unanswered: int = 0) -> None:
+        grant = f"INSERT({', '.join(columns)}) ON {table}"
+        text = f"Code: 497. DB::Exception: {_missing_grant(grant)}\n".encode()
+        self.refusal = (
+            b"HTTP/1.1 403 Forbidden\r\nX-ClickHouse-Exception-Code: 497\r\n"
+            b"Connection: close\r\nContent-Length: %d\r\n\r\n%b"
+        ) % (len(text), text)
+        self.statement = f"INSERT INTO {table} (".encode()
+        self.unanswered = unanswered
+        self.inserts: list[bytes] = []  # the body of each insert into the table
+
+    async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                head = await reader.readuntil(b"\r\n\r\n")
+                body = await _http_body(reader, head)
+                if body.startswith(self.statement):
+                    self.inserts.append(body)
+                    if len(self.inserts) > self.unanswered:
+                        writer.write(self.refusal)
+                    return  # closes: an insert it did not refuse got no answer
+                answer = b"26.12.4.14\tUTC\n" if b"version()" in head + body else b""
+                ok = b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%b"
+                writer.write(ok % (len(answer), answer))
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass  # the driver closed its connection
+        finally:
+            writer.close()
+
+
+class _SentByTheDriver(_Answers):
+    """`_Answers` for the client's reads, with each guarded batch sent by the real driver."""
+
+    def __init__(self, driver: Any) -> None:
+        super().__init__(None)
+        self.driver = driver
+        self.data_insert = driver.data_insert  # type: ignore[method-assign]
+
+    async def create_insert_context(
+        self, table: str, columns: Any, column_type_names: Any = None, settings: Any = None
+    ) -> Any:
+        # Given no types, the real driver asks the server for them.
+        types = column_type_names or ["String"] * len(columns)
+        return await self.driver.create_insert_context(
+            table, columns, column_type_names=types, settings=settings
+        )
+
+
+@asynccontextmanager
+async def _driver_to(peer: _Peer, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """The real driver, connected to `peer` on a socket of the test's own."""
+    monkeypatch.setenv("no_proxy", "*")
+    async with await asyncio.start_server(peer.serve, "127.0.0.1", 0) as server:
+        driver = await clickhouse_connect.get_async_client(
+            host="127.0.0.1", port=server.sockets[0].getsockname()[1], compress=False
+        )
+        try:
+            yield driver
+        finally:
+            await driver.close()
+
+
+@pytest.mark.asyncio
+async def test_the_drivers_resend_after_a_peer_close_is_counted_before_its_answer(
+    monkeypatch, no_cached_column_types
+) -> None:
+    """A guarded insert through the real driver, whose first send the peer closes with no
+    answer: the driver sends the batch again by itself and that send is refused its
+    grant, then the client sends it once more after it re-reads the column types. Fails
+    when the driver's resend is not counted (the driver no longer sends again, or no
+    longer sets the context back to its first block before it does), when the answer to
+    the resend reads as the refusal of its attempt, though the send before it got none
+    and may have landed, or when a batch the driver sent once does not read as refused."""
+    peer = _Peer(_USAGE, ["org", "namespace"], unanswered=1)
+    async with _driver_to(peer, monkeypatch) as driver:
+        client = _client(monkeypatch, _SentByTheDriver(driver))
+        lease = writes.rmt_carry.under_lease(time.monotonic() + 60)
+        with lease, ch_mod.write_attempts() as attempts, pytest.raises(DatabaseError):
+            async with asyncio.timeout(60):
+                await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
+    # Two attempts of the client's. The first is not refused: its answer came to the
+    # driver's resend, after a send that got none. The second, sent once, is.
+    assert (attempts.started, attempts.wrote_nothing) == (2, 1)
+    assert not attempts.none_may_land()
+    # Three sends: the driver made the first attempt's twice. Each carried the guarded
+    # statement: the driver asked the context for its blocks.
+    assert len(peer.inserts) == 3
+    assert all(b" FROM input(" in b for b in peer.inserts)
+
+
+@pytest.mark.asyncio
+async def test_a_memory_write_a_server_refuses_its_insert_grant_releases_its_fences(
+    monkeypatch, memory_insert_keeper, no_cached_column_types
+) -> None:
+    """`insert_memory_versions` through the real driver, by a user without `INSERT` on
+    `loom.memory`. The 497 lists every column of the version row before it names the
+    table, more text than the driver's `max_error_size`. Fails when the driver hands the
+    client less than the whole answer, or in a shape `refused_before_it_ran` does not
+    read, and the write leaves its fences to expire."""
+    from server.memory import store as memory_store
+    from server.memory.store.inserts import insert_memory_versions
+    from tests.unit.test_memory_verify import _row
+
+    def as_text(rows: Any, columns: Any, _types: Any) -> list[list[str]]:
+        """The driver is told every column is a String, so each value goes as its text."""
+        return [[str(r[c]) for c in columns] for r in rows]
+
+    row = memory_store.build_memory_version_row(_row())
+    peer = _Peer("loom.memory", row)
+    body = peer.refusal.partition(b"\r\n\r\n")[2]
+    assert body.index(b" ON loom.memory.") > 1024  # the driver's `max_error_size`
+    monkeypatch.setattr(ch_mod, "_insert_data", as_text)
+    writes.rmt_carry.reset_for_tests()
+    try:
+        async with _driver_to(peer, monkeypatch) as driver:
+            store = _Store(_client(monkeypatch, _SentByTheDriver(driver)))
+            with pytest.raises(DatabaseError, match=r" ON loom\.memory\. \(ACCESS_DENIED\)"):
+                async with asyncio.timeout(60):
+                    await insert_memory_versions([row], ch=store)
+    finally:
+        writes.rmt_carry.reset_for_tests()  # stops the watcher the write started
+    # Both attempts reached the server: the client sends a refused batch a second time.
+    assert len(peer.inserts) == 2
+    assert not memory_insert_keeper.keys
+
+
+@pytest.mark.asyncio
+async def test_write_attempts_skip_reads_and_the_statements_of_an_uncounted_block() -> None:
+    """Fails when a read counts, when a statement of an `uncounted_attempts` block does,
+    or when a refused statement that is no guarded insert reads as refused: the driver
+    can send it again unseen."""
+    client = ch_mod.CHClient.__new__(ch_mod.CHClient)
+    client._client = None
+
+    async def refused() -> None:
+        raise _sign_in_refused()
+
+    async def answered() -> None:
+        return None
+
+    with ch_mod.write_attempts() as attempts:
+        with pytest.raises(DatabaseError):
+            await client._with_retry("query_all", refused, cls="read")
+        with ch_mod.uncounted_attempts():
+            await client._with_retry("execute", answered, cls="write")
+        assert (attempts.started, attempts.wrote_nothing) == (0, 0) and attempts.none_may_land()
+        with pytest.raises(DatabaseError):
+            await client._with_retry("execute", refused, cls="write")
+    assert (attempts.started, attempts.wrote_nothing) == (1, 0) and not attempts.none_may_land()
+
+
+@pytest.mark.asyncio
+async def test_a_block_counts_the_attempts_of_a_block_inside_it() -> None:
+    """Fails when a `write_attempts` block does not count an attempt that a block inside
+    it started, as that attempt starts: read while the inner block is open, it would read
+    as one that sent nothing while a send of it may land. Fails too when either block
+    counts one of an `uncounted_attempts` block."""
+    client = ch_mod.CHClient.__new__(ch_mod.CHClient)
+    client._client = None
+
+    async def answered() -> None:
+        return None
+
+    with ch_mod.write_attempts() as outer:
+        with ch_mod.uncounted_attempts(), ch_mod.write_attempts() as apart:
+            await client._with_retry("execute", answered, cls="write")
+        assert apart.started == 1 and outer.none_may_land()
+        with ch_mod.write_attempts() as inner:
+            await client._with_retry("execute", answered, cls="write")
+            assert (inner.started, outer.started) == (1, 1) and not outer.none_may_land()
+            with ch_mod.uncounted_attempts():
+                await client._with_retry("execute", answered, cls="write")
+            assert (inner.started, outer.started) == (1, 1)
+    assert (inner.started, inner.wrote_nothing) == (outer.started, outer.wrote_nothing) == (1, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_write_a_task_of_shared_context_sends_inside_a_block_counts_in_it() -> None:
+    """Fails when `shared_context()` drops the tally of the `write_attempts` block around
+    it: a write that a task started there sends while the block is open would be left out
+    of the count, and the block would read as one that sent nothing while it may land."""
+    client = ch_mod.CHClient.__new__(ch_mod.CHClient)
+    client._client = None
+
+    async def answered() -> None:
+        return None
+
+    with ch_mod.write_attempts() as attempts:
+        deferred = ch_mod.shared_context().run(
+            asyncio.ensure_future, client._with_retry("execute", answered, cls="write")
+        )
+        await deferred
+        assert attempts.started == 1 and not attempts.none_may_land()
+
+
+def test_the_installed_driver_is_a_release_whose_resend_the_count_covers() -> None:
+    """Fails when the installed driver is a release that `ch._RESEND_COVERED_DRIVERS` does
+    not name: the count then trusts no refused batch, since a resend that release makes
+    another way would go unseen."""
+    from importlib.metadata import version
+
+    installed = version("clickhouse-connect")
+    assert ch_mod._DRIVER_RELEASE == installed
+    assert installed in ch_mod._RESEND_COVERED_DRIVERS, (
+        f"clickhouse-connect {installed} is not in ch._RESEND_COVERED_DRIVERS, so no refused "
+        "batch counts and the cases of this file that send through the real driver fail. "
+        "Read how `AsyncClient.data_insert` of that release sends a batch again, add the "
+        "release to the constant, and keep it there only if those cases pass on it."
+    )
+
+
+@pytest.mark.asyncio
+async def test_on_a_driver_release_the_count_does_not_cover_a_refused_write_keeps_its_fences(
+    monkeypatch, memory_insert_keeper, no_cached_column_types
+) -> None:
+    """A write ClickHouse refuses its grant at each send, on a driver release whose resend
+    path was not read. Fails when its refused batches count: a resend that release makes
+    another way would go unseen, and the refusal that answers it would read as that of a
+    batch sent once."""
+    from server.memory import store as memory_store
+    from server.memory.store import write_fence
+    from server.memory.store.rows import identity_key
+    from tests.unit.test_memory_verify import _row
+
+    monkeypatch.setattr(ch_mod, "_RESEND_COVERED_DRIVERS", ())
+    driver = _Answers(_denied())
+    client = _client(monkeypatch, driver)
+    row = memory_store.build_memory_version_row(_row())
+    with ch_mod.write_attempts() as attempts, pytest.raises(DatabaseError):
+        async with write_fence.checked_write([row], expected_heads=None, ch=_FenceReads()):
+            await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
+    assert (attempts.started, attempts.wrote_nothing, driver.sends) == (2, 0, 2)
+    assert write_fence.lease_name(identity_key(row)) in memory_insert_keeper.keys
+
+
+@pytest.mark.asyncio
+async def test_a_send_that_ends_at_the_clients_deadline_keeps_its_fences(
+    monkeypatch, memory_insert_keeper, no_cached_column_types
+) -> None:
+    """A guarded insert that outlasts the client's class deadline: the client stops
+    waiting, and the server may still run the batch it was sent. Fails when that attempt
+    counts as one that wrote nothing, and the write releases its fences."""
+    from server.memory import store as memory_store
+    from server.memory.store import write_fence
+    from server.memory.store.rows import identity_key
+    from tests.unit.test_memory_verify import _row
+
+    driver = _Unanswered()
+    client = _client(monkeypatch, driver)
+    row = memory_store.build_memory_version_row(_row())
+    with ch_mod.write_attempts() as attempts, pytest.raises(BackendTimeoutError):
+        async with write_fence.checked_write([row], expected_heads=None, ch=_FenceReads()):
+            monkeypatch.setattr(ch_mod.settings, "ch_timeout_write_s", 0.05)
+            await client.insert(_USAGE, [{"org": "o", "namespace": "n"}])
+    assert (attempts.started, attempts.wrote_nothing, driver.sends) == (1, 0, 1)
+    assert write_fence.lease_name(identity_key(row)) in memory_insert_keeper.keys
+
+
+@pytest.mark.asyncio
+async def test_the_client_tells_the_driver_to_keep_a_servers_error_text_whole(monkeypatch) -> None:
+    """A 497 lists the insert's columns before it names the table, which can be more text
+    than the driver's `max_error_size`. Fails when the client connects without telling the
+    driver to cut no error text: from a driver that cuts it, a refusal of the insert's own
+    grant reaches `refused_before_it_ran` without its table, and is not read as one."""
+    from clickhouse_connect import common
+
+    async def connected(**_k: Any) -> Any:
+        return SimpleNamespace()
+
+    refusal = f"INSERT({', '.join(f'column_{n}' for n in range(200))}) ON {_USAGE}"
+    monkeypatch.setattr(ch_mod.settings, "storage", "clickhouse")
+    monkeypatch.setattr(clickhouse_connect, "get_async_client", connected)
+    before = common.get_setting("max_error_size")
+    common.set_setting("max_error_size", 1000)  # a driver that cuts a server's text
+    try:
+        assert not refused_before_it_ran(_denied(refusal), insert_into=_USAGE)
+        await ch_mod._make_driver({"database": "loom"}, connector_limit=1)
+        assert refused_before_it_ran(_denied(refusal), insert_into=_USAGE)
+    finally:
+        common.set_setting("max_error_size", before)
+
+
+@pytest.mark.asyncio
+async def test_a_client_built_on_a_driver_release_the_count_does_not_cover_says_so(
+    monkeypatch, caplog
+) -> None:
+    """On a driver release outside `_RESEND_COVERED_DRIVERS` no refused batch counts, so a
+    refused memory write keeps its fences until they expire. Fails when a client built on
+    such a release logs nothing, and an operator sees only writes refused as busy."""
+    import logging
+
+    from clickhouse_connect import common
+
+    async def connected(**_k: Any) -> Any:
+        return SimpleNamespace()
+
+    def warned() -> list[str]:
+        return [r.getMessage() for r in caplog.records if "resend of a batch" in r.getMessage()]
+
+    monkeypatch.setattr(ch_mod.settings, "storage", "clickhouse")
+    monkeypatch.setattr(clickhouse_connect, "get_async_client", connected)
+    before = common.get_setting("max_error_size")
+    try:
+        with caplog.at_level(logging.WARNING, logger=ch_mod.__name__):
+            await ch_mod._make_driver({"database": "loom"}, connector_limit=1)
+            assert not warned()  # the installed release is covered
+            monkeypatch.setattr(ch_mod, "_RESEND_COVERED_DRIVERS", ())
+            await ch_mod._make_driver({"database": "loom"}, connector_limit=1)
+            # A coordination channel sends no guarded batch, so it repeats nothing.
+            await ch_mod._make_driver({"database": "loom"}, connector_limit=1, coordination=True)
+        [line] = warned()
+        assert ch_mod._DRIVER_RELEASE in line
+    finally:
+        common.set_setting("max_error_size", before)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("in_step", [False, True])
+async def test_admission_and_release_are_timed_for_the_write_trace(monkeypatch, in_step):
+    """loom.write_trace reads the fence's admission and release as spans of the request that
+    took it, or of the step that did."""
+    from server.core import request_work
+
+    async def take(name, **kw):
+        await asyncio.sleep(0.01)
+        return SimpleNamespace(name=name)
+
+    async def release(lease):
+        await asyncio.sleep(0.01)
+
+    monkeypatch.setattr(writes.leases, "take", take)
+    monkeypatch.setattr(writes.leases, "release_shielded", release)
+    monkeypatch.setattr(writes.leases, "work_left", lambda *args: 24.0)
+
+    async def write() -> tuple[request_work.RequestWork, request_work.StepWork | None]:
+        bag = request_work.begin()
+        step = request_work.begin_step() if in_step else None
+        async with writes.fenced_many(["key"]):
+            pass
+        return bag, step
+
+    with request_work.http_owner({}):
+        bag, step = await asyncio.create_task(write())  # a context of its own
+    timed = step.span_ms if step is not None else bag.span_ms
+    assert set(timed) == {"fence.admit", "fence.release"}
+    assert min(timed.values()) >= 10
+    assert step is None or bag.span_ms == {}

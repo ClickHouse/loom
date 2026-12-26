@@ -1031,6 +1031,7 @@ test("apply: an edit of a row that replaces nothing writes its base key; refused
       [set.org, set.namespace, set.memory_key, set.value, set.tags],
       ["acme", "personal-dev", "k/1", "the user's text", ["tag:1"]],
     );
+    assert.equal(set.wait_for_verdict, true);
     assert.equal(typeof set.agent, "string");
 
     // failed edit leaves the row waiting: a refused write rejects nothing
@@ -1384,7 +1385,7 @@ test("list: a suggestions read that fails says so and keeps the Stop count's mar
   let suggestionsAnswer = () => ({ http: 503, body: { error: "busy" } });
   const server = await standIn({
     "memory.proposals": () => page([]),
-    "memory.suggestions": (body) => suggestionsAnswer(body),
+    "memory.suggestions": () => suggestionsAnswer(),
   });
   const h = scratchHome();
   try {

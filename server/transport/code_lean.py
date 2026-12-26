@@ -15,8 +15,8 @@ every correctness signal — `epistemic`, `causes`, `abstain`,
 `trace_run_id` stays: the plugin's capture hook labels outcomes with it.
 HTTP and SDK shapes are unchanged; `explain=true` skips all trimming.
 
-A `code.search` answer lists places unless the call asks for source with
-`bodies: "auto"` (`_search_places`). An agent pays for a search reply on
+A `code.search` answer lists places unless the call selects source, paths or a preview with
+`bodies: "auto"`, `"paths"` or `"preview"` (`_search_places`). An agent pays for a search reply on
 every later request of its session, and whole bodies of five results are
 mostly source it does not read: a place says where to read and why.
 """
@@ -32,12 +32,14 @@ from typing import Any, NamedTuple
 from pydantic import ValidationError
 
 from server.code.api.models_common import _safe_path
+from server.code.api.models_grep import CodeGrepOutput
 from server.code.api.models_read import (
     CODE_READ_MAX_RANGES,
     CODE_READ_RANGE_TEXT_MAX_CHARS,
     CodeReadRangeInput,
 )
 from server.code.api.models_symbol import EDIT_CONTEXT_MAX_NAMES, CodeEditContextInput
+from server.code.app.grep_source import match_revisions
 from server.code.app.symbol.resolve import _parse_file_symbol, _parse_location
 from server.code.domain.extract.py_notebooks import is_notebook_path
 from server.code.domain.scope import current_code_scope
@@ -98,11 +100,17 @@ _HIT_LISTS: tuple[str, ...] = ("results", "definitions", "entries", "edges", "ma
 
 
 def _compact_as_of(a: Any) -> Any:
-    """`{branch, commit[:9], status}` for a fresh index; every stale / lag /
-    fetch field kept when the index is not fresh."""
+    """A fresh head can still serve an older ranking or have a failing tier."""
     if not isinstance(a, dict):
         return a
-    fresh = a.get("status") == "fresh" and not a.get("stale") and not a.get("lag_commits")
+    fresh = (
+        a.get("status") == "fresh"
+        and not a.get("stale")
+        and not a.get("lag_commits")
+        and not any(
+            a.get(k) for k in ("memo_stale", "page_stale", "page_fallback", "failing_tiers")
+        )
+    )
     out = {k: a[k] for k in ("branch", "status") if a.get(k)}
     if a.get("commit"):
         out["commit"] = str(a["commit"])[:9]
@@ -284,6 +292,12 @@ def _share_grep_match_text(out: dict[str, Any]) -> None:
             if source.setdefault(key, source_line) != source_line:
                 source[key] = None
 
+    out.update(_shared_grep_matches(matches, source, "match_text_in_context"))
+
+
+def _shared_grep_matches(
+    matches: list[Any], source: dict[tuple[str, int], str | None], flag: str
+) -> dict[str, Any]:
     shared = []
     for match in matches:
         if isinstance(match, dict):
@@ -293,9 +307,10 @@ def _share_grep_match_text(out: dict[str, Any]) -> None:
                 if raw is not None and raw.strip() == text:
                     match = {key: value for key, value in match.items() if key != "text"}
         shared.append(match)
-    compact = {"matches": shared, "match_text_in_context": True}
+    compact = {"matches": shared, flag: True}
     if shared != matches and _structured_chars(compact) < _structured_chars({"matches": matches}):
-        out.update(compact)
+        return compact
+    return {}
 
 
 _PYTHON_DECLARATION = re.compile(r"^(?:async\s+)?def\s+([^\W\d]\w*)\s*[\[(]")
@@ -490,6 +505,47 @@ def _grep_body(definition: dict[str, Any]) -> _GrepBody | None:
     return _GrepBody(definition, start, end, lines) if len(lines) == end - start + 1 else None
 
 
+def grep_definition_lines(out: dict[str, Any], answer: CodeGrepOutput) -> dict[str, Any]:
+    """Use only lines the fitted reply still carries in a single complete definition."""
+    matches, definitions = out.get("matches"), out.get("definitions")
+    if not matches or not definitions or out.get("contexts") or not answer._match_commits:
+        return out
+    # The flag must explain every omission. A blank hit can already have lost its text.
+    if any(not hit.get("text") for hit in matches):
+        return out
+    if any(
+        not isinstance(hit.get("path"), str) or type(hit.get("line")) is not int
+        for hit in answer.matches
+    ):
+        return out
+    # definitions_for reads each body at the revision shared by the path's hits.
+    # The index head can differ from that revision, even when the index is fresh.
+    revisions = match_revisions(answer.matches, answer._match_commits)
+    source: dict[tuple[str, int], str | None] = {}
+    for row in definitions:
+        path, lines = row.get("path"), row.get("lines")
+        if (
+            not isinstance(path, str)
+            or not re.fullmatch(r"[0-9a-f]{40}", revisions.get(path, ""))
+            or not isinstance(lines, list)
+        ):
+            continue
+        body = _grep_body(row)
+        for line in lines:
+            if type(line) is not int:
+                continue
+            key = (path, line)
+            if key in source or not body or not body.start <= line <= body.end:
+                source[key] = None
+            else:
+                source[key] = body.lines[line - body.start]
+    compact = _shared_grep_matches(matches, source, "match_text_in_definitions")
+    # An astral character takes two UTF-16 units but only one in the text block.
+    if compact and _text_chars(compact) < _text_chars({"matches": matches}):
+        return {**out, **compact}
+    return out
+
+
 def _share_grep_bodies(definitions: list[dict[str, Any]]) -> None:
     """Reference an already returned body only when its covered lines are identical."""
     if len(definitions) < 2:
@@ -647,7 +703,7 @@ _IDENTIFIER_PART = re.compile(r"[^\W_]+")
 _CHUNK_MARKER = re.compile(r"(?:\S+ )?… (?:continued |body elided )")
 # A leg that proposes a unit neither content leg ranked.
 _VIA_REASON = {"symbol": "exact name", "definition": "named in the query"}
-# What `_compact_as_of` keeps of a fresh index.
+# What `_compact_as_of` keeps of a fresh index with no warnings.
 _FRESH_AS_OF = {"branch", "status", "commit"}
 
 
@@ -717,7 +773,7 @@ def _top_source(rows: list[dict[str, Any]]) -> bool:
 
 def search_as_places(arguments: dict[str, Any] | None) -> bool:
     """A search reply lists places unless the call asks for source."""
-    return (arguments or {}).get("bodies") != "auto"
+    return (arguments or {}).get("bodies") not in ("auto", "preview", "paths")
 
 
 def _places_budget(arguments: dict[str, Any]) -> int:
@@ -727,11 +783,36 @@ def _places_budget(arguments: dict[str, Any]) -> int:
         return settings.code_search_places_token_budget
 
 
+def _lessons_within(out: dict[str, Any], room: int) -> dict[str, tuple[int, int, int]]:
+    """The longest run of `out`'s lessons, best-ranked first, that fits `room` tokens, the
+    others added to `lessons_left_out`; what the reply then carries of them, if any is left
+    out. The read receipts follow a span of the list (`request_work.note_reply_carried`), so
+    a lesson after one that does not fit is left out too."""
+    lessons = out.get("lessons")
+    if not isinstance(lessons, list) or not lessons:
+        return {}
+    kept, spent = 0, 0
+    for lesson in lessons:
+        spent += estimate_json_tokens(lesson)
+        if spent > room:
+            break
+        kept += 1
+    if kept == len(lessons):
+        return {}
+    if kept:
+        out["lessons"] = lessons[:kept]
+    else:
+        out.pop("lessons")
+    out["lessons_left_out"] = int(out.get("lessons_left_out") or 0) + len(lessons) - kept
+    return {"lessons": (0, kept, len(lessons))}
+
+
 def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) -> None:
-    """The reply as places within the budget. Matching lines leave the last places
-    first, then the last places do and `has_more` says so. A call that pages keeps
-    its cursor and every place, because the cursor continues after the op's page.
-    A fresh index is named by its commit alone."""
+    """The reply as places within the budget. Matching lines leave the last places first,
+    then the last places do and `has_more` says so. A call that pages keeps its cursor and
+    every place, because the cursor continues after the op's page. The lessons take what the
+    places leave of a budget the call names (`_lessons_within`). A fresh index with no
+    warnings is named by its commit alone."""
     rows = [row for row in served or [] if isinstance(row, dict)]
     paging = bool(arguments.get("cursor"))
     if rows:
@@ -755,18 +836,50 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
             places.pop()
             out["has_more"] = True
         out["results"] = places
-        if len(places) < len(rows):
-            # The ledger row counts the places the reply carries, and the read receipts
-            # follow them; the fit narrows them (`request_work.note_reply_carried`).
-            request_work.note_reply_carried("code.search", {"results": (0, len(places), len(rows))})
+        carried = {"results": (0, len(places), len(rows))} if len(places) < len(rows) else {}
+        if arguments.get("token_budget") is not None and budget:
+            carried |= _lessons_within(out, budget - estimate_json_tokens(places))
+        if carried:
+            # The ledger counts the places the reply carries, and the read receipts follow
+            # its places and lessons, as the fit narrows them (`note_reply_carried`).
+            request_work.note_reply_carried("code.search", carried)
     if not paging:
         out.pop("next_cursor", None)
+    _search_summary(out)
+
+
+def _search_summary(out: dict[str, Any]) -> None:
     as_of = out.get("as_of")
-    if isinstance(as_of, dict) and as_of.get("commit") and as_of.keys() <= _FRESH_AS_OF:
+    if (
+        isinstance(as_of, dict)
+        and as_of.get("status") == "fresh"
+        and as_of.get("commit")
+        and as_of.keys() <= _FRESH_AS_OF
+    ):
         out["as_of"] = {"commit": as_of["commit"]}
     for key in ("abstain", "matched_files"):
         if not out.get(key):
             out.pop(key, None)
+
+
+def _search_preview(out: dict[str, Any]) -> None:
+    # The op priced these numbered lines. Matching them again loses indentation.
+    keys = ("path", "start_line", "end_line", "body", "elided", "next")
+    rows = [{k: row[k] for k in keys if row.get(k)} for row in out.get("results", [])]
+    out["results"] = rows
+    _search_summary(out)
+    # Unchanged files can have different indexed commits even on a fresh index.
+    if len(rows) < 2:
+        return
+    hint = rows[0].get("next")
+    if (
+        isinstance(hint, str)
+        and re.fullmatch(r"code\.read expected_commit=[a-f0-9]{40}", hint)
+        and all(row.get("body") and row.get("next") == hint for row in rows)
+    ):
+        out["defaults"] = {"next": hint}
+        for row in rows:
+            del row["next"]
 
 
 def _lean_symbol(out: dict[str, Any]) -> None:
@@ -973,6 +1086,13 @@ def lean_code(
         )
         if note:
             out["search_note"] = note
+        if (arguments or {}).get("bodies") == "paths":
+            out["results"] = [{"path": row["path"]} for row in out.get("results", [])]
+            _search_summary(out)
+            return out
+        if (arguments or {}).get("bodies") == "preview":
+            _search_preview(out)
+            return out
         if search_as_places(arguments):
             _search_places(out, payload.get("results"), arguments or {})
             return out

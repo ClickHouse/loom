@@ -258,9 +258,10 @@ async def require_private_allowed(
     refused unless the deployment's switch is on, every live process reads such a source
     (not on a dry run, which writes nothing), the namespace is restricted (its
     classification unread refuses, never a guess) and only `namespace.register` writes
-    its classification, which never widens it again, member access runs with sign-in,
-    and namespace access carries a person's attestation. Nothing for an add without
-    either option."""
+    its classification, which never widens it again, member access runs with sign-in and
+    mirrored sources on, since its copies live in the namespace's mirror
+    (`source_ops.mirror_refusal`), and namespace access carries a person's attestation.
+    Nothing for an add without either option."""
     access = domain.private_access("slack", options)
     if not access and "audience_attested" not in options:
         return
@@ -293,11 +294,12 @@ async def require_private_allowed(
             "audience_attested goes with private_channels access namespace",
             reason="audience_attested",
         )
-    if access == "members" and not settings.auth_actually_required():
-        raise BadConfigError(
-            "member access needs sign-in; this deployment runs without auth",
-            reason="members_need_auth",
+    if access == "members" and (
+        refused := source_ops.mirror_refusal(
+            "member access to private channels", without_sign_in=source_ops.MEMBERS_NEED_AUTH
         )
+    ):
+        raise refused
     if access == "namespace" and "audience_attested" not in options:
         raise BadConfigError(
             "namespace access shows each channel's threads to every reader of "

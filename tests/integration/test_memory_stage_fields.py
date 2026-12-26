@@ -116,7 +116,7 @@ async def test_every_read_carries_said_by_and_stage(control_plane_url, mint_test
 @pytest.mark.asyncio
 async def test_list_undecided_only(control_plane_url, mint_test_token) -> None:
     async with await _agent(control_plane_url, mint_test_token) as a:
-        await _plant(a, "test_run", HEDGED, CAPTURED)
+        await _plant(a, "test_run", HEDGED, CAPTURED, wait_for_verdict=True)
         await _plant(a, "pinned_idea", HEDGED, [*CAPTURED, "decision:proposed"], pinned=True)
         await _plant(a, "direct", "The server listens on 7777", [])
         for extra in ({}, {"sort_by": "score"}):

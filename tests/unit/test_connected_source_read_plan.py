@@ -88,7 +88,7 @@ class _World(_AuthorityWorld):
         if "AS grants" in query and params["sub"] in {"reader", "reader@example.com"}:
             assert params["org"] == "team"
             return {
-                "grants": [("shared-space", grant_rank("viewer"))],
+                "grants": [("shared-space", grant_rank("viewer"), [])],
                 "spellings": ["reader", "reader@example.com"],
                 "held": ["reader", "reader@example.com"],
             }

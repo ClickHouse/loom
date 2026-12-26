@@ -135,15 +135,23 @@ def readable_refs(e: VocabEntry, view: ReaderView) -> list[VocabRef]:
 
 
 def line(e: VocabEntry, view: ReaderView, *, code: CodeForm) -> str:
-    """The entry as an agent reads it: `{name}[ (relation[, transitive])][ — {description}]`
-    `{stop}[ Notes: {notes}{stop}][ Code: ...][ {marker}]`, as one line.
-    `code` "full" lists the refs the reader may read at their current place, "count"
-    gives their number and the lookup hint, "none" leaves the Code part out (a file
-    line). A stop is added after a text that does not end in one, so the parts never
-    read as one clause."""
+    """The entry as an agent reads it: `{name}[ ({note})][ — {description}]{stop}`
+    `[ Notes: {notes}{stop}][ Code: ...][ {marker}]`, as one line, where a relation's note
+    is `relation[, transitive][; inverse {inverse}[; also: {aliases}]]` and an entity
+    type's `a kind of {parent}`. `code` "full" lists the refs the reader may read at their
+    current place, "count" gives their number and the lookup hint, "none" leaves the Code
+    part out (a file line). A stop is added after a text that does not end in one, so the
+    parts never read as one clause."""
     text = _flat(e.name)
     if e.kind == "relation_verb":
-        text += " (relation, transitive)" if e.transitive else " (relation)"
+        note = "relation, transitive" if e.transitive else "relation"
+        if e.inverse:
+            note += f"; inverse {_flat(e.inverse)}"
+            if e.aliases:
+                note += f"; also: {_aliases(e)}"
+        text += f" ({note})"
+    elif e.parent:
+        text += f" (a kind of {_flat(e.parent)})"
     if e.description:
         text += f" — {e.description}"
     text = _stopped(text)
@@ -198,40 +206,64 @@ def joined(lines: Sequence[str]) -> str:
 
 def index_body(v: CompiledVocabulary, *, tokens: int) -> tuple[str, bool]:
     """The startup index within `tokens`, label and lead included: the names in kind and
-    name order, each with its aliases (and a verb's kind flag), then the lookup tail. A
-    name that does not fit ends the list with how many are left. The text and whether
-    every name is in it."""
+    name order, each with its note in parentheses (`_index_name`), then the lookup tail.
+    Names come before notes: past the budget the notes go first, the latest-listed first,
+    and a name is left out only once every listed name is bare, the first that does not
+    fit ending the list with how many are left. The text and whether every name is in it.
+    Reads no entry past the budget."""
     if not v.entries:
         return "", True
     tail = f"; read one with {lookup('NAME')}"
     head = HEAD + "\n"
+    room = tokens * 4 - shown_chars(head)
     listed: list[str] = []
-    used = shown_chars(head)
+    used = 0
     for i, e in enumerate(v.entries):
-        name = _index_name(e)
+        name = _flat(e.name)
         rest = len(v.entries) - i - 1
         end = tail if not rest else f", and {rest} more{tail}"
         cost = shown_chars(f", {name}" if listed else name)
-        if used + cost + shown_chars(end) > tokens * 4:
+        if used + cost + shown_chars(end) > room:
             break
         listed.append(name)
         used += cost
     left = len(v.entries) - len(listed)
     if not listed:
         return f"{head}{left} {'term' if left == 1 else 'terms'}{tail}", False
-    names = ", ".join(listed)
     if left:
-        return f"{head}{names}, and {left} more{tail}", False
-    return f"{head}{names}{tail}", True
+        return f"{head}{', '.join(listed)}, and {left} more{tail}", False
+    # Every name fits bare: the notes go back on from the first listed while they fit,
+    # which is what dropping them latest-listed first leaves.
+    slack = room - used - shown_chars(tail)
+    for i, e in enumerate(v.entries):
+        noted = _index_name(e)
+        grow = shown_chars(noted) - shown_chars(listed[i])
+        if grow > slack:
+            break
+        listed[i] = noted
+        slack -= grow
+    return f"{head}{', '.join(listed)}{tail}", True
 
 
 def _index_name(e: VocabEntry) -> str:
-    name = _flat(e.name)
-    also = f"also: {', '.join(_flat(a) for a in e.aliases)}" if e.aliases else ""
+    """The entry as the index lists it: `{name}[ ({note})]`, where the note is a relation's
+    `relation[, transitive][; inverse {inverse}]` or an entity type's `a kind of {parent}`,
+    then `also: {aliases}`, joined by "; "."""
+    notes: list[str] = []
     if e.kind == "relation_verb":
-        flag = "relation, transitive" if e.transitive else "relation"
-        return f"{name} ({flag}; {also})" if also else f"{name} ({flag})"
-    return f"{name} ({also})" if also else name
+        notes.append("relation, transitive" if e.transitive else "relation")
+        if e.inverse:
+            notes.append(f"inverse {_flat(e.inverse)}")
+    elif e.parent:
+        notes.append(f"a kind of {_flat(e.parent)}")
+    if e.aliases:
+        notes.append(f"also: {_aliases(e)}")
+    name = _flat(e.name)
+    return f"{name} ({'; '.join(notes)})" if notes else name
+
+
+def _aliases(e: VocabEntry) -> str:
+    return ", ".join(_flat(a) for a in e.aliases)
 
 
 def prompt_block(

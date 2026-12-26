@@ -21,8 +21,9 @@ SET_ANSWER = {"memory_key": "k", "memory_id": "m", "version": 1, "content_sha256
 
 
 class _Server:
-    """A fake Loom answering `ops.capabilities` with `write_labels` (None: no such key)
-    and every other op with `SET_ANSWER`, keeping each request's op name."""
+    """A fake Loom answering `ops.capabilities` with `write_labels` (None: no such key),
+    a `memory.bulk_set` of entries with a row for each, and every other call with
+    `SET_ANSWER`, keeping each request's op name."""
 
     def __init__(self, write_labels: str | None) -> None:
         self.write_labels = write_labels
@@ -36,8 +37,8 @@ class _Server:
             if self.write_labels is not None:
                 caps["write_labels"] = self.write_labels
             return httpx.Response(200, json=caps)
-        if op == "memory.bulk_set":
-            entries = json.loads(request.content)["entries"]
+        entries = json.loads(request.content).get("entries")
+        if op == "memory.bulk_set" and entries is not None:
             return httpx.Response(200, json={"written": [{"version": 1} for _ in entries]})
         return httpx.Response(200, json=SET_ANSWER)
 

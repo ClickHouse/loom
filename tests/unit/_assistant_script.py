@@ -3,7 +3,9 @@ and `run_answer`, which streams an answer through the runtime as the chat route 
 returns the events its client reads; `whole_response` is the chat route's whole response
 for such an answer. A turn can replay a provider stream with citations through the
 route's own parser, against the search results the answer's request sent. `tool_call`
-makes one call through an answer's tools without the loop around it."""
+makes one call through an answer's tools without the loop around it. `citations_of`
+checks a text's citations as the answer's check does, and `passing_check` is the check of
+a test that runs `agent.run` itself."""
 
 from __future__ import annotations
 
@@ -11,7 +13,14 @@ import asyncio
 import contextlib
 import itertools
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
@@ -22,8 +31,10 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from server.assistant.api.models import NO_OPTIONS, AskOptions, AssistantMessage
-from server.assistant.app import routes, runtime, tools
+from server.assistant.api.models import NO_OPTIONS, AskOptions, AssistantCitation, AssistantMessage
+from server.assistant.app import evidence, routes, runtime, tools
+from server.assistant.domain.answer_set import AnswerSet
+from server.auth import audience_label, reach
 from server.core.errors import LoomServerError
 from server.llm import agent as model
 from server.llm import agent_http
@@ -31,8 +42,34 @@ from server.llm.billing import Usage
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
 
-# What a tool call answers: its structured result, or the response the transport sends.
-ToolAnswer = Callable[[str, dict[str, Any]], "dict[str, Any] | Response"]
+
+@dataclass(frozen=True)
+class Labelled:
+    """A tool's structured `result` with the label the MCP transport sends beside it, its
+    `_meta.ifc` (`server.core.ifc.result_label`). `refined`: the namespaces whose
+    `labelled` label the read refined for the answer's audience, noted as such a read
+    notes them (`audience_label.note_refined_labelled`)."""
+
+    result: dict[str, Any]
+    ifc: dict[str, Any]
+    refined: frozenset[str] = frozenset()
+
+
+def unlabelled(
+    request: Callable[..., Awaitable[tools.Reply]],
+) -> Callable[..., Awaitable[tools.LabelledReply]]:
+    """A stand-in for `tools.Tools._request` that answers what `request` replies with
+    no result label, as an op that labels no item answers."""
+
+    async def answered(self: tools.Tools, *args: Any) -> tools.LabelledReply:
+        return await request(self, *args), None
+
+    return answered
+
+
+# What a tool call answers: its structured result, labelled or not, or the response the
+# transport sends.
+ToolAnswer = Callable[[str, dict[str, Any]], "dict[str, Any] | Labelled | Response"]
 # The org and namespace every answer `run_answer` streams is asked in.
 ORG, NAMESPACE = "acme", "acme-handbook"
 # What a read the host makes for itself (`tools.Tools.read_op`) answers, by its op and
@@ -55,11 +92,14 @@ class Turn:
 
 
 class ScriptedModel:
-    """A `server.llm.agent.AgentModel` that plays its turns in order, one per request."""
+    """A `server.llm.agent.AgentModel` that plays its turns in order, one per request; a
+    request past its last turn fails the test."""
 
     def __init__(self, turns: Sequence[Turn | str]) -> None:
         self.turns = [Turn(text=t) if isinstance(t, str) else t for t in turns]
         self.requests: list[list[dict[str, Any]]] = []
+        # The names of the tools each request offered.
+        self.offered: list[list[str]] = []
 
     async def stream(
         self,
@@ -68,8 +108,13 @@ class ScriptedModel:
         max_tokens: int,
         turn: model.Turn,
     ) -> AsyncGenerator[str]:
-        del tools, max_tokens
+        del max_tokens
         self.requests.append(messages)
+        self.offered.append([t["function"]["name"] for t in tools])
+        # Not an IndexError: the model turn reads that as a frame its route cannot read,
+        # which a correction turn survives, so an unplanned turn would pass unseen.
+        if len(self.requests) > len(self.turns):
+            raise AssertionError(f"no scripted turn {len(self.requests)}")
         step = self.turns[len(self.requests) - 1]
         if step.stall:
             await asyncio.sleep(step.stall)
@@ -80,14 +125,15 @@ class ScriptedModel:
             results: list[model.SearchResult] = []
             agent_http.anthropic_messages(messages, results)
             parser = agent_http.AnthropicStream(turn, results)
-            turn.sent = True
+            turn.mark_sent()
             for frame in step.frames:
                 if text := parser.feed(dict(frame)):
                     turn.text += text
                     yield text
             parser.finish()
             return
-        turn.sent = turn.usage_complete = True
+        turn.mark_sent()
+        turn.usage_complete = True
         turn.usage = step.usage
         if step.calls:
             if step.text:
@@ -101,6 +147,24 @@ class ScriptedModel:
             return
         turn.text, turn.stop = step.text, "stop"
         yield step.text
+
+
+def citations_of(
+    text: str,
+    receipts: Sequence[tools.Receipt],
+    spans: Sequence[model.CitationSpan] = (),
+    *,
+    require_quotes: bool = False,
+) -> list[AssistantCitation]:
+    """`text`'s citations as the answer's check marks them against `receipts` and the
+    provider citation `spans`."""
+    checked = evidence.check(text, receipts, spans, unknown_names=[], require_quotes=require_quotes)
+    return checked.citations
+
+
+async def passing_check(_text: str) -> evidence.Checked:
+    """A check every text passes."""
+    return evidence.Checked(citations=[], failures=[], unknown_names=[], receipts=())
 
 
 def _no_results(_name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
@@ -118,7 +182,11 @@ def _mcp(answer: ToolAnswer, reads: ReadAnswer | None = None) -> Starlette:
         got = answer(params["name"], params["arguments"])
         if isinstance(got, Response):
             return got
-        result = {"content": [], "structuredContent": got}
+        if isinstance(got, Labelled):
+            audience_label.note_refined_labelled(got.refined)
+            result = {"content": [], "structuredContent": got.result, "_meta": {"ifc": got.ifc}}
+        else:
+            result = {"content": [], "structuredContent": got}
         return JSONResponse({"jsonrpc": "2.0", "id": body["id"], "result": result})
 
     async def read(request: Request) -> Response:
@@ -145,11 +213,13 @@ def run_answer(
     agent_model: model.AgentModel | None = None,
     tools_answer: ToolAnswer = _no_results,
     reads: ReadAnswer | None = None,
-    live: bool = False,
+    progress: bool = False,
     clock: ManualClock | None = None,
     search_results: bool = False,
     options: AskOptions = NO_OPTIONS,
     ticket: runtime.Ticket | None = None,
+    answer_set: AnswerSet | None = None,
+    answer_reach: reach.Reach | None = None,
     history: Sequence[Mapping[str, Any]] = (),
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
@@ -157,11 +227,13 @@ def run_answer(
     `agent_model`, given instead of them, answers its requests, each tool call is answered by
     `tools_answer` behind the MCP transport's own bounds, each read the host makes for
     itself by `reads` (none is found without it), and `overrides` are settings. The spend
-    gate admits every call. With `clock`, the answer's loop runs on it (`idle_time`): a
-    turn's stall and the answer's deadline move that clock alone. With `search_results`,
-    the scripted route sends document reads as search results, as a route of
-    `SEARCH_RESULT_PROVIDERS` does. `options` are the request's, `ticket` the admitted
-    answer's (one of its own by default), and `history` the messages sent before the
+    gate admits every call. With `progress`, it streams its steps as the streamed chat
+    route does. With `clock`, the answer's loop runs on it (`idle_time`): a turn's stall
+    and the answer's deadline move that clock alone. With `search_results`, the scripted
+    route sends document reads as search results, as a route of `SEARCH_RESULT_PROVIDERS`
+    does. `options` are the request's, `ticket` the admitted answer's (by default one of
+    its own over `answer_set`, its home namespace first, or `acme-handbook` alone, under
+    the request's reach `answer_reach`), and `history` the messages sent before the
     question. Returns the answer and the events a client reads, decoded, a failure ending
     them as the route's error event."""
     if (turns is None) == (agent_model is None):
@@ -192,11 +264,20 @@ def run_answer(
     # Each earlier message as the chat route validates it.
     earlier = [AssistantMessage.model_validate(m).model_dump() for m in history]
 
+    read = answer_set or AnswerSet(NAMESPACE, (NAMESPACE,))
+
     async def answer() -> tuple[runtime.Answer, list[Any]]:
-        answered = runtime.Answer()
         admitted = ticket or runtime.Ticket(
-            ORG, NAMESPACE, "answer-token", 1, "viewer", reader_digest="reader"
+            ORG,
+            read.home,
+            "answer-token",
+            1,
+            "viewer",
+            read,
+            reader_digest="reader",
+            answer_reach=answer_reach,
         )
+        answered = runtime.Answer(admitted.answer_set)
         events: list[Any] = []
         loop = asyncio.get_running_loop()
         with idle_time(loop, clock) if clock else contextlib.nullcontext():
@@ -205,7 +286,7 @@ def run_answer(
                     admitted,
                     [*earlier, {"role": "user", "content": question}],
                     answered,
-                    live=live,
+                    progress=progress,
                     options=options,
                 ):
                     events.append(_event(chunk))
@@ -217,8 +298,8 @@ def run_answer(
 
 
 def whole_response(answer: runtime.Answer, request_id: str = "<request_id>") -> JSONResponse:
-    """The chat route's whole response for `answer`, one `run_answer` ran without `live`,
-    under `request_id`."""
+    """The chat route's whole response for `answer`, one `run_answer` ran without
+    `progress`, under `request_id`."""
 
     async def ended() -> AsyncIterator[bytes]:
         for chunk in ():

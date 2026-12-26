@@ -641,7 +641,7 @@ def test_the_code_refs_gate_waits_for_the_refs_table(monkeypatch: pytest.MonkeyP
         asked.append(migration)
         return True
 
-    monkeypatch.setattr(code_refs.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(code_refs.instances, "fleet_at_cached", fleet_at_cached)
     import asyncio
 
     assert asyncio.run(code_refs.code_refs_writable())

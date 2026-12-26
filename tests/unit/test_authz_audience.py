@@ -1,10 +1,9 @@
 """The gate under an audience: a namespace the caller reads and the audience does not is
-refused in the words of one that does not exist, the cached gate agrees, an authority
-Loom keeps for an owner (`claims_reach`) is decided for the owner alone, and a repository
-branch that takes its trunk's readers is decided for the audience as for the caller, on
-its trunk, while an org-readable entry a directory row restricts reaches no audience. Pure
-unit: no grant is held, the gate's own restricted check passes, and ClickHouse is
-unreachable."""
+refused in the words of one that does not exist, the cached gate agrees, a check by
+`claims_reach` is decided without the audience, and a repository branch that takes its
+trunk's readers is decided for the audience as for the caller, on its trunk, while an
+org-readable entry a directory row restricts reaches no audience. Pure unit: no grant is
+held, the gate's own restricted check passes, and ClickHouse is unreachable."""
 
 from __future__ import annotations
 
@@ -130,7 +129,7 @@ async def test_the_cached_gate_agrees_with_the_gate(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.asyncio
-async def test_a_kept_authority_is_decided_for_its_owner_alone() -> None:
+async def test_claims_reach_is_decided_without_the_audience() -> None:
     owner = _scoped(READ, CUT)
     with reach.bound(_group()):
         assert await authz.claims_reach(owner, ORG, CUT) is True

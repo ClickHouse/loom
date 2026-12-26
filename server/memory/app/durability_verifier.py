@@ -183,9 +183,17 @@ def _user_prompt(
 def _int(x: Any, n: int) -> int | None:
     try:
         i = int(x)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # JSON reads 1e999 as infinity
+        return None
+    # `int` reads a boolean as 0 or 1 and cuts 1.9 to 1: neither names a fact.
+    if isinstance(x, bool) or (isinstance(x, float) and i != x):
         return None
     return i if 0 <= i < n else None
+
+
+def _entries(x: Any) -> list[Any]:
+    """The entries of a list the answer sent; none for any other shape."""
+    return x if isinstance(x, list) else []
 
 
 def _stored_listings(rows: Any, n: int, n_stored: int) -> Iterator[tuple[int, int]]:
@@ -210,7 +218,7 @@ def parse_verdicts(text: str, n: int, n_stored: int = 0) -> Verdicts:
         return out
     try:
         payload = json.loads(text[a : b + 1])
-    except (json.JSONDecodeError, ValueError):
+    except (ValueError, RecursionError):  # no JSON, or nested past the parser's depth
         return out
     if not isinstance(payload, dict) or not isinstance(payload.get("verdicts"), list):
         return out
@@ -220,16 +228,16 @@ def parse_verdicts(text: str, n: int, n_stored: int = 0) -> Verdicts:
         i = _int(v.get("i"), n)
         if i is not None:
             out.drop[i] = str(v.get("why") or "")[:120]
-    for g in payload.get("same_claim") or []:
+    for g in _entries(payload.get("same_claim")):
         if not isinstance(g, dict):
             continue
-        members = {m for m in (_int(x, n) for x in g.get("members") or []) if m is not None}
+        members = {m for m in (_int(x, n) for x in _entries(g.get("members"))) if m is not None}
         best = _int(g.get("best"), n)
         if best is None or best not in members or len(members) < 2:
             continue
         for m in members - {best}:
             out.folds.setdefault(m, best)
-    for p in payload.get("superseded") or []:
+    for p in _entries(payload.get("superseded")):
         if not isinstance(p, dict):
             continue
         old, new = _int(p.get("old"), n), _int(p.get("new"), n)

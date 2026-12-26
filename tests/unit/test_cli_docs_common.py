@@ -707,6 +707,31 @@ def test_a_server_that_serves_no_repository_id_cannot_address_the_file(
     assert server.sent("knowledge.get") == []
 
 
+@pytest.mark.parametrize(
+    "args", [["cat", "a.md"], ["stale"], ["drafts"], ["review-policy"], ["deleted"]]
+)
+def test_a_command_that_acts_in_one_namespace_refuses_a_list_before_any_request(
+    wired: Wire, capsys: pytest.CaptureFixture[str], args: list[str]
+) -> None:
+    """Fails when a command whose operation reads no other namespace sends `--namespace a,b`
+    as one name or acts in its first name alone."""
+    server = wired(ScriptedServer())
+    assert docs(capsys, *args, "--namespace", "docs,docs-internal") == (
+        2,
+        "",
+        f"loom docs {args[0]}: --namespace names one namespace here; ls, grep, covering and "
+        "search take a comma-separated list\n",
+    )
+    assert server.bodies == {}
+
+
+def test_a_list_of_one_name_is_that_name_where_the_command_acts_in_one_namespace(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = wired(ScriptedServer(knowledge_get=[_found()]))
+    assert _read_as(capsys, server, "a.md", "--namespace", " team ,") == ("team", "a.md")
+
+
 def test_a_yes_is_asked_of_a_person_at_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("builtins.input", lambda _: pytest.fail("asked without a terminal"))
     assert cli_docs.confirm_on_terminal("go? ") is False

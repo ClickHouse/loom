@@ -3,7 +3,8 @@ statement names, which statements each case of the page rule sends, and that the
 equals the one a single statement ordered by `(keys matched DESC, distance ASC, key)`
 returns (`tests/keys_leg_reference.py`). Most chunks here are hand-built
 `(key, keys held, distance)` rows behind a client that answers the leg's three
-statements as ClickHouse does; one case runs the statements on clickhouse-local against
+statements, and the read of the rows' distances from their copy beside the rows', as
+ClickHouse does; one case runs the statements on clickhouse-local against
 the real `loom.chunks`."""
 
 from __future__ import annotations
@@ -21,11 +22,12 @@ from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import knowledge_search, lexical_leg, search_legs
 from server.knowledge.app.search import ChunkHit, HybridSearchQuery, _common_where, keys_search
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.knowledge.store import lexical
 from server.observability import degradations
 from server.settings import settings
 from tests import keys_leg_reference
-from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, KeptCH, ddl
 
 Key = tuple[str, str, int, int]
 Row = tuple[Key, tuple[str, ...], float]  # key, the keys the chunk holds, distance
@@ -45,12 +47,21 @@ class Chunks:
         self.rows = rows
         self.retired = retired or set()
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        # The parameters of each read of the copy's distances.
+        self.measured: list[dict[str, Any]] = []
 
     async def query_all(
         self, sql: str, params: dict[str, Any] | None = None
     ) -> list[dict[str, Any]]:
         params = dict(params or {})
         sql = " ".join(sql.split())
+        if "FROM loom.chunk_ivf" in sql and "keys" in params:
+            # The copy's distances at the keys, read beside the rows (`vector_copy.distances`).
+            self.measured.append(params)
+            wanted = {tuple(key) for key in params["keys"]}
+            return [
+                {**self._named(key), "distance": d} for key, _k, d in self.rows if key in wanted
+            ]
         asked = params["query_keys"]
         if "{keys:Array(Tuple(" in sql:
             self.calls.append(("rows", sql, params))
@@ -140,12 +151,14 @@ async def test_the_ranking_statement_names_no_vector_and_no_text() -> None:
     # Twice the page, so a tie group that ends inside it is ordered by exact distance.
     assert params["window"] == 10 and params["query_keys"] == ["orders", "Orders"]
     assert "q" not in params and "top_k" not in params
-    # The row read returns the hit columns, the exact distance and the keys matched.
+    # The row read returns the hit columns and the keys matched, and the exact distance
+    # is read from the copy rows beside it.
     kind, sql, params = ch.calls[1]
     assert kind == "rows" and len(ch.calls) == 2
-    assert "cosineDistance(embedding, {q:Array(Float32)}) AS distance" in sql
     assert "arrayIntersect(keys, {query_keys:Array(String)}) AS matched FROM loom.chunks" in sql
-    assert params["q"] == [0.1] * 4 and len(params["keys"]) == 3
+    assert "q" not in params and len(params["keys"]) == 3
+    [measured] = ch.measured
+    assert measured["q"] == [0.1] * 4 and len(measured["keys"]) == 3
 
 
 async def test_a_hit_carries_its_row_its_distance_and_the_keys_it_holds() -> None:
@@ -182,14 +195,15 @@ async def test_a_group_past_the_window_is_ordered_by_one_group_statement() -> No
     page = await lexical_leg.keys_page(_q(top_k=4), ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"] and page.shortlisted
     _kind, sql, params = ch.calls[1]
-    assert (params["matched_n"], params["places"]) == (1, 3)
+    assert (params["matched_n"], params["places"]) == (1, 3 + CANDIDATE_SPARE_KEYS)
+    # The group's copy rows are ranked, among the keys of the chunks the group selects.
     assert sql.startswith(
         "SELECT namespace, source_uri, chunk_idx, doc_version, "
-        "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunks WHERE"
+        "cosineDistance(embedding, {q:Array(Float32)}) AS distance FROM loom.chunk_ivf WHERE"
     )
     assert (
         "AND hasAny(keys, {query_keys:Array(String)}) "
-        "AND length(arrayIntersect(keys, {query_keys:Array(String)})) = {matched_n:UInt32} "
+        "AND length(arrayIntersect(keys, {query_keys:Array(String)})) = {matched_n:UInt32}) "
         # One ascending sort key that is the bare distance: the shape the compact-code
         # read serves. A second key would read every candidate's vector.
         "ORDER BY distance ASC LIMIT {places:UInt32}"
@@ -271,33 +285,54 @@ async def test_the_group_statement_sizes_its_short_list_from_the_leg_s_page(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Fails when the short list of the compact-code read shrinks with the places the
-    group fills: three places of a page of twenty are cut from the 200 rows that twenty
-    places are, and one place of a page of 300 from ClickHouse's largest multiplier."""
+    group fills, or grows with the spare rows a ranking of the copy reads past them:
+    three places of a page of twenty are cut from the 200 rows that twenty places are,
+    and one place of a page of 300 from 1,000, the cap of 1,000 rows a place."""
     monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
     monkeypatch.setattr(codes_state, "codes_apply", lambda table, column: True)
-    sent: list[str] = []
+    sent: list[tuple[str, int]] = []
 
     class Recorder:
         async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
-            sent.append(" ".join(sql.split()))
+            sent.append((" ".join(sql.split()), params["places"]))
             return []
 
     for places, page_rows in ((3, 20), (20, 20), (1, 300), (4, 4)):
         await lexical.keys_tie_group(
             Recorder(), ["org = {org:String}"], {}, matched_n=1, places=places, page_rows=page_rows
         )
-    multipliers = [
-        float(re.findall(r"vector_search_index_fetch_multiplier = ([0-9.]+),", sql)[0])
-        for sql in sent
+    # The rows ClickHouse rescores: the statement's LIMIT times its multiplier. A page of
+    # four rows asks 40, below the read's own floor of 90 rows.
+    rescored = [
+        int(limit * float(re.findall(r"vector_search_index_fetch_multiplier = ([0-9.]+),", sql)[0]))
+        for sql, limit in sent
     ]
-    # A page under nine rows keeps the read's own floor of 90 rows.
-    assert [int(m * p) for m, p in zip(multipliers, (3, 20, 1, 4), strict=True)] == [
-        200,
-        200,
-        1000,
-        90,
-    ]
-    assert all(sql.endswith("vector_search_use_quantized_codes = 1") for sql in sent)
+    assert rescored == [200, 200, 1000, 90]
+    assert all(sql.endswith("vector_search_use_quantized_codes = 1") for sql, _ in sent)
+
+
+async def test_the_group_statement_rescores_no_fewer_rows_than_its_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the multiplier falls below 1: one place of a page of one asks a short
+    list of 10 rows, and the statement's LIMIT is that place and its 10 spare rows, so
+    with no floor of the deployment's own the read still rescores all 11."""
+    monkeypatch.setattr(settings, "vector_search_quantized_codes", True)
+    monkeypatch.setattr(settings, "vector_search_quantized_min_shortlist", 0)
+    monkeypatch.setattr(codes_state, "codes_apply", lambda table, column: True)
+    sent: list[tuple[str, int]] = []
+
+    class Recorder:
+        async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
+            sent.append((" ".join(sql.split()), params["places"]))
+            return []
+
+    await lexical.keys_tie_group(
+        Recorder(), ["org = {org:String}"], {}, matched_n=1, places=1, page_rows=1
+    )
+    ((sql, limit),) = sent
+    multiplier = float(re.findall(r"vector_search_index_fetch_multiplier = ([0-9.]+),", sql)[0])
+    assert (limit, int(limit * multiplier)) == (11, 11)
 
 
 class _NoRows:
@@ -403,6 +438,7 @@ def chunks(tmp_path_factory: pytest.TempPathFactory) -> KeptCH:
         "SET enable_quantized_codec = 1",
         ddl("chunks"),
         ddl("chunk_supersessions"),
+        ddl("chunk_ivf"),
     )
     asyncio.run(
         kept.execute(
@@ -417,6 +453,7 @@ def chunks(tmp_path_factory: pytest.TempPathFactory) -> KeptCH:
             {"model": MODEL, "asked": ASKED},
         )
     )
+    asyncio.run(kept.execute(COPIED_CHUNKS))
     return kept
 
 

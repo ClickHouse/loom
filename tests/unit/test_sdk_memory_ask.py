@@ -32,6 +32,8 @@ class _FakeTransport:
             return {"run_id": payload["run_id"], "status": payload["status"]}
         if op_path == "/v1/memory.ask":
             return dict(self.ask_result)
+        if op_path == "/v1/memory.search":
+            return {"results": [], "embedding_model": "fake"}
         return {}
 
     async def close(self) -> None:
@@ -90,6 +92,18 @@ async def test_ask_forwards_the_optional_knobs(agent: Agent) -> None:
     assert p["read_scope"] == "own_user" and p["user_id"] == "u" and p["session_id"] == "s"
     assert p["run_id"] == "r1" and p["as_of"] == when.isoformat()
     assert p["as_of_basis"] == "knowledge_time"
+
+
+@pytest.mark.parametrize("method", ["ask", "search"])
+async def test_replaced_facts_are_asked_for_only_when_sent(agent: Agent, method: str) -> None:
+    """Fails when `include_superseded` does not reach the op, or an unset one is sent and
+    overrides the server's default."""
+    t: Any = agent.transport
+    read = getattr(agent.memory, method)
+    await read("which engine did we use before?", include_superseded=True)
+    assert t.payload(f"/v1/memory.{method}")["include_superseded"] is True
+    await read("which engine do we use?")
+    assert "include_superseded" not in t.payload(f"/v1/memory.{method}")
 
 
 async def test_ask_inside_a_run_scope_credits_the_cited_keys(agent: Agent) -> None:

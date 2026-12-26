@@ -23,23 +23,21 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal
 
-from server.auth.machines import fleet_at_cached
 from server.core.ch import caller_shaped, plain_reads, query_tag
 from server.core.errors import ValidationError
+from server.core.instances import fleet_at_cached
 from server.core.tag_sql import exact_tag_filter
 from server.identity.app.namespace_ontology import load_relations
 from server.identity.domain.relations import RelationIndex
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.api.models_links import LinkedTo, NotLinked
 from server.knowledge.app import copy_freshness, item_links_read
-from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.item_links_read import Address, LinkScope, SeedRef
 from server.knowledge.app.readable import readable_named
 from server.knowledge.app.source_filter import SourceSelection
 from server.knowledge.domain.addresses import canonical, strip_mirror
-from server.knowledge.domain.date_range import date_range
+from server.knowledge.domain.date_range import date_filters
 from server.knowledge.domain.item_links import LINK_STORE_MIGRATION, AuthorityTerms
-from server.knowledge.domain.kinds import created_date_kinds
 from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.store import item_links as store
 from server.settings import LINK_NODES_MAX_SETTING, settings
@@ -65,6 +63,11 @@ class LinkFilterTerms:
     linked: tuple[Address, ...] | None = None
     # `not_linked`: the candidates holding a visible link; () leaves none out.
     unlinked: tuple[Address, ...] = ()
+
+    def __deepcopy__(self, memo: dict[int, object]) -> LinkFilterTerms:
+        # Immutable: a deep copy of the input it rides on shares it rather than copying
+        # up to two node caps of addresses.
+        return self
 
 
 async def compile_link_filters(
@@ -216,19 +219,14 @@ def _candidates(
 ) -> store.CandidateFilter:
     """The documents `input`'s legs may read, a superset: those of `namespaces` and of
     the mirrors that hold copies of sources registered there, under the filters a
-    document row answers as its chunks do."""
+    document row answers as its chunks do, its date bounds as the legs read them."""
     mirrors = {m for (m, _), registered in scope.plan.sources.items() if registered in namespaces}
-    window = date_range(input.since, input.until)
-    created = input.date == "created"
     return store.CandidateFilter(
         namespaces=tuple(sorted({*namespaces, *mirrors})),
         source_homes=selection.homes if selection is not None else (),
         tags=exact_tag_filter(input.tags, every=input.tags_every, exclude=input.exclude_tags),
         uri_prefixes=tuple(input.uri_prefix),
-        dated=None if created else window,
-        created=window if created else None,
-        # The kinds an unset date compares by their creation, as the legs do.
-        created_kinds=created_date_kinds() if window is not None and input.date is None else (),
+        **date_filters(input),
     )
 
 
@@ -249,12 +247,8 @@ async def _not_linked(
     neither filter (`findings.resolve_records`)."""
     terms = item_links_read.authority_terms(scope, nl.authority)
     held = await copy_freshness.withheld(scope.org, candidates.namespaces)
-    # Only the copies of sources past the bound are left out. Stamps or withhold cards
-    # unread now may be read by a leg later, which then serves those documents: they stay
-    # candidates, as a native withhold's documents do, which only cost a link read more.
-    past_bound = Withheld(pairs=held.pairs)
     holding: set[Address] = set()
-    for rows in await _candidate_pages(scope.org, candidates, past_bound.sql):
+    for rows in await _candidate_pages(scope.org, candidates, held.past_bound_only().sql):
         holding |= await _holding(scope, rows, pairs, skip, terms, nl.direction)
         if len(holding) > limit:
             raise _past_nodes(

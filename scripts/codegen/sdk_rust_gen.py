@@ -27,6 +27,7 @@ from scripts.codegen.common import (  # noqa: E402
     applied_fields,
     pascal,
     past_time_ops,
+    reason_classes,
     session_content_ops,
     stores_content_ops,
 )
@@ -105,15 +106,18 @@ FIELD_NAMES = {
 # the whole response.
 OPEN_ENUMS = frozenset(
     {
+        "AssistantAskOutputScreenWithheld",
         "CatalogCardState",
         "CatalogCardType",
         "CatalogSearchHitState",
         "CatalogSearchHitType",
         "ChainNodeDirection",
         "ChainSuggestionWhat",
+        "ChartDroppedReason",
         "CheckFlagOutCategory",
         "CheckFlagOutField",
         "ConfirmationState",
+        "ConversationAppendOutputNotIndexed",
         "DryRunWarningCode",
         "KindAssessmentOutcome",
         "KindAssessmentSource",
@@ -189,7 +193,7 @@ def factory_defaults() -> dict[tuple[str, str], object]:
     from server.code.api.models_navigation import OUTLINE_DEFAULT_KINDS
     from server.insights.domain.compliance import Section
     from server.knowledge.domain.reference_rules import TextField
-    from server.memory.domain.webhook_events import EVENT_TYPES
+    from server.memory.domain.webhook_events import MEMORY_EVENT_TYPES
     from server.tasks.api.models_task import Disclosure
 
     return {
@@ -200,7 +204,7 @@ def factory_defaults() -> dict[tuple[str, str], object]:
         ("TrackerSimilarInput", "kinds"): ["issue", "pr"],
         ("CodeBisectCandidatesInput", "wideners"): ["patterns", "component", "fix_candidate"],
         ("CodeOutlineInput", "kinds"): list(OUTLINE_DEFAULT_KINDS),
-        ("WebhookRegisterInput", "events"): list(EVENT_TYPES),
+        ("WebhookRegisterInput", "events"): list(MEMORY_EVENT_TYPES),
         ("CostSummaryInput", "group_by"): ["operation"],
         ("InboxRegisterInput", "accept_disclosure"): list(get_args(Disclosure)),
         ("NamespaceTuneInput", "sources"): ["memories"],
@@ -948,6 +952,14 @@ def build(selected: tuple[str, ...] | None = None) -> str:
         "/// enforced.\n"
         "pub(crate) const STORES_CONTENT: &[&str] = &[\n"
         + "\n".join(f"{rust_string(name)}," for name in stores_content_ops())
+        + "\n];\n"
+        + "\n/// Each refusal reason with an error kind of its own, with the kind's name: the\n"
+        "/// kind extends the kind of the reason's code.\n"
+        "pub(crate) const REASON_CLASSES: &[(&str, &str)] = &[\n"
+        + "\n".join(
+            f"({rust_string(reason)}, {rust_string(name)}),"
+            for reason, name in reason_classes().items()
+        )
         + "\n];\n"
         + "\n/// The operations that declare `replays` false: the server keeps no answer of a\n"
         "/// keyed call, so a resend under the same key runs the operation again.\n"

@@ -473,8 +473,11 @@ read what it flags in the Review queue, and set the policies back. The marked wr
 the last 30 days are judged, and billed, once the model can run.
 
 These settings matter: some shipped advanced defaults name Claude or OpenAI models
-explicitly, and an override with no provider key can fall back to the fake client. Health
-lists each such job as `job_model_key_missing:<setting>`.
+explicitly. A job whose model's provider has no key does not run on the main model or on
+the fake: its calls are refused, and an op that cannot answer without the call returns 503
+`PROVIDER_REFUSED` with the key to set. Session briefs use the main model instead, and
+`memory.ask` skips a cheap or mid tier without its key. Health lists each such job as
+`job_model_key_missing:<setting>`.
 Using one model across jobs is a convenience configuration, not the configuration behind
 every published benchmark. Tune individual jobs later using
 [models per job](../operations/deployment.md#models-per-job).
@@ -1230,7 +1233,7 @@ curl -sS "$LOOM_BASE_URL/v1/health" | jq '{status, fake_llm, fake_embedding, llm
 ```
 
 The HTTP status checks ClickHouse availability; it does not prove model access.
-`fake_llm` exposes a configured fake LLM or an LLM's missing-key fallback;
+`fake_llm` exposes a configured fake LLM or a main model that runs on it for a missing key;
 `fake_embedding` a fake embedder, an embedder whose key is missing, or a local one without
 `fastembed`, so nothing embeds.
 They can both be false while a real provider fails: inspect `providers_degraded`, each

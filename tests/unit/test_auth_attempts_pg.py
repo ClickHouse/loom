@@ -75,7 +75,6 @@ def postgres(monkeypatch: pytest.MonkeyPatch) -> _Postgres:
         monkeypatch.setattr(pg_attempts, name, getattr(fake, name))
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(attempts, "_default_client", lambda: _NoClickHouse())
-    monkeypatch.setattr(attempts, "_at", lambda: pytest.fail("the ClickHouse clock"))
     monkeypatch.setattr(attempts, "_blocks", {})
     monkeypatch.setattr(attempts, "_refused_at", {})
     monkeypatch.setattr(settings, "auth_attempts_new_keys_per_window", 1000)
@@ -301,31 +300,35 @@ class _Recorder:
 
     async def query_all(self, sql: str, params: Any = None) -> list[dict[str, Any]]:
         self.sql.append(sql)
-        return []
+        return [{"now": T0.replace(tzinfo=None), "tallies": []}]
 
     async def insert(self, table: str, rows: Any, settings: Any = None) -> None:
         self.sql.append(f"INSERT {table} {sorted(rows[0])}")
 
 
 _MAIN_COUNT = (
+    "SELECT now64(3) AS now, groupArray((kind, key_sha256, n)) AS tallies FROM ("
     "SELECT kind, key_sha256, count() AS n FROM loom.auth_attempts "
     "WHERE (kind, key_sha256) IN {pairs:Array(Tuple(String, String))} "
     "AND at > now64(3) - toIntervalSecond({window:UInt32}) "
-    "GROUP BY kind, key_sha256"
+    "GROUP BY kind, key_sha256) "
+    "SETTINGS empty_result_for_aggregation_by_empty_set = 0"
 )
+# An admission and its release name the count's time; a failure recorded alone takes the
+# server's (the column's default).
 _MAIN_INSERT = "INSERT loom.auth_attempts ['at', 'key_sha256', 'kind']"
+_MAIN_RECORD = "INSERT loom.auth_attempts ['key_sha256', 'kind']"
 
 
 def test_clickhouse_only_sends_mains_statements_and_no_postgres_one(monkeypatch) -> None:
     recorder = _Recorder()
     monkeypatch.setattr(attempts, "_default_client", lambda: recorder)
-    monkeypatch.setattr(attempts, "_at", lambda: T0.replace(tzinfo=None))
     monkeypatch.setattr(pg, "enabled", lambda: False)
     for name in ("counts", "insert", "record_held", "take"):
         monkeypatch.setattr(pg_attempts, name, lambda *a, **k: pytest.fail("Postgres"))
     attempts._known_over.clear()
     admission = _run(attempts.admit([(LOGIN, "alice")]))
-    assert admission is not None
+    assert admission is not None and admission.at == T0.replace(tzinfo=None)
     _run(attempts.release(admission))
     _run(LOGIN.record("alice"))
     _run(LOGIN.blocked("alice"))
@@ -335,7 +338,7 @@ def test_clickhouse_only_sends_mains_statements_and_no_postgres_one(monkeypatch)
         _MAIN_INSERT,
         _MAIN_COUNT,
         _MAIN_INSERT,
-        _MAIN_INSERT,
+        _MAIN_RECORD,
         _MAIN_COUNT,
         _MAIN_COUNT,
         _MAIN_INSERT,

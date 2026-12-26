@@ -4,8 +4,11 @@ loop — the Python twin of sdk/typescript/examples/agent-memory.
     LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python agent_memory.py
 
 Registers a throwaway namespace (`py-example-*`) so it runs against any
-deployment you hold a writer token for; an operator registers real ones. It
-deletes the three memories it wrote before it exits.
+deployment you hold a writer token for, unless `LOOM_NAMESPACE` names one; an
+operator registers real ones. It deletes the three memories it wrote before it
+exits. It declares what the user said as content from outside Loom, which a bot's
+token that read another namespace is refused, so each run of a new namespace takes
+a token that read nothing else, such as a newly minted one.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ import asyncio
 import os
 import secrets
 
-from loom import Agent, LoomError, NotFound
+from loom import Agent, NotFound
 from loom.ops import OPS
 
 # What the user said across two conversations; step 8 deletes exactly these.
@@ -27,7 +30,8 @@ KEYS = {
 
 async def main() -> None:
     org = os.environ.get("LOOM_ORG", "dev")
-    namespace = os.environ.get("LOOM_NAMESPACE") or f"py-example-{secrets.token_hex(3)}"
+    named = os.environ.get("LOOM_NAMESPACE")
+    namespace = named or f"py-example-{secrets.token_hex(3)}"
     async with Agent(org, namespace, "travel-assistant") as bot:
         # 1. Does this deployment serve what the loop needs?
         p = await bot.probe(ops=["memory.set", "memory.search", "memory.ask", "memory.outcome"])
@@ -36,14 +40,11 @@ async def main() -> None:
             f"ops the SDK does not know: {len(p['unknown_to_sdk'])}"
         )
 
-        # 2. A throwaway namespace for the example. Registering one that already
-        # exists takes its admin, so a refusal here means "it is there already".
-        try:
-            await bot.call(
-                "namespace.register", {"owner_email": "example@loom.test", "kind": "bench"}
-            )
-        except LoomError:
-            pass
+        # 2. Register the example's new namespace. A namespace LOOM_NAMESPACE names
+        # exists already: registering it would write "" over its owner. "" registers no
+        # owner, which a server that requires a token accepts.
+        if not named:
+            await bot.call("namespace.register", {"owner_email": "", "kind": "bench"})
 
         user = "u-42"
         try:
@@ -56,9 +57,14 @@ async def main() -> None:
 
 
 async def remember_recall_ask(bot: Agent, user: str) -> None:
-    # 3. Remember three things the user said across two conversations.
+    # 3. Remember three things the user said across two conversations. The bot read none
+    # of them through Loom: `labels=[]` declares content from outside Loom, which a bot's
+    # write that read nothing must say. `wait_for_verdict` answers once a search finds the
+    # memory.
     for key, text in KEYS.items():
-        await bot.memory.set(key, text, user_id=user, tags=["travel"])
+        await bot.memory.set(
+            key, text, user_id=user, tags=["travel"], labels=[], wait_for_verdict=True
+        )
 
     # 4. Recall by meaning.
     hits = await bot.memory.search(

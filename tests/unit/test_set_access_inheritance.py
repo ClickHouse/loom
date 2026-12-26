@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
@@ -44,6 +45,7 @@ from server.core.errors import (
 from server.core.leases import LeaseUnavailable
 from server.core.listed_names import quoted_name
 from server.erasure.domain.failure_reason import caller_audit_subject
+from server.identity.api.models_grants import WithheldTarget
 from server.identity.app import direct_roles
 from server.identity.app import directory as identity_directory
 from server.identity.app import namespace_classification as nc
@@ -1047,7 +1049,7 @@ async def test_a_restricted_branch_reads_its_own_new_join_policy_at_once(
     monkeypatch.setattr(nc, "branch_access", BRANCH_ACCESS)
     rules = {ns: (True, False, policy) for ns, policy in world.policies.items()}
     try:
-        nc._kept(ORG, rules, None)
+        nc._kept(ORG, rules, None, time.monotonic())
         with pytest.raises(ValidationError):
             await _call(B1, inherits_trunk_access=True, dry_run=True)
         await _call(B1, join_policy="approval")
@@ -2187,11 +2189,12 @@ async def test_turning_inheritance_on_decides_by_both_entries_rows_under_their_c
 @dataclass
 class Audiences:
     """The stored audience grants by namespace, each write with the row it replaced (also
-    in the world's `events`), and the counts a dry run reads."""
+    in the world's `events`), and the counts and withheld rows a dry run reads."""
 
     rows: dict[str, dict[str, Any]] = field(default_factory=dict)
     writes: list[tuple[dict[str, Any], dict[str, Any] | None]] = field(default_factory=list)
     counted: list[str] = field(default_factory=list)
+    lapses: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = field(default_factory=list)
 
     def store(self, ns: str, grants: list[str]) -> None:
         from server.code.store.index import code_repo_audience as store
@@ -2220,6 +2223,10 @@ def audiences(world: World, monkeypatch: pytest.MonkeyPatch) -> Audiences:
         a.counted.append(ns)
         return RepoAudienceCounts(namespaces=[ns, *branches], chunks=40, files=4, rows=2)
 
+    async def withheld(_org: str, ns: str, change: Any) -> tuple[list[WithheldTarget], bool]:
+        a.lapses.append((ns, change.old, change.new))
+        return [WithheldTarget(namespace="notes", rows=3)], False
+
     async def changed(*_a: Any, **_k: Any) -> None:
         return None
 
@@ -2233,6 +2240,7 @@ def audiences(world: World, monkeypatch: pytest.MonkeyPatch) -> Audiences:
     monkeypatch.setattr(store, "read_one", read_one)
     monkeypatch.setattr(store, "write", write)
     monkeypatch.setattr(repo_audience, "counts", counts)
+    monkeypatch.setattr(repo_audience, "withheld", withheld)
     monkeypatch.setattr(repo_audience, "directory", lambda: _Directory())
     monkeypatch.setattr(grant_cache, "changed", changed)
     return a
@@ -2333,6 +2341,12 @@ async def test_public_is_added_by_an_org_admin_through_a_confirmed_dry_run(
     preview = shown.audience_preview
     assert preview is not None and len(preview.preview_sha256) == 64
     assert (preview.namespaces, preview.chunks, preview.rows) == ([TRUNK, B3], 40, 2)
+    # the rows the change would withhold, as the removals that lapse estimate them
+    assert (preview.withheld, preview.withheld_truncated) == (
+        [WithheldTarget(namespace="notes", rows=3)],
+        False,
+    )
+    assert audiences.lapses == [(TRUNK, (), ("group:eng", "public"))]
     # the repository's grants changed since the dry run: refused before any count
     world.grants[TRUNK].append(("eve@example.com", "viewer"))
     audiences.counted.clear()

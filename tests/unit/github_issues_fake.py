@@ -23,8 +23,14 @@ comment and commit pages are read as an issue's comments are; any other number a
 and refuses the whole query for the latter without the `pull_requests` permission, as
 GitHub does. An item those facts name in a private repository the installation does not
 list is answered null, with a `FORBIDDEN` error at its path beside the rest of the
-answer, as GitHub answers an installation token. `queue(path, response)` answers the next
-request to `path` with `response` instead.
+answer, as GitHub answers an installation token. `boards[(owner, number)]` are an owner's
+boards: `board_list` pages the owner's boards `board_page_size` at a time, and a board's
+query pages its items as many at a time, an offset into them its cursor; an item of a
+private repository the installation does not list is answered with null content and a
+`FORBIDDEN` error at its path, an owner with no board and no repository, and a board it
+does not hold, answer null with `NOT_FOUND`, and a board read without
+`organization_projects` read is refused `FORBIDDEN`, as GitHub does.
+`queue(path, response)` answers the next request to `path` with `response` instead.
 """
 
 from __future__ import annotations
@@ -88,6 +94,17 @@ class Repo:
 
 
 @dataclass
+class Board:
+    """One board: its title, whether it is closed, its fields (`id`, `name`, `dataType`)
+    and its item nodes as the board query answers them."""
+
+    title: str
+    closed: bool = False
+    fields: list[dict[str, Any]] = field(default_factory=list)
+    items: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
 class FakeGitHub:
     public_key: Any
     # A level is any JSON value: an answer may state one that is no string.
@@ -101,6 +118,8 @@ class FakeGitHub:
     closing: dict[tuple[str, int], list[tuple[str, int]]] = field(default_factory=dict)
     timeline: dict[tuple[str, int], list[dict[str, Any]]] = field(default_factory=dict)
     closed_by: dict[tuple[str, int], list[tuple[str, int]]] = field(default_factory=dict)
+    boards: dict[tuple[str, int], Board] = field(default_factory=dict)
+    board_page_size: int = 100
     page_size: int = 100
     repo_page_size: int = 100
     # An issue listing's next links carry a page number, as GitHub's do, not a cursor.
@@ -253,6 +272,61 @@ class FakeGitHub:
                 "canonical": {**kept, "repository": {"nameWithOwner": of[0]}},
             }
         )
+
+    def board(
+        self,
+        owner: str,
+        number: int,
+        *,
+        title: str,
+        closed: bool = False,
+        fields: tuple[tuple[str, str, str], ...] = (),
+    ) -> Board:
+        """A board of `owner`, its fields each (id, name, data type), with no item yet."""
+        found = Board(title, closed, [{"id": i, "name": n, "dataType": t} for i, n, t in fields])
+        self.boards[(owner, number)] = found
+        return found
+
+    def board_item(
+        self,
+        owner: str,
+        number: int,
+        *,
+        kind: str = "ISSUE",
+        repo: str = "",
+        n: int = 0,
+        archived: bool = False,
+        values: dict[str, Any] | None = None,
+    ) -> None:
+        """An item of the board, after its others: an issue or pull request `n` of `repo`,
+        a draft (DRAFT_ISSUE) or one the installation may not see (REDACTED), with a value
+        for each field id of `values`, answered as the query's fragment of its type."""
+        board = self.boards[(owner, number)]
+        types = {f["id"]: f["dataType"] for f in board.fields}
+        keys = {"SINGLE_SELECT": "name", "NUMBER": "number", "DATE": "date", "ITERATION": "title"}
+        nodes = []
+        for fid, value in (values or {}).items():
+            key = keys.get(types[fid])
+            # A value of a type the query asks no fragment for answers an empty object.
+            nodes.append({key: value, "field": {"id": fid}} if key else {})
+        content: dict[str, Any] | None = None
+        if kind in ("ISSUE", "PULL_REQUEST"):
+            content = {"number": n, "repository": {"nameWithOwner": repo}}
+        elif kind == "DRAFT_ISSUE":
+            content = {}
+        board.items.append(
+            {
+                "type": kind,
+                "isArchived": archived,
+                "content": content,
+                "fieldValues": {"nodes": nodes},
+            }
+        )
+
+    def board_queries(self) -> list[dict[str, Any]]:
+        """The variables of each board query, a list's or a board's, in order."""
+        asked = [json.loads(r.content) for r in self.requests if r.url.path == "/graphql"]
+        return [b["variables"] for b in asked if "repositoryOwner(" in b["query"]]
 
     def queue(self, path: str, response: httpx.Response) -> None:
         self.answers.setdefault(path, []).append(response)
@@ -409,6 +483,60 @@ class FakeGitHub:
             return httpx.Response(404, json={"message": "Not Found"})
         return httpx.Response(200, json=found)
 
+    def _board_answer(self, query: str, v: dict[str, Any]) -> httpx.Response:
+        owner = v["owner"].lower()
+        known = any(o == owner for o, _ in self.boards) or any(
+            n.split("/")[0] == owner for n in self.repos
+        )
+        if not known:
+            error = {"type": "NOT_FOUND", "message": "Could not resolve to an owner."}
+            return httpx.Response(200, json={"data": {"repositoryOwner": None}, "errors": [error]})
+        start = int(v.get("after") or 0)
+        size = self.board_page_size
+        if "projectsV2(" in query:
+            listed = sorted((k[1], b) for k, b in self.boards.items() if k[0] == owner)
+            page = listed[start : start + size]
+            connection = {
+                "pageInfo": {
+                    "hasNextPage": start + size < len(listed),
+                    "endCursor": str(start + size),
+                },
+                "nodes": [{"number": n, "title": b.title, "closed": b.closed} for n, b in page],
+            }
+            return httpx.Response(
+                200, json={"data": {"repositoryOwner": {"projectsV2": connection}}}
+            )
+        if self.permissions.get("organization_projects") not in ("read", "write"):
+            error = {"type": "FORBIDDEN", "message": "Resource not accessible by integration"}
+            answer = {"repositoryOwner": {"projectV2": None}}
+            return httpx.Response(200, json={"data": answer, "errors": [error]})
+        board = self.boards.get((owner, v["number"]))
+        if board is None:
+            error = {"type": "NOT_FOUND", "message": "Could not resolve to a ProjectV2."}
+            answer = {"repositoryOwner": {"projectV2": None}}
+            return httpx.Response(200, json={"data": answer, "errors": [error]})
+        nodes, errors = [], []
+        for i, node in enumerate(board.items[start : start + size]):
+            content = node["content"] or {}
+            if self._hidden(content.get("repository", {}).get("nameWithOwner", "")):
+                node = {**node, "content": None}
+                path = ["repositoryOwner", "projectV2", "items", "nodes", i, "content"]
+                errors.append(_forbidden(path))
+            nodes.append(node)
+        items = {
+            "totalCount": len(board.items),
+            "pageInfo": {
+                "hasNextPage": start + size < len(board.items),
+                "endCursor": str(start + size),
+            },
+            "nodes": nodes,
+        }
+        found = {"title": board.title, "fields": {"nodes": board.fields}, "items": items}
+        body: dict[str, Any] = {"data": {"repositoryOwner": {"projectV2": found}}}
+        if errors:
+            body["errors"] = errors
+        return httpx.Response(200, json=body)
+
     def _exist(self, v: dict[str, Any]) -> httpx.Response:
         name = f"{v['owner']}/{v['name']}"
         if name not in self.repos:
@@ -520,10 +648,7 @@ class FakeGitHub:
                 "nodes": said[start:],
             },
             "headRefOid": oids[-1] if oids else None,
-            "closingIssuesReferences": {
-                "totalCount": len(closes),
-                "nodes": self._refs(closes, closing_path, errors),
-            },
+            "closingIssuesReferences": {"nodes": self._refs(closes, closing_path, errors)},
             "commits": _commit_page(oids, None),
         }
         return _answer({"pullRequest": node}, errors)
@@ -540,13 +665,14 @@ class FakeGitHub:
             closing = self.closed_by.get((name, number), [])
             path = ["repository", "issue", "closedByPullRequestsReferences"]
             facts["closedByPullRequestsReferences"] = {
-                "totalCount": len(closing),
-                "nodes": self._refs(closing, path, errors, pulls=True),
+                "nodes": self._refs(closing, path, errors, pulls=True)
             }
         return facts
 
     def _graphql(self, body: dict[str, Any]) -> httpx.Response:
         v = body["variables"]
+        if "repositoryOwner(" in body["query"]:
+            return self._board_answer(body["query"], v)
         if "number" not in v:
             return self._exist(v)
         parent = "pullRequest" if "pullRequest(number" in body["query"] else "issue"

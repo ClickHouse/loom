@@ -14,8 +14,10 @@ from typing import Any
 from server.core import label_scope
 from server.core.datetimes import naive_utc_now
 from server.core.hashing import hash_text
+from server.core.naming import target_of
 from server.core.repo_base import _CHClient, _default_client
 from server.memory.domain.precedents import Evidence, Precedent
+from server.memory.store.sql import probationary_sql
 
 TABLE = "loom.memory_ask_precedents"
 
@@ -24,20 +26,26 @@ async def evidence_for(
     org: str,
     idents: list[tuple[str, str]],
     *,
+    hold_unattested: bool = False,
     ch: _CHClient | None = None,
 ) -> Evidence:
     """Current content_sha256 of every live (namespace, memory_key) in
     `idents` the request may read. A pair with no such row is absent from the result,
-    which the validity check reads as a changed window."""
+    which the validity check reads as a changed window. A pair in a derived shadow is read
+    under its target's scope, which admits only the shadow's label sets the request holds.
+    With `hold_unattested`, a pair one of whose live rows memory.ask's probation holds out
+    (`probationary_sql`, read in the same statement) is absent too, whatever the pair's
+    other rows hold: the pair names a key, not one identity's row at it, so a window that
+    held one such row cannot be told from one that read another identity's row there."""
     if not idents:
         return Evidence({})
     ch = ch or _default_client()
-    namespaces = sorted({ns for ns, _k in idents})
+    namespaces = sorted({target_of(ns) for ns, _k in idents})
     params: dict[str, Any] = {"org": org, "keys": sorted({k for _ns, k in idents})}
     names = await label_scope.where(params, org=org, targets=namespaces)
     rows = await ch.query_all(
         f"""
-        SELECT namespace, memory_key, content_sha256
+        SELECT namespace, memory_key, content_sha256, {probationary_sql()} AS held
         FROM loom.memory FINAL
         WHERE org = {{org:String}}
           AND {names}
@@ -49,11 +57,14 @@ async def evidence_for(
     )
     wanted = set(idents)
     out: dict[tuple[str, str], str] = {}
+    held: set[tuple[str, str]] = set()
     for r in rows:
         ident = (str(r.get("namespace") or ""), str(r.get("memory_key") or ""))
         if ident in wanted:
             out[ident] = hash_text(r.get("content_sha256"))
-    return Evidence(out)
+            if hold_unattested and r.get("held"):
+                held.add(ident)
+    return Evidence({i: h for i, h in out.items() if i not in held})
 
 
 async def lookup(

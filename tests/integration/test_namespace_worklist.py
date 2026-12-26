@@ -91,6 +91,39 @@ SECTION = STALE_SECTION
 ANSWER = "curator_draft"
 CORRECTION = "correction"
 QUESTION = "question"
+
+# The order and minimum role of every worklist kind, independent of the server registry.
+_LISTING_ROLES = {
+    "conflict": "viewer",
+    DISPUTE: "viewer",
+    CONTRADICTED: "viewer",
+    "misleading_memory": "viewer",
+    CHANGED: "viewer",
+    UPSTREAM: "viewer",
+    "entity_suggestion": "admin",
+    SECTION: "viewer",
+    "stale_term": "admin",
+    REPORT: "admin",
+    STALE: "viewer",
+    REVIEW: "viewer",
+    DISCUSSION_DECISION: "viewer",
+    "proposal": "viewer",
+    LINK_SUGGESTION: "viewer",
+    "change_request": "viewer",
+    DUPLICATE: "admin",
+    LEARNING: "viewer",
+    ANSWER: "admin",
+    DRAFT: "writer",
+    DOC_DRAFT: "writer",
+    SUITE: "admin",
+    "extractor_audit_due": "admin",
+    CHANNELS: "admin",
+    PROPOSED: "admin",
+    QUESTION: "viewer",
+    CORRECTION: "writer",
+    "names_replaced": "viewer",
+}
+_NO_WORK = dict.fromkeys(_LISTING_ROLES, 0)
 # The plan states the correction list's Awaiting review filter names.
 WAITING_PLANS = ["awaiting_review", "partly_applied"]
 # What a drafted answer written directly holds that no worklist answer may carry.
@@ -637,12 +670,21 @@ class _Tenant:
             ).result_rows[0][0]
         )
 
+    def embedded(self, key: str) -> bool:
+        """Whether the key's search document holds its vector yet."""
+        rows = self.ch.query(
+            "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {org:String}"
+            " AND namespace = {ns:String} AND memory_key = {key:String} AND embedding_dim > 0",
+            parameters={"org": self.org, "ns": self.ns, "key": key},
+        ).result_rows
+        return rows[0][0] > 0
+
     def read_until_served(self, key: str, query: str, memory_id: str, **extra: Any) -> None:
-        """Search for `key` until the search returns it (its embedding lands in the
-        background), then wait for that read's served row."""
-        wait_until(
-            lambda: self.search(query, **extra) == [key], description=f"a search returns {key}"
-        )
+        """Wait for the key's embedding, which lands in the background, then search for it
+        once and wait for that read's served row. A search sent earlier could return, and
+        count, another row, and any search that returns the key leaves a receipt."""
+        wait_until(lambda: self.embedded(key), description=f"{key} is embedded")
+        assert self.search(query, **extra) == [key]
         wait_until(
             lambda: self.served_total(memory_id) >= 1, description=f"the read of {key} is served"
         )
@@ -668,6 +710,15 @@ def _items(out: dict[str, Any], kind: str) -> list[dict[str, Any]]:
 
 def _kinds(out: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {k["kind"]: k for k in out["kinds"]}
+
+
+def _above_role(role: str) -> list[dict[str, str]]:
+    hidden = {"admin", "writer"} if role == "viewer" else {"admin"}
+    return [
+        {"kind": kind, "cause": "role", "listing_role": required, "code": ""}
+        for kind, required in _LISTING_ROLES.items()
+        if required in hidden
+    ]
 
 
 def _totals(out: dict[str, Any]) -> dict[str, int]:
@@ -982,30 +1033,7 @@ def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
     out = tenant.worklist(limit=2)
     kinds = _kinds(out)
-    assert [k["kind"] for k in out["kinds"]] == [
-        "conflict",
-        DISPUTE,
-        CONTRADICTED,
-        CHANGED,
-        UPSTREAM,
-        SECTION,
-        REPORT,
-        STALE,
-        REVIEW,
-        DISCUSSION_DECISION,
-        "proposal",
-        LINK_SUGGESTION,
-        DUPLICATE,
-        LEARNING,
-        ANSWER,
-        DRAFT,
-        DOC_DRAFT,
-        SUITE,
-        CHANNELS,
-        PROPOSED,
-        QUESTION,
-        CORRECTION,
-    ]
+    assert [k["kind"] for k in out["kinds"]] == list(_LISTING_ROLES)
     assert (kinds["conflict"]["total"], kinds["conflict"]["truncated"]) == (3, True)
     assert (kinds["proposal"]["total"], kinds["proposal"]["truncated"]) == (2, False)
     # Two of each kind, the conflicts first; with no served read, the oldest write first.
@@ -1028,30 +1056,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
     waiting = tenant.remember(
         "proposal/kept", "release notes are drafted on fridays", proposed=True
     )
-    assert _totals(tenant.worklist()) == {
-        "conflict": 3,
-        "proposal": 3,
-        STALE: 0,
-        REVIEW: 0,
-        DISPUTE: 0,
-        CONTRADICTED: 0,
-        DRAFT: 0,
-        SUITE: 0,
-        CHANNELS: 0,
-        PROPOSED: 0,
-        DOC_DRAFT: 0,
-        REPORT: 0,
-        CHANGED: 0,
-        UPSTREAM: 0,
-        SECTION: 0,
-        ANSWER: 0,
-        DISCUSSION_DECISION: 0,
-        LINK_SUGGESTION: 0,
-        DUPLICATE: 0,
-        LEARNING: 0,
-        QUESTION: 0,
-        CORRECTION: 0,
-    }
+    assert _totals(tenant.worklist()) == _NO_WORK | {"conflict": 3, "proposal": 3}
 
     # A settled conflict is a newer version under another status; a deleted one a tombstone.
     tenant.row("conflict/resolved", "active", version=2, memory_id=resolved)
@@ -1074,30 +1079,7 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
     tenant.call("memory.delete", {"agent": "bot", "memory_key": "proposal/deleted"})
 
     out = tenant.worklist()
-    assert _totals(out) == {
-        "conflict": 1,
-        "proposal": 1,
-        STALE: 0,
-        REVIEW: 0,
-        DISPUTE: 0,
-        CONTRADICTED: 0,
-        DRAFT: 0,
-        SUITE: 0,
-        CHANNELS: 0,
-        PROPOSED: 0,
-        DOC_DRAFT: 0,
-        REPORT: 0,
-        CHANGED: 0,
-        UPSTREAM: 0,
-        SECTION: 0,
-        ANSWER: 0,
-        DISCUSSION_DECISION: 0,
-        LINK_SUGGESTION: 0,
-        DUPLICATE: 0,
-        LEARNING: 0,
-        QUESTION: 0,
-        CORRECTION: 0,
-    }
+    assert _totals(out) == _NO_WORK | {"conflict": 1, "proposal": 1}
     assert [(i["kind"], i["memory_id"]) for i in out["items"]] == [
         ("conflict", kept),
         ("proposal", waiting["memory_id"]),
@@ -1107,51 +1089,14 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
 def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> None:
     out = tenant.worklist()
     assert [(k["kind"], k["total"], k["truncated"]) for k in out["kinds"]] == [
-        ("conflict", 0, False),
-        (DISPUTE, 0, False),
-        (CONTRADICTED, 0, False),
-        (CHANGED, 0, False),
-        (UPSTREAM, 0, False),
-        (SECTION, 0, False),
-        (REPORT, 0, False),
-        (STALE, 0, False),
-        (REVIEW, 0, False),
-        (DISCUSSION_DECISION, 0, False),
-        ("proposal", 0, False),
-        (LINK_SUGGESTION, 0, False),
-        (DUPLICATE, 0, False),
-        (LEARNING, 0, False),
-        (ANSWER, 0, False),
-        (DRAFT, 0, False),
-        (DOC_DRAFT, 0, False),
-        (SUITE, 0, False),
-        (CHANNELS, 0, False),
-        (PROPOSED, 0, False),
-        (QUESTION, 0, False),
-        (CORRECTION, 0, False),
+        (kind, 0, False) for kind in _LISTING_ROLES
     ]
     assert out["items"] == [] and out["served_recorded"] is False
     # An admin lists every kind, and no item is under stewardship, no name is disputed
     # no skill has a draft and no report is open: nothing is an entry or withheld.
     assert (out["entries"], out["not_listed"], out["unknown_kinds"]) == ([], [], [])
     assert all(k["capped"] is False for k in out["kinds"])
-    # Every reader lists every kind but the skill and document drafts and the corrections,
-    # which are their writers', and the reports, the duplicates, the curator's drafted
-    # answers, the suites whose draft cases wait, the channels waiting for their notice and
-    # the channels a propose item offered, which are their admins'.
-    assert {
-        k["kind"]: k["listing_role"] for k in out["kinds"] if k["listing_role"] != "viewer"
-    } == {
-        DRAFT: "writer",
-        DOC_DRAFT: "writer",
-        SUITE: "admin",
-        CHANNELS: "admin",
-        PROPOSED: "admin",
-        REPORT: "admin",
-        DUPLICATE: "admin",
-        ANSWER: "admin",
-        CORRECTION: "writer",
-    }
+    assert {k["kind"]: k["listing_role"] for k in out["kinds"]} == _LISTING_ROLES
     assert (out["org"], out["namespace"], out["window_days"]) == (tenant.org, NS, 30)
     assert all(k["reason"] and k["settle_op"] for k in out["kinds"])
     assert "key lookups" in out["served_covers"]
@@ -1289,30 +1234,8 @@ def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> N
         (STALE, both),
         ("proposal", proposed),
     ]
-    assert [(k["kind"], k["total"]) for k in out["kinds"]] == [
-        ("conflict", 1),
-        (DISPUTE, 0),
-        (CONTRADICTED, 0),
-        (CHANGED, 0),
-        (UPSTREAM, 0),
-        (SECTION, 0),
-        (REPORT, 0),
-        (STALE, 1),
-        (REVIEW, 0),
-        (DISCUSSION_DECISION, 0),
-        ("proposal", 1),
-        (LINK_SUGGESTION, 0),
-        (DUPLICATE, 0),
-        (LEARNING, 0),
-        (ANSWER, 0),
-        (DRAFT, 0),
-        (DOC_DRAFT, 0),
-        (SUITE, 0),
-        (CHANNELS, 0),
-        (PROPOSED, 0),
-        (QUESTION, 0),
-        (CORRECTION, 0),
-    ]
+    expected = _NO_WORK | {"conflict": 1, STALE: 1, "proposal": 1}
+    assert [(k["kind"], k["total"]) for k in out["kinds"]] == list(expected.items())
 
 
 def test_a_row_with_an_unset_stored_hash_is_listed(tenant: _Tenant) -> None:
@@ -1362,30 +1285,7 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
     tenant.row("search/resize", "proposed")
     sentinel = tenant.remember("oncall/rota", "the on-call rota changes hands on thursdays")
     out = tenant.worklist()
-    assert _totals(out) == {
-        "conflict": 1,
-        "proposal": 1,
-        STALE: 0,
-        REVIEW: 0,
-        DISPUTE: 0,
-        CONTRADICTED: 0,
-        DRAFT: 0,
-        SUITE: 0,
-        CHANNELS: 0,
-        PROPOSED: 0,
-        DOC_DRAFT: 0,
-        REPORT: 0,
-        CHANGED: 0,
-        UPSTREAM: 0,
-        SECTION: 0,
-        ANSWER: 0,
-        DISCUSSION_DECISION: 0,
-        LINK_SUGGESTION: 0,
-        DUPLICATE: 0,
-        LEARNING: 0,
-        QUESTION: 0,
-        CORRECTION: 0,
-    }
+    assert _totals(out) == _NO_WORK | {"conflict": 1, "proposal": 1}
     # Background rows land after the answer: a counted read of the sentinel is awaited, so
     # a row the worklist call had written would have landed too.
     tenant.read_until_served(
@@ -1411,12 +1311,7 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
 def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
     conflicts = [tenant.row(f"conflict/{i}", "conflicted") for i in range(3)]
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
-    whole = {"conflict": 3, "proposal": 2, STALE: 0, REVIEW: 0, DISPUTE: 0, DRAFT: 0, REPORT: 0}
-    whole |= {CHANGED: 0, UPSTREAM: 0, SECTION: 0, ANSWER: 0, CORRECTION: 0, CONTRADICTED: 0}
-    whole |= {SUITE: 0, CHANNELS: 0, PROPOSED: 0, DOC_DRAFT: 0, QUESTION: 0}
-    whole |= {DISCUSSION_DECISION: 0}
-    whole |= {DUPLICATE: 0}
-    whole |= {LEARNING: 0, LINK_SUGGESTION: 0}
+    whole = _NO_WORK | {"conflict": 3, "proposal": 2}
     # An empty list counts every kind and lists none.
     out = tenant.worklist(kinds=[], limit=2)
     assert _totals(out) == whole
@@ -1497,34 +1392,20 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
     # Once the writes are done the count is exact.
     out = tenant.worklist(limit=100)
     totals = _totals(out)
-    # The dispute read stopped at its cap: its count is a floor, and says so.
-    assert 1 <= totals.pop(DISPUTE) <= settings.memory_shared_definitions_max // 2
+    # The dispute read stopped at its cap. Its count is a floor and says so.
+    assert 1 <= totals[DISPUTE] <= settings.memory_shared_definitions_max // 2
     assert _kinds(out)[DISPUTE]["capped"] is True
-    assert totals == {
+    assert totals == _NO_WORK | {
         "conflict": per_kind,
+        DISPUTE: totals[DISPUTE],
         "proposal": per_kind,
-        STALE: 0,
         REVIEW: stewarded,
         DRAFT: drafted,
-        DOC_DRAFT: 0,
-        # No suite holds a draft: the kind's one statement runs in every call all the same.
-        SUITE: 0,
-        # No Slack source: the kinds read the registry alone.
-        CHANNELS: 0,
-        PROPOSED: 0,
         REPORT: reported,
         # The newest facts the citing rule scanned, and the drafts counted up to the cap.
         CHANGED: SCAN_CAP,
-        UPSTREAM: 0,
-        SECTION: 0,
         ANSWER: CANDIDATE_COUNT_CAP,
-        DISCUSSION_DECISION: 0,
-        LINK_SUGGESTION: 0,
-        DUPLICATE: 0,
-        LEARNING: 0,
-        QUESTION: 0,
         CORRECTION: stopped,
-        CONTRADICTED: 0,
     }
     assert (_kinds(out)[CHANGED]["capped"], _kinds(out)[ANSWER]["capped"]) == (True, True)
     listed_changed = _items(out, CHANGED)
@@ -1637,18 +1518,7 @@ def test_a_late_review_is_listed_and_leaves_when_reviewed(
         "viewer",
     )
     assert out["items"] == []
-    # A viewer reads every kind but the six an admin lists and the three a writer lists.
-    assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
-        (REPORT, "role"),
-        (DUPLICATE, "role"),
-        (ANSWER, "role"),
-        (DRAFT, "role"),
-        (DOC_DRAFT, "role"),
-        (SUITE, "role"),
-        (CHANNELS, "role"),
-        (PROPOSED, "role"),
-        (CORRECTION, "role"),
-    ]
+    assert out["not_listed"] == _above_role("viewer")
     # The list's order: by state, so the item with no review comes before the late one.
     first, second = out["entries"]
     assert (first["target_key"], first["state"]) == (never, "never_reviewed")
@@ -1973,18 +1843,8 @@ def test_an_open_skill_draft_is_listed_to_a_writer_and_leaves_when_decided(
         "admin",
         "writer",
     )
-    # A writer reads every kind but the reports, the duplicates, the curator's drafted
-    # answers, the suites whose draft cases wait, the channels waiting for their notice
-    # and the channels a propose item offered, which an admin lists.
     assert out["items"] == []
-    assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
-        (REPORT, "role"),
-        (DUPLICATE, "role"),
-        (ANSWER, "role"),
-        (SUITE, "role"),
-        (CHANNELS, "role"),
-        (PROPOSED, "role"),
-    ]
+    assert out["not_listed"] == _above_role("writer")
     listed = {
         s["name"]: s["open_draft"]
         for s in tenant.call("skill.list", {"kind": "team", "state": "all"}, author)["skills"]
@@ -2046,17 +1906,7 @@ def test_a_viewer_gets_the_skill_draft_kind_in_not_listed(tenant: _Tenant) -> No
     for asked in ({}, {"kinds": [DRAFT]}, {"kinds": []}):
         out = tenant.call("namespace.worklist", asked, viewer)
         assert DRAFT not in _kinds(out)
-        assert out["not_listed"] == [
-            {"kind": REPORT, "cause": "role", "listing_role": "admin", "code": ""},
-            {"kind": DUPLICATE, "cause": "role", "listing_role": "admin", "code": ""},
-            {"kind": ANSWER, "cause": "role", "listing_role": "admin", "code": ""},
-            {"kind": DRAFT, "cause": "role", "listing_role": "writer", "code": ""},
-            {"kind": DOC_DRAFT, "cause": "role", "listing_role": "writer", "code": ""},
-            {"kind": SUITE, "cause": "role", "listing_role": "admin", "code": ""},
-            {"kind": CHANNELS, "cause": "role", "listing_role": "admin", "code": ""},
-            {"kind": PROPOSED, "cause": "role", "listing_role": "admin", "code": ""},
-            {"kind": CORRECTION, "cause": "role", "listing_role": "writer", "code": ""},
-        ]
+        assert out["not_listed"] == _above_role("viewer")
         assert out["entries"] == [] and name not in str(out)
     # The writer who saved it is listed it.
     assert [e["target_key"] for e in _drafts(tenant)["entries"]] == [name]
@@ -2143,15 +1993,8 @@ def test_a_draft_saved_during_the_read_never_fails_it(
     drafted = {(name, revision) for _, name, revision in saved}
     for r in answers:
         out = r.json()
-        # No read failed: the kinds not listed are the six above a writer's role.
-        assert [(n["kind"], n["cause"]) for n in out["not_listed"]] == [
-            (REPORT, "role"),
-            (DUPLICATE, "role"),
-            (ANSWER, "role"),
-            (SUITE, "role"),
-            (CHANNELS, "role"),
-            (PROPOSED, "role"),
-        ]
+        # No read failed. Only kinds above a writer's role may be absent.
+        assert out["not_listed"] == _above_role("writer")
         assert 1 <= _kinds(out)[DRAFT]["total"] <= skills
         assert {(e["target_key"], e["revision"]) for e in out["entries"]} <= drafted
     # Once the saves are done each skill's last save is its draft.

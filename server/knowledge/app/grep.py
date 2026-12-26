@@ -45,6 +45,7 @@ from server.knowledge.domain.serving import serves_document
 from server.knowledge.store import document_grep, pg_documents
 from server.knowledge.store.document_grep import GrepKey, GrepRow
 from server.memory.app.read_receipts import note_document
+from server.memory.domain.provenance import fenced_class
 from server.observability.otel import traced
 
 GREP_SCAN_BYTES_MAX = 64 * 1024 * 1024  # not a setting: max_bytes_to_read of one statement
@@ -429,7 +430,7 @@ def _doc_text(row: GrepRow, text: tuple[int, str] | None, include_hidden: bool) 
         return DocText(row.namespace, row.source_uri, b"", hit=False)
     if text is None or text[0] != row.revision:
         return DocText(row.namespace, row.source_uri, b"", hit=False, counted=False)
-    cls = row.source_class
+    cls = fenced_class(row.source_class)
     if not row.hidden_json:
         return DocText(row.namespace, row.source_uri, text[1].encode(), hit=True, source_class=cls)
     s = hidden_reads.served(

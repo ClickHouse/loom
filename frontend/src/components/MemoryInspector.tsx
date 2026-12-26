@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import * as Dialog from "@radix-ui/react-dialog";
 import { Badge, type BadgeState } from "@clickhouse/click-ui/Badge";
@@ -38,6 +38,7 @@ import {
 } from "../api/memoryLifecycle";
 import type { StewardTarget } from "../api/stewardship";
 import type { ReportProblemProps } from "../flows/ReportProblemDialog";
+import { isDiscussion } from "../lib/decisionWords";
 import { ASK_TO_REMOVE } from "../lib/reportWords";
 import { sharedTagVocabulary } from "../lib/tagVocabulary";
 import { readSession, writeSession } from "../lib/afterPaint";
@@ -63,11 +64,13 @@ import {
 } from "../api";
 import { LockMemoryDialog, RedactVersionDialog, RejectMemoryDialog } from "../flows/MemoryReasonDialogs";
 import { navigationHref, reviewDecided, useStore } from "../lib/state";
+import { memoryReviewIssue } from "../lib/stewardship";
 import { actorName } from "../lib/grantSubject";
 import { keyedTarget, openerUsable } from "../lib/place";
 import { graphSeedHref, isModifiedClick, openGraphAt } from "../lib/graphLink";
 import { ApiError, isPublicationPending } from "../lib/errors";
-import { AgentBadge } from "./AgentBadge";
+import { AgentBadge, NameBadge } from "./AgentBadge";
+import { LabelBadge } from "./LabelBadge";
 import { AmendPastPeriod } from "./AmendPastPeriod";
 import { ProcedureValue } from "./ProcedureValue";
 import { SkillsLink } from "./SkillsLink";
@@ -84,7 +87,8 @@ import {
   SourceGoneBanner,
 } from "./DecisionTrust";
 import { RevisionCompare } from "./RevisionCompare";
-import { keepOpenOnToasts, toast, toastError, toastWithId } from "./Toast";
+import { toast, toastError, toastWithId } from "./Toast";
+import { keepOpenOnToasts } from "./ui/Modal";
 import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
 import { IconButton } from "./IconButton";
 import { SkeletonText } from "./Skeleton";
@@ -109,6 +113,7 @@ import { AnchoredPopover } from "./ui/AnchoredPopover";
 import { CHIP_OUTLINE_CLASS } from "./ui/Chip";
 import { confirmAction } from "./ConfirmDialog";
 import { CopyToNamespaceDialog } from "../flows/CopyToNamespaceDialog";
+import { holdReceiptNavigation } from "../flows/confirmMemoryWrite";
 import { ProposeToNamespaceDialog } from "../flows/ProposeToNamespaceDialog";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { AskAboutThis, exact, quoted } from "./AskAboutThis";
@@ -392,7 +397,7 @@ export function SelectedMemory({ identity, memoryKey }: Pick<InspectorProps, "id
     () => ({
       ...identity,
       namespace: scope?.namespace ?? identity.namespace,
-      agent: agent || identity.agent,
+      agent: scope?.exact ? agent : agent || identity.agent,
       ...owner,
     }),
     [identity, agent, owner, scope],
@@ -497,7 +502,12 @@ export function MemoryInspector({
   const [reportOf, setReportOf] = useState<Pick<ReportProblemProps, "target" | "read" | "owner"> | null>(null);
   // A proposal of the memory to another namespace, made in a dialog over the drawer. It holds
   // the row and the key it was opened on, as the stewardship dialog holds its row.
-  const [proposing, setProposing] = useState<{ source: Identity; key: string; row: MemoryDetail } | null>(null);
+  const [proposing, setProposing] = useState<{
+    source: Identity;
+    key: string;
+    row: MemoryDetail;
+    destination?: string;
+  } | null>(null);
   // A removal request of a meeting or chat decision, asked in a dialog over the drawer.
   const [askingRemoval, setAskingRemoval] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -591,7 +601,11 @@ export function MemoryInspector({
     inspect(key, { ...writer, namespace });
   };
   const readMemory = useCallback(async (): Promise<MemoryDetail> => {
-    const row = await getMemory(identity, memoryKey, { include_recall_breakdown: true, include_shared: true });
+    const row = await getMemory(identity, memoryKey, {
+      include_recall_breakdown: true,
+      include_shared: true,
+      with_entity_types: true,
+    });
     // The same writer can save the key again after a deletion.
     if (expectedId && row.memory_id !== expectedId) return NOT_FOUND;
     // The namespace holds no such key and the reader has a private note under it, which is
@@ -936,10 +950,10 @@ export function MemoryInspector({
   // where the reviews went unread. A server a release behind serves none: Verify stays. A
   // trunk offers neither, as it offers no Verify: its confirmation label says unread reviews.
   const reviewed = !repository && detail?.memory_type === "decision" && Array.isArray(detail.review_actions);
-  // A meeting or chat decision with review fields is edited through Edit and confirm…,
+  // A conversation's decision with review fields is edited through Edit and confirm…,
   // which records who stands behind the new text: the drawer's Edit, Delete and Report a
   // problem… stay off it. A document-origin or recorded decision keeps them.
-  const discussionReviewed = reviewed && (detail?.origin === "meeting" || detail?.origin === "chat");
+  const discussionReviewed = reviewed && isDiscussion(detail?.origin);
   // One Mark as wrong… per decision: the review's wherever the read names `reject`, which
   // records who marked it; the drawer's own (memory.reject) elsewhere, never on the
   // decision extractor's rows, which memory.reject refuses.
@@ -984,7 +998,7 @@ export function MemoryInspector({
     ? {
         namespace: identity.namespace,
         key: memoryKey,
-        agent: detail.agent || identity.agent,
+        agent: detail.agent ?? identity.agent,
         user_id: detail.user_id || "-",
         session_id: detail.session_id || "-",
       }
@@ -1000,7 +1014,7 @@ export function MemoryInspector({
     ? "Only a memory the whole namespace shares takes a steward. This one belongs to one user or session."
     : detail?.sensitivity === "high"
       ? "A sensitive memory takes no steward."
-      : why("stewardship.get");
+      : (why("stewardship.get") ?? memoryReviewIssue(memoryKey, detail?.agent));
   const tagsWhyId = useId();
   const menuId = useId();
   // Both lock modes refuse a delete; read_only also refuses a value or expiry change. No
@@ -1011,6 +1025,9 @@ export function MemoryInspector({
   // A read_only lock that lands while an edit or a rename is open closes it, and says so:
   // both would answer 423.
   const formOpen = editing || renaming;
+  // Switching the inspected row would also switch the source under an open copy form.
+  const holdsSelection = formOpen || dialogOver;
+  useLayoutEffect(() => (holdsSelection ? holdReceiptNavigation() : undefined), [holdsSelection]);
   useEffect(() => {
     if (!valueLocked || !formOpen) return;
     toast(`Locked read only: the open ${editing ? "edit" : "rename"} was closed`, "info");
@@ -1633,7 +1650,7 @@ export function MemoryInspector({
     const stale = () => inspection.current !== mine;
     setRestoring(true);
     try {
-      const r = await restoreMemory({ ...identity, agent: detail.agent || identity.agent }, memoryKey, {
+      const r = await restoreMemory({ ...identity, agent: detail.agent ?? identity.agent }, memoryKey, {
         user_id: detail.user_id || undefined,
         session_id: detail.session_id || undefined,
         // Only the retirement on screen, never a delete since. A row retired behind one
@@ -1806,10 +1823,10 @@ export function MemoryInspector({
             onSelect: onVerify,
           },
         !repository && {
-          label: "Stewardship…",
+          label: "Owners & review dates…",
           icon: "user",
           reason: stewardReason,
-          onSelect: handOff(() => setStewardOf({ kind: "memory", key: memoryKey, agent: detail.agent || "-" })),
+          onSelect: handOff(() => setStewardOf({ kind: "memory", key: memoryKey, agent: detail.agent ?? "-" })),
         },
         !repository &&
           factScopeOf(detail) !== "everywhere" && {
@@ -1904,7 +1921,7 @@ export function MemoryInspector({
         // admins to remove it, or their words in it.
         !repository &&
           detail.memory_type === "decision" &&
-          (detail.origin === "meeting" || detail.origin === "chat") &&
+          isDiscussion(detail.origin) &&
           !!detail.memory_id && {
             label: ASK_TO_REMOVE,
             icon: "trash",
@@ -2002,6 +2019,7 @@ export function MemoryInspector({
                 ) : (
                   <Badge size="sm" state="neutral" text={scopeText} />
                 ))}
+              {detail?.found && <LabelBadge label={detail.label} />}
               {detail?.status === "duplicate" && detail.canonical_key && (
                 <RedirectBadge canonicalKey={detail.canonical_key} onFollow={openMemory} />
               )}
@@ -2457,6 +2475,7 @@ export function MemoryInspector({
                         <EntityChip
                           key={en}
                           entity={en}
+                          type={detail.entity_types?.[en]}
                           identity={identity}
                           readMentions={readMentions}
                           onInspect={inspectInPlace}
@@ -2464,6 +2483,13 @@ export function MemoryInspector({
                         />
                       ))}
                     </div>
+                    {/* Only a failed read answers null; a server that does not read types
+                    answers without the field, and the chips show none. */}
+                    {detail.entity_types === null && (
+                      <p role="status" className="mt-1.5 text-xs text-text-muted">
+                        Entity types could not be read.
+                      </p>
+                    )}
                   </section>
                 )}
 
@@ -2480,7 +2506,7 @@ export function MemoryInspector({
                     <LoadingSkeleton label="Loading provenance">
                       <SkeletonText lines={2} />
                     </LoadingSkeleton>
-                  ) : provenance && provenance.found ? (
+                  ) : (
                     <ProvenanceSection
                       provenance={provenance}
                       quote={detail.memory_type === "decision" ? detail.quote : null}
@@ -2490,8 +2516,6 @@ export function MemoryInspector({
                       }
                       embedded
                     />
-                  ) : (
-                    <SectionEmpty>Nothing recorded about where this memory came from.</SectionEmpty>
                   )}
                 </Disclosure>
 
@@ -2917,9 +2941,9 @@ export function MemoryInspector({
                   [detail.user_id, detail.session_id].every((v) => !v || v === "-") &&
                   detail.sensitivity !== "high" && (
                     <SchemaCheckSection
-                      key={`${identity.namespace}/${memoryKey}/${detail.agent || "-"}`}
+                      key={`${identity.namespace}/${memoryKey}/${detail.agent ?? "-"}`}
                       place={{ org: identity.org, namespace: identity.namespace }}
-                      target={{ kind: "memory", key: memoryKey, agent: detail.agent || "-" }}
+                      target={{ kind: "memory", key: memoryKey, agent: detail.agent ?? "-" }}
                       read={{
                         sha: detail.content_sha256 || null,
                         write: {
@@ -3033,6 +3057,10 @@ export function MemoryInspector({
           <CopyToNamespaceDialog
             open={copyOpen}
             onOpenChange={setCopyOpen}
+            onPropose={(destination) => {
+              if (detail?.found && !detail.private)
+                setProposing({ source: identity, key: memoryKey, row: detail, destination });
+            }}
             source={identity}
             memoryKey={memoryKey}
             // No search returns a 'high' or episodic row; loom_search's profile leg finds a profile one.
@@ -3044,6 +3072,7 @@ export function MemoryInspector({
               source={proposing.source}
               memoryKey={proposing.key}
               row={proposing.row}
+              destination={proposing.destination}
             />
           )}
           {stewardOf && (
@@ -3187,11 +3216,15 @@ function shortUrl(u: string): string {
   }
 }
 
-/** One grouped "Provenance" block: where a memory came from and what led to it —
- *  Source (origin/stage or conversation), the memory a copy wrote the key from (which later
- *  writes to the key keep), Trigger (run_id), Cited source, and authored derived_from/etc.
- *  Links. Renders nothing when there's no signal. A pull request cited (`pr:`) is a link to
- *  it, with the decision's outcome quote under it. */
+/** One grouped "Provenance" block: who wrote a memory, where it came from and what led to it —
+ *  Written by (the writer as `actorName` shows it in a `NameBadge`, "Someone" for an erased
+ *  account, "Loom (<name>)" in plain text for one of Loom's workers, then the source class),
+ *  Source (origin/stage or conversation; none for `manual`, which only says the write carried
+ *  no trace), the memory a copy wrote the key from (which later writes to the key keep),
+ *  Trigger (run_id), Cited source, and authored derived_from/etc. Links. A read that failed or
+ *  found no row draws one line saying nothing is recorded, as does a row that holds none of
+ *  these. A pull request cited (`pr:`) is a link to it, with the decision's outcome quote
+ *  under it. */
 function ProvenanceSection({
   provenance,
   quote = null,
@@ -3207,15 +3240,20 @@ function ProvenanceSection({
   /** Inside a Disclosure: the heading is the disclosure's. */
   embedded?: boolean;
 }) {
-  if (!provenance || !provenance.found) return null;
+  const nothing = <SectionEmpty>Nothing recorded about where this memory came from.</SectionEmpty>;
+  if (!provenance || !provenance.found) return nothing;
   const p = provenance;
+  // One of Loom's workers is no account a badge names: it reads as `writerLabel` names a
+  // worker that owns no source fields, in plain text.
+  const worker = p.actor?.startsWith("worker:") ? `Loom (${p.actor.slice("worker:".length)})` : "";
+  const writer = worker || (p.actor ? actorName(p.actor) : "");
   const showSource = !!p.source_kind && p.source_kind !== "manual";
   const trig = triggerFrom(p.run_id);
   const cited = p.source_resource_id;
   const pr = cited ? prCitationUrl(cited) : null;
   const links = p.links || [];
   const copiedFrom = p.copied_from_namespace ?? "";
-  if (!showSource && !copiedFrom && !trig && !cited && links.length === 0) return null;
+  if (!writer && !showSource && !copiedFrom && !trig && !cited && links.length === 0) return nothing;
 
   const isUrl = (s: string) => /^https?:\/\/\S+$/i.test(s);
 
@@ -3226,7 +3264,17 @@ function ProvenanceSection({
           <Icon name="git-merge" size="xs" aria-hidden="true" /> Provenance
         </Title>
       )}
-      <dl className="grid grid-cols-[92px_1fr] gap-y-1.5 text-xs mb-2">
+      {/* A label sits on the baseline of its value, which a badge makes taller than a line. */}
+      <dl className="grid grid-cols-[92px_1fr] items-baseline gap-y-1.5 text-xs mb-2">
+        {writer && (
+          <>
+            <dt className="text-text-muted">Written by</dt>
+            <dd>
+              {worker || (writer === "<erased>" ? "Someone" : <NameBadge name={writer} />)}
+              {p.source_class && ` · ${p.source_class}`}
+            </dd>
+          </>
+        )}
         {showSource && (
           <>
             <dt className="text-text-muted">Source</dt>
@@ -3557,10 +3605,13 @@ function HiddenForCode({
 
 /** The code the memory is linked to, each with whether that code still matches it. */
 function CodeLinks({ links }: { links: CodeLink[] }) {
+  const titleId = useId();
   if (links.length === 0) return null;
   return (
-    <section className="rounded-xl border border-border bg-surface px-4 py-3">
-      <div className="text-xs font-medium text-text-muted mb-2">Linked code</div>
+    <section aria-labelledby={titleId} className="rounded-xl border border-border bg-surface px-4 py-3">
+      <div id={titleId} className="text-xs font-medium text-text-muted mb-2">
+        Linked code
+      </div>
       <ul className="space-y-1.5">
         {links.map((l) => {
           const state = CODE_STATE[l.state] ?? CODE_STATE.fresh;
@@ -4186,12 +4237,15 @@ const POPOVER_LIST = 5;
  */
 function EntityChip({
   entity,
+  type,
   identity,
   readMentions,
   onInspect,
   onWalk,
 }: {
   entity: string;
+  /** Its served entity type, named after it in brackets. */
+  type?: string;
   identity: Identity;
   readMentions: () => Promise<RelatedMemoryRow[]>;
   onInspect: (key: string) => void;
@@ -4211,6 +4265,7 @@ function EntityChip({
   // whose Graph shows the page's.
   const pageNamespace = useStore((s) => s.identity?.namespace);
   const elsewhere = !!pageNamespace && identity.namespace !== pageNamespace;
+  const label = `Entity ${entity}${type ? ` (${type})` : ""}`;
   return (
     <AnchoredPopover
       open={open}
@@ -4220,7 +4275,7 @@ function EntityChip({
           ref={chipRef}
           href={graphSeedHref(entity, elsewhere ? identity.namespace : undefined)}
           data-focus-key={entityFocusKey(entity)}
-          aria-label={`Entity ${entity}`}
+          aria-label={label}
           aria-haspopup="dialog"
           aria-expanded={open}
           onClick={(e) => {
@@ -4233,9 +4288,17 @@ function EntityChip({
         >
           <Icon name="share-network" size="xs" aria-hidden="true" />
           {entity}
+          {/* A text space, so the chip's text reads "acme (account)" when copied; it ends the
+          name's flex item, where it takes no width beside the gap. */}
+          {type && (
+            <>
+              {" "}
+              <span className="text-text-muted">({type})</span>
+            </>
+          )}
         </a>
       }
-      aria-label={`Entity ${entity}`}
+      aria-label={label}
       // The summary takes the focus and hands it to its first link once the links have
       // loaded (Radix would focus the one link drawn before they arrive).
       onOpenAutoFocus={(e) => {

@@ -24,6 +24,7 @@ _SCRIPT = (
 _FAKE_SCIP = """#!/usr/bin/env bash
 echo "yarn=$(yarn) ignore_path=${YARN_IGNORE_PATH-}\
  rc=${YARN_RC_FILENAME-}${YARN_ENABLE_TELEMETRY:+ telemetry=$YARN_ENABLE_TELEMETRY}\
+${pnpm_config_pm_on_fail:+ pnpm_pm_on_fail=$pnpm_config_pm_on_fail}\
  work=${TMPDIR##*/}" >>"$CALLS"
 [[ -z "${SCIP_FAIL-}" ]] || exit 3
 while [[ $# -gt 0 ]]; do [[ "$1" == "--output" ]] && : >"$2"; shift; done
@@ -109,7 +110,12 @@ def _workspace(
         "REAL_PYTHON": shutil.which("python3") or "python3",
         "SCIP_TYPESCRIPT": str(bin_dir / "scip-typescript"),
     }
-    for name in ("YARN_IGNORE_PATH", "YARN_RC_FILENAME", "YARN_ENABLE_TELEMETRY"):
+    for name in (
+        "YARN_IGNORE_PATH",
+        "YARN_RC_FILENAME",
+        "YARN_ENABLE_TELEMETRY",
+        "pnpm_config_pm_on_fail",
+    ):
         env.pop(name, None)
     return repo, head, env
 
@@ -143,7 +149,7 @@ MODERN = "__metadata:\n  version: 10\n"
         # Named projects pass no workspace flag, so scip-typescript never runs yarn.
         (MODERN, "pkgs/a", True, "", "yarn=classic ignore_path= rc="),
         # A pnpm workspace is listed with pnpm and gets no Yarn settings.
-        (MODERN, None, True, "pnpm", "yarn=classic ignore_path= rc="),
+        (MODERN, None, True, "pnpm", "yarn=classic ignore_path= rc= pnpm_pm_on_fail=ignore"),
     ],
 )
 def test_a_yarn_workspace_is_listed_with_the_yarn_its_lockfile_needs(

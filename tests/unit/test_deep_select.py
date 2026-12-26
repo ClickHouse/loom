@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import deep_evidence as de
 
 
@@ -26,7 +27,12 @@ class _CH:
 
 
 def _mem(k: str):
-    return SimpleNamespace(memory_key=k, content_excerpt=f"about {k}", memory_type="semantic")
+    return SimpleNamespace(
+        memory_key=k,
+        content_excerpt=f"about {k}",
+        memory_type="semantic",
+        _row_identity=("a", "u", "-"),
+    )
 
 
 def test_top_selector_takes_the_ranked_head_without_an_llm_call():
@@ -49,8 +55,7 @@ def test_pass_with_no_llm_is_deterministic_and_fail_open():
             llm=None,
             question="q",
             candidates=mems,
-            org="o",
-            namespace="n",
+            search_input=MemorySearchInput(org="o", namespace="n", query="q"),
             reason="requested",
             max_memories=2,
             max_chars_per_memory=500,

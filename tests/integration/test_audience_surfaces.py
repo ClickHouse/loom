@@ -26,6 +26,7 @@ import httpx
 import pytest
 
 from tests.integration._audience_world import PHRASE, World, audience_world
+from tests.integration._resources import auth_on_sync
 
 # The TypeScript SDK, whose live audience case (`test/integ/audience.test.ts`) answers
 # one call through `LoomClient({ audience })`.
@@ -34,11 +35,10 @@ TS_SDK = Path(__file__).resolve().parents[2] / "sdk" / "typescript"
 
 @pytest.fixture(scope="module", autouse=True)
 def _server_requires_a_bearer(control_plane_url: str) -> None:
-    r = httpx.get(f"{control_plane_url}/v1/me/service_accounts", timeout=10.0)
-    assert r.status_code == 401, (
-        f"a call without a bearer got {r.status_code}: run this file against a server "
-        "with LOOM_AUTH_REQUIRED=true"
-    )
+    """A server that admits a call without a bearer answers every caller alike, so the
+    file skips there (the numbered integration parts run with auth off)."""
+    if not auth_on_sync(control_plane_url):
+        pytest.skip("the server admits a call without a bearer: run with LOOM_AUTH_REQUIRED=true")
 
 
 @pytest.fixture

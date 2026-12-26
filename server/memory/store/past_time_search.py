@@ -10,13 +10,17 @@ The vector leg ranks the stored vectors of `loom.memory_embeddings` whose conten
 is the head's: a vector is used only for text unchanged since the bound. The words leg
 scores the first 2,048 characters of each head (`value_preview`) in
 `loom.memory_versions`, so it reaches text that changed since. Each returns the key and
-the content hash of the version it matched; every field of a hit is read afterwards
-from the version row.
+the content hash of the version it matched; every field of a hit that describes the
+version is read afterwards from the version row.
 
 The shared copies at the bound are ranked by two legs of their own
 (`shared_vector_leg`, `shared_words_leg`) over the pairs (key, version) the caller
 kept: the stored vector of a copy unchanged since, and the words of each copy's text
 in `loom.shared_versions`.
+
+A served hit only the words leg returned is given the distance of its text's stored
+vector, when the text has one, by one more read of each kind, of the served hits alone
+(`stored_vectors`, `shared_stored_vectors`).
 """
 
 from __future__ import annotations
@@ -26,7 +30,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from server.core import label_scope
-from server.core.ch_params import chunks
+from server.core.ch_params import chunks, chunks_multi, rendered_width
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient, _default_client
 from server.core.tag_sql import TagFilter, tag_where
@@ -204,14 +208,14 @@ def vector_leg(
     *,
     label: LabelScope,
 ) -> tuple[str, dict[str, Any]]:
-    """The vector leg's statement and its parameters: the fact leg of a search with no
-    time field over `loom.memory_embeddings AS e FINAL`, its live-state tests and its
-    filters replaced by the semi-join on the as-of set (`_build_where`), under `label`,
-    what the request may read of the namespace. The semi-join and the namespace
-    condition are in `WHERE`, after `FINAL`; `PREWHERE` holds the identity alone, the
-    namespace by its names, which is stable across versions. `ORDER BY` is the bare
-    value distance, the form the codes-first read needs. The vector settings are the
-    caller's (`codes_settings`)."""
+    """The vector leg's statement and its parameters. It is the fact leg's read of a
+    search with no time field, under `FINAL` in place of that leg's head test
+    (`fact_sql.head_test_sql`), with its live-state tests and filters replaced by the
+    semi-join on the as-of set (`_build_where`). `label` is what the request may read of
+    the namespace. The semi-join and the namespace condition are in `WHERE`, after
+    `FINAL`; `PREWHERE` holds the identity alone, the namespace by its names, which is
+    stable across versions. `ORDER BY` is the bare value distance, the form the
+    codes-first read needs. The vector settings are the caller's (`codes_settings`)."""
     query = SearchQuery(
         org=org,
         namespace=namespace,
@@ -241,6 +245,146 @@ def vector_leg(
     return sql, params
 
 
+def stored_vectors(
+    org: str,
+    model: str,
+    vector: list[float],
+    held: Sequence[tuple[KeyId, str]],
+    *,
+    label: LabelScope,
+) -> tuple[str, dict[str, Any]]:
+    """The vector leg's statement for the versions `held` alone, each a key with its
+    content hash: the distance of each whose text still has its stored vector, under
+    `label` as the leg reads (`vector_leg`). The namespace names, a key's identity and
+    the model are columns of the table's order, stable across versions, so they narrow
+    the read in `PREWHERE`; the namespace condition and the hash are tested after
+    `FINAL`, as the leg tests them. A version in the namespace and in a readable shadow of
+    it answers once: both rows hold its text, so either distance is its own."""
+    params: dict[str, Any] = {
+        "org": org,
+        "scope": "private",
+        "model": model,
+        "q": vector,
+        "keys": [key for key, _sha in held],
+        "held": [(*key, sha) for key, sha in held],
+        "leg_limit": len(held),
+    }
+    names_key = label_scope.key_sql(label, params, alias="e")
+    names = label_scope.namespaces_sql(label, params, alias="e")
+    sql = f"""
+        SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
+               e.memory_key AS memory_key, e.content_sha256 AS sha,
+               cosineDistance(e.embedding, {{q:Array(Float32)}}) AS value_distance
+        FROM loom.memory_embeddings AS e FINAL
+        PREWHERE e.org = {{org:String}} AND {names_key}
+             AND e.scope = {{scope:String}} AND e.embedding_model = {{model:String}}
+             AND (e.agent, e.user_id, e.session_id, e.memory_key)
+                 IN {{keys:Array(Tuple(String, String, String, String))}}
+        WHERE {names} AND e.embedding_dim > 0 AND e.content_sha256 != ''
+          AND (e.agent, e.user_id, e.session_id, e.memory_key, e.content_sha256)
+              IN {{held:Array(Tuple(String, String, String, String, String))}}
+        LIMIT 1 BY e.agent, e.user_id, e.session_id, e.memory_key
+        LIMIT {{leg_limit:UInt32}}
+        """
+    return sql, params
+
+
+async def stored_distances(
+    org: str,
+    model: str,
+    vector: list[float],
+    held: Sequence[tuple[KeyId, str]],
+    *,
+    label: LabelScope,
+    ch: _CHClient | None = None,
+) -> list[Candidate]:
+    """The distance of each of the versions `held` whose text still has its stored
+    vector (`stored_vectors`). A search serves up to `SEARCH_TOP_K_MAX` hits and a key
+    with its hash renders to a few hundred bytes, so the versions are bound a form
+    field's worth at a time; a version travels with its key, so both lists fit."""
+    ch = ch or _default_client()
+    out: list[Candidate] = []
+    for part in chunks_multi(
+        list(held),
+        widths=lambda version: (
+            rendered_width(version[0]),
+            rendered_width((*version[0], version[1])),
+        ),
+    ):
+        sql, params = stored_vectors(org, model, vector, part, label=label)
+        out += await candidates(sql, params, "value_distance", ch=ch)
+    return out
+
+
+def shared_stored_vectors(
+    org: str,
+    model: str,
+    vector: list[float],
+    pairs: Sequence[tuple[str, int]],
+    *,
+    label: LabelScope,
+) -> tuple[str, dict[str, Any]]:
+    """The shared vector leg's statement for the served copies `pairs` alone, each a shared
+    key with its version at the bound: the distance of each whose stored vector is still
+    at that version, under `label` as the leg reads (`shared_vector_leg`). The namespace
+    names, the copies' identity, model and keys narrow the read in `PREWHERE`, a prefix of
+    the table's order; the namespace condition and the version are tested after `FINAL`,
+    as the leg tests them. A served copy passed the search's type filter already. A copy
+    answers once: the read matches it by key and version, whose vector one promotion
+    writes once, so it needs no `LIMIT 1 BY` (`stored_vectors` matches a text's hash,
+    which a namespace and its shadow can share)."""
+    agent, user_id, session_id = SHARED_IDENTITY
+    params: dict[str, Any] = {
+        "org": org,
+        "agent": agent,
+        "user": user_id,
+        "session": session_id,
+        "scope": "shared",
+        "model": model,
+        "q": vector,
+        "keys": [key for key, _version in pairs],
+        "pairs": [(key, int(version)) for key, version in pairs],
+        "leg_limit": len(pairs),
+    }
+    names_key = label_scope.key_sql(label, params, alias="e")
+    names = label_scope.namespaces_sql(label, params, alias="e")
+    sql = f"""
+        SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS session_id,
+               e.memory_key AS memory_key, '' AS sha,
+               cosineDistance(e.embedding, {{q:Array(Float32)}}) AS value_distance
+        FROM loom.memory_embeddings AS e FINAL
+        PREWHERE e.org = {{org:String}} AND {names_key}
+             AND e.agent = {{agent:String}} AND e.user_id = {{user:String}}
+             AND e.session_id = {{session:String}} AND e.scope = {{scope:String}}
+             AND e.embedding_model = {{model:String}} AND e.memory_key IN {{keys:Array(String)}}
+        WHERE {names} AND e.embedding_dim > 0 AND e.tombstoned_at IS NULL
+          AND (e.memory_key, e.version) IN {{pairs:Array(Tuple(String, UInt64))}}
+        LIMIT {{leg_limit:UInt32}}
+        """
+    return sql, params
+
+
+async def shared_stored_distances(
+    org: str,
+    model: str,
+    vector: list[float],
+    pairs: Sequence[tuple[str, int]],
+    *,
+    label: LabelScope,
+    ch: _CHClient | None = None,
+) -> list[Candidate]:
+    """`shared_stored_vectors` of the copies `pairs`, bound a form field's worth at a time,
+    a copy's version with its key."""
+    ch = ch or _default_client()
+    out: list[Candidate] = []
+    for part in chunks_multi(
+        list(pairs), widths=lambda pair: (rendered_width(pair[0]), rendered_width(pair))
+    ):
+        sql, params = shared_stored_vectors(org, model, vector, part, label=label)
+        out += await candidates(sql, params, "value_distance", ch=ch)
+    return out
+
+
 async def codes_settings(limit: int, ch: _CHClient | None = None) -> str:
     """The `SETTINGS` fragment of a vector leg of `limit` rows, as the fact leg of a
     search with no time field carries it: the concurrent-read threshold, and the
@@ -250,8 +394,8 @@ async def codes_settings(limit: int, ch: _CHClient | None = None) -> str:
     ch = ch or _default_client()
     return vector_search_settings(
         limit=limit,
-        fetch_multiplier=float(settings.memory_search_fact_codes_fetch_multiplier),
         quantized=await fact_codes_first(ch, settings_obj=settings),
+        table="loom.memory_embeddings",
     )
 
 

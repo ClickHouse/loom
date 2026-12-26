@@ -35,6 +35,7 @@ async def test_set_path_audits_hashes_not_values(monkeypatch) -> None:
         source_class="external",
         verdict="clear",
         actor="process:writer",
+        memory_row={},
     )
     subject = json.loads(rows[0]["subject"])
     assert set(subject) == {

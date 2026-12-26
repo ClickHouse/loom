@@ -292,6 +292,55 @@ def test_a_refine_or_conflict_with_a_row_another_entry_rewrites_lands() -> None:
             assert plan.conflict_marks == [("id1", ["p"])]
 
 
+def test_a_refine_whose_peer_the_batch_rewrites_keeps_its_resolver_mark(monkeypatch) -> None:
+    """The write left a set's member live beside its row, unflagged: the row it would have
+    replaced being rewritten in the same batch settles nothing for that pair. The mark goes
+    once the batch rewrites the member too, or a later entry replaces the row itself."""
+    from server.memory.store.conflict_resolver import OWED_MARK
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "memory_conflict_resolver_enabled", True)
+    replaced, member, restated = (
+        ConflictPeer(memory_id=i, memory_key=i, similarity=0.9, pinned=False, canonical="")
+        for i in ("id0", "id2", "restated")
+    )
+
+    def fold(verdict: str, *others: str, disputed: bool = True) -> tuple[Any, Any, Any]:
+        """The plan, the result and the mark of k1's first entry, judged against the three
+        peers, in a batch that also writes `others`."""
+        keys = ["k1", *others]
+        m = [{"memory_key": k, "memory_id": f"id{k[1:]}", "version": i} for i, k in enumerate(keys)]
+        e = [{"memory_key": k} for k in keys]
+        r = [NS(memory_key=k, version=i, memory_id=f"id{k[1:]}") for i, k in enumerate(keys)]
+        v = ConflictResult(
+            verdict,
+            [replaced, member, restated] if verdict == "refines" else [replaced, member],
+            refined_peers=[replaced] if verdict == "refines" else [],
+            disputed=[member] if disputed else [],
+            review=disputed,
+        )
+        plan = apply_bulk_verdicts(
+            m, e, list(range(len(keys))), r, {0: v}, stale_rows=(), landed_rows=_landing(m)
+        )
+        return plan, r[0], plan.embedding_rows[0].get("conflict_checked_at")
+
+    for others, disputed, mark in (
+        (["k0"], True, OWED_MARK),
+        (["k0"], False, None),
+        (["k0", "k2"], True, None),  # the member is rewritten too
+        (["k0", "k1"], True, None),  # a later entry of the key replaces the row
+    ):
+        plan, result, marked = fold("refines", *others, disputed=disputed)
+        assert not plan.refines and not plan.conflict_marks
+        assert (result.conflict_verdict, result.peers, result.next) == ("clear", [], "")
+        assert marked == mark, others
+    # With only the member rewritten, the verdict stands on the other peer and owes nothing.
+    for verdict in ("refines", "conflict"):
+        plan, result, marked = fold(verdict, "k2")
+        assert len(plan.refines) + len(plan.conflict_marks) == 1
+        assert result.conflict_verdict == verdict and marked is None
+
+
 def _batch(stored_sha: str, *entries: tuple[str, bool]):
     """A bulk of key k's values `entries` ((sha, pinned) each) through the skip gate,
     over a stored row of value `stored_sha` (unpinned, id e1)."""

@@ -12,6 +12,7 @@ from fastapi import HTTPException
 
 from server.core import label_scope
 from server.core.repo_base import _CHClient, _default_client
+from server.memory.domain import decision_schema
 from server.memory.domain.record_values import FIELD_RE, TRUE_TOKENS
 
 
@@ -212,7 +213,7 @@ def _predicate_terms(input: Any, params: dict[str, Any]) -> list[_Term]:
 # columns, and `_ROWS_AT_K` names them. A scope with nothing to leave out selects none.
 _LABELS_AT_K = {
     "/*s_labels*/": ", reach_removed, label_set_id",
-    "/*row_labels*/": ", s.10 AS reach_removed, s.11 AS label_set_id",
+    "/*row_labels*/": ", s.11 AS reach_removed, s.12 AS label_set_id",
 }
 
 # Each record of a schema as it stood at the record bound `k`: `s` is its newest row at
@@ -222,7 +223,7 @@ _LABELS_AT_K = {
 _AS_OF_SOURCE = """
     SELECT namespace, memory_key, record_id,
            argMaxIf(tuple(memory_id, record_json, status, valid_at, valid_to, tombstoned_at,
-                          created_at, version, user_id/*s_labels*/),
+                          created_at, version, user_id, source_class/*s_labels*/),
                     version, version <= {k:UInt64}) AS s,
            argMax(cityHash64(record_json), version) AS latest_hash,
            min(version) AS first_version,
@@ -237,8 +238,9 @@ _AS_OF_SOURCE = """
 _ROWS_AT_K = f"""
     SELECT namespace, memory_key, record_id, s.1 AS memory_id, s.2 AS record_json,
            s.3 AS status, s.4 AS valid_at, s.5 AS valid_to, s.6 AS tombstoned_at,
-           s.7 AS created_at, s.8 AS version, s.9 AS user_id/*row_labels*/, latest_hash,
-           first_version, next_version, retired_now
+           s.7 AS created_at, s.8 AS version, s.9 AS user_id,
+           s.10 AS source_class/*row_labels*/, latest_hash, first_version, next_version,
+           retired_now
     FROM ({_AS_OF_SOURCE})"""
 
 # The label condition applies to the row at the bound: a hidden one is absent.
@@ -254,6 +256,23 @@ _DECIDERS = f"""
         SELECT * FROM ({_ROWS_AT_K}) AS a
         WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
         ORDER BY a.first_version DESC, a.record_id DESC
+        LIMIT 1 BY a.namespace, a.memory_key, if(a.memory_key = '', a.record_id,
+                                                 toUUID('00000000-0000-0000-0000-000000000000'))
+    )
+    WHERE /*label*/"""
+
+# A decision's versions tile by said time (`decision_current`), and one said before the
+# current version is written after it: the record that applied at `as_of` is the one whose
+# interval holds it, among the key's active or superseded records at the bound, the one
+# that started latest, then first written last. Every other schema takes `_DECIDERS`.
+_DECIDERS_BY_INTERVAL = f"""
+    SELECT * FROM (
+        SELECT * FROM ({_ROWS_AT_K}) AS a
+        WHERE coalesce(a.valid_at, a.created_at) <= {{as_of:DateTime}}
+          AND a.status IN ('active', 'superseded') AND a.tombstoned_at IS NULL
+          AND (a.valid_to IS NULL OR a.valid_to > {{as_of:DateTime}})
+        ORDER BY coalesce(a.valid_at, a.created_at) DESC, a.first_version DESC,
+                 a.record_id DESC
         LIMIT 1 BY a.namespace, a.memory_key, if(a.memory_key = '', a.record_id,
                                                  toUUID('00000000-0000-0000-0000-000000000000'))
     )
@@ -287,7 +306,8 @@ def _build_record_query_at(
     """(sql, params) for memory.record.query at the record bound `record_ns`, read from
     the records' version history. With no `world` a record is served when its state at
     the bound is what the query with no time field serves; with one, the record that
-    applied at that world time, one a logical key (`_DECIDERS`). Each row carries the
+    applied at that world time, one a logical key (`_DECIDERS`; a decision's by its
+    interval, `_DECIDERS_BY_INTERVAL`). Each row carries the
     version row chosen, whether a later version exists (`since`, `next_version`), and
     under `world` where its start came from (`valid_basis`). Pure, with every value
     bound, as `_build_record_query` is. `label` is the request's label scope of the
@@ -301,7 +321,10 @@ def _build_record_query_at(
     if world is None:
         source, served, basis = _AT_K, _SERVED_AT_K, "CAST(NULL AS Nullable(String))"
     else:
-        source, served = _DECIDERS, _SERVED_AS_OF
+        deciders = (
+            _DECIDERS_BY_INTERVAL if input.schema_name == decision_schema.SCHEMA_NAME else _DECIDERS
+        )
+        source, served = deciders, _SERVED_AS_OF
         basis = "if(r.valid_at IS NULL, 'first_write', 'stated')"
         params["as_of"] = world
     for place, columns in _LABELS_AT_K.items():
@@ -317,7 +340,7 @@ def _build_record_query_at(
         "ifNull(toString(r.memory_id), '') AS mid, r.record_json AS record_json, "
         "r.status AS status, r.valid_at AS valid_at, r.valid_to AS valid_to, "
         "r.version AS version, r.next_version AS next_version, "
-        "r.retired_now AS retired_now, r.user_id AS user_id, "
+        "r.retired_now AS retired_now, r.user_id AS user_id, r.source_class AS source_class, "
         "multiIf(r.next_version = 0, 'current', r.retired_now, 'deleted', 'changed') AS since, "
         f"{basis} AS valid_basis "
         f"FROM ({source}) AS r "
@@ -381,13 +404,14 @@ async def record_heads(
 async def active_record_tally(
     org: str, namespace: str, *, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
-    """Active records of the namespace (a rewritten record's earlier version is a
-    `superseded` row), and the newest write among them."""
+    """Active records of the namespace under the request's label scope (a rewritten
+    record's earlier version is a `superseded` row), and the newest write among them."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace}
+    params: dict[str, Any] = {"org": org}
+    names = await label_scope.where(params, org=org, targets=[namespace])
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest "
-        "FROM loom.memory_records FINAL WHERE org = {org:String} AND namespace = {ns:String} "
+        f"FROM loom.memory_records FINAL WHERE org = {{org:String}} AND {names} "
         f"AND {_live_record()}",
         params,
     )

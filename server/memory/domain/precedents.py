@@ -17,9 +17,14 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
+
+from server.core.label_scope import LabelScope
+from server.core.naming import is_shadow, shadow_of, target_of
+from server.memory.domain.search_types import stored_namespace
 
 _WS_RE = re.compile(r"\s+")
 # from the run's first character only, so a long run is one pass
@@ -78,8 +83,10 @@ def _is_memory_row(h: Any) -> bool:
 
 def window_identity(window: list[Any], default_namespace: str) -> list[tuple[str, str]]:
     """The (namespace, memory_key) pairs of a synthesis window that are
-    loom.memory rows, de-duplicated, in window order. Cross-namespace hits
-    carry their own namespace; hits from the request's namespace carry ''.
+    loom.memory rows, de-duplicated, in window order. A hit carries the namespace
+    its stored row is in (`stored_namespace`), else the one it names, else the
+    request's: a labelled row's is its target's derived shadow, so it never shares
+    an identity with the target's row of the same key.
     Rows from other planes are identified by `local_evidence` instead — a
     `code_index` row in the window is one no memory read can hash."""
     out: list[tuple[str, str]] = []
@@ -90,11 +97,51 @@ def window_identity(window: list[Any], default_namespace: str) -> list[tuple[str
         key = str(getattr(h, "memory_key", "") or "")
         if not key:
             continue
-        ident = (str(getattr(h, "namespace", "") or "") or default_namespace, key)
+        ns = stored_namespace(h) or str(getattr(h, "namespace", "") or "")
+        ident = (ns or default_namespace, key)
         if ident not in seen:
             seen.add(ident)
             out.append(ident)
     return out
+
+
+# Rows a window holds that no namespace the key reads stores: the code plane is read beside
+# the memory namespaces, and its rows are hashed from their excerpts (`local_evidence`).
+_BESIDE_PLANES = frozenset({"code_index"})
+
+
+def outside_scopes(
+    window: list[Any], scopes: Mapping[str, LabelScope] | None, default_namespace: str
+) -> str:
+    """'' when the scopes a precedent's key was hashed from (`scopes`, by target; None keys
+    the request's namespace alone, with no shadow) read every row of its window; otherwise
+    the target, the shadow or the label set in one that they leave out. A row is in the
+    namespace its stored row is in (`stored_namespace`), else the one it names, else the
+    request's, as `window_identity` names it. It is labelled when that namespace is a
+    shadow or its leg read a label set on it; a target's own rows read the same for every
+    reader of the key. A window the key's scopes do not read is never stored, so no reader
+    of the key is served a row their scope leaves out."""
+    keyed: Mapping[str, LabelScope | None] = (
+        scopes if scopes is not None else {default_namespace: None}
+    )
+    for h in window:
+        if str(getattr(h, "source", "") or "") in _BESIDE_PLANES:
+            continue
+        label = getattr(h, "_row_label", None) or getattr(h, "label", None)
+        set_id = int(label[0] or 0) if isinstance(label, tuple) and label else 0
+        ns = stored_namespace(h) or str(getattr(h, "namespace", "") or "") or default_namespace
+        if set_id and not is_shadow(ns):
+            ns = shadow_of(target_of(ns))
+        if (target := target_of(ns)) not in keyed:
+            return f"target:{target}"
+        scope = keyed[target]
+        if not is_shadow(ns) or (scope is not None and ns in scope.capped):
+            continue  # a capped shadow's sets are judged in SQL by what the key's scope holds
+        if scope is None or ns not in scope.shadows:
+            return f"shadow:{ns}"
+        if set_id and set_id not in scope.shadows[ns]:
+            return f"label_set:{ns}:{set_id}"
+    return ""
 
 
 def local_evidence(window: list[Any]) -> Evidence:
@@ -175,15 +222,16 @@ def fast_eligibility(
     return ""
 
 
-def fast_namespaces(prec: Precedent, namespace: str) -> list[str]:
+def fast_namespaces(prec: Precedent, namespace: str, targets: Iterable[str] = ()) -> list[str]:
     """The namespaces whose marks must predate the stored retrieval: the
-    request's own (local-evidence rows live there) and every namespace a
-    memory row in the window came from."""
-    out = {namespace}
+    request's own (local-evidence rows live there), every target the key read
+    (`targets`), every namespace a memory row in the window came from, and the
+    derived shadow of each, where a labelled write lands and marks."""
+    out = {namespace, *targets}
     for ns, _key in prec.evidence.hashes:
         if ns and not ns.startswith("#"):
-            out.add(ns)
-    return sorted(out)
+            out.add(target_of(ns))
+    return sorted(out | {shadow_of(t) for t in out})
 
 
 def marks_block(

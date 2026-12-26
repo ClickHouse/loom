@@ -499,6 +499,8 @@ def test_help_names_the_arguments_the_listing_leaves_out() -> None:
     # A hidden field the table does not name stays out of the row.
     assert "known_as_of" in ask and "stated_dates_only" not in ask
     assert "revision" in row("knowledge.get")["optional"]
+    # Listed on most toolsets, not on `context`: the row names it on each.
+    assert "include_superseded" in row("search.query")["optional"]
     # The two other rows built the same way: a key beside `op` and `arguments`, and a
     # name no op answers to.
     _, early = mcp_op.route(_call("memory.list", {}, stray=True), toolset=None, auth=None)
@@ -700,3 +702,15 @@ def test_a_namespace_admin_places_lists_and_reads_holds_and_never_changes_one_ov
     listed = {r["op"] for r in mcp_op.catalog("legal hold", limit=1000)["ops"]}
     assert {"knowledge.legal_hold.place", "knowledge.legal_hold.list"} <= listed
     assert not listed & {"knowledge.legal_hold.update", "knowledge.legal_hold.release"}
+
+
+def test_a_help_row_names_the_contract_of_a_pinned_op() -> None:
+    """An agent learns from the help row which contract a pinned op answers; an op with no
+    contract has no such key."""
+
+    def row(name: str) -> dict[str, Any]:
+        return next(r for r in mcp_op.catalog(name, limit=1000)["ops"] if r["op"] == name)
+
+    assert row("knowledge.get")["contract"] == OPERATIONS_BY_NAME["knowledge.get"].contract == 1
+    assert row("search.query")["contract"] == 1
+    assert "contract" not in row("memory.get")

@@ -137,8 +137,8 @@ def client(monkeypatch: pytest.MonkeyPatch) -> _CH:
     monkeypatch.setattr(ch, "get_client", lambda: fake)
     monkeypatch.setattr(shared_publish, "_model", lambda: MODEL)
 
-    async def no_targets(rows: Any) -> dict[str, Any]:
-        return {}
+    async def no_targets(rows: Any) -> vector_index.Targets:
+        return vector_index.Targets({})
 
     monkeypatch.setattr(vector_index, "read_targets", no_targets)
     heads(monkeypatch, 5)

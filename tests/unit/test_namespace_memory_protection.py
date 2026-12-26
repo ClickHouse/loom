@@ -13,6 +13,7 @@ import pytest
 from server import boot
 from server.auth.jwt import AuthInfo
 from server.core.errors import AuthInsufficientError, OverloadedError, ValidationError
+from server.core.governance_fields import WRITER_PROPOSALS_MIGRATION
 from server.identity.api.models import NamespaceGetInput, NamespaceRegisterInput
 from server.identity.api.ops_namespace import namespace_register
 from server.identity.app import namespace as h
@@ -27,7 +28,8 @@ from tests.unit.test_namespace_get_classification import _row as namespace_row
 from tests.unit.test_namespace_register_preserve import _CH, _existing, _row
 from tests.unit.test_review_policy import ALICE, _caller
 
-(_, RULE) = h.PERSON_RULES
+RULE = next(rule for rule in h.PERSON_RULES if rule.column == "memory_protection")
+WRITERS = next(rule for rule in h.PERSON_RULES if rule.column == "writer_proposals")
 PERSON = _token("alice")
 # A token alice made for an agent: a person's, and not her own call.
 HANDED_ON = dataclasses.replace(PERSON, creator="alice")
@@ -60,6 +62,8 @@ async def test_only_a_person_changes_it(
     monkeypatch.setattr(invocation, "call_transport", lambda: transport)
     with pytest.raises(refusal, match="change whether memories are protected"):
         await h.admit_person_rule(RULE, after, _CH({}))
+    with pytest.raises(refusal, match="change whether writers must submit proposals"):
+        await h.admit_person_rule(WRITERS, "required" if after else "", _CH({}))
     assert asked == []
 
 
@@ -69,6 +73,22 @@ def test_mcp_refuses_the_field() -> None:
         org="o", namespace="n", owner_email="o@x", memory_protection="off"
     )
     assert "memory_protection" in namespace_register.person_fields(sent)
+    sent = NamespaceRegisterInput(org="o", namespace="n", owner_email="o@x", writer_proposals="off")
+    assert "writer_proposals" in namespace_register.person_fields(sent)
+
+
+async def test_writer_proposals_wait_until_every_replica_can_enforce_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asked = _caller(monkeypatch, PERSON, fleet=False)
+    with pytest.raises(OverloadedError) as refused:
+        await h.admit_person_rule(WRITERS, "required", _CH({}))
+    assert refused.value.extra == {"retry_after_s": 30, "reason": "rollout_incomplete"}
+    assert await h.admit_person_rule(WRITERS, "", _CH({})) == ALICE
+    assert asked == [WRITER_PROPOSALS_MIGRATION]
+    _caller(monkeypatch, PERSON, sign_in_required=False)
+    with pytest.raises(ValidationError, match="writer proposals cannot be required"):
+        await h.admit_person_rule(WRITERS, "required", _CH({}))
 
 
 async def test_on_waits_for_the_fleet_and_off_does_not(monkeypatch: pytest.MonkeyPatch) -> None:

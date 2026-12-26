@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Sequence
 from datetime import datetime
 from typing import Any
 
-from server.core import pg
+from server.core import label_scope, pg
 from server.core.datetimes import naive_utc_now, parse_iso_dt
 from server.core.hashing import hash_text
+from server.core.naming import is_shadow, target_of
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
-from server.memory.app import names_replaced
+
+# `read_receipts` as a module, not its names: it imports this package, which may be loading it.
+from server.memory.app import names_replaced, read_receipts
 from server.memory.app.code_link_reads import guidance_code_states, unlinked
 from server.memory.app.decision_trust import (
     TrustFields,
@@ -46,7 +49,12 @@ from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.promotion_source import promotion_keys
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_parsing import _iso_date
-from server.memory.domain.search_types import SHARED_AGENT, is_shared_row
+from server.memory.domain.search_types import (
+    SHARED_AGENT,
+    ParkedLabelRow,
+    hit_row,
+    is_shared_row,
+)
 from server.memory.domain.temporal_sql import served_statuses
 from server.memory.domain.use_guidance import UseGuidance, guidance_for_row
 from server.memory.store.reads import guidance_heads, procedure_fields
@@ -57,8 +65,18 @@ from server.observability import degradations
 log = logging.getLogger(__name__)
 
 
-def _fact_row(hit: _MemorySearchHit) -> bool:
+# A parked row the label test reads: a hit, or the stored row itself (`ParkedLabelRow`).
+_LabelTested = _MemorySearchHit | ParkedLabelRow
+
+
+def _fact_row(hit: _LabelTested) -> bool:
     return hit.source in ("fact", "anchor")
+
+
+def _head_tested(hit: _LabelTested) -> bool:
+    """Whether a parked hit's label is tested on its row's current head: a fact or anchor
+    row the leg read the identity of, but a promoted copy, whose table holds no label."""
+    return _fact_row(hit) and hit._row_identity is not None and not is_shared_row(hit)
 
 
 def _served_digest(hit: _MemorySearchHit, parked: bool) -> str:
@@ -212,7 +230,14 @@ def _shared_evidence(
         elif held:
             # A promoted row has its own lifecycle. The review of the rows it came
             # from does not attest the shared copy and may not be readable here.
-            evidence[i] = {"status": "active", "source_class": hits[i].source_class}
+            # `loom.shared` holds no label columns and takes no labelled copy
+            # (`label_scope.copy_widens`), so a copy's columns are the defaults.
+            evidence[i] = {
+                "status": "active",
+                "source_class": hits[i].source_class,
+                "label_set_id": 0,
+                "reach_removed": (),
+            }
             if (
                 not parked
                 and hits[i]._row_chunk is None
@@ -424,17 +449,22 @@ async def _head_evidence(
     keys: dict[int, IdentityKey],
     shared_keys: dict[int, tuple[str, str]],
     *,
+    label_keys: dict[int, IdentityKey],
     timeout_s: float,
     parked: bool,
 ) -> tuple[set[int], dict[int, dict[str, Any]], dict[tuple[str, str], dict[str, Any]] | None]:
     """The indexes of the hits their heads deny, hit index -> the evidence of each hit its
-    head holds, and the `loom.shared` heads of `shared_keys` (None when unread)."""
+    head holds, and the `loom.shared` heads of `shared_keys` (None when unread). On a
+    parked page the heads of `label_keys` are read in the same statement, and every hit is
+    tested against the reading caller's label condition (`_label_denied`)."""
     rows: dict[IdentityKey, dict[str, Any]] | None = None
     shared: dict[tuple[str, str], dict[str, Any]] | None = None
-    if keys or shared_keys:
+    if keys or shared_keys or label_keys:
         rows, shared = await asyncio.gather(
             _read_heads(
-                guidance_heads(list(set(keys.values()))), timeout_s=timeout_s, parked=parked
+                guidance_heads(list(set(keys.values()) | set(label_keys.values()))),
+                timeout_s=timeout_s,
+                parked=parked,
             ),
             _read_heads(
                 shared_guidance_heads(input.org, list(set(shared_keys.values()))),
@@ -445,8 +475,84 @@ async def _head_evidence(
     denied_memory, evidence = _memory_evidence(input, hits, keys, rows, parked=parked)
     denied_shared, shared_evidence = _shared_evidence(hits, shared_keys, shared, parked=parked)
     denied = denied_memory | denied_shared
+    if parked:
+        denied |= await _label_denied(input, hits, label_keys, rows)
     evidence.update(shared_evidence)
     return denied, evidence, shared
+
+
+async def label_withheld(
+    input: MemorySearchInput, hits: Sequence[_LabelTested], *, timeout_s: float = MARK_TIMEOUT_S
+) -> set[int]:
+    """The indexes of parked `hits` the reading caller's label condition leaves out
+    (`_label_denied`). A parked page counts them with the rows it withholds, not with the
+    stale ones, and tests its stored rows as `search_pages.label_row` reads them. The head
+    of a fact or anchor row is read only where the condition reads a label column of it:
+    a row of a target the condition leaves no row of out passes, and a row of a shadow
+    the caller reads no label set of fails, whatever its head holds."""
+    stored = [hit_row(hit, input.namespace)[0] for hit in hits]
+    if not any(
+        _head_tested(hit) or hit._row_label is not None or is_shadow(ns)
+        for hit, ns in zip(hits, stored, strict=True)
+    ):
+        return set()
+    held = await label_scope.scope(input.org, sorted({target_of(ns) for ns in stored}))
+    keys = {
+        i: (input.org, *doc_key(hit, input.namespace))
+        for i, hit in enumerate(hits)
+        if _head_tested(hit)
+        and (
+            bool(held.shadows.get(stored[i])) or stored[i] in held.capped
+            if is_shadow(stored[i])
+            else held.leaves_out(stored[i])
+        )
+    }
+    rows: dict[IdentityKey, dict[str, Any]] | None = {}
+    if keys:
+        rows = await _read_heads(
+            guidance_heads(list(set(keys.values()))), timeout_s=timeout_s, parked=True
+        )
+    return await _label_denied(input, hits, keys, rows)
+
+
+async def _label_denied(
+    input: MemorySearchInput,
+    hits: Sequence[_LabelTested],
+    keys: dict[int, IdentityKey],
+    rows: dict[IdentityKey, dict[str, Any]] | None,
+) -> set[int]:
+    """The indexes of parked `hits` the reading caller's label condition leaves out
+    (`label_scope.admits`). A parked page is served to whoever sends its handle, so the
+    scope that ranked its rows is not the one that reads them. A hit of `keys` (a fact or
+    anchor row, `_head_tested`) is tested on its row's current head in `rows` (None when
+    the read failed); any other hit on the label columns its leg read (`_row_label`: a
+    chunk, a record, an observation). A hit stored in a derived shadow that neither can
+    test is left out: one whose head is gone or was not read, and one whose leg read no
+    label columns. A hit of a target that neither tests passes."""
+    stored = [hit_row(hit, input.namespace)[0] for hit in hits]
+    tested = [i for i, hit in enumerate(hits) if i in keys or hit._row_label is not None]
+    if not tested and not any(is_shadow(ns) for ns in stored):
+        return set()
+    held = await label_scope.scope(input.org, sorted({target_of(ns) for ns in stored}))
+    denied = set()
+    for i, hit in enumerate(hits):
+        columns: dict[str, Any] | None = None
+        if i in keys:
+            row = None if rows is None else rows.get(keys[i])
+            columns = None if row is None else dict(row, namespace=stored[i])
+        elif (label := hit._row_label) is not None:
+            columns = {
+                "namespace": stored[i],
+                "label_set_id": label[0],
+                "reach_removed": list(label[1]),
+                "input_namespaces": list(label[2]),
+            }
+        if columns is None:
+            if is_shadow(stored[i]):
+                denied.add(i)
+        elif not label_scope.admits(columns, held):
+            denied.add(i)
+    return denied
 
 
 def _dispute_marks(
@@ -556,8 +662,22 @@ async def attach_search_guidance(
         for i, hit in enumerate(hits)
         if _fact_row(hit) and is_shared_row(hit) and not hit.governed and doc_version(hit) > 0
     }
+    # A parked row was admitted for the caller whose search ranked it: on its page each
+    # row is tested against the label condition of the caller who reads it, a fact or
+    # anchor row on its head.
+    label_keys: dict[int, IdentityKey] = {
+        i: (input.org, *doc_key(hit, input.namespace))
+        for i, hit in enumerate(hits)
+        if parked and _head_tested(hit) and i not in denied
+    }
     denied_heads, evidence, shared = await _head_evidence(
-        input, hits, keys, shared_keys, timeout_s=timeout_s, parked=parked
+        input,
+        hits,
+        keys,
+        shared_keys,
+        label_keys=label_keys,
+        timeout_s=timeout_s,
+        parked=parked,
     )
     denied |= denied_heads
     authorized = evidence.keys()
@@ -616,6 +736,19 @@ async def attach_search_guidance(
             )
             if parked:
                 _relink_parked(hit, hit.use_guidance)
+            if i in authorized:
+                # The hash the head confirms, for the version the hit's receipt names
+                # (`hit_item`): not every leg notes its own. A shared copy's evidence holds
+                # no hash, and the default label columns (`_shared_evidence`).
+                head = evidence[i]
+                read_receipts.note_memory(
+                    *hit_row(hit, input.namespace),
+                    version=hit._row_version or hit.version,
+                    sha256=hash_text(head.get("content_sha256")) or hit._guidance_content_sha256,
+                    label_set_id=head.get("label_set_id"),
+                    reach_removed=head.get("reach_removed"),
+                    by_version=True,
+                )
         kept.append(hit)
     apply_marks(hits, marks)
     apply_user_contradicted(kept, await contradicted, input.namespace)

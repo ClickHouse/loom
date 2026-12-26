@@ -43,9 +43,9 @@ def evidence(monkeypatch: pytest.MonkeyPatch, no_blacklisted_values) -> list[lis
     async def _links(_ch: Any, **_k: Any) -> dict[tuple[str, int], list[str]]:
         return {("s", 0): ["k"], ("s", 1): ["vault"], ("s", 2): [], ("s", 3): []}
 
-    async def _high_keys(_org: str, _ns: str, keys: Any, **_k: Any) -> set[str]:
+    async def _marks(_org: str, _ns: str, keys: Any, **_k: Any) -> memory_repo.EvidenceMarks:
         # `vault` had a high version; its current source is a plain fact.
-        return {"vault"} & set(keys)
+        return memory_repo.EvidenceMarks({"vault"} & set(keys), set(keys))
 
     from tests.unit.memory_store import seed_summary_sources
 
@@ -75,7 +75,7 @@ def evidence(monkeypatch: pytest.MonkeyPatch, no_blacklisted_values) -> list[lis
     seed_summary_sources(monkeypatch, digests)
     monkeypatch.setattr(evidence_transfer, "get_client", lambda: _CH(digests))
     monkeypatch.setattr(chunk_links, "chunk_memory_keys", _links)
-    monkeypatch.setattr(memory_repo, "high_keys", _high_keys)
+    monkeypatch.setattr(memory_repo, "evidence_marks", _marks)
     audits: list[list[dict[str, Any]]] = []
 
     async def _emit_many(_event: str, **kw: Any) -> None:

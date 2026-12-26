@@ -473,7 +473,8 @@ the mark's class (`[possibly stale]`, `[code changed (body)]`, `[code moved]`,
 cover it than `--limit` (default 10, at most 50) a last line gives the command that lists
 more, or under `--limit 50` says `the nearest 50 of N covering sections are listed`. A path
 that exists where you run it is read from the checkout's root; `--in` reads other namespaces
-or collections too.
+or collections too, as do the names after the first of a comma-separated `--namespace`
+(`--namespace docs,docs-internal`), whose first name is the namespace the command acts in.
 
 `--changed` checks every tracked file the branch changes since it forked from the base
 (default the trunk, `origin/HEAD`), committed, staged or modified (a new file once you
@@ -529,6 +530,11 @@ that is named at a revision above its live one, the page itself or one named twi
 refused with one 422, reason `derived_from_unknown`, whose text names only the entry
 (`derived_from[1]`, `entries[2].derived_from[0]`), so it never says which. A revision
 older than the live one is accepted, and the page is marked at once.
+
+A recording source with `summaries` on writes the meeting store's summary of a meeting
+the same way: machine-authored, `derived`, and `derived_from` the meeting's transcript at
+the revision it was written after, sent again built from each later revision of the
+transcript ([a recording source](knowledge.md#a-recording-source)).
 
 The recipe for a page Loom keeps fresh:
 

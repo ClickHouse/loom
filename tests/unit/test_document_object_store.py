@@ -23,7 +23,7 @@ import pytest
 from server.core import ch_params, object_store, pg
 from server.erasure.store import census as erasure_census
 from server.erasure.store import memory_names, steps_memory
-from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
+from server.knowledge.domain.owed_originals import JOB_SHAS, NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.knowledge.store import blobs, pg_documents
 from server.knowledge.workers import blob_gc
 from server.settings import settings
@@ -1902,11 +1902,15 @@ def test_an_evidence_census_keeps_the_table_counts_when_postgres_or_the_bucket_i
     async def none_named(*args: Any, **kw: Any) -> memory_names.Named:
         return memory_names.Named()
 
+    async def nothing(*args: Any, **kw: Any) -> dict[str, int]:
+        return {}
+
     pg_error = ConnectionError("the authority is unreachable")
     monkeypatch.setattr(memory_names, "named_memories", none_named)
     monkeypatch.setattr(erasure_census, "table_residue", tables)
     monkeypatch.setattr(erasure_census, "pg_residue", pg_down)
     monkeypatch.setattr(erasure_census, "object_residue", bucket_down)
+    monkeypatch.setattr(erasure_census, "_proven_residue", nothing)
     assert asyncio.run(erasure_census.evidence_census("o", "namespace", "a")) == (
         {"loom.chunks": 2},
         {"postgres": pg_error, "bucket": down},
@@ -2074,7 +2078,7 @@ def test_under_postgres_an_original_another_writers_unpublished_commit_names_sta
     # rows the fragment selects are pinned against Postgres in test_knowledge_pg_heads).
     [(sql, args)] = sent
     assert args == ("o", ["ns", "ns"], [shared, mine], "alice") and "user_id <> $4" in sql
-    assert NEEDS_ORIGINAL in sql and OWED_SHAS in sql and OPEN_JOB in sql
+    assert NEEDS_ORIGINAL in sql and OWED_SHAS in sql and OPEN_JOB in sql and JOB_SHAS in sql
 
 
 def test_an_erased_user_id_postgres_cannot_store_still_keeps_others_owed_originals(
@@ -2127,7 +2131,8 @@ def test_owed_originals_reads_the_shared_fragment_for_the_namespace(
     assert asyncio.run(pg_documents.owed_originals("o", "ns")) == {"a" * 64}
     [(sql, args)] = sent
     assert args == ("o", "ns") and NEEDS_ORIGINAL in sql and OWED_SHAS in sql
-    assert OPEN_JOB in sql  # an open ingestion job's original too
+    # An open ingestion job's file, transcript and artifact too, in one branch over the jobs.
+    assert OPEN_JOB in sql and JOB_SHAS in sql and sql.count("loom.knowledge_jobs") == 1
 
 
 def test_a_range_listing_reads_the_keys_from_its_first_prefix_to_its_last(

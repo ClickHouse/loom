@@ -107,7 +107,7 @@ export async function applyCleanUp(
     for (const theirs of writers.values())
       for (let at = 0; at < theirs.length; at += ROWS_A_CALL) {
         const part = new Map(theirs.slice(at, at + ROWS_A_CALL).map((row) => [row.memory_key, row]));
-        const { agent, user_id, session_id } = theirs[0];
+        const { agent, user_id, session_id } = theirs[at];
         const answer = await applyMemories(place, {
           agent,
           user_id,

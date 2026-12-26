@@ -7,7 +7,11 @@ to it never crosses principals. A grant is never folded into it; `admits` reads 
 caller's role on each namespace through `authz.row_reach`, once per namespace and role
 for the request. Under a request cut to an audience (`narrowed`), a namespace the audience
 does not read is refused as one the caller cannot read; `row_reach` applies the same rule
-in the gate, and the audience's set is read first only to skip the grant read.
+in the gate, and the audience's set is read first only to skip the grant read. An
+operation that names an audience of its own is refused there too (`audience_admits`), so
+every call, close match, handle page and search leg of such a request reads only what the
+audience reads: what lets the gate serve `live.query` for an audience
+(`read_scope.AUDIENCE_SCOPED_OPS`).
 
 `mode`, `person`, `acting_bot` and `delegation_id` are the bound request's
 (`reach.current()`): whom a `connected` or `obo` leg may run as (`view`,
@@ -145,9 +149,13 @@ class LiveReach:
         """Whether the caller is in an operation's `audience` on `namespace`: an empty
         audience admits; `role:<writer|admin>` admits a caller holding that role there;
         `subject:<s>` admits the caller whose subject is `s`. None when no entry admits
-        and a role could not be verified."""
+        and a role could not be verified. Under an audience that narrows the request only
+        an empty audience admits: the audience reads as a viewer and is no subject, so the
+        caller's own role or subject never opens an operation to it."""
         if not audience:
             return True
+        if self.narrowed:
+            return False
         unverified = False
         for entry in audience:
             kind, _, value = entry.partition(":")

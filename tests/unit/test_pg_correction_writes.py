@@ -636,11 +636,11 @@ def test_a_full_page_and_a_walk_that_ended_name_no_resume(
     ("filters", "walk"),
     [
         ({"opener": "human:ann", "states": ["open"]}, "opened_by = $3"),
-        ({"plan_states": ["awaiting_review"]}, pg_corrections._WAITING),
-        ({"plan_states": ["partly_applied", "awaiting_review"]}, pg_corrections._WAITING),
-        ({"states": ["open"]}, pg_corrections._WAITING),
-        ({"states": ["open"], "interrupted": True}, pg_corrections._WAITING),
-        ({"interrupted": True}, pg_corrections._WAITING),
+        ({"plan_states": ["awaiting_review"]}, pg_corrections.WAITING),
+        ({"plan_states": ["partly_applied", "awaiting_review"]}, pg_corrections.WAITING),
+        ({"states": ["open"]}, pg_corrections.WAITING),
+        ({"states": ["open"], "interrupted": True}, pg_corrections.WAITING),
+        ({"interrupted": True}, pg_corrections.WAITING),
         ({"plan_states": ["applied", "awaiting_review"]}, "TRUE"),
         ({"states": ["open", "closed"]}, "TRUE"),
         ({"interrupted": False}, "TRUE"),
@@ -673,7 +673,7 @@ def test_a_reports_corrections_are_read_through_its_index_up_to_the_cap(
     # More name it than the cap: the waiting walk reads it as one more filter.
     page, sent = _listing(monkeypatch, [1, [], [_row(1)]], report_id="r1", states=["open"])
     walk = sent[1][0]
-    assert pg_corrections._WAITING in walk and "w WHERE state = ANY($4::text[])" in walk
+    assert pg_corrections.WAITING in walk and "w WHERE state = ANY($4::text[])" in walk
     assert "report_ids @> ARRAY[$5]::text[]" in walk and page.resume is None
 
 
@@ -684,7 +684,7 @@ def test_a_filter_no_row_can_hold_reads_nothing(monkeypatch: pytest.MonkeyPatch)
 
 def test_the_reads_write_the_waiting_index_and_the_lists_columns_as_their_sources() -> None:
     sql = MIGRATION.read_text()
-    assert f"WHERE {pg_corrections._WAITING[1:-1]};" in sql
+    assert f"WHERE {pg_corrections.WAITING[1:-1]};" in sql
     states = ", ".join(f"'{s}'" for s in sorted(rules.RESUMED_PLAN_STATES))
     assert pg_corrections._RESUMED == f"plan_state IN ({states})"
     assert pg_corrections.LIST_COLUMNS == corrections_store.LIST_COLUMNS
@@ -844,9 +844,11 @@ def test_a_frozen_text_longer_than_one_form_field_is_bound_in_parts() -> None:
 def test_a_postgres_restore_replay_scrubs_the_plan_item_of_the_publishing_correction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The replay of a redaction whose version the restore made a live head again scrubs
-    the version in place, and with it the plan item the correction that published it
-    holds, which the restored copy may hold too."""
+    """Under the Postgres authority, the replay of a redaction whose version a Postgres
+    restore made a live head again scrubs the version in place, and with it the plan item
+    the correction that published it holds, which the restored copy may hold too. After a
+    ClickHouse restore Postgres holds the version redacted ("covered"), and the plan item
+    is left as it is."""
     import server.memory.store as memory_repo
     from server.memory.app import curation, restore_reconcile
     from server.memory.domain.delete_marks import correction_trace
@@ -878,6 +880,7 @@ def test_a_postgres_restore_replay_scrubs_the_plan_item_of_the_publishing_correc
     async def redact_item(*args: Any) -> None:
         redacted.append(args)
 
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(memory_repo, "find_history_target", find)
     monkeypatch.setattr(curation, "redact_version", refused_head)
     monkeypatch.setattr(memory_repo, "profile_keys_built_from", none)

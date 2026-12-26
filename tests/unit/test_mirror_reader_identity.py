@@ -291,7 +291,7 @@ async def test_answer_token_explicitly_reads_as_the_callers_person_and_its_child
     from server.auth.reader_identity import reader_subject
 
     token = tokens.verify_token(
-        await runtime.answer_token(_caller(namespaces=("a",), **claims), "o", "a")
+        (await runtime.answer_token(_caller(namespaces=("a",), **claims), "o", ("a",), ["a"]))[0]
     )
     assert token.reads_as_creator is bool(reader)
     assert reader_subject(token) == reader
@@ -333,10 +333,21 @@ async def test_answer_token_explicitly_reads_as_the_callers_person_and_its_child
             },
             False,
         ),
+        (
+            {
+                "subject": "sa:personal",
+                "creator": "alice",
+                "reads_as_creator": True,
+                "live_accounts": True,
+                "is_service_account": True,
+                "impersonated_by": "trusted-ui",
+            },
+            False,
+        ),
         ({"session_id": "sid", "first_party": True}, False),
         ({"subject": "sa:ci", "creator": "alice", "is_service_account": True}, False),
     ],
-    ids=["personal_token", "personal_token_off", "sign_in", "standard_token"],
+    ids=["personal_token", "personal_token_off", "on_behalf_of", "sign_in", "standard_token"],
 )
 async def test_an_answer_token_reads_live_accounts_only_where_its_caller_does(
     monkeypatch: pytest.MonkeyPatch, grants: Any, claims: dict[str, Any], live: bool
@@ -347,7 +358,7 @@ async def test_an_answer_token_reads_live_accounts_only_where_its_caller_does(
     from server.auth.reader_identity import live_accounts_subject
 
     token = tokens.verify_token(
-        await runtime.answer_token(_caller(namespaces=("a",), **claims), "o", "a")
+        (await runtime.answer_token(_caller(namespaces=("a",), **claims), "o", ("a",), ["a"]))[0]
     )
     assert token.live_accounts is live
     assert live_accounts_subject(token) == ("alice" if live else "")

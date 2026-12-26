@@ -1,12 +1,19 @@
+/** The Jobs section: a profile change's backfill while it runs or waits on a resume, a chat
+ *  source's history imports when it has any, the line for a server that does not report
+ *  them, and the empty line only while nothing else shows. */
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import FIXTURE from "../archiveImport.fixture.json";
 import { post } from "../../api";
+import type { KnowledgeSourceArchiveImport } from "../../lib/archiveImport";
 import { ApiError } from "../../lib/errors";
-import type { SourceCaller } from "../../lib/knowledgeSources";
+import type { KnowledgeSourceDetail, SourceCaller } from "../../lib/knowledgeSources";
 import type { SourceDerivation } from "../../lib/sourceDerivation";
+import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
+import { ROLE_NAMESPACE, roleState } from "../../test/renderAsRoles";
 import { cleanup, render, screen } from "../../test/rtl";
-import { JOBS_EMPTY, Jobs } from "./Jobs";
+import { IMPORTS_NOT_REPORTED, Jobs, JOBS_EMPTY } from "./Jobs";
 import { sectionShown } from "./sections";
 
 vi.mock("../../api", async (importOriginal) => ({
@@ -19,16 +26,38 @@ const RUNNING: SourceDerivation = { profile_version: 3, state: "backfill", done:
 const CANCELLED: SourceDerivation = { ...RUNNING, state: "cancelled" };
 const CANCEL_HELP = "Stops the backfill. Items the sync reads again still re-derive.";
 const CANCELLED_LINE = "Cancelled at 1,200 / 5,000: the backfill stops; items the sync reads again still re-derive";
+const TICKETS = { name: "tickets", kind: "linear", documents: [] } as unknown as KnowledgeSourceDetail;
 
-function show(derivation?: SourceDerivation | null, onChanged = vi.fn()) {
-  const view = render(<Jobs org="acme" namespace="eng" name="tickets" derivation={derivation} onChanged={onChanged} />);
-  return { ...view, onChanged };
+const PLACE = { org: "dev", namespace: ROLE_NAMESPACE };
+const IMPORT_RUNNING = FIXTURE.jobs.running.inspect as KnowledgeSourceArchiveImport;
+const SLACK = {
+  name: FIXTURE.source,
+  kind: "slack",
+  documents: [],
+  archive_imports: [],
+} as unknown as KnowledgeSourceDetail;
+
+function showBackfill(derivation?: SourceDerivation | null, onDerivation = vi.fn()) {
+  const view = render(
+    <Jobs
+      place={{ org: "acme", namespace: "eng" }}
+      detail={{ ...TICKETS, derivation }}
+      reload={vi.fn()}
+      onChanged={vi.fn()}
+      onDerivation={onDerivation}
+    />,
+  );
+  return { ...view, onDerivation };
 }
+
+const show = (detail: KnowledgeSourceDetail) =>
+  render(<Jobs place={PLACE} detail={detail} reload={vi.fn()} onChanged={vi.fn()} onDerivation={vi.fn()} />);
 
 const sent = () => vi.mocked(post).mock.calls.map(([path, body]) => ({ path, body }));
 
 beforeEach(() => {
   vi.mocked(post).mockReset();
+  useStore.setState(roleState("admin"));
 });
 afterEach(() => cleanup());
 
@@ -39,7 +68,7 @@ describe("Jobs: the backfill of a profile change", () => {
     vi.mocked(post)
       .mockResolvedValueOnce({ name: "tickets", derivation: CANCELLED })
       .mockResolvedValueOnce({ name: "tickets", derivation: RUNNING });
-    const { onChanged } = show(RUNNING);
+    const { onDerivation } = showBackfill(RUNNING);
     expect(screen.getByText("Backfill to profile version 3: 1,200 / 5,000 items examined")).toBeInTheDocument();
     const cancel = screen.getByRole("button", { name: "Cancel" });
     expect(cancel).toHaveAccessibleDescription(CANCEL_HELP);
@@ -53,7 +82,7 @@ describe("Jobs: the backfill of a profile change", () => {
       { path: "/v1/knowledge.source.update", body: { ...scope, derivation: "cancel" } },
       { path: "/v1/knowledge.source.update", body: { ...scope, derivation: "resume" } },
     ]);
-    expect(onChanged.mock.calls).toEqual([[CANCELLED], [RUNNING]]);
+    expect(onDerivation.mock.calls).toEqual([[CANCELLED], [RUNNING]]);
   });
 
   // Fails when a refusal of the server is not shown in its words.
@@ -67,28 +96,28 @@ describe("Jobs: the backfill of a profile change", () => {
         detail: { code: "PRECONDITION_FAILED", message, reason: "derivation_not_running" },
       }),
     );
-    const { onChanged } = show(RUNNING);
+    const { onDerivation } = showBackfill(RUNNING);
     await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
-    expect(onChanged).not.toHaveBeenCalled();
+    expect(onDerivation).not.toHaveBeenCalled();
   });
 
   // Fails when a server that ignores `derivation` reads as a cancel it took.
   it("shows the not-applied line when the server ignored the change", async () => {
     vi.mocked(post).mockResolvedValueOnce({ name: "tickets", ignored_args: ["derivation"] });
-    const { onChanged } = show(CANCELLED);
+    const { onDerivation } = showBackfill(CANCELLED);
     await userEvent.click(screen.getByRole("button", { name: "Resume" }));
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/derivation/);
     expect(screen.getByText(CANCELLED_LINE)).toBeInTheDocument();
-    expect(onChanged).not.toHaveBeenCalled();
+    expect(onDerivation).not.toHaveBeenCalled();
   });
 
   // Fails when a source with no backfill under way, or an older server's answer, offers a
   // control.
   it("offers nothing while no backfill runs or waits", () => {
     for (const derivation of [undefined, null, { ...RUNNING, state: "current" }, { ...RUNNING, state: "later" }]) {
-      show(derivation);
+      showBackfill(derivation);
       expect(screen.getByText(JOBS_EMPTY)).toBeInTheDocument();
       expect(screen.queryByRole("button")).toBeNull();
       cleanup();
@@ -105,7 +134,7 @@ describe("Jobs: the backfill of a profile change", () => {
     const width = window.innerWidth;
     try {
       for (const derivation of [RUNNING, CANCELLED]) {
-        const { container } = show(derivation);
+        const { container } = showBackfill(derivation);
         for (const w of [1280, 390]) {
           window.innerWidth = w;
           window.dispatchEvent(new Event("resize"));
@@ -116,5 +145,44 @@ describe("Jobs: the backfill of a profile change", () => {
     } finally {
       window.innerWidth = width;
     }
+  });
+});
+
+describe("Jobs: a chat source's history imports", () => {
+  // Fails when a chat source with no import job shows anything but the empty line.
+  it("says it is empty for a chat source with no import job", () => {
+    show(SLACK);
+    expect(screen.getByText(JOBS_EMPTY)).toBeInTheDocument();
+    expect(screen.queryByRole("group")).toBeNull();
+  });
+
+  // Fails when a source's import job sits beside the empty line, or is not shown.
+  it("shows a chat source's import job and no empty line", () => {
+    show({ ...SLACK, archive_imports: [IMPORT_RUNNING] });
+    expect(screen.getByRole("group", { name: `History import of ${FIXTURE.source}` })).toBeInTheDocument();
+    expect(screen.queryByText(JOBS_EMPTY)).toBeNull();
+  });
+
+  // Fails when a running backfill hides a chat source's import job, or either sits beside
+  // the empty line.
+  it("shows a running backfill and the import job together", () => {
+    show({ ...SLACK, derivation: RUNNING, archive_imports: [IMPORT_RUNNING] });
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: `History import of ${FIXTURE.source}` })).toBeInTheDocument();
+    expect(screen.queryByText(JOBS_EMPTY)).toBeNull();
+  });
+
+  // Fails when a server that does not report import jobs reads as one with none.
+  it("says a server that answers no job list does not report history imports", () => {
+    show({ ...SLACK, archive_imports: undefined });
+    expect(screen.getByText(IMPORTS_NOT_REPORTED)).toBeInTheDocument();
+    expect(screen.queryByText(JOBS_EMPTY)).toBeNull();
+  });
+
+  // Fails when a kind that imports no workspace export draws an import part.
+  it("draws no import part for another kind", () => {
+    show({ ...SLACK, kind: "gdrive", archive_imports: undefined });
+    expect(screen.getByText(JOBS_EMPTY)).toBeInTheDocument();
+    expect(screen.queryByText(IMPORTS_NOT_REPORTED)).toBeNull();
   });
 });

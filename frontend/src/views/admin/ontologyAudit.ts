@@ -8,6 +8,64 @@ import { isRecord } from "../../lib/guards";
 
 const REGISTER = "namespace.register_ontology";
 const CONFIRM = "namespace.confirm_ontology";
+const SET_INHERITED = "namespace.set_inherited_ontology";
+const APPLY = "namespace.apply_ontology";
+
+/** What an apply did to one term, by its action; the others are worded as a register's. */
+const APPLIED: Record<string, string> = {
+  follow: "Followed the seed's {name} again",
+  hide: "Hid {name}",
+  show: "Showed {name} again",
+  retire: "Retired {term}",
+};
+
+/** An apply's row: a written term's, as a set_inherited or register row words what it did,
+ *  then its source; or the apply's summary, which names no term (kind "-"). */
+function appliedSentence(text: (k: string) => string, subject: Record<string, unknown>, term: string): string {
+  const sourceClass = text("source_class");
+  const starter = text("starter");
+  if (text("kind") === "-") {
+    const n = typeof subject["written"] === "number" ? subject["written"] : 0;
+    const terms = `${n} term${n === 1 ? "" : "s"}`;
+    if (sourceClass === "file") return `Applied a file: ${terms} written`;
+    if (sourceClass === "starter") return `Added starter ${starter}: ${terms} written`;
+    if (n && subject["accepted"] === n) return starter ? `Accepted ${terms} from ${starter}` : `Accepted ${terms}`;
+    return `Changed ${terms}`;
+  }
+  const moved = APPLIED[text("action")];
+  // '' before: the apply created the term
+  const before = text("status_before") ? { status: text("status_before") } : null;
+  const said = moved
+    ? moved.replace("{name}", text("name")).replace("{term}", term)
+    : `${registerVerb(before, { status: subject["status_after"] })} ${term}`;
+  if (sourceClass === "file") {
+    const commit = text("commit");
+    return `${said} from a file${commit ? ` at ${commit.slice(0, 12)}` : ""}`;
+  }
+  return sourceClass === "starter" ? `${said} from starter ${starter}` : said;
+}
+
+/** What a set_inherited_ontology row did to a seed relation, by action, and what its dry
+ *  run previewed. */
+const INHERITED: Record<string, [string, string]> = {
+  hide: ["Hid {name} in {namespace}", "hiding {name} in {namespace}"],
+  show: ["Showed {name} again in {namespace}", "showing {name} again in {namespace}"],
+  follow: ["Followed the seed's {name} again", "following the seed's {name} again"],
+  use_for_memory_facts: ["Started using {name} for memory facts", "using {name} for memory facts"],
+  stop_using_for_memory_facts: ["Stopped using {name} for memory facts", "stopping {name}'s use for memory facts"],
+  inherit_memory_facts: [
+    "Inherited {name}'s memory-facts use from the seed again",
+    "inheriting {name}'s memory-facts use from the seed again",
+  ],
+};
+
+function inheritedSentence(text: (k: string) => string, subject: Record<string, unknown>): string {
+  const fill = (s: string) => s.replace("{name}", text("name")).replace("{namespace}", text("namespace"));
+  const [done, doing] = INHERITED[text("action")] ?? ["Changed {name}", "{name}"];
+  if (subject["dry_run"] === true) return `Previewed ${fill(doing)}`;
+  if (subject["written"] === false) return fill("{name} already had that state in {namespace}: nothing changed");
+  return fill(done);
+}
 
 /** The kinds `audit.list` takes as `term_kind`. */
 const KINDS: readonly string[] = ["entity_type", "relation_verb", "attribute"] satisfies OntologyKind[];
@@ -63,5 +121,7 @@ export function ontologySentence(eventType: string, subject: Record<string, unkn
     if (subject["written"] === false) return `Saved ${term}: nothing changed`;
     return `${registerVerb(subject["before"], subject["after"])} ${term}`;
   }
+  if (eventType === SET_INHERITED) return inheritedSentence(text, subject);
+  if (eventType === APPLY) return appliedSentence(text, subject, term);
   return null;
 }

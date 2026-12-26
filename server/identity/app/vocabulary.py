@@ -7,6 +7,9 @@ A cheap presence read comes first, so a namespace without vocabulary reads nothi
 A register or confirm in this process moves the namespace's generation (`forget`), so the
 next read rebuilds and a build that raced the write is not kept; another replica's write,
 and a ref state the follow changed, reach this one within the TTL.
+
+`extraction_offer` reads what memory extraction offers an input of a snapshot's types and
+verbs, within the same limits on the matching done on the event loop.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ import asyncio
 import logging
 import math
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -31,7 +34,9 @@ from server.identity.api.models_vocabulary import (
     VocabularyManifestEntry,
 )
 from server.identity.app.code_refs import readable_repo_ids
+from server.identity.domain import ontology_offer, type_tree
 from server.identity.domain import vocabulary_render as render
+from server.identity.domain.ontology_layers import OntologySnapshot
 from server.identity.domain.vocabulary_compile import (
     DESCRIPTION_READ,
     CompiledVocabulary,
@@ -224,8 +229,9 @@ async def _build_and_keep(org: str, namespace: str, gen: int, t0: float) -> _Bui
 
 async def _build(org: str, namespace: str) -> CompiledVocabulary | None:
     """The namespace's deliverable entries compiled, each ref at the place and state its
-    live row holds (`pending` while it has none). An unread repository registry fails the
-    build (RegistryUnread), so no compile without repository names is kept for the TTL."""
+    live row holds (`pending` while it has none), and each entity type with the parent type
+    the type tree links it to. An unread repository registry fails the build
+    (RegistryUnread), so no compile without repository names is kept for the TTL."""
     cap = settings.vocabulary_entries_max
     rows = await store.read_vocabulary(org, namespace, chars=DESCRIPTION_READ, cap=cap)
     if not rows:
@@ -235,12 +241,27 @@ async def _build(org: str, namespace: str) -> CompiledVocabulary | None:
     if any(r["code_refs"] for r in rows):
         names = {rid: r.name for rid, r in repositories_by_id(org).items()}
         states = await refs_store.delivery_states(org, namespace)
+    # The tree takes every accepted entity type, delivered or not, so it is read only when
+    # a delivered type names a parent type.
+    parents: Mapping[str, str] = {}
+    if any(r.get("parent_type") for r in rows):
+        types = await store.read_type_parents(org, namespace)
+        accepted = (type_tree.TypeEntry(n, "accepted", parent=p) for n, p in types)
+        parents = type_tree.build(accepted).parent
     total = int(rows[0]["total"])
     if len(rows) > _OFF_LOOP_ENTRIES:
         return await asyncio.to_thread(
-            compile_vocabulary, rows, states, repo_names=names, entries_max=cap, total=total
+            compile_vocabulary,
+            rows,
+            states,
+            repo_names=names,
+            entries_max=cap,
+            total=total,
+            parents=parents,
         )
-    return compile_vocabulary(rows, states, repo_names=names, entries_max=cap, total=total)
+    return compile_vocabulary(
+        rows, states, repo_names=names, entries_max=cap, total=total, parents=parents
+    )
 
 
 def cached(org: str, namespace: str) -> CompiledVocabulary | None:
@@ -340,6 +361,23 @@ async def find_matches(v: CompiledVocabulary, text: str) -> list[Match]:
     else:
         scan = v.matcher.scan(cut)
     return list(scan.found)
+
+
+async def extraction_offer(
+    snap: OntologySnapshot, *texts: str, verbs: bool = True
+) -> ontology_offer.Offer:
+    """What memory extraction offers an input of `texts` (`ontology_offer.offer`), types
+    alone when `verbs` is false. An offer that reads the texts does so in a thread when
+    they are longer together than the plugins send, as `find_matches` does, or when the
+    terms it matches are as many as a compile builds in a thread, since a snapshot's first
+    such offer folds every spelling into its matchers."""
+    able = snap.offerable
+    matched = len(able.types) + (len(able.verbs) if verbs else 0)
+    if able.per_input(verbs=verbs) and (
+        sum(map(len, texts)) > _MATCH_INLINE_CHARS or matched > _OFF_LOOP_ENTRIES
+    ):
+        return await asyncio.to_thread(ontology_offer.offer, snap, *texts, verbs=verbs)
+    return ontology_offer.offer(snap, *texts, verbs=verbs)
 
 
 @dataclass(frozen=True, slots=True)

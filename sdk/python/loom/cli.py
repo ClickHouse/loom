@@ -3,7 +3,7 @@ copy-rule | proposals | review | history | corrections | reports | worklist | ho
 compliance | erasure | sources | live | memory | namespace | instructions | repo-group | docs |
 agent-use | rename-plan | lookup | suites | definitions | ontology | facts | learnings |
 stewardship | tasks | git-hook | session | runs | guardrails | why | pr | catch-up |
-questions | parity`:
+questions | parity | scip-upload`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -116,7 +116,8 @@ with its cases and waiting drafts, or with `--out` the file `loom suites publish
 takes; `publish` prints what a suite file would change and with `--apply` publishes it,
 `loom suites retire` publishes a suite's cases with nothing covered, `loom suites
 drafts dismiss` dismisses waiting drafts, `loom suites results` prints how the cases
-went for one content and `loom suites submit` records a result set
+went for one content and `loom suites submit` records a result set; `loom suites
+decisions` draws, labels and reports on a deployment decision stratum
 (`loom suites --help`).
 
 `loom definitions disputes` prints the names whose definitions in a namespace differ,
@@ -274,6 +275,7 @@ from loom import (
     cli_reports,
     cli_review,
     cli_runs,
+    cli_scip_upload,
     cli_secrets,
     cli_session,
     cli_skill,
@@ -349,6 +351,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("catch-up", cli_catch_up),
     ("questions", cli_questions),
     ("parity", cli_parity),
+    ("scip-upload", cli_scip_upload),
 )
 # Families that read their server from their own flags and are handed none: a parity
 # replay goes only to a server it was named, so no stored session is read for it.
@@ -1401,9 +1404,9 @@ def _check(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
     """Refuse, before the command runs, what the parser alone cannot."""
     if args.cmd == "login" and args.org == "":
         parser.error("--org needs an org")
-    if args.cmd == "login" and args.wait is not None:
-        if not args.org:
-            parser.error("--wait applies only with --org")
+    if args.cmd == "login" and args.wait is not None and not args.org:
+        parser.error("--wait applies only with --org")
+    if args.cmd in ("login", "scip-upload") and args.wait is not None:
         if not math.isfinite(args.wait) or args.wait < 0:
             parser.error("--wait is a number of seconds, 0 or more")
     if args.cmd == "token" and getattr(args, "no_live_accounts", False) and not args.personal:

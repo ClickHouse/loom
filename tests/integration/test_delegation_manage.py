@@ -21,13 +21,13 @@ from tests.integration._delegation import (
     RETURN,
     World,
     call_op,
+    exchange,
     signed_in,
     ticket_of,
 )
 from tests.integration._delegation import world as world  # the fixture
 from tests.integration.test_delegation_consent import _rows
 from tests.integration.test_delegation_tokens import (
-    _exchange,
     _grant_ada,
     _keyed_bot,
     _search,
@@ -74,7 +74,7 @@ async def test_a_person_lists_the_bot_they_approved_and_revoking_it_ends_its_rea
     assert (r.json()["revoked"], r.json()["effective_within_s"]) == (True, 30)
     await revocation.refresh()
     assert (await _search(w, token, w.ordinary)).status_code == 401
-    again = await _exchange(w, bot, key, grant)
+    again = await exchange(w, bot, key, grant)
     assert (again.status_code, again.json()["reason"]) == (400, "delegation_required")
     assert [x for x in (await _list(w, session)).json()["delegations"] if x["bot"] == bot] == []
     twice = await _revoke(w, session, cid)
@@ -135,7 +135,7 @@ async def test_a_renewal_link_extends_the_same_consent_and_the_grant_is_re_signe
     # and this consent of 5 is within it.
     monkeypatch.setattr(settings, "auth_delegation_max_days", 12)
     form = {"consent_code_challenge": CHALLENGE, "consent_return_url": RETURN}
-    exchanged = await _exchange(w, bot, key, grant, **form)
+    exchanged = await exchange(w, bot, key, grant, **form)
     assert exchanged.status_code == 200, exchanged.text[:400]
     link = exchanged.json()["renewal_link"]
     old_end = datetime.fromisoformat(exchanged.json()["consent_expires_at"])
@@ -146,7 +146,7 @@ async def test_a_renewal_link_extends_the_same_consent_and_the_grant_is_re_signe
 
     # The control: past its old end the consent no longer holds.
     monkeypatch.setattr(consent, "_now", past_the_old_end)
-    lapsed = await _exchange(w, bot, key, grant)
+    lapsed = await exchange(w, bot, key, grant)
     assert (lapsed.status_code, lapsed.json()["reason"]) == (400, "delegation_required")
     monkeypatch.setattr(consent, "_now", real_now)
     # The renewal ends the consent later than the grant was signed for.
@@ -161,14 +161,14 @@ async def test_a_renewal_link_extends_the_same_consent_and_the_grant_is_re_signe
     versions = await _rows(w, bot)
     assert [v["consent_id"] for v in versions] == [cid, cid]
 
-    after = await _exchange(w, bot, key, grant)
+    after = await exchange(w, bot, key, grant)
     assert after.status_code == 200, after.text[:400]
     fresh = after.json()["refresh_token"]
     assert pyjwt.decode(fresh, options={"verify_signature": False})["cid"] == cid
-    assert (await _exchange(w, bot, key, fresh)).status_code == 200
+    assert (await exchange(w, bot, key, fresh)).status_code == 200
     # Past the old end, the renewed consent's row decides: the bot is never refused.
     monkeypatch.setattr(consent, "_now", past_the_old_end)
-    across = await _exchange(w, bot, key, fresh)
+    across = await exchange(w, bot, key, fresh)
     assert across.status_code == 200, across.text[:400]
     assert datetime.fromisoformat(across.json()["consent_expires_at"]) > past_the_old_end()
 
@@ -186,7 +186,7 @@ async def test_a_refused_exchange_answers_a_consent_link_for_the_same_person(
     cid = pyjwt.decode(token, options={"verify_signature": False})["delegation_id"]
     await consent.revoke(w.org, consent.ConsentKey(bot, w.ada, cid), by=w.ada, reason="test")
     form = {"consent_code_challenge": CHALLENGE, "consent_return_url": RETURN}
-    r = await _exchange(w, bot, key, grant, **form)
+    r = await exchange(w, bot, key, grant, **form)
     assert (r.status_code, r.json()["reason"]) == (400, "delegation_required"), r.text[:400]
     page = await signed_in(w, _state(r.json()["consent_link"]), w.ada)
     assert page.status_code == 200 and 'name="ticket"' in page.text

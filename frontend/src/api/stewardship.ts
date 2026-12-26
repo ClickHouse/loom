@@ -1,5 +1,5 @@
-// The stewardship clients, imported from here rather than through the `api.ts` barrel: only
-// the Review queue's Stewardship tab and the item dialog call them.
+// The stewardship clients, imported from here rather than through the `api.ts` barrel, so
+// they load only with the screens and dialogs that call them.
 import { post } from "../api";
 import type { Identity, RequestOpts } from "../api";
 import { submitReport } from "./reports";
@@ -54,6 +54,10 @@ export interface StewardshipReview {
   reviewed_by: string;
   reviewed_at: string;
   result: string;
+  /** A memory version can exceed JavaScript's exact integer range. */
+  target_version_text?: string;
+  /** A document's revision number, when recorded. */
+  target_revision?: number | null;
   /** In a target's history: whether the reviewed content is the content it holds now. */
   of_current_content?: boolean;
 }

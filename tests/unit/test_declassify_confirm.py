@@ -1,0 +1,562 @@
+"""The confirm of a declassification: it counts the rows it rewrote, a row that moved since
+the selection left out, a memory row whose head moved before its write among them, and a
+memory row whose version landed before what follows it failed counted in; its audit row
+names the rows written by kind and id, its journal record counts them; a
+refusal part-way still writes the audit row and the journal
+record of the rows already widened, then answers; the audit row is written before the
+removal estimates are lowered, and a failure of those neither loses it nor hides a
+refusal; a document another write holds is left at once, and the rows after it are still
+rewritten; a reviewed confirm of the writes of no run writes its audit row alone, marking
+the newest write it hashed, and answers an error when that row is not written; a review
+hashes no write whose audit row may not have landed, so one that lands after it with an
+earlier time stamp still waits; a run with more writes than one review marks is marked
+the oldest first over more confirms, and a cut never splits the writes of one time; and a
+row whose title an answer carries is recorded read by its whole key and its revision."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.auth.namespace_labels import NamespaceLabelFacts
+from server.core import set_ids
+from server.core.datetimes import iso_utc_ms, to_naive_utc
+from server.core.errors import ValidationError
+from server.knowledge.app import move, writes
+from server.memory.api.models_declassify import GovernanceDeclassifyInput
+from server.memory.app import declassify, declassify_places, read_receipts
+from server.memory.domain.labels import LabelSet
+from server.memory.store import declassify as store
+from server.memory.store.pg_memory import AdmissionContendedError
+
+HANDLE = declassify.handle_governance_declassify.__wrapped__  # type: ignore[attr-defined]
+_REAL_PLACE = declassify_places.place
+
+
+def _row(i: int) -> store.Selected:
+    return store.Selected(
+        table="loom.memory",
+        key=("team~derived", "-", "-", "-", f"k{i}"),
+        version=i,
+        id=f"m{i}",
+        title=f"k{i}",
+        input_namespaces=("legal#0",),
+        reach_removed=(),
+        label_set_id=set_ids.set_id(("legal#0",)),
+        run="r1",
+        writer="ana",
+        written_at=datetime(2026, 1, 1),
+        first_written_at=datetime(2026, 1, 1),
+    )
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """A caller who reads and holds the role of every namespace; the selection's rows; what
+    each row's writer answers, in order; the audit rows and journal records written."""
+    state: dict[str, Any] = {"rows": [_row(1), _row(2), _row(3)], "placed": [], "audit": []}
+    state["journal"] = []
+
+    async def allowed(*a: Any, **kw: Any) -> None:
+        return None
+
+    async def facts(org: str, names: Any) -> dict[str, Any]:
+        return {n: NamespaceLabelFacts() for n in names}
+
+    async def select(*a: Any, **kw: Any) -> list[Any]:
+        return list(state["rows"])
+
+    async def place(org: str, target: str, row: Any, label: Any, landed: Any) -> None:
+        answer = state["placed"].pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        if answer:
+            landed()
+
+    async def emit(event: str, **kw: Any) -> str:
+        state["audit"].append((event, kw["subject"]))
+        return ""
+
+    async def emit_strict(event: str, **kw: Any) -> str:
+        if isinstance(state.get("strict"), Exception):
+            raise state["strict"]
+        state["strict"] = True
+        return await emit(event, **kw)
+
+    async def record(change: Any) -> list[str]:
+        state["journal"].append(change)
+        return []
+
+    monkeypatch.setattr(declassify, "refuse_bots", lambda: None)
+    monkeypatch.setattr(declassify, "authorize_drop", allowed)
+    monkeypatch.setattr(declassify.namespace_labels, "facts", facts)
+    monkeypatch.setattr(store, "select", select)
+    monkeypatch.setattr(declassify_places, "place", place)
+    monkeypatch.setattr(declassify.audit, "emit", emit)
+    monkeypatch.setattr(declassify.audit, "emit_strict", emit_strict)
+    monkeypatch.setattr(declassify.governance_journal, "record", record)
+    monkeypatch.setattr(declassify, "writer_actor", lambda: "ana@example.com")
+    return state
+
+
+async def _confirm(**fields: Any) -> Any:
+    body = {"org": "acme", "namespace": "team", "run": "r1", "drop_namespaces": ["legal"]}
+    preview = (await HANDLE(GovernanceDeclassifyInput(**body, **fields))).preview_sha256
+    return await HANDLE(
+        GovernanceDeclassifyInput(**body, **fields, dry_run=False, preview_sha256=preview)
+    )
+
+
+async def test_a_confirm_counts_the_rows_it_rewrote(world: dict[str, Any]) -> None:
+    world["placed"] = [True, False, True]  # the second moved since the selection
+    out = await _confirm()
+    assert (out.count, out.declassified, out.moved_to_target) == (3, 2, 2)
+    ((event, subject),) = world["audit"]
+    assert (event, subject["count"], subject["moved"]) == ("governance.declassified", 2, 2)
+    # The rows written, by ids that name no content; the journal record counts them.
+    assert subject["rows"] == {"memory": ["m1", "m3"]}
+    (change,) = world["journal"]
+    assert (change.body["count"], change.effect) == (2, "widening")
+    assert "reason" not in change.body and "rows" not in change.body
+    assert "strict" not in world
+
+
+async def test_a_memory_row_whose_head_moved_before_its_write_is_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fenced write refuses a head that moved after it was read, writing nothing: the
+    row is left as it is, and neither its vectors nor its chunks are relabelled."""
+    row = _row(1)
+    current = SimpleNamespace(version=row.version, tombstoned_at=None)
+    after: list[str] = []
+
+    async def read_heads(keys: Any, **kw: Any) -> dict[Any, Any]:
+        return {keys[0]: current}
+
+    async def refuse(*a: Any, **kw: Any) -> int:
+        raise AdmissionContendedError("the memory changed while it was read")
+
+    async def unexpected(*a: Any, **kw: Any) -> int:
+        after.append("relabel")
+        return 0
+
+    repo = declassify_places.memory_repo
+    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
+    monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
+    monkeypatch.setattr(repo, "insert_versions_over_heads", refuse)
+    monkeypatch.setattr(repo, "reemit_embedding_rows_for_keys", unexpected)
+    monkeypatch.setattr(declassify_places, "version_over", lambda head: head.version + 1)
+    monkeypatch.setattr(declassify_places.set_chunks, "relabel_row_chunks", unexpected)
+    label = LabelSet(
+        entries=("hr#0",), reach_removed=(), writer_rule="person", writer_kind="person"
+    )
+    await declassify_places.place("acme", "team", row, label, lambda: after.append("landed"))
+    assert after == []
+
+
+async def test_a_memory_row_counts_once_its_version_landed(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row moves to the target, and its embedding queue fails: its new version is
+    live, so the audit row and the journal record count it, and the failure answers."""
+    monkeypatch.setattr(declassify_places, "place", _REAL_PLACE)
+    world["rows"] = [_row(1)]
+    current = SimpleNamespace(version=1, tombstoned_at=None)
+
+    async def read_heads(keys: Any, **kw: Any) -> dict[Any, Any]:
+        return {keys[1]: current}
+
+    async def insert(*a: Any, **kw: Any) -> None:
+        return None
+
+    async def store_set(*a: Any, **kw: Any) -> None:
+        return None
+
+    async def supersede(*a: Any, **kw: Any) -> None:
+        return None
+
+    async def queue(*a: Any, **kw: Any) -> None:
+        raise RuntimeError("the backend is unavailable")
+
+    repo = declassify_places.memory_repo
+    monkeypatch.setattr(declassify_places, "get_client", lambda: object())
+    monkeypatch.setattr(repo, "memory_rows_by_identity_keys", read_heads)
+    monkeypatch.setattr(repo, "build_memory_version_row", lambda head, **kw: dict(kw))
+    monkeypatch.setattr(repo, "insert_versions_over_heads", insert)
+    monkeypatch.setattr(declassify_places, "next_version", lambda: 2)
+    monkeypatch.setattr(declassify_places.labels, "supersede_other_name", supersede)
+    monkeypatch.setattr(declassify_places, "queue_written", queue)
+    monkeypatch.setattr(declassify.labels, "record_write", store_set)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await _confirm()
+    ((_, subject),) = world["audit"]
+    assert (subject["count"], subject["moved"]) == (1, 1)
+    assert [c.body["count"] for c in world["journal"]] == [1]
+
+
+async def test_a_refusal_part_way_audits_the_rows_already_widened(world: dict[str, Any]) -> None:
+    refused = ValidationError("the document could not be moved")
+    world["placed"] = [True, False, refused]
+    with pytest.raises(ValidationError):
+        await _confirm()
+    ((_, subject),) = world["audit"]
+    assert (subject["count"], subject["moved"]) == (1, 1)
+    assert [c.body["count"] for c in world["journal"]] == [1]
+
+
+@pytest.fixture
+def estimates_down(world: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """Rows that carry a dropped removal entry, and a summary whose read fails; the audit
+    rows written when the estimates were read, for each read."""
+    world["rows"] = [replace(r, reach_removed=("legal#0:public",)) for r in world["rows"]]
+    audited_at_read: list[int] = []
+
+    async def entries_of(org: str, targets: Any) -> Any:
+        audited_at_read.append(len(world["audit"]))
+        raise RuntimeError("the summary cannot be read")
+
+    monkeypatch.setattr(declassify.namespace_labels, "entries_of", entries_of)
+    return audited_at_read
+
+
+async def test_the_audit_row_stands_before_the_estimates_and_their_failure(
+    world: dict[str, Any], estimates_down: list[int]
+) -> None:
+    world["placed"] = [True, True, True]
+    out = await _confirm()
+    assert (out.declassified, estimates_down) == (3, [1])
+    assert [c.body["count"] for c in world["journal"]] == [3]
+
+
+async def test_a_failed_estimate_does_not_hide_the_refusal(
+    world: dict[str, Any], estimates_down: list[int]
+) -> None:
+    world["placed"] = [True, ValidationError("held")]
+    with pytest.raises(ValidationError, match="held"):
+        await _confirm()
+    assert ([s["count"] for _, s in world["audit"]], estimates_down) == ([1], [1])
+
+
+async def test_a_refusal_before_any_row_writes_no_audit_row(world: dict[str, Any]) -> None:
+    world["placed"] = [ValidationError("held")]
+    with pytest.raises(ValidationError):
+        await _confirm()
+    assert (world["audit"], world["journal"]) == ([], [])
+
+
+async def test_a_document_another_write_holds_is_left_and_the_others_rewritten(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The relabel in place takes the source's claim without waiting, as a move does: a
+    held claim leaves that document, never a 503 that stops the confirm part-way."""
+    monkeypatch.setattr(declassify_places, "place", _REAL_PLACE)
+    world["rows"] = [
+        replace(
+            _row(i),
+            table="loom.documents",
+            key=("team~derived", f"notes/{i}.md"),
+            id=f"d{i}",
+            input_namespaces=("hr#0", "legal#0"),
+            label_set_id=set_ids.set_id(("hr#0", "legal#0")),
+        )
+        for i in (1, 2, 3)
+    ]
+    stored: list[str] = []
+
+    async def get_one(org: str, ns: str, uri: str, **kw: Any) -> Any:
+        version = int(uri.split("/")[1].removesuffix(".md"))
+        return SimpleNamespace(
+            org=org,
+            namespace=ns,
+            source_uri=uri,
+            version=version,
+            superseded_at=None,
+            title=uri,
+            content="text",
+        )
+
+    @asynccontextmanager
+    async def claim_source(org: str, ns: str, uri: str, *, wait_s: float) -> AsyncIterator[bool]:
+        assert wait_s == 0
+        yield uri != "notes/2.md"
+
+    async def heads_under_claim(org: str, ns: str, lives: dict[str, Any]) -> Any:
+        return SimpleNamespace(rows=lives)
+
+    async def admit(*a: Any, **kw: Any) -> Any:
+        return SimpleNamespace(held=False)
+
+    async def store_edit(now: Any, row: Any, *a: Any, **kw: Any) -> None:
+        stored.append(now.source_uri)
+
+    async def record_write(*a: Any, **kw: Any) -> None:
+        return None
+
+    monkeypatch.setattr(declassify.labels, "record_write", record_write)
+    monkeypatch.setattr(move.documents_repo, "get_one", get_one)
+    monkeypatch.setattr(move.documents_repo, "version_past", lambda v: v + 1)
+    monkeypatch.setattr(move.documents_repo, "build_document_row", lambda now, **kw: kw)
+    monkeypatch.setattr(writes.source_claims, "claim_source", claim_source)
+    monkeypatch.setattr(writes.source_claims, "heads_under_claim", heads_under_claim)
+    monkeypatch.setattr(writes.document_gate, "admit", admit)
+    monkeypatch.setattr(writes, "_store_edit", store_edit)
+    out = await _confirm()
+    assert (out.count, out.declassified, stored) == (3, 2, ["notes/1.md", "notes/3.md"])
+    ((_, subject),) = world["audit"]
+    assert subject["rows"] == {"document": ["d1", "d3"]}
+
+
+async def test_a_reviewed_confirm_of_no_run_writes_its_audit_row_alone(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at = datetime(2026, 1, 2, tzinfo=UTC)
+    write = store.Declared(at, "memory.set", "bot", "m1", "k1", "", "", "", ())
+    asked: list[Any] = []
+
+    async def last_review(org: str, target: str, run: str, **kw: Any) -> datetime:
+        asked.append(run)
+        return datetime(1970, 1, 1)
+
+    async def declared(org: str, target: str, declaration: str, **kw: Any) -> list[Any]:
+        asked.append(kw["run"])
+        return [write]
+
+    async def answers(org: str, target: str) -> bool:
+        return True
+
+    monkeypatch.setattr(store, "last_review", last_review)
+    monkeypatch.setattr(store, "declared", declared)
+    monkeypatch.setattr(declassify, "answers_for_target", answers)
+    body = {"org": "acme", "namespace": "team", "run": "", "reviewed": True}
+    preview = (await HANDLE(GovernanceDeclassifyInput(**body))).preview_sha256
+    out = await HANDLE(GovernanceDeclassifyInput(**body, dry_run=False, preview_sha256=preview))
+    assert (out.count, out.declassified, asked) == (1, 0, ["", "", "", ""])
+    ((_, subject),) = world["audit"]
+    assert (subject["run"], subject["reviewed"], subject["count"]) == ("", True, 1)
+    # The review marks the newest write it hashed, and its row is written or refused.
+    assert (subject["reviewed_through"], world["strict"]) == ("2026-01-02T00:00:00.000Z", True)
+    assert world["journal"] == []
+
+
+async def test_a_reviewed_confirm_whose_audit_row_fails_answers_the_error(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row is what settles the run: a confirm that could not write it says so rather
+    than answering a review the worklist never sees."""
+    write = store.Declared(datetime(2026, 1, 2), "memory.set", "bot", "m1", "k1", "", "", "r1", ())
+
+    async def last_review(org: str, target: str, run: str, **kw: Any) -> datetime:
+        return datetime(1970, 1, 1)
+
+    async def declared(org: str, target: str, declaration: str, **kw: Any) -> list[Any]:
+        return [write]
+
+    async def answers(org: str, target: str) -> bool:
+        return True
+
+    monkeypatch.setattr(store, "last_review", last_review)
+    monkeypatch.setattr(store, "declared", declared)
+    monkeypatch.setattr(declassify, "answers_for_target", answers)
+    world["strict"] = RuntimeError("the audit log cannot be written")
+    body = {"org": "acme", "namespace": "team", "run": "r1", "reviewed": True}
+    preview = (await HANDLE(GovernanceDeclassifyInput(**body))).preview_sha256
+    with pytest.raises(RuntimeError, match="cannot be written"):
+        await HANDLE(GovernanceDeclassifyInput(**body, dry_run=False, preview_sha256=preview))
+    assert world["audit"] == []
+
+
+async def test_a_write_that_lands_after_a_review_with_an_earlier_stamp_still_waits(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An op's audit row lands after its time stamp, so of two writes of one run the newer
+    may land first. The review hashes only writes stamped `LANDED_S` before its read: the
+    newest it marks is older than any write still in flight, which waits for the next
+    review."""
+    now = to_naive_utc(datetime.now(UTC))
+
+    def write(at: datetime, memory_id: str) -> store.Declared:
+        return store.Declared(at, "memory.set", "bot", memory_id, memory_id, "", "", "r1", ())
+
+    old = write(now - timedelta(minutes=10), "m0")
+    landed = [old, write(now - timedelta(seconds=1), "m2")]
+    in_flight = write(now - timedelta(seconds=2), "m1")
+    reviews: list[datetime] = []
+
+    async def last_review(org: str, target: str, run: str, **kw: Any) -> datetime:
+        return reviews[-1] if reviews else datetime(1970, 1, 1)
+
+    async def declared(org: str, target: str, declaration: str, **kw: Any) -> list[Any]:
+        since, before = to_naive_utc(kw["since"]), kw["before"][0]
+        return sorted(
+            (w for w in landed if since <= w.ts < before), key=lambda w: w.ts, reverse=True
+        )
+
+    async def answers(org: str, target: str) -> bool:
+        return True
+
+    monkeypatch.setattr(store, "last_review", last_review)
+    monkeypatch.setattr(store, "declared", declared)
+    monkeypatch.setattr(declassify, "answers_for_target", answers)
+    body = {"org": "acme", "namespace": "team", "run": "r1", "reviewed": True}
+    preview = (await HANDLE(GovernanceDeclassifyInput(**body))).preview_sha256
+    out = await HANDLE(GovernanceDeclassifyInput(**body, dry_run=False, preview_sha256=preview))
+    ((_, subject),) = world["audit"]
+    assert (out.count, subject["reviewed_through"]) == (1, iso_utc_ms(old.ts))
+    reviews.append(old.ts)
+    landed.append(in_flight)
+    # By the next review both later writes have landed, and both wait for it.
+    monkeypatch.setattr(declassify, "LANDED_S", 0)
+    assert (await HANDLE(GovernanceDeclassifyInput(**body))).count == 2
+
+
+async def _reviewed_twice(
+    monkeypatch: pytest.MonkeyPatch, written: list[store.Declared]
+) -> list[tuple[int, str]]:
+    """Two reviewed confirms of run r1 over `written`, each reading after the mark of the
+    one before, with a review bound of two writes: each confirm's count and the time it
+    marked through."""
+    monkeypatch.setattr(store, "REVIEWED_WRITES_MAX", 2)
+    reviews: list[datetime] = []
+
+    async def last_review(org: str, target: str, run: str, **kw: Any) -> datetime:
+        return reviews[-1] if reviews else datetime(1970, 1, 1)
+
+    async def declared(org: str, target: str, declaration: str, **kw: Any) -> list[Any]:
+        assert kw["oldest_first"]
+        since = to_naive_utc(kw["since"])
+        return [w for w in written if w.ts >= since][: kw["cap"]]
+
+    async def answers(org: str, target: str) -> bool:
+        return True
+
+    async def emit_strict(event: str, **kw: Any) -> str:
+        reviews.append(datetime.fromisoformat(kw["subject"]["reviewed_through"].rstrip("Z")))
+        return ""
+
+    monkeypatch.setattr(store, "last_review", last_review)
+    monkeypatch.setattr(store, "declared", declared)
+    monkeypatch.setattr(declassify, "answers_for_target", answers)
+    monkeypatch.setattr(declassify.audit, "emit_strict", emit_strict)
+    body = {"org": "acme", "namespace": "team", "run": "r1", "reviewed": True}
+    marked = []
+    for _ in range(2):
+        preview = (await HANDLE(GovernanceDeclassifyInput(**body))).preview_sha256
+        out = await HANDLE(GovernanceDeclassifyInput(**body, dry_run=False, preview_sha256=preview))
+        marked.append((out.count, iso_utc_ms(reviews[-1])))
+    return marked
+
+
+async def test_a_run_past_the_review_bound_settles_in_two_confirms(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run holding more Declared complete writes than one review marks is marked the
+    oldest first: the first confirm marks through the newest of the oldest two, and the
+    next marks the rest."""
+    start = to_naive_utc(datetime.now(UTC)) - timedelta(hours=1)
+    written = [
+        store.Declared(
+            start + timedelta(minutes=i), "memory.set", "bot", f"m{i}", "", "", "", "r1", ()
+        )
+        for i in range(3)
+    ]
+    assert await _reviewed_twice(monkeypatch, written) == [
+        (2, iso_utc_ms(written[1].ts)),
+        (1, iso_utc_ms(written[2].ts)),
+    ]
+
+
+async def test_a_review_cut_leaves_every_write_of_the_cut_time_to_the_next(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A review marks through a time, so where the bound falls between two writes of one
+    time it marks neither: none is counted reviewed without being hashed."""
+    start = to_naive_utc(datetime.now(UTC)) - timedelta(hours=1)
+    at = [start, start + timedelta(minutes=1), start + timedelta(minutes=1)]
+    written = [
+        store.Declared(ts, "memory.set", "bot", f"m{i}", "", "", "", "r1", ())
+        for i, ts in enumerate(at)
+    ]
+    assert await _reviewed_twice(monkeypatch, written) == [
+        (1, iso_utc_ms(at[0])),
+        (2, iso_utc_ms(at[2])),
+    ]
+
+
+async def test_a_reviewed_preview_hashes_each_writes_revision(
+    world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at = datetime(2026, 1, 2, tzinfo=UTC)
+    written = {"revision": 1}
+
+    async def last_review(org: str, target: str, run: str, **kw: Any) -> datetime:
+        return datetime(1970, 1, 1)
+
+    async def declared(org: str, target: str, declaration: str, **kw: Any) -> list[Any]:
+        uri = "kb://acme/a.md"
+        upsert = ("knowledge.upsert", "bot", "", "", uri, "a" * 64, "r1", ())
+        return [store.Declared(at, *upsert, revision=written["revision"])]
+
+    async def answers(org: str, target: str) -> bool:
+        return True
+
+    monkeypatch.setattr(store, "last_review", last_review)
+    monkeypatch.setattr(store, "declared", declared)
+    monkeypatch.setattr(declassify, "answers_for_target", answers)
+    body = GovernanceDeclassifyInput(org="acme", namespace="team", run="r1", reviewed=True)
+    first = (await HANDLE(body)).preview_sha256
+    written["revision"] = 2
+    assert (await HANDLE(body)).preview_sha256 != first
+
+
+def test_a_read_receipt_names_the_whole_key_and_the_revision(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    noted: list[tuple[str, Any, Any]] = []
+    monkeypatch.setattr(
+        read_receipts, "note_memory", lambda ns, key, **kw: noted.append(("memory", key, kw))
+    )
+    monkeypatch.setattr(
+        read_receipts, "note_document", lambda ns, uri, **kw: noted.append(("document", uri, kw))
+    )
+    key = "k" * 300
+    memory = store.Selected(
+        table="loom.memory",
+        key=("team~derived", "-", "-", "-", key),
+        version=5,
+        id="m1",
+        title=key[:200],
+        input_namespaces=("legal#0",),
+        reach_removed=(),
+        label_set_id=7,
+        run="",
+        writer="",
+        written_at=datetime(2026, 1, 1),
+        first_written_at=datetime(2026, 1, 1),
+    )
+    document = store.Head(
+        table="loom.documents",
+        namespace="team~derived",
+        item_key="kb://acme/plan.md",
+        title="Plan",
+        version=9,
+        revision=4,
+        label_set_id=7,
+        input_namespaces=("legal#0",),
+        reach_removed=(),
+    )
+    declassify.note_read(memory)
+    declassify.note_read(document)
+    (_, memory_key, memory_kw), (_, uri, document_kw) = noted
+    assert (memory_key, memory_kw["version"], memory_kw["label_set_id"]) == (key, 5, 7)
+    assert (uri, document_kw["revision"], document_kw["doc_version"]) == (
+        "kb://acme/plan.md",
+        4,
+        9,
+    )

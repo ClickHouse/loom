@@ -14,7 +14,7 @@ import { Unavailable } from "../../components/ui/Unavailable";
 import { abstentionLines, wrapUpLine } from "../../lib/abstention";
 import { displayLink } from "../../lib/displayLink";
 import { docsUrl } from "../../lib/docsLinks";
-import { monthYear } from "../../lib/format";
+import { listTime, monthYear } from "../../lib/format";
 import { isModifiedClick } from "../../lib/graphLink";
 import { loadHref, useStore } from "../../lib/state";
 import { CITATION, citationKey } from "./AnswerText";
@@ -284,8 +284,15 @@ export function Sources({
                     </TipTarget>
                   )}
                   {when && <span className="text-text-muted">{` · ${when}`}</span>}
+                  {c.kind === "live" && c.verified && <span className="text-text-muted">{liveFacts(c)}</span>}
                   {!c.verified && (
                     <span className="text-text-muted">{` · not confirmed${c.reason ? ` (${c.reason})` : ""}`}</span>
+                  )}
+                  {/* A verified quote: words the answer's own read returned. */}
+                  {c.verified && c.quote && (
+                    <span className="block text-text-muted" data-testid="assistant-source-quote">
+                      “{c.quote}”
+                    </span>
                   )}
                 </li>
               );
@@ -298,24 +305,41 @@ export function Sources({
   );
 }
 
+// The `| "<quote>"` a doc, memory or live marker may end with: apart by spaces or tabs, and
+// 1 to 2,000 characters holding no double quote or square bracket, as the server parses it.
+const QUOTE_SUFFIX = /[ \t]*\|[ \t]*"[^"[\]\n]{1,2000}"[ \t]*$/;
+
 const KINDS: Record<string, string> = {
   memory: "Memory",
   doc: "Document",
   help: "Docs page",
   code: "Code",
+  live: "Live operation",
 };
 
+/** What a verified live citation's call answered, after its name: how many rows its reply
+ *  carried, when they were read, and "partial" when the call did not answer every row. */
+function liveFacts(c: Citation): string {
+  const rows = c.rowCount ?? 0;
+  const read = listTime(c.fetchedAt);
+  return ` · ${rows} ${rows === 1 ? "row" : "rows"}${read ? ` · read ${read}` : ""}${c.complete ? "" : " · partial"}`;
+}
+
 /** A citation as the reader knows it: a memory's key, a document's address and section, a
- *  docs page, a code path, a SQL query by its first line. `detail` (its tooltip) adds the
- *  kind and a memory's version, null where it would add nothing; `versioned`, a memory's
- *  key with its version, tells two rows of one memory apart; `section`, a document's
- *  section, tells two rows of one document apart when they read as its title. */
+ *  docs page, a code path, a SQL query by its first line, a live call by its operation's
+ *  title (its operation when it has none); a quote the marker ends with is left out of the
+ *  name. `detail` (its tooltip) adds the kind and a memory's version, null where it would
+ *  add nothing; `versioned`, a memory's key with its version, tells two rows of one memory
+ *  apart; `section`, a document's section, tells two rows of one document apart when they
+ *  read as its title. */
 export function sourceName(c: Citation): {
   name: string;
   detail: string | null;
   versioned?: string;
   section?: string;
 } {
+  if (c.kind === "live" && c.operation)
+    return { name: c.operationTitle || c.operation, detail: `${KINDS.live} ${c.operation}` };
   if (c.kind === "sql") {
     // The statement's first line tells one query of the answer from another.
     const first =
@@ -327,7 +351,7 @@ export function sourceName(c: Citation): {
     return { name, detail: null };
   }
   if (!new RegExp(`^${CITATION.source}$`).test(c.text)) return { name: c.text, detail: null };
-  const body = c.text.slice(1, -1);
+  const body = c.text.slice(1, -1).replace(QUOTE_SUFFIX, "");
   const kind = body.slice(0, body.indexOf(":"));
   const unkinded = body.slice(kind.length + 1);
   const version = kind === "memory" ? /@v(\d+)$/.exec(unkinded)?.[1] : undefined;

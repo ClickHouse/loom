@@ -35,7 +35,7 @@ from server.tasks.domain.session_runs import session_run_id
 from server.transport import http as http_mod
 from server.transport import mcp_call, post_rows
 from server.transport._common import ledger_identity
-from tests.unit.mcp_probe import serve_probe
+from tests.unit.mcp_probe import STUB_ANSWERS, serve_probe
 from tests.unit.principals import acting_as
 
 TENANT = {"org": "acme", "namespace": "n"}
@@ -108,7 +108,7 @@ def _serve(monkeypatch: pytest.MonkeyPatch, name: str, **token: Any) -> _Served:
         served.receipt_runs.append(reader.run_id)
         served.receipt_agents.append(reader.agent)
         served.receipt_users.append((reader.user_id, reader.person))
-        return base.output_model.model_construct()
+        return base.output_model.model_construct(**STUB_ANSWERS.get(name, {}))
 
     op = dataclasses.replace(base, handler=handler)
     monkeypatch.setattr(http_mod, "ALL_OPERATIONS", [op])

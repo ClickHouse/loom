@@ -239,7 +239,14 @@ class _Probe(_Repo):
         return ""
 
     async def symbols_by_name(
-        self, org: str, ns: str, name: str, *, limit: int = 20, path: str = ""
+        self,
+        org: str,
+        ns: str,
+        name: str,
+        *,
+        limit: int = 20,
+        path: str = "",
+        path_prefix: str = "",
     ) -> list:
         self.reads.append(f"byname:{name}")
         return []
@@ -387,6 +394,7 @@ def test_a_header_and_a_path_are_read_once_per_round_until_written(
 # conditional on `paths` — or be named here with why it cannot see a buffered row.
 _PATH_PARAM_REVIEWED = {
     "chunks_full_by_ids": "WHERE (org, namespace, embedding_model, path, chunk_id) IN …",
+    "file_rows_for_paths": "ch_params.one_of binds only the requested paths (test_code_file_rows)",
     "types_for_paths": "delegates to functions_for_paths(paths)",
     "live_contracts_for_path": "delegates to live_contracts_for_paths([path])",
     "live_registrations_for_path": "delegates to live_registrations_for_paths([path])",

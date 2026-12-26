@@ -854,6 +854,75 @@ def test_unknown_format_is_skipped_naming_the_file(
     assert [(s.path, s.reason) for s in ctx.skipped] == [(path, reason)]
 
 
+_TOO_DEEP = "[" * 100_000 + "]" * 100_000  # JSON nested past the parser's depth
+
+
+def _too_deep_gemini(home: Path) -> Path:
+    root = home / ".gemini"
+    path = write_gemini_json(root, "app", "a", [])
+    path.write_text(_TOO_DEEP, encoding="utf-8")
+    write_gemini_json(root, "app", "b", gemini_messages(TURNS))
+    return path
+
+
+def _too_deep_vscode(home: Path) -> Path:
+    user = vscode_user(home)
+    path = write_vscode_json(user, "ws", "a", [])
+    path.write_text(_TOO_DEEP, encoding="utf-8")
+    write_vscode_json(user, "ws", "b", vscode_requests(TURNS))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("client_id", "write"), [("gemini", _too_deep_gemini), ("vscode", _too_deep_vscode)]
+)
+def test_a_session_file_nested_past_the_parsers_depth_is_skipped_naming_the_file(
+    home: Path, client_id: str, write: Any
+) -> None:
+    """Fails when a session file whose JSON nests past the parser's depth raises out of
+    the scan: the file is named with why, and the file after it is still read."""
+    path = write(home)
+    ctx = _ctx(home)
+    found = scan_sessions(ctx, [client_id])
+    assert [i.session_id for i in found] == ["b"]
+    assert [(s.path, s.reason) for s in ctx.skipped] == [(path, "cannot read: RecursionError")]
+
+
+def test_a_gemini_registry_nested_past_the_parsers_depth_is_no_registry(home: Path) -> None:
+    """Fails when a `projects.json` nested past the JSON parser's depth raises out of the
+    scan, which reads it outside the guard on a session file: the session is found, and
+    its folder, which has no `.project_root`, names no project."""
+    root = home / ".gemini"
+    write_gemini_json(root, "app", "g1", gemini_messages(TURNS))
+    (root / "projects.json").write_text(_TOO_DEEP, encoding="utf-8")
+    ctx = _ctx(home)
+    [info] = scan_sessions(ctx, ["gemini"])
+    assert (info.session_id, info.project) == ("g1", "") and ctx.skipped == []
+
+
+def test_a_value_nested_past_the_parsers_depth_is_read_as_a_malformed_one(home: Path) -> None:
+    """Fails when JSON nested past the parser's depth raises out of a read that takes a
+    malformed value as absent: a stored value, a `workspace.json`, the `meta.json` beside
+    a cursor-agent store, and that store's metadata row, which is hex-encoded JSON."""
+    assert cursor._json(_TOO_DEEP) is None
+    assert opencode._json(_TOO_DEEP) == {}
+    ws = vscode_user(home) / "workspaceStorage" / "ws"
+    ws.mkdir(parents=True)
+    (ws / "workspace.json").write_text(_TOO_DEEP, encoding="utf-8")
+    assert vscode_layout.workspace_folder(ws) == ""
+    db = write_cursor_agent_store(home, "a1", cursor_agent_messages(TURNS))
+    (db.parent / "meta.json").write_text(_TOO_DEEP, encoding="utf-8")
+    ctx = _ctx(home)
+    [info] = cursor.scan(ctx)
+    assert (info.session_id, info.project) == ("a1", "") and ctx.skipped == []
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("UPDATE meta SET value = ? WHERE key = '0'", (_TOO_DEEP.encode().hex(),))
+        conn.commit()
+    ctx = _ctx(home)
+    assert list(cursor.scan(ctx)) == []
+    assert ctx.skipped == [Skipped(db, "unknown cursor-agent store format")]
+
+
 def test_a_root_that_cannot_be_entered_skips_only_its_client(
     home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

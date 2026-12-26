@@ -65,6 +65,7 @@ def _inp(**kw: Any) -> SimpleNamespace:
         "exclude_tags": [],
         "include_duplicates": None,
         "_serve_line": None,
+        "_follow_replaced": False,
         "_repo_tags": (),
     }
     base.update(kw)
@@ -583,7 +584,7 @@ def _made_from_set_chunk(row_tags: tuple[str, ...]) -> _MemorySearchHit:
         identity=("a", "u", "memory.set:k"),
         chunk_sha256="sha",
     )
-    rows = {ChunkId("a", "u", "k", 0, "sha"): SetChunkRow(("a", "u", "s1"), 3, row_tags)}
+    rows = {ChunkId("a", "u", "k", 0, "sha"): SetChunkRow(("a", "u", "s1"), 3, row_tags, "", False)}
     (made,) = fold_set_chunks([chunk], rows)
     return _stamp_row_fields(made, _hit("k"))
 
@@ -981,6 +982,39 @@ async def test_a_packs_computed_rows_rest_on_the_memories_it_would_serve(
     [(sql, params)] = [c for c in ch.calls if "FROM loom.derived_facts" in c[0]]
     assert (PackRule(ServeLine(), REPOS).sql({}) in sql) == bool(line)
     assert params.get("repo_tags") == (list(REPOS) if line else None)
+
+
+@pytest.mark.parametrize("held", [True, False])
+async def test_the_aggregate_is_read_on_probation_for_memory_ask_s_pool(
+    monkeypatch: pytest.MonkeyPatch, held: bool
+) -> None:
+    """Fails when the aggregate a search computes for memory.ask's pool, which holds an
+    external memory nobody attested out (`probation.holding_out`), counts its operands,
+    or when another search's leaves them out."""
+    from server.memory.app import retrieval
+    from server.memory.app.search import computed
+    from server.memory.domain import probation
+
+    asked: list[bool] = []
+
+    async def _aggregate(*a: Any, probation: bool, **kw: Any) -> None:
+        asked.append(probation)
+
+    monkeypatch.setattr(retrieval, "fetch_derived_aggregate", _aggregate)
+    monkeypatch.setattr(computed, "get_client", lambda: _StubCH())
+    ctx = SimpleNamespace(
+        input=_inp(user_id="u", session_id=None, session_ids=[], scope="private"),
+        embedder=SimpleNamespace(model_name="m"),
+        llm_free=True,
+        query_shape="aggregational",
+        stated_value_update=False,
+        parser_derived_intent={"op": "count", "category": "drinks"},
+        derived_aggregate_cache={},
+    )
+    with probation.holding_out(held):
+        await computed._maybe_derived_aggregate(ctx)  # type: ignore[arg-type]
+    # The category read, then the read broadened to the predicate alone.
+    assert asked == [held, held]
 
 
 def test_a_pack_computes_no_date_difference() -> None:
