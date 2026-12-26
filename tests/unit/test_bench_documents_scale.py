@@ -943,7 +943,9 @@ def _worker_run(
     return replace(_run(), shape=shape, ch=_Copies(server), tokens=_TOKENS, worker_batch=batch)
 
 
-def _backfill_row(server: _Server, **shape: Any) -> dict[str, Any]:
+def backfill_row(server: _Server, **shape: Any) -> dict[str, Any]:
+    """The row the worker-backfill leg reports for a run against `server` (`worker_server`)
+    of the `_worker_run` `shape`."""
     return ds.worker_backfill(_worker_run(server, **shape), lambda _row: None)
 
 
@@ -955,7 +957,7 @@ def test_worker_backfill_stores_every_document_in_batches_of_500(server: _Server
     # A turn of 50 s commits 30 s before its end: two batches of 10 s, then a second turn.
     server.batch_s = lambda _n: 10.0
     server.turn_s = 50
-    row = _backfill_row(server, docs=1_200)
+    row = backfill_row(server, docs=1_200)
     assert row["misses"] == []
     # By default a batch carries the most entries the op takes.
     assert (row["batch"], row["batches"]) == (BATCH_ENTRIES_MAX, {500: 2, 200: 1})
@@ -978,21 +980,21 @@ def test_worker_backfill_stores_every_document_in_batches_of_500(server: _Server
 def test_the_leg_assigns_room_for_every_document(server: _Server) -> None:
     # Without max_documents the source keeps the op's default of 2,000, and each new
     # document past it answers over_cap.
-    row = _backfill_row(server, docs=2_500)
+    row = backfill_row(server, docs=2_500)
     (assigned,) = server.calls("knowledge.source.worker_assign")
     assert assigned["max_documents"] == 2_500
     assert (row["stored"], row["misses"]) == (2_500, [])
 
     server.held.clear()
     server.strip = ("max_documents",)
-    row = _backfill_row(server, docs=2_500)
+    row = backfill_row(server, docs=2_500)
     assert row["stored"] == 2_000
     assert row["misses"][0] == "entries answered other than stored or unchanged: {'over_cap': 500}"
 
 
 def test_over_cap_is_a_miss(server: _Server) -> None:
     server.cap = 300
-    row = _backfill_row(server, docs=1_200)
+    row = backfill_row(server, docs=1_200)
     # The turn ends at the batch that met the cap, and no batch is sent again.
     assert len(server.calls(ds.PUT_BATCH)) == 1
     assert row["stored"] == 300
@@ -1002,12 +1004,12 @@ def test_over_cap_is_a_miss(server: _Server) -> None:
 
 def test_worker_backfill_misses_past_its_bar(server: _Server) -> None:
     server.batch_s = lambda _n: 2.0
-    row = _backfill_row(server, docs=1_200, bar_s=3.0)
+    row = backfill_row(server, docs=1_200, bar_s=3.0)
     assert row["elapsed_s"] == 6.0
     assert row["misses"] == ["stored 1,200 in 6 s, over 3 s"]
     # A leg that reaches its hard stop, twice its bar, misses for that as well.
     server.held.clear()
-    row = _backfill_row(server, docs=2_000, bar_s=3.0)
+    row = backfill_row(server, docs=2_000, bar_s=3.0)
     assert row["stored"] == 1_500
     assert row["misses"] == [
         "the hard stop: stored 1,500 of 2,000",
@@ -1018,14 +1020,14 @@ def test_worker_backfill_misses_past_its_bar(server: _Server) -> None:
 
 def test_worker_backfill_is_not_built_without_put_batch(server: _Server) -> None:
     server.features = ["budget_reservations"]
-    row = _backfill_row(server)
+    row = backfill_row(server)
     assert row == {"not_built": "the server does not offer put_batch"}
     assert server.calls(ds.PUT_BATCH) == []
 
 
 def test_worker_backfill_is_not_built_without_worker_assign(server: _Server) -> None:
     server.unserved = {"knowledge.source.worker_assign"}
-    row = _backfill_row(server)
+    row = backfill_row(server)
     assert row == {"not_built": "the server does not serve knowledge.source.worker_assign"}
     assert server.calls("knowledge.source.worker.claim") == []
 
@@ -1074,7 +1076,7 @@ def test_a_refused_copy_count_misses_and_keeps_the_turn_reads(server: _Server) -
 
 def test_a_failed_entry_is_a_miss_and_stops_the_turn(server: _Server) -> None:
     server.failing = {"d0000003": "SOURCE_ADDRESS_TAKEN"}
-    row = _backfill_row(server, docs=1_200)
+    row = backfill_row(server, docs=1_200)
     assert len(server.calls(ds.PUT_BATCH)) == 1
     (commit,) = _commits(server)
     assert commit["listing"] == "partial"
@@ -1087,7 +1089,7 @@ def test_a_failed_entry_is_a_miss_and_stops_the_turn(server: _Server) -> None:
 
 
 def test_the_leg_sends_put_batch_entries(server: _Server) -> None:
-    _backfill_row(server, docs=600)
+    backfill_row(server, docs=600)
     entries = [e for body in server.calls(ds.PUT_BATCH) for e in body["entries"]]
     assert [e["document_id"] for e in entries] == [f"d{i:07d}" for i in range(600)]
     for entry in entries:
@@ -1101,14 +1103,14 @@ def test_the_leg_sends_put_batch_entries(server: _Server) -> None:
     server.held.clear()
     server.sent.clear()
     server.strip = ("text_sha256",)
-    row = _backfill_row(server, docs=600)
+    row = backfill_row(server, docs=600)
     assert len(server.calls(ds.PUT_BATCH)) == 1
     assert f"{ds.PUT_BATCH} answered 422 VALIDATION_FAILED" in row["misses"]
 
 
 def test_counts_follow_results(server: _Server) -> None:
     server.held = {"d0000003", "d0000007"}
-    row = _backfill_row(server, docs=500)
+    row = backfill_row(server, docs=500)
     assert row["stored"] == 500
     (commit,) = _commits(server)
     assert commit["counts"] == {"listed": 500, "uploaded": 498, "unchanged": 2}
@@ -1119,7 +1121,7 @@ def test_batch_latency_percentiles(server: _Server) -> None:
     server.batch_s = lambda n: 70.0 if n in (40, 80) else 10.0
     # A 429 waited out before the first batch is left out of its time.
     server.refuse = [httpx.Response(429, headers={"Retry-After": "5"}, json={})]
-    row = _backfill_row(server, docs=1_000, batch=10)
+    row = backfill_row(server, docs=1_000, batch=10)
     assert row["batches"] == {10: 100}
     assert row["batch_seconds"] == {"p50": 10.0, "p99": 70.0, "max": 70.0}
     assert row["waits_429"] == 1
@@ -1131,7 +1133,7 @@ def test_each_batch_carries_its_claim_and_sequence_as_replay_key(server: _Server
     server.turn_s = 50
     # A 503 is sent again under its key.
     server.refuse = [httpx.Response(503, json={})]
-    _backfill_row(server, docs=1_200)
+    backfill_row(server, docs=1_200)
     keys = [h["idempotency-key"] for op, _b, h in server.sent if op == ds.PUT_BATCH]
 
     def digest(claim: str) -> str:
@@ -1187,7 +1189,7 @@ def test_live_copies_statements_run_on_the_production_tables() -> None:
 
 def test_a_429_is_waited_out_and_counted(server: _Server, clock: ManualClock) -> None:
     server.refuse = [httpx.Response(429, headers={"Retry-After": "0"}, json={})]
-    row = _backfill_row(server, docs=500)
+    row = backfill_row(server, docs=500)
     assert (row["waits_429"], row["stored"], row["misses"]) == (1, 500, [])
     assert clock.sleeps == [0.2]  # bench._http's shortest wait
 
@@ -1196,7 +1198,7 @@ def test_the_turn_commits_before_its_end(server: _Server, clock: ManualClock) ->
     # A turn of 40 s commits 30 s before its end: five batches of 2 s, then a claim again.
     server.batch_s = lambda _n: 2.0
     server.turn_s = 40
-    _backfill_row(server, docs=100, batch=10)
+    backfill_row(server, docs=100, batch=10)
     ops = [
         op.rsplit(".", 1)[-1] for op, _b, _h in server.sent if op.startswith(f"{ds.WORKER_OPS}.")
     ]
@@ -1222,7 +1224,7 @@ def test_window_settings_without_every_class_miss(
     server: _Server, settings: dict[str, Any], miss: str
 ) -> None:
     server.settings = settings
-    assert _backfill_row(server, docs=500)["misses"] == [miss]
+    assert backfill_row(server, docs=500)["misses"] == [miss]
 
 
 def test_worker_backfill_runs_alone(tmp_path: Any) -> None:
@@ -1272,7 +1274,7 @@ def test_the_default_run_leaves_the_standalone_leg_out(
 
 
 def test_the_leg_clears_rate_overrides_for_its_namespace_and_org(server: _Server) -> None:
-    _backfill_row(server, docs=500)
+    backfill_row(server, docs=500)
     (registered,) = server.calls("namespace.register")
     ns = registered["namespace"]
     assert ns.startswith("worker-backfill-")

@@ -107,11 +107,18 @@ search keeps the fused order. The host also passes the outbound host check
 Run the harness from the node Loom's servers run on, so the network hop counts:
 
 ```bash
-export LOOM_RERANK_PROFILE_URL=http://reranker:8080/rerank
+export LOOM_RERANK_PROFILE_URL=https://reranker:8443/rerank
+export LOOM_RERANK_PROFILE_TOKEN='<token>'
 PYTHONPATH=$PWD .venv/bin/python bench/rerank_profile.py --org dev --namespace docs \
   --queries queries.txt --label "small English cross-encoder" --params-m 22 \
   --precision int8 --cores 16 --placement dedicated --heads 20,30,40 --markdown
 ```
+
+The run sends real titles, breadcrumbs and text of `--namespace` to the endpoint, and
+does not know whether the namespace is restricted. So it refuses an endpoint off loopback
+over plain HTTP or with no token in `LOOM_RERANK_PROFILE_TOKEN`, which a search refuses
+for a restricted namespace's hits, unless `--allow-insecure` is given: give it only for a
+namespace whose content may go there.
 
 The run writes nothing and calls no LLM and no builtin reranker: only the endpoint under
 test scores, and each fetch embeds its query with the deployment's embedder, once per

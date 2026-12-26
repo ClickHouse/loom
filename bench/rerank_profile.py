@@ -24,21 +24,26 @@ the measured calls, the pairs a second (head × calls ÷ wall seconds), the time
 page's rule gives (1.5 × p95, rounded up to 10 ms), and the largest head `--budget-s`
 allows at that rate.
 
-    export LOOM_RERANK_PROFILE_URL=http://reranker:8080/rerank
+    export LOOM_RERANK_PROFILE_URL=https://reranker:8443/rerank
+    export LOOM_RERANK_PROFILE_TOKEN='<token>'
     PYTHONPATH=$PWD .venv/bin/python bench/rerank_profile.py --org dev --namespace docs \\
         --queries queries.txt --label "small English cross-encoder" --params-m 22 \\
         --precision int8 --cores 16 --placement dedicated --heads 20,30,40 --markdown
 
 The endpoint's URL comes from the environment (`--url-env`), with no credential, query
-or fragment, which the search's settings refuse too; a token goes in `--token-env` and is
-sent as `Authorization: Bearer`, never printed. `--queries` is a BEIR `queries.jsonl`
-(each line's `text`) or one query per line, `#` lines skipped. The model, size,
-precision, cores and placement are recorded as given, never measured: run on the node
-Loom's servers run on, so the network hop counts, with the endpoint held to `--cores` by
-its container's CPU limit. A row needs at least 100 queries with that many hits, which
-every head is checked for before the first call, and one failed call fails the run: a
-failed call is not a latency. Calls are not cut at the search's timeout: a call past
-60 s fails.
+or fragment, which the search's settings refuse too; a token goes in `--token-env` and
+is sent as `Authorization: Bearer`, never printed. The run sends the namespace's titles,
+breadcrumbs and text to that endpoint and does not know whether the namespace is
+restricted, so it refuses an endpoint off loopback over plain HTTP or with no token,
+which a search refuses for a restricted namespace's hits, unless `--allow-insecure` is
+given: give it only for a namespace whose content may go there. `--queries` is a BEIR
+`queries.jsonl` (each line's `text`) or one query per line, `#` lines skipped. The
+model, size, precision, cores and placement are recorded as given, never measured: run
+on the node Loom's servers run on, so the network hop counts, with the endpoint held to
+`--cores` by its container's CPU limit. A row needs at least 100 queries with that many
+hits, which every head is checked for before the first call, and one failed call fails
+the run: a failed call is not a latency. Calls are not cut at the search's timeout: a
+call past 60 s fails.
 
 The run writes nothing and calls no LLM and no builtin reranker: only the endpoint under
 test scores, and each fetch embeds its query with the deployment's embedder, once per
@@ -70,8 +75,11 @@ import httpx
 
 from bench._http import post_json
 from bench.bench_namespaces import SyncPost
+from bench.scale_load import nearest_rank
+from server.core.hosts import is_loopback_host
 from server.knowledge.domain.chunking import chunk_context, rerank_excerpt
 from server.knowledge.domain.section_split import SEPARATOR
+from server.llm.endpoint_posture import posture
 from server.memory.app.rerank import common_shape_body
 from server.settings import Settings
 from server.settings.catalog import (
@@ -79,6 +87,7 @@ from server.settings.catalog import (
     lower_bound,
     rerank_url_fault,
     upper_bound,
+    url_host,
 )
 
 COLUMNS: Final = (
@@ -145,16 +154,6 @@ class HeadRow:
     pairs_per_s: int
     timeout_s: float
     budget_head: int  # the head `--budget-s` allows at `pairs_per_s`
-
-
-def nearest_rank(values: Sequence[float], q: float) -> float:
-    """The `q` quantile of `values` by nearest rank, with no interpolation. ValueError on
-    no value."""
-    if not values:
-        raise ValueError("no values to rank")
-    # round first: 0.95 * 100 is 95.00000000000001 in floats, which would ceil to 96
-    rank = math.ceil(round(q * len(values), 9))
-    return sorted(values)[max(rank, 1) - 1]
 
 
 def timeout_for(p95_ms: int) -> float:
@@ -305,9 +304,11 @@ def _heads(raw: str) -> list[int]:
     return heads
 
 
-def _endpoint(url_env: str, token_env: str) -> tuple[str, dict[str, str]]:
+def _endpoint(url_env: str, token_env: str, *, insecure: bool) -> tuple[str, dict[str, str]]:
     """The endpoint's URL and the header its token rides in; SystemExit naming the
-    variable, never the URL, when the URL is unset or one `rerank_url_fault` refuses."""
+    variable, never the URL, when the URL is unset, one `rerank_url_fault` refuses, or,
+    unless `insecure`, one a search refuses a restricted namespace's hits for: plain HTTP
+    or no token, off loopback. The run cannot tell whether its namespace is restricted."""
     url = os.environ.get(url_env, "")
     if not url:
         raise SystemExit(f"set {url_env} to the endpoint URL")
@@ -315,6 +316,14 @@ def _endpoint(url_env: str, token_env: str) -> tuple[str, dict[str, str]]:
         hint = f": a token goes in {token_env}" if fault == RERANK_URL_CARRIES else ""
         raise SystemExit(f"{url_env} {fault}{hint}")
     token = os.environ.get(token_env, "")
+    seen = posture(url, keyed=bool(token))
+    if seen != "ok" and not insecure and not is_loopback_host(url_host(url)):
+        how = "is plain HTTP" if seen == "plain_http" else f"has no token in {token_env}"
+        raise SystemExit(
+            f"{url_env} {how} off loopback, which a search refuses for a restricted "
+            "namespace's hits: pass --allow-insecure only for a namespace whose content may "
+            "go there"
+        )
     return url, {"Authorization": f"Bearer {token}"} if token else {}
 
 
@@ -369,6 +378,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--queries", type=Path, required=True, help="queries.jsonl or one a line")
     ap.add_argument("--url-env", default=URL_ENV, help="the variable holding the endpoint URL")
     ap.add_argument("--token-env", default=TOKEN_ENV, help="the variable holding its token")
+    ap.add_argument(
+        "--allow-insecure",
+        action="store_true",
+        help="send the namespace's excerpts to a plain-HTTP or tokenless endpoint off loopback",
+    )
     ap.add_argument("--label", required=True, help="the model class, never a product name")
     ap.add_argument("--params-m", type=int, required=True, help="parameters, in millions")
     ap.add_argument("--precision", required=True, help="such as int8 or fp32")
@@ -403,7 +417,7 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--budget-s is above 0")
     if not EXCERPT_MIN <= args.excerpt_chars <= EXCERPT_MAX:
         ap.error(f"--excerpt-chars is {EXCERPT_MIN} to {EXCERPT_MAX}")
-    url, endpoint_headers = _endpoint(args.url_env, args.token_env)
+    url, endpoint_headers = _endpoint(args.url_env, args.token_env, insecure=args.allow_insecure)
     queries = read_queries(args.queries)
     if len(queries) < args.min_queries:
         raise SystemExit(f"{len(queries)} queries: a row needs at least {args.min_queries}")

@@ -456,11 +456,19 @@ def _json_ready(r: dict[str, Any]) -> dict[str, Any]:
 # --- measure ---------------------------------------------------------------------------
 
 
-def _pct(values: list[float], p: float) -> float:
+def nearest_rank(values: Sequence[float], q: float) -> float:
+    """The `q` quantile of `values` by nearest rank, with no interpolation; a `q` past 1
+    is the largest. ValueError on no value."""
     if not values:
-        return 0.0
-    s = sorted(values)
-    return s[min(len(s) - 1, max(0, math.ceil(p * len(s)) - 1))]
+        raise ValueError("no values to rank")
+    # round first: some q * n land just above an integer (0.07 * 100 is
+    # 7.000000000000001), which ceil would push to the next rank
+    rank = math.ceil(round(q * len(values), 9))
+    return sorted(values)[min(max(rank, 1), len(values)) - 1]
+
+
+def _pct(values: list[float], p: float) -> float:
+    return nearest_rank(values, p) if values else 0.0
 
 
 def _summary(lat: list[float], errors: dict[str, int]) -> dict[str, Any]:

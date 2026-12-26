@@ -10,9 +10,10 @@ section collapse or a literal pass changes, a fetch that asks the vector leg for
 candidates than its index read takes, a run on too few queries, a head too few queries
 fill found only after the smaller heads were timed, an out-of-range option, a head or
 excerpt range other than the one its setting takes, an endpoint URL that carries a
-credential, a token or URL printed, a report that holds query or excerpt text or leaves
-out the budget its budget heads are read against, and a table line the page's docs test
-cannot read."""
+credential, a plain-HTTP or tokenless endpoint off loopback sent to without
+`--allow-insecure`, a token or URL printed, a report that holds query or excerpt text or
+leaves out the budget its budget heads are read against, and a table line the page's
+docs test cannot read."""
 
 from __future__ import annotations
 
@@ -27,6 +28,7 @@ import pytest
 from pydantic import ValidationError
 
 from bench import rerank_profile as rp
+from bench.scale_load import nearest_rank
 from server.core.vectors.index import domain as vi
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app.knowledge_search import page_rows
@@ -38,7 +40,7 @@ from tests.unit._docs_tables import table
 from tests.unit.clock_fake import ManualClock
 
 LOOM = "http://loom.example.com"
-ENDPOINT = "http://reranker.example.com/rerank"
+ENDPOINT = "https://reranker.example.com/rerank"
 TOKEN = "profile-bearer-secret"
 LOOM_KEY = "loom-api-key"
 QUERY = "how long do refunds take"
@@ -61,10 +63,11 @@ def _hits(n: int) -> list[dict[str, Any]]:
 
 def test_nearest_rank_takes_the_rank_without_interpolating() -> None:
     values = [float(v) for v in range(100, 0, -1)]
-    assert rp.nearest_rank(values, 0.50) == 50
-    assert rp.nearest_rank(values, 0.95) == 95
+    assert nearest_rank(values, 0.50) == 50
+    assert nearest_rank(values, 0.95) == 95
+    assert nearest_rank(values, 0.07) == 7  # 0.07 * 100 is 7.000000000000001
     with pytest.raises(ValueError):
-        rp.nearest_rank([], 0.95)
+        nearest_rank([], 0.95)
 
 
 def test_the_timeout_is_one_and_a_half_p95_rounded_up_to_ten_ms() -> None:
@@ -192,8 +195,10 @@ class _Wires:
     """Loom's search and the endpoint, each answering from what the test set, and the
     calls each received with their headers."""
 
-    def __init__(self, hits: int = 45, search: dict[str, Any] | None = None) -> None:
-        self.hits, self.search = hits, search or {}
+    def __init__(
+        self, hits: int = 45, search: dict[str, Any] | None = None, endpoint: str = ENDPOINT
+    ) -> None:
+        self.hits, self.search, self.endpoint = hits, search or {}, endpoint
         self.searches: list[dict[str, Any]] = []
         self.search_auth: set[str | None] = set()
         self.ranked: list[httpx.Request] = []
@@ -205,7 +210,7 @@ class _Wires:
             self.search_auth.add(request.headers.get("authorization"))
             results = _hits(self.hits)[: sent["top_k"]]
             return httpx.Response(200, json={"results": results, **self.search})
-        assert str(request.url) == ENDPOINT
+        assert str(request.url) == self.endpoint
         self.ranked.append(request)
         return httpx.Response(200, json={"results": [{"index": 0, "relevance_score": 0.9}]})
 
@@ -217,6 +222,7 @@ def _run(
     *extra: str,
     queries: int = 100,
     url: str | None = ENDPOINT,
+    token: str | None = TOKEN,
 ) -> int:
     for name, real in _CLIENTS.items():
 
@@ -224,10 +230,10 @@ def _run(
             return _real(*a, transport=httpx.MockTransport(wires), **kw)
 
         monkeypatch.setattr(httpx, name, wired)
-    monkeypatch.delenv(rp.URL_ENV, raising=False)
-    if url is not None:
-        monkeypatch.setenv(rp.URL_ENV, url)
-    monkeypatch.setenv(rp.TOKEN_ENV, TOKEN)
+    for name, value in ((rp.URL_ENV, url), (rp.TOKEN_ENV, token)):
+        monkeypatch.delenv(name, raising=False)
+        if value is not None:
+            monkeypatch.setenv(name, value)
     path = tmp_path / "queries.txt"
     path.write_text("".join(f"{QUERY} {i}\n" for i in range(queries)))
     argv = ["--base-url", LOOM, "--org", "acme", "--namespace", "docs", "--queries", str(path)]
@@ -330,6 +336,38 @@ def test_an_endpoint_url_is_required_and_carries_no_credential(
     # only a URL that carries a credential is told where a token goes
     assert (rp.TOKEN_ENV in str(stop.value)) == ("credential" in says)
     assert wires.searches == [] and wires.ranked == []
+
+
+@pytest.mark.parametrize(
+    ("url", "token", "says"),
+    [
+        ("http://reranker.example.com/rerank", TOKEN, "is plain HTTP"),
+        (ENDPOINT, None, f"has no token in {rp.TOKEN_ENV}"),
+    ],
+    ids=["plain http", "no token"],
+)
+def test_an_endpoint_a_restricted_search_refuses_takes_allow_insecure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, url: str, token: str | None, says: str
+) -> None:
+    refused = _Wires(endpoint=url)
+    with pytest.raises(SystemExit) as stop:
+        _run(monkeypatch, tmp_path, refused, url=url, token=token)
+    assert says in str(stop.value) and "--allow-insecure" in str(stop.value)
+    assert "example.com" not in str(stop.value)
+    assert refused.searches == [] and refused.ranked == []
+    sent = _Wires(endpoint=url)
+    assert _run(monkeypatch, tmp_path, sent, "--allow-insecure", url=url, token=token) == 0
+    assert len(sent.ranked) == 3 * 105
+
+
+def test_a_loopback_endpoint_takes_plain_http_and_no_token(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    url = "http://127.0.0.1:8080/rerank"
+    wires = _Wires(endpoint=url)
+    assert _run(monkeypatch, tmp_path, wires, url=url, token=None) == 0
+    assert len(wires.ranked) == 3 * 105
+    assert all("authorization" not in r.headers for r in wires.ranked)
 
 
 def test_the_head_and_excerpt_ranges_are_the_ones_their_settings_take() -> None:

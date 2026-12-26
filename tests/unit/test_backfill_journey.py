@@ -27,7 +27,7 @@ import httpx
 import pytest
 from loom import Agent
 
-from bench import documents_scale_load
+from bench import documents_scale, documents_scale_load
 from bench._gate import VERDICTS
 from server.auth import machines
 from server.cli import app as cli_app
@@ -64,7 +64,8 @@ WORKER = "source.worker.write"
 BUCKET = ("org=acme", f"op_class={WORKER}")
 RAISED = ("capacity:=600", "rate:=60")
 # The documents an hour a backfill stores at least: the worker-backfill leg's bar.
-BACKFILL_PER_HOUR = 100_000
+_FULL = documents_scale.SIZES["full"]
+BACKFILL_PER_HOUR = _FULL.worker_docs * 3600 / _FULL.worker_bar_s
 EMBEDDER = "acme-embed"
 QUERY = {"query": "refund window", "sections": ["knowledge"]}
 USAGE = {"from_date": "2030-02-27", "to_date": "2030-03-01", "group_by": ["source", "model"]}
@@ -233,7 +234,7 @@ def _worker_row() -> dict[str, Any]:
     run against the scripted server of that leg's tests: the fields a backfill report
     holds."""
     with pytest.MonkeyPatch.context() as mp:
-        return worker_leg._backfill_row(worker_leg.worker_server(mp))
+        return worker_leg.backfill_row(worker_leg.worker_server(mp))
 
 
 def test_an_operator_backfills_at_scale_and_returns_to_steady_settings(
