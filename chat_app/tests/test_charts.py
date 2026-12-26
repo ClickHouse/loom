@@ -22,7 +22,7 @@ from core.turns import both_passes, in_channel, mention, put, turn
 from fake_loom import FakeLoom
 from loom.assistant import AssistantChart, ChartDropped
 from loom_chat_app import charts, inventory, metrics
-from loom_chat_app.adapters.base import PlatformError, Target
+from loom_chat_app.adapters.base import PlatformError, Posted, Target
 from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation, member
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.loom_client import AnswerResult
@@ -85,7 +85,7 @@ def test_the_layout_plots_one_point_per_value_row_in_data_order(mark: str) -> No
     rows = ROWS[:6] if mark == "arc" else ROWS
     drawn = charts.layout(of(mark, rows))
     want = [(row["x"], row["y"], row.get("color", "")) for row in rows]
-    assert [(p.x, p.y, p.series) for p in drawn.points] == want
+    assert [(p.x, p.y, p.series) for p in drawn.chart.points] == want
     shapes = {"bar": charts.Box, "line": charts.Marker, "point": charts.Marker, "arc": charts.Slice}
     assert sum(isinstance(d, shapes[mark]) for d in drawn.drawn) == len(rows)
 
@@ -95,10 +95,10 @@ def test_series_keep_their_rows_and_each_from_the_fourth_draws_its_own_marker() 
         {"x": f"2026-0{m}", "y": m * k, "color": f"team-{k}"} for k in range(6) for m in (1, 2)
     ]
     drawn = charts.layout(of("point", values, **COLOR))
-    assert [(p.x, p.y, p.series) for p in drawn.points] == [
+    assert [(p.x, p.y, p.series) for p in drawn.chart.points] == [
         (v["x"], v["y"], v["color"]) for v in values
     ]
-    assert drawn.series == tuple(f"team-{k}" for k in range(6))
+    assert drawn.chart.series == tuple(f"team-{k}" for k in range(6))
     markers = [d for d in drawn.drawn if isinstance(d, charts.Marker)]
     shapes = {(m.fill, m.shape) for m in markers}
     assert len({fill for fill, _ in shapes}) == 6
@@ -110,7 +110,7 @@ def test_a_gap_breaks_a_line_and_draws_no_point() -> None:
     values += [{"x": "2026-03-01", "y": 3}, {"x": "2026-04-01T00:00:00Z", "y": 4}]
     timed = {"x": {"field": "x", "type": "temporal", "title": "month"}}
     drawn = charts.layout(of("line", values, **timed))
-    assert drawn.x_type == "temporal"
+    assert drawn.chart.x_type == "temporal"
     lines = [d for d in drawn.drawn if isinstance(d, charts.Path) and d.width == 2]
     assert [len(line.points) for line in lines] == [2]
     assert sum(isinstance(d, charts.Marker) for d in drawn.drawn) == 3
@@ -221,7 +221,7 @@ def test_a_y_written_as_text_draws_under_the_spec_s_parse_rule() -> None:
         "data": {"values": values, "format": {"parse": {"y": "number"}}}
     }
     drawn = charts.layout(chart(spec=parsed))
-    assert [p.y for p in drawn.points] == [12.5, None]
+    assert [p.y for p in drawn.chart.points] == [12.5, None]
     table, more = charts.rows_table(chart(spec=parsed))
     assert (table.header, table.rows, more) == (("month", "count"), (("a", "12.5"), ("b", "")), 0)
 
@@ -234,7 +234,7 @@ def test_an_x_on_a_number_scale_may_be_parsed_too_and_only_there() -> None:
             "data": {"values": values, "format": {"parse": rule}}
         }
         drawn = charts.layout(chart(mark="line", spec=parsed))
-        assert [p.x for p in drawn.points] == ["2.5", "1"]
+        assert [p.x for p in drawn.chart.points] == ["2.5", "1"]
     # Over categories, or with a rule that is not a number's, the spec is not Loom's.
     for encoding, rule in (({}, {"x": "number"}), (numeric, {"x": "date"}), (numeric, {})):
         refused = spec("line", values, **encoding) | {
@@ -250,10 +250,15 @@ def test_a_list_or_an_object_value_draws_as_its_json_text() -> None:
         {"x": ["a", "b"], "y": 2, "color": "plain"},
     ]
     drawn = charts.layout(of("bar", values, **COLOR))
-    assert [(p.x, p.series) for p in drawn.points] == [
+    assert [(p.x, p.series) for p in drawn.chart.points] == [
         ('["a","b"]', '{"k":"é"}'),
         ('["a","b"]', "plain"),
     ]
+    # The rows of a spec that is not drawn write a value as the image would.
+    bad = dataclasses.replace(of("bar", values, **COLOR), color="team")
+    bad = dataclasses.replace(bad, spec=bad.spec | {"data": {"values": values, "url": "x"}})
+    table, _ = charts.rows_table(bad)
+    assert table.rows[0] == ('["a","b"]', "1", '{"k":"é"}')
 
 
 def test_a_line_over_categories_joins_its_points_from_left_to_right() -> None:
@@ -353,11 +358,40 @@ async def test_under_delivery_to_the_asker_the_chart_goes_to_their_direct_conver
     shown = [(p.payload.entry, p.posted.conversation, p.private_to) for p in platform.posts]
     assert shown == [
         ("answer", dm, ""),
-        ("chart_image", dm, ""),
         ("delivered_pointer", "channel-1", "member-1"),
+        ("chart_image", dm, ""),
     ]
-    assert platform.posts[1].target == Target(dm, "")
+    assert platform.posts[2].target == Target(dm, "")
     assert len(platform.files) == 1
+
+
+@EMBEDDED
+async def test_the_answer_s_signals_clear_before_its_charts_and_the_turn_settles_after(
+    store: Store,
+    platform: MemoryPlatform,
+    fake_loom: FakeLoom,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    in_channel(platform, "public")
+    fake_loom.charts = [EVENT["chart"]]
+    tid = await put(store, platform, conversation="channel-1", thread_key="m1", kind="mention")
+    seen: list[tuple[str, list[str], list[str], str]] = []
+    uploading = platform.upload
+
+    async def upload(png: bytes, *, title: str, alt: str) -> Posted:
+        # The asker's view as the chart uploads, and whether the turn settled yet.
+        state = (await turn(store, tid)).state
+        posts = [p.payload.entry for p in platform.posts]
+        seen.append((state, posts, [m for _, m in platform.marks], platform.statuses[-1][1]))
+        return await uploading(png, title=title, alt=alt)
+
+    monkeypatch.setattr(platform, "upload", upload)
+    await both_passes(store, make_runner())
+    assert seen == [("running", ["answer"], ["white_check_mark"], "idle")]
+    done = await turn(store, tid)
+    assert done.state == "posted" and not done.marks.get("open")
+    assert [p.payload.entry for p in platform.posts] == ["answer", "chart_image"]
 
 
 @EMBEDDED
@@ -484,10 +518,10 @@ async def test_an_upload_failure_posts_the_rows_where_the_answer_went(
     shown = [(p.payload.entry, p.posted.conversation) for p in platform.posts]
     assert shown == [
         ("answer", dm),
-        ("chart_upload_failed", dm),
         ("delivered_pointer", "channel-1"),
+        ("chart_upload_failed", dm),
     ]
-    assert platform.posts[1].text.startswith("The chart could not be posted; here are its numbers.")
+    assert platform.posts[2].text.startswith("The chart could not be posted; here are its numbers.")
     assert done.state == "posted" and fallbacks == {"upload": 1}
 
 

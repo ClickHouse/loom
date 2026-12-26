@@ -47,7 +47,7 @@ from loom_chat_app.adapters.base import (
 )
 from loom_chat_app.loom_client import AnswerResult, LoomFailure
 from loom_chat_app.renderer import ir
-from loom_chat_app.store.base import FeedbackValue, Turn
+from loom_chat_app.store.base import FeedbackValue, Turn, posted_items
 from loom_chat_app.ttl_cache import TtlCache
 
 if TYPE_CHECKING:
@@ -426,23 +426,17 @@ async def delete_charts_if_answer_gone(runner: Runner, turn_id: str) -> bool:
     it forgot the answer, so a chart it missed was recorded after that read, and this
     check follows each chart's record."""
     turn = await runner.store.turn(turn_id)
-    if turn is None or any(item.get("part") == "answer" for item in _held(turn)):
+    if turn is None or any(item.get("part") == "answer" for item in posted_items(turn)):
         return False
     await delete_posts(runner, turn_id, _posts(turn))
     return True
-
-
-def _held(turn: Turn) -> list[Mapping[str, object]]:
-    """The posts the turn's record holds."""
-    held = turn.marks.get("posted")
-    return [item for item in held if isinstance(item, Mapping)] if isinstance(held, list) else []
 
 
 def _posts(turn: Turn | None) -> list[Posted]:
     """The turn's answer messages and charts, files included, as its record holds them."""
     return [
         Posted(str(item["conversation"]), str(item["key"]), _kind(item))
-        for item in (_held(turn) if turn is not None else ())
+        for item in (posted_items(turn) if turn is not None else ())
         if item.get("part") in DELETED and item.get("key")
     ]
 

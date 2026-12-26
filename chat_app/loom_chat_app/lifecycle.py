@@ -122,6 +122,7 @@ from loom_chat_app.store.base import (
     StoreUnavailable,
     Turn,
     posted_item,
+    posted_items,
 )
 
 # The reason a drain hands a turn back with. Its attempt is not counted, but it may have
@@ -634,7 +635,7 @@ class Runner:
         withheld = audience.withheld_note_due(answer, res)
         try:
             if turn.delivery == "asker":
-                noted = await self._deliver(
+                noted, target = await self._deliver(
                     turn, parts, vars, answer=answer, withheld=withheld, kind=ctx.kind
                 )
             else:
@@ -642,12 +643,14 @@ class Runner:
                 await self.post_parts(
                     turn, target, "answer", parts, vars, run_id=answer.run_id, kind=ctx.kind
                 )
-                await charts.post_charts(
-                    self, turn, answer, target, enabled=self.cfg.charts.enabled
-                )
                 noted = withheld and await self._withheld_note(turn, target, kind=ctx.kind)
         except AnswerLost:
             return
+        if answer.charts:
+            # The answer shows, so its signals clear before its charts are drawn and
+            # posted, under the lease; the turn settles once they are.
+            await self._settle(turn, END_MARK["posted"], keep_run=True)
+            await charts.post_charts(self, turn, answer, target, enabled=self.cfg.charts.enabled)
         reason = "destination_changed" if moved else ""
         if await self.finish(turn, "posted", answer.outcome or "ok", reason, run_id=answer.run_id):
             if res.fallback:
@@ -727,12 +730,12 @@ class Runner:
         answer: AnswerResult,
         withheld: bool,
         kind: ConversationKind,
-    ) -> bool:
+    ) -> tuple[bool, Target]:
         """The answer in the asker's direct conversation, each message recorded where it
         landed as it lands, so a resumed turn finds the conversation and a follow-up under
-        the last message finds the turn, then its charts; the note beside it when due, and
-        the pointer only the asker sees in the conversation; whether the note was
-        posted."""
+        the last message finds the turn; the note beside it when due, and the pointer only
+        the asker sees in the conversation. Whether the note was posted, and where the
+        answer's charts follow it: the top of the conversation it landed in."""
         dm, place = self.answer_target(turn), audience.answer_place(turn.delivery)
 
         async def landed(post: Posted) -> None:
@@ -752,14 +755,12 @@ class Runner:
             landed=landed,
         )
         last = posted[-1]
-        at = Target(last.conversation, "")
-        await charts.post_charts(self, turn, answer, at, enabled=self.cfg.charts.enabled)
         noted = False
         if withheld:
             beside = Target(last.conversation, last.key)
             noted = await self._withheld_note(turn, beside, place=place)
         await self._pointer(turn, kind)
-        return noted
+        return noted, Target(last.conversation, "")
 
     async def _withheld_note(
         self,
@@ -1160,10 +1161,11 @@ class Runner:
             await self._settle(turn, END_MARK[state])
         return settled
 
-    async def _settle(self, turn: Turn, end: EndMark) -> None:
-        """Clear the ended turn's signals, best effort: the sweep retries what is left."""
+    async def _settle(self, turn: Turn, end: EndMark, *, keep_run: bool = False) -> None:
+        """Clear the turn's signals, best effort: the sweep retries what an ended turn
+        left (`Progress.settle`)."""
         try:
-            await self.progress.settle(turn, end)
+            await self.progress.settle(turn, end, keep_run=keep_run)
         except StoreUnavailable as e:
             logs.warning("store_unavailable", turn_id=turn.turn_id, error=str(e))
 
@@ -1241,11 +1243,8 @@ def _may_read_target(turn: Turn, info: ConversationInfo | None) -> bool:
 def _answer_seqs(turn: Turn) -> list[str]:
     """The place in the set of each answer message the turn's record of its posts holds,
     "" for one recorded without."""
-    posted = turn.marks.get("posted")
     return [
-        str(item.get("seq") or "")
-        for item in (posted if isinstance(posted, list) else ())
-        if isinstance(item, Mapping) and item.get("part") == "answer"
+        str(item.get("seq") or "") for item in posted_items(turn) if item.get("part") == "answer"
     ]
 
 

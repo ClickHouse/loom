@@ -74,9 +74,9 @@ in [chat app operations](../operations/chat-app.md).
 - `chat_app/loom_chat_app/loom_client.py` (`LoomClient.answer`, `classify`): the
   question to the assistant's chat route, with the turn id as its turn key and the
   turn's request id. It yields the answer's events, `LoomEvent` (`Step`, `TextRetry` or
-  `Final`); `Final` holds the whole answer, its charts included, the only input a post is
-  built from. `classify` decides what a turn does after Loom refused or failed it. `whoami`
-  and `call` are the checks the app makes before it asks.
+  `Final`); `Final` holds the whole answer, its charts included, the only input a post
+  is built from. `classify` decides what a turn does after Loom refused or failed it.
+  `whoami` and `call` are the checks the app makes before it asks.
 - `chat_app/loom_chat_app/charts.py` (`check_spec`, `layout`, `render_png`, `alt_text`,
   `rows_table`, `post_charts`, `dropped_lines`): an answer's charts as images, or as
   their rows. `chat_app/loom_chat_app/feedback.py` (`actions_for`, `Feedback`): the
@@ -810,8 +810,12 @@ ends with how long it took and its cost when Loom knows it.
 
 An answer's charts arrive in `Final`, each a Vega-Lite v5 spec Loom built over a query
 result the answer ran, its values the result's rows under the fixed keys `x`, `y` and
-`color` ([assistant](assistant.md)). They post right after the answer's messages, where
-the answer went, in the order Loom sent them (`charts.post_charts`):
+`color` ([assistant](assistant.md)). They post after the answer's messages, where the
+answer went, in the order Loom sent them (`charts.post_charts`). The withheld note and
+the asker's pointer post first, and the turn's signals clear before the first chart is
+drawn, so a chart never delays what the asker reads next to the answer. The turn settles
+once its charts are posted, under its lease: its pass holds its slot meanwhile, its
+`latency_ms` counts them, and a Stop by then is counted `ended`.
 
 1. `check_spec` reads the shape the server writes and nothing else, the dashboard's
    whitelist (`frontend/src/views/assistant/AnswerChart.tsx`): one mark of `bar`,
@@ -829,8 +833,9 @@ the answer went, in the order Loom sent them (`charts.post_charts`):
    legend name is drawn on one line, its white space folded to single spaces.
    `render_png` draws it with Pillow, in process, with no network or file access, in a
    worker thread; the wait for the image is bounded at 5 seconds, and a drawing past it
-   finishes in its thread and is dropped. Series 1 to 3 draw circles and series 4 to 8 a square, triangle, diamond,
-   cross and ring, the dashboard's markers, so colour is never the only cue.
+   finishes in its thread and is dropped. Series 1 to 3 draw circles and series 4 to 8
+   a square, triangle, diamond, cross and ring, the dashboard's markers, so colour is
+   never the only cue.
 3. The adapter uploads the image as a file shared with no conversation, its alt text
    the dashboard's accessible name of the chart (`chart_alt`, at most 1,000
    characters). The file is recorded in `marks.posted` (part `chart`) before it shows,
@@ -887,9 +892,9 @@ sent is acknowledged at intake, then handled by `feedback.Feedback` apart from t
   before that check, so either Delete or the poster finds it, and no chart outlives its
   answer with no button left to remove it.
 
-`loom.chat_app.answer_feedback{value}` counts the votes and `loom.chat_app.deletions{result}`
-the clicks on Delete. Their log lines carry the label, the result and the kind of
-conversation, never the voter, the clicker or a note.
+`loom.chat_app.answer_feedback{value}` counts the votes and
+`loom.chat_app.deletions{result}` the clicks on Delete. Their log lines carry the label,
+the result and the kind of conversation, never the voter, the clicker or a note.
 
 ## Failures
 
@@ -970,8 +975,10 @@ deleted, the session status set idle unless another running turn holds the same
 session, and the start mark replaced by `ui.marks.done` (posted) or `ui.marks.failed`
 (failed or dead): the end mark is claimed and placed first, and the start mark removed
 only once it is, so the question always shows one. The clear runs after the terminal
-write, so a replica stopped in between never answers the turn twice. A call that finds
-the post or the reaction already gone counts as done, and one that finds the
+write, so a replica stopped in between never answers the turn twice. An answer with
+charts clears them before its charts instead, once its messages are posted and
+recorded, so a pass that resumes the turn finds them and posts nothing again. A call
+that finds the post or the reaction already gone counts as done, and one that finds the
 conversation gone or left is given up and logged `settle_gave_up`. A retryable failure
 is tried twice more at once, a rate limit waited out up to 5 seconds a time; any other
 failure, or one that persists, is left in `marks.open`. A sweep on every replica, a loop

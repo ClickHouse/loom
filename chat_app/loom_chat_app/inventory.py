@@ -32,9 +32,11 @@ from loom_chat_app.renderer import ir, markdown
 from loom_chat_app.renderer.ir import _SEAL
 
 # A template item is one node: a text, a text one block a line, small print, the
-# operator's Markdown or a table, or an image with its alt text and title
+# operator's Markdown, a table, or an image, whose item also holds its alt text and title
 # (`{image: "{file}", alt: "{alt}", title: "{title}"}`).
-NodeKind = Literal["text", "lines", "context", "markdown", "table", "image", "alt", "title"]
+NodeKind = Literal["text", "lines", "context", "markdown", "table", "image"]
+ImageKey = Literal["alt", "title"]
+TemplateItem = Mapping[NodeKind | ImageKey, str]
 _IMAGE: Final = frozenset({"image", "alt", "title"})
 # A table node's text holds one row per line, its cells split by tabs, the header first
 # (`table_var`).
@@ -142,7 +144,7 @@ class Entry(BaseModel):
     visibility: ir.Place  # who sees it
     # Built by the composer, with no template of its own.
     composed: bool = False
-    template: tuple[Mapping[NodeKind, str], ...] = ()  # one node per item
+    template: tuple[TemplateItem, ...] = ()
     buttons: tuple[ButtonItem, ...] = ()
     # Fixed texts a var of the entry takes, by name, such as a progress phase's words.
     words: Mapping[str, str] = Field(default_factory=dict)
@@ -255,7 +257,7 @@ def text(entry_id: str, vars: Mapping[str, str]) -> str:
     return "\n".join(t.format_map(vars) for node in entry.template for t in node.values())
 
 
-def _node(node: Mapping[NodeKind, str], vars: Mapping[str, str]) -> tuple[ir.Block, ...]:
+def _node(node: TemplateItem, vars: Mapping[str, str]) -> tuple[ir.Block, ...]:
     """A template item's blocks with `vars` filled in; none for one whose text, or an
     image's file, fills in empty."""
     filled = {kind: t.format_map(vars) for kind, t in node.items()}

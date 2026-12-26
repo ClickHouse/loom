@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Chart, ChartMark } from "../../api/assistantChat";
 import { axeViolations } from "../../test/axe";
 import { cleanup, render, screen, within } from "../../test/rtl";
-import { AnswerChart, VEGA_LITE_V5, chartModel } from "./AnswerChart";
+import { AnswerChart, DroppedCharts, REASON_WORDS, VEGA_LITE_V5, chartModel } from "./AnswerChart";
 
 type Value = { x?: unknown; y?: unknown; color?: unknown };
 
@@ -501,6 +501,28 @@ describe("colours and markers", () => {
     const item = within(legend).getAllByRole("listitem")[3];
     expect(item).toHaveTextContent("r4");
     expect(item.querySelector('[data-marker="square"]')).not.toBeNull();
+  });
+});
+
+describe("charts left out", () => {
+  it("says why each was left out, in words, and a reason it does not know generally", () => {
+    const dropped = [...Object.keys(REASON_WORDS), "constructor", "something_new"].map((reason) => ({
+      title: "t",
+      reason,
+    }));
+    render(<DroppedCharts dropped={dropped} />);
+    const lines = screen.getAllByText(/^A chart was left out: /).map((p) => p.textContent);
+    expect(lines).toEqual([
+      "A chart was left out: it named a query this answer did not run.",
+      "A chart was left out: it named a column the query did not return.",
+      "A chart was left out: its values were not numbers.",
+      "A chart was left out: it had more points than one chart may plot.",
+      "A chart was left out: it had more series than one chart may draw.",
+      "A chart was left out: the answer already had its most charts.",
+      "A chart was left out: the query's rows were cut, so it would have missed some.",
+      "A chart was left out: it could not be drawn.",
+      "A chart was left out: it could not be drawn.",
+    ]);
   });
 });
 

@@ -119,6 +119,15 @@ def posted_item(conversation: str, key: str, kind: str, part: str, seq: str = ""
     return item | {"seq": seq} if seq else item
 
 
+def posted_items(turn: Turn) -> list[Mapping[str, object]]:
+    """The entries the turn's `marks.posted` holds (`posted_item`), skipping any that is
+    no object."""
+    posted = turn.marks.get("posted")
+    return (
+        [item for item in posted if isinstance(item, Mapping)] if isinstance(posted, list) else []
+    )
+
+
 class Store(Protocol):
     """The Postgres store (two or more replicas) and the embedded one (exactly one)."""
 

@@ -95,7 +95,10 @@ _ARC_CHANNELS: Final = frozenset({"theta", "color"})
 _XY_NEEDED: Final = frozenset({"x", "y"})
 _XY_CHANNELS: Final = frozenset({"x", "y", "color", "xOffset"})
 
-Fault = Literal["spec", "series", "values", "render", "timeout"]
+# Why `check_spec` refuses a chart, and why a chart is not drawn: refused, or its
+# drawing failed or ran past `RENDER_TIMEOUT_S`.
+Refusal = Literal["spec", "series", "values"]
+Fault = Literal[Refusal, "render", "timeout"]
 # How a chart went: its image posted, its rows posted, or nothing, its answer deleted.
 Posting = Literal["posted", "rows", "deleted"]
 Scalar = str | int | float | bool | None
@@ -107,9 +110,9 @@ class ChartError(Exception):
     """A chart that is not drawn: its spec is not the shape Loom writes (`spec`), it has
     more series than the palette (`series`), or a value cannot be drawn (`values`)."""
 
-    def __init__(self, reason: Fault) -> None:
+    def __init__(self, reason: Refusal) -> None:
         super().__init__(reason)
-        self.reason: Fault = reason
+        self.reason: Refusal = reason
 
 
 @dataclass(frozen=True)
@@ -168,19 +171,6 @@ class Words:
 
 
 Drawn = Box | Path | Marker | Slice | Words
-
-
-@dataclass(frozen=True)
-class Layout:
-    mark: str
-    title: str
-    x_title: str
-    y_title: str
-    color_title: str | None
-    points: tuple[PlotPoint, ...]  # one per value row, in data order
-    series: tuple[str, ...]  # in first-seen order; ("",) for one
-    x_type: XType
-    drawn: tuple[Drawn, ...]  # in drawing order
 
 
 def _only(value: object, keys: frozenset[str]) -> Mapping[str, Any]:
@@ -244,12 +234,16 @@ def _scalar(value: object) -> Scalar:
     raise ChartError("spec")
 
 
+def _json_text(value: object) -> str:
+    """A list or an object as the dashboard writes it (`JSON.stringify`): compact, its
+    characters as they are."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
 def _label(value: object) -> Scalar:
     """An x or colour value as it is drawn: a scalar as it is, a list or an object (an
     array, map or tuple column's value) as its JSON text, as the dashboard draws it."""
-    if isinstance(value, list | dict):
-        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-    return _scalar(value)
+    return _json_text(value) if isinstance(value, list | dict) else _scalar(value)
 
 
 def _number_fields(fmt: object, x_type: XType) -> Mapping[str, Any]:
@@ -279,19 +273,29 @@ def _key(value: Scalar) -> str:
 
 
 @dataclass(frozen=True)
-class _Model:
+class Checked:
+    """What a chart draws, as `check_spec` read it from the spec."""
+
     title: str
     mark: str
     x_title: str
     y_title: str
     color_title: str | None
     x_type: XType
-    points: tuple[PlotPoint, ...]
+    points: tuple[PlotPoint, ...]  # one per value row, in data order
     texts: tuple[str, ...]  # each row's y as the data holds it
-    series: tuple[str, ...]
+    series: tuple[str, ...]  # in first-seen order; ("",) for one
 
 
-def check_spec(chart: AssistantChart) -> _Model:
+@dataclass(frozen=True)
+class Layout:
+    """A chart as shapes: what it draws, then the shapes in drawing order."""
+
+    chart: Checked
+    drawn: tuple[Drawn, ...]
+
+
+def check_spec(chart: AssistantChart) -> Checked:
     """What the chart draws, or `ChartError`: `spec` unless its spec is the shape Loom
     writes, with the chart's mark, inline values only and at most `MAX_VALUES` of them;
     `values` for a y that is no number or a pie slice below zero; `series` for more
@@ -324,7 +328,7 @@ def check_spec(chart: AssistantChart) -> _Model:
     series = tuple(dict.fromkeys(names)) or ("",)
     if len(series) > MAX_SERIES:
         raise ChartError("series")
-    return _Model(
+    return Checked(
         str(spec["title"]),
         mark,
         x_title,
@@ -401,7 +405,7 @@ def _thinned(labels: list[tuple[float, str]], width: float) -> tuple[tuple[float
     return tuple((at, _cut(t, LABEL_CHARS)) for i, (at, t) in enumerate(labels) if i % k == 0)
 
 
-def _x_axis(model: _Model, left: float, right: float) -> _XAxis:
+def _x_axis(model: Checked, left: float, right: float) -> _XAxis:
     width = right - left
     if model.x_type == "ordinal":
         # Bands in first-seen order: the query's order, never sorted.
@@ -440,7 +444,7 @@ def _shape(k: int) -> Shape:
     return "circle" if k < 3 else MARKERS[(k - 3) % len(MARKERS)]
 
 
-def _marks(model: _Model, x: _XAxis, y: Callable[[float], float], base: float) -> list[Drawn]:
+def _marks(model: Checked, x: _XAxis, y: Callable[[float], float], base: float) -> list[Drawn]:
     """Bars, lines or points, each in its series' colour."""
     seriesof = {name: k for k, name in enumerate(model.series)}
     count = len(model.series)
@@ -476,7 +480,7 @@ def _marks(model: _Model, x: _XAxis, y: Callable[[float], float], base: float) -
     return drawn
 
 
-def _xy(model: _Model, left: float, right: float) -> list[Drawn]:
+def _xy(model: Checked, left: float, right: float) -> list[Drawn]:
     """Bars, lines or points over their axes: the y ticks and grid, the x labels and both
     axis titles. The y domain spans the values and 0."""
     top, bottom = TOP, HEIGHT - BOTTOM
@@ -496,7 +500,7 @@ def _xy(model: _Model, left: float, right: float) -> list[Drawn]:
     return drawn + _marks(model, x, y, y(0))
 
 
-def _pie(model: _Model, left: float, right: float) -> list[Drawn]:
+def _pie(model: Checked, left: float, right: float) -> list[Drawn]:
     """A pie of the rows in data order, clockwise from 12 o'clock; a slice of no value or
     0 is listed in the legend and not drawn."""
     total = sum(p.y or 0 for p in model.points)
@@ -514,7 +518,7 @@ def _pie(model: _Model, left: float, right: float) -> list[Drawn]:
     return drawn
 
 
-def _legend(model: _Model) -> list[Drawn]:
+def _legend(model: Checked) -> list[Drawn]:
     """The series, or a pie's categories, each with its swatch: the series' marker for
     lines and points, a square for bars and slices."""
     left = WIDTH - RIGHT_LEGEND + 20
@@ -537,17 +541,7 @@ def layout(chart: AssistantChart) -> Layout:
     drawn += _pie(model, left, right) if model.mark == "arc" else _xy(model, left, right)
     if legend:
         drawn += _legend(model)
-    return Layout(
-        model.mark,
-        model.title,
-        model.x_title,
-        model.y_title,
-        model.color_title,
-        model.points,
-        model.series,
-        model.x_type,
-        tuple(drawn),
-    )
+    return Layout(model, tuple(drawn))
 
 
 @functools.cache
@@ -649,11 +643,12 @@ def _values(chart: AssistantChart) -> list[Any]:
 
 
 def _plain(value: object) -> str:
-    """Any value a spec holds as text, for a table of a spec that was not checked."""
+    """Any value a spec holds as text, for a table of a spec that was not checked: a list
+    or an object as the image draws it."""
     return (
         text_of(value)
         if value is None or isinstance(value, str | int | float)
-        else json.dumps(value)
+        else _json_text(value)
     )
 
 
@@ -705,13 +700,16 @@ async def _post_chart(
     """Post one chart once it is drawn, unless its answer was deleted by then, which also
     deletes a chart posted before it: how it went, and why it posted as rows when it
     did."""
-    png, fault = await _draw(chart) if enabled else (None, "off")
+    drawn = await _draw(chart) if enabled else "off"
     if await feedback.delete_charts_if_answer_gone(runner, turn.turn_id):
         return "deleted", ""
-    if png is not None:
+    reason: str
+    if isinstance(drawn, str):
+        reason = drawn
+    else:
         title, alt = chart.title[:POST_TITLE_CHARS], alt_text(chart)
         try:
-            file = await runner.adapter.upload(png, title=title, alt=alt)
+            file = await runner.adapter.upload(drawn, title=title, alt=alt)
             # Recorded before it shows, so a delete finds the file whatever follows.
             item = posted_item(file.conversation, file.key, file.kind, "chart")
             await runner.store.add_posted(turn.turn_id, item)
@@ -722,22 +720,22 @@ async def _post_chart(
             return "posted", ""
         except PlatformError as e:
             logs.warning("chart_upload_failed", turn_id=turn.turn_id, error=e.code)
-            fault = "upload"
-    await _post_rows(runner, turn, answer, chart, target, place, fault)
-    return "rows", fault
+            reason = "upload"
+    await _post_rows(runner, turn, answer, chart, target, place, reason)
+    return "rows", reason
 
 
-async def _draw(chart: AssistantChart) -> tuple[bytes | None, str]:
-    """The chart's PNG, drawn in a worker thread within `RENDER_TIMEOUT_S`; else None and
-    why it was not."""
+async def _draw(chart: AssistantChart) -> bytes | Fault:
+    """The chart's PNG, drawn in a worker thread within `RENDER_TIMEOUT_S`, or why it was
+    not."""
     try:
-        return await asyncio.wait_for(asyncio.to_thread(render_png, chart), RENDER_TIMEOUT_S), ""
+        return await asyncio.wait_for(asyncio.to_thread(render_png, chart), RENDER_TIMEOUT_S)
     except ChartError as e:
-        return None, e.reason
+        return e.reason
     except TimeoutError:
-        return None, "timeout"
+        return "timeout"
     except Exception:  # noqa: BLE001 — a chart that cannot be drawn never fails the answer
-        return None, "render"
+        return "render"
 
 
 async def _post_rows(

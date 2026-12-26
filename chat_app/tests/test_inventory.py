@@ -438,8 +438,16 @@ def test_a_dialog_takes_its_words_and_is_sealed() -> None:
     ("entry", "vars", "text"),
     [
         ("chart_more_rows", {"n": "4"}, "…and 4 more rows."),
-        ("chart_dropped", {"reason": "its values were not numbers"}, None),
-        ("feedback_refused", {"help": " For help: #help."}, None),
+        (
+            "chart_dropped",
+            {"reason": "its values were not numbers"},
+            "A chart was left out: its values were not numbers.",
+        ),
+        (
+            "feedback_refused",
+            {"help": " For help: #help."},
+            "I can't record feedback from your account. For help: #help.",
+        ),
         ("feedback_thanks", {}, "Thanks; your feedback was recorded."),
         ("feedback_failed", {}, "I couldn't record your feedback; try again in a minute."),
         (
@@ -453,13 +461,9 @@ def test_a_dialog_takes_its_words_and_is_sealed() -> None:
     ],
 )
 def test_the_chart_feedback_and_delete_notes_read_as_written(
-    entry: str, vars: dict[str, str], text: str | None
+    entry: str, vars: dict[str, str], text: str
 ) -> None:
-    said = {
-        "chart_dropped": "A chart was left out: its values were not numbers.",
-        "feedback_refused": "I can't record feedback from your account. For help: #help.",
-    }
-    assert inventory.render(MemoryPlatform(), entry, vars).text == (text or said[entry])
+    assert inventory.render(MemoryPlatform(), entry, vars).text == text
 
 
 def test_the_answer_s_buttons_name_their_symbols_and_confirm_the_delete() -> None:
