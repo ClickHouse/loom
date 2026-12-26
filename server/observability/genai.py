@@ -19,8 +19,8 @@ The keys, and the operation values, are those of the OpenTelemetry GenAI
 semantic conventions at `GENAI_CONVENTION_VERSION`; the provider value is the
 release's well-known name where it has one (`aws.bedrock`), else Loom's own
 provider name (`openai`, `anthropic`, ...). The cascade leg that made the call
-is `loom.llm.stage`, on the call span and on each request, and for a chat call
-also the call span's name (`llm.<stage>`).
+is `loom.llm.stage`, on the model call's span and on each request, and for a
+chat call also that span's name (`llm.<stage>`).
 
 That mapping is verified, not assumed: a probe span carrying
 `gen_ai.request.model`, `gen_ai.usage.input_tokens/output_tokens` and
@@ -631,7 +631,8 @@ def _prompt_lockfile() -> dict[str, dict[str, Any]]:
 
 
 class _Attempt:
-    """One request sent: a CLIENT span `<operation> <model>` under its call's span.
+    """One request sent: a CLIENT span `<operation> <model>` under its model call's
+    `llm.<stage>` span.
 
     `reported` once the provider reported the reply's usage: the request was answered,
     so a call that fails after it does not fail the request. An estimate Loom books for
@@ -661,7 +662,8 @@ class _Attempt:
             self.span.set_attribute("loom.llm.price_model", price_model)
             if reasoning_tokens is None:
                 self.span.set_attribute("loom.llm.reasoning_tokens_unknown", True)
-            else:
+            elif reasoning_tokens > 0:
+                # A count of 0 is no count, as on a one-shot call's usage.
                 self.span.set_attribute(K_REASONING, int(reasoning_tokens))
             if estimated_cost is not None:
                 self.span.set_attribute("loom.llm.cost_estimated", True)
@@ -847,30 +849,36 @@ class ProviderCall:
 
     async def send[T](self, request: Awaitable[T]) -> T:
         """Await one request as a new attempt, after ending the open one. The attempt is
-        current while it runs, so the HTTP client's span nests under it. A raised request
-        fails the attempt, and a response whose `status_code` is 400 or more marks it
-        failed with that status; otherwise it stays open for the usage the caller reads
-        next. A cancellation leaves it open for the call's end to settle: a call that
-        then fails, as on its own deadline's `TimeoutError`, fails the request, and one
-        cancelled from outside only ends it. `request` is a coroutine not yet started:
-        `send(_post(...))`, not `send(await _post(...))`."""
+        current while it runs, so the HTTP client's span nests under it. A raised request,
+        or a response whose `status_code` is 400 or more, fails the attempt (`error.type`
+        its HTTP status, else the exception's type) and ends it at once, so a retry's wait
+        is not timed as the request; no usage follows an error answer. Otherwise the
+        attempt stays open for the usage the caller reads next, or for `fail` when the
+        reply turns out failed. A cancellation leaves it open for the call's end to
+        settle: a call that then fails, as on its own deadline's `TimeoutError`, fails the
+        request, and one cancelled from outside only ends it. `request` is a coroutine not
+        yet started: `send(_post(...))`, not `send(await _post(...))`."""
         if self._span is None:
             return await request
         self._end_attempt()
-        attempt = self._open_attempt(None)
-        token = _attach(attempt.span)
+        token = _attach(self._open_attempt(None).span)
         try:
             result = await request
         except Exception as e:
-            attempt.fail(_error_type(e))
-            self._end_attempt()
+            self._fail_attempt(_error_type(e))
             raise
         finally:
             _detach(token)
         status = getattr(result, "status_code", None)
         if isinstance(status, int) and not isinstance(status, bool) and status >= 400:
-            attempt.fail(str(status))
+            self._fail_attempt(str(status))
         return result
+
+    def fail(self, e: BaseException) -> None:
+        """The open request failed after `send` returned it, as a 200 whose body says it
+        failed: it fails with `e`'s status, else its type, and ends before a retry's
+        wait."""
+        self._fail_attempt(_error_type(e))
 
     def sent(self, *, start_ns: int) -> None:
         """A streamed request, already sent at `start_ns` (`time.time_ns()`): its attempt,
@@ -929,7 +937,8 @@ class ProviderCall:
             )
 
     def record_not_sent(self, price_model: str) -> None:
-        """A call that sent no request: its usage status and price name, on the call span."""
+        """A call that sent no request: its usage status and price name, on the
+        `llm.<stage>` span."""
         if self._span is None:
             return
         with contextlib.suppress(Exception):
@@ -942,9 +951,9 @@ class ProviderCall:
         try:
             from opentelemetry import trace as _trace
 
-            # The call span is named as the parent rather than read from the current
-            # context: a call opened with `attach=False` is not current where its
-            # attempts start.
+            # The `llm.<stage>` span is named as the parent rather than read from the
+            # current context: a call opened with `attach=False` is not current where
+            # its attempts start.
             span = _trace.get_tracer("loom.genai").start_span(
                 self._name,
                 context=_trace.set_span_in_context(self._span),
@@ -961,6 +970,12 @@ class ProviderCall:
     def _end_attempt(self) -> None:
         attempt, self._attempt = self._attempt, None
         if attempt is not None:
+            attempt.end()
+
+    def _fail_attempt(self, error_type: str) -> None:
+        attempt, self._attempt = self._attempt, None
+        if attempt is not None:
+            attempt.fail(error_type)
             attempt.end()
 
     def _close(self, failure: BaseException | None) -> None:
@@ -1014,9 +1029,9 @@ def provider_call(
     Streamed calls can close in another task. Set `attach=False` to leave the active
     context unchanged; the call's attempts still name it their parent.
 
-    Fake providers are labelled `loom.llm.provider_fake`: `FakeLLMClient` synthesises
-    token counts as `len(text)//4`, so leaving them indistinguishable would put invented
-    spend on a dashboard.
+    A `fake*` provider is labelled `loom.llm.provider_fake`: the assistant's fake model
+    (`FakeAgentModel`) invents its token counts, so leaving its spans indistinguishable
+    would put invented spend on a dashboard.
     """
     stage = current_stage()
     labels: dict[str, Any] = {

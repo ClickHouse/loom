@@ -481,7 +481,7 @@ def _recording_tracer(monkeypatch: pytest.MonkeyPatch) -> Any:
 
 
 def _call_and_attempts(exporter: Any) -> tuple[Any, list[Any]]:
-    """The one call span and its attempts, in the order they were sent."""
+    """The one `llm.<stage>` span and its attempts, in the order they were sent."""
     spans = exporter.get_finished_spans()
     (call,) = [s for s in spans if s.name.startswith("llm.")]
     attempts = sorted(
@@ -534,7 +534,7 @@ async def test_detached_generation_can_close_on_another_task(
             await asyncio.create_task(close())
     attempt, generation, request = exporter.get_finished_spans()
     assert generation.parent == request.context
-    # Named by the call span, not by the context it was opened in.
+    # Named by the `llm.<stage>` span, not by the context it was opened in.
     assert attempt.parent == generation.context
 
 
@@ -723,21 +723,49 @@ async def _openai(system: str = "s") -> Any:
     return await oa.OpenAILLMClient("gpt-4o-mini", api_key="k").complete(system, "u", 100)
 
 
+def _waits(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """When each retry's backoff began (`time.time_ns()`); the wait itself takes no time."""
+    from server.clients import _retry
+
+    began: list[int] = []
+
+    async def wait(seconds: float) -> None:
+        began.append(time.time_ns())
+
+    monkeypatch.setattr(_retry, "_sleep", wait)
+    return began
+
+
+@pytest.mark.parametrize(
+    ("failure", "error_type"),
+    [
+        ({"status_code": 503, "json": {}}, "503"),
+        # A Responses reply whose body says it failed, answered 200.
+        (
+            {"status_code": 200, "json": {"status": "failed", "error": {"code": "server_error"}}},
+            "500",
+        ),
+    ],
+)
 @pytest.mark.asyncio
 async def test_a_retried_request_is_a_failed_attempt_and_only_the_answer_is_billed(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, failure: dict[str, Any], error_type: str
 ) -> None:
     import httpx
 
     from server.llm import openai as oa
 
     exporter = _recording_tracer(monkeypatch)
-    _http(monkeypatch, oa, httpx.Response(503, json={}), httpx.Response(200, json=_OPENAI_OK))
+    _http(monkeypatch, oa, httpx.Response(**failure), httpx.Response(200, json=_OPENAI_OK))
+    waits = _waits(monkeypatch)
     await _openai()
+    (waited,) = waits
     call, (failed, answered) = _call_and_attempts(exporter)
     assert call.attributes["loom.llm.attempts"] == 2
-    assert failed.attributes["error.type"] == "503"
+    assert failed.attributes["error.type"] == error_type
     assert not _usage_keys(failed)
+    # The failed request ends before the retry's wait, so the wait is not its latency.
+    assert failed.end_time <= waited <= answered.start_time
     assert "error.type" not in answered.attributes
     assert answered.attributes["gen_ai.usage.cost"] > 0
 
@@ -907,6 +935,22 @@ async def test_a_failed_call_fails_the_attempt_with_no_reported_usage(
     _, (attempt,) = _call_and_attempts(exporter)
     assert attempt.attributes["error.type"] == "ValueError"
     assert attempt.attributes["loom.llm.estimated_cost_usd"] == 0.5
+
+
+@pytest.mark.parametrize(("reported", "stated"), [(0, None), (40, 40)])
+@pytest.mark.asyncio
+async def test_a_streamed_turns_reasoning_count_of_zero_is_no_count(
+    monkeypatch: pytest.MonkeyPatch, reported: int, stated: int | None
+) -> None:
+    """As on a one-shot call's usage: a turn that reports 0 reasoning tokens states none,
+    and is not marked unknown either."""
+    exporter = _recording_tracer(monkeypatch)
+    with genai.provider_call(provider="vertex", model="m") as call:
+        await call.send(_answer(None))
+        call.record_accounting(usage_status="reported", price_model="m", reasoning_tokens=reported)
+    _, (attempt,) = _call_and_attempts(exporter)
+    assert attempt.attributes.get("gen_ai.usage.reasoning.output_tokens") == stated
+    assert "loom.llm.reasoning_tokens_unknown" not in attempt.attributes
 
 
 @pytest.mark.asyncio

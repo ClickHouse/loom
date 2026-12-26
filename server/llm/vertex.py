@@ -253,7 +253,7 @@ class VertexLLMClient:
         timeout_s = settings.llm_request_timeout_s
         deadline = time.monotonic() + timeout_s
         # One retry budget for both sends: a starved-cap resend gets no second one.
-        # The call's span covers both, and each request sent is a span of its own.
+        # The `llm.<stage>` span covers both, and each request sent is a span of its own.
         with (
             provider_call(provider=self.provider, model=self.model) as gen,
             unavailable_after_retries(self.provider, self.model),

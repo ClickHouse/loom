@@ -307,8 +307,8 @@ class AnthropicLLMClient:
         from server.observability.provider_health import recording
 
         system, schema, json_mode = _json_request(system, response_format)
-        # The call's span covers the WHOLE retry loop, so its duration is the
-        # latency the caller paid; each request sent is a span of its own under it.
+        # The `llm.<stage>` span covers the WHOLE retry loop, so its duration is
+        # the latency the caller paid; each request sent is a span of its own under it.
         with provider_call(provider=self.provider, model=self.model) as gen:
             billed = Billed(named_price(self.provider, self.model), gen)
             # Retries exhausted or non-retryable: health reports a

@@ -721,9 +721,9 @@ tool-use path.
 (`POST <LOOM_OPENAI_BASE_URL>/responses`); the `local` client calls chat completions
 (`server/llm/chat_completions.py`), which every OpenAI-compatible model server speaks.
 Each owns its request and reply; the retries, the bearer and customer headers, the
-learned request shape, the call span and its request spans, provider health
-(`openai:responses`, `local:chat`), the cost report and the content capture are one
-call in `server/llm/openai.py`. A Responses request:
+learned request shape, the `llm.<stage>` span and its request spans, provider
+health (`openai:responses`, `local:chat`), the cost report and the content capture are
+one call in `server/llm/openai.py`. A Responses request:
 
 - sends the system prompt as a `developer` message before the user message, not as
   `instructions`: a `json_object` format needs the word "json" in an input message;

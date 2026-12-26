@@ -383,8 +383,8 @@ class OpenAILLMClient:
         from server.observability.genai import provider_call
         from server.observability.provider_health import recording
 
-        # The call's span covers the WHOLE retry loop, so its duration is the
-        # latency the caller paid; each request sent is a span of its own under it.
+        # The `llm.<stage>` span covers the WHOLE retry loop, so its duration is
+        # the latency the caller paid; each request sent is a span of its own under it.
         with provider_call(provider=self.provider, model=self.model) as gen:
             billed = Billed(self._price_model, gen)
             # A failure after the retries (or a non-retryable one, or an
@@ -449,7 +449,12 @@ class OpenAILLMClient:
         which records it on its request's span, and noted (`traits.note_reply`) here."""
         _raise_for_status(r, self._source)
         data = r.json()
-        _raise_for_failed(data, url, self._source)
+        try:
+            _raise_for_failed(data, url, self._source)
+        except httpx.HTTPStatusError as e:
+            # The request that brought it failed, and its span ends before a retry's wait.
+            billed.gen.fail(e)
+            raise
         reply = self._wire.reply(data)
         billed.add(reply.usage)
         traits.note_reply(self.model, reply.hidden, starved=reply.starved, reasoned=reply.reasoned)
