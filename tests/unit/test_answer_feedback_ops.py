@@ -3,8 +3,9 @@ the run is read, and a run the caller may not label answers as a missing one. Th
 row copies the answer's hash, namespaces read, retention and partition, and keeps the
 judge fingerprint in force. The call is filed under the answer's home namespace only once
 the caller's check there passed, and that namespace's rules are asked before the label is
-stored. CH-free (`tests/unit/ch_fake.py`); the role checks run as `authz.row_in_scope`
-over a stand-in `row_reach`."""
+stored; an admitted caller whose check there cannot be verified is refused 503. CH-free
+(`tests/unit/ch_fake.py`); the role checks run as `authz.row_in_scope` over a stand-in
+`row_reach`."""
 
 from __future__ import annotations
 
@@ -27,7 +28,12 @@ from server.auth import authz, fail_closed, machines, sharing
 from server.auth.context import current_auth_var
 from server.auth.jwt import AuthInfo
 from server.core import request_work
-from server.core.errors import NotFoundError, OverloadedError, ValidationError
+from server.core.errors import (
+    BackendUnavailableError,
+    NotFoundError,
+    OverloadedError,
+    ValidationError,
+)
 from server.core.principals import EVERYONE
 from server.operations import toolsets
 from server.operations.base import Role
@@ -86,6 +92,7 @@ class World:
         self.ch.install(monkeypatch)
         self.fleet = True
         self.readable: set[str] = {HOME, READ}
+        self.unverified: set[str] = set()  # a check there reads no grant: refused unverified
         self.held: list[str] | Exception = []
         self.checked: list[str] = []
 
@@ -93,10 +100,10 @@ class World:
             assert migration == feedback_store.ANSWER_FEEDBACK_MIGRATION
             return self.fleet
 
-        async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool:
+        async def row_reach(org: str, namespace: str, role: Role = Role.VIEWER) -> bool | None:
             assert (org, role) == (ORG, Role.VIEWER)
             self.checked.append(namespace)
-            return namespace in self.readable
+            return None if namespace in self.unverified else namespace in self.readable
 
         async def principals(auth: Any, org: str) -> list[str]:
             if isinstance(self.held, Exception):
@@ -360,31 +367,74 @@ async def test_the_call_is_filed_under_the_home_namespace_once_its_check_passed(
     assert len(world.labels()) == 1
     assert request_work.row_namespace() == filed
     assert asked == [("assistant.feedback.submit", filed, 0)]
+    assert not fail_closed.answered_unverified()
+
+
+@pytest.mark.parametrize(
+    ("subject", "audience"), [(ASKER, ""), ("bo@example.com", EVERYONE)], ids=["asker", "audience"]
+)
+async def test_an_admitted_caller_whose_home_check_is_unverified_is_refused_503(
+    world: World, monkeypatch: pytest.MonkeyPatch, subject: str, audience: str
+) -> None:
+    """Fails when an asker or audience member whose check on the home namespace could not
+    be verified labels the run filed under no namespace, so the rules that may deny the
+    call there are never asked. The refusal is the server's, and stores nothing."""
+    world.answers(_answer_row(audience=audience))
+    world.unverified = {HOME}
+    asked: list[str] = []
+
+    async def gate_row(op: str) -> None:
+        asked.append(op)
+
+    monkeypatch.setattr(feedback, "gate_row", gate_row)
+    with pytest.raises(BackendUnavailableError):
+        await world.submit(_auth(subject), label="correct")
+    assert fail_closed.answered_unverified()
+    assert world.checked == [HOME]
+    assert (world.labels(), asked, request_work.row_namespace()) == ([], [], None)
+
+
+async def test_a_viewer_whose_home_check_is_unverified_finds_the_run_missing(
+    world: World,
+) -> None:
+    """A caller the run does not admit learns nothing of it: the unverified check on its
+    home namespace answers as a missing run, and the refusal is the server's."""
+    world.answers(_answer_row())
+    world.unverified = {HOME}
+    with pytest.raises(NotFoundError) as refused:
+        await world.submit(_auth("bo@example.com"), label="correct")
+    assert str(refused.value) == f"answer run {RUN!r} was not found"
+    assert fail_closed.answered_unverified()
+    assert world.checked == [READ, HOME]
+    assert (world.labels(), request_work.row_namespace()) == ([], None)
 
 
 # How each run is out of the caller's reach: its answer row, if any, what the caller
-# reads, and the audience principals it holds.
-OUT_OF_REACH: dict[str, tuple[list[dict[str, Any]], set[str], list[str]]] = {
-    "missing": ([], {HOME, READ}, []),
-    "one-read-namespace-unread": ([_answer_row()], {HOME}, []),
-    "home-unread": ([_answer_row()], {READ}, []),
+# reads, the audience principals it holds, and the namespaces checked, in order: every
+# other namespace the run read before its home namespace, which is checked last.
+OUT_OF_REACH: dict[str, tuple[list[dict[str, Any]], set[str], list[str], list[str]]] = {
+    "missing": ([], {HOME, READ}, [], []),
+    "one-read-namespace-unread": ([_answer_row()], {HOME}, [], [READ]),
+    "home-unread": ([_answer_row()], {READ}, [], [READ, HOME]),
     "other-audience": (
         [_answer_row(audience="group:other")],
         {HOME},
         ["group:support-leads"],
+        [READ],
     ),
 }
 
 
 @pytest.mark.parametrize("case", sorted(OUT_OF_REACH))
 async def test_a_run_the_caller_may_not_label_answers_as_missing(world: World, case: str) -> None:
-    rows, world.readable, world.held = OUT_OF_REACH[case]
+    rows, world.readable, world.held, checked = OUT_OF_REACH[case]
     world.answers(*rows)
     with pytest.raises(NotFoundError) as refused:
         await world.submit(_auth("bo@example.com"), label="wrong")
     assert str(refused.value) == f"answer run {RUN!r} was not found"
     assert world.labels() == []
     assert request_work.row_namespace() is None
+    assert world.checked == checked
 
 
 async def test_a_note_on_a_retraction_or_past_the_bound_refuses_before_any_read(

@@ -550,6 +550,8 @@ def test_the_journal_files() -> None:
         "443_namespace_answer_defaults.sql",
         "444_vector_staging_tables.sql",
         "445_person_decision_versions_gate.sql",
+        "446_idempotency_touched_labelled.sql",
+        "447_entity_type_writes.sql",
     ]
 
 

@@ -44,6 +44,7 @@ def _stored_row(monkeypatch: pytest.MonkeyPatch, s: idempotency.Scope) -> dict[s
             response_body={"ok": True},
             row_namespace="",
             handler_checks={},
+            touched_labelled=False,
         )
     )
     (row,) = ch.rows

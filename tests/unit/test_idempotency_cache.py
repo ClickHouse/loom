@@ -86,6 +86,7 @@ async def _store(
         subject=subject,
         row_namespace=row_namespace,
         handler_checks=handler_checks or {},
+        touched_labelled=False,
     )
 
 
@@ -187,6 +188,7 @@ async def test_the_stored_answer_returns_the_documents_it_served(table: _Table) 
         handler_checks={},
         served_namespaces=[served[0].mirror],
         served_items=served,
+        touched_labelled=False,
     )
     got = await idem.check(_key(), idem.hash_body(BODY))
     assert got.hit is not None and got.hit.served_items == served

@@ -118,8 +118,8 @@ async def identify(
         if counts[name]:
             record_person_identified(basis=name, n=counts[name])
     # The metric counts the bases; a call logs its counts only when it cut keys, which only
-    # this line shows, or could not read, so a sync of many items logs no line per item.
-    if counts["keys_cut"] or counts["unavailable"]:
+    # this line shows: a read that failed logged its own warning.
+    if counts["keys_cut"]:
         figures = ", ".join(f"{k}={n}" for k, n in sorted(counts.items()) if n)
         log.info("person identities of %d participants in %s: %s", len(refs), org, figures)
     return out

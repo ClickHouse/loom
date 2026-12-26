@@ -39,6 +39,14 @@ export const KEPT_HERE = "Chats are kept in this browser for 30 days.";
 
 // A starter's card and its reads: a chunk of their own, loaded when a conversation shows one.
 const Card = lazy(() => import("./cards/Card").then((m) => ({ default: m.Card })));
+// An answer's charts and the lines for those it left out: one chunk, loaded when an answer
+// holds either.
+const AnswerChart = lazy(() => import("./AnswerChart").then((m) => ({ default: m.AnswerChart })));
+const DroppedCharts = lazy(() => import("./AnswerChart").then((m) => ({ default: m.DroppedCharts })));
+
+/** What a turn says of charts its stored copy left out to fit. */
+const notKeptLine = (n: number) =>
+  n === 1 ? "1 chart was not kept in this browser." : `${n} charts were not kept in this browser.`;
 
 /** Whether Retry is offered on a turn that is the last one: an answer that ended, was
  *  stopped, or failed in a way the same question sent again may pass. */
@@ -336,6 +344,22 @@ export function AssistantChat({
                       <div className="px-3" aria-busy={t.state === "answering" || undefined}>
                         <p className="section-label">Ask AI</p>
                         {t.answer && <AnswerText text={t.answer} cite={numberedCitations(numbers, rows, rowPrefix)} />}
+                        {t.charts?.length ? (
+                          <Suspense fallback={null}>
+                            {t.charts.map((c, k) => (
+                              // An answer's charts never change order: keyed by place.
+                              <AnswerChart key={k} chart={c} />
+                            ))}
+                          </Suspense>
+                        ) : null}
+                        {t.state === "done" && t.chartsDropped?.length ? (
+                          <Suspense fallback={null}>
+                            <DroppedCharts dropped={t.chartsDropped} />
+                          </Suspense>
+                        ) : null}
+                        {t.chartsNotKept ? (
+                          <p className="mt-1 text-xs text-text-muted">{notKeptLine(t.chartsNotKept)}</p>
+                        ) : null}
                         {/* The working line: the latest step while the answer reads, never blank. */}
                         {t.state === "answering" && (!t.answer || latestStep(t)) && (
                           <p className={t.answer ? "text-xs text-text-muted" : "text-sm text-text-muted"}>

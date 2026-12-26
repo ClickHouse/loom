@@ -63,6 +63,11 @@ platform's event connection. With `delegation.enabled` it also refuses a
 | `ui.stop_button`                   | `true`                       | a Stop button on the progress message, which only the asker may use                                                    |
 | `ui.late_reply_after_s`            | 60 (10–3600)                 | seconds after its question past which an answer starts with how many messages were posted since                        |
 | `ui.edit_window_s`                 | 240 (10–3600)                | seconds after a message in a direct conversation within which an edit adding the app's mention asks it                 |
+| `ui.docs_base_url`                 | `""`                         | Loom's documentation, an http(s) URL with no user, query or fragment: a docs source links to its page there            |
+| `ui.dashboard_url`                 | `""`                         | Loom's dashboard, by the same rule: a document with no link links to the library, a cut answer to its run              |
+| `ui.show_statements`               | `false`                      | show a statement the answer ran as written, with its document sets as comments, not as what it counted                 |
+| `ui.owner_line`                    | `true`                       | an answer that found nothing names who maintains its sources, read from Loom acting for the asker                      |
+| `ui.cost_footer`                   | `false`                      | each answer ends with how long it took and what it cost                                                                |
 | `threads.history_messages`         | 50 (1–50)                    | the newest messages of its thread a follow-up sends; above 50 is refused with `history_messages_over_cap`              |
 | `threads.dm_message_cap`           | 50 (1–500)                   | human messages in a thread of a direct conversation after which a question gets the cap note                           |
 | `store.dsn_file`                   | none                         | a file holding a Postgres DSN: the shared store, for two or more replicas                                              |

@@ -79,6 +79,7 @@ _NOT_ON_A_PLAIN_READ = {
     "upstream_changes_more",
     "names_replaced",  # only when the memory names something a replaced decision was about
     "names_replaced_more",
+    "entity_types",  # only with `with_entity_types`
     *_UNSCOPED,
     *CodeStateOptional.model_fields,
     *DependenciesOptional.model_fields,
