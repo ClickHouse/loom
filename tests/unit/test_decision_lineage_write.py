@@ -1034,16 +1034,18 @@ async def test_a_link_scope_is_a_namespace_whose_set_and_the_collections_list_ea
     assert reads == ["ns", "payments", "billing", "unset"]
 
 
-async def test_link_scopes_that_cannot_be_read_link_nothing(
+async def test_link_scopes_that_cannot_be_read_are_told_apart_from_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Fails when unread link scopes read as none: the run would write its candidates
+    with no comparison, and no later mining would compare them."""
     from server.identity.app import answer_defaults
 
     async def unread(org: str, namespace: str) -> list[str]:
         raise RuntimeError("store down")
 
     monkeypatch.setattr(answer_defaults, "stored", unread)
-    assert await placing.link_scopes("o", scope_of("ns")) == []
+    assert await placing.link_scopes("o", scope_of("ns")) is None
     _defaults(monkeypatch, {"ns": ["ns"]})
     assert await placing.link_scopes("o", scope_of("ns")) == []
 
@@ -1093,3 +1095,59 @@ async def test_no_scope_link_without_a_decision_of_another_scope_it_states(
     assert planes.mined == [] and planes.writes == []
     if case != "different":
         assert planes.calls == []
+
+
+async def test_a_decision_compared_again_owns_the_link_by_its_active_versions_said_time(
+    planes: _Planes,
+) -> None:
+    """Fails when a decision compared again takes its said time from this document's
+    quotes rather than its active version's (`said_at`): said after the other scope's
+    decision, it owns the link, though this document said it before."""
+    planes.add("decision:other", said=9)
+    ctx, scopes = planes.ctx(), ["payments"]
+    to = ScopeLink("restates", decision_address("payments", "decision:other"))
+
+    match = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes, said_at=_at(12))
+
+    assert match == placing.ScopeMatch("ns", _key(), to)
+    by_quotes = await placing.scope_match(ctx, _key(), _inp(), _quotes(5), scopes)
+    assert isinstance(by_quotes, placing.ScopeMatch) and by_quotes.owner_key == "decision:other"
+
+
+@pytest.mark.parametrize(
+    ("reply", "why"),
+    [(None, ""), ("not a verdict", placing._UNREADABLE)],
+    ids=["lost call", "unreadable reply"],
+)
+async def test_a_scope_comparison_whose_call_was_lost_or_unread_is_deferred(
+    planes: _Planes, reply: str | None, why: str
+) -> None:
+    """Fails when a lost call or an unreadable reply reads as no match: the candidate
+    would be written with no comparison, and no later mining would compare it."""
+    planes.add("decision:other", said=1)
+    planes.replies = [reply]
+    got = await placing.scope_match(planes.ctx(), _key(), _inp(), _quotes(5), ["payments"])
+    assert got == why and len(planes.calls) == 1
+    assert planes.mined == [] and planes.writes == []
+
+
+async def test_a_scope_comparison_with_a_scope_that_could_not_be_searched_is_deferred(
+    planes: _Planes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a link scope that could not be searched is left out: its decision could
+    be the one the candidate states, and the comparison would never be made again."""
+    from server.memory.app import search
+
+    planes.add("decision:other", said=1)
+    searched = search.handle_memory_search
+
+    async def memory_search(inp: Any) -> Any:
+        if inp.namespace == "billing":
+            raise RuntimeError("store down")
+        return await searched(inp)
+
+    monkeypatch.setattr(search, "handle_memory_search", memory_search)
+    got = await placing.scope_match(
+        planes.ctx(), _key(), _inp(), _quotes(5), ["payments", "billing"]
+    )
+    assert got == placing._UNSEARCHED and planes.calls == []

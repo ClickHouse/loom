@@ -1374,7 +1374,10 @@ the decision's next lineage event, which sends the whole set again.
   a source but that runs no `decided_in` from it yet (`decision_lineage_links.unlinked`:
   one keyed read of the decisions' held versions and one links read per source, before
   the run's writes): a decision mined before its links were kept, once its document is
-  mined again, or one whose scope link was not sent. The sets go eight at a time.
+  mined again, or one whose scope link was not sent. A run that cannot read which
+  decisions those are sends the set of none it finds unchanged, as that would clear the
+  mark of one still to compare, and, when it has link scopes, is refused, so a mining of
+  the same revision reads them again. The sets go eight at a time.
 - **The cascade** sends the set after it retires, keeps, revives, releases or drops a
   decision. When a privacy removal reached the decision (by the verdict's cause, an edge's
   own cause or its document's removal), the erase comes first: under the decision's
@@ -1410,20 +1413,29 @@ for their own namespace and is stored without a check against the admin's reach,
 mining has no asker whose reach could bound it, so a namespace is a link scope only when
 the admins of both namespaces chose each other: naming another namespace alone brings
 none of its decisions into a mining and writes no link into it. The link scopes are read
-once a run, before its writes; when they cannot be read, the run links nothing. A
-candidate the extractor writes as a new decision, or one it finds unchanged that runs no
-`decided_in` from the document yet, is compared, in one more placement call, with the
-extractor's namespace-scope decisions of those namespaces closest by meaning to it (at
-most five in all, a decision a person marked wrong left out; the namespaces searched four
-at a time). On a `same` or `changes` verdict the candidate stays its own decision, with
-its own source alone, and the one of the two said later (the candidate on a tie) owns a
-`restates` or `revises` link to the other (`decision_lineage_write.scope_match`). The
-search in the other namespace keeps none of the candidate's words in its trace, and the
-link is sent with the owner's whole set once the candidate is written. A scope link that
-is not sent is a refused write of the run, and the candidate's own set is not sent
-either: the source's sync mines the document again, and that run finds the decision with
-no `decided_in` from it and compares it again. A link counts one `loom.decision.lineage`
-with outcome `linked` once it is in the set sent.
+once a run, before its writes. A candidate the extractor writes as a new decision, or one
+of the document's decisions that runs no `decided_in` from it yet, is compared, in one
+more placement call, with the extractor's namespace-scope decisions of those namespaces
+closest by meaning to it (at most five in all, a decision a person marked wrong left out;
+the namespaces searched four at a time): a candidate as it is written, said when its
+quotes were, and a decision compared again as its active version stands, said when that
+version was. On a `same` or `changes` verdict the candidate stays its own decision, with
+its own source alone, and the one of the two whose current version was said later (the
+candidate on a tie) owns a `restates` or `revises` link to the other
+(`decision_lineage_write.scope_match`). The search in the other namespace keeps none of
+the candidate's words in its trace, and the link is sent with the owner's whole set once
+the candidate is written. A comparison that could not be made (the link scopes unread, a
+namespace that could not be searched, a lost model call or an unreadable reply) is
+deferred as a placement is: a new decision is left unwritten and a decision compared
+again keeps its set back, and the run is refused, so a mining of the same revision
+compares it. A scope link that is not sent is a refused write of the run, and the
+candidate's own set is not sent either: the source's sync mines the document again, and
+that run finds the decision with no `decided_in` from it and compares it again. That mark
+holds only until a set holding the document's `decided_in` is sent: another document's
+mining that restates the decision or places a version onto it, or a cascade act on it,
+before the document is mined again sends one, and the decision is then not compared
+again. A link counts one `loom.decision.lineage` with outcome `linked` once it is in the
+set sent.
 
 **Who reads them.** A links read (`knowledge.get` with `links`) serves a decision end
 only where the reader reads the decision: in a namespace of the reader's own whose rows

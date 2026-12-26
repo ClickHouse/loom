@@ -26,10 +26,12 @@ import contextlib
 import logging
 from collections.abc import AsyncIterator, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Final
 
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads
+from server.core.datetimes import as_aware_utc
 from server.core.errors import OverloadedError
 from server.knowledge.domain.addresses import decision_address, parse_decision_address
 from server.knowledge.domain.item_links import LINEAGE_ASSERTER, ItemRef, LineageLink, Writer
@@ -280,12 +282,15 @@ async def link_scope(org: str, namespace: str, memory_key: str, link: ScopeLink)
     return True
 
 
-async def unlinked(org: str, namespace: str, edges: Mapping[str, LineageEdge]) -> set[str]:
+async def unlinked(
+    org: str, namespace: str, edges: Mapping[str, LineageEdge]
+) -> dict[str, datetime]:
     """The keys of `edges` (key -> the decision's edge from one source) whose source
     lineage keeps (`lineage_links.keeps`, as `link_set` does) and runs no `decided_in`
-    link to the decision yet: no set holding it was ever sent. One keyed read of the
-    decisions' held versions, then one keyed read per source of the links its decisions
-    in `namespace` own."""
+    link to the decision yet, as no set holding it was ever sent, each with when the
+    decision's current version was said (its ingest time when it stores none): its active
+    version, else the newest held. One keyed read of the decisions' held versions, then
+    one keyed read per source of the links its decisions in `namespace` own."""
     from server.knowledge.app.item_links_read import owned_ends
 
     linkable = {
@@ -295,16 +300,19 @@ async def unlinked(org: str, namespace: str, edges: Mapping[str, LineageEdge]) -
         and (address := lineage_links.source_address(edge)) is not None
     }
     if not linkable:
-        return set()
+        return {}
     held = await decision_current.held_versions_by_key(org, namespace, list(linkable))
     by_source: dict[str, set[str]] = {}
+    said: dict[str, datetime] = {}
     for memory_key, (edge, address) in linkable.items():
         versions = held.get(memory_key, [])
-        ids = [r.record_id for r in versions]
-        if lineage_links.keeps(edge, ids, active_id=_active_id(versions)):
+        active_id = _active_id(versions)
+        if lineage_links.keeps(edge, [r.record_id for r in versions], active_id=active_id):
             by_source.setdefault(address, set()).add(memory_key)
+            current = next((r for r in versions if r.record_id == active_id), versions[-1])
+            said[memory_key] = as_aware_utc(current.valid_at or current.created_at)
     if not by_source:
-        return set()
+        return {}
     with decision_reads():
         got = await asyncio.gather(
             *(
@@ -319,7 +327,7 @@ async def unlinked(org: str, namespace: str, edges: Mapping[str, LineageEdge]) -
                 for address in by_source
             )
         )
-    out: set[str] = set()
+    out: dict[str, datetime] = {}
     for (address, keys), ends in zip(by_source.items(), got, strict=True):
         linked = {
             ref.memory_key
@@ -327,7 +335,7 @@ async def unlinked(org: str, namespace: str, edges: Mapping[str, LineageEdge]) -
             if (ref := parse_decision_address(end.owner_uri)) is not None
             and ref.namespace == namespace
         }
-        out |= keys - linked
+        out.update((k, said[k]) for k in keys - linked)
     return out
 
 

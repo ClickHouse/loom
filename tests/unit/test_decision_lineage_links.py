@@ -508,8 +508,23 @@ async def test_unlinked_names_the_decisions_no_set_holding_the_sources_link_was_
         (canonical(source), decision_address("team", first)),
         (canonical(source), decision_address("payments", second)),  # another scope's
     ]
-    assert await app.unlinked("acme", "team", edges) == {second, third}
-    assert await app.unlinked("acme", "team", {}) == set()
+    assert await app.unlinked("acme", "team", edges) == {second: _at(1), third: _at(1)}
+    assert await app.unlinked("acme", "team", {}) == {}
+
+
+async def test_unlinked_names_when_each_decisions_current_version_was_said(
+    lineage: _Lineage,
+) -> None:
+    """Fails when a decision compared again is given another version's said time than its
+    active one's, or none for a version that stores none (its ingest time then)."""
+    lineage.held = [
+        KindRecord(KEY, EXTRACTOR, "v1", "{}", _at(1), status="superseded", valid_at=_at(1)),
+        KindRecord(KEY, EXTRACTOR, "v2", "{}", _at(6), valid_at=_at(5)),
+    ]
+    edges = {KEY: _edge("docs/standup.md", record_ids=("v1",))}
+    assert await app.unlinked("acme", "team", edges) == {KEY: _at(5)}
+    lineage.held = [KindRecord(KEY, EXTRACTOR, "v1", "{}", _at(2))]
+    assert await app.unlinked("acme", "team", edges) == {KEY: _at(2)}
 
 
 # --- the cascade's sends ----------------------------------------------------------------
@@ -663,7 +678,9 @@ def test_a_run_sends_the_set_of_each_decision_whose_lineage_it_changed() -> None
     """Fails when a decision the run wrote, revised, restated, placed a version onto or
     dropped a row or source of sends no set, when one it found unchanged and linked
     sends its set again on every mining, or when one found unchanged that no set holding
-    this document's link was sent for does not."""
+    this document's link was sent for does not; or when one whose comparison with the
+    link scopes was deferred, or one found unchanged by a run that could not read which
+    are linked, sends a set that would clear its mark."""
     report = _report(
         *((f"k-{a}", a) for a in ("written", "revised", "restated", "version", "history")),
         ("k-proposal", "proposal"),
@@ -676,13 +693,15 @@ def test_a_run_sends_the_set_of_each_decision_whose_lineage_it_changed() -> None
     report.replaced = ["k-old -> k-written"]
     state = de._Kept(max_per_section=3)
     state.edges = {k: _edge("docs/standup.md") for k in ("k-linked", "k-unlinked")}
-    state.unlinked = {"k-unlinked"}
+    state.unlinked = {"k-unlinked": T0}
 
     changed = {"k-written", "k-revised", "k-restated", "k-version", "k-history"}
     dropped = {"k-retired", "k-source", "k-old"}
     assert de._linked_keys(report, state) == changed | dropped | {"k-unlinked", "k-new-edge"}
-    state.unlinked = None  # unread: every decision found unchanged sends its set
-    assert "k-linked" in de._linked_keys(report, state)
+    state.undecided = {"k-unlinked", "k-revised"}
+    assert not {"k-unlinked", "k-revised"} & de._linked_keys(report, state)
+    state.undecided, state.unlinked = set(), None
+    assert de._linked_keys(report, state) == changed | dropped | {"k-new-edge"}
 
 
 class _Sends:
@@ -710,7 +729,7 @@ def _scoped_state() -> de._Kept:
     """A run that sends links, with a scope match for a candidate that owns its link, one
     whose match in another scope owns it, and one the run placed onto a decision."""
     state = de._Kept(max_per_section=3)
-    state.links, state.unlinked = True, set()
+    state.links, state.unlinked = True, {}
     later = ScopeLink("restates", decision_address("team", "k-later"))
     state.scope_links = {
         "k-own": placing.ScopeMatch("team", "k-own", ScopeLink("restates", OTHER)),
