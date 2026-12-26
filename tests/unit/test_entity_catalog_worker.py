@@ -195,6 +195,40 @@ async def test_a_commit_applies_only_the_partitions_the_guard_accepts(
     assert (state.held["2"].proposed, state.partitions["2"].baseline) == (1, 10)
 
 
+async def test_a_commit_confirms_a_hold_after_the_setting_s_count_of_agreeing_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a commit takes the count of agreeing runs that confirms a hold from
+    anywhere but `knowledge_entity_catalog_auto_confirm_runs`: at 0 an agreeing run is
+    counted and confirms nothing; at 2 the second one applies the held partition."""
+    states = States(monkeypatch)
+    calls = _put(monkeypatch)
+    decl = DECL.model_copy(update={"partition_column": "tier"})
+    ref = CatalogueRef("acme", "eng", "inventory", "d1", decl)
+    key = ("acme", "eng", "inventory:services")
+    accepted = iso_utc_ms(NOW - timedelta(hours=1))
+    states.rows[key] = CatalogState(
+        state="held",
+        rows=11,
+        partitions={
+            "1": ec.PartitionState(rows=1, baseline=1, accepted_at=accepted),
+            "2": ec.PartitionState(rows=10, baseline=10, accepted_at=accepted),
+        },
+        held={"2": ec.HeldPartition(proposed=1, first_held_at=accepted)},
+    )
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_partition_keep_ratio", 0.5)
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_auto_confirm_runs", 0)
+    projected = await app.project(ref, SERVICE, COLUMNS, ROWS)
+    state = await app.apply_run(ref, projected)
+    assert calls[-1]["partitions"] == {"1"}
+    assert (state.state, state.held["2"].agreeing_runs) == ("held", 1)
+    monkeypatch.setattr(settings, "knowledge_entity_catalog_auto_confirm_runs", 2)
+    state = await app.apply_run(ref, projected)
+    assert calls[-1]["partitions"] == {"1", "2"}
+    assert (state.state, state.held, state.partitions["2"].baseline) == ("fresh", {}, 1)
+    assert [(c.partition, c.by, c.proposed) for c in state.confirmations] == [("2", "auto", 1)]
+
+
 async def test_a_confirmation_lets_the_next_commit_apply_the_held_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
