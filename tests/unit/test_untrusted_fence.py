@@ -2227,6 +2227,26 @@ def test_a_restored_version_s_lock_and_rejection_reasons_are_fenced_on_its_histo
 
 
 @pytest.mark.parametrize("source_class", ["imported", "external"])
+def test_a_copied_memory_s_entity_types_are_fenced_keys_included(source_class: str) -> None:
+    """`with_entity_types` answers the type of each entity a memory names, keyed by the
+    entity's name, which a copied memory's writer chose as it chose `entities`; a memory
+    written in Loom serves them as stored."""
+    from server.memory.api.models_crud import MemoryGetByIdOutput, MemoryGetOutput
+
+    for answer in (MemoryGetOutput, MemoryGetByIdOutput):
+        out = answer(found=True, source_class=source_class, entity_types={_SAID: "account"})
+        out._entity_types_read = True
+        fenced, _ = fence_untrusted(out.model_dump(mode="json"), NONCE)
+        assert fenced["entity_types"] == {
+            _fenced("entity_types", _SAID): _fenced("entity_types", "account")
+        }
+        ours = out.model_copy(update={"source_class": "asserted"})
+        ours._entity_types_read = True
+        served = ours.model_dump(mode="json")
+        assert fence_untrusted(served, NONCE) == (served, 0)
+
+
+@pytest.mark.parametrize("source_class", ["imported", "external"])
 def test_an_anonymized_copied_version_s_redaction_reason_is_fenced(source_class: str) -> None:
     """The expiry sweep's anonymize marker repeats the expiry reason the row's write gave
     (`expiry.plan`), which a copied write sends, so a copied version's redaction reason is

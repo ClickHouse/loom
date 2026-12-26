@@ -1978,6 +1978,11 @@ fn memory_bulk_set() {
         "memory.bulk_set:labels_applied"
     );
     assert_eq!(
+        encoded["types_resolved"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.bulk_set:types_resolved"
+    );
+    assert_eq!(
         encoded["stage_ms"],
         serde_json::from_str::<serde_json::Value>("{}").unwrap(),
         "memory.bulk_set:stage_ms"
@@ -2079,6 +2084,11 @@ fn memory_append_batch() {
         encoded["labels_applied"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.append_batch:labels_applied"
+    );
+    assert_eq!(
+        encoded["types_resolved"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.append_batch:types_resolved"
     );
     assert_eq!(
         encoded["stage_ms"],
@@ -2977,6 +2987,11 @@ fn memory_get_by_id() {
         encoded["use_guidance"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:use_guidance"
+    );
+    assert_eq!(
+        encoded["entity_types"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:entity_types"
     );
 }
 #[test]
@@ -11432,6 +11447,11 @@ fn erasure_status() {
         "erasure.status:decisions_outside_scope"
     );
     assert_eq!(
+        encoded["decisions_person_removed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "erasure.status:decisions_person_removed"
+    );
+    assert_eq!(
         encoded["found_after_preview"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "erasure.status:found_after_preview"
@@ -11829,6 +11849,11 @@ fn erasure_suppressions_remove() {
         serde_json::from_str("{\"removed\":false,\"returns\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["address"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "erasure.suppressions_remove:address"
+    );
 }
 #[test]
 fn cost_summary() {
@@ -12288,6 +12313,16 @@ fn assistant_ask() {
         "assistant.ask:history_used"
     );
     assert_eq!(
+        encoded["charts"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "assistant.ask:charts"
+    );
+    assert_eq!(
+        encoded["charts_dropped"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "assistant.ask:charts_dropped"
+    );
+    assert_eq!(
         encoded["completion"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "assistant.ask:completion"
@@ -12318,6 +12353,31 @@ fn assistant_feedback_submit() {
     let value: clickhouse_loom::AssistantFeedbackSubmitOutput = serde_json::from_str("{\"run_id\":\"sample\",\"label\":\"correct\",\"labeler_kind\":\"person\",\"recorded_at\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+}
+#[test]
+fn assistant_feedback_list() {
+    let value: clickhouse_loom::AssistantFeedbackListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AssistantFeedbackListOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "assistant.feedback.list:audience"
+    );
+    assert_eq!(
+        encoded["items"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "assistant.feedback.list:items"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "assistant.feedback.list:next_cursor"
+    );
 }
 #[test]
 fn decision_record() {
@@ -15919,6 +15979,41 @@ fn delegation_list() {
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
     assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "delegation.list:coverage"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "delegation.list:applied"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "delegation.list:truncated"
+    );
+    assert_eq!(
+        encoded["cut"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "delegation.list:cut"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "delegation.list:ignored_args"
+    );
+    assert_eq!(
+        encoded["namespaces_unread_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "delegation.list:namespaces_unread_count"
+    );
+    assert_eq!(
+        encoded["set_changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "delegation.list:set_changed"
+    );
+    assert_eq!(
         encoded["next_cursor"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "delegation.list:next_cursor"
@@ -15999,6 +16094,41 @@ fn identity_members_in() {
         serde_json::from_str("{\"all_members\":false,\"unresolved\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["coverage"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "identity.members_in:coverage"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "identity.members_in:applied"
+    );
+    assert_eq!(
+        encoded["truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "identity.members_in:truncated"
+    );
+    assert_eq!(
+        encoded["cut"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "identity.members_in:cut"
+    );
+    assert_eq!(
+        encoded["ignored_args"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "identity.members_in:ignored_args"
+    );
+    assert_eq!(
+        encoded["namespaces_unread_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "identity.members_in:namespaces_unread_count"
+    );
+    assert_eq!(
+        encoded["set_changed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "identity.members_in:set_changed"
+    );
 }
 #[test]
 fn facts_list() {

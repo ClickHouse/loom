@@ -16,3 +16,5 @@ bench/issue_fix_timeline/preregistration-errata.txt -text
 bench/issue_fix_timeline/tasks.json -text
 bench/issue_fix_timeline/read.py -text
 bench/results/issue_fix_timeline.txt -text
+# A meeting product's export is kept with its own line ends, CRLF included.
+tests/fixtures/transcripts/teams-recording.vtt -text

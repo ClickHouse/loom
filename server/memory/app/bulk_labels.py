@@ -173,6 +173,12 @@ async def write_labelled(
             input.entries[i], _label(found[i]), done[i], listed, skipped=skipped
         )
     _merge_lists(out, listed, keys)
+    if any(e.entity_types is not None for e in input.entries):
+        # The pairs that resolved for each entry written alone; none for one stored apart,
+        # which states no fact in the target.
+        answers = (done[i] for i in bodies)
+        typed = sum(a._types_resolved for a in answers if isinstance(a, MemorySetOutput))
+        out.types_resolved = (out.types_resolved or 0) + typed
     out.written = [r for r in results if r is not None]
     out.labels_applied = sum(
         e.labels is not None and isinstance(f, LabelSet)
@@ -348,6 +354,7 @@ def _answer_alone(
         memory_id=memory_id,
         conflict_verdict=done.conflict_verdict,
         peers=done.peers,
+        ontology_notes=done.ontology_notes,
         next=" ".join(n for n in (done.next, note) if n),
         **labels.reply_fields(done._label or label, stored=not done.noop),
     )

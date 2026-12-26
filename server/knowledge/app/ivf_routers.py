@@ -114,17 +114,27 @@ async def _cached_load(key: Key) -> ivf.Centroids | None:
 
 async def load_generation(org: str, namespace: str, model: str, value: str) -> ivf.Centroids | None:
     """The centroids of the generation the `generation` row's `value` names, read now,
-    with the band, fresh tier, probes and multiplier the row recorded while it holds that
-    value; with the settings' once it holds another (`centroids_of` of no detail). None
-    when the table holds none of `model`. A generation that is gone was replaced, by an
-    erasure's re-centre or a split, after the org's cached state was read: the generation
-    the row names now is loaded in its place, with the row's detail."""
+    with the fresh tier, probes and multiplier the row recorded while it holds that
+    value; with the settings' once it holds another (`centroids_of` of no detail). The
+    band is the namespace's whichever generation is loaded, from its `table/documents`
+    row, so a writer files its rows in the band's partitions. None when the table holds
+    none of `model`. A generation that is gone was replaced, by an erasure's re-centre
+    or a split, after the org's cached state was read: the generation the row names now
+    is loaded in its place, with the row's detail."""
     generation = methods.generation_of(value)
-    rows = await index_state.read_slots(
-        DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org, namespace=namespace
-    )
-    now = str(rows[0]["value"]) if rows else ""
-    named = dict(rows[0]["detail"]) if rows else {}
+    rows = {
+        str(r["slot"]): r
+        for r in await index_state.read_slots(
+            DOCUMENT_INDEX,
+            [methods.GENERATION_SLOT, methods.TABLE_SLOT],
+            org=org,
+            namespace=namespace,
+        )
+    }
+    row = rows.get(methods.GENERATION_SLOT) or {}
+    now = str(row.get("value") or "")
+    named = dict(row.get("detail") or {})
+    table = rows.get(methods.TABLE_SLOT)
     held = await vector_centroids.read_generation(
         org, namespace, "documents", "", model=model, generation=generation
     )
@@ -138,7 +148,10 @@ async def load_generation(org: str, namespace: str, model: str, value: str) -> i
         )
         if held is None:
             return None
-    return centroids_of(held, generation, named if now == value else {})
+    detail = named if now == value else {}
+    if table is not None:
+        detail = {**detail, "band": table["detail"].get("band") or 0}
+    return centroids_of(held, generation, detail)
 
 
 def centroids_of(

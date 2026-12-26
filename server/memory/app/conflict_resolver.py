@@ -384,10 +384,10 @@ def _queue_key(org: str, row: Any) -> dict[str, Any]:
 
 async def _unlink(org: str, row: Any, *other_ids: str) -> bool:
     """Remove `other_ids` from `row`'s flags; a row left with none is active again."""
-    from server.memory.app.conflicts import judged_write
+    from server.memory.app.conflicts import holds_content, judged_write
 
     sha = str(row.content_sha256 or "")
-    changed, version = judged_write(sha)
+    _, version = judged_write(sha)
     gone = set(other_ids)
 
     def update(r: Any) -> dict[str, Any]:
@@ -398,10 +398,11 @@ async def _unlink(org: str, row: Any, *other_ids: str) -> bool:
         return cols
 
     def skip(r: Any) -> bool:
+        # A clear reads no text: the flags of a row redacted since go too.
         return (
             r.pinned
             or not gone & {str(x) for x in r.conflict_with}
-            or (changed is not None and changed(r))
+            or bool(sha and not holds_content(r, sha))
         )
 
     written: list[dict[str, Any]] = []

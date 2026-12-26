@@ -138,11 +138,19 @@ func (c *clientTransport) sendAuthenticated(
 			}
 			failure := errorFromResponse(op, resp.StatusCode, raw, *requestID, resp.Header.Get("Retry-After"))
 			failure.authTerminal, failure.Retryable, failure.cause = true, false, readErr
-			if attempts.resent || readErr != nil || !isCodedAuthRefusal(raw) {
+			if attempts.resent || readErr != nil || !isCodedAuthRefusal(raw) || failure.Class == ClassDelegationRequired {
 				return nil, failure
 			}
 		} else {
+			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, credentialResponseLimit))
 			_ = resp.Body.Close()
+			// A consent only the person gives: no fresh token passes it.
+			if readErr == nil && delegationRequired(raw) {
+				if refused := c.observe(op, raw, readErr, resp.StatusCode); refused != nil {
+					return nil, refused
+				}
+				return nil, errorFromResponse(op, resp.StatusCode, raw, *requestID, resp.Header.Get("Retry-After"))
+			}
 		}
 		attempts.refused = strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")
 		// Keep the original body and key; only a direct 401 proves refusal.
@@ -162,6 +170,17 @@ func (c *clientTransport) sendAuthenticated(
 		next.Header.Set("Authorization", "Bearer "+token)
 		req = next
 	}
+}
+
+// delegationRequired reports whether a 401's body refuses for a consent only the person
+// can give (ClassDelegationRequired, as errorFromResponse classes it), which a renewed
+// token cannot pass.
+func delegationRequired(raw []byte) bool {
+	var refusal struct {
+		Detail errorDetail `json:"detail"`
+	}
+	return json.Unmarshal(raw, &refusal) == nil &&
+		reasonClass(refusal.Detail.Reason, refusal.Detail.Code) == ClassDelegationRequired
 }
 
 // Only the server's coded refusal proves that it did not open the answer.

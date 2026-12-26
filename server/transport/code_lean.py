@@ -15,8 +15,8 @@ every correctness signal — `epistemic`, `causes`, `abstain`,
 `trace_run_id` stays: the plugin's capture hook labels outcomes with it.
 HTTP and SDK shapes are unchanged; `explain=true` skips all trimming.
 
-A `code.search` answer lists places unless the call asks for source with
-`bodies: "auto"` or `"preview"` (`_search_places`). An agent pays for a search reply on
+A `code.search` answer lists places unless the call selects source, paths or a preview with
+`bodies: "auto"`, `"paths"` or `"preview"` (`_search_places`). An agent pays for a search reply on
 every later request of its session, and whole bodies of five results are
 mostly source it does not read: a place says where to read and why.
 """
@@ -717,7 +717,7 @@ def _top_source(rows: list[dict[str, Any]]) -> bool:
 
 def search_as_places(arguments: dict[str, Any] | None) -> bool:
     """A search reply lists places unless the call asks for source."""
-    return (arguments or {}).get("bodies") not in ("auto", "preview")
+    return (arguments or {}).get("bodies") not in ("auto", "preview", "paths")
 
 
 def _places_budget(arguments: dict[str, Any]) -> int:
@@ -789,12 +789,41 @@ def _search_places(out: dict[str, Any], served: Any, arguments: dict[str, Any]) 
             request_work.note_reply_carried("code.search", carried)
     if not paging:
         out.pop("next_cursor", None)
+    _search_summary(out)
+
+
+def _search_summary(out: dict[str, Any]) -> None:
     as_of = out.get("as_of")
-    if isinstance(as_of, dict) and as_of.get("commit") and as_of.keys() <= _FRESH_AS_OF:
+    if (
+        isinstance(as_of, dict)
+        and as_of.get("status") == "fresh"
+        and as_of.get("commit")
+        and as_of.keys() <= _FRESH_AS_OF
+    ):
         out["as_of"] = {"commit": as_of["commit"]}
     for key in ("abstain", "matched_files"):
         if not out.get(key):
             out.pop(key, None)
+
+
+def _search_preview(out: dict[str, Any]) -> None:
+    # The op priced these numbered lines. Matching them again loses indentation.
+    keys = ("path", "start_line", "end_line", "body", "elided", "next")
+    rows = [{k: row[k] for k in keys if row.get(k)} for row in out.get("results", [])]
+    out["results"] = rows
+    _search_summary(out)
+    # Unchanged files can have different indexed commits even on a fresh index.
+    if len(rows) < 2:
+        return
+    hint = rows[0].get("next")
+    if (
+        isinstance(hint, str)
+        and re.fullmatch(r"code\.read expected_commit=[a-f0-9]{40}", hint)
+        and all(row.get("body") and row.get("next") == hint for row in rows)
+    ):
+        out["defaults"] = {"next": hint}
+        for row in rows:
+            del row["next"]
 
 
 def _lean_symbol(out: dict[str, Any]) -> None:
@@ -1001,12 +1030,12 @@ def lean_code(
         )
         if note:
             out["search_note"] = note
+        if (arguments or {}).get("bodies") == "paths":
+            out["results"] = [{"path": row["path"]} for row in out.get("results", [])]
+            _search_summary(out)
+            return out
         if (arguments or {}).get("bodies") == "preview":
-            # The op priced these numbered lines. Matching them again loses indentation.
-            keys = ("path", "start_line", "end_line", "body", "elided", "next")
-            out["results"] = [
-                {k: row[k] for k in keys if row.get(k)} for row in out.get("results", [])
-            ]
+            _search_preview(out)
             return out
         if search_as_places(arguments):
             _search_places(out, payload.get("results"), arguments or {})

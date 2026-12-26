@@ -16,6 +16,7 @@ import {
   repositoryLine,
   sourceAddBody,
   sourceFormProblems,
+  sourceFormTouched,
   sourceItemText,
   unattestedRepositories,
 } from "./knowledgeSources";
@@ -65,6 +66,14 @@ describe("a GitHub add's body", () => {
       "Installation ID: the number in the installation's settings address.",
       "Paste the App's private key.",
     ]);
+  });
+
+  it("shows the problems of a form that holds only an ignore list", () => {
+    const form = { ...emptySourceForm(), kind: "github" as const };
+    expect(sourceFormTouched(form)).toBe(false);
+    for (const list of ["ignoreLabels", "ignoreIssueAuthors", "ignoreCommentAuthors"] as const) {
+      expect(sourceFormTouched({ ...form, [list]: "wontfix" })).toBe(true);
+    }
   });
 
   it("sends each repository with the ignore lists, and the key with its line breaks", () => {

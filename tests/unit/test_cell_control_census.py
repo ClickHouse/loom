@@ -305,6 +305,14 @@ GENERIC_SQL_EXCLUSIONS = {
         ("sql", "INSERT INTO", "{t}"): 5,
         ("write_layered_sql", "INSERT INTO", "{t}"): 1,
     },
+    # A vector index build's fill of an index table or its staging table, the graph
+    # mutation of a staging partition and the swap of its parts into the index table.
+    "server/core/vectors/index/staging.py": {
+        ("materialize_sql", "ALTER TABLE", "{spec.staging_table}"): 1,
+        ("replace_sql", "ALTER TABLE", "{spec.index_table}"): 1,
+    },
+    "server/knowledge/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
+    "server/memory/store/vector_index.py": {("_fill", "INSERT INTO", "{table}"): 1},
     # The unconfirmed markers of a clear or a direct write, and the confirm's delete.
     "server/core/unconfirmed.py": {("", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/pg_memory.py": {
@@ -324,8 +332,9 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_drop_older", "DELETE FROM", "{TABLE}"): 1,
         ("copy_step.clear", "DELETE FROM", "{TABLE}"): 1,
     },
-    # The boot's seal of the rows stored plain, over the tables whose writers seal.
-    "server/core/content_keys.py": {("_update", "UPDATE", "loom.{table}"): 1},
+    # The boot's seal of the rows stored plain, over the tables whose writers seal, and a
+    # knowledge key rotation's seal again of a source's deliveries and published copies.
+    "server/core/content_keys.py": {("update_rows", "UPDATE", "loom.{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
     "server/insights/store/provider_index.py": {("truncate", "TRUNCATE TABLE", "loom.{table}"): 1},
     "server/core/schema/table_rebuild.py": {
@@ -374,9 +383,11 @@ GENERIC_SQL_EXCLUSIONS = {
     # share.
     "server/core/patch_parts.py": {("fold", "ALTER TABLE", "{table}"): 1},
     # A native backup's restore into a fresh database: each table of a group emptied of
-    # what the restore's own migrate wrote into it, and each table the retention settings
+    # what the restore's own migrate wrote into it, each table the retention settings
     # manage given the TTL it carried in the backup, read from a copy of its definition
-    # there that the restore created and drops.
+    # there that the restore created, and each copy dropped. A table kept without the
+    # block-number columns is first exchanged for its copy, so the drop of that copy's
+    # name removes the table the restore's own migrate created.
     "server/core/backup_groups.py": {("truncate_statement", "TRUNCATE TABLE", "{table}"): 1},
     "server/cli/backup.py": {
         ("_take_backup_definitions", "ALTER TABLE", "{table}"): 1,

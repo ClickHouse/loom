@@ -38,8 +38,6 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     """The real operations over HTTP and MCP, the admin routes and the sign-in pages, on a
     server that requires a token, signs people in with a password, has delegation on and
     applies default labels; every replica runs this build."""
-    from fastapi import FastAPI
-
     from server.auth import machines, namespace_labels, oauth, revocation
     from server.auth.context import set_current_auth
     from server.core import label_scope
@@ -48,6 +46,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     from server.settings import settings
     from server.transport import http as http_transport
     from server.transport import mcp as mcp_transport
+    from server.transport.request_scope import HTTPApplication
 
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
@@ -66,7 +65,7 @@ async def served(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, ht
     set_query_tag("test.working_namespace")
     async with _in_process.stores() as ch:
         await revocation.refresh()
-        app = FastAPI()
+        app = HTTPApplication()
         http_transport.attach(app)
         mcp_transport.attach(app)
         app.include_router(admin_router)

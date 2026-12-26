@@ -32,6 +32,7 @@ from loom_chat_app.adapters.slack import blocks, scopes, text
 from loom_chat_app.adapters.slack.calls import PlatformError, WebApi
 from loom_chat_app.adapters.slack.events import NAME, SocketEvents
 from loom_chat_app.renderer import ir
+from loom_chat_app.renderer.split import Limits
 from loom_chat_app.ttl_cache import TtlCache
 
 PERSON_TTL_S: Final = 600.0
@@ -129,6 +130,8 @@ class SlackAdapter:
     GONE: ClassVar[frozenset[str]] = frozenset(
         {"channel_not_found", "not_in_channel", "is_archived"}
     )
+
+    limits: ClassVar[Limits] = blocks.LIMITS
 
     def __init__(self, web: WebApi) -> None:
         self._web = web
@@ -338,6 +341,9 @@ class SlackAdapter:
 
     def render(self, doc: ir.Document) -> ir.Payload:
         return blocks.render(doc)
+
+    async def plain_mentions(self, message: str) -> str:
+        return await text.mentions(message, await self._text_names())
 
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]

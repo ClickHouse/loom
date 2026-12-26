@@ -18,13 +18,22 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import (
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Collection,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from datetime import datetime
 from typing import Any, NamedTuple
 from uuid import UUID
 
 from server.core import governance_journal, jobs, label_scope, pg
 from server.core.datetimes import as_aware_utc, naive_utc_now_seconds, to_naive_utc
+from server.memory.domain.decision_schema import REF_FIELDS
 from server.memory.domain.record_kinds import KINDS, NON_DECISION_KINDS
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.store.rows import next_version
@@ -621,6 +630,55 @@ WHERE m.org = $1 AND m.namespace = $2 AND m.memory_id = ANY($3::uuid[])
 GROUP BY m.memory_id"""
 
 
+def _held_half(half: str, side: str) -> str:
+    """SQL: the conflict half `half` of a job's entry is one of an owner or decision maker
+    ref ($5) whose `side` value holds one of the person keys $6, as
+    `record_rewrites.conflict_holds` selects a row. A record write stores the value as the
+    JSON of the record's ref, its JSON text. Each parse runs once the one before it is
+    known to succeed, so a value of any other form, or a ref `jsonb` cannot hold (a name
+    with a NUL), holds none and raises nothing: the census still counts the row the
+    ClickHouse delete removed if a resend brings it back, and the next run deletes it."""
+    text = f"({half}->>'{side}_value')"
+    ref = f"({text}::jsonb #>> '{{}}')"
+    keys = f"({ref}::jsonb -> 'keys')"
+    return (
+        f"coalesce({half}->>'field_name' = ANY($5::text[]) AND CASE"
+        f" WHEN pg_input_is_valid({text}, 'jsonb') THEN CASE"
+        f" WHEN pg_input_is_valid({ref}, 'jsonb')"
+        f" THEN jsonb_typeof({keys}) = 'array' AND {keys} ?| $6::text[] END END, false)"
+    )
+
+
+# The open record jobs carrying record $3 of namespace $2, which the entry rewrite before it
+# in the transaction locked: out of the record's entry, the conflict halves of an owner or
+# decision maker ref whose value, the record's, holds one of the person keys (`_held_half`):
+# those it holds as the incoming record (`conflicts`, with their classes beside, one a row
+# in its order) and as the prior one (`priors`), so no resend inserts them.
+_DROP_HELD_CONFLICTS = f"""
+UPDATE loom.jobs j SET payload = jsonb_set(j.payload, e.path, e.entry || jsonb_build_object(
+    'conflicts', (SELECT coalesce(jsonb_agg(c.v ORDER BY c.n), '[]'::jsonb)
+        FROM jsonb_array_elements(coalesce(e.entry->'conflicts', '[]'::jsonb))
+            WITH ORDINALITY AS c(v, n)
+        WHERE NOT {_held_half("c.v", "incoming")}),
+    'conflict_classes', (SELECT coalesce(jsonb_agg(k.v ORDER BY k.n), '[]'::jsonb)
+        FROM jsonb_array_elements(coalesce(e.entry->'conflict_classes', '[]'::jsonb))
+            WITH ORDINALITY AS k(v, n)
+        WHERE NOT {_held_half("(e.entry->'conflicts'->(k.n::int - 1))", "incoming")}),
+    'priors', (SELECT coalesce(jsonb_agg(p.v ORDER BY p.n), '[]'::jsonb)
+        FROM jsonb_array_elements(coalesce(e.entry->'priors', '[]'::jsonb))
+            WITH ORDINALITY AS p(v, n)
+        WHERE NOT {_held_half("p.v", "prior")})))
+FROM (
+    SELECT m.job_id, ARRAY['memories', m.namespace, m.user_id, m.memory_id::text] AS path,
+        o.payload #> ARRAY['memories', m.namespace, m.user_id, m.memory_id::text] AS entry
+    FROM loom.job_memories m
+    JOIN loom.jobs o ON o.org = m.org AND o.id = m.job_id
+    WHERE m.org = $1 AND m.namespace = $2 AND m.memory_id = $3::uuid
+      AND o.kind = $4 AND o.state IN ('ready', 'running')
+) e
+WHERE j.org = $1 AND j.id = e.job_id AND e.entry IS NOT NULL"""
+
+
 def _active(row: Mapping[str, Any]) -> bool:
     return row["status"] == "active" and row["tombstoned_at"] is None
 
@@ -664,13 +722,16 @@ async def restamp_heads(
     *,
     scrub: bool,
     whole: bool,
+    conflict_keys: Collection[str] | None = None,
 ) -> HeadRestamp:
     """A record rewrite's Postgres step, before its ClickHouse insert, in one transaction
     under the key's record lock: each head of the key is rewritten from `rows` (the new
     `memory_records` rows, `fields` by record id), kept, deleted or swapped for the row
     made active in its place (its writer's, for a schema of `PER_WRITER`), a row made active
     where the key holds no head becomes its head, and the open `record.publish` jobs
-    carrying a record take its new rows (with `scrub`, no conflicts).
+    carrying a record take its new rows (with `scrub`, no conflicts, or with
+    `conflict_keys` none of an owner or decision maker ref whose value holds one of these
+    person keys, as the erasure form deletes them).
 
     It leaves a record the authority holds at another version than `read_versions` says,
     and a row made active while its head is a record the call does not rewrite: a newer
@@ -707,6 +768,7 @@ async def restamp_heads(
             for row in active.values():
                 await _put_head(conn, row, fields.get(str(row["record_id"]), ()))
             leases: list[float] = []
+            whole_drop = scrub and conflict_keys is None
             for rid, row in sorted(kept.items()):
                 entry = encode_payload([row], fields.get(rid, ()))["memories"]
                 leases += await jobs.rewrite_memory(
@@ -716,8 +778,18 @@ async def restamp_heads(
                     namespace,
                     UUID(rid),
                     entry[namespace][str(row["user_id"])][rid],
-                    drop=("conflicts", "conflict_classes", "priors") if scrub else (),
+                    drop=("conflicts", "conflict_classes", "priors") if whole_drop else (),
                 )
+                if scrub and conflict_keys is not None:
+                    await conn.execute(
+                        _DROP_HELD_CONFLICTS,
+                        org,
+                        namespace,
+                        UUID(rid),
+                        KIND,
+                        list(REF_FIELDS),
+                        sorted(set(conflict_keys)),
+                    )
     return HeadRestamp(frozenset(left), leases)
 
 

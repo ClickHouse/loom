@@ -3,25 +3,239 @@
 #   id          ^[a-z][a-z0-9_]{0,47}$, unique
 #   trigger     when the app posts it
 #   visibility  thread | private | dm | owner
-#   template    one node per item: text (plain, never parsed), markdown or context (small print);
-#               an adapter shows no node whose text is empty
+#   template    one node per item: text (a paragraph) or context (small print), escaped so
+#               it writes no mention or link, though the platform may read style marks in it;
+#               a node whose text fills in empty is left out
 #   buttons     optional, after the nodes: each names its text, the action a click asks for,
 #               the value the click carries and optionally its style (danger); a button
 #               whose value fills in empty is left out
 #   words       optional fixed texts a var takes, by name
 #   example     a value for each {var} the template names, and no other key
+#   composed    true for the answer, which the composer builds from the answer and the
+#               texts of the entries marked "Part of an answer", with no template; its
+#               example is an answer and the one source its marker cites
 # {help} is inventory.help_text(ui.help_pointer) where the note names it, else "".
 - id: answer
-  trigger: A verified answer, once the stream completed with its citations and its completion
+  trigger: A verified answer with text, once the stream completed with its citations and its completion; one message per part of it, at most four
+  visibility: thread
+  composed: true
+  example:
+    answer: "Deploys freeze on Fridays [doc:calendar.md]."
+    marker: "[doc:calendar.md]"
+    title: "Release calendar"
+    link: "https://wiki.example.com/release-calendar"
+    date: "2026-03-02T09:30:00+00:00"
+- id: empty_answer
+  trigger: Loom completed the answer with nothing to show, such as no text or only markers it did not verify
   visibility: thread
   template:
-    - markdown: "{answer}"
-    - text: "{omitted}"
-    - context: "{sources}"
-  example:
-    answer: "Deploys freeze on Fridays [1]."
-    omitted: ""
-    sources: "[1] Release calendar (Mar 2026)"
+    - text: "The assistant returned no answer; try again in a minute. Request {request_id}."
+  example: { request_id: "chat-0123456789abcdef01234567" }
+- id: omitted
+  trigger: "Part of an answer: in place of the end of an answer longer than four messages, before its sources"
+  visibility: thread
+  template:
+    - text: "This answer is longer than chat allows; the last {chars} characters were left out."
+  example: { chars: "4,210" }
+- id: omitted_link
+  trigger: "Part of an answer: after the omitted line, the label of the link to the answer's run, when ui.dashboard_url is set"
+  visibility: thread
+  template:
+    - text: "Its sources and steps"
+- id: sources_heading
+  trigger: "Part of an answer: the heading of its numbered sources"
+  visibility: thread
+  template:
+    - context: "Sources"
+- id: source_doc
+  trigger: "Part of an answer: a cited document, linked to its own link or else its page in the dashboard's library; the month shows when its date reads"
+  visibility: thread
+  template:
+    - context: "[{n}] {title}{when}"
+  example: { n: "1", title: "Release calendar", when: " (Mar 2026)" }
+- id: source_doc_nolink
+  trigger: "Part of an answer: a cited document with no link of its own, when ui.dashboard_url is not set"
+  visibility: thread
+  template:
+    - context: "[{n}] {title}{when} (no link)"
+  example: { n: "1", title: "Release calendar", when: " (Mar 2026)" }
+- id: source_chat
+  trigger: "Part of an answer: a cited chat discussion, linked to it, with its day and the start of its text when they read"
+  visibility: thread
+  template:
+    - context: "[{n}] {channel}{when}{snippet}"
+  example: { n: "2", channel: "#design", when: ", 3 Mar 2026", snippet: ' — "The freeze moves to Thursday."' }
+- id: source_help
+  trigger: "Part of an answer: a cited page of Loom's documentation, linked under ui.docs_base_url"
+  visibility: thread
+  template:
+    - context: "[{n}] Loom docs: {ref}"
+  example: { n: "3", ref: "docs/guides/chat-app.md" }
+- id: source_memory
+  trigger: "Part of an answer: a cited memory, with its version when the citation names one"
+  visibility: thread
+  template:
+    - context: "[{n}] Memory {ref}{version}"
+  example: { n: "4", ref: "deploy-freeze", version: ", version 3" }
+- id: source_code
+  trigger: "Part of an answer: a cited line of code"
+  visibility: thread
+  template:
+    - context: "[{n}] {ref}{line}"
+  example: { n: "5", ref: "deploy/freeze.py", line: ":42" }
+- id: source_live
+  trigger: "Part of an answer: a cited live call, with when its source read the rows"
+  visibility: thread
+  template:
+    - context: "[{n}] {operation} on {source}{fetched}"
+  example: { n: "6", operation: "Open incidents", source: "tickets", fetched: ", fetched 09:30 UTC 3 Mar 2026" }
+- id: source_query_set
+  trigger: "Part of an answer: a statement the answer ran, one line per document set it read"
+  visibility: thread
+  template:
+    - context: '[{n}] Query over documents mentioning "{predicate}" ({documents} matched; run {run_id})'
+  example: { n: "7", predicate: "out of memory", documents: "12", run_id: "run-0123" }
+- id: source_query_set_named
+  trigger: "Part of an answer: a statement the answer ran, one line per document set it read that no text picks"
+  visibility: thread
+  template:
+    - context: "[{n}] Query over the documents of the set {name} ({documents} matched; run {run_id})"
+  example: { n: "7", name: "incidents", documents: "12", run_id: "run-0123" }
+- id: source_query_meta
+  trigger: "Part of an answer: a statement the answer ran over no document set"
+  visibility: thread
+  template:
+    - context: "[{n}] Query over the indexed documents' metadata (run {run_id})"
+  example: { n: "7", run_id: "run-0123" }
+- id: source_other
+  trigger: "Part of an answer: a cited source of a kind the app has no form for"
+  visibility: thread
+  template:
+    - context: "[{n}] {text}"
+  example: { n: "8", text: "[report:q3]" }
+- id: statement_set
+  trigger: "Part of an answer: a statement the answer ran over document sets, in place of its text unless ui.show_statements"
+  visibility: thread
+  template:
+    - text: "Counted {sets} [{n}]"
+  words:
+    joiner: " and "
+  example: { sets: 'documents mentioning "out of memory"', n: "7" }
+- id: statement_set_part
+  trigger: "Part of an answer: one document set a statement read, by the text its documents hold"
+  visibility: thread
+  template:
+    - text: 'documents mentioning "{predicate}"'
+  example: { predicate: "out of memory" }
+- id: statement_set_part_named
+  trigger: "Part of an answer: one document set a statement read, by name when no text picks its documents"
+  visibility: thread
+  template:
+    - text: "documents of the set {name}"
+  example: { name: "incidents" }
+- id: statement_meta
+  trigger: "Part of an answer: a statement the answer ran over no document set, in place of its text unless ui.show_statements"
+  visibility: thread
+  template:
+    - text: "Counted from the indexed documents' metadata [{n}]"
+  example: { n: "7" }
+- id: statement_comment
+  trigger: "Part of an answer: under ui.show_statements, the line above a statement for each document set it read"
+  visibility: thread
+  template:
+    - text: '-- [{n}] {name}: documents mentioning "{predicate}" ({documents} matched)'
+  example: { n: "7", name: "incidents", predicate: "out of memory", documents: "12" }
+- id: statement_comment_named
+  trigger: "Part of an answer: under ui.show_statements, the line above a statement for a document set no text picks"
+  visibility: thread
+  template:
+    - text: "-- [{n}] {name} ({documents} matched)"
+  example: { n: "7", name: "incidents", documents: "12" }
+- id: statement_comment_bare
+  trigger: "Part of an answer: under ui.show_statements, the line above a statement over no document set"
+  visibility: thread
+  template:
+    - text: "-- [{n}]"
+  example: { n: "7" }
+- id: support_uncited
+  trigger: "Part of an answer: Loom found statements it could not back, and the answer cites no source"
+  visibility: thread
+  template:
+    - context: "Some statements in this answer cite no source."
+- id: support_unsupported
+  trigger: "Part of an answer: Loom found statements its cited sources do not back"
+  visibility: thread
+  template:
+    - context: "Some statements are not backed by the cited sources."
+- id: support_unchecked
+  trigger: "Part of an answer: Loom did not check the answer against its sources"
+  visibility: thread
+  template:
+    - context: "Sources not checked."
+- id: wrapped_up
+  trigger: "Part of an answer: it stopped early as a budget ran out, with the calls it did not make"
+  visibility: thread
+  template:
+    - context: "I stopped early; not checked: {list}."
+  example: { list: "Searching memories; Running a query" }
+- id: wrapped_up_bare
+  trigger: "Part of an answer: it stopped early as a budget ran out, refused no call after that"
+  visibility: thread
+  template:
+    - context: "I stopped early."
+- id: searched
+  trigger: "Part of an answer that found nothing: what it searched, one entry per distinct search"
+  visibility: thread
+  template:
+    - context: "Searched: {names}"
+  example: { names: "Wiki; all sources" }
+- id: not_searched
+  trigger: "Part of an answer that found nothing: each source it did not search, in the coverage vocabulary's words; never a source withheld from the conversation"
+  visibility: thread
+  template:
+    - context: "Not searched: {phrase}"
+  example: { phrase: "live source tickets (rate limited)" }
+- id: owner
+  trigger: "Part of an answer that found nothing, under ui.owner_line: who maintains its first cited document, or the home namespace"
+  visibility: thread
+  template:
+    - context: "Maintained by {steward}."
+  example: { steward: "owner@example.com" }
+- id: owner_none
+  trigger: "Part of an answer that found nothing, under ui.owner_line: no steward was found, or the read failed"
+  visibility: thread
+  template:
+    - context: "No one was notified."
+- id: help_pointer
+  trigger: "Part of an answer that found nothing, when ui.help_pointer is set"
+  visibility: thread
+  template:
+    - context: "For help: {help_pointer}."
+  example: { help_pointer: "#help" }
+- id: attachments
+  trigger: "Part of an answer to a question with attachments, which the app does not read"
+  visibility: thread
+  template:
+    - context: "I can't read attachments ({names}); paste the text."
+  example: { names: "notes.pdf, chart.png" }
+- id: attachments_more
+  trigger: "Part of the attachments note: past ten names, how many more there are"
+  visibility: thread
+  template:
+    - text: "and {k} more"
+  example: { k: "3" }
+- id: cost_footer
+  trigger: "Part of an answer, under ui.cost_footer: how long it took and what it cost"
+  visibility: thread
+  template:
+    - context: "Answered in {s} s for ${cost}."
+  example: { s: "4.2", cost: "0.0123" }
+- id: cost_footer_unknown
+  trigger: "Part of an answer, under ui.cost_footer, when Loom does not know its cost"
+  visibility: thread
+  template:
+    - context: "Answered in {s} s; cost unknown."
+  example: { s: "4.2" }
 - id: loom_failure
   trigger: Loom refused or failed the question with a next step for the asker
   visibility: thread
@@ -33,14 +247,14 @@
     help: " For help: #help."
     request_id: "chat-0123456789abcdef01234567"
 - id: unavailable
-  trigger: The replica is not ready; Loom failed the question with no next step, answered with no text, refused the app's own setup when asked to confirm the asker, did not echo the audience asked for or read a namespace outside the answer set; or the conversation's audience changed while the turn ran
+  trigger: The replica is not ready; Loom failed the question with no next step, refused the app's own setup when asked to confirm the asker, did not echo the audience asked for or read a namespace outside the answer set; or the conversation's audience changed while the turn ran
   visibility: thread
   template:
     - text: "The assistant is unavailable right now; try again in a minute."
     - context: "Request {request_id}"
   example: { request_id: "chat-0123456789abcdef01234567" }
 - id: lost_answer
-  trigger: Loom answered 409 completed for a turn with no answer post, so the replica that ran the answer stopped before it posted
+  trigger: Loom answered 409 completed for a turn with no answer post, so the replica that ran the answer stopped before it posted; or only part of an answer posted, as a lease lost or a refusal the platform would repeat stopped the rest
   visibility: thread
   template:
     - text: "I lost this answer while posting it; please ask again. Request {request_id}."
@@ -124,7 +338,7 @@
   trigger: Full members of the workspace are outside a group audience.workspace or audience.private names
   visibility: owner
   template:
-    - text: "{count} full workspace members are outside the audience group {group}. Until they are added or deactivated, private conversations that would be answered under it go to the asker alone, and public ones are read under everyone unless audience.public_while_incomplete is keep."
+    - text: "Full workspace members outside the audience group {group}: {count}. Until they are added or deactivated, private conversations that would be answered under it go to the asker alone, and public ones are read under everyone unless audience.public_while_incomplete is keep."
   example: { count: "3", group: "group:staff" }
 - id: owner_audience_group_unchecked
   trigger: The latest count of a group audience.workspace or audience.private names failed, or no count succeeded for two periods of audience.group_check_s and none runs
@@ -179,14 +393,17 @@
   template:
     - text: "This chat is long; start a new chat to ask more."
 - id: dm_header
-  trigger: An answer delivered to the asker's direct conversation starts with the question it answers and a link to it
+  trigger: An answer delivered to the asker's direct conversation starts with the question it answers, quoted
   visibility: dm
   template:
-    - text: "> {question}"
-    - markdown: "[Original message]({link})"
+    - text: "{question}"
   example:
     question: "When are deploys frozen?"
-    link: "https://chat.example.com/archives/C0123456789/p1714813200000100"
+- id: dm_header_link
+  trigger: An answer delivered to the asker's direct conversation follows the question it answers with a link to it under this label
+  visibility: dm
+  template:
+    - text: "Original message"
 - id: late_reply
   trigger: An answer posted past ui.late_reply_after_s starts with this line when 2 to 100 messages were posted since its question
   visibility: thread

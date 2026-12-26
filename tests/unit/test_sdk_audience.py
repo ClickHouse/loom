@@ -78,6 +78,7 @@ def test_the_note_is_the_one_sentence_a_chat_app_shows() -> None:
     [
         ({"withheld": {"audience": 3}}, True),
         ({"withheld": {"label": 1, "audience": 0}}, True),
+        ({"withheld": {"audience": True}}, False),
         (
             {
                 "withheld": {},

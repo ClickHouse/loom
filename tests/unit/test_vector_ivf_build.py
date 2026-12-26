@@ -1162,6 +1162,25 @@ def test_probes_that_cover_every_cluster_widen_nothing(world: Any) -> None:
     assert not ivf_build._widens(cents, BLOBS) and not ivf_build._widens(cents, BLOBS * 2)
 
 
+def test_probes_that_cover_every_routed_cluster_widen_nothing(world: Any) -> None:
+    """Fails when an emptied cluster, which every read probes and no route takes, counts
+    as one more that doubled probes would reach: a check whose probes cover every other
+    cluster would run another recall round that reads nothing new."""
+    world()
+    matrix = np.eye(BLOBS, DIM, dtype=np.float32)
+    matrix[-1] = 0
+    cents = ivf.Centroids(
+        generation=1,
+        matrix=matrix,
+        ids=np.arange(1, BLOBS + 1, dtype=np.uint32),
+        sizes=dict.fromkeys(range(1, BLOBS + 1), 10),
+        band=0,
+        empty=(BLOBS,),
+    )
+    assert ivf_build._widens(cents, 1)
+    assert not ivf_build._widens(cents, BLOBS - 1)
+
+
 async def _until_checked(w: _World, env: ivf_build.Pass) -> str:
     """Turns under `env` until the build has begun its check."""
     for _ in range(5):

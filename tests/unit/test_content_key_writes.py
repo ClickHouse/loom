@@ -242,8 +242,9 @@ async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them
     ]
 
 
-# The statements that delete content keys by name: a memory's and a source's.
-_KEY_DELETES = {"DELETE_CONTENT_KEYS_SQL", "DROP_KEYS"}
+# The statements that delete content keys by name: a memory's, a source's, and a rotated
+# source's.
+_KEY_DELETES = {"DELETE_CONTENT_KEYS_SQL", "DROP_KEYS", "ROTATED_KEYS"}
 _MARK = re.compile(
     r"await (content_keys\.mark_deleted|_mark_keys_deleted)\(conn, org(, saga|, \*sagas)?\)$"
 )
@@ -321,7 +322,7 @@ def test_every_transaction_that_deletes_keys_marks_its_org_last() -> None:
         if found == helpers:
             break
         helpers = found
-    assert helpers == {"_drop_document_keys"}
+    assert helpers == {"_drop_document_keys", "rotate_keys"}
     assert checked == {
         "server/erasure/store/steps_pg.py:_erase_page",
         "server/erasure/store/steps_pg.py:_erase_knowledge_once",
@@ -330,6 +331,7 @@ def test_every_transaction_that_deletes_keys_marks_its_org_last() -> None:
         "server/knowledge/store/pg_documents.py:drop_version",
         "server/knowledge/store/pg_documents.py:_purge_by_uris",
         "server/knowledge/store/pg_documents.py:drop_unbacked",
+        "server/knowledge/store/pg_documents.py:delete_revisions",
     }
 
 
@@ -627,6 +629,7 @@ _STORED_ROW = {
     "handler_checks": None,
     "served_namespaces": None,
     "served_items": None,
+    "touched_labelled": None,
 }
 
 
@@ -663,7 +666,9 @@ async def test_a_stored_answer_is_sealed_under_its_orgs_key_after_the_claim_lock
     from server.core.seal import unseal_content
 
     body = {"memory_id": "m", "value": "the written value"}
-    await idempotency._pg_store("o", "k", "memory.set", 200, body, {"X-H": "1"}, "", {}, (), ())
+    await idempotency._pg_store(
+        "o", "k", "memory.set", 200, body, {"X-H": "1"}, "", {}, (), (), False
+    )
     conn = answers["conn"]
     (lock, lock_args), (make, make_args), (read, read_args), (update, args) = conn.sent
     assert "pg_advisory_xact_lock_shared(hashtextextended('loom.idempotency/'" in lock
@@ -688,7 +693,9 @@ async def test_a_claim_with_no_key_stores_nothing(answers: dict[str, Any]) -> No
     from server.core import idempotency
 
     answers["conn"] = conn = _AnswerConn(None)
-    await idempotency._pg_store("o", "k", "memory.set", 200, {"value": "v"}, None, "", {}, (), ())
+    await idempotency._pg_store(
+        "o", "k", "memory.set", 200, {"value": "v"}, None, "", {}, (), (), False
+    )
     assert [sql for sql, _ in conn.sent][1:] == [
         idempotency._MAKE_ANSWER_KEYS,
         idempotency._READ_ANSWER_KEYS,

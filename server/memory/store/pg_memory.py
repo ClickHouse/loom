@@ -3471,6 +3471,26 @@ async def text_left(
     return {table: int(n) for table, n in counts.items() if n}
 
 
+async def tagged_left(org: str, namespace: str, keys: Sequence[str], tags: Sequence[str]) -> int:
+    """The live heads of `keys` in `namespace`, any writer's, whose tags still hold one of
+    `tags`: what a tag clear left on the authority."""
+    wanted = sorted({k for k in keys if not pg.unstorable(k)})
+    tags = sorted({t for t in tags if not pg.unstorable(t)})
+    if not wanted or not tags or pg.unstorable((org, namespace)):
+        return 0  # Postgres holds no such head
+    return int(
+        await pg.fetchval(
+            "SELECT count(*) FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
+            "AND memory_key = ANY($3::text[]) AND row->>'tombstoned_at' IS NULL "
+            "AND row->'tags' ?| $4::text[]",
+            org,
+            namespace,
+            wanted,
+            tags,
+        )
+    )
+
+
 # Only a head holding one of the two texts can answer, so no other head's row is read.
 _PAIR_HELD = (
     "SELECT 1 FROM loom.memory_current "

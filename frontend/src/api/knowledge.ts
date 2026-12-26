@@ -758,27 +758,38 @@ type LinksAnswer = Pick<KnowledgeDocument, "found" | "ignored_args"> & {
   applied?: AppliedOption[];
 };
 
-/** One `knowledge.get` of a document's links, its first line alone of text. */
-async function readLinks(body: Record<string, unknown>, signal?: AbortSignal): Promise<DocumentLinks> {
-  const a = await post<LinksAnswer>("/v1/knowledge.get", { ...body, lines: { start: 1, end: 1 } }, signal);
-  return { found: a.found, graph: a.graph ?? null, ignored: a.ignored_args ?? [], applied: a.applied ?? [] };
-}
+/** The `fields` of a links read: the address alone, so the server answers the graph with
+ *  no read of the document's text, marks or discussion. With no readable live item at the
+ *  address it reads the document whole, so a missing one still answers as missing. */
+const GRAPH_ALONE = ["source_uri"];
 
-/** The links of the document at `sourceUri`, as `links` asks. */
-export function documentLinks(
+const linksOf = (a: LinksAnswer): DocumentLinks => ({
+  found: a.found,
+  graph: a.graph ?? null,
+  ignored: a.ignored_args ?? [],
+  applied: a.applied ?? [],
+});
+
+/** The links of the document at `sourceUri`, as `links` asks: the graph alone. */
+export async function documentLinks(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,
   links: LinksRequest,
   signal?: AbortSignal,
 ): Promise<DocumentLinks> {
-  return readLinks({ org: id.org, namespace: id.namespace, source_uri: sourceUri, links }, signal);
+  const body = { org: id.org, namespace: id.namespace, source_uri: sourceUri, links, fields: GRAPH_ALONE };
+  return linksOf(await post<LinksAnswer>("/v1/knowledge.get", body, signal));
 }
 
-/** The page a cut's `next` serves, called with its arguments as given: they name the item
- *  and the links fields its cursor is bound to. Every cut of a graph reads on with
- *  `knowledge.get`. */
-export function moreLinks(org: string, next: NextCall, signal?: AbortSignal): Promise<DocumentLinks> {
-  return readLinks({ ...next.arguments, org }, signal);
+/** The page a cut's `next` serves (`readNextPage`): its arguments name the item, the links
+ *  fields its cursor is bound to and the `fields` of the read it continues, so a page is
+ *  the graph alone too. Every cut of a graph reads on with `knowledge.get`. */
+export async function moreLinks(
+  id: Pick<Identity, "org" | "namespace">,
+  next: NextCall,
+  signal?: AbortSignal,
+): Promise<DocumentLinks> {
+  return linksOf(await readNextPage<LinksAnswer>(id, next, { signal }));
 }
 
 /** A person's confirmation of an agent's finding in `org`: a decided link between the record
@@ -1277,17 +1288,14 @@ export async function getKnowledge(
 }
 
 /** The page of a document that a cut answer's `cut.next` reads, its arguments posted as
- *  given: they name the offset and the text the first page read. */
-export async function readNextPage(
+ *  given: they name the offset and the text the first page read, or for a links read its
+ *  cursor. `T`: the answer's shape, as the read's `fields` keep it. */
+export async function readNextPage<T = KnowledgeDocument>(
   id: Pick<Identity, "org" | "namespace">,
   next: NextCall,
   opts: RequestOpts = {},
-): Promise<KnowledgeDocument> {
-  return post<KnowledgeDocument>(
-    "/v1/knowledge.get",
-    { org: id.org, namespace: id.namespace, ...next.arguments },
-    opts.signal,
-  );
+): Promise<T> {
+  return post<T>("/v1/knowledge.get", { org: id.org, namespace: id.namespace, ...next.arguments }, opts.signal);
 }
 
 /** One ingestion of a document (`revisions` of `knowledge.inspect`). */
@@ -1449,8 +1457,8 @@ export interface SyncedFrom {
 export type Authority = "primary" | "authoritative" | "corroborating" | "unrated";
 
 /** How a hit matched: the literal string, the query's words, its meaning, an identifier the
- *  query names, the item's title. */
-export type MatchedBy = "literal" | "words" | "meaning" | "key" | "title";
+ *  query names, the item's title, or only the filters of a listing with no query word. */
+export type MatchedBy = "literal" | "words" | "meaning" | "key" | "title" | "filter";
 
 /** What a read of now covers (`coverage` of a read with no time field, and of the reads
  *  behind an assistant's answer): `complete` is false when a source read is not current or

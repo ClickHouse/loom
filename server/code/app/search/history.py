@@ -194,7 +194,7 @@ async def _serve_history_anchors(
     )
     result.route = f"history_{intent.kind}" if intent is not None else result.route
     section_tokens = 0
-    if bodies != "preview":
+    if bodies not in ("preview", "paths"):
         history_section = code_history.fit_section_budget(history_section, token_budget)
         section_tokens = int(history_section.get("tokens", 0))
         result.history = history_section

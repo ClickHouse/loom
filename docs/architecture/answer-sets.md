@@ -25,13 +25,14 @@ an argument it does not read
 ([unknown fields](../reference/http-api.md#unknown-and-removed-fields)).
 
 `@me` names the asker's personal collection. Names are stripped: a name of spaces is
-dropped, an empty one is refused 422, and a repeated name counts once. `*`, a token's claim on every namespace, names no one namespace: it is left
-out and counted, so a session that claims `*` still reads only the names it lists. The
-home namespace counts toward `settings.assistant_max_namespaces`; a request over it is
-refused 422 `VALIDATION_FAILED`, reason `namespaces_over_limit`, with the `count` it
-named and the `limit`, before any spend. A list of more than 100 entries, the setting's
-ceiling, is refused with the same reason before it is read. The set is never cut to fit:
-a cut would answer from namespaces the asker did not choose to drop.
+dropped, an empty one is refused 422, and a repeated name counts once. `*`, a token's
+claim on every namespace, names no one namespace: it is left out and counted, so a
+session that claims `*` still reads only the names it lists. The home namespace counts
+toward `settings.assistant_max_namespaces`; a request over it is refused 422
+`VALIDATION_FAILED`, reason `namespaces_over_limit`, with the `count` it named and the
+`limit`, before any spend. A list of more than 100 entries, the setting's ceiling, is
+refused with the same reason before it is read. The set is never cut to fit: a cut would
+answer from namespaces the asker did not choose to drop.
 
 ## The default set
 
@@ -51,7 +52,10 @@ are dropped; an empty string fails the op's input model, 422. More than
 `assistant_max_namespaces` counted with the namespace is refused 422
 `VALIDATION_FAILED`, reason `namespaces_over_limit`. The list is stored as written and
 never checked against the writer's reach: each answer applies its asker's checks to
-every member (see "Choosing the set" below).
+every member (see "Choosing the set" below). The dashboard sets it on the Answers tab of
+a namespace's or a collection's settings, and Ask AI's **Reads** chip starts from it within
+the asker's namespace list and the collections they read, and sends the asker's choice as
+`namespaces` ([dashboard](../features/dashboard.md)).
 
 The request decides which list an answer reads:
 
@@ -149,15 +153,18 @@ one user's rows under an audience, so such a call naming it is refused before it
 `knowledge.search` and `search.query` are the assistant connection's searches that read
 several namespaces in one call (`ASSISTANT_SET_SEARCH_OPS`), so each search reads the
 whole set; a search op added to the connection later that does the same joins them.
+`knowledge.search` is among them because an answer outside corpus mode is not offered
+`search.query` (`server.assistant.domain.context.ROSTER`): without it, that answer could
+search the documents of its home namespace alone.
 
 The catalogue an answer reads before it plans covers the whole set too: each
 `knowledge.catalog` request reads up to 21 namespaces of it in set order, the first as
 `namespace` and the rest as `namespaces`, under the answer's token, so its cards are
 what the answer may read. A document source or a repository document set in any
 namespace of the set puts the answer in corpus mode, and the catalogue in its prompt
-names each source's namespace when they span more than one. The process keeps a catalogue per set and per reader,
-audience included, so two sets or two audiences never share one
-(`server.assistant.app.catalogue.read`).
+names each source's namespace when they span more than one. The process keeps a
+catalogue per set and per reader, audience included, so two sets or two audiences never
+share one (`server.assistant.app.catalogue.read`).
 
 A call naming a namespace outside what its op reads, or a `live.query` call whose
 operation belongs to a namespace outside the set, is refused before it is sent,

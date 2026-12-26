@@ -174,6 +174,24 @@ async def test_a_labelled_set_is_stored_in_the_shadow_and_retires_the_target_hea
     assert (out.label_checked, out.input_namespaces) == (True, ["r1"])
 
 
+async def test_a_labelled_write_makes_its_request_one_that_touched_a_labelled_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The block a labelled write stores is noted, so the request's ledger row keeps no
+    payload (`request_work.touched_labelled`); a plain write over a plain head is not."""
+
+    async def plain(ctx: Any, declared: Any, **_: Any) -> LabelSet:
+        return _label()
+
+    for label_for_write, touched in ((_labelled_r1, True), (plain, False)):
+        ch = _CH([_row("c", 10, "plain")])
+        _env(monkeypatch, ch, admitted=True)
+        monkeypatch.setattr(labels, "label_for_write", label_for_write)
+        with request_work.bind(request_work.RequestWork()):
+            await wm.handle_working_memory_set_op(WorkingMemorySetInput(**IDENTITY, content="x"))
+            assert request_work.touched_labelled() is touched
+
+
 async def test_a_labelled_block_waits_for_every_build_to_read_both_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -629,3 +647,36 @@ async def test_a_delete_retires_the_block_under_both_names(
     retired = ch.inserted
     assert sorted(r["namespace"] for r in retired) == ["c", SHADOW]
     assert len({r["version"] for r in retired}) == 1 and retired[0]["version"] > 9
+
+
+@pytest.mark.parametrize(
+    ("admitted", "touched"), [(True, True), (False, False)], ids=["served", "hidden"]
+)
+async def test_a_delete_of_a_served_labelled_block_makes_its_request_touch_one(
+    monkeypatch: pytest.MonkeyPatch, admitted: bool, touched: bool
+) -> None:
+    """Fails when the delete of a labelled block its caller is served leaves the request's
+    ledger row its key (`request_work.touched_labelled`), or the delete of one hidden
+    from the caller, which it is served none of, marks it."""
+    ch = _CH([_tombstone(_row("c", 5, "old")), _row(SHADOW, 7, "secret", entries=R1)])
+    _env(monkeypatch, ch, admitted=admitted)
+    with request_work.bind(request_work.RequestWork()):
+        out = await wm.handle_working_memory_delete(WorkingMemoryDeleteInput(**IDENTITY))
+        assert (out.deleted, request_work.touched_labelled()) == (touched, touched)
+
+
+async def test_a_replace_refused_over_a_labelled_head_makes_its_request_touch_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a replace refused over a labelled head it is served, whose refusal names
+    the block, leaves the request's ledger row its key and the refusal's message."""
+    ch = _CH([_row(SHADOW, 7, "secret", entries=R1)])
+    _env(monkeypatch, ch, admitted=True)
+    with request_work.bind(request_work.RequestWork()):
+        with pytest.raises(HTTPException) as refused:
+            await wm.handle_working_memory_replace(
+                WorkingMemoryReplaceInput(**IDENTITY, old="absent", new="x"), label=_label()
+            )
+        assert refused.value.detail["code"] == "SUBSTRING_NOT_FOUND"
+        assert request_work.touched_labelled()
+    assert ch.events == []

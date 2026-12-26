@@ -572,6 +572,42 @@ def test_the_ready_graphs_are_the_ready_indexes_of_every_namespace(tmp_path: Pat
 
 
 @needs_clickhouse
+def test_a_graph_a_build_keeps_serving_is_read_and_counted_in_place_of_its_own(
+    tmp_path: Path,
+) -> None:
+    """A worn index built again keeps its graph serving: the state read flags its build
+    row (`SlotValues.serving_graphs`), the set op's sums count that graph's recorded
+    figure in place of the build's own, and the pass's room counts it and, once the
+    budget admitted the build, the build's own graphs beside it. A build whose searches
+    scan meanwhile is neither flagged nor counted."""
+    ch = _Local(tmp_path)
+    graph = {"rows": 10, vi.GRAPH_BYTES: 30}
+    merging = {vi.STAGING: True, "phase": vi.PHASE_MERGE, vi.GRAPH_BYTES: 7}
+    serving = {**merging, vi.SERVING: vi.HNSW, vi.GRAPH: graph}
+
+    def index(ns: str, value: str, detail: dict[str, Any]) -> None:
+        ch.run(_METHOD_ROW, org="o", ns=ns, value="hnsw", at=0)
+        ch.run(_GRAPH_ROW, org="o", ns=ns, value=value, detail=json.dumps(detail))
+
+    def room() -> dict[str, int]:
+        states = [vi.index_state(r) for r in ch.run(S.build_states)]
+        return {ns: n for (_, _, ns), n in budget.ready_graphs(DOCUMENT_INDEX, states).items()}
+
+    index("serving", vi.BUILDING, serving)
+    index("held", vi.HELD, {**serving, vi.GRAPH: {**graph, vi.GRAPH_BYTES: 40}})
+    index("scanning", vi.BUILDING, {**merging, vi.SERVING: vi.BRUTE_FORCE})
+    index("ready", vi.READY, {vi.SERVING: vi.HNSW, vi.GRAPH_BYTES: 100})
+
+    values = index_state.SlotValues.of_rows(ch.run(S.state, org="o"))
+    assert values.serving_graphs == {("serving", vi.BUILD), ("held", vi.BUILD)}
+    (held,) = ch.run(S.graph_bytes_held, org="o", ns="serving")
+    assert (int(held["org_bytes"]), int(held["namespace_bytes"])) == (170, 30)
+    assert room() == {"serving": 30, "held": 40, "ready": 100}
+    index("serving", vi.BUILDING, {**serving, "phase": vi.PHASE_VERIFY})  # admitted
+    assert room() == {"serving": 37, "held": 40, "ready": 100}
+
+
+@needs_clickhouse
 def test_the_build_state_holds_when_the_build_row_was_written(tmp_path: Path) -> None:
     ch = _Local(tmp_path)
     ch.run(_METHOD_ROW, org="o", ns="a", value="hnsw", at=0)

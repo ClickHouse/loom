@@ -634,10 +634,12 @@ operation.
 - `knowledge.source.locate` ([reference](../reference/operations/knowledge.md#knowledgesourcelocate)):
   a namespace admin pastes links or stored addresses and reads, for each document they
   name, its source, its state (`indexed`, `excluded`, `retired`, `pending`, `withheld` or
-  `not_seen`), why, and the person erasures that keep it out: in the dashboard, a
-  source's details → Coverage → **Check a link**; `loom knowledge source locate`;
-  `loom call knowledge.source.locate`; over MCP, through `loom_op`. It reads stored state
-  only and calls no upstream
+  `not_seen`), why, and the person erasures that keep it out, each that keeps the
+  document out whole with **Let a document back in…**
+  ([let one document back in](memory/retention-and-erasure.md#words-kept-out-after-erasures)):
+  in the dashboard, a source's details → Coverage → **Check a link**;
+  `loom knowledge source locate`; `loom call knowledge.source.locate`; over MCP, through
+  `loom_op`. It reads stored state only and calls no upstream
   ([check a link](../architecture/document-sources.md#check-a-link)).
 - `knowledge.source.remove` ([reference](../reference/operations/knowledge.md#knowledgesourceremove)):
   in the dashboard, a source's Retire… with **Remove its documents for good**;
@@ -947,7 +949,7 @@ costs more per pass than one folder holding them.
 | `notion` | `page`, `database`    | `id`, 32 hex digits with or without dashes (stored dashed, lower case)                              | the page and its child pages; the database's pages                                                              |
 | `notion` | `workspace`           | none                                                                                                | every page and data-source row shared with the integration ([workspace](#a-page-stores-workspace))              |
 | `notion` | `exclude_data_source` | `id`, a data source's id or a link to it (stored dashed, lower case)                                | beside a `workspace` item: none of the data source's rows                                                       |
-| `notion` | `exclude_creator`     | `id`, a person's or an integration's id                                                             | beside a `workspace` item: no page that person or integration created, nor any page under one                   |
+| `notion` | `exclude_creator`     | `id`, a person's or an integration's id                                                             | beside a `workspace` item: no page, database or data source they created, nor any page under one                |
 | `linear` | `project`             | `id` (a project UUID) or `slug_id` (the 12 hex characters a project link ends with)                 | the project's documents                                                                                         |
 | `linear` | `team`                | `id` (a team UUID) or `key` (`ENG`), optionally `include`                                           | the team's issues and the data sets `include` names                                                             |
 | `linear` | `workspace`           | optionally `include`                                                                                | every team the key sees                                                                                         |
@@ -2021,9 +2023,10 @@ whole, waits longer.
 - On a mirrored source each group's members are stored with the turn's start as the
   time they were read. An access list that names the group admits them while that time
   is within the source's `permission_lag_bound_s`, and nobody after, or once the stream
-  is turned off. A group sent with `complete: false`, or with more than 20,000 members,
-  admits nobody; a group past the bound of 50,000 on one source's groups is not stored.
-  A page with a member longer than 320 characters is refused (`VALIDATION_FAILED`).
+  is turned off. A group sent with `complete: false` admits nobody, and the worker
+  sends a group of more than 20,000 members that way: a page with a larger group, or
+  with a member longer than 320 characters, is refused (`VALIDATION_FAILED`). A group
+  past the bound of 50,000 on one source's groups is not stored.
 - The last page of a turn counts the readers in more of the source's groups than
   `LOOM_KNOWLEDGE_IDENTITY_MAX_GROUPS_PER_READER`: a group entry of that source no
   longer admits them, only an entry that names them. Until a source's first count, no
@@ -3135,9 +3138,11 @@ release that adds them.
   the reader is shown it then, and counts one gone or no longer shown in
   `withheld.changed_since_page`. The caller's own reads of a card can lift it among the
   first cards it is shown ([catalogue cards](./unified-search.md#catalogue-cards)): a
-  `knowledge.get` of a card's address from its start, by a request that reads as its
-  token's subject alone, leaves a `catalog_card` read receipt under the card's type and
-  name, and a later page of the read leaves none.
+  `knowledge.get` of a card's address from its start leaves a `catalog_card` read receipt
+  under the card's type and name, and a later page of the read leaves none. A request
+  whose receipts would not tell it from another caller's, as the catalogue cards section
+  lists, leaves none either: a person's own token and a bot reading for a person by
+  delegation or acting for them leave one.
 - The lines and their vectors are refreshed at once, after any refresh of the namespace
   the governance worker is running, by `knowledge.source.add`, `knowledge.source.remove`
   and a `knowledge.source.update` of a field a line holds (`description`,
@@ -4165,8 +4170,7 @@ another address) before such re-reads, so a pass bound spent on them delays no e
 stored copy whose revision has no [turn map](#who-wrote-each-part-of-a-page), written by
 a build that kept none or one whose map's write failed after the copy, is read and
 written again at its unchanged revision like a copy read too soon, until it has one. A
-changed page's blocks are read,
-nested blocks included, at most 300 requests a page, and
+changed page's blocks are read, nested blocks included, at most 300 requests a page, and
 turned into Markdown one to one: headings, paragraphs, bulleted and numbered lists,
 to-dos (`- [x]`), quotes and callouts as `>` quotes, code fenced with its language,
 tables as Markdown tables (the first row as the header row), equations as `$$` blocks,
@@ -4203,11 +4207,11 @@ page keeps at most 20 such tags (its `state:` tag among them) and 20 leading lin
 properties are read in name order, so the same ones are kept each time. What a page's
 properties lose is counted in its copy's `dropped` metadata, by reason: the tags past the
 bound (`tags_over_limit`), the lines past it (`lead_over_limit`) and the values with
-nothing left (`value_empty`). A title is the
-copy's title, and any other property type (a number, a date, a person, a relation) gives
-nothing. Only the `state:` and `prop-` prefixes are written, whatever a property is
-named, so no property sets a tag of the namespace's own vocabulary. An edit of a property
-alone is a new revision of the page, so its copy is written again with its new tags.
+nothing left (`value_empty`). A title is the copy's title, and any other property type
+(a number, a date, a person, a relation) gives nothing. Only the `state:` and `prop-`
+prefixes are written, whatever a property is named, so no property sets a tag of the
+namespace's own vocabulary. An edit of a property alone is a new revision of the page, so
+its copy is written again with its new tags.
 
 ##### Who wrote each part of a page
 
@@ -4284,17 +4288,19 @@ place), and an id the integration does not see is refused
 `not shared with the integration`. A database's id stored past those 20 keeps out the
 database's rows all the same. Every probe of the source, an add's, an update's, a check's
 or a rotation's, leaves the exclusions out of its sample and out of the item count its
-`sampled` weighs that sample against. An
-`exclude_creator` item keeps out every page a person or an integration created, and every
-page under one. Removing an exclusion takes its link or either form of its id. An add or
-update that stores a workspace item or an exclusion answers 503 `OVERLOADED`
-(`reason: "rollout_incomplete"`, `retry_after_s` 30) until every Loom process runs the
-build that reads them ([rolling upgrades](../architecture/rolling-upgrades.md)), and any
-change of the items asks for a full sync. Replacing the workspace item with page or
-database items drops the traversal's state.
+`sampled` weighs that sample against. An `exclude_creator` item keeps out every page,
+database and data source a person or an integration created, and every page under one:
+the rows of a database they created are kept out whoever wrote them. Removing an
+exclusion takes its link or either form of its id. An add or update that stores a
+workspace item or an exclusion answers 503 `OVERLOADED` (`reason: "rollout_incomplete"`,
+`retry_after_s` 30) until every Loom process runs the build that reads them
+([rolling upgrades](../architecture/rolling-upgrades.md)), and any change of the items
+asks for a full sync. Replacing the workspace item with page or database items drops the
+traversal's state.
 
-Every turn first reads what changed since its own stamp: the search's pages edited after
-it, newest first. A data-source row is a page, so the search lists an edited row too. A
+Every turn first handles again the pages a failure put off (below), then reads what
+changed since its own stamp: the search's pages edited after it, newest first. A
+data-source row is a page, so the search lists an edited row too. A
 listed page whose stored copy has the listed edit is not read, and a row of an excluded
 data source is not read at all. When the pass's budget runs out first, the next turn
 resumes where this one stopped, and the stamp moves once the whole list is read, unless
@@ -5490,11 +5496,14 @@ retells them, so a meeting whose speakers, participants or topic name the person
 summary copied either, counted `summary_withheld`, and its stored summary is retired. A
 stored transcript names the person no more, so its meeting is judged by the turns the
 erasure left as `[A turn was removed]` and by the participants the store gives for it then.
-A summary stored before the erasure rewrote its transcript is retired within an hour, by
-the source's first turn that looks (its next full turn with summaries off), when the
-person spoke in the meeting, and otherwise judged with the store's participants at the
-next full listing. One whose meeting names the person nowhere Loom can read (a person
-who never spoke, and no participant scope) stays; exclude its address to retire it.
+A summary stored before the erasure rewrote its transcript is retired when the person
+spoke in the meeting, and otherwise judged with the store's participants at the next full
+listing. The source's next full turn finds every such summary; with summaries on, another
+turn looks at most once an hour and judges up to 100 of them a look, the latest rewrites
+first, so an erasure that rewrote more transcripts of one source takes an hour for each
+further 100 unless a full turn comes first. One whose meeting names the person nowhere
+Loom can read (a person who never spoke, and no participant scope) stays; exclude its
+address to retire it.
 
 Probe, check, list and inspect answer `missing_scopes`, one `{feature, scope}` entry for
 each option the credential cannot serve (`meeting_transcripts` or `summaries`), beside the
@@ -5542,7 +5551,10 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   move. At the same revision, `too_long` and `too_large` are tried again once the
   operator raises that bound; `no_speech`, `corrupt`, `format_mismatch`, `secret_refused`
   and `write_refused` never are; any other code, a meeting's `source_changed` included,
-  is tried again at a full listing 24 hours after its job ended.
+  is tried again at a full listing 24 hours after its job ended. Ended jobs expire, while
+  the source's sync state keeps the code the item was given up with: a code never tried
+  again keeps it given up with no job, and any other, `too_long` and `too_large`
+  whatever the bound, is queued again at the next full listing once its job expired.
 - **Held by a required suite.** A copy whose text a
   [required regression suite](../architecture/regression-suites.md#every-write-of-a-document)
   holds ends its job `checks_required`. The next listing that names the item (for an
@@ -5592,22 +5604,24 @@ machine copy while Zoom still holds the recording's audio, video or transcript f
   cost at `LOOM_KNOWLEDGE_STT_PRICE_PER_MINUTE_USD`. `route` says where the media goes:
   `local`, `remote`, `unpriced` (a remote route with no price, whose jobs end
   `stt_unpriced`), `none` (no route takes it, or not every Loom process transcribes a
-  source's media yet) or `unread` (the route's capabilities could not be read). The count
-  runs within what is left of the probe's time bound and starts from what the probe read.
-  A Drive file counts its video length, else its size at 128 kbit/s (`estimated`), and a
-  file the source's retention or an exclusion rule keeps out of its turns counts nothing
-  (a dry run of the add judges by the retention and rules it sets). A recording source
-  counts each meeting without a finished transcript in the newest month of up to 20
-  people of its scope, the first of them as the probe listed it, and scales their hours
-  to every person it reads. A rolling Drive source transcribes each file
-  each time its copy is derived again: `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before
-  the window ends, and never before half of the window less 24 hours. A 28-day window at
-  the default 48 hours counts each file 28/26 times; a 2-day window, transcribed every 12
+  source's media yet) or `unread` (the route's capabilities, or the deployment's processes,
+  could not be read). The count runs within what is left of the probe's time bound and
+  starts from what the probe read. A Drive file counts its video length, else its size at
+  128 kbit/s (`estimated`); a file the source's retention or an exclusion rule keeps out
+  of its turns counts nothing (a dry run of the add judges by the retention and rules it
+  sets), and so does a file or meeting larger than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_BYTES` or
+  longer than `LOOM_KNOWLEDGE_STT_MAX_MEDIA_SECONDS`, which no job transcribes. A recording
+  source read by scope counts each meeting without a finished transcript in the newest
+  month of up to 20 people of its scope, the first of them as the probe listed it, and
+  scales their hours to every person it reads; one with an id list counts each instance
+  its probe listed, read one at a time. A rolling Drive source transcribes each file each
+  time its copy is derived again: `LOOM_KNOWLEDGE_SOURCE_ROLLING_MARGIN_HOURS` before the
+  window ends, and never before half of the window less 24 hours. A 28-day window at the
+  default 48 hours counts each file 28/26 times; a 2-day window, transcribed every 12
   hours, 4 times. A job the quota holds waits until the copy is its window less 24 hours
   old, so `fits` is true when the quota transcribes every file within that span; the
   window then transcribes no more than the quota does in it, which bounds its
-  `audio_hours_per_window` and cost. A
-  recording source keeping the store's own meeting
+  `audio_hours_per_window` and cost. A recording source keeping the store's own meeting
   transcripts (`transcripts: all`, with the credential's scope for them) answers
   `meeting_transcripts: true`: a counted meeting the store has a meeting transcript for is
   written from that transcript and not transcribed, so its hours are at most the figure
@@ -6101,9 +6115,11 @@ source's details: its title, status (`ok`, `pending`, `no_permission`, `no_acces
 `too_large` or `failed`), when its last complete listing started, its carried fields'
 names by id, the counts, and the withheld items by repository. A board approved since
 the last turn is no longer proposed. A board whose links the link writer refuses reads
-`failed`, its error naming the reasons: a namespace's own `member_of` that declares
-attributes of its own is served as registered, so it must declare `status` and
-`field.*` as well for board links to be written under it.
+`failed`, its error naming the reasons. A namespace's own `member_of` that sets any
+relation field (an inverse, a direction, an authority class, endpoint types, attributes
+or aliases) is served as registered, without the seed's attributes, so it must declare
+`status` and `field.*` as well for board links to be written under it: one registered
+with endpoint types alone fails every board with `attribute_unknown`.
 
 In the dashboard, Edit items shows a **Boards** field on each repository: its selected
 boards with their titles and statuses, the boards proposed for its owner, and **Another
@@ -6333,8 +6349,9 @@ unchanged record is left as it is. The first row of a key wins; a later one is c
 `duplicate_key`.
 
 A failed run is recorded with its code: more rows than the bound (`row_cap`), a read cut short
-of it by a bound of the operation's own, such as a mapped operation's `max_rows`
-(`operation_cap`), an answer past a size bound, the live answer's or a mapped operation's
+of it by a bound of the operation's own, such as a mapped operation's `max_rows`, or its rows
+trimmed to its `max_result_bytes` by its source worker (`operation_cap`), an answer whose body
+was past a size bound as it was read, the live answer's or a mapped operation's
 `max_result_bytes` (`too_large`), more than 1,000 partitions, counting those the
 [removal guard](#a-held-partition) holds (`too_many_partitions`), an upstream refusal or a row
 estimate past the operation's `estimate_max_rows` (`refused`), an operation the upstream no

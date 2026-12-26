@@ -184,6 +184,19 @@ def test_a_refusal_offers_only_the_fields_that_fit_more_hits(
     assert "fields" not in result["content"][0]["text"]
 
 
+def test_snippet_chars_is_offered_only_beside_a_document_hit(
+    search: tuple[Any, dict[str, Any], list[Any]],
+) -> None:
+    """Fails when the refusal or the cut line of an answer of memories alone offers
+    `snippet_chars`, which cuts document hits only."""
+    call, _, _ = search
+    refused = call("s6", {"query": "q", "reply_chars": 50}, "full")
+    assert refused["structuredContent"]["narrow"] == ["top_k", "sections", "bodies"]
+    assert "snippet_chars" not in refused["content"][0]["text"]
+    cut = call("s6", {"query": "q", "top_k": 12, "reply_chars": 3_000}, "full")
+    assert "Narrow the call with top_k or sections or bodies." in cut["content"][0]["text"]
+
+
 def test_a_cut_line_names_the_live_handle_read_beside_the_rest() -> None:
     """A cut that left out live hits names the call that pages their handle after the one
     that reads the rest, and either alone when the cut has only that one."""

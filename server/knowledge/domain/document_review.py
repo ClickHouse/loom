@@ -377,8 +377,8 @@ def refuse_reserved_address(route_name: str, uri: str, *, exists: bool) -> None:
     internal rewrite's) and a removal (`REMOVAL_ROUTES`). The code plane owns each
     change's closing links and derivation record there (`pr_links.OWNER_PREFIX`), and a
     document an exempt route stores there keeps no record of its own
-    (`item_links_write._at_closing_owner`). Then, for a write that stores a caller's text and would
-    store a new document where no live document is (`exists`), at an address
+    (`item_links_write._at_closing_owner`). Then, for a write that stores a caller's text
+    and would store a new document where no live document is (`exists`), at an address
     `knowledge.get` reads as something else: `card_address` at a `catalog://` address, a
     catalogue card's, and `entity_address` at an `entity:<kind>/<key>` address, an entity
     record's. A write over a live document at one of those two, which an earlier release

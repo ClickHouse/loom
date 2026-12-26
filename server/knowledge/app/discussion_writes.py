@@ -66,14 +66,14 @@ log = logging.getLogger(__name__)
 
 @dataclass(slots=True)
 class _TurnReads:
-    """What one ungated source turn has read for its source, each once: the suppressor of
-    its namespace (a failed read kept as its SuppressionUnreadable), its attribution
-    opt-out list (likewise) and the held set of where its documents live. Each first read
-    runs under `lock`, so the writes a turn runs at once (a worker copy turn's visits)
-    wait for it rather than read the list again. Gated or not, a turn also keeps the keys
-    of the person record each of its participants' store ids links (`stamp`), so an id
-    already read is not read again; a failed read is not kept. That cache takes no lock:
-    writes running at once may each read an id neither has yet."""
+    """What one source turn has read for its source, each once. An ungated turn keeps the
+    suppressor of its namespace (a failed read kept as its SuppressionUnreadable), its
+    attribution opt-out list (likewise) and the held set of where its documents live.
+    Each first read runs under `lock`, so the writes a turn runs at once (a worker copy
+    turn's visits) wait for it rather than read the list again. Gated or not, a turn also
+    keeps the keys of the person record each of its participants' store ids links
+    (`stamp`), so an id already read is not read again; a failed read is not kept. That
+    cache takes no lock: writes running at once may each read an id neither has yet."""
 
     suppressor: suppression.Suppressor | suppression.SuppressionUnreadable | None = None
     optout: OptOut | attribution_optout.OptOutUnreadable | None = None
@@ -180,11 +180,12 @@ async def stamp(
     src: KnowledgeSource, maps: Sequence[TurnMap], *, unkeyed: Sequence[Collection[int]] = ()
 ) -> list[TurnMap]:
     """`maps`, one out per map in and in order, with each participant's person identity
-    (`person_identity.identify`): the key of its verified email and the keys of the person
-    record its own upstream id names in `src`'s identity stream, which writes into the
-    registration's namespace, a mirrored source's too. A participant's name is never
-    read, and a store id's record a sync turn read is not read again (`turn_reads`).
-    `unkeyed`, when given, holds per map the indexes of the participants that get no keys:
+    (`person_identity.identify`): the key of its verified email and, while `src`'s
+    identity stream is on, the keys of the person record its own upstream id names in
+    that stream, which writes into the registration's namespace, a mirrored source's too;
+    a source whose stream is off reads no record. A participant's name is never read, and
+    a store id's record a sync turn read is not read again (`turn_reads`). `unkeyed`,
+    when given, holds per map the indexes of the participants that get no keys:
     they go to `identify` with no identifier, so nothing of theirs is hashed or read."""
     skips = unkeyed or [()] * len(maps)
     refs = [
@@ -194,7 +195,9 @@ async def stamp(
         for tm, skip in zip(maps, skips, strict=True)
         for i, p in enumerate(tm.participants)
     ]
-    scope = IdentityScope(src.namespace, identity_stream.origin(src))
+    scope = (
+        IdentityScope(src.namespace, identity_stream.origin(src)) if src.identity_stream else None
+    )
     turn = _TURN_READS.get()
     linked = turn.linked if turn is not None else {}
     found: list[PersonIdentity] = []
