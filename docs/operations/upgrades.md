@@ -322,10 +322,67 @@ the index.
 
 A write's conflict check reads its candidate vectors on the namespace's memory vector
 method: the namespace's memory `method` row, or `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` where
-it has none. No other read takes that method or that setting. On `exact`, every write
-reads its candidates at full precision, which on a large namespace costs several times
-the CPU of a codes-first read. An install that set the setting to `exact` sets it to
-`codes_first` before the upgrade unless it wants that cost on every write.
+it has none. Memory search takes the same method ([next section](#memory-search-reads-its-graphs)).
+On `exact`, every write reads its candidates at full precision, which on a large
+namespace costs several times the CPU of a codes-first read. An install that set the
+setting to `exact` sets it to `codes_first` before the upgrade unless it wants that cost
+on every write.
+
+## Memory search reads its graphs
+
+Memory search ranks each scope by the namespace's memory vector method. A scope whose
+method is `hnsw` and whose graph is ready is ranked from the keys its graph proposes; any
+other scope is ranked by the scan it was ranked by before
+([vector methods of memory scopes](../architecture/memory-architecture.md#vector-methods-of-memory-scopes)).
+
+A build of the memory index that chose its own namespaces, the largest ones, wrote
+their `method` rows in the worker's name, `process:memory-vector-index`. The migration
+writes `default` over each memory `method` row that says `hnsw` in that name, so those
+namespaces follow `LOOM_VECTOR_METHOD_DEFAULT_MEMORY` again and their graphs are
+dropped. To keep such a namespace on a graph, write an `hnsw` row in the operator's
+name over its row before the upgrade, so that the migration finds no row of the
+worker's for it. The rows the worker wrote:
+
+```sql
+SELECT org, namespace FROM loom.memory_vector_state FINAL
+WHERE slot = 'method' AND value = 'hnsw' AND actor = 'process:memory-vector-index'
+```
+
+and the row for the namespaces to keep, here `support` of the org `acme`:
+
+```sql
+INSERT INTO loom.memory_vector_state
+    (org, namespace, slot, value, detail, actor, written_at)
+SELECT org, namespace, 'method', 'hnsw', '{}', 'operator',
+       greatest(now64(3), written_at + toIntervalMillisecond(1))
+FROM loom.memory_vector_state FINAL
+WHERE slot = 'method' AND value = 'hnsw' AND actor = 'process:memory-vector-index'
+  AND (org, namespace) IN (('acme', 'support'))
+```
+
+Each row is newer than the one it replaces. Every memory graph built before the upgrade
+is built again once every process runs the migration, with a row for each memory's key
+vector beside its value vector; searches scan the namespace until the new graph is
+ready.
+
+After the upgrade a namespace admin turns a namespace's memory graph on with
+`knowledge.vector_search_set`, here for `support`; the server before this one refuses
+the memory class's `hnsw` (`method_unavailable`). `memory_vector_index` then builds the
+graph, and searches read it once the build is ready. A
+`LOOM_VECTOR_METHOD_DEFAULT_MEMORY` of `hnsw` builds no graph, and a save of it with
+`loom settings set` is refused (`fleet_not_ready`) until every live process runs the
+migration.
+
+```bash
+loom knowledge vector-search set hnsw --namespace support --class memory --apply
+```
+
+The migration adds the column `leg` to `loom.memory_vectors` and
+`loom.memory_vectors_staging`: metadata only. A memory version's key vector gets an index
+row of its own once every live process runs the migration; until then no memory graph is
+built, no search reads one, and `knowledge.vector_search_set` refuses a memory `hnsw`
+with `rollout_incomplete`. A build copies up to twice the rows and vector bytes of a
+build of value vectors alone, and a dry run prices the graph by those rows.
 
 ## Session search's word indexes and statistics
 

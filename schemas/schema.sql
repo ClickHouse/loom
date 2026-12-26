@@ -6283,6 +6283,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_vectors
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
+    `leg` Enum8('value' = 1, 'key' = 2) DEFAULT 'value',
     INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
 )
 ENGINE = MergeTree
@@ -6307,6 +6308,7 @@ CREATE TABLE IF NOT EXISTS loom.memory_vectors_staging
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
+    `leg` Enum8('value' = 1, 'key' = 2) DEFAULT 'value',
     INDEX embedding_hnsw embedding TYPE vector_similarity('hnsw', 'cosineDistance', 3072, 'b1', 32, 128) GRANULARITY 100000000
 )
 ENGINE = MergeTree

@@ -791,6 +791,8 @@ server/memory/app/restore.py::_insert_restore::1                                
 server/memory/app/restore.py::_mirror_landed::1                                        write
 server/memory/app/restore.py::_restore_landed::1                                       write
 server/memory/app/restore.py::handle_memory_restore::1                                 write
+server/memory/app/retrieval/memory_vector_leg.py::_graph::1                            noted_by_caller  # a failed read of a scope's graph: the scan answers in full, and `memory_vector_leg.record` names the namespace `failed`
+server/memory/app/retrieval/memory_vector_leg.py::_counted.once::1                     full_answer_fallback  # a failed count of the rows a request's terms keep: the scan answers in full, and `memory_vector_leg.record` names the namespace `filtered` or `permission`; a count past its time limit is an answer, which leaves the graph serving with the larger candidate count and the scan behind a short page
 server/memory/app/retrieval/retry.py::_call_retrying_empty_block::1                    full_answer_fallback
 server/memory/app/run_feedback.py::record_report::1                                    write  # a usage label of a run's report: its failure is logged and left out of the close's event counts
 server/memory/app/run_reads.py::durability_shape::1                                    telemetry  # Health's probe of the run record's storage shape: unread, it reports none and keeps that for the hour

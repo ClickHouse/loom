@@ -91,7 +91,6 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, TypedDict, cast
 
-from server.auth.machines import fleet_at_cached
 from server.clients import slack
 from server.code.app.index.pass_budget import PassBudget
 from server.core import governance_journal, ifc, leases, org_quota
@@ -104,6 +103,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.hashing import sha256_text
+from server.core.instances import fleet_at_cached
 from server.core.ttl_cache import TtlCache
 from server.knowledge.app import (
     discussion_writes,

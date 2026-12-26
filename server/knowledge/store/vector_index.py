@@ -39,6 +39,7 @@ from server.core.vectors.index.domain import (
     COUNT_NAMES,
     FILL_SECONDS,
     FILL_TIME_LIMIT_SECONDS,
+    FILTER_COUNT_SECONDS,
     METHOD,
     RESCORED_ROWS_PER_GRAPH,
     SEARCH_READ_MARGIN_SECONDS,
@@ -348,9 +349,6 @@ FILTER_MATCHES = (
     "SELECT count() AS n FROM loom.chunks WHERE org = {org:String} AND namespace = {ns:String} "
     "AND embedding_model = {model:String} AND embedding_dim > 0 AND hidden = 0 AND "
 )
-# The time a filter count may take, in ClickHouse; past it the count stops where it is.
-# not a setting: a planning budget, which a stopped count only makes more careful.
-FILTER_MATCH_SECONDS: Final = 0.25
 # The build's own reads search for a vector the index stores, named by its key. The
 # statement takes the vector itself, as a scalar subquery ClickHouse evaluates before
 # it reads the graph, so no vector passes through the process. The subquery is an
@@ -840,10 +838,10 @@ async def filter_matches(
     ch: _SearchReader | None = None,
 ) -> int:
     """How many chunk rows of the namespace the request's `filters` keep, with their
-    `params`, as far as the count got in `FILTER_MATCH_SECONDS`. The statement binds the
+    `params`, as far as the count got in `FILTER_COUNT_SECONDS`. The statement binds the
     names its rows are read in as `nss` too, which a facet term reads
     (`docset.facet_sql`)."""
-    stop = {"max_execution_time": FILTER_MATCH_SECONDS, "timeout_overflow_mode": "break"}
+    stop = {"max_execution_time": FILTER_COUNT_SECONDS, "timeout_overflow_mode": "break"}
     with statement_timeout(1):
         rows = await (ch or _default_client()).query_all(
             FILTER_MATCHES + " AND ".join(filters),

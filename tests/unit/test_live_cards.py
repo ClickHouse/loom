@@ -19,8 +19,8 @@ from unittest.mock import ANY
 
 import pytest
 
-from server.auth import machines
 from server.auth import reach as auth_reach
+from server.core import instances
 from server.core.errors import BackendUnavailableError, ValidationError
 from server.knowledge.app import catalog_fetch, catalog_section
 from server.knowledge.app.catalog_section import RankedCard
@@ -799,7 +799,7 @@ def _fleet(monkeypatch: pytest.MonkeyPatch, state: bool | None) -> list[int]:
         asked.append(migration)
         return state
 
-    monkeypatch.setattr(machines, "fleet_state_cached", fleet_state_cached)
+    monkeypatch.setattr(instances, "fleet_state_cached", fleet_state_cached)
     return asked
 
 

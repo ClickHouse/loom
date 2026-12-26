@@ -26,7 +26,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, cast
 
-from server.auth import machines
+from server.core import instances
 from server.core.background import TaskSet
 from server.core.ch_errors import error_code
 from server.core.datetimes import as_aware_utc, utc_now
@@ -192,7 +192,7 @@ async def store(
     the org may hold what each concurrent store adds past it, which the next store's read
     counts."""
     refs: list[HandleRef | None] = [None] * len(results)
-    if not await machines.fleet_at_cached(HANDLES_MIGRATION):
+    if not await instances.fleet_at_cached(HANDLES_MIGRATION):
         for _ in results:
             metrics.record_live_handle_refusal(reason="fleet")
         return refs
