@@ -513,6 +513,48 @@ def test_a_fetch_of_items_whose_audience_cannot_be_read_is_ledgered_and_raised(
     assert ledgered == [("knowledge.get", unread.code)]
 
 
+def test_a_bots_read_for_a_person_whose_bot_row_cannot_be_read_answers_the_gates_503(
+    reads: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the audience step answers an unread bot row as a tool result: a 503 has
+    no refusal body, so that result names `BAD_REQUEST` with no status and no wait, an
+    input error the caller does not retry, while the ledger row names
+    `BACKEND_UNAVAILABLE`. It is the error a gate's 503 gets, with the code the row has."""
+    import server.transport.mcp_call as mcp_call
+    from server.auth import bot_flags
+    from server.transport.mcp_config import TOOL_EXEC_FAILED
+
+    bot = AuthInfo(
+        subject="sa:triage",
+        org=ORG,
+        namespaces=(HOME, SHARED, CALLERS_ONLY),
+        roles=(Role.VIEWER,),
+        is_service_account=True,
+    )
+    unread = AsyncMock(side_effect=BackendUnavailableError("cannot read the bot's row"))
+    ledgered: list[tuple[str, str]] = []
+
+    def _refused(op_name: str, arguments: dict[str, Any], *, error_code: str, **_k: Any) -> bool:
+        ledgered.append((op_name, error_code))
+        return True
+
+    monkeypatch.setattr(bot_flags, "for_subject", unread)
+    monkeypatch.setattr(mcp_call, "_emit_refused", _refused)
+    arguments = {"query": "coffee", "audience": "user:bob", "namespace": SHARED}
+    called = mcp_call._call_tool(1, {"name": "loom_search", "arguments": arguments}, auth=bot)
+    out = asyncio.run(called)
+    unread.assert_awaited_once_with(ORG, "triage")
+    assert "result" not in out, out
+    error = out["error"]
+    assert error["code"] == TOOL_EXEC_FAILED
+    assert error["message"].startswith("search.query did not run. BACKEND_UNAVAILABLE")
+    data = error["data"]
+    assert (data["code"], data["status"]) == ("BACKEND_UNAVAILABLE", 503)
+    assert (data["op"], data["retry_after_s"]) == ("search.query", 1)
+    assert ledgered == [("search.query", "BACKEND_UNAVAILABLE")]
+    assert "plan" not in reads  # nothing was read for the call
+
+
 def test_an_assistant_connections_search_keeps_the_namespace_the_connection_set(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
