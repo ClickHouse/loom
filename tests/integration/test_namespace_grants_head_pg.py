@@ -9,8 +9,9 @@ the user's rows with its step's mark, blanks the rows the user issued and delete
 ClickHouse rows naming the user, a revoke another process writes is refused here within a
 second with no ClickHouse statement on the grants, the boot copy takes every ClickHouse row,
 revoked and pending ones too, skips a subject Postgres cannot store and leaves the
-ClickHouse rows, which a copy after a Postgres restore to before it takes again, and a
-person's membership rows and the rows it owns are read from the heads."""
+ClickHouse rows, which a copy after a Postgres restore to before it takes again, a
+person's membership rows and the rows it owns are read from the heads, and so are the
+requests the approvals list reads, a restricted namespace's included."""
 
 from __future__ import annotations
 
@@ -512,3 +513,44 @@ async def test_a_persons_membership_rows_and_the_rows_it_owns_are_read_from_the_
     # Without `owner`, the grant rows alone.
     alone = await namespace_membership._membership_rows(client, org, ["Ann@Example.com"])
     assert [r["namespace"] for r in alone] == ["team"]
+
+
+async def test_the_approvals_read_takes_a_restricted_namespace_with_no_admin(dsn: str) -> None:
+    """`grants.pending_for_me`'s read on the heads: the requests on a namespace with no live
+    admin, a restricted one included, which the caller's gate then decides, and none on an
+    inactive row or one a claim does not name."""
+    from server.core import pg_registry
+    from server.identity.store import grants as grants_repo
+
+    org = unique_org("grants-pending")
+    asked = {"role": "writer", "status": "pending", "pending_role": None}
+    await pg_grants.write(
+        [
+            _grant(org=org, namespace="secret", subject="dan", **asked),
+            _grant(
+                org=org, namespace="open", subject="bob", **asked, pending_since=AT.replace(hour=6)
+            ),
+            _grant(org=org, namespace="gone", subject="eve", **asked),
+        ]
+    )
+    directory = [
+        ("secret", "restricted", True),
+        ("open", "standard", True),
+        ("gone", "standard", False),
+    ]
+    async with grant_cache.writing() as w:
+        await pg_registry.put(
+            w,
+            [
+                {"org": org, "namespace": ns, "classification": kind, "active": on}
+                for ns, kind, on in directory
+            ],
+        )
+
+    async def read(claim: list[str] | None) -> list[tuple[str, str, bool]]:
+        rows, _ = await grants_repo.pending_to_decide(org, ["boss"], claim=claim)
+        return [(r.namespace, r.subject, r.has_admin) for r in rows]
+
+    assert await read(None) == [("secret", "dan", False), ("open", "bob", False)]
+    assert await read(["open"]) == [("open", "bob", False)]
+    assert await read([]) == []

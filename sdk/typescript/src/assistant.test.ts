@@ -144,6 +144,8 @@ describe("loom.assistant.stream", () => {
         namespacesUnreadCount: 0,
         audience: "",
         live: null,
+        charts: [],
+        chartsDropped: [],
       },
     });
     expect(out).toHaveLength(3);
@@ -217,6 +219,50 @@ describe("loom.assistant.stream", () => {
     const last = (await collect(loom, { namespace: "handbook", question: "q", live: false })).at(-1);
     expect(JSON.parse(String(sent[0].init.body)).loom).toEqual({ live: false });
     expect(last?.type === "answer" && last.answer.live).toBe(false);
+  });
+
+  const CHART = {
+    title: "Documents per month",
+    mark: "bar",
+    x: "month",
+    y: "n",
+    color: null,
+    receipt: `sha256:${"ab".repeat(32)}/40`,
+    points: 2,
+    lower_bound: false,
+    spec: { mark: { type: "bar" }, data: { values: [{ x: "2026-01", y: 4 }] } },
+  };
+
+  it("folds each chart event into the answer, skips a malformed one and reads the dropped charts", async () => {
+    const stream = sse(
+      chunk("Seven."),
+      { object: "loom.text_done", id: "chatcmpl-1", choices: [] },
+      { object: "loom.chart", id: "chatcmpl-1", choices: [], chart: CHART },
+      { object: "loom.chart", id: "chatcmpl-1", choices: [], chart: { title: 3 } },
+      {
+        object: "loom.citations",
+        id: "chatcmpl-1",
+        citations: [],
+        charts_dropped: [{ title: "Per author", reason: "missing_column" }],
+      },
+    );
+    const { loom } = client(() => new Response(body(stream)));
+    const out = await collect(loom);
+    expect(out.slice(0, -1)).toEqual([{ type: "text", text: "Seven." }]);
+    const last = out.at(-1);
+    const answer = last?.type === "answer" ? last.answer : undefined;
+    expect(answer?.text).toBe("Seven.");
+    const { lower_bound: _, ...shared } = CHART;
+    expect(answer?.charts).toEqual([{ ...shared, lowerBound: false }]);
+    expect(answer?.chartsDropped).toEqual([{ title: "Per author", reason: "missing_column" }]);
+  });
+
+  it("sends charts: false in the loom object and leaves the default unsent", async () => {
+    const { loom, sent } = client(() => new Response(body(ANSWER)));
+    await collect(loom, { namespace: "handbook", question: "q", charts: false });
+    await collect(loom, { namespace: "handbook", question: "q", charts: true });
+    expect(JSON.parse(String(sent[0].init.body)).loom).toEqual({ charts: false });
+    expect(JSON.parse(String(sent[1].init.body)).loom).toBeUndefined();
   });
 
   it.each([

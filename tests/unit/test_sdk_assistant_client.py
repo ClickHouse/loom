@@ -16,6 +16,7 @@ import httpx
 import pytest
 from loom import (
     AssistantAnswer,
+    AssistantChart,
     AssistantCitation,
     AssistantCompletion,
     AssistantHistoryUsed,
@@ -25,6 +26,7 @@ from loom import (
     AssistantText,
     AssistantTextRetry,
     AssistantUsage,
+    ChartDropped,
 )
 from loom.agent import Agent
 from loom.assistant import _read, _Reading
@@ -1143,3 +1145,54 @@ def test_feedback_posts_the_label_for_the_agents_org() -> None:
         {"org": "acme", "run_id": run_id, "label": "wrong", "note": "Off by a week."},
         {"org": "acme", "run_id": run_id, "label": "correct"},
     ]
+
+
+CHART = {
+    "title": "Documents per month",
+    "mark": "bar",
+    "x": "month",
+    "y": "n",
+    "color": None,
+    "receipt": "sha256:" + "ab" * 32 + "/40",
+    "points": 2,
+    "lower_bound": False,
+    "spec": {"mark": {"type": "bar"}, "data": {"values": [{"x": "2026-01", "y": 4}]}},
+}
+
+
+def test_chart_events_fold_into_the_answer_and_its_dropped_charts_are_read() -> None:
+    dropped = {"title": "Per author", "reason": "missing_column"}
+    stream = _sse(
+        _chunk("Seven."),
+        {"object": "loom.text_done", "id": "chatcmpl-1", "choices": []},
+        {"object": "loom.chart", "id": "chatcmpl-1", "choices": [], "chart": CHART},
+        # A malformed chart is skipped.
+        {"object": "loom.chart", "id": "chatcmpl-1", "choices": [], "chart": {"title": 3}},
+        {"object": "loom.citations", "id": "chatcmpl-1", "charts_dropped": [dropped]},
+    )
+    events = _collect(_agent(lambda r: httpx.Response(200, content=stream)))
+    assert events[:-1] == [AssistantText("Seven.")]
+    answer = events[-1]
+    assert answer.text == "Seven."
+    assert answer.charts == (AssistantChart(**CHART),)
+    assert answer.charts_dropped == (ChartDropped("Per author", "missing_column"),)
+    # Hashable, as the answer's other fields are, whatever its spec holds.
+    assert hash(answer.charts[0]) == hash(AssistantChart(**CHART))
+
+
+def test_an_older_servers_answer_has_no_charts() -> None:
+    (_, answer) = _collect(_agent(lambda r: httpx.Response(200, content=ANSWER)))[-2:]
+    assert (answer.charts, answer.charts_dropped) == ((), ())
+
+
+def test_charts_false_rides_the_loom_object_and_true_is_the_default_left_unsent() -> None:
+    sent: list[httpx.Request] = []
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, content=ANSWER)
+
+    _collect(_agent(handler), charts=False)
+    _collect(_agent(handler), charts=True)
+    assert json.loads(sent[0].content)["loom"] == {"charts": False}
+    assert "loom" not in json.loads(sent[1].content)

@@ -244,11 +244,19 @@ session, and one op can read a row through more than one table.
   - Anything else, such as two writers' rows under one key: not recorded (version 0, no
     hash).
   - No note under the key: no receipt.
-  - A note of a revision the answer carries as an item with its version, another
-    definition a served one's guidance lists, is not counted among them unless a read of
-    the row itself noted the same version. A listed row that another row's guidance
-    also carries, at a later version of its key, keeps the revision its listing read,
-    and the receipts name both.
+  - A note of a revision the answer carries as an item with its version is not counted
+    among them, unless a read of the row itself noted the same version. Two reads make
+    such a note: the one that confirms a search hit against its row's head, and the one of
+    another definition a served one's guidance lists. A listed row that another row's
+    guidance also carries, at a later version of its key with another content, keeps the
+    revision its listing read, and the receipts name both.
+- **A row the answer carries at its version and also names by key has one receipt.** A
+  context pack prints a memory from a search hit and again from its stack. When the hit's
+  receipt and the stack entry's hold one content hash, the entry named by key adds nothing
+  and is left out: the receipt keeps the hit's version and the hash. Two versions the
+  answer carries, and two contents, keep a receipt each, and so does an entry beside a hit
+  whose receipt has no hash ([when that is](#the-version-and-the-hash)). A note names no
+  writer, so two writers' rows of one text under one key count as one revision.
 - **A chunk hit** is filed under its parent row's key. The read held a
   passage, not the row, so its receipt has version 0 and no hash, and it is left out when
   the answer also carries the row itself.
@@ -308,12 +316,11 @@ The hash is left empty, and the version still recorded, for:
   labelled high-sensitivity in any version: the hash of a short secret names it as well
   as the value does;
 - a redacted row: its stored hash is the removed text's;
-- a search hit ranked by a leg that reads no hash (the main fact leg and the
-  `anchor_first` and `recent_first` tiers read it; the other legs record the version
-  only);
-- a hit of a later page of a paged search: the page was kept with each hit's version and
-  without its hash (a governed definition is read again for that page and keeps its
-  hash);
+- a search hit whose hash no read of the op recorded. The main fact leg and the
+  `anchor_first` and `recent_first` tiers note it with the row. For a hit of any other
+  leg, or of a later page of a paged search, it is the hash the read of the row's head
+  confirms (`attach_search_guidance` in `server/memory/app/search/guidance.py`): none when
+  that read did not answer in time, or when the head holds another content than the hit;
 - a row whose stored hash is unset, where the read selected the row's columns and not
   the row: a search leg, the stack's reads and a file lookup record the stored column
   only. A read that holds the row whole (a key lookup, a whole body, a tier row, a

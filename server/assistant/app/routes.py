@@ -660,6 +660,8 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
             "wrapped_up": answer.wrapped_up,
             "not_checked": [n.model_dump() for n in answer.not_checked],
             "history_used": answer.history_used.model_dump(),
+            "charts": [c.model_dump() for c in answer.charts],
+            "charts_dropped": [d.model_dump() for d in answer.charts_dropped],
             "usage": {
                 "prompt_tokens": answer.prompt_tokens,
                 "completion_tokens": answer.completion_tokens,

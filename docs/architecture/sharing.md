@@ -73,11 +73,14 @@ flowchart LR
   deleted, or never created, admits no one but a platform admin. A collection is known by
   its name (`col-…`; the prefix is reserved: `namespace.register` and `namespace.restore`
   refuse it), so `check_authorized` hands it to `server/auth/sharing.py` before any other
-  rule, with no read. A token's namespace claim, an org admin role and the code-namespace
-  rules reach no collection; a scoped or delegated token reaches one no further than its
-  own claim names it, and a delegated one no further than its creator's role there, read
-  from the creator's own grants, groups, `everyone` and `public` as the creator's own
-  requests read them ([security](security.md#tokens)). A token with an `ns_write` claim
+  rule, with no read, but for the ops that administer access: an org admin's own token
+  passes those on a shared collection the tree holds, never on a personal one or a name in
+  no tree ([what an org admin reaches](security.md#what-an-org-admin-reaches)). A token's
+  namespace claim, an org admin role and the code-namespace rules open no collection to a
+  read or a write; a scoped or delegated token reaches one no further than its own claim
+  names it, and a delegated one no further than its creator's role there, read from the
+  creator's own grants, groups, `everyone` and `public` as the creator's own requests read
+  them ([security](security.md#tokens)). A token with an `ns_write` claim
   writes no collection outside it (it holds `viewer` there at most), as on any namespace.
   A platform admin passes, for operator erasure and export.
 - **Principals.** A request holds its subject, every group whose members include it, the
@@ -233,8 +236,11 @@ member takes effect within the consistency window below.
 `grants.create` of `public` is its own path (`server/identity/app/public_grant.py`). It is
 refused unless the collection is shared and not restricted, the role is `viewer`, the
 grant lists no field class (one would unmask its fields to anyone), and the caller is an
-admin of the collection (the op's role) and an org admin (`authz.org_wide_admin`); then,
-until every live replica runs the audience migration, it
+admin of the collection and an org admin (`authz.org_wide_admin`). The op's gate admits an
+org admin on every shared collection, so the handler asks the gate again for the admin
+role without the access administration flag, before it reads the classification: an org
+admin with no admin grant there is answered as for a missing collection. Then, until every
+live replica runs the audience migration, it
 refuses with 503 `OVERLOADED`, `reason: "rollout_incomplete"`, and a 30-second retry
 (`machines.require_fleet`), so no older build serves a child of the collection under
 `public`. A dry run counts what the grant opens and what stays withheld, over what the
@@ -795,10 +801,10 @@ that claim. `grants.pending_for_me` reads them in the same statement as the requ
 the namespaces the caller administers, one pass over the org's grants that counts each
 namespace's live admins, when the caller holds `admin` or above (an org admin, a platform
 admin) on a token with no per-namespace roles. The list names every request on such a
-namespace that its reader can decide, so the one who can approve it is told it exists. The statement leaves out the namespaces the
-directory restricts, those whose directory row is inactive or missing and, for a claim
-that names namespaces, those it does not name, except where a platform admin's own
-authority reaches past the claim (a `write_namespaces` claim still holds it); the
+namespace that its reader can decide, so the one who can approve it is told it exists.
+The statement leaves out the namespaces whose directory row is inactive or missing and,
+for a claim that names namespaces, those it does not name, except where a platform admin's
+own authority reaches past the claim (a `write_namespaces` claim still holds it); the
 handler then keeps a request only where the gate admits the caller at admin, the same
 check `grants.approve` makes, once per namespace. So every row listed is one its reader
 can decide, and these rows say `has_admin: false`. The requests in the namespaces the
@@ -807,30 +813,30 @@ subject: a delegated token holds no more than its creator holds now, so a servic
 account's token is not shown a request where the account is an admin and its creator is
 not, and a token with a role map holds no more than the map names, so for it the
 statement reads only the namespaces its map names at admin. A grant of the subject never
-stands in for the gate. On a restricted namespace that gate also needs the token's own
-role at admin, beside the direct admin grant and the name in its claim, so the request is
-listed to the sign-in of an org admin or platform admin who administers the namespace, or
-to a token an operator mints at `admin` there in the name of an admin of the namespace
-(`loom mint-token`), and not to the `writer` sign-in of a person who is no org admin,
-which `grants.approve` refuses there too. Every delegated token (one with a creator: a
-token a person makes with `loom token create`, the dashboard or `admin/token.mint`, and a
-bot's token under a consent or a group consent) counts at most `writer` as its own role
-on a restricted namespace (`authz.restricted_own_role`), whatever its claim or the bot's
-roles say, so it never lists or decides those requests. A namespace whose settings carry
-a default label, which the gate refuses to a request that does not hold the label
-([labels](labels.md#reading-a-labelled-namespace)), has its requests listed only to a
-token that holds it. Rows the gate refuses are skipped by reading further windows of at least 500 rows,
-at most four a poll; behind a longer run of refused rows, older requests are not listed
-until that run shrinks, while one more read past the cap takes the older requests in the
-caller's own namespaces and lists those the gate admits. On a namespace with no admin,
-the gate keeps out another org's admins and every restricted namespace, which no org
-authority reaches, so the list never names one to an org admin who may not know of it.
-With no one able to decide it, `namespace.join` refuses a request on a restricted
-namespace with no admin (409, `reason: "no_admin"`) instead of filing it. The caller
-already knows the name there: they hold a grant or request on it, or it is a listed
-repository, whose listing already says it has no maintainer. No one is emailed about a
-request on a namespace with no admin: `org_admin` is a token role with no account behind
-it, and a platform admin runs the deployment for every org.
+stands in for the gate. An org admin's own token of the org passes that check on every
+namespace of it but a personal collection, since it administers access there
+(`authz._administers_access`). For anyone else, on a restricted namespace the gate also
+needs the token's own role at admin, beside the direct admin grant and the name in its
+claim, so the request is listed to the sign-in of a platform admin who administers the
+namespace, or to a token an operator mints at `admin` there in the name of an admin of
+the namespace (`loom mint-token`), and not to the `writer` sign-in of a person who is no
+org admin, which `grants.approve` refuses there too. Every delegated token (one with a
+creator: a token a person makes with `loom token create`, the dashboard or
+`admin/token.mint`, and a bot's token under a consent or a group consent) counts at most
+`writer` as its own role on a restricted namespace (`authz.restricted_own_role`),
+whatever its claim or the bot's roles say, so it never lists or decides those requests. A
+namespace whose settings carry a default label, which the gate refuses to a request that
+does not hold the label ([labels](labels.md#reading-a-labelled-namespace)), has its
+requests listed only to a token that holds it. Rows the gate refuses are skipped by
+reading further windows of at least 500 rows, at most four a poll; behind a longer run of
+refused rows, older requests are not listed until that run shrinks, while one more read
+past the cap takes the older requests in the caller's own namespaces and lists those the
+gate admits. On a namespace with no admin, the gate keeps out another org's admins, and a
+restricted namespace from everyone but an org admin of its org, who administers access
+there and may know its name. So a request on a restricted namespace with no admin waits
+on the org's admins as any other does. No one is emailed about a request on a namespace
+with no admin: `org_admin` is a token role with no account behind it, and a platform
+admin runs the deployment for every org.
 
 A password account's address is whatever its sign-up typed, unchecked: where sign-up is
 open, anyone can make an outside address count by signing up under it, and the limits
@@ -1140,9 +1146,9 @@ One text serves agents and people, so there is no second copy to drift.
   the request they were shown.
 - **Platform admins alone deciding it.** An org run by `org_admin` tokens would have
   nobody, and the deployment's operators would become the inbox of every org's requests.
-- **Filing a request on a restricted namespace with no admin.** Nobody could see or decide
-  it while the namespace has no admin, and the requester would read it as waiting; the
-  refusal says so at once, and they ask again once it has one.
+- **Refusing a request on a restricted namespace with no admin.** An org admin of the org
+  decides it there as on any other namespace, and a refusal would leave a request filed
+  before the last admin grant ended off every list.
 
 ## Related
 

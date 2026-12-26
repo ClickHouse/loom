@@ -520,7 +520,12 @@ searches read live sources, each sent in the body's `loom` object, the audience 
 `namespaces_read`, `namespaces_unread_count` and `audience` say what it read, and `live`
 the `live` option it applied (empty, or None, from an older server). The audience travels
 as a header, so it must be printable ASCII: for a person whose address is not, send
-`user:<handle>`. A
+`user:<handle>`. The answer's `charts` are the charts it declared over the rows of its own
+queries, each an `AssistantChart` (`title`, `mark`, `x`, `y`, `color`, `receipt`,
+`points`, `lower_bound` and `spec`, a Vega-Lite v5 spec whose inline values are the rows
+it plots), and `charts_dropped` those it left out, each a `ChartDropped` with `title` and
+`reason` ([charts](../architecture/assistant.md#charts); `()` from an older server);
+`charts=False`, sent in the `loom` object, offers the answer no chart. A
 verified `live` citation names the call it verified against: `operation` (also its
 `ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
 `source` and `complete` ([live operations](../architecture/assistant.md#live-operations)).
