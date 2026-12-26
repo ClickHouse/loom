@@ -114,6 +114,7 @@ beforeEach(() => {
             clickhouse: { kind: "clickhouse", address: "ch:8123/loom", version: "26.11", secure: false },
             postgres: null,
             moves: [],
+            absorbs: [],
             next_moves: [],
             bring_in: [],
           }),
