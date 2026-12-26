@@ -306,7 +306,9 @@ async def test_read_expands_the_same_location_at_the_preview_revision(ranked, mo
     assert ranked.fetched == [hit.path, hit.path]
 
 
-@pytest.mark.parametrize("case", ["prefix", "revision", "extent", "missing", "same", "mixed"])
+@pytest.mark.parametrize(
+    "case", ["prefix", "revision", "extent", "missing", "same", "mixed", "folded"]
+)
 async def test_exact_preview_respects_request_scope_and_the_ranked_extent(monkeypatch, case):
     from server.code.app.search import preview as preview_module
     from tests.unit.test_code_search_symbol_bodies import SourceRepo, lookup
@@ -315,12 +317,27 @@ async def test_exact_preview_respects_request_scope_and_the_ranked_extent(monkey
     rows = await repo.symbols_by_name("org", "code-repo", repo.name)
     if case != "missing":
         rows[0]["indexed_commit"] = "a" * 40 if case == "revision" else COMMIT
-    if case == "mixed":
-        rows.insert(0, dict(rows[0], path="src/private/data.py", symbol_id="excluded"))
+    if case in ("mixed", "folded"):
+        rows = [
+            dict(rows[0], path=f"src/private/data{i}.py", symbol_id=f"excluded{i}")
+            for i in range(10)
+        ] + rows
+    if case == "folded":
+        rows[-1]["qualified_name"] = repo.name.upper()
     if case == "extent":
         rows[0]["extent_commit"] = "a" * 40
-    monkeypatch.setattr(repo, "symbols_by_name", AsyncMock(return_value=rows))
+
+    async def candidates(org, ns, name, **kwargs):
+        if case == "folded" and name == repo.name:
+            return rows[:-1]
+        return rows
+
+    symbols = AsyncMock(side_effect=candidates)
+    monkeypatch.setattr(repo, "symbols_by_name", symbols)
+    monkeypatch.setattr(repo, "scope_file_count", AsyncMock(return_value=0), raising=False)
     name = repo.name if case in ("prefix", "same", "mixed") else "unrelated"
+    if case == "folded":
+        name = repo.name.upper()
     raw = b"\n" * 9 + f"def {name}():\n    return 42\n".encode()
     info = dict(
         indexed_commit=COMMIT,
@@ -343,12 +360,14 @@ async def test_exact_preview_respects_request_scope_and_the_ranked_extent(monkey
     result = await lookup(repo, bodies="preview", path_prefix=prefix, top_k=1)
     if case == "prefix":
         assert not result.units and result.abstain
+        assert "under the requested path prefix" in result.abstain_reason
         files.assert_not_awaited()
     else:
         (unit,) = result.units
-        if case in ("same", "mixed"):
+        if case in ("same", "mixed", "folded"):
             assert unit.path == repo.path
-            assert unit.body.startswith("10\tdef make_url():")
+            assert unit.body.startswith(f"10\tdef {name}():")
+            assert all(c.kwargs["path_prefix"] == prefix for c in symbols.await_args_list)
             assert COMMIT in unit.next
             return
         assert unit.elided and not unit.body and COMMIT not in unit.next

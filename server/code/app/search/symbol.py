@@ -63,16 +63,17 @@ async def _symbol_shaped_route(
     False to run them as before."""
     result.route = "symbol_exact"
     limit = top_k + len(exclude_unit_ids or ())
-    rows, matched = await _exact_rows(repo, org, ns, model, query.strip(), path_prefix, limit, work)
-    if bodies == "preview" and path_prefix and rows:
-        rows = [row for row in rows if row["path"].startswith(path_prefix)]
-        if not rows:
-            result.abstain = True
-            result.abstain_code = "no_match"
-            result.abstain_reason = "No exact match under the requested path prefix."
-            result.retrieval_risk = "abstain"
-            result.retrieval_confidence = 0.0
-            return None
+    rows, matched = await _exact_rows(
+        repo,
+        org,
+        ns,
+        model,
+        query.strip(),
+        path_prefix,
+        limit,
+        work,
+        symbol_prefix=path_prefix if bodies == "preview" else "",
+    )
     found = [unit_from_symbol(r) if "symbol_id" in r else unit_from_chunk(r) for r in rows]
     if bodies == "preview":
         from server.code.app.symbol.edit_reads import _revision
@@ -161,6 +162,8 @@ async def _exact_rows(
     path_prefix: str,
     limit: int,
     work: dict[str, Any],
+    *,
+    symbol_prefix: str,
 ) -> tuple[list[dict[str, Any]], str]:
     """(the rows `token` names, how it names them): by its spelling in the symbol table,
     by that in upper case, then by a path in the file table, which can name a file with
@@ -171,7 +174,7 @@ async def _exact_rows(
     if names_symbol(token):
         work["symbol_queries"] += 1
         with code_span("search.symbol_leg") as sp:
-            rows = await _symbol_rows(repo, org, ns, token)
+            rows = await _symbol_rows(repo, org, ns, token, symbol_prefix)
             span_attrs(sp, results=len(rows))
         if file and all(r["kind"] in AFTER_DEFINITIONS for r in rows):
             mentions = rows
@@ -184,7 +187,7 @@ async def _exact_rows(
     if folded := _case_folded_symbol_spelling(token):
         work["symbol_queries"] += 1
         with code_span("search.symbol_leg", spelling=folded) as sp:
-            rows = await _symbol_rows(repo, org, ns, folded)
+            rows = await _symbol_rows(repo, org, ns, folded, symbol_prefix)
             span_attrs(sp, results=len(rows))
         if rows:
             return rows, f"exact symbol-table match on the upper-case spelling {folded!r}"
@@ -379,9 +382,10 @@ async def _absent_identifier(
     result.route = "identifier_absent"
     result.abstain = True
     result.abstain_code = "identifier_absent"
+    where = "under the requested path prefix" if path_prefix else "in this namespace"
     result.abstain_reason = (
         f"no indexed file mentions the identifier {probe!r}: it is not defined, called or "
-        "named anywhere in this namespace — check the spelling, the branch, or a generated "
+        f"named anywhere {where} — check the spelling, the branch, or a generated "
         "file the index refuses"
     )
     result.retrieval_risk = "abstain"
@@ -427,5 +431,10 @@ async def _fuzzy_symbol_vote(
     return hit
 
 
-async def _symbol_rows(repo: CodeRepo, org: str, ns: str, name: str) -> list[dict[str, Any]]:
+async def _symbol_rows(
+    repo: CodeRepo, org: str, ns: str, name: str, prefix: str
+) -> list[dict[str, Any]]:
+    if prefix:
+        rows = await repo.symbols_by_name(org, ns, name, path_prefix=prefix)
+        return [row for row in rows if row["path"].startswith(prefix)][:10]
     return (await repo.symbols_by_name(org, ns, name))[:10]
