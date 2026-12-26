@@ -353,6 +353,13 @@ P_KEPT: tuple[Kept, ...] = (
         _CH_ROWS,
         sent_by="raced",
     ),
+    # A decision's revision is one above the highest its record history holds, a table only
+    # ClickHouse has.
+    *_kept(
+        (_DECISION,),
+        _seq("memory.app.decision._write_decision", "memory_record_versions"),
+        _CH_ROWS,
+    ),
     *_kept(
         ("memory.bulk_set",),
         [
@@ -431,16 +438,21 @@ P_KEPT: tuple[Kept, ...] = (
     *_kept(
         ("knowledge.reports.evidence",), _seq("tasks.app.run.run_exists", "agent_runs"), _CH_ROWS
     ),
-    # A write's link derivation, under its source's claim: the newest links, aliases, facet
-    # values and derivation records of the documents it derives, on every replica's writes.
+    # A write's link derivation, under its source's claim: the newest links, aliases and
+    # derivation records of the documents it derives, on every replica's writes.
     *_kept(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
         [
             *_seq("knowledge.store.item_links.live_owned", "item_links"),
             *_seq("knowledge.store.item_links.live_aliases", "address_alias_owners"),
-            *_seq("knowledge.store.document_facets.live_facets", "document_facet_items"),
             *_seq("knowledge.store.item_links.derivation_records", "item_derivations"),
         ],
+        _CH_ROWS,
+    ),
+    # The facet values of a document that has a derivation record, as the restored one does.
+    *_kept(
+        ("knowledge.restore",),
+        _seq("knowledge.store.document_facets.live_facets", "document_facet_items"),
         _CH_ROWS,
     ),
     # A document's parse record and open marks, read under its source's claim.
