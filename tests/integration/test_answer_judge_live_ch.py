@@ -35,6 +35,7 @@ from server.core import instances
 from server.core.ch import CHClient
 from server.core.datetimes import naive_utc_now_ms
 from server.erasure.store import census, mutations, steps_ledgers
+from server.memory.domain.provenance import pipeline_actor
 from server.memory.domain.trust import actor_for
 from server.observability import budget, capture_consent
 from server.settings import settings
@@ -43,6 +44,28 @@ from tests.integration._resources import unique_org
 pytestmark = pytest.mark.usefixtures("ch_target_required")
 
 HOME, READ = "support", "policies"
+# Every column a judge row writes (`answer_judge._judge_row`).
+JUDGE_COLUMNS = (
+    "answered_at",
+    "ts",
+    "org",
+    "namespace",
+    "run_id",
+    "kind",
+    "labeler",
+    "labeler_kind",
+    "label",
+    "criteria",
+    "answer_sha256",
+    "fingerprint",
+    "namespaces_read",
+    "agent",
+    "user_id",
+    "session_id",
+    "actor",
+    "source_class",
+    "retention_days",
+)
 ANSWER = "The refund window is 30 days [doc:kb://acme/refunds.md § Window]."
 JUDGE_MODEL = "judge-model-1"
 
@@ -130,7 +153,7 @@ async def _recorded(w: World, home: str = HOME) -> aj.QueuedAnswer:
 
 async def _judge_rows(w: World, run_id: str) -> list[dict[str, Any]]:
     return await w.ch.query_all(
-        f"SELECT labeler, label, ts, user_id FROM {feedback_store.TABLE} FINAL"
+        f"SELECT {', '.join(JUDGE_COLUMNS)} FROM {feedback_store.TABLE} FINAL"
         " WHERE org = {org:String} AND run_id = {run_id:String} AND kind = 'judge'",
         params={"org": w.org, "run_id": run_id},
     )
@@ -182,9 +205,14 @@ async def test_the_judges_share_of_the_cap_is_read_from_the_spend_ledger(w: Worl
     other = await _recorded(w, home="billing")
     await aj._judge_one(other)
     await aj._judge_one(other)
-    rows = await _judge_rows(w, other.run_id)
+    stored = await aj._stored_answer(other)
+    assert stored is not None
     fp = aj.fingerprint(aj.config_for(JUDGE_MODEL, 32_000, 400))
-    assert [(r["labeler"], r["label"]) for r in rows] == [("judge:" + fp, "correct")]
+    verdicts = dict.fromkeys(aj.CRITERIA, "yes")
+    with pipeline_actor(aj.JUDGE_ACTOR):
+        written = aj._judge_row(other, "correct", verdicts, stored=stored, judge=fp)
+    assert set(written) == set(JUDGE_COLUMNS)
+    assert await _judge_rows(w, other.run_id) == [written]
     assert w.judge.calls == 6
 
 

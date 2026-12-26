@@ -23,12 +23,13 @@ The judge runs in the web process, off by default: a sample of finished, recorde
 (`answer_judge_sample_rate`) waits on a bounded in-memory queue after delivery, and one
 worker grades each through `grade`, the one grading path, which
 `bench/judge_calibration.py --mode online-judge` also calls, so a calibration measures
-the judge that runs. It grades nothing without capture consent `all` on every namespace
-whose text the answer read, a passing calibration for the fingerprint in force
-(`answer_judge_calibration`), a model of another family than the assistant's whose key is
-set, called alone, spend left under its share of the home namespace's daily cap, and the
-answer's row still stored. Its one write is a `judge` row of `loom.answer_feedback`
-(docs/architecture/assistant.md, "Online answer judge").
+the judge that runs. It grades nothing under `LOOM_LLM_PROVIDER=none`, and nothing
+without capture consent `all` on every namespace whose text the answer read, a passing
+calibration for the fingerprint in force (`answer_judge_calibration`), a model of another
+family than the assistant's whose key is set, called alone, spend left under its share of
+the home namespace's daily cap, and the answer's row still stored. Its one write is a
+`judge` row of `loom.answer_feedback` (docs/architecture/assistant.md, "Online answer
+judge").
 """
 
 from __future__ import annotations
@@ -351,6 +352,7 @@ def _verdict(text: str) -> str:
 
 # Why the judge grades nothing, `readiness()`'s second value; Health names each in words.
 Unready = Literal[
+    "llm_disabled",
     "no_model",
     "no_key",
     "same_family",
@@ -365,8 +367,10 @@ _ROUTE = re.compile(r"^(?:bedrock:|vertex:)?(?:[a-z-]+\.)*")
 
 
 def _family(model: str, provider: str) -> str:
-    """The model's family: the provider its bare name names, else `provider`. A heuristic
-    over names: two families routed under one provider differ only by their bare names."""
+    """The model's family (`provider_for_model` on its bare name): `anthropic` for a name
+    starting with `claude`, `openai` for one starting with `gpt`, `o1`, `o3`, `o4` or
+    `chatgpt`, else `provider`. Two families served under one provider read apart only
+    when one of the bare names starts so."""
     return provider_for_model(_ROUTE.sub("", (model or "").lower()), provider)
 
 
@@ -383,6 +387,10 @@ def _snapshot(text: str) -> TrustSnapshot | None:
 def _ready_config() -> JudgeConfig | Unready:
     """The configuration in force when the judge may grade, else why not. Read from
     memory: the settings, the assistant's definition and the cached snapshot."""
+    # LOOM_LLM_PROVIDER=none runs no server-side LLM job, while the assistant answers on
+    # its own provider and its answers still reach the judge.
+    if settings.llm_disabled():
+        return "llm_disabled"
     config = judge_config()
     if config is None:
         return "no_model"
@@ -522,16 +530,15 @@ def offer(answer: QueuedAnswer) -> None:
 # ----- The worker -------------------------------------------------------------------
 
 
-async def _answer_ts(item: QueuedAnswer) -> datetime | None:
-    """The stored answer row's `ts` while that row still holds this answer; None once an
-    erasure or the retention bound removed it, or for a row of another text."""
+async def _stored_answer(item: QueuedAnswer) -> dict[str, Any] | None:
+    """The stored answer row while it still holds this answer; None once an erasure or the
+    retention bound removed it, or for a row of another text."""
     row = await feedback_store.answer_by_run(
         item.org, item.run_id, retention=int(settings.answer_feedback_retention_days)
     )
     if row is None or row["answer_sha256"] != item.answer_sha256:
         return None
-    ts: datetime = row["ts"]
-    return ts
+    return row
 
 
 async def _consent(item: QueuedAnswer) -> str:
@@ -583,7 +590,7 @@ async def _admit(item: QueuedAnswer) -> JudgeConfig | SkipReason:
         fail_open=False,
     ):
         return "cap"
-    if await _answer_ts(item) is None:
+    if await _stored_answer(item) is None:
         return "gone"
     return config
 
@@ -593,7 +600,8 @@ async def _judge_one(item: QueuedAnswer) -> None:
     their budgets and the row's fingerprint all come from one configuration, read once
     the checks pass. The answer row is read again after the calls: an answer erased while
     they ran is skipped, and the judge row copies the stored row's `ts`, so the erasure
-    census counts it exactly when it counts the answer row."""
+    census counts it exactly when it counts the answer row, and its `retention_days`, so
+    it expires with the run."""
     global _judged
     set_query_tag(OPERATION)
     config = await _admit(item)
@@ -654,13 +662,13 @@ async def _judge_one(item: QueuedAnswer) -> None:
     if verdicts is None:
         _skipped("too_large")
         return
-    ts = await _answer_ts(item)
-    if ts is None:
+    stored = await _stored_answer(item)
+    if stored is None:
         _skipped("gone")
         return
     label = scoring_label(verdicts)
     with pipeline_actor(JUDGE_ACTOR):
-        row = _judge_row(item, label, verdicts, ts=ts, judge=fingerprint(config))
+        row = _judge_row(item, label, verdicts, stored=stored, judge=fingerprint(config))
         await feedback_store.insert_rows([row])
     _judged += 1
     metrics.record_answer_judgment(outcome="judged", reason="")
@@ -668,15 +676,21 @@ async def _judge_one(item: QueuedAnswer) -> None:
 
 
 def _judge_row(
-    item: QueuedAnswer, label: str, verdicts: Mapping[str, str], *, ts: datetime, judge: str
+    item: QueuedAnswer,
+    label: str,
+    verdicts: Mapping[str, str],
+    *,
+    stored: Mapping[str, Any],
+    judge: str,
 ) -> dict[str, Any]:
     """The judge row: the label and each criterion's verdict under fingerprint `judge`,
-    written as the answer row is (its `answered_at`, `ts`, asker and namespaces read), so
-    it replaces this judge's earlier row of the run and is erased with the answer. Only
-    the server judged it, so it is `derived`. No draft and no credit follows from it."""
+    written as the answer row is (its `answered_at`, the stored row's `ts` and
+    `retention_days`, its asker and namespaces read), so it replaces this judge's earlier
+    row of the run, expires with the run and is erased with the answer. Only the server
+    judged it, so it is `derived`. No draft and no credit follows from it."""
     return {
         "answered_at": item.answered_at,
-        "ts": ts,
+        "ts": stored["ts"],
         "org": item.org,
         "namespace": item.namespace,
         "run_id": item.run_id,
@@ -693,7 +707,7 @@ def _judge_row(
         "session_id": "-",
         "actor": writer_actor(),
         "source_class": "derived",
-        "retention_days": settings.answer_feedback_retention_days,
+        "retention_days": stored["retention_days"],
     }
 
 

@@ -1,11 +1,13 @@
 """loom.answer_feedback: an assistant answer's record and its labels
 (`server.assistant.domain.feedback`, docs/architecture/assistant.md, "Answer feedback").
 
-Every statement of the table is here. A row is inserted without `ts` and `version`: the
-column defaults stamp both with the server's clock, which the erasure census compares
-with when the erasure was recorded. Every read keeps a row within both retention bounds:
-the live setting, so a lowered one applies at once, and the row's own stamp, so a raised
-one never shows a row past it that a merge has not dropped yet.
+Every statement of the table is here. A row is inserted without `version`, and without
+`ts` except a judge row: the column defaults stamp them with the server's clock, which the
+erasure census compares with when the erasure was recorded. A judge row copies its answer
+row's `ts`, so the census counts it exactly when it counts the record. Every read keeps a
+row within both retention bounds: the live setting, so a lowered one applies at once, and
+the row's own stamp, so a raised one never shows a row past it that a merge has not
+dropped yet.
 """
 
 from __future__ import annotations
@@ -188,7 +190,8 @@ def label_row(
 
 
 async def insert_rows(rows: Sequence[dict[str, Any]]) -> None:
-    """Insert `rows` as built; the column defaults stamp `ts` and `version`."""
+    """Insert `rows` as built; the column defaults stamp `version`, and `ts` on every row
+    but a judge row, which copies its answer row's."""
     await ch.get_client().insert(TABLE, list(rows), required_columns=REQUIRED)
 
 

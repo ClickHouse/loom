@@ -2059,7 +2059,9 @@ it. Each answer gives:
   `labels` and `labeler_kind` filter on that label, so an answer a person marked
   `correct` is not listed under `wrong` because automation said so;
 - every labeler's latest label, newest first, with the labeler, its kind, when it was
-  stored, the judge fingerprint in force then and whether it is closed;
+  stored, the judge fingerprint in force then and whether it is closed. A judge's label
+  carries its answer's record time instead of the time it was graded, since the erasure
+  census counts it by that time, so it sorts as old as the answer;
 - the memories and documents it cited, each version once in citation order, but only in
   namespaces the caller reads now; the others are counted in `cited_hidden` and never
   named;
@@ -2147,26 +2149,30 @@ reported and never changes the label.
 **The row.** The answer's record is read again after the calls, and an answer erased
 while they ran writes nothing. Otherwise the judge writes one `judge` row: labeler
 `judge:<fingerprint>`, `labeler_kind` `judge`, the label, each criterion's verdict and the
-fingerprint, with the record's `answered_at`, `ts`, asker and namespaces read, actor
-`process:answer-judge` and source class `derived`. It replaces the same judge's earlier
-row of the run. Since it names the asker and the namespaces the answer read and shares
-the record's `ts`, a user erasure of the asker and a namespace erasure delete it with the
-answer, and the erasure census counts it exactly when it counts the record. Among an
-answer's labels the judge's counts last ([Listing answer labels](#listing-answer-labels)).
-The judge opens no report draft, credits no citation and changes nothing else.
+fingerprint, with the record's `answered_at`, `ts`, retention, asker and namespaces read,
+actor `process:answer-judge` and source class `derived`. It replaces the same judge's
+earlier row of the run and expires with the record. Since it names the asker and the
+namespaces the answer read and shares the record's `ts`, a user erasure of the asker and a
+namespace erasure delete it with the answer, and the erasure census counts it exactly when
+it counts the record. Among an answer's labels the judge's counts last
+([Listing answer labels](#listing-answer-labels)). The judge opens no report draft,
+credits no citation and changes nothing else.
 
-**Readiness.** The judge is ready when `answer_judge_model` is set, its provider's API key
-is set (without it the client is the offline stand-in), its family differs from the
-assistant model's, and `answer_judge_calibration` holds a trust snapshot for the judge
-fingerprint in force that passes the trust thresholds. A family is read from the model's
-name: the provider its bare name names, after a route prefix such as `bedrock:` and any
-region or vendor prefix, else the provider it runs on. Two families served under one
-provider differ only by their bare names. While the sample rate is above 0 and the judge
-is not ready, Health shows `answer_judge_unready` with the reason and its fix. The
-`answer_judge` block of `/v1/health` gives whether the judge is on and ready, the reason,
-the fingerprint in force, the sample rate and this process's queue and counts.
-`loom.answer_judge.judgments` counts answers by `outcome` and the `reason` one was
-skipped.
+**Readiness.** The judge is ready when server-side LLM jobs run (`LOOM_LLM_PROVIDER` is
+not `none`, even though the assistant still answers on its own provider),
+`answer_judge_model` is set, its provider's API key is set (without it the client is the
+offline stand-in), its family differs from the assistant model's, and
+`answer_judge_calibration` holds a trust snapshot for the judge fingerprint in force that
+passes the trust thresholds. A family is read from the model's bare name, after a route
+prefix such as `bedrock:` and any region or vendor prefix: `anthropic` for a name starting
+with `claude`, `openai` for one starting with `gpt`, `o1`, `o3`, `o4` or `chatgpt`, and
+otherwise the provider the model runs on. Two families served under one provider count as
+different only when one of the bare names starts so: two other models on `bedrock` read as
+one family. While the sample rate is above 0 and the judge is not ready, Health shows
+`answer_judge_unready` with the reason and its fix. The `answer_judge` block of
+`/v1/health` gives whether the judge is on and ready, the reason, the fingerprint in
+force, the sample rate and this process's queue and counts. `loom.answer_judge.judgments`
+counts answers by `outcome` and the `reason` one was skipped.
 
 ### Calibrate the judge
 

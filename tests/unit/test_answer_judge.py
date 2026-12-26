@@ -1,12 +1,12 @@
 """The sampled online answer judge (server/assistant/app/answer_judge.py).
 
-A finished, recorded answer is graded only with consent `all` on every namespace whose
-text it read, a passing calibration for the fingerprint in force, a model of another family
-whose key is set, called alone, spend left under the judge's share of the home namespace's
-cap and its answer row still stored. Each criterion is one blind call through `grade`, the
-path the calibration bench calls too, judged by every namespace whose text it carries, and
-the one write is a judge row that copies the stored answer row's `ts`. CH-free: every store
-is patched.
+A finished, recorded answer is graded only while server-side LLM jobs run, with consent
+`all` on every namespace whose text it read, a passing calibration for the fingerprint in
+force, a model of another family whose key is set, called alone, spend left under the
+judge's share of the home namespace's cap and its answer row still stored. Each criterion
+is one blind call through `grade`, the path the calibration bench calls too, judged by
+every namespace whose text it carries, and the one write is a judge row that copies the
+stored answer row's `ts` and `retention_days`. CH-free: every store is patched.
 """
 
 from __future__ import annotations
@@ -53,6 +53,7 @@ ORG, HOME, READ, CODE = "acme", "support", "policies", "code-acme"
 ASKER = "ada@example.com"
 ANSWERED = datetime(2026, 3, 1, 12, 0, 0, 125000)
 STORED_TS = datetime(2026, 3, 1, 12, 0, 1, 500000)
+STORED_RETENTION = 90  # the record's, below the live setting's default of 365
 JUDGE_MODEL = "judge-model-1"
 QUESTION = "Which port does the server listen on?"
 ANSWER = "It listens on port 7777 [doc:kb://acme/guide.md § Ports]."
@@ -167,7 +168,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         w.reads.append((org, run_id))
         if w.answer_rows:
             return w.answer_rows.pop(0)
-        return {"answer_sha256": HASH, "ts": STORED_TS}
+        return {"answer_sha256": HASH, "ts": STORED_TS, "retention_days": STORED_RETENTION}
 
     async def insert_rows(rows: list[dict[str, Any]]) -> None:
         w.order.append("insert")
@@ -291,6 +292,7 @@ def _same_family(mp: pytest.MonkeyPatch) -> None:
 
 
 CASES: list[tuple[str, Callable[[pytest.MonkeyPatch], None]]] = [
+    ("llm_disabled", lambda mp: mp.setattr(settings, "llm_provider", "none")),
     ("no_model", lambda mp: mp.setattr(settings, "answer_judge_model", "")),
     ("no_key", lambda mp: mp.setattr(aj, "provider_key_missing", lambda provider: True)),
     ("same_family", _same_family),
@@ -593,9 +595,10 @@ async def test_shutdown_drops_the_backlog_and_counts_it(
 # ----- The judgment -----------------------------------------------------------------
 
 
-async def test_a_judged_answer_writes_one_judge_row_with_its_answer_rows_ts(
+async def test_a_judged_answer_writes_one_judge_row_with_its_answer_rows_ts_and_retention(
     world: World,
 ) -> None:
+    assert settings.answer_feedback_retention_days != STORED_RETENTION
     fp = aj.fingerprint_in_force()
     await aj._judge_one(_item())
     # The calls' spans name the asker, so the asker's erasure finds them.
@@ -631,7 +634,7 @@ async def test_a_judged_answer_writes_one_judge_row_with_its_answer_rows_ts(
             "session_id": "-",
             "actor": "process:answer-judge",
             "source_class": "derived",
-            "retention_days": settings.answer_feedback_retention_days,
+            "retention_days": STORED_RETENTION,
         }
     ]
     assert aj.JUDGE_ACTOR in PIPELINE_ACTORS

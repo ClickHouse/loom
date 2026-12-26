@@ -2128,6 +2128,7 @@ def _sql_surface_problems(state: HealthState) -> list[Problem]:
 # calibration fixes name the docs section first: a chart or image install has no `bench/`
 # until its operator takes a source checkout, which that section says.
 _JUDGE_WHY: Final[Mapping[str, str]] = {
+    "llm_disabled": "LOOM_LLM_PROVIDER=none runs no server-side LLM job",
     "no_model": "no judge model is set",
     "no_key": "the judge model's provider has no API key",
     "same_family": "the judge model is of the assistant model's family",
@@ -2136,12 +2137,16 @@ _JUDGE_WHY: Final[Mapping[str, str]] = {
     "calibration_failing": "its calibration snapshot fails the trust thresholds",
 }
 _JUDGE_FIX: Final[Mapping[str, str]] = {
+    "llm_disabled": "Choose an LLM in Settings → Models & keys or set LOOM_LLM_PROVIDER, or "
+    "set answer_judge_sample_rate to 0.",
     "no_model": "Set a judge model of another family than the assistant's with `loom settings "
     "set answer_judge_model <model>`, or set answer_judge_sample_rate to 0.",
     "no_key": "Set the API key of the provider answer_judge_model runs on, or set "
     "answer_judge_model to a model whose provider key is set.",
     "same_family": "Set a judge model of another family than the assistant's with `loom "
-    "settings set answer_judge_model <model>`.",
+    "settings set answer_judge_model <model>`: a model whose name starts with claude is "
+    "anthropic's, with gpt, o1, o3, o4 or chatgpt openai's, and any other is of the "
+    "provider it runs on.",
     "no_calibration": "Follow docs/architecture/assistant.md#calibrate-the-judge: from a "
     "source checkout, judge a labelled set with bench/judge_calibration.py --mode "
     "online-judge, write its snapshot with --mode snapshot, and set "
