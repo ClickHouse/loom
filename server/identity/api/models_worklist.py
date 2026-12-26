@@ -35,8 +35,9 @@ class NamespaceWorklistInput(ReplyChars, AudienceInput):
     limit: int = Field(default=10, ge=1, le=100)
     # The kinds whose items or entries are listed, by name: every kind when omitted, none
     # for an empty list. Without `count_only`, every kind is counted either way. A name
-    # the server does not know is skipped and returned in `unknown_kinds`.
-    kinds: list[Annotated[str, Field(max_length=64)]] | None = Field(default=None, max_length=20)
+    # the server does not know is skipped and returned in `unknown_kinds`. At most 32
+    # names, more than there are kinds, so a list naming each kind once fits.
+    kinds: list[Annotated[str, Field(max_length=64)]] | None = Field(default=None, max_length=32)
     # With `kinds` set to `["upstream_changed"]` only, lists the entries of the rows resting
     # on this upstream key, each with the whole count of the key's notes.
     upstream_key: str | None = None
@@ -153,8 +154,9 @@ class WorklistEntry(BaseModel):
 
     kind: str
     # What waits: `memory`, `document`, `definition`, `skill`, `suite`, `report`,
-    # `correction`, `task`, `channel` (its key is the Slack source) or `ontology` (a
-    # vocabulary term; its key is `<kind>/<name>`).
+    # `correction`, `task`, `channel` (its key is the Slack source), `ontology` (a
+    # vocabulary term; its key is `<kind>/<name>`) or `answer` (an assistant answer; its
+    # key is the run id).
     target_kind: str
     target_key: str
     # The target's agent; '-' when it has none.

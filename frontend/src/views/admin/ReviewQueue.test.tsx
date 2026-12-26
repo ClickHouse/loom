@@ -137,6 +137,10 @@ vi.mock("../../api/reports", async (original) => ({
   updateReport: vi.fn(),
 }));
 // The Definitions tab's reads, which no other tab makes.
+vi.mock("../../api/answerFeedback", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../api/answerFeedback")>()),
+  listAnswerFeedback: vi.fn(async () => ({ items: [], next_cursor: "" })),
+}));
 vi.mock("../../api/definitions", () => ({
   listDefinitions: vi.fn(async () => ({ count: 0, ceiling: 500, definitions: [] })),
   listDefinitionDisputes: vi.fn(async () => ({
@@ -1351,6 +1355,31 @@ describe("ReviewQueue", () => {
     expect(
       await screen.findByText("Reports has something to decide: it is under To decide.", {}, WAIT),
     ).toBeInTheDocument();
+  });
+
+  // Fails if answer reports leave the Reports tab's count, or a first count that finds
+  // answer reports alone does not open Reports on its Answers view, or opens it there when
+  // a knowledge report waits too.
+  it("counts answer reports on Reports, and opens its Answers view when they alone wait", async () => {
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ answer_report: 2 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Reports2"]), WAIT);
+    selected(/Reports/);
+    const views = await screen.findByRole("group", { name: "Reports view" }, WAIT);
+    expect(within(views).getByRole("button", { name: "Answers (2 waiting)" })).toHaveAttribute("aria-pressed", "true");
+    expect(await screen.findByText("No answer reports wait.", {}, WAIT)).toBeInTheDocument();
+    expect(window.location.search).not.toContain("view=");
+    cleanup();
+    resetReviewWork();
+    useStore.setState({ reviewWork: {} });
+    window.history.replaceState(null, "", QUEUE);
+    vi.mocked(readReviewWork).mockResolvedValue(counted({ answer_report: 2, report: 1 }));
+    seed("ns-a", "admin");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(tabNames()).toEqual(["Reports3"]), WAIT);
+    const listed = await screen.findByRole("group", { name: "Reports view" }, WAIT);
+    expect(within(listed).getByRole("button", { name: "List" })).toHaveAttribute("aria-pressed", "true");
   });
 
   // Fails if a namespace switch says the open tab moved while the new namespace is counted.

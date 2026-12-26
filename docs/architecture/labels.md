@@ -386,7 +386,8 @@ An entry lapses when:
 The same rule over the primitives before and after a change (`label_scope.with_change`,
 `newly_lapsed`) names the entries the change would lapse. A dry run reads it
 (`namespace_labels.lapse_preview`): `grants.revoke` with `dry_run` for `everyone` or
-`public`, and the default label's dry run. A preview reads the summary entries that name
+`public`, the dry run of a grant to `public`, whose confirm hashes the entries
+(`lapse_entries`), and the default label's dry run. A preview reads the summary entries that name
 the namespaces the change reaches, or those of the targets it changes, at most
 `ENTRIES_READ_MAX` (100,000) or one more than `label_removals_max`, the larger. A read
 that meets the bound logs the org and refuses 503 rather than undercount; only an org

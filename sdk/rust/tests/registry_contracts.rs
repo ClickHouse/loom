@@ -10493,6 +10493,84 @@ fn assistant_ask() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "assistant.ask:unknown_names"
     );
+    assert_eq!(
+        encoded["namespaces_read"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "assistant.ask:namespaces_read"
+    );
+    assert_eq!(
+        encoded["namespaces_unread_count"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "assistant.ask:namespaces_unread_count"
+    );
+    assert_eq!(
+        encoded["feedback_recorded"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "assistant.ask:feedback_recorded"
+    );
+    assert_eq!(
+        encoded["feedback_note_chars"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "assistant.ask:feedback_note_chars"
+    );
+}
+#[test]
+fn assistant_feedback_submit() {
+    let value: clickhouse_loom::AssistantFeedbackSubmitInput =
+        serde_json::from_str("{\"org\":\"sample\",\"run_id\":\"sample\",\"label\":\"correct\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AssistantFeedbackSubmitOutput = serde_json::from_str("{\"run_id\":\"sample\",\"label\":\"correct\",\"labeler_kind\":\"person\",\"recorded_at\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["drafts_opened"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "assistant.feedback.submit:drafts_opened"
+    );
+    assert_eq!(
+        encoded["answer_report"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "assistant.feedback.submit:answer_report"
+    );
+}
+#[test]
+fn assistant_feedback_list() {
+    let value: clickhouse_loom::AssistantFeedbackListInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AssistantFeedbackListOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "assistant.feedback.list:audience"
+    );
+    assert_eq!(
+        encoded["items"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "assistant.feedback.list:items"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "assistant.feedback.list:next_cursor"
+    );
+}
+#[test]
+fn assistant_feedback_close() {
+    let value: clickhouse_loom::AssistantFeedbackCloseInput =
+        serde_json::from_str("{\"org\":\"sample\",\"run_id\":\"sample\",\"labeler\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AssistantFeedbackCloseOutput =
+        serde_json::from_str("{\"closed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn decision_record() {
@@ -12518,9 +12596,37 @@ fn grants_create() {
     .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
-    let value: clickhouse_loom::GrantsCreateOutput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"subject\":\"sample\",\"role\":\"viewer\",\"granted_at\":\"sample\"}").unwrap();
+    let value: clickhouse_loom::GrantsCreateOutput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"subject\":\"sample\",\"role\":\"viewer\"}",
+    )
+    .unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["granted"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "grants.create:granted"
+    );
+    assert_eq!(
+        encoded["granted_at"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:granted_at"
+    );
+    assert_eq!(
+        encoded["preview"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:preview"
+    );
+    assert_eq!(
+        encoded["previewed"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:previewed"
+    );
+    assert_eq!(
+        encoded["applied"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "grants.create:applied"
+    );
 }
 #[test]
 fn grants_list() {

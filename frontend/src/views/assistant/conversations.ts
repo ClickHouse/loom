@@ -19,9 +19,12 @@ import {
 } from "../../lib/assistantStorage";
 import { readIndex } from "./storedIndex";
 import {
+  ANSWER_LABELS,
   amountOf,
   coverageOf,
   scopeOf,
+  type AnswerLabel,
+  type AnswerRun,
   type AnswerScope,
   type Citation,
   type Completion,
@@ -76,6 +79,12 @@ export interface Turn {
   /** The answer is done but Loom's check of its sources never finished (cut off after its
    *  text): it reads "Check didn't finish" until a label lands. */
   checkLost?: true;
+  /** The answer's run, from the event with its checked citations: the run id a label names
+   *  and whether the run takes one; absent until then, or from a server that sends none. */
+  run?: AnswerRun;
+  /** The person's own label of the answer, so a reload shows the pressed thumb. The note
+   *  sent with it is never kept in the browser. */
+  feedback?: AnswerLabel;
   /** When the turn last changed (ms): two tabs' copies of one turn merge to the newer. */
   at: number;
 }
@@ -222,6 +231,13 @@ function keptTurn(t: Turn): Turn {
   };
 }
 
+/** A stored turn without a label this build does not know, which no thumb could show. */
+function knownLabel(t: Turn): Turn {
+  if (t.feedback === undefined || ANSWER_LABELS.includes(t.feedback)) return t;
+  const { feedback: _unknown, ...rest } = t;
+  return rest;
+}
+
 /** The stored conversation `id`, when it is `owner`'s. */
 export function readConversation(
   id: string,
@@ -242,7 +258,7 @@ export function readConversation(
           t.state === "answering" && (answering === "stopped" || Date.now() - t.at > ANSWER_MAX_MS) ? cutOffTurn(t) : t,
         )
         .filter((t) => answering !== "omit" || t.state !== "answering")
-        .map((t) => storedCoverage(storedScope(t))),
+        .map((t) => knownLabel(storedCoverage(storedScope(t)))),
     };
   } catch {
     return null;

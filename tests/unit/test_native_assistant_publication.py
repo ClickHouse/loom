@@ -69,7 +69,7 @@ def publication(monkeypatch):
 
     ticket = SimpleNamespace(mirrored=True, release=lambda: None)
 
-    async def admitted(*args):
+    async def admitted(*args, **kwargs):
         return ticket
 
     async def stream(ticket, messages, answer, **kwargs):

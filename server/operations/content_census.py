@@ -8,6 +8,9 @@ tagged `Annotated[..., CONTENT]` in its model instead.
 """
 
 NOT_CONTENT: dict[str, str] = {
+    "server.assistant.api.models:AnswerLabelItem.fingerprint": "hash",
+    "server.assistant.api.models:AnswerLabelItem.labeler": "id",
+    "server.assistant.api.models:AssistantAskOutput.namespaces_read": "id",
     "server.assistant.api.models:AssistantAskOutput.support": "enum",
     "server.assistant.api.models:AssistantCitation.anchor": "address",
     "server.assistant.api.models:AssistantCitation.authority": "enum",
@@ -439,6 +442,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.identity.api.models_findings_history:StoredFindingDay.rule_changed": "enum",
     "server.identity.api.models_findings_history:StoredFindingDay.rules_skipped": "enum",
     "server.identity.api.models_grants:GrantsInviteOutput.link_path": "address",
+    "server.identity.api.models_grants:WithheldTarget.by_rule": "count",
     "server.identity.api.models_grants:_GrantEntry.also": "id",
     "server.identity.api.models_grants:_GrantEntry.granted_by": "id",
     "server.identity.api.models_grants:_InviteEntry.created_by": "id",

@@ -200,10 +200,16 @@ async def test_a_grant_to_the_email_of_an_account_named_public_writes_no_row(
 
 
 async def test_no_namespace_is_adopted_by_it(directory: list[dict[str, Any]]) -> None:
+    """Fails when an adoption by `public` is not refused as a reserved subject, or its
+    refusal points to anything but naming a person: the public grant's dry run pair has
+    nothing to do with an adoption."""
     for admin in ("public", " Public"):
         with pytest.raises(ValidationError) as e:
             await grants.adopt_namespace("acme", "team", admin, actor="ops")
         _refused(e)
+        assert str(e.value) == (
+            "public is a reserved subject: name the person who adopts the namespace"
+        )
     assert directory == []
 
 

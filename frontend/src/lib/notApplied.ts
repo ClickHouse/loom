@@ -26,6 +26,15 @@ export function refusedField(e: unknown, fields: readonly string[]): string | nu
   return null;
 }
 
+/** Whether `e` is a server a release behind refusing `field`, a dry-run key (`dry_run`,
+ *  `preview_sha256`) that it does not know and whose ignoring would change what the call
+ *  does: 422 `UNKNOWN_ARGUMENT` naming it in `ignored_args`, with nothing changed. */
+export function unknownToServer(e: unknown, field: string): boolean {
+  if (!(e instanceof ApiError) || e.status !== 422 || e.code !== "UNKNOWN_ARGUMENT") return false;
+  const named = e.detail.ignored_args;
+  return Array.isArray(named) && named.includes(field);
+}
+
 /** The line a list shows in place of its rows when `field` was not applied. */
 export const notSupportedLine = (field: string) => docsText("ui.not_supported", { field });
 

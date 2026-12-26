@@ -104,6 +104,11 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # Only the person approves a bot reading as them, signed in on the page the bot's
         # link opens: an agent holding the link must not approve it.
         "delegation.grant",
+        # A person labels an answer: an agent's own label would count as a person's.
+        "assistant.feedback.submit",
+        # A namespace admin who reads the note settles an answer report: an agent's close
+        # would settle a note no person read.
+        "assistant.feedback.close",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -190,6 +195,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         "audit.list",
         "cost.summary",
         "ops.health",
+        # An admin reads people's labels and notes on the namespace's assistant answers
+        # outside the chat.
+        "assistant.feedback.list",
         # The memory search is collapsed behind loom_search, one parallel
         # round-trip across all stores: both surfaces visible caused agent
         # indecision. SDK + HTTP keep the per-store endpoint reachable. The
@@ -537,6 +545,13 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
         "sources": ["memories"],
     },
 }
+
+# An answer that reads several namespaces (its answer set, home first): the ops a call may
+# point at one namespace of the set by `namespace`, and the search that reads the whole
+# set in one call, through its `namespaces` field. Every other op reads the home
+# namespace (`server.assistant.app.tools.Tools.allowed`).
+ASSISTANT_SET_MEMBER_OPS: frozenset[str] = frozenset({"knowledge.get", "insights.query"})
+ASSISTANT_SET_SEARCH_OPS: frozenset[str] = frozenset({"knowledge.search"})
 
 # Per op, the list arguments an assistant call bounds, with the most values each takes:
 # a worklist call lists one kind's rows.

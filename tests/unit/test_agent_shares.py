@@ -23,7 +23,6 @@ from server.core.errors import (
     ValidationError,
 )
 from server.identity.api.models_grants import (
-    GrantsCreateOutput,
     GrantsRevokeOutput,
     GrantsShareAgentInput,
     GrantsUnshareAgentInput,
@@ -91,24 +90,18 @@ def _row(granted_by: str, role: str = "viewer") -> GrantState:
 def calls(monkeypatch, world) -> list[tuple[str, Any]]:
     seen: list[tuple[str, Any]] = []
 
-    async def create(input: Any, may_replace: Any) -> GrantsCreateOutput:
+    async def create(input: Any, may_replace: Any) -> tuple[datetime, str]:
         if world["existing"] is not None:
-            may_replace(world["existing"])  # as create_grant checks it, under the claim
+            may_replace(world["existing"])  # as store_grant checks it, under the claim
         seen.append(("create", input))
-        return GrantsCreateOutput(
-            org=input.org,
-            namespace=input.namespace,
-            subject=input.subject,
-            role=input.role,
-            granted_at=_NOW,
-        )
+        return _NOW, input.subject
 
     async def revoke(input: Any, may_take: Any) -> GrantsRevokeOutput:
         may_take(world["row"])  # as revoke_grant checks it, before and under the claim
         seen.append(("revoke", input))
         return GrantsRevokeOutput(revoked=True, revoked_at=_NOW)
 
-    monkeypatch.setattr(agent_shares, "create_grant", create)
+    monkeypatch.setattr(agent_shares, "store_grant", create)
     monkeypatch.setattr(agent_shares, "revoke_grant", revoke)
     yield seen
     set_current_auth(None)
@@ -393,7 +386,7 @@ def test_a_share_that_would_lower_a_grant_says_how_an_agent_lowers_it(monkeypatc
     async def lowering(input: Any, may_replace: Any) -> Any:
         raise GrantWouldDowngradeError("", current_role="writer", requested_role=input.role)
 
-    monkeypatch.setattr(agent_shares, "create_grant", lowering)
+    monkeypatch.setattr(agent_shares, "store_grant", lowering)
     _as("sa:fleet:a")
     try:
         with pytest.raises(GrantWouldDowngradeError, match="grants.unshare_agent") as e:

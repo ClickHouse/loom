@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from server.core.principals import is_public
 from server.identity.api.models_grants import (
     GrantsAcceptInviteInput,
     GrantsAcceptInviteOutput,
@@ -31,6 +32,7 @@ from server.identity.app.agent_shares import (
     handle_grants_unshare_agent,
 )
 from server.identity.app.grants import (
+    grants_create_audit_subject,
     handle_grants_approve,
     handle_grants_create,
     handle_grants_list,
@@ -47,6 +49,13 @@ from server.identity.app.invites import (
 )
 from server.operations.base import Operation, Role
 
+
+def _public_person_fields(input: GrantsCreateInput) -> tuple[str, ...]:
+    """A grant to `public` opens a collection outside the org: only a person decides it,
+    on any transport but MCP."""
+    return ("subject",) if is_public(input.subject) else ()
+
+
 grants_create = Operation(
     name="grants.create",
     input_model=GrantsCreateInput,
@@ -55,6 +64,8 @@ grants_create = Operation(
     idempotent=True,
     required_role=Role.ADMIN,
     audit=True,
+    audit_subject=grants_create_audit_subject,
+    person_fields=_public_person_fields,
 )
 
 grants_list = Operation(

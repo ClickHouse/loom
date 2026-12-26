@@ -301,17 +301,22 @@ async def run(
     state: State,
     *,
     reads_mirrors: bool = False,
+    members: tuple[str, ...] = (),
 ) -> AsyncGenerator[dict[str, Any]]:
-    """The answer's host context, then its model turns and the tools they ask for. The
-    tools of an answer whose token `reads_mirrors` serve the namespace's mirrored
+    """The answer's host context, then its model turns and the tools they ask for, over
+    `members`, the answer's set with `namespace` first (that namespace alone when empty).
+    The tools of an answer whose token `reads_mirrors` serve the set's mirrored
     documents under it, from whichever mirror holds them when they read, so its turns
     carry text no namespace names (`endpoint_posture.UNNAMED`)."""
     # Imported here: the registry imports this module through the assistant's ops.
     from server.operations.registry import OPERATIONS_BY_NAME
 
     set_query_tag("assistant.native")
-    tools = Tools(org, namespace, token, state.run_id)
+    tools = Tools(org, namespace, token, state.run_id, members)
     state.receipts = tools.receipts
+    # Its tool results may hold any namespace of its set's text: each turn is judged by
+    # them too.
+    state.carried.update((org, ns) for ns in tools.members[1:])
     if reads_mirrors:
         state.carried.add((org, endpoint_posture.UNNAMED))
     # One definition for the whole answer: its tool messages are shaped for its route,

@@ -230,6 +230,7 @@ async def delegate(
     is_service_account: bool,
     credential_kind: str = "",
     ends_with_session: bool = False,
+    skip_refused: bool = False,
 ) -> Delegated:
     """The child `parent` may mint in `org`. `requested` maps each namespace,
     in read-priority order, to the role asked for there; None asks for the
@@ -242,8 +243,11 @@ async def delegate(
     sign-in session among the child's `parents`, so the child ends at sign-out as
     a third-party client's always does (the assistant's per-answer token). A list
     child that may write its parent's `saves_to` namespace saves there too.
-    `credential_kind`: the kind of credential the child is (the `ck` claim). Raises
-    403 AUTH_INSUFFICIENT naming what was refused."""
+    `credential_kind`: the kind of credential the child is (the `ck` claim).
+    `skip_refused` leaves out a requested namespace the parent or the creator may not
+    delegate instead of refusing it (the assistant's answer set, which counts what is
+    left out). Raises 403 AUTH_INSUFFICIENT naming what was refused, and when nothing is
+    left to delegate."""
     child_org = _child_org(parent, org)
     if parent.is_service_account and not is_service_account:
         raise _refuse("a service-account token can only mint service-account tokens")
@@ -265,7 +269,7 @@ async def delegate(
         raise _refuse("the parent token carries no issue time")
     await _refuse_a_revoked_parent(parent, parent.issued_at, parents)
     creator = parent.creator or parent.subject
-    roles = await _allowed_roles(parent, child_org, creator, requested, scoped)
+    roles = await _allowed_roles(parent, child_org, creator, requested, scoped, skip_refused)
     if scoped:
         ns_roles: dict[str, str] | None = {ns: r.name.lower() for ns, r in roles.items()}
         flat: list[str] = []
@@ -358,11 +362,16 @@ def _child_ttl(parent: AuthInfo, ttl_seconds: int | None) -> int | None:
 
 
 async def _allowed_roles(
-    parent: AuthInfo, org: str, creator: str, requested: dict[str, str | None], scoped: bool
+    parent: AuthInfo,
+    org: str,
+    creator: str,
+    requested: dict[str, str | None],
+    scoped: bool,
+    skip_refused: bool = False,
 ) -> dict[str, Role]:
     """The role the child gets on each namespace. A namespace the caller named
-    and may not have is refused; one that came from expanding `*` over a
-    narrow parent's list is left out instead. A scoped child asking to write
+    and may not have is refused, or with `skip_refused` left out; one that came from
+    expanding `*` over a narrow parent's list is left out. A scoped child asking to write
     a namespace needs the parent to be able to write it; one naming no role
     there gets at most viewer."""
     expanded = _expand_wildcard(parent, requested)
@@ -380,7 +389,7 @@ async def _allowed_roles(
                 # answers ops that name no namespace.
                 allowed = _lower(allowed, grant)
         if allowed is None or (want is not None and want > allowed):
-            if ns not in requested:
+            if ns not in requested or skip_refused:
                 continue
             asked_for = want.name.lower() if want else "access"
             raise _refuse(f"cannot delegate {asked_for} on {quoted_name(ns)}")

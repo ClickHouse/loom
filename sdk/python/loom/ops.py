@@ -55,6 +55,9 @@ OpName = Literal[
     "admin.users",
     "agents.connected",
     "assistant.ask",
+    "assistant.feedback.close",
+    "assistant.feedback.list",
+    "assistant.feedback.submit",
     "audit.list",
     "blacklist.add",
     "blacklist.list",
@@ -633,6 +636,9 @@ OP_NAMES: tuple[str, ...] = (
     "admin.users",
     "agents.connected",
     "assistant.ask",
+    "assistant.feedback.close",
+    "assistant.feedback.list",
+    "assistant.feedback.submit",
     "audit.list",
     "blacklist.add",
     "blacklist.list",
@@ -1245,6 +1251,43 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
         replays=False,
+    ),
+    "assistant.feedback.close": OpSpec(
+        "assistant.feedback.close",
+        "AssistantFeedbackCloseInput",
+        "AssistantFeedbackCloseBody",
+        "AssistantFeedbackCloseOutput",
+        True,
+        "admin",
+        "experimental",
+        400,
+        False,
+        False,
+    ),
+    "assistant.feedback.list": OpSpec(
+        "assistant.feedback.list",
+        "AssistantFeedbackListInput",
+        "AssistantFeedbackListBody",
+        "AssistantFeedbackListOutput",
+        True,
+        "admin",
+        "experimental",
+        1000,
+        False,
+        False,
+        replays=False,
+    ),
+    "assistant.feedback.submit": OpSpec(
+        "assistant.feedback.submit",
+        "AssistantFeedbackSubmitInput",
+        "AssistantFeedbackSubmitBody",
+        "AssistantFeedbackSubmitOutput",
+        True,
+        "viewer",
+        "experimental",
+        1500,
+        False,
+        False,
     ),
     "audit.list": OpSpec(
         "audit.list",
@@ -8266,7 +8309,8 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # field only a server that applied it sends ('': only `ignored_args` tells). A field
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
-    "assistant.ask": {"audience": "audience"},
+    "assistant.ask": {"namespaces": "namespaces_read", "audience": "audience"},
+    "assistant.feedback.list": {"audience": "audience"},
     "audit.list": {"document": "", "document_day": "", "document_source": ""},
     "blacklist.list": {"audience": "audience"},
     "code.agent_use": {"audience": "audience"},
@@ -8886,6 +8930,7 @@ class ConnectedAgent(TypedDict, total=False):
 
 class AssistantAskInput(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    namespaces: NotRequired[Optional[list[str]]]
     org: Required[str]
     namespace: Required[str]
     question: Required[str]
@@ -8899,6 +8944,7 @@ class AssistantMessage(TypedDict, total=False):
 
 class AssistantAskBody(TypedDict, total=False):
     audience: NotRequired[Optional[str]]
+    namespaces: NotRequired[Optional[list[str]]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     question: Required[str]
@@ -8914,6 +8960,10 @@ class AssistantAskOutput(TypedDict, total=False):
     citations: NotRequired[list["AssistantCitation"]]
     support: NotRequired[str]
     unknown_names: NotRequired[list[str]]
+    namespaces_read: NotRequired[Optional[list[str]]]
+    namespaces_unread_count: NotRequired[Optional[int]]
+    feedback_recorded: NotRequired[bool]
+    feedback_note_chars: NotRequired[int]
 
 
 class AssistantCitation(TypedDict, total=False):
@@ -8942,6 +8992,115 @@ class AssistantCitation(TypedDict, total=False):
     tags: NotRequired[list[str]]
     snippet: NotRequired[str]
     sql_digest: NotRequired[str]
+
+
+class AssistantFeedbackCloseInput(TypedDict, total=False):
+    org: Required[str]
+    run_id: Required[str]
+    labeler: Required[str]
+
+
+class AssistantFeedbackCloseBody(TypedDict, total=False):
+    org: NotRequired[str]
+    run_id: NotRequired[str]
+    labeler: Required[str]
+
+
+class AssistantFeedbackCloseOutput(TypedDict, total=False):
+    closed: Required[bool]
+
+
+class AssistantFeedbackListInput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: Required[str]
+    namespace: Required[str]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    labels: NotRequired[list[Literal["correct", "partly_correct", "wrong", "unsure"]]]
+    labeler_kind: NotRequired[Optional[Literal["person", "automation", "judge"]]]
+    run_id: NotRequired[str]
+    include_notes: NotRequired[bool]
+    open_only: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class AssistantFeedbackListBody(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    since: NotRequired[Optional[str]]
+    until: NotRequired[Optional[str]]
+    labels: NotRequired[list[Literal["correct", "partly_correct", "wrong", "unsure"]]]
+    labeler_kind: NotRequired[Optional[Literal["person", "automation", "judge"]]]
+    run_id: NotRequired[str]
+    include_notes: NotRequired[bool]
+    open_only: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[str]
+
+
+class AssistantFeedbackListOutput(TypedDict, total=False):
+    audience: NotRequired[Optional[str]]
+    items: NotRequired[list["AnswerFeedbackItem"]]
+    next_cursor: NotRequired[str]
+
+
+class AnswerFeedbackItem(TypedDict, total=False):
+    run_id: Required[str]
+    answered_at: Required[str]  # date-time as ISO-8601 text
+    effective: Required["EffectiveLabel"]
+    labels: Required[list["AnswerLabelItem"]]
+    cited_items: NotRequired[list["AnswerCitedItem"]]
+    cited_hidden: NotRequired[int]
+    namespaces_read_count: NotRequired[int]
+
+
+class EffectiveLabel(TypedDict, total=False):
+    label: Required[str]
+    labeler_kind: Required[Literal["person", "automation", "judge"]]
+
+
+class AnswerLabelItem(TypedDict, total=False):
+    label: Required[str]
+    labeler: Required[str]
+    labeler_kind: Required[Literal["person", "automation", "judge"]]
+    recorded_at: Required[str]  # date-time as ISO-8601 text
+    fingerprint: NotRequired[str]
+    note: NotRequired[str]
+    note_withheld: NotRequired[bool]
+    closed: NotRequired[bool]
+    waiting: NotRequired[bool]
+
+
+class AnswerCitedItem(TypedDict, total=False):
+    kind: Required[Literal["document", "memory"]]
+    namespace: Required[str]
+    key: Required[str]
+    version: Required[int]
+
+
+class AssistantFeedbackSubmitInput(TypedDict, total=False):
+    org: Required[str]
+    run_id: Required[str]
+    label: Required[Literal["correct", "partly_correct", "wrong", "unsure", "retracted"]]
+    note: NotRequired[str]
+
+
+class AssistantFeedbackSubmitBody(TypedDict, total=False):
+    org: NotRequired[str]
+    run_id: NotRequired[str]
+    label: Required[Literal["correct", "partly_correct", "wrong", "unsure", "retracted"]]
+    note: NotRequired[str]
+
+
+class AssistantFeedbackSubmitOutput(TypedDict, total=False):
+    run_id: Required[str]
+    label: Required[Literal["correct", "partly_correct", "wrong", "unsure", "retracted"]]
+    labeler_kind: Required[Literal["person", "automation"]]
+    recorded_at: Required[str]  # date-time as ISO-8601 text
+    drafts_opened: NotRequired[int]
+    answer_report: NotRequired[bool]
 
 
 class AuditListInput(TypedDict, total=False):
@@ -17866,6 +18025,8 @@ class GrantsCreateInput(TypedDict, total=False):
     role: Required[Literal["viewer", "writer", "admin"]]
     granted_by: NotRequired[str]
     replace: NotRequired[bool]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
 
 
 class GrantsCreateBody(TypedDict, total=False):
@@ -17875,6 +18036,8 @@ class GrantsCreateBody(TypedDict, total=False):
     role: Required[Literal["viewer", "writer", "admin"]]
     granted_by: NotRequired[str]
     replace: NotRequired[bool]
+    dry_run: NotRequired[bool]
+    preview_sha256: NotRequired[str]
 
 
 class GrantsCreateOutput(TypedDict, total=False):
@@ -17882,7 +18045,58 @@ class GrantsCreateOutput(TypedDict, total=False):
     namespace: Required[str]
     subject: Required[str]
     role: Required[Literal["viewer", "writer", "admin"]]
-    granted_at: Required[str]  # date-time as ISO-8601 text
+    granted: NotRequired[bool]
+    granted_at: NotRequired[Optional[str]]
+    preview: NotRequired[Optional["PublicGrantPreview"]]
+    previewed: NotRequired[Optional["PublicGrantOpened"]]
+    applied: NotRequired[Optional["PublicGrantCounts"]]
+
+
+class PublicGrantPreview(TypedDict, total=False):
+    items_readable: Required[int]
+    feeding_sources: NotRequired[list["FeedingSource"]]
+    feeding_sources_truncated: NotRequired[bool]
+    rows_readable: Required[int]
+    lapsed_withheld: NotRequired[list["WithheldTarget"]]
+    lapsed_withheld_truncated: NotRequired[bool]
+    shadow_rows_withheld: Required[int]
+    preview_sha256: Required[str]
+
+
+class FeedingSource(TypedDict, total=False):
+    "A document source that writes into the collection."
+
+    name: Required[str]
+    kind: Required[str]
+    sync_status: Required[str]
+    last_synced_at: NotRequired[Optional[str]]
+
+
+class WithheldTarget(TypedDict, total=False):
+    namespace: Required[str]
+    rows: Required[int]
+    counted: NotRequired[bool]
+    by_rule: NotRequired[dict[str, int]]
+
+
+class PublicGrantOpened(TypedDict, total=False):
+    "What a grant of a collection to `public` opens, as any reader of it may be told."
+
+    items_readable: Required[int]
+    feeding_sources: NotRequired[list["FeedingSource"]]
+    feeding_sources_truncated: NotRequired[bool]
+
+
+class PublicGrantCounts(TypedDict, total=False):
+    "What a grant of a collection to `public` opens, and what stays withheld from it."
+
+    items_readable: Required[int]
+    feeding_sources: NotRequired[list["FeedingSource"]]
+    feeding_sources_truncated: NotRequired[bool]
+    rows_readable: Required[int]
+    lapsed_withheld: NotRequired[list["WithheldTarget"]]
+    lapsed_withheld_truncated: NotRequired[bool]
+    shadow_rows_withheld: Required[int]
 
 
 class GrantsInviteInput(TypedDict, total=False):
@@ -18031,12 +18245,6 @@ class GrantsRevokeOutput(TypedDict, total=False):
     dry_run: NotRequired[bool]
     withheld: NotRequired[list["WithheldTarget"]]
     withheld_truncated: NotRequired[bool]
-
-
-class WithheldTarget(TypedDict, total=False):
-    namespace: Required[str]
-    rows: Required[int]
-    counted: NotRequired[bool]
 
 
 class GrantsShareAgentInput(TypedDict, total=False):

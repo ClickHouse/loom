@@ -96,11 +96,11 @@ async def test_find_active_grant_returns_none_when_revoked() -> None:
 
 
 @pytest.mark.asyncio
-async def test_lineage_reach_reads_each_subjects_best_live_grant_in_clickhouse() -> None:
-    """A collection's lineage reach: each subject's highest live grant over the lineage,
-    read at sequential consistency, a subject with no rank left out."""
+async def test_lineage_grants_reads_each_live_grant_of_the_lineage_in_clickhouse() -> None:
+    """A collection lineage's live grants, one per (namespace, subject) with its rank,
+    read at sequential consistency, for the caller to fold."""
     from server.core.ch import sequential_reads_active
-    from server.identity.store.grants import lineage_reach
+    from server.identity.store.grants import lineage_grants
 
     seen: list[bool] = []
 
@@ -112,12 +112,12 @@ async def test_lineage_reach_reads_each_subjects_best_live_grant_in_clickhouse()
     ch = Reach()
     ch.query_all_returns.append(
         [
-            {"subject": "user:ada@example.com", "rank": 2},
-            {"subject": "user:bo@example.com", "rank": 0},
+            {"namespace": "team/docs", "subject": "user:ada@example.com", "rank": 2},
+            {"namespace": "team", "subject": "user:bo@example.com", "rank": 0},
         ]
     )
-    reach = await lineage_reach("acme", ["team/docs", "team"], ch=ch)
-    assert reach == {"user:ada@example.com": 2}
+    grants = await lineage_grants("acme", ["team/docs", "team"], ch=ch)
+    assert grants == [("team/docs", "user:ada@example.com", 2), ("team", "user:bo@example.com", 0)]
     sql, params = ch.query_all_calls[0]
     assert "FINAL" in sql and "revoked_at IS NULL AND status = 'active'" in sql
     assert params == {"org": "acme", "nss": ["team/docs", "team"]}
@@ -125,19 +125,19 @@ async def test_lineage_reach_reads_each_subjects_best_live_grant_in_clickhouse()
 
 
 @pytest.mark.asyncio
-async def test_lineage_reach_reads_the_postgres_head(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_lineage_grants_reads_the_postgres_head(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.identity.store import grants
 
     calls: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch_rows(sql: str, *args: Any) -> list[dict[str, Any]]:
         calls.append((sql, args))
-        return [{"subject": "everyone", "rank": 1}]
+        return [{"namespace": "team", "subject": "everyone", "rank": 1}]
 
     monkeypatch.setattr(grants.pg, "enabled", lambda: True)
     monkeypatch.setattr(grants.pg, "fetch_rows", fetch_rows)
-    assert await grants.lineage_reach("acme", ["team"]) == {"everyone": 1}
+    assert await grants.lineage_grants("acme", ["team"]) == [("team", "everyone", 1)]
     ((sql, args),) = calls
-    assert "namespace = ANY($2::text[])" in sql and "GROUP BY subject" in sql
+    assert "namespace = ANY($2::text[])" in sql
     assert args == ("acme", ["team"])
-    assert await grants.lineage_reach("acme", []) == {} and len(calls) == 1
+    assert await grants.lineage_grants("acme", []) == [] and len(calls) == 1

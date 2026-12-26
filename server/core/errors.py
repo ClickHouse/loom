@@ -85,7 +85,12 @@ class ValidationError(LoomServerError):
     `closure_needs_one_relation`, or `relation_not_transitive` with `relation`.
     `namespace.confirm_ontology` answers it with `reason` `ontology_not_accepted` for an
     entry that is not accepted. The assistant answers it with `reason` `question_too_long`
-    for a question over 20,000 characters. `delegation.grant` answers it with `reason`
+    for a question over 20,000 characters, and `namespaces_over_limit` (with `count` and
+    `limit`) for a request naming more namespaces, the home namespace included, than
+    `assistant_max_namespaces`. `assistant.feedback.submit` answers it with `reason`
+    `note_too_long` (with `limit`) for a note longer than `answer_feedback_note_chars`,
+    and `note_on_retracted` for a note sent with the label `retracted`; nothing was
+    written. `delegation.grant` answers it with `reason`
     `nothing_to_approve` when the bot reads no namespace the person can read, and nothing
     was written; `delegation.consent_link` with `field` `return_url` and `reason`
     `link_too_long` for a `platform_user_hint`, return URL and client state that make a
@@ -142,11 +147,16 @@ class ValidationError(LoomServerError):
     `item_id_missing` for a release or a purge with no `item_id`, `held_item_purged` for a
     release of a purged item and `held_item_released` for a purge of a released one;
     nothing was written.
-    `grants.create`, `grants.approve`, an invitation's accept, a namespace adoption and
-    `namespace.register` answer it with `reason` `public_reserved` for the reserved
-    subject `public`: no grant is written under it, which includes a grant to an email
-    whose account signs in under the handle `public`, and no new account takes it as its
+    `grants.approve`, an invitation's accept, a namespace adoption, `namespace.register`
+    and a `grants.create` to an email whose account signs in under the handle `public`
+    answer it with `reason` `public_reserved` for the reserved subject `public`: no grant
+    is written under it but a collection's confirmed public grant (`grants.create` of
+    `public` with its dry run's `preview_sha256`), and no new account takes it as its
     owner or its name (self-signup and an org claim too); nothing was written.
+    `grants.create` answers it with `reason` `nothing_to_preview` for `dry_run` or
+    `preview_sha256` sent with a subject other than `public`, whose grant has no dry run,
+    and with `public_grant_restricted` or `public_grant_role` for a grant to `public` of a
+    restricted collection or of a role above viewer; nothing was written.
     Every read op, and `erasure.speaker_preview`, answers it with `reason`
     `reply_budget_too_small` (`ReplyBudgetTooSmallError`) when the reply does not fit its
     reply budget with one item kept, clipped where it can be, or one character of its
@@ -551,10 +561,16 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     person's: only a team row or the caller's own is set aside, whatever the caller's
     role. Every op answers it with `reason: subject_refused` when the subject a trusted
     caller acts for is refused (revoked, deprovisioned, or an `sa:` subject naming no
-    active bot). The assistant answers it with `reason`: `org_wide` for an org-wide token,
-    `narrowed` for a token whose reads are narrower than its namespace,
+    active bot), and `assistant.feedback.submit` with it when the directory ties the
+    token's person to two accounts. `assistant.feedback.close` answers it with `reason:
+    note_unreadable` to an admin of the answer's namespace who does not read every
+    namespace the answer read, naming none of them. The assistant answers it with
+    `reason`: `org_wide` for
+    an org-wide token, `narrowed` for a token whose reads are narrower than its namespace,
     `token_expires_soon` (with `left_s`) for a token that expires sooner than an answer
     may run, and `no_read` for a caller that cannot read the namespace.
+    `grants.create` of `public` answers it with `reason: public_grant_admin` to an admin of
+    the collection who is not an org admin: only an org admin opens a collection to anyone.
     `delegation.consent_link` and `delegation.grant` answer it with `reason:
     delegation_disabled` where bots may not read as people (`auth_delegation_enabled`),
     and with `reason: delegation_not_registered` for a bot that is gone, disabled, not
@@ -566,9 +582,7 @@ class AuthInsufficientError(LoomServerError, PermissionError):
     a token pinned to a user, `read_scope` `own_session`); an op that cannot keep its
     answer to an audience, and a route outside the op endpoint called with an
     audience-bound token, answer `reason: audience_unsupported`: send it without an
-    audience, or read through an op that takes one. `assistant.ask` and the chat route
-    answer `reason: assistant_audience_unsupported` for any audience while
-    `ops.capabilities.assistant_audience` reads `unsupported`: ask without one.
+    audience, or read through an op that takes one.
     """
 
     code = "AUTH_INSUFFICIENT"
@@ -872,7 +886,12 @@ class PreconditionFailedError(LoomServerError):
     `namespace.register` and `collection.settings_set` answer it with `reason:
     "preview_changed"` when the `preview_sha256` of a dry run no longer matches what the
     change of `default_label`, `working_for` or the attribution opt-out list does now:
-    show the new dry run and confirm its value.
+    show the new dry run and confirm its value. `grants.create` of `public` answers it with
+    `reason: "preview_changed"` when the collection's grants, its label settings or the
+    removals the grant lapses changed since its dry run, and with `reason:
+    "preview_required"` for a `preview_sha256` that no dry run of the caller's on the
+    collection answered within the last 24 hours: run the dry run again and confirm its
+    hash.
     `namespace.confirm_ontology` answers it, with nothing written, for a stale ref in a
     repository the caller cannot read (`reason: "ontology_ref_unreadable"`: an admin who
     reads it confirms), a Missing one (`reason: "ontology_ref_missing"`, with `ref`: remove
@@ -1564,7 +1583,9 @@ class OverloadedError(LoomServerError):
     (`retry_after_s` 30) or while another open of the same inputs by the same opener holds
     their claim, and a checkpoint, a close or a cancel of a correction likewise; a service
     account's `memory.copy_rule.run` while a live replica lacks the copy rule run table
-    (`retry_after_s` 30), or while another run of the rule is writing; a retention
+    (`retry_after_s` 30), or while another run of the rule is writing;
+    `assistant.feedback.submit` while a live replica lacks the answer feedback table
+    (`reason: "rollout_incomplete"`, `retry_after_s` 30); a retention
     lengthening (`namespace.register`, `org.set_retention`) a table's full hold list cannot
     take, until its next hold restamp; `namespace.register` turning a namespace's review
     rule on while a live replica lacks the rule's column (`retry_after_s` 30); a write the
@@ -1592,7 +1613,9 @@ class OverloadedError(LoomServerError):
     `erasure.suppressions_remove` while another Remove of the same keep-out entry held its
     claim past the 5 s wait (`retry_after_s` 1; nothing was removed); the
     assistant while this web process already runs its limit of answers in the namespace
-    (`reason: "answer_slots"`, `retry_after_s` 5); the fleet
+    (`reason: "answer_slots"`, `retry_after_s` 5), or under an audience while a live replica
+    runs a build that does not read an answer token's audience (`reason:
+    "rollout_incomplete"`, `retry_after_s` 30); the fleet
     gate of a workstream brief's close (`session.brief_close`) while a live replica lacks
     the workstream marks table (`retry_after_s` 30); a `memory.move` of a requirement,
     hypothesis, experiment or decision row that holds kind status or set-aside tags while a
@@ -1641,8 +1664,9 @@ class OverloadedError(LoomServerError):
     `.update`), an assignment or its preview with `access: mirrored`, a push source's
     assignment or its preview, a table source's that sets `owner_webhook` or `derived`, a
     `webhook.register` with `source.erasure_notice`, a
-    `knowledge.ingest` of an audio or video upload, and a live source's add, rotate
-    or remove while a live replica lacks the live source tables; a live source's add,
+    `knowledge.ingest` of an audio or video upload, a `grants.create` to `public` (its
+    dry run too) while a live replica does not read public grants, and a live source's add,
+    rotate or remove while a live replica lacks the live source tables; a live source's add,
     rotate or remove while another change of the namespace's live sources holds their
     claim (`retry_after_s` 1; nothing was written); an archive import while the
     org already runs `knowledge_source_archive_jobs_max_per_org` jobs (`reason: "busy"`,
@@ -2188,6 +2212,8 @@ UpstreamReason = Literal[
     # A tool call or the model failed.
     "tool_failed",
     "model_failed",
+    # A tool call named a namespace outside what the answer may read with that tool.
+    "namespace_not_in_set",
     # The model provider refused the request itself: only a configuration change ends it.
     "provider_refused",
 ]
@@ -2210,8 +2236,9 @@ class AssistantUpstreamError(LoomServerError):
     `context_bound`, `output_bound`, `output_token_cap`, `result_bound`), the answer ran
     past its deadline (`deadline`), its sources or names could not be checked
     (`unverified_citation`, `unknown_name`), a tool call or the model failed
-    (`tool_failed`, `model_failed`), or the model provider refused the request itself
-    (`provider_refused`). `retryable` follows the reason: false for a bound and for a
+    (`tool_failed`, `model_failed`), a tool call named a namespace outside what the answer
+    reads with that tool (`namespace_not_in_set`), or the model provider refused the
+    request itself (`provider_refused`). `retryable` follows the reason: false for a bound and for a
     provider's refusal (category `configuration`), true otherwise, with `retry_after_s` 5.
     Each answer spends model budget, so clients ask again explicitly rather than retrying
     it."""

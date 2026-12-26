@@ -212,7 +212,7 @@ async def test_answer_token_explicitly_reads_as_the_callers_person_and_its_child
     from server.auth.reader_identity import reader_subject
 
     token = tokens.verify_token(
-        await runtime.answer_token(_caller(namespaces=("a",), **claims), "o", "a")
+        (await runtime.answer_token(_caller(namespaces=("a",), **claims), "o", ("a",), ["a"]))[0]
     )
     assert token.reads_as_creator is bool(reader)
     assert reader_subject(token) == reader

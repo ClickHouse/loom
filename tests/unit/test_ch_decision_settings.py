@@ -21,6 +21,7 @@ from typing import Any
 
 import pytest
 
+from server.assistant.store import feedback as feedback_store
 from server.auth import alias_rows, aliases, authz, consent, revocation, scim, scim_people
 from server.auth.alias_rows import AliasClaim
 from server.auth.reader_identity import ReaderIdentity
@@ -34,8 +35,8 @@ from server.erasure.store.org_deletions import Deletion
 from server.erasure.store.predicates import CONSENT_PERSON
 from server.erasure.store.speaker_items import Item, decision_item
 from server.erasure.store.steps_held import ReleaseKeys
-from server.identity.app import direct_roles, namespace_classification
-from server.identity.store import instance_transfers
+from server.identity.app import direct_roles, namespace_classification, public_grant
+from server.identity.store import instance_transfers, public_previews
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
 from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignInput
 from server.knowledge.app import access_explain, assigned_sources, source_access, source_search
@@ -611,6 +612,26 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "run record": lambda c: run_reads.reads_of("acme", "run:r1"),
     # A source's card says whether an entry that declares nothing is refused or labelled.
     "source card derived flag": lambda c: catalog.card_derived("acme", "docs", "notes", "s1", ch=c),  # type: ignore[arg-type]
+    # Who may label an assistant answer's run is decided on its answer row.
+    "answer run lookup": lambda c: feedback_store.answer_by_run(
+        "acme", "assistant-" + "0" * 32, retention=365
+    ),
+    # Whether a close settles an answer report is decided on the label it reads.
+    "answer label lookup": lambda c: feedback_store.label_of(
+        "acme", "assistant-" + "0" * 32, "ada@example.com", retention=365
+    ),
+    # A grant of a collection to the public confirms only its caller's own dry run, and
+    # never a collection whose directory row says restricted.
+    "public grant dry run": lambda c: public_previews.recorded(
+        "acme",
+        "col-launch",
+        "a" * 64,
+        "human:ana",
+        ch=c,  # type: ignore[arg-type]
+    ),
+    "public grant classification": lambda c: public_grant.stored_restricted("acme", "col-launch"),
+    # The confirm's hash: the collection's grants, label settings and lapsing removals.
+    "public grant hash": lambda c: public_grant.stored_hash("acme", "col-launch"),
 }
 
 

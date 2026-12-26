@@ -250,13 +250,17 @@ def serves_original(row: DocumentRow | None) -> bool:
 
 
 async def current_document_tally(
-    org: str, namespace: str, *, ch: _CHClient | None = None
+    org: str, namespace: str, *, stored_only: bool = False, ch: _CHClient | None = None
 ) -> tuple[int, datetime | None]:
     """Current documents of the namespace (superseded versions left out), and the
-    newest ingest among them (None when there is none)."""
+    newest ingest among them (None when there is none); `stored_only`, its own documents
+    without the shadow documents the request reads."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    label = await label_scope.scope(org, [namespace])
+    if stored_only:
+        label = label_scope.without_shadows(label)
+    names = label_scope.namespaces_sql(label, params)
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(ingested_at)) AS latest "
         "FROM loom.documents FINAL "

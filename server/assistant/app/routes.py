@@ -3,6 +3,8 @@
 The caller's own Loom token (a dashboard session's, an SDK's, an agent's) asks one
 question about the namespace `X-Loom-Namespace` names (the token's default namespace
 when absent), with the earlier turns in `messages`; Loom stores no conversation. The
+body's `loom` object takes the options `assistant.ask` takes as fields (`namespaces`), and
+the audience the answer is read for (`audience`, or the `X-Loom-Audience` header). The
 answer streams as chat-completion chunks (`stream: true`) or comes back whole, and
 leaves one ledger row (`operation = assistant.ask`) carrying its model spend and the
 answer's id as `run_id`, the id its tool calls are ledgered under. The route is admitted
@@ -19,11 +21,14 @@ import logging
 from collections.abc import AsyncIterator, Mapping
 from typing import Any, NoReturn
 
+import pydantic
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.requests import ClientDisconnect
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import outcomes, runtime, service
+from server.auth import reach
 from server.auth.authz import ActedForRefused, check_acted_for
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
@@ -53,6 +58,7 @@ from server.identity.app.traffic_class_registry import classify, classify_cached
 from server.observability import cost_accumulator, genai, sli
 from server.observability.budgets import ledger_budget_ms
 from server.observability.ledger import acting_party, emit_agent_event
+from server.observability.metrics import record_auth_refusal
 from server.observability.run_context import set_ledger_run
 from server.observability.traffic_class import (
     bind_claimed_class,
@@ -125,7 +131,7 @@ def _internal(e: Exception, request_id: str) -> LoomServerError:
 async def _bearer(request: Request) -> AuthInfo:
     """The caller, or its refusal: a refused credential, or none where auth is required."""
     # `op`: the route's rows count as assistant.ask's in the request metrics.
-    # `route`: an audience-bound token is refused in `runtime.authorize`, with its outcome.
+    # `route`: an audience-bound token's answer is read for its audience (`_reach`).
     auth = await verify_bearer_header(
         request.headers.get("Authorization"),
         acts_for_end_users=True,
@@ -152,11 +158,8 @@ async def _identified(request: Request) -> tuple[AuthInfo, str]:
 class _Row:
     """The answer's one ledger row, written once, when it ends however it ends."""
 
-    def __init__(
-        self, auth: AuthInfo, org: str, namespace: str, request_id: str, audience: str = ""
-    ) -> None:
+    def __init__(self, auth: AuthInfo, org: str, namespace: str, request_id: str) -> None:
         self.auth, self.org = auth, org
-        self.audience = audience  # the request's X-Loom-Audience
         # `sent` is the header as it arrived. The row is filed under it only within the
         # bound a call may send, so the row of no refusal holds a name past it.
         self.sent = namespace
@@ -182,7 +185,7 @@ class _Row:
         )
 
     async def authorize(self, auth: AuthInfo, org: str, namespace: str) -> None:
-        await runtime.authorize(auth, org, namespace, audience_header=self.audience)
+        await runtime.authorize(auth, org, namespace)
         # Admitted as an op's gate admits (`gates.authorize`): the usage meter bills an
         # answer that ends, once, under this org.
         self.work.admitted = (org, namespace)
@@ -348,6 +351,69 @@ def _charge(
     return charge
 
 
+def _options(payload: dict[str, Any]) -> tuple[AskOptions, str]:
+    """The answer's options from the body's `loom` object, and the audience it names ('':
+    none); a malformed object is refused, 422."""
+    loom = payload.get("loom")
+    if loom is None:
+        return AskOptions(), ""
+    audience = loom.get("audience") if isinstance(loom, dict) else None
+    if not isinstance(loom, dict) or not isinstance(audience, str | None):
+        raise ValidationError("loom must be an object, and its audience a string")
+    try:
+        return AskOptions.model_validate(loom), audience or ""
+    except pydantic.ValidationError as e:
+        named = sorted({str(error["loc"][0]) for error in e.errors() if error["loc"]})
+        raise ValidationError(f"loom: check {', '.join(named)}") from None
+
+
+async def _reach(auth: AuthInfo, org: str, audience: str, header: str) -> reach.Reach:
+    """The answer's reach, as the op gate resolves `assistant.ask`'s (`gates.audience`):
+    the audience the body or the header names, or the token's bound one. A refusal is
+    raised for the route to answer and ledger, an access refusal counted in
+    `loom.auth.refusals` too."""
+    try:
+        return await reach.resolve(auth, org, field=audience, header=header, content=True)
+    except AuthInsufficientError as e:
+        record_auth_refusal(e, transport="http", surface="op")
+        raise
+
+
+async def _opened(
+    row: _Row,
+    namespace: str,
+    payload: dict[str, Any],
+    header: str,
+    charge: ratelimit.CallerCharge,
+    slots: contextlib.ExitStack,
+) -> runtime.Ticket:
+    """The answer opened under its reach, the audience `header` or the body's `loom`
+    object names: authorized, classed, its namespace's bucket drawn, the org's slot held
+    in `slots` and its set read (`runtime.open_answer`)."""
+    auth, org = row.auth, row.org
+    options, audience = _options(payload)
+    answer_reach = await _reach(auth, org, audience, header)
+    # The gate reads the reach as it does on the op path: the home namespace and each
+    # namespace of the answer set are admitted only where the audience reads them too.
+    with reach.bound(answer_reach):
+        await row.authorize(auth, org, namespace)
+        await _classify(auth, org, namespace, payload)
+        # The namespace's bucket once the caller is authorized and before any cost check,
+        # as the op transport draws it; the org's held slot too, before a token is minted.
+        admit_route(
+            runtime.ASSISTANT_OP,
+            namespace,
+            org=org,
+            actor=auth.subject,
+            traffic_class=current_traffic_class(),
+            org_tier=not charge.drew_org,
+        )
+        slots.enter_context(tenant_slots.hold(org))
+        return await runtime.open_answer(
+            auth, org, namespace, declared=options.namespaces, answer_reach=answer_reach
+        )
+
+
 def _sent_namespace(row: _Row) -> str:
     """The namespace the header names, refused past the bound a call may send
     (`naming.sent_name_refusal`) once the call is charged and before the name is
@@ -367,13 +433,7 @@ async def chat_completions(request: Request) -> Any:
     bearer, request_id = await _identified(request)
     # An org-wide token's `*` is no org a row can name, as the op transport keeps it out.
     org_seen = "-" if bearer.org == "*" else bearer.org
-    row = _Row(
-        bearer,
-        org_seen,
-        request.headers.get("X-Loom-Namespace") or "",
-        request_id,
-        request.headers.get(AUDIENCE_HEADER) or "",
-    )
+    row = _Row(bearer, org_seen, request.headers.get("X-Loom-Namespace") or "", request_id)
     slots = contextlib.ExitStack()
     try:
         try:
@@ -394,20 +454,8 @@ async def chat_completions(request: Request) -> Any:
         row.bind_identity(auth, org, namespace)
         messages = runtime.admitted_messages(payload.get("messages"))
         await check_acted_for(auth, org)
-        await row.authorize(auth, org, namespace)
-        await _classify(auth, org, namespace, payload)
-        # The namespace's bucket once the caller is authorized and before any cost check,
-        # as the op transport draws it; the org's held slot too, before a token is minted.
-        admit_route(
-            runtime.ASSISTANT_OP,
-            namespace,
-            org=org,
-            actor=auth.subject,
-            traffic_class=current_traffic_class(),
-            org_tier=not charge.drew_org,
-        )
-        slots.enter_context(tenant_slots.hold(org))
-        ticket = await runtime.open_answer(auth, org, namespace)
+        header = request.headers.get(AUDIENCE_HEADER) or ""
+        ticket = await _opened(row, namespace, payload, header, charge, slots)
         charge.kept = True  # the answer opened: the early charge is spent
     except (LoomServerError, HTTPException, PermissionError) as e:
         slots.close()
@@ -500,6 +548,8 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
             "citations": [c.model_dump() for c in answer.citations],
             "support": answer.support,
             "unknown_names": answer.unknown_names,
+            **runtime.read_echo(answer),
+            **runtime.feedback_echo(answer),
             "usage": {
                 "prompt_tokens": answer.prompt_tokens,
                 "completion_tokens": answer.completion_tokens,

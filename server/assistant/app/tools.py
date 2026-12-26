@@ -19,6 +19,8 @@ from server.observability.cost_accumulator import CostWatch, watch_costs
 from server.operations.toolsets import (
     ASSISTANT_DROPPED_ARGS,
     ASSISTANT_FORCED_ARGS,
+    ASSISTANT_SET_MEMBER_OPS,
+    ASSISTANT_SET_SEARCH_OPS,
     assistant_ops,
     cap_assistant_lists,
     capped_list_properties,
@@ -82,8 +84,12 @@ class Receipt:
 
 
 class Tools:
-    def __init__(self, org: str, namespace: str, token: str, run_id: str) -> None:
+    def __init__(
+        self, org: str, namespace: str, token: str, run_id: str, members: tuple[str, ...] = ()
+    ) -> None:
         self.org, self.namespace, self.token, self.run_id = org, namespace, token, run_id
+        # The answer's set, the home namespace first: what its token reads.
+        self.members = members or (namespace,)
         # Without a ClickHouse user per statement there is no analyst user to run SQL
         # as, so the model is not handed a tool that always refuses.
         sql = settings.ch_users_per_statement()
@@ -93,19 +99,30 @@ class Tools:
         self.receipts: list[Receipt] = []
         self.seen: set[str] = set()
 
+    def allowed(self, op: str) -> tuple[str, ...]:
+        """The namespaces a call of `op` may name: any of the answer's set for an op that
+        reads one namespace of it, the home namespace for every other op."""
+        return self.members if op in ASSISTANT_SET_MEMBER_OPS else (self.namespace,)
+
+    def forced(self, op: str) -> dict[str, object]:
+        """The arguments a call of `op` carries whatever the model sent: the op's own, and
+        on the set's search the rest of the set, so that one call reads all of it."""
+        out = dict(ASSISTANT_FORCED_ARGS.get(op, {}))
+        if op in ASSISTANT_SET_SEARCH_OPS and len(self.members) > 1:
+            out["namespaces"] = list(self.members[1:])
+        return out
+
+    def _hidden(self, op: str) -> set[str]:
+        """The inputs the host sets: never offered, and a call naming one is checked."""
+        return {"org", "namespace", "consumer", *ASSISTANT_DROPPED_ARGS, *self.forced(op)}
+
     def descriptors(self, names: set[str]) -> list[dict[str, Any]]:
         tools: list[dict[str, Any]] = []
         for name, op in self.operations.items():
             if op.name not in names:
                 continue
             schema = op.input_model.model_json_schema()
-            hidden = {
-                "org",
-                "namespace",
-                "consumer",
-                *ASSISTANT_DROPPED_ARGS,
-                *ASSISTANT_FORCED_ARGS.get(op.name, {}),
-            }
+            hidden = self._hidden(op.name)
             # Present the task's useful inputs, without provider overrides, secondary
             # synthesis knobs or an input the MCP listing hides (`MCP_HIDDEN`), which a
             # call may still name. Validation still uses the registry model.
@@ -120,6 +137,17 @@ class Tools:
             schema["required"] = [
                 k for k in schema.get("required", []) if k in schema["properties"]
             ]
+            if len(allowed := self.allowed(op.name)) > 1:
+                # In set order, so the same set offers the same bytes.
+                schema["properties"]["namespace"] = {
+                    "type": "string",
+                    "enum": list(allowed),
+                    "default": self.namespace,
+                    "description": (
+                        "The namespace of this answer's set to read; the home namespace "
+                        "when omitted."
+                    ),
+                }
             tools.append(
                 {
                     "type": "function",
@@ -149,13 +177,7 @@ class Tools:
         op = self.operations.get(name)
         if op is None:
             raise AssistantUpstreamError("this answer cannot call that tool", reason="model_failed")
-        hidden = {
-            "org",
-            "namespace",
-            "consumer",
-            *ASSISTANT_DROPPED_ARGS,
-            *ASSISTANT_FORCED_ARGS.get(op.name, {}),
-        }
+        hidden = self._hidden(op.name)
         if set(raw) - _INPUTS - hidden:
             raise AssistantUpstreamError(
                 "a tool requested an input outside its bounded schema", reason="model_failed"
@@ -164,11 +186,17 @@ class Tools:
             raise AssistantUpstreamError(
                 "the answer exceeded its tool budget", reason="tool_budget"
             )
-        if any(
-            k in raw and raw[k] != v for k, v in (("org", self.org), ("namespace", self.namespace))
-        ):
+        if "org" in raw and raw["org"] != self.org:
             raise AssistantUpstreamError(
                 "a tool cannot change this answer's scope", reason="model_failed"
+            )
+        namespace = raw.get("namespace", self.namespace)
+        if namespace not in (allowed := self.allowed(op.name)):
+            # Names only what the tool may read, never the namespace the model sent.
+            raise AssistantUpstreamError(
+                "a tool named a namespace outside this answer's set; it may read "
+                + ", ".join(allowed),
+                reason="namespace_not_in_set",
             )
         args = {k: v for k, v in raw.items() if k not in ASSISTANT_DROPPED_ARGS}
         # Code reads use MCP's configured plane target and existing caller grants.
@@ -188,11 +216,11 @@ class Tools:
         args.pop("reply_chars", None)
         if op.read_only and "reply_chars" in op.input_model.model_fields:
             args["reply_chars"] = settings.assistant_max_tool_result_chars
-        args.update(ASSISTANT_FORCED_ARGS.get(op.name, {}))
+        args.update(self.forced(op.name))
         args.update(
             {
                 k: v
-                for k, v in (("org", self.org), ("namespace", self.namespace))
+                for k, v in (("org", self.org), ("namespace", namespace))
                 if k in op.input_model.model_fields
                 and (k != "namespace" or not op.name.startswith("code."))
             }

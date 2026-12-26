@@ -279,6 +279,38 @@ type AnchoredSymbol struct {
 	Sections      []AnchoredSection `json:"sections"`
 }
 
+// AnswerCitedItem is a model used by Loom operations.
+type AnswerCitedItem struct {
+	Kind      string `json:"kind"`
+	Namespace string `json:"namespace"`
+	Key       string `json:"key"`
+	Version   int64  `json:"version"`
+}
+
+// AnswerFeedbackItem is a model used by Loom operations.
+type AnswerFeedbackItem struct {
+	RunID               string             `json:"run_id"`
+	AnsweredAt          string             `json:"answered_at"`
+	Effective           EffectiveLabel     `json:"effective"`
+	Labels              []AnswerLabelItem  `json:"labels"`
+	CitedItems          *[]AnswerCitedItem `json:"cited_items,omitempty"`
+	CitedHidden         *int64             `json:"cited_hidden,omitempty"`
+	NamespacesReadCount *int64             `json:"namespaces_read_count,omitempty"`
+}
+
+// AnswerLabelItem is a model used by Loom operations.
+type AnswerLabelItem struct {
+	Label        string  `json:"label"`
+	Labeler      string  `json:"labeler"`
+	LabelerKind  string  `json:"labeler_kind"`
+	RecordedAt   string  `json:"recorded_at"`
+	Fingerprint  *string `json:"fingerprint,omitempty"`
+	Note         *string `json:"note,omitempty"`
+	NoteWithheld *bool   `json:"note_withheld,omitempty"`
+	Closed       *bool   `json:"closed,omitempty"`
+	Waiting      *bool   `json:"waiting,omitempty"`
+}
+
 // AppendBatchEntry is a model used by Loom operations.
 type AppendBatchEntry struct {
 	MemoryKey   string           `json:"memory_key"`
@@ -414,26 +446,31 @@ type ArchiveCountsOut struct {
 
 // AssistantAskInput is the request to assistant.ask.
 type AssistantAskInput struct {
-	Audience  Optional[string]    `json:"audience,omitempty"`
-	Org       string              `json:"org"`
-	Namespace string              `json:"namespace"`
-	Question  string              `json:"question"`
-	History   *[]AssistantMessage `json:"history,omitempty"`
+	Audience   Optional[string]    `json:"audience,omitempty"`
+	Namespaces Optional[[]string]  `json:"namespaces,omitempty"`
+	Org        string              `json:"org"`
+	Namespace  string              `json:"namespace"`
+	Question   string              `json:"question"`
+	History    *[]AssistantMessage `json:"history,omitempty"`
 }
 
 // AssistantAskOutput is the response from assistant.ask.
 type AssistantAskOutput struct {
-	IgnoredArgs  *[]string            `json:"ignored_args,omitempty"`
-	DidYouMean   *map[string]string   `json:"did_you_mean,omitempty"`
-	Mirrored     *bool                `json:"mirrored,omitempty"`
-	Degraded     *[]string            `json:"degraded,omitempty"`
-	Audience     Optional[string]     `json:"audience,omitempty"`
-	Answer       *string              `json:"answer,omitempty"`
-	RunID        *string              `json:"run_id,omitempty"`
-	Model        *string              `json:"model,omitempty"`
-	Citations    *[]AssistantCitation `json:"citations,omitempty"`
-	Support      *string              `json:"support,omitempty"`
-	UnknownNames *[]string            `json:"unknown_names,omitempty"`
+	IgnoredArgs           *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean            *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored              *bool                `json:"mirrored,omitempty"`
+	Degraded              *[]string            `json:"degraded,omitempty"`
+	Audience              Optional[string]     `json:"audience,omitempty"`
+	Answer                *string              `json:"answer,omitempty"`
+	RunID                 *string              `json:"run_id,omitempty"`
+	Model                 *string              `json:"model,omitempty"`
+	Citations             *[]AssistantCitation `json:"citations,omitempty"`
+	Support               *string              `json:"support,omitempty"`
+	UnknownNames          *[]string            `json:"unknown_names,omitempty"`
+	NamespacesRead        Optional[[]string]   `json:"namespaces_read,omitempty"`
+	NamespacesUnreadCount Optional[int64]      `json:"namespaces_unread_count,omitempty"`
+	FeedbackRecorded      *bool                `json:"feedback_recorded,omitempty"`
+	FeedbackNoteChars     *int64               `json:"feedback_note_chars,omitempty"`
 }
 
 // AssistantCitation is a model used by Loom operations.
@@ -461,6 +498,71 @@ type AssistantCitation struct {
 	Tags       *[]string                            `json:"tags,omitempty"`
 	Snippet    *string                              `json:"snippet,omitempty"`
 	SQLDigest  *string                              `json:"sql_digest,omitempty"`
+}
+
+// AssistantFeedbackCloseInput is the request to assistant.feedback.close.
+type AssistantFeedbackCloseInput struct {
+	Org     string `json:"org"`
+	RunID   string `json:"run_id"`
+	Labeler string `json:"labeler"`
+}
+
+// AssistantFeedbackCloseOutput is the response from assistant.feedback.close.
+type AssistantFeedbackCloseOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Closed      bool               `json:"closed"`
+}
+
+// AssistantFeedbackListInput is the request to assistant.feedback.list.
+type AssistantFeedbackListInput struct {
+	Audience     Optional[string] `json:"audience,omitempty"`
+	Org          string           `json:"org"`
+	Namespace    string           `json:"namespace"`
+	Since        Optional[string] `json:"since,omitempty"`
+	Until        Optional[string] `json:"until,omitempty"`
+	Labels       *[]string        `json:"labels,omitempty"`
+	LabelerKind  Optional[string] `json:"labeler_kind,omitempty"`
+	RunID        *string          `json:"run_id,omitempty"`
+	IncludeNotes *bool            `json:"include_notes,omitempty"`
+	OpenOnly     *bool            `json:"open_only,omitempty"`
+	Limit        *int64           `json:"limit,omitempty"`
+	Cursor       *string          `json:"cursor,omitempty"`
+}
+
+// AssistantFeedbackListOutput is the response from assistant.feedback.list.
+type AssistantFeedbackListOutput struct {
+	IgnoredArgs *[]string             `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string    `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                 `json:"mirrored,omitempty"`
+	Degraded    *[]string             `json:"degraded,omitempty"`
+	Audience    Optional[string]      `json:"audience,omitempty"`
+	Items       *[]AnswerFeedbackItem `json:"items,omitempty"`
+	NextCursor  *string               `json:"next_cursor,omitempty"`
+}
+
+// AssistantFeedbackSubmitInput is the request to assistant.feedback.submit.
+type AssistantFeedbackSubmitInput struct {
+	Org   string  `json:"org"`
+	RunID string  `json:"run_id"`
+	Label string  `json:"label"`
+	Note  *string `json:"note,omitempty"`
+}
+
+// AssistantFeedbackSubmitOutput is the response from assistant.feedback.submit.
+type AssistantFeedbackSubmitOutput struct {
+	IgnoredArgs  *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean   *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored     *bool              `json:"mirrored,omitempty"`
+	Degraded     *[]string          `json:"degraded,omitempty"`
+	RunID        string             `json:"run_id"`
+	Label        string             `json:"label"`
+	LabelerKind  string             `json:"labeler_kind"`
+	RecordedAt   string             `json:"recorded_at"`
+	DraftsOpened *int64             `json:"drafts_opened,omitempty"`
+	AnswerReport *bool              `json:"answer_report,omitempty"`
 }
 
 // AssistantMessage is a model used by Loom operations.
@@ -7442,6 +7544,12 @@ type DraftTarget struct {
 	Command   string  `json:"command"`
 }
 
+// EffectiveLabel is a model used by Loom operations.
+type EffectiveLabel struct {
+	Label       string `json:"label"`
+	LabelerKind string `json:"labeler_kind"`
+}
+
 // EffectiveRetention is a model used by Loom operations.
 type EffectiveRetention struct {
 	Days  int64  `json:"days"`
@@ -8208,6 +8316,14 @@ type FactsTraverseOutput struct {
 	Coverage        Optional[Coverage]        `json:"coverage,omitempty"`
 }
 
+// FeedingSource is a model used by Loom operations.
+type FeedingSource struct {
+	Name         string           `json:"name"`
+	Kind         string           `json:"kind"`
+	SyncStatus   string           `json:"sync_status"`
+	LastSyncedAt Optional[string] `json:"last_synced_at,omitempty"`
+}
+
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence struct {
 	MemoryKey     string `json:"memory_key"`
@@ -8324,25 +8440,31 @@ type GrantsCancelInviteOutput struct {
 
 // GrantsCreateInput is the request to grants.create.
 type GrantsCreateInput struct {
-	Org       string  `json:"org"`
-	Namespace string  `json:"namespace"`
-	Subject   string  `json:"subject"`
-	Role      string  `json:"role"`
-	GrantedBy *string `json:"granted_by,omitempty"`
-	Replace   *bool   `json:"replace,omitempty"`
+	Org           string  `json:"org"`
+	Namespace     string  `json:"namespace"`
+	Subject       string  `json:"subject"`
+	Role          string  `json:"role"`
+	GrantedBy     *string `json:"granted_by,omitempty"`
+	Replace       *bool   `json:"replace,omitempty"`
+	DryRun        *bool   `json:"dry_run,omitempty"`
+	PreviewSHA256 *string `json:"preview_sha256,omitempty"`
 }
 
 // GrantsCreateOutput is the response from grants.create.
 type GrantsCreateOutput struct {
-	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored    *bool              `json:"mirrored,omitempty"`
-	Degraded    *[]string          `json:"degraded,omitempty"`
-	Org         string             `json:"org"`
-	Namespace   string             `json:"namespace"`
-	Subject     string             `json:"subject"`
-	Role        string             `json:"role"`
-	GrantedAt   string             `json:"granted_at"`
+	IgnoredArgs *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                        `json:"mirrored,omitempty"`
+	Degraded    *[]string                    `json:"degraded,omitempty"`
+	Org         string                       `json:"org"`
+	Namespace   string                       `json:"namespace"`
+	Subject     string                       `json:"subject"`
+	Role        string                       `json:"role"`
+	Granted     *bool                        `json:"granted,omitempty"`
+	GrantedAt   Optional[string]             `json:"granted_at,omitempty"`
+	Preview     Optional[PublicGrantPreview] `json:"preview,omitempty"`
+	Previewed   Optional[PublicGrantOpened]  `json:"previewed,omitempty"`
+	Applied     Optional[PublicGrantCounts]  `json:"applied,omitempty"`
 }
 
 // GrantsInviteInput is the request to grants.invite.
@@ -20591,6 +20713,36 @@ type ProtectedPrefixOut struct {
 	SetAt  string `json:"set_at"`
 }
 
+// PublicGrantCounts is a model used by Loom operations.
+type PublicGrantCounts struct {
+	ItemsReadable           int64             `json:"items_readable"`
+	FeedingSources          *[]FeedingSource  `json:"feeding_sources,omitempty"`
+	FeedingSourcesTruncated *bool             `json:"feeding_sources_truncated,omitempty"`
+	RowsReadable            int64             `json:"rows_readable"`
+	LapsedWithheld          *[]WithheldTarget `json:"lapsed_withheld,omitempty"`
+	LapsedWithheldTruncated *bool             `json:"lapsed_withheld_truncated,omitempty"`
+	ShadowRowsWithheld      int64             `json:"shadow_rows_withheld"`
+}
+
+// PublicGrantOpened is a model used by Loom operations.
+type PublicGrantOpened struct {
+	ItemsReadable           int64            `json:"items_readable"`
+	FeedingSources          *[]FeedingSource `json:"feeding_sources,omitempty"`
+	FeedingSourcesTruncated *bool            `json:"feeding_sources_truncated,omitempty"`
+}
+
+// PublicGrantPreview is a model used by Loom operations.
+type PublicGrantPreview struct {
+	ItemsReadable           int64             `json:"items_readable"`
+	FeedingSources          *[]FeedingSource  `json:"feeding_sources,omitempty"`
+	FeedingSourcesTruncated *bool             `json:"feeding_sources_truncated,omitempty"`
+	RowsReadable            int64             `json:"rows_readable"`
+	LapsedWithheld          *[]WithheldTarget `json:"lapsed_withheld,omitempty"`
+	LapsedWithheldTruncated *bool             `json:"lapsed_withheld_truncated,omitempty"`
+	ShadowRowsWithheld      int64             `json:"shadow_rows_withheld"`
+	PreviewSHA256           string            `json:"preview_sha256"`
+}
+
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput struct {
 	Org       string  `json:"org"`
@@ -25986,9 +26138,10 @@ type WhyPr struct {
 
 // WithheldTarget is a model used by Loom operations.
 type WithheldTarget struct {
-	Namespace string `json:"namespace"`
-	Rows      int64  `json:"rows"`
-	Counted   *bool  `json:"counted,omitempty"`
+	Namespace string            `json:"namespace"`
+	Rows      int64             `json:"rows"`
+	Counted   *bool             `json:"counted,omitempty"`
+	ByRule    *map[string]int64 `json:"by_rule,omitempty"`
 }
 
 // WordView is a model used by Loom operations.

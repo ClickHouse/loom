@@ -151,11 +151,14 @@ BAD_RESUME = (
 Key = tuple[str, str]  # (namespace, source_uri)
 
 
-async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
-    """How many current documents the namespace holds, and the newest ingest."""
+async def document_tally(
+    org: str, namespace: str, *, stored_only: bool = False
+) -> tuple[int, datetime | None]:
+    """How many current documents the namespace holds, and the newest ingest;
+    `stored_only`, of its own documents, without its shadow's."""
     from server.knowledge.store import documents as documents_repo
 
-    return await documents_repo.current_document_tally(org, namespace)
+    return await documents_repo.current_document_tally(org, namespace, stored_only=stored_only)
 
 
 async def has_shared_document(org: str, namespace: str) -> bool:

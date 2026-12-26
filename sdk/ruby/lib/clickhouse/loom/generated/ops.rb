@@ -16,7 +16,10 @@ module ClickHouse
       OPS = {
         "admin.users" => OpSpec.new("admin.users", "admin", "users", true, false, "org_admin", "experimental", %w[org namespace include_service_accounts limit cursor].freeze, %w[org].freeze, false),
         "agents.connected" => OpSpec.new("agents.connected", "agents", "connected", true, true, "viewer", "stable", %w[reply_chars org namespace window_hours count_only].freeze, %w[org].freeze),
-        "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "experimental", %w[audience org namespace question history].freeze, %w[org namespace question].freeze, false),
+        "assistant.ask" => OpSpec.new("assistant.ask", "assistant", "ask", false, false, "viewer", "experimental", %w[audience namespaces org namespace question history].freeze, %w[org namespace question].freeze, false),
+        "assistant.feedback.close" => OpSpec.new("assistant.feedback.close", "assistant", "feedback_close", true, false, "admin", "experimental", %w[org run_id labeler].freeze, %w[org run_id labeler].freeze),
+        "assistant.feedback.list" => OpSpec.new("assistant.feedback.list", "assistant", "feedback_list", true, false, "admin", "experimental", %w[audience org namespace since until labels labeler_kind run_id include_notes open_only limit cursor].freeze, %w[org namespace].freeze, false),
+        "assistant.feedback.submit" => OpSpec.new("assistant.feedback.submit", "assistant", "feedback_submit", true, false, "viewer", "experimental", %w[org run_id label note].freeze, %w[org run_id label].freeze),
         "audit.list" => OpSpec.new("audit.list", "audit", "list", true, true, "viewer", "experimental", %w[reply_chars org namespace event_type actor since limit cursor fields document document_source document_day].freeze, %w[org].freeze),
         "blacklist.add" => OpSpec.new("blacklist.add", "blacklist", "add", true, false, "writer", "experimental", %w[org namespace pattern pattern_type scope reason created_by sweep].freeze, %w[org namespace pattern].freeze),
         "blacklist.list" => OpSpec.new("blacklist.list", "blacklist", "list", true, true, "viewer", "stable", %w[audience reply_chars org namespace scope limit].freeze, %w[org namespace].freeze),
@@ -166,7 +169,7 @@ module ClickHouse
         "grants.accept_invite" => OpSpec.new("grants.accept_invite", "grants", "accept_invite", false, false, "viewer", "experimental", %w[org namespace secret].freeze, %w[org namespace secret].freeze),
         "grants.approve" => OpSpec.new("grants.approve", "grants", "approve", true, false, "admin", "experimental", %w[org namespace subject decision role].freeze, %w[org namespace subject].freeze),
         "grants.cancel_invite" => OpSpec.new("grants.cancel_invite", "grants", "cancel_invite", true, false, "admin", "experimental", %w[org namespace invite_id].freeze, %w[org namespace invite_id].freeze),
-        "grants.create" => OpSpec.new("grants.create", "grants", "create", true, false, "admin", "stable", %w[org namespace subject role granted_by replace].freeze, %w[org namespace subject role].freeze),
+        "grants.create" => OpSpec.new("grants.create", "grants", "create", true, false, "admin", "stable", %w[org namespace subject role granted_by replace dry_run preview_sha256].freeze, %w[org namespace subject role].freeze),
         "grants.invite" => OpSpec.new("grants.invite", "grants", "invite", false, false, "admin", "experimental", %w[org namespace to role].freeze, %w[org namespace to role].freeze, false),
         "grants.list" => OpSpec.new("grants.list", "grants", "list", true, true, "viewer", "stable", %w[reply_chars org namespace limit cursor fields].freeze, %w[org namespace].freeze),
         "grants.list_invites" => OpSpec.new("grants.list_invites", "grants", "list_invites", true, false, "admin", "experimental", %w[org namespace limit cursor].freeze, %w[org namespace].freeze),
@@ -620,7 +623,8 @@ module ClickHouse
       # sends (empty when ignored_args alone tells). A field of each entries item is
       # written entries[].<name>.
       APPLIED_FIELDS = {
-        "assistant.ask" => { "audience" => "audience" }.freeze,
+        "assistant.ask" => { "namespaces" => "namespaces_read", "audience" => "audience" }.freeze,
+        "assistant.feedback.list" => { "audience" => "audience" }.freeze,
         "audit.list" => { "document" => "", "document_day" => "", "document_source" => "" }.freeze,
         "blacklist.list" => { "audience" => "audience" }.freeze,
         "code.agent_use" => { "audience" => "audience" }.freeze,
@@ -1002,6 +1006,24 @@ module ClickHouse
         # Required: org, namespace, question.
         def ask(body = nil, request_options: nil, **fields)
           call_op("assistant.ask", body, fields, request_options)
+        end
+
+        # `assistant.feedback.close` (admin, Idempotency-Key, experimental).
+        # Required: org, run_id, labeler.
+        def feedback_close(body = nil, request_options: nil, **fields)
+          call_op("assistant.feedback.close", body, fields, request_options)
+        end
+
+        # `assistant.feedback.list` (admin, Idempotency-Key, no replay, experimental).
+        # Required: org, namespace.
+        def feedback_list(body = nil, request_options: nil, **fields)
+          call_op("assistant.feedback.list", body, fields, request_options)
+        end
+
+        # `assistant.feedback.submit` (viewer, Idempotency-Key, experimental).
+        # Required: org, run_id, label.
+        def feedback_submit(body = nil, request_options: nil, **fields)
+          call_op("assistant.feedback.submit", body, fields, request_options)
         end
       end
 

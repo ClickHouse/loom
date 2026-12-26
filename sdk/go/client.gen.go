@@ -80,6 +80,15 @@ type AnchoredSection = wire.AnchoredSection
 // AnchoredSymbol is a model used by Loom operations.
 type AnchoredSymbol = wire.AnchoredSymbol
 
+// AnswerCitedItem is a model used by Loom operations.
+type AnswerCitedItem = wire.AnswerCitedItem
+
+// AnswerFeedbackItem is a model used by Loom operations.
+type AnswerFeedbackItem = wire.AnswerFeedbackItem
+
+// AnswerLabelItem is a model used by Loom operations.
+type AnswerLabelItem = wire.AnswerLabelItem
+
 // AppendBatchEntry is a model used by Loom operations.
 type AppendBatchEntry = wire.AppendBatchEntry
 
@@ -130,6 +139,24 @@ type AssistantAskOutput = wire.AssistantAskOutput
 
 // AssistantCitation is a model used by Loom operations.
 type AssistantCitation = wire.AssistantCitation
+
+// AssistantFeedbackCloseInput is the request to assistant.feedback.close.
+type AssistantFeedbackCloseInput = wire.AssistantFeedbackCloseInput
+
+// AssistantFeedbackCloseOutput is the response from assistant.feedback.close.
+type AssistantFeedbackCloseOutput = wire.AssistantFeedbackCloseOutput
+
+// AssistantFeedbackListInput is the request to assistant.feedback.list.
+type AssistantFeedbackListInput = wire.AssistantFeedbackListInput
+
+// AssistantFeedbackListOutput is the response from assistant.feedback.list.
+type AssistantFeedbackListOutput = wire.AssistantFeedbackListOutput
+
+// AssistantFeedbackSubmitInput is the request to assistant.feedback.submit.
+type AssistantFeedbackSubmitInput = wire.AssistantFeedbackSubmitInput
+
+// AssistantFeedbackSubmitOutput is the response from assistant.feedback.submit.
+type AssistantFeedbackSubmitOutput = wire.AssistantFeedbackSubmitOutput
 
 // AssistantMessage is a model used by Loom operations.
 type AssistantMessage = wire.AssistantMessage
@@ -1670,6 +1697,9 @@ type DraftReviewOut = wire.DraftReviewOut
 // DraftTarget is a model used by Loom operations.
 type DraftTarget = wire.DraftTarget
 
+// EffectiveLabel is a model used by Loom operations.
+type EffectiveLabel = wire.EffectiveLabel
+
 // EffectiveRetention is a model used by Loom operations.
 type EffectiveRetention = wire.EffectiveRetention
 
@@ -1846,6 +1876,9 @@ type FactsTraverseInput = wire.FactsTraverseInput
 
 // FactsTraverseOutput is the response from facts.traverse.
 type FactsTraverseOutput = wire.FactsTraverseOutput
+
+// FeedingSource is a model used by Loom operations.
+type FeedingSource = wire.FeedingSource
 
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
@@ -4817,6 +4850,15 @@ type ProposalSource = wire.ProposalSource
 // ProtectedPrefixOut is a model used by Loom operations.
 type ProtectedPrefixOut = wire.ProtectedPrefixOut
 
+// PublicGrantCounts is a model used by Loom operations.
+type PublicGrantCounts = wire.PublicGrantCounts
+
+// PublicGrantOpened is a model used by Loom operations.
+type PublicGrantOpened = wire.PublicGrantOpened
+
+// PublicGrantPreview is a model used by Loom operations.
+type PublicGrantPreview = wire.PublicGrantPreview
+
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput = wire.PushConfigureInput
 
@@ -6684,6 +6726,35 @@ func (s AssistantService) Ask(ctx context.Context, question string, opts ...Opti
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[AssistantAskOutput](s.client, ctx, "assistant.ask", in)
+}
+
+// FeedbackClose calls assistant.feedback.close.
+func (s AssistantService) FeedbackClose(ctx context.Context, in AssistantFeedbackCloseInput) (*AssistantFeedbackCloseOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[AssistantFeedbackCloseOutput](s.client, ctx, "assistant.feedback.close", in)
+}
+
+// FeedbackList calls assistant.feedback.list.
+// Use WithInput to supply additional request fields.
+func (s AssistantService) FeedbackList(ctx context.Context, opts ...Option[AssistantFeedbackListInput]) (*AssistantFeedbackListOutput, error) {
+	in := applyOptions(opts)
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[AssistantFeedbackListOutput](s.client, ctx, "assistant.feedback.list", in)
+}
+
+// FeedbackSubmit calls assistant.feedback.submit.
+func (s AssistantService) FeedbackSubmit(ctx context.Context, in AssistantFeedbackSubmitInput) (*AssistantFeedbackSubmitOutput, error) {
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[AssistantFeedbackSubmitOutput](s.client, ctx, "assistant.feedback.submit", in)
 }
 
 // List calls audit.list.
@@ -14365,6 +14436,9 @@ var operationPolicies = map[string]operationPolicy{
 	"admin.users":                            {idempotent: true, readOnly: false, replays: false},
 	"agents.connected":                       {idempotent: true, readOnly: true, replays: true},
 	"assistant.ask":                          {idempotent: false, readOnly: false, replays: false},
+	"assistant.feedback.close":               {idempotent: true, readOnly: false, replays: true},
+	"assistant.feedback.list":                {idempotent: true, readOnly: false, replays: false},
+	"assistant.feedback.submit":              {idempotent: true, readOnly: false, replays: true},
 	"audit.list":                             {idempotent: true, readOnly: true, replays: true},
 	"blacklist.add":                          {idempotent: true, readOnly: false, replays: true},
 	"blacklist.list":                         {idempotent: true, readOnly: true, replays: true},
@@ -15015,7 +15089,8 @@ var pastTimeOperations = map[string]pastTimeOperation{
 // (empty when ignored_args alone tells). A field of each entries item is written
 // entries[].<name>.
 var appliedFieldOperations = map[string][]appliedField{
-	"assistant.ask":                          {{"audience", "audience"}},
+	"assistant.ask":                          {{"namespaces", "namespaces_read"}, {"audience", "audience"}},
+	"assistant.feedback.list":                {{"audience", "audience"}},
 	"audit.list":                             {{"document", ""}, {"document_day", ""}, {"document_source", ""}},
 	"blacklist.list":                         {{"audience", "audience"}},
 	"code.agent_use":                         {{"audience", "audience"}},

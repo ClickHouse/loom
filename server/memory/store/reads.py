@@ -2720,19 +2720,56 @@ async def usage_totals_by_id(
 # proposed or rejected row). Expiry and validity follow `memory.list` and `memory.get`:
 # a row past `expires_at` or `valid_to` is served until the sweep, so it counts.
 async def live_tally(
-    org: str, namespace: str, *, scope: ReadFilters, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    *,
+    scope: ReadFilters,
+    stored_only: bool = False,
+    ch: _CHClient | None = None,
 ) -> tuple[int, datetime | None]:
     """The namespace's memory rows inside `scope` (`SERVED_ROWS`), and the newest write
-    among them."""
+    among them; `stored_only`, its own rows without the shadow rows the request reads."""
     ch = ch or _default_client()
     params: dict[str, Any] = {"org": org}
-    names = await label_scope.where(params, org=org, targets=[namespace])
+    label = await label_scope.scope(org, [namespace])
+    if stored_only:
+        label = label_scope.without_shadows(label)
+    names = label_scope.namespaces_sql(label, params)
     row = await ch.query_one(
         "SELECT count() AS n, if(n = 0, NULL, max(updated_at)) AS latest FROM loom.memory FINAL "
         f"WHERE org = {{org:String}} AND {names} AND {SERVED_ROWS}" + scope_and(scope, params),
         params,
     )
     return (int(row["n"]), row["latest"]) if row else (0, None)
+
+
+async def shadow_set_rows(
+    org: str,
+    shadow: str,
+    *,
+    scope: ReadFilters,
+    label: LabelScope,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> dict[int, int]:
+    """The served memory rows inside `scope` and the current documents, which carry no
+    read scope, of the derived shadow `shadow`, by label set id, for the `limit` lowest ids
+    that hold one, less the rows the removal entries of `label` leave out
+    (`label_scope.removals_and`): one read of the shadow, whose caller sums the sets
+    `label` admits."""
+    ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "shadow": shadow, "cap": limit}
+    removals = label_scope.removals_and(label, target_of(shadow), params)
+    rows = await ch.query_all(
+        "SELECT label_set_id, count() AS n FROM ("
+        "SELECT label_set_id FROM loom.memory FINAL WHERE org = {org:String} "
+        f"AND namespace = {{shadow:String}} AND {SERVED_ROWS}{removals}{scope_and(scope, params)} "
+        "UNION ALL SELECT label_set_id FROM loom.documents FINAL WHERE org = {org:String} "
+        f"AND namespace = {{shadow:String}} AND superseded_at IS NULL{removals}"
+        ") GROUP BY label_set_id ORDER BY label_set_id LIMIT {cap:UInt64}",
+        params,
+    )
+    return {int(r["label_set_id"]): int(r["n"]) for r in rows}
 
 
 async def live_row_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:

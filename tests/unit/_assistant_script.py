@@ -19,6 +19,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from server.assistant.app import runtime, tools
+from server.assistant.domain.answer_set import AnswerSet
 from server.core.errors import LoomServerError
 from server.llm import agent as model
 from server.llm import agent_http
@@ -123,6 +124,7 @@ def run_answer(
     live: bool = False,
     clock: ManualClock | None = None,
     search_results: bool = False,
+    answer_set: AnswerSet | None = None,
     **overrides: Any,
 ) -> tuple[runtime.Answer, list[Any]]:
     """Stream one answer to `question` through the runtime: the model plays `turns`, each
@@ -130,8 +132,10 @@ def run_answer(
     `overrides` are settings. The spend gate admits every call. With `clock`, the answer's
     loop runs on it (`idle_time`): a turn's stall and the answer's deadline move that
     clock alone. With `search_results`, the scripted route sends document reads as search
-    results, as a route of `SEARCH_RESULT_PROVIDERS` does. Returns the answer and the
-    events a client reads, decoded, a failure ending them as the route's error event."""
+    results, as a route of `SEARCH_RESULT_PROVIDERS` does. With `answer_set`, the answer
+    reads that set, its home namespace first; else `acme-handbook` alone. Returns the
+    answer and the events a client reads, decoded, a failure ending them as the route's
+    error event."""
     for name, value in {
         "assistant_enabled": True,
         "assistant_provider": "fake",
@@ -157,7 +161,8 @@ def run_answer(
 
     async def answer() -> tuple[runtime.Answer, list[Any]]:
         answered = runtime.Answer()
-        ticket = runtime.Ticket("acme", "acme-handbook", "answer-token", 1, "viewer")
+        home = answer_set.home if answer_set else "acme-handbook"
+        ticket = runtime.Ticket("acme", home, "answer-token", 1, "viewer", answer_set=answer_set)
         events: list[Any] = []
         loop = asyncio.get_running_loop()
         with idle_time(loop, clock) if clock else contextlib.nullcontext():

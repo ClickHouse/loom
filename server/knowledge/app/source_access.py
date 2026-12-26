@@ -570,9 +570,10 @@ def admin_reads_listing(auth: AuthInfo | None, src: KnowledgeSource) -> bool:
     return settings.auth_actually_required() and auth is not None and not is_worker_source(src)
 
 
-async def has_active_mirrored_sources(org: str, namespace: str) -> bool:
-    """Read public registration presence after the caller authorizes the namespace."""
-    return bool(await store.active_sources(org, [namespace], workers=_worker_copies()))
+async def has_active_mirrored_sources(org: str, namespaces: Sequence[str]) -> bool:
+    """Whether any of `namespaces` has an active mirrored source, in one read of public
+    registration presence, after the caller authorizes them."""
+    return bool(await store.active_sources(org, list(namespaces), workers=_worker_copies()))
 
 
 async def prepare(org: str, namespaces: list[str], *, keeps_stale: bool = False) -> ReadPlan:

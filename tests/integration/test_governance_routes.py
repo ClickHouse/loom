@@ -123,6 +123,28 @@ async def test_an_everyone_viewer_grant_widens(journal: Any) -> None:
     assert widening["effect"] == "widening" and '"viewer"' in widening["body"]
 
 
+async def test_a_confirmed_public_grant_widens(journal: Any) -> None:
+    """The write a confirmed grant of a collection to `public` makes (`store_grant` with
+    `public_grant`, as `grants.create` calls it once the hash and the dry run's record
+    match) stores one active viewer row and records one widening of it."""
+    from server.identity.api.models_grants import GrantsCreateInput
+    from server.identity.app.grants import store_grant
+
+    org = unique_org("gov-public")
+    rid = _request()
+    asked = GrantsCreateInput(org=org, namespace="col-open", subject="public", role="viewer")
+    await store_grant(asked, public_grant=True)
+    (widening,) = await _records(journal, rid)
+    assert (widening["kind"], widening["effect"], widening["namespace"]) == (
+        "namespace_grants",
+        "widening",
+        "col-open",
+    )
+    assert '"viewer"' in widening["body"]
+    stored = await grants_repo.find_active_grant(org, "col-open", "public")
+    assert stored is not None and stored.role == "viewer"
+
+
 async def test_a_large_group_change_is_paged_into_records_the_outbox_takes(journal: Any) -> None:
     """600 members out and 600 in: every record lands, and the pages name every member."""
     from server.identity.app import scim_groups
@@ -188,6 +210,50 @@ async def test_a_collection_moved_under_a_parent_fewer_reach_restricts(journal: 
     )
     (entry,) = json.loads(record["body"])["rows"]
     assert entry["fields"] == {"parent": {"old_parent": "wide", "new_parent": "narrow"}}
+
+
+async def test_a_move_under_a_public_collection_journals_no_reach_of_the_public(
+    journal: Any,
+) -> None:
+    """`docs`, granted to a person, moves under `open`, granted to the public alone, which
+    reads `open` and never a collection under it: no one's reach changes, so nothing is
+    recorded. Moved on under `wide`, granted to the public and to everyone, it records one
+    widening, and detached from `wide` one restrictive record."""
+    from server.identity.app import collections as collections_app
+    from server.identity.store import collections as collections_repo
+
+    org = unique_org("gov-move-public")
+    _request()
+    for namespace, subject, role in (
+        ("open", "public", "viewer"),
+        ("wide", "public", "viewer"),
+        ("wide", "everyone", "viewer"),
+        ("docs", "user:ada@example.com", "admin"),
+    ):
+        await grants_repo.insert_row(_grant(org, namespace=namespace, subject=subject, role=role))
+    for namespace in ("open", "wide", "docs"):
+        await collections_repo.write(
+            collections_repo.collection_row(org, namespace, parent="", owner="user:ada@example.com")
+        )
+
+    async def move(parent: str) -> list[tuple[str, str, str]]:
+        current = await collections_repo.fetch(org, "docs")
+        assert current is not None
+        row = collections_repo.collection_row(
+            org,
+            "docs",
+            parent=parent,
+            owner=current["owner"],
+            created_at=current["created_at"],
+            after=current["version"],
+        )
+        rid = _request()
+        await collections_repo.write(row, moved=await collections_app._moved(org, current, row))
+        return [(r["kind"], r["effect"], r["namespace"]) for r in await _records(journal, rid)]
+
+    assert await move("open") == []
+    assert await move("wide") == [("collections", "widening", "docs")]
+    assert await move("") == [("collections", "restrictive", "docs")]
 
 
 async def test_an_ordinary_change_writes_no_record(journal: Any) -> None:

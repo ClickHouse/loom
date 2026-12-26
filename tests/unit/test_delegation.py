@@ -148,6 +148,47 @@ async def _child(parent: AuthInfo, requested: dict[str, str | None], **kw: Any) 
 
 
 @pytest.mark.asyncio
+async def test_skip_refused_leaves_a_refused_name_out_and_refuses_when_none_is_left(
+    world,
+) -> None:
+    """A name the creator holds nothing on is refused by default and left out under
+    `skip_refused`; with nothing left to delegate, the refusal stands."""
+    asked: dict[str, str | None] = {"a": "viewer", "c": "viewer", "b": "viewer"}
+    with pytest.raises(HTTPException) as refused:
+        await delegate(
+            _login(),
+            org=ORG,
+            requested=asked,
+            scoped=True,
+            ttl_seconds=60,
+            is_service_account=False,
+        )
+    assert "'c'" in refused.value.detail["message"]
+    kept = await delegate(
+        _login(),
+        org=ORG,
+        requested=asked,
+        scoped=True,
+        ttl_seconds=60,
+        is_service_account=False,
+        skip_refused=True,
+    )
+    assert kept.namespaces == ["a", "b"]
+    assert kept.ns_roles == {"a": "viewer", "b": "viewer"}
+    with pytest.raises(HTTPException) as nothing:
+        await delegate(
+            _login(),
+            org=ORG,
+            requested={"c": "viewer"},
+            scoped=True,
+            ttl_seconds=60,
+            is_service_account=False,
+            skip_refused=True,
+        )
+    assert "any of the requested namespaces" in nothing.value.detail["message"]
+
+
+@pytest.mark.asyncio
 async def test_a_child_token_does_not_inherit_capture_origin(world) -> None:
     admin = _login()
     approved = await delegate(

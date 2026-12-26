@@ -12,7 +12,11 @@ its MCP tool and both SDKs use the same runtime. The chat route accepts OpenAI-s
 user and assistant messages, with streaming or whole responses. The op accepts a question
 and history. Callers provide history; Loom stores no conversation for these interfaces.
 A system message, file, tool result or model supplied by a client cannot override the
-server's runtime. The namespace header and existing op identity tuple keep their meaning.
+server's runtime. The namespace header and existing op identity tuple keep their meaning:
+they name the answer's home namespace. A request may name more namespaces to read, and
+an audience the answer is written for; the answer then reads its
+[answer set](answer-sets.md), each namespace only where the asker and the audience may
+read it.
 The chat route takes the caller's `X-Request-Id` as the answer's request id, as an op
 does: 1 to 64 letters, digits, `.`, `_` or `-`, else a fresh UUID. The answer's ledger
 row, its log lines and the route's ClickHouse statements carry it, and every response
@@ -36,15 +40,15 @@ flowchart LR
 Admission checks the caller's viewer role, narrowed reads, expiry, org model-call
 switch, namespace budget share and concurrency. Org-wide callers and answer tokens
 or their descendants cannot start an answer. A viewer token is delegated from the
-asker's own subject, for this namespace and answer lifetime, ending with the caller's
+asker's own subject, for the answer's set and lifetime, ending with the caller's
 session or revocation. No global service account authorizes a tool call. Either
 answer token, delegated or minted with auth off, carries the answer's traffic class, so
 its tool calls run in the class the answer was classed in.
 
 With auth off, a request without a token asks as the server's single user, in the
 org it names (the chat route's is the sign-up org). The user has no token to delegate
-from, so the answer's token is minted for it with the same role, namespace and
-lifetime, and a tool call still cannot write. Admission gates that token, not the
+from, so the answer's token is minted for it with the same role, set and lifetime,
+and a tool call still cannot write. Admission gates that token, not the
 user: the user reaches every namespace without a token, but the answer's tool calls
 present one, which a restricted namespace or a collection admits only where the user
 holds a grant. An ask is admitted where its answer can read, and refused before any
@@ -53,7 +57,7 @@ open mode MCP serves a request whose bearer fails verification as one with no to
 but it refuses an answer token or one delegated from one: served with no token, a tool
 call would read any namespace it names.
 
-The namespace's active mirrored-source registrations mark the answer before budget,
+The active mirrored-source registrations of the namespaces it may read mark the answer before budget,
 context or model work. Marked responses send the marker first and use private
 accounting. The delegated token retains session protection and the answer's fixed
 mirror-admission bit. Current source ACLs still decide each returned item. A source
@@ -800,13 +804,111 @@ native provider and model with a completion price. Provider credentials and gate
 transport use the existing Loom mechanisms. No additional service, ingress peer,
 container image or database is rendered. See [operator steps](../operations/assistant.md).
 
+## Answer feedback
+
+An answer that streamed whole leaves one record in `loom.answer_feedback`, so a person can
+label its run (`assistant.feedback.submit`). The record keeps the SHA-256 of the answer's
+text, the namespaces it read (home first), the memories and documents it cited that one
+of its reads verified (at most 64, each with its version or revision and, for a document
+`knowledge.get` served, the copy's id), its audience, and its asker. It keeps no text of
+the question or the answer. The answer's last event, its whole chat response and
+`assistant.ask` carry `feedback_recorded`, true once the record is stored, and
+`feedback_note_chars`, the characters a note may hold then; a client shows a label
+control only on `true`. A mirrored answer, an answer whose asker the directory could not
+fold to one person and an answer whose write failed or did not finish within two seconds
+leave no record and read `false`; each but a mirrored answer counts in
+`loom.answer.record_failures`. An answer that failed or was refused is never recorded.
+
+A label is one of `correct`, `partly_correct`, `wrong`, `unsure` and `retracted`, with an
+optional note. Who labels comes from the credential alone, never the body: the person it
+stands for, folded onto one spelling as a knowledge report's reporter is, else the token's
+own principal, stored as `automation`. A directory that ties the token to two accounts
+refuses the label (403); one that cannot be read refuses it with a retry (503). A caller
+may label a run it asked (by the same token's principal, or as the same person with any
+token), a run whose audience holds it, or a run whose home and every namespace it read it
+reads now as a viewer. Any other run, a run of another org, a run past retention and a
+run no record names answer alike, as missing (404). Each labeler keeps one label per run:
+a newer label replaces the earlier one, and `retracted` takes no note. The label copies
+the answer's hash and the namespaces it read, and keeps the fingerprint of the online
+judge's definition in force when it was stored, so a label is read against the answer
+and the judge it saw.
+
+A note is trimmed and bounded by `answer_feedback_note_chars` (default 2,000, at most
+8,000; 0 refuses every note), refused with 422 `note_too_long` and the `limit`. Rows
+expire `answer_feedback_retention_days` after the answer (default 365); every read also
+keeps a row within the live setting, so a lowered one applies at once. A user erasure
+deletes the rows that name the user: their labels and the answers they asked, and an
+answer whose audience is that user. A namespace erasure deletes every answer asked in the
+namespace or reading it, with its labels, so no row keeps an erased namespace's name or
+item keys. MCP does not serve the operation: an agent's label would read as a person's.
+
+### Listing answer labels
+
+An admin of a namespace pages its labelled answers with `assistant.feedback.list`, newest
+first, 50 a page by default and at most 200, with a cursor bound to the namespace. The
+window is the 30 days before `until` (default now) unless `since` is given; a list asked
+for one `run_id` opens on the whole retention, so a link to an older answer still finds
+it. Each answer gives:
+
+- the label it counts: among the labels not `retracted`, a person's outranks
+  automation's, which outranks the online judge's, and within each the latest counts.
+  `labels` and `labeler_kind` filter on that label, so an answer a person marked
+  `correct` is not listed under `wrong` because automation said so;
+- every labeler's latest label, newest first, with the labeler, its kind, when it was
+  stored, the judge fingerprint in force then and whether it is closed;
+- the memories and documents it cited, each version once in citation order, but only in
+  namespaces the caller reads now and only to a token that reads the whole namespace; the
+  others are counted in `cited_hidden` and never named;
+- how many namespaces it read, never their names, since an admin of the namespace may not
+  read them.
+
+Notes come only with `include_notes`, and a note shows only to a caller who reads every
+namespace the answer read, each checked as a viewer through the request's gate, so an
+audience the request is bound to narrows it too. Any other caller gets the label with an
+empty note and `note_withheld: true`; a label with no note is never marked withheld. A
+check that cannot be verified withholds the note or hides the item and adds
+`grant_gate: reach_withheld (reach_unverified)` to `degraded`. A list without
+`include_notes` reads no note from the store. MCP does not serve the operation: an admin
+reads answer labels outside the chat.
+
+### Review drafts and answer reports
+
+A person's `wrong` opens a review draft on each memory and document the answer cited that
+one of its reads verified at a known version: an open `incorrect`
+[knowledge report](knowledge-reports.md) in the namespace that holds the item, at most 16
+a label. Each draft is filed under the server's own actor `process:answer-feedback` with
+`source_class` `derived`, and with the labeler as its reporter, so the labeler finds it
+again and a user erasure removes it. Its problem text names the run and where a note can
+be read, never the note or the namespace the answer was asked in. An item is skipped when
+the labeler does not read its namespace now, or when a read of it now no longer finds the
+cited version (or the cited copy of a document). The same label repeated files nothing
+new, as the problem text is the same. The submit answers `drafts_opened`, how many of
+those drafts exist. Automation's and the judge's labels open none.
+
+A person's `wrong`, `partly_correct` or `unsure` with a note is an answer report: it
+waits in the home namespace's worklist (`namespace.worklist` kind `answer_report`, listed
+to its admins, each entry keyed by the run id with the labeler as `ref`), and the submit
+answers `answer_report: true`. `assistant.feedback.list` marks such a label `waiting`, and
+`open_only` lists only the answers that hold one, over the whole retention, so a report
+older than the default window is still found. An admin closes one with
+`assistant.feedback.close`, which writes a closed copy of the label; the close needs an
+admin of the home namespace who reads every namespace the answer read, as the note shows
+only to such a caller. Any other caller, and a caller of another org, is answered as for a
+label nobody recorded (404), except an admin of the home namespace who does not read them
+all, who is refused with 403 `note_unreadable`, naming no namespace. A close of a label
+that does not wait answers `closed: false`. A newer label by the same labeler replaces the
+closed one and waits again when it is a report. MCP does not serve the close: only a
+person settles a label.
+
 ## Stored data and erasure
 
 Live answer state consists of request-owned tasks, bounded messages and receipts. It
 is discarded when the request ends. A disconnected request is not resumable. No live
 cancellable state is put in an analytical table. Existing request and cost ledgers,
-audit and exposure records keep their current storage and erasure rules. This change
-adds no content table, identity database or schema migration.
+audit and exposure records keep their current storage and erasure rules. The one table
+the assistant writes is `loom.answer_feedback`, an answer's record and its labels, which
+holds no text of a question or an answer ([Answer feedback](#answer-feedback)); there is
+no identity database.
 
 Caller-held dashboard history is still managed by its existing protected session
 rules. External chat archives stay outside Loom; the offline history converter checks
@@ -877,8 +979,15 @@ read-only database boundary; a model never receives database credentials.
 
 ## Rolling upgrades
 
-No schema is changed. Historical additive migrations and retained metadata stay
-readable by an older build. Runtime replacement is a capability cutover, not proof
+Migration 408 adds `loom.answer_feedback`; a build N-1 never reads it. Nothing writes the
+table until every live replica runs that migration, since an older replica's erasure has
+no step for it: until then an answer streams with no record (`feedback_recorded` false,
+counted in `loom.answer.record_failures`) and `assistant.feedback.submit` answers 503
+`rollout_incomplete` with a 30-second retry; `assistant.feedback.close` waits the same way.
+A build N-1 answers either operation as unknown, and a label on a run it answered is
+missing, as that run has no record. A build N-1 ignores `open_only` and names it in
+`ignored_args`, and names the worklist kind `answer_report` in `unknown_kinds`. Historical
+additive migrations and retained metadata stay readable by an older build. Runtime replacement is a capability cutover, not proof
 that old and new assistant implementations can share every deployment setting.
 Keep the assistant disabled during a mixed serving fleet until its native path is
 verified. Keep mirrored-source creation unavailable until all serving builds and
@@ -894,9 +1003,12 @@ compute until it is replaced, since it does not read `LOOM_CH_ANALYST_HOST`.
 ## Source entry points
 
 - `server/assistant/app/runtime.py`: admission, mirror marking and publication.
+- `server/assistant/app/answer_set.py`: the namespaces an answer reads.
 - `server/assistant/app/agent.py`: bounded host and model orchestration.
 - `server/assistant/app/tools.py`: registry schemas and authenticated MCP dispatch.
 - `server/assistant/app/evidence.py`: citation receipts.
+- `server/assistant/app/answer_record.py`, `feedback.py`: an answer's record and its
+  labels.
 - `server/assistant/app/search_results.py`: document reads as provider search results.
 - `server/llm/agent.py`, `agent_http.py`, `agent_bedrock.py`, `agent_vertex.py`:
   streaming model protocol.
@@ -911,6 +1023,7 @@ resume queue is created. No operator data is deleted as part of runtime replacem
 
 ## Related
 
+- [Answer sets](answer-sets.md)
 - [Storage authority](storage-authority.md)
 - [Rolling upgrades](rolling-upgrades.md)
 - [LLM architecture](llm-architecture.md)

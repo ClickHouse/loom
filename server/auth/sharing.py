@@ -386,6 +386,23 @@ async def _grant_maps(org: str, subjects: list[str]) -> list[grant_cache.GrantMa
     return maps
 
 
+def reach_map(collection: str, grants: Iterable[tuple[str, str, int]]) -> dict[str, int]:
+    """Each subject's best rank among `grants`, the live (namespace, subject, rank) grants
+    on `collection`'s lineage (`server.identity.store.grants.lineage_grants`): what the
+    collection's readers hold through grants, as `_best` reads them. The public
+    principal's grant counts on `collection` alone, at most viewer, so a collection placed
+    under one granted to the public gains nothing from it. A subject with no rank is left
+    out."""
+    viewer = grant_rank("viewer")
+    ranks: dict[str, int] = {}
+    for namespace, subject, rank in grants:
+        if is_public(subject):
+            rank = min(rank, viewer) if namespace == collection else 0
+        if rank > ranks.get(subject, 0):
+            ranks[subject] = rank
+    return ranks
+
+
 async def audience_collections(org: str, principals: Sequence[str]) -> set[str]:
     """The shared collections `principals` read together, as `readable` reads them for a
     caller holding exactly them, with no token to cap them; never a personal one. A

@@ -4,7 +4,7 @@
 // page hides (./conversations.ts).
 import { create } from "zustand";
 import { isAuthDisabled, isProxyMode, storedToken } from "../../api";
-import { type ChatMessage, type Step, type Support, streamAssistantChat } from "../../api/assistantChat";
+import { type AnswerLabel, type ChatMessage, type Step, type Support, streamAssistantChat } from "../../api/assistantChat";
 import { ApiError, isLostConnection } from "../../lib/errors";
 import { ERROR_CODE_PREFIXES, humanizeError, joinSentence } from "../../lib/errorWords";
 import type { Owner } from "../../lib/assistantStorage";
@@ -586,6 +586,7 @@ async function answer(
           if (controller === mine) keptBack = null;
           update((t) => ({ answer: t.answer + text }));
         },
+        onRun: (run) => update(() => ({ run })),
         onCitations: (citations, landed, unknownNames, read, scope, coverage) => {
           support = landed;
           allFound = landed === "supported" && citations.every((c) => c.verified);
@@ -894,4 +895,22 @@ export function stop(): void {
  *  saved, an answer mid-stream as it stands. */
 export function saveOnHide(): void {
   if (useChat.getState().turns.length > 0) save();
+}
+
+/** The person's label of the answer whose run is `runId`, stored by the server, kept on its
+ *  turn (null: withdrawn) and saved, so a reload and another tab show the pressed thumb (the
+ *  newer copy of a turn wins a merge). The note sent with it is never kept. Matched by run,
+ *  not by turn: a turn asked again keeps its id, and a label sent before is not its new
+ *  answer's. An answer no longer shown changes nothing. */
+export function setFeedback(runId: string, label: AnswerLabel | null): void {
+  const { turns } = useChat.getState();
+  if (!turns.some((t) => t.run?.run_id === runId)) return;
+  useChat.setState({
+    turns: turns.map((t) => {
+      if (t.run?.run_id !== runId) return t;
+      const { feedback: _before, ...rest } = t;
+      return { ...rest, ...(label ? { feedback: label } : {}), at: Date.now() };
+    }),
+  });
+  save();
 }

@@ -1516,6 +1516,15 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("assistant.ask", false, false, &["namespace", "org"], &[]),
+    ("assistant.feedback.submit", true, false, &["org"], &[]),
+    (
+        "assistant.feedback.list",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    ("assistant.feedback.close", true, false, &["org"], &[]),
     (
         "decision.record",
         true,
@@ -2902,7 +2911,11 @@ pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
 /// sends (empty when `ignored_args` alone tells). A field of each `entries` item is
 /// written `entries[].<name>`.
 pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
-    ("assistant.ask", &[("audience", "audience")]),
+    (
+        "assistant.ask",
+        &[("namespaces", "namespaces_read"), ("audience", "audience")],
+    ),
+    ("assistant.feedback.list", &[("audience", "audience")]),
     (
         "audit.list",
         &[
@@ -3647,6 +3660,7 @@ pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[
 pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "admin.users",
     "assistant.ask",
+    "assistant.feedback.list",
     "delegation.consent_link",
     "delegation.grant",
     "erasure.speaker_preview",
@@ -12622,6 +12636,14 @@ pub struct AssistantAskOutput {
     pub support: String,
     #[serde(default = "default_assistant_ask_output_unknown_names")]
     pub unknown_names: Vec<String>,
+    #[serde(default = "default_assistant_ask_output_namespaces_read")]
+    pub namespaces_read: Option<Vec<String>>,
+    #[serde(default = "default_assistant_ask_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_assistant_ask_output_feedback_recorded")]
+    pub feedback_recorded: bool,
+    #[serde(default = "default_assistant_ask_output_feedback_note_chars")]
+    pub feedback_note_chars: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -12660,6 +12682,12 @@ pub struct AssistantAskInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespaces: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub org: Option<String>,
@@ -12681,6 +12709,7 @@ impl AssistantAskInput {
     pub fn new(question: impl Into<String>) -> Self {
         Self {
             audience: None,
+            namespaces: None,
             org: None,
             namespace: None,
             question: question.into(),
@@ -12693,6 +12722,14 @@ impl AssistantAskInput {
     }
     pub fn audience_null(mut self) -> Self {
         self.audience = Some(None);
+        self
+    }
+    pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.namespaces = Some(Some(namespaces.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn namespaces_null(mut self) -> Self {
+        self.namespaces = Some(None);
         self
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -12713,6 +12750,432 @@ impl AssistantAskInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<AssistantAskOutput>, crate::CallFailure> {
         client.call("assistant.ask", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantFeedbackCloseOutput {
+    pub closed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantFeedbackCloseInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub run_id: String,
+    pub labeler: String,
+}
+impl AssistantFeedbackCloseInput {
+    pub fn new(run_id: impl Into<String>, labeler: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            run_id: run_id.into(),
+            labeler: labeler.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AssistantFeedbackCloseOutput>, crate::CallFailure> {
+        client
+            .call("assistant.feedback.close", &self, options)
+            .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum EffectiveLabelLabelerKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "automation")]
+    Automation,
+    #[serde(rename = "judge")]
+    Judge,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct EffectiveLabel {
+    pub label: String,
+    pub labeler_kind: EffectiveLabelLabelerKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnswerLabelItemLabelerKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "automation")]
+    Automation,
+    #[serde(rename = "judge")]
+    Judge,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AnswerLabelItem {
+    pub label: String,
+    pub labeler: String,
+    pub labeler_kind: AnswerLabelItemLabelerKind,
+    pub recorded_at: String,
+    #[serde(default = "default_answer_label_item_fingerprint")]
+    pub fingerprint: String,
+    #[serde(default = "default_answer_label_item_note")]
+    pub note: String,
+    #[serde(default = "default_answer_label_item_note_withheld")]
+    pub note_withheld: bool,
+    #[serde(default = "default_answer_label_item_closed")]
+    pub closed: bool,
+    #[serde(default = "default_answer_label_item_waiting")]
+    pub waiting: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AnswerCitedItemKind {
+    #[serde(rename = "document")]
+    Document,
+    #[serde(rename = "memory")]
+    Memory,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AnswerCitedItem {
+    pub kind: AnswerCitedItemKind,
+    pub namespace: String,
+    pub key: String,
+    pub version: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AnswerFeedbackItem {
+    pub run_id: String,
+    pub answered_at: String,
+    pub effective: EffectiveLabel,
+    pub labels: Vec<AnswerLabelItem>,
+    #[serde(default = "default_answer_feedback_item_cited_items")]
+    pub cited_items: Vec<AnswerCitedItem>,
+    #[serde(default = "default_answer_feedback_item_cited_hidden")]
+    pub cited_hidden: Integer,
+    #[serde(default = "default_answer_feedback_item_namespaces_read_count")]
+    pub namespaces_read_count: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantFeedbackListOutput {
+    #[serde(default = "default_assistant_feedback_list_output_audience")]
+    pub audience: Option<String>,
+    #[serde(default = "default_assistant_feedback_list_output_items")]
+    pub items: Vec<AnswerFeedbackItem>,
+    #[serde(default = "default_assistant_feedback_list_output_next_cursor")]
+    pub next_cursor: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantFeedbackListInputLabelsItem {
+    #[serde(rename = "correct")]
+    Correct,
+    #[serde(rename = "partly_correct")]
+    PartlyCorrect,
+    #[serde(rename = "wrong")]
+    Wrong,
+    #[serde(rename = "unsure")]
+    Unsure,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantFeedbackListInputLabelerKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "automation")]
+    Automation,
+    #[serde(rename = "judge")]
+    Judge,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantFeedbackListInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub audience: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub since: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub until: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub labels: Option<Vec<AssistantFeedbackListInputLabelsItem>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub labeler_kind: Option<Option<AssistantFeedbackListInputLabelerKind>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub run_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_notes: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub open_only: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub cursor: Option<String>,
+}
+impl Default for AssistantFeedbackListInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl AssistantFeedbackListInput {
+    pub fn new() -> Self {
+        Self {
+            audience: None,
+            org: None,
+            namespace: None,
+            since: None,
+            until: None,
+            labels: None,
+            labeler_kind: None,
+            run_id: None,
+            include_notes: None,
+            open_only: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+    pub fn audience(mut self, audience: impl Into<String>) -> Self {
+        self.audience = Some(Some(audience.into()));
+        self
+    }
+    pub fn audience_null(mut self) -> Self {
+        self.audience = Some(None);
+        self
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn since(mut self, since: impl Into<String>) -> Self {
+        self.since = Some(Some(since.into()));
+        self
+    }
+    pub fn since_null(mut self) -> Self {
+        self.since = Some(None);
+        self
+    }
+    pub fn until(mut self, until: impl Into<String>) -> Self {
+        self.until = Some(Some(until.into()));
+        self
+    }
+    pub fn until_null(mut self) -> Self {
+        self.until = Some(None);
+        self
+    }
+    pub fn labels(mut self, labels: Vec<AssistantFeedbackListInputLabelsItem>) -> Self {
+        self.labels = Some(labels);
+        self
+    }
+    pub fn labeler_kind(mut self, labeler_kind: AssistantFeedbackListInputLabelerKind) -> Self {
+        self.labeler_kind = Some(Some(labeler_kind));
+        self
+    }
+    pub fn labeler_kind_null(mut self) -> Self {
+        self.labeler_kind = Some(None);
+        self
+    }
+    pub fn run_id(mut self, run_id: impl Into<String>) -> Self {
+        self.run_id = Some(run_id.into());
+        self
+    }
+    pub fn include_notes(mut self, include_notes: bool) -> Self {
+        self.include_notes = Some(include_notes);
+        self
+    }
+    pub fn open_only(mut self, open_only: bool) -> Self {
+        self.open_only = Some(open_only);
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub fn cursor(mut self, cursor: impl Into<String>) -> Self {
+        self.cursor = Some(cursor.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AssistantFeedbackListOutput>, crate::CallFailure> {
+        client.call("assistant.feedback.list", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantFeedbackSubmitOutputLabel {
+    #[serde(rename = "correct")]
+    Correct,
+    #[serde(rename = "partly_correct")]
+    PartlyCorrect,
+    #[serde(rename = "wrong")]
+    Wrong,
+    #[serde(rename = "unsure")]
+    Unsure,
+    #[serde(rename = "retracted")]
+    Retracted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantFeedbackSubmitOutputLabelerKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "automation")]
+    Automation,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantFeedbackSubmitOutput {
+    pub run_id: String,
+    pub label: AssistantFeedbackSubmitOutputLabel,
+    pub labeler_kind: AssistantFeedbackSubmitOutputLabelerKind,
+    pub recorded_at: String,
+    #[serde(default = "default_assistant_feedback_submit_output_drafts_opened")]
+    pub drafts_opened: Integer,
+    #[serde(default = "default_assistant_feedback_submit_output_answer_report")]
+    pub answer_report: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantFeedbackSubmitInputLabel {
+    #[serde(rename = "correct")]
+    Correct,
+    #[serde(rename = "partly_correct")]
+    PartlyCorrect,
+    #[serde(rename = "wrong")]
+    Wrong,
+    #[serde(rename = "unsure")]
+    Unsure,
+    #[serde(rename = "retracted")]
+    Retracted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantFeedbackSubmitInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub run_id: String,
+    pub label: AssistantFeedbackSubmitInputLabel,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub note: Option<String>,
+}
+impl AssistantFeedbackSubmitInput {
+    pub fn new(run_id: impl Into<String>, label: AssistantFeedbackSubmitInputLabel) -> Self {
+        Self {
+            org: None,
+            run_id: run_id.into(),
+            label,
+            note: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AssistantFeedbackSubmitOutput>, crate::CallFailure> {
+        client
+            .call("assistant.feedback.submit", &self, options)
+            .await
     }
 }
 
@@ -41083,12 +41546,85 @@ pub enum GrantsCreateOutputRole {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct FeedingSource {
+    pub name: String,
+    pub kind: String,
+    pub sync_status: String,
+    #[serde(default = "default_feeding_source_last_synced_at")]
+    pub last_synced_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct WithheldTarget {
+    pub namespace: String,
+    pub rows: Integer,
+    #[serde(default = "default_withheld_target_counted")]
+    pub counted: bool,
+    #[serde(default = "default_withheld_target_by_rule")]
+    pub by_rule: std::collections::HashMap<String, Integer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PublicGrantPreview {
+    pub items_readable: Integer,
+    #[serde(default = "default_public_grant_preview_feeding_sources")]
+    pub feeding_sources: Vec<FeedingSource>,
+    #[serde(default = "default_public_grant_preview_feeding_sources_truncated")]
+    pub feeding_sources_truncated: bool,
+    pub rows_readable: Integer,
+    #[serde(default = "default_public_grant_preview_lapsed_withheld")]
+    pub lapsed_withheld: Vec<WithheldTarget>,
+    #[serde(default = "default_public_grant_preview_lapsed_withheld_truncated")]
+    pub lapsed_withheld_truncated: bool,
+    pub shadow_rows_withheld: Integer,
+    pub preview_sha256: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PublicGrantOpened {
+    pub items_readable: Integer,
+    #[serde(default = "default_public_grant_opened_feeding_sources")]
+    pub feeding_sources: Vec<FeedingSource>,
+    #[serde(default = "default_public_grant_opened_feeding_sources_truncated")]
+    pub feeding_sources_truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PublicGrantCounts {
+    pub items_readable: Integer,
+    #[serde(default = "default_public_grant_counts_feeding_sources")]
+    pub feeding_sources: Vec<FeedingSource>,
+    #[serde(default = "default_public_grant_counts_feeding_sources_truncated")]
+    pub feeding_sources_truncated: bool,
+    pub rows_readable: Integer,
+    #[serde(default = "default_public_grant_counts_lapsed_withheld")]
+    pub lapsed_withheld: Vec<WithheldTarget>,
+    #[serde(default = "default_public_grant_counts_lapsed_withheld_truncated")]
+    pub lapsed_withheld_truncated: bool,
+    pub shadow_rows_withheld: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GrantsCreateOutput {
     pub org: String,
     pub namespace: String,
     pub subject: String,
     pub role: GrantsCreateOutputRole,
-    pub granted_at: String,
+    #[serde(default = "default_grants_create_output_granted")]
+    pub granted: bool,
+    #[serde(default = "default_grants_create_output_granted_at")]
+    pub granted_at: Option<String>,
+    #[serde(default = "default_grants_create_output_preview")]
+    pub preview: Option<PublicGrantPreview>,
+    #[serde(default = "default_grants_create_output_previewed")]
+    pub previewed: Option<PublicGrantOpened>,
+    #[serde(default = "default_grants_create_output_applied")]
+    pub applied: Option<PublicGrantCounts>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41131,6 +41667,18 @@ pub struct GrantsCreateInput {
         deserialize_with = "present_value"
     )]
     pub replace: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub dry_run: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub preview_sha256: Option<String>,
 }
 impl GrantsCreateInput {
     pub fn new(subject: impl Into<String>, role: GrantsCreateInputRole) -> Self {
@@ -41141,6 +41689,8 @@ impl GrantsCreateInput {
             role,
             granted_by: None,
             replace: None,
+            dry_run: None,
+            preview_sha256: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -41157,6 +41707,14 @@ impl GrantsCreateInput {
     }
     pub fn replace(mut self, replace: bool) -> Self {
         self.replace = Some(replace);
+        self
+    }
+    pub fn dry_run(mut self, dry_run: bool) -> Self {
+        self.dry_run = Some(dry_run);
+        self
+    }
+    pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
+        self.preview_sha256 = Some(preview_sha256.into());
         self
     }
     pub async fn send(
@@ -41675,15 +42233,6 @@ impl GrantsPendingForMeInput {
     ) -> Result<crate::CallResult<GrantsPendingForMeOutput>, crate::CallFailure> {
         client.call("grants.pending_for_me", &self, options).await
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct WithheldTarget {
-    pub namespace: String,
-    pub rows: Integer,
-    #[serde(default = "default_withheld_target_counted")]
-    pub counted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122281,6 +122830,57 @@ fn default_assistant_ask_output_support() -> String {
 fn default_assistant_ask_output_unknown_names() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_assistant_ask_output_namespaces_read() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_ask_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_ask_output_feedback_recorded() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_assistant_ask_output_feedback_note_chars() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_assistant_feedback_list_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_answer_label_item_fingerprint() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_answer_label_item_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_answer_label_item_note_withheld() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_answer_label_item_closed() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_answer_label_item_waiting() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_answer_feedback_item_cited_items() -> Vec<AnswerCitedItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_answer_feedback_item_cited_hidden() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_answer_feedback_item_namespaces_read_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_assistant_feedback_list_output_items() -> Vec<AnswerFeedbackItem> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_assistant_feedback_list_output_next_cursor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_feedback_submit_output_drafts_opened() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_assistant_feedback_submit_output_answer_report() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_audit_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -127563,6 +128163,60 @@ fn default_facts_traverse_output_coverage() -> Option<Coverage> {
 fn default_grants_approve_output_role() -> Option<GrantsApproveOutputRole> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_grants_create_output_granted() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_grants_create_output_granted_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_feeding_source_last_synced_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_public_grant_preview_feeding_sources() -> Vec<FeedingSource> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_public_grant_preview_feeding_sources_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_withheld_target_counted() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_withheld_target_by_rule() -> std::collections::HashMap<String, Integer> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_public_grant_preview_lapsed_withheld() -> Vec<WithheldTarget> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_public_grant_preview_lapsed_withheld_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_grants_create_output_preview() -> Option<PublicGrantPreview> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_public_grant_opened_feeding_sources() -> Vec<FeedingSource> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_public_grant_opened_feeding_sources_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_grants_create_output_previewed() -> Option<PublicGrantOpened> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_public_grant_counts_feeding_sources() -> Vec<FeedingSource> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_public_grant_counts_feeding_sources_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_public_grant_counts_lapsed_withheld() -> Vec<WithheldTarget> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_public_grant_counts_lapsed_withheld_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_grants_create_output_applied() -> Option<PublicGrantCounts> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_grants_invite_output_subject() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -127610,9 +128264,6 @@ fn default_grants_revoke_output_revoked_at() -> Option<String> {
 }
 fn default_grants_revoke_output_dry_run() -> bool {
     serde_json::from_str("false").expect("schema default")
-}
-fn default_withheld_target_counted() -> bool {
-    serde_json::from_str("true").expect("schema default")
 }
 fn default_grants_revoke_output_withheld() -> Vec<WithheldTarget> {
     serde_json::from_str("[]").expect("schema default")

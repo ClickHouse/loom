@@ -390,7 +390,7 @@ const DECIDE: readonly { tab: QueueTab; kinds: readonly string[]; icon: IconName
   { tab: "document_drafts", kinds: ["document_draft"], icon: "document" },
   { tab: "duplicates", kinds: ["duplicate"], icon: "copy" },
   { tab: "definitions", kinds: ["definition_dispute"], icon: "book" },
-  { tab: "reports", kinds: ["report", "correction"], icon: "flag" },
+  { tab: "reports", kinds: ["report", "correction", "answer_report"], icon: "flag" },
   { tab: "upstream", kinds: ["upstream_changed", "names_replaced"], icon: "tree-structure" },
   { tab: "entity_suggestions", kinds: [ENTITY_SUGGESTION_KIND], icon: "connect" },
   { tab: "meetings_chat", kinds: ["discussion_decision"], icon: "chat", own: "decision.review" },
@@ -439,6 +439,12 @@ export function tabWork(work: Work, kinds: readonly string[]): "hidden" | "unkno
   const n = counted.reduce((sum, k) => sum + k.n, 0);
   const capped = counted.length < shown.length || counted.some((k) => k.capped);
   return n === 0 && capped ? "unknown" : { n, capped, settleRole: "" };
+}
+
+/** Whether the Reports tab's count is answer reports alone: no knowledge report waits. */
+export function onlyAnswerReports(work: Work): boolean {
+  if (work === null || work === "failed") return false;
+  return (work.counts.report?.n ?? 0) === 0 && (work.counts.answer_report?.n ?? 0) > 0;
 }
 
 /** Whether a To decide tab's count says something waits in it. */
@@ -661,7 +667,7 @@ export function ReviewQueue() {
   // count is not known (a count cut short before it found any is not known), so a
   // namespace switch does not keep the previous namespace's tab. It waits for the role, so
   // a queue whose count is not known is not opened for a role refused it.
-  const reports = tabWork(work, ["report"]);
+  const reports = tabWork(work, ["report", "answer_report"]);
   const corrections = tabWork(work, ["correction"]);
   // Prefer a known positive count, then a view whose count failed. Its list loads independently.
   const entryView = (t: QueueTab | null) => {
@@ -673,10 +679,13 @@ export function ReviewQueue() {
   };
   const first = entryView((DECIDE.find((d) => waits(tabWork(work, d.kinds))) ?? DECIDE.find(offered))?.tab ?? null);
   const counted = !wholeNamespace || readFor === scopeKey;
+  // Reports opened by the first count on answer reports alone opens on its Answers view.
+  const [answersFirst, setAnswersFirst] = useState(false);
   useEffect(() => {
     if (!choose || work === null || !counted || queueRole.loading) return;
     setChoose(false);
     setTab(first);
+    setAnswersFirst(first === "reports" && onlyAnswerReports(work));
   }, [choose, work, counted, first, queueRole.loading]);
   const group =
     tab !== null && browse.some((b) => b.tab === tab) && !decide.some((d) => d.tab === tab) ? "browse" : "decide";
@@ -719,6 +728,7 @@ export function ReviewQueue() {
   const pick = (t: QueueTab | null) => {
     setChoose(false);
     setTab(t);
+    setAnswersFirst(false);
     setMarkedFirst(t === "meetings_chat" && browse.some((b) => b.tab === t));
     // Every pick is written: a reload keeps it.
     setViewParam("tab", t);
@@ -996,7 +1006,7 @@ export function ReviewQueue() {
               </Suspense>
             ) : (
               <Suspense fallback={<TableSkeleton label="Loading reports" />}>
-                <ReportsPanel key={scopeKey} />
+                <ReportsPanel key={scopeKey} startView={answersFirst ? "answers" : undefined} />
               </Suspense>
             )}
           </Tabs.Content>

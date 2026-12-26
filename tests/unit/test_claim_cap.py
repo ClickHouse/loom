@@ -469,6 +469,49 @@ def test_another_process_s_grant_write_is_seen_at_the_next_poll(ch: _CH) -> None
     assert not _admits(_flat("team"), "team", Role.WRITER)
 
 
+def test_a_stored_read_sees_another_process_s_write_before_the_poll(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a read in a `stored_reads` block serves this process's entry, reads one
+    key more than once in the block, keeps what it read, or stands a cached entry in for
+    a failed read: a check that decides a change under its claim must see a grant another
+    process committed before this one polls."""
+    _watching(ch)
+    ch.grants["team"] = ("writer", "active", False)
+    asyncio.run(grant_cache.grant_map(ORG, "alice"))
+    tree_reads: list[str] = []
+
+    async def load_tree(org: str) -> str:
+        tree_reads.append(org)
+        return f"tree {len(tree_reads)}"
+
+    assert asyncio.run(grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load_tree)) == "tree 1"
+    ch.grants["team"] = ("writer", "active", True)  # revoked by another process
+    reads = ch.grant_reads
+
+    async def stored() -> list[Any]:
+        with grant_cache.stored_reads():
+            return [
+                (await grant_cache.grant_map(ORG, "alice")).rank("team"),
+                (await grant_cache.grant_map(ORG, "Alice")).rank("team"),
+                await grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load_tree),
+                await grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load_tree),
+            ]
+
+    assert asyncio.run(stored()) == [0, 0, "tree 2", "tree 2"]
+    assert (ch.grant_reads, tree_reads) == (reads + 1, [ORG, ORG])
+    # Nothing it read was kept: this process serves its entries until it polls.
+    assert asyncio.run(grant_cache.grant_map(ORG, "alice")).rank("team") == grant_rank("writer")
+    assert asyncio.run(grant_cache.org_value(grant_cache.COLLECTIONS, ORG, load_tree)) == "tree 1"
+
+    async def _down(*_a: Any, **_k: Any) -> dict[str, Any] | None:
+        raise RuntimeError("replica away")
+
+    monkeypatch.setattr(ch, "query_one", _down)
+    with pytest.raises(BackendUnavailableError), grant_cache.stored_reads():
+        asyncio.run(grant_cache.grant_map(ORG, "alice"))
+
+
 def test_another_org_s_grant_write_keeps_this_org_s_entries(ch: _CH) -> None:
     other_writes = _watching(ch)
     asyncio.run(grant_cache.grant_map(ORG, "alice"))

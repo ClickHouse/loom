@@ -54,6 +54,10 @@ Then it writes from each build and reads from the other, and checks:
   `rollout_incomplete` and a 30-second retry, and N-1 answers it as 404; once N-1 has
   stopped, N answers the empty dry run 422 `MODE_REQUIRED` with a positive `max_bytes`
   and `max_parts` (beside an N-1 with the table, at once);
+- while N-1 serves without the answer feedback table, N answers
+  `assistant.feedback.submit` with a 503 `OVERLOADED` `rollout_incomplete` and a
+  30-second retry, and N-1 answers it as 404; beside an N-1 with the table, N answers a
+  run no answer recorded as 404 `RESOURCE_NOT_FOUND`;
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
@@ -177,6 +181,14 @@ Then it writes from each build and reads from the other, and checks:
 - a link check (`knowledge.source.locate`) answers each entry in order on N, and a
   base build that does not serve it answers 404, which the dashboard shows as a
   server that does not check links yet;
+- a grant of a collection to `public` is refused by a base build without its write path
+  as a grant to the reserved subject, 422 `public_reserved`, and its dry run with a 422;
+  while a base build without the audience gate serves, N refuses the dry run with a 503
+  `rollout_incomplete` and a 30-second retry; beside a base build that carries the gate,
+  N grants the collection after its dry run, and the base build serves it, and never its
+  child, to a read for the audience `public`, and answers the dry run's record in
+  `audit.list` with no count the caller's reach decides and not the hash N answered
+  (rule 602);
 - a worker turn N claimed lists `contract_v2` and asks to qualify; its last commit,
   carrying a report and served by a base build that lists no `contract_v2` in its
   claim answer, is answered `ok` with `qualification` in `ignored_args`, and N's next
@@ -728,6 +740,7 @@ class Scenario:
         self.capture_offer_across()
         self.schema_checks_wait_for_the_fleet()
         self.archive_import_waits_for_the_fleet()
+        self.answer_feedback_waits_for_the_fleet()
         self.egress_enforce_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
         self.access_lists_wait_for_the_fleet()
@@ -762,6 +775,7 @@ class Scenario:
         self.one_document_remove_on_the_base()
         self.removal_lapse_across()
         self.link_check_across()
+        self.public_grant_across()
         self.qualification_across()
         self.put_dates_across()
         self.put_batch_across()
@@ -1656,6 +1670,35 @@ class Scenario:
             )
         finally:
             base.start()
+
+    def answer_feedback_waits_for_the_fleet(self) -> None:
+        """N writes no answer feedback row while a replica of a base build without the
+        table serves: that build's erasure has no step for it. N refuses a label 503
+        `OVERLOADED` `rollout_incomplete` with a 30-second retry before it reads the run,
+        and a base build without the op answers it 404. Beside a base build that carries
+        the table, N answers a run that no answer recorded as missing."""
+        op = "assistant.feedback.submit"
+        probe = {"org": self.org, "run_id": "assistant-" + "0" * 32, "label": "wrong"}
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_answer_feedback.sql")):
+            status, detail = self.answer("N", op, probe)
+            self.check(
+                (status, detail.get("code")) == (404, "RESOURCE_NOT_FOUND"),
+                "N answers a label on a run no answer recorded as missing beside an N-1 "
+                "that has the table",
+            )
+            return
+        status, detail = self.answer("N", op, probe)
+        self.check(
+            (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+            == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            "N refuses an answer label with a 503 OVERLOADED rollout_incomplete and a "
+            "30-second retry while N-1 serves",
+        )
+        self.check(
+            self.refusal("N-1", op, probe)[0] == 404,
+            "N-1 answers an answer label it does not have as 404",
+        )
 
     def egress_enforce_waits_for_the_fleet(self) -> None:
         """N refuses `outbound_hosts_mode=enforce` at save (409 `fleet_not_ready`) while
@@ -3304,6 +3347,137 @@ class Scenario:
                 [e.get("entry") for e in old.get("entries") or []] == entries,
                 "N-1 answers a link check entry by entry, as N does",
             )
+
+    def public_grant_across(self) -> None:
+        """A grant of the collection `p` to `public`. A base build without its write path
+        refuses it as a grant to the reserved subject, 422 `public_reserved`, and its dry
+        run with a 422, and writes no grant; one that answers the dry run itself is
+        printed, not judged. While a base build without the audience gate serves, N refuses
+        the dry run 503 `rollout_incomplete` with a 30-second retry: that build would serve
+        a child of a collection granted to `public` under it. Beside a base build that
+        carries the gate, N grants `p` after its dry run, and a read for the audience
+        `public` on the base build serves `p` within `GRANT_WAIT_S` and never its child
+        `c`. The base build answers every reader of `p` the dry run's record as stored, so
+        its `audit.list` of it holds no place and no count the caller's reach decides, and
+        not the hash N answered, which covers the removal entries of the caller's places
+        (rule 602 of `docs/architecture/rolling-upgrades.md`)."""
+        tag = uuid.uuid4().hex[:6]
+        p, c = f"col-mixed-public-{tag}", f"col-mixed-public-{tag}-child"
+        owner = mint(
+            self.org, "*", role=["admin", "org_admin"], subject=f"gate-owner-{tag}", person=True
+        )
+        uris = {p: f"gate://public-{tag}/p", c: f"gate://public-{tag}/c"}
+        grant = {"org": self.org, "namespace": p, "subject": "public", "role": "viewer"}
+
+        def post(build: str, op: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+            """The status `build` answers `op` with for the owner, and its JSON body."""
+            r = httpx.post(
+                f"{self.builds[build].url}/v1/{op}",
+                json=body,
+                headers={"Authorization": f"Bearer {owner}"},
+                timeout=CALL_TIMEOUT_S,
+            )
+            answer: Any = None
+            with contextlib.suppress(ValueError):
+                answer = r.json()
+            return r.status_code, answer if isinstance(answer, dict) else {}
+
+        def refusal(answer: dict[str, Any]) -> dict[str, Any]:
+            detail = answer.get("detail")
+            return detail if isinstance(detail, dict) else {}
+
+        try:
+            self.call("N", "collection.create", {"org": self.org, "namespace": p}, owner)
+            child = {"org": self.org, "namespace": c, "parent": p}
+            self.call("N", "collection.create", child, owner)
+            for namespace, uri in uris.items():
+                text = "The harbour master posts the tide table at dawn."
+                document = {"org": self.org, "namespace": namespace, "source_uri": uri}
+                self.call("N", "knowledge.upsert", {**document, "content": text}, owner)
+        except AssertionError as e:
+            print(f"  {e}")
+            self.check(False, "N makes a collection and its child, each with a document")
+            return
+        status, answer = post("N-1", "grants.create", grant)
+        if status == 200 and answer.get("granted") is False:
+            print("  skip  public grant: N-1 answers a grant to public with its dry run")
+            return
+        reason = refusal(answer).get("reason")
+        self.check(
+            (status, reason) == (422, "public_reserved"),
+            f"N-1 refuses a grant to public as the reserved subject ({status} {reason})",
+        )
+        status, answer = post("N-1", "grants.create", {**grant, "dry_run": True})
+        self.check(
+            status == 422,
+            f"N-1 refuses a dry run of a grant to public ({status} {refusal(answer).get('code')})",
+        )
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if not any(migrations.glob("*_audience_gate.sql")):
+            status, answer = post("N", "grants.create", {**grant, "dry_run": True})
+            detail = refusal(answer)
+            got = (status, detail.get("reason"), detail.get("retry_after_s"))
+            self.check(
+                got == (503, "rollout_incomplete", 30),
+                f"N refuses a grant to public while N-1 serves {got}",
+            )
+            return
+        try:
+            preview = self.call("N", "grants.create", {**grant, "dry_run": True}, owner)
+            confirm = {**grant, "preview_sha256": preview["preview"]["preview_sha256"]}
+            self.call("N", "grants.create", confirm, owner)
+        except (AssertionError, KeyError, TypeError) as e:
+            print(f"  {e}")
+            self.check(False, "N grants the collection to public after its dry run")
+            return
+
+        def served(namespace: str) -> bool | None:
+            """Whether N-1 serves the namespace's document to a read for the audience
+            `public`; None for an answer that is neither a result list nor a refusal."""
+            body = {
+                "org": self.org,
+                "namespace": namespace,
+                "query": "harbour tide table",
+                "search_mode": "lexical",
+                "namespace_scope": "this",
+                "audience": "public",
+            }
+            status, answer = post("N-1", "knowledge.search", body)
+            if status in (403, 404):
+                return False
+            if status != 200:
+                return None
+            return uris[namespace] in {hit.get("source_uri") for hit in answer.get("results") or []}
+
+        deadline = time.monotonic() + GRANT_WAIT_S
+        while (opened := served(p)) is not True and time.monotonic() < deadline:
+            time.sleep(1)
+        self.check(opened is True, "N-1 serves a collection N granted to public to its audience")
+        self.check(
+            served(c) is False,
+            "N-1 does not serve the child of a collection N granted to public to its audience",
+        )
+
+        def recorded() -> list[str]:
+            """The subjects of the dry run records on `p` N-1's `audit.list` answers."""
+            body = {"org": self.org, "namespace": p, "event_type": "grants.public_preview"}
+            rows = post("N-1", "audit.list", body)[1].get("rows")
+            return [str(r.get("subject")) for r in rows] if isinstance(rows, list) else []
+
+        deadline = time.monotonic() + GRANT_WAIT_S
+        while not (subjects := recorded()) and time.monotonic() < deadline:
+            time.sleep(1)
+        reach = (
+            "rows_readable",
+            "lapsed_withheld",
+            "shadow_rows_withheld",
+            confirm["preview_sha256"],
+        )
+        told = [s for s in subjects if any(field in s for field in reach)]
+        self.check(
+            bool(subjects) and not told,
+            f"N-1 answers N's dry run record with nothing the caller's reach decides {told}",
+        )
 
     def base_worker_features(self, poll: dict[str, Any], worker: str) -> list[str] | None:
         """The `server_features` N-1's claim answer lists, asked with a digest no source

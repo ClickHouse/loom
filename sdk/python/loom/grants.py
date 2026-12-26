@@ -34,6 +34,8 @@ class GrantsClient:
         *,
         granted_by: str = "admin",
         replace: bool = False,
+        dry_run: bool = False,
+        preview_sha256: str = "",
     ) -> dict[str, Any]:
         """Grant `subject` `role` on this client's bound namespace.
 
@@ -44,18 +46,24 @@ class GrantsClient:
         being lowered by an onboarding script that meant to add a viewer.
         `granted_by` is honoured only with auth off; under auth the server
         stamps the caller.
+
+        A grant of a collection to ``public`` (viewer only) takes two calls:
+        ``dry_run=True`` answers what it opens as ``preview``, and the same
+        call with ``preview_sha256=preview["preview_sha256"]`` grants it.
         """
-        return await self._agent.transport.post(
-            "/v1/grants.create",
-            {
-                "org": self._agent.org,
-                "namespace": self._agent.namespace,
-                "subject": subject,
-                "role": role,
-                "granted_by": granted_by,
-                "replace": replace,
-            },
-        )
+        body: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "subject": subject,
+            "role": role,
+            "granted_by": granted_by,
+            "replace": replace,
+        }
+        if dry_run:
+            body["dry_run"] = True
+        if preview_sha256:
+            body["preview_sha256"] = preview_sha256
+        return await self._agent.transport.post("/v1/grants.create", body)
 
     async def list(self, *, limit: int = 100, max_pages: int = 100) -> list[dict[str, Any]]:
         """Read every live grant, one person per row and `limit` people per page.

@@ -9,8 +9,11 @@ never edits its target. The reporter is the person the token stands for (`token_
 never a body field, so a user erasure finds their reports. Every get checks that the
 caller can read the target now; a report whose target the caller cannot read hides the
 words written about it. A removal request (kind `remove`) is filed and finished in
-`server.knowledge.app.removal_requests`. Rules live in `server.knowledge.domain.reports`,
-statements in `server.knowledge.store.reports` (docs/architecture/knowledge-reports.md).
+`server.knowledge.app.removal_requests`. A person's `wrong` label on an assistant answer
+files review drafts about the items the answer cited (`file_answer_drafts`), under the
+server's own actor with the labeler as reporter. Rules live in
+`server.knowledge.domain.reports`, statements in `server.knowledge.store.reports`
+(docs/architecture/knowledge-reports.md).
 
 ClickHouse-only writes a report's next version under its claim, one writer at a time.
 Under the Postgres authority a report is a Postgres head written with no claim: a filing
@@ -24,16 +27,18 @@ import hashlib
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
+from server.assistant.domain.feedback import CitedItem, answer_problem
 from server.auth import machines
 from server.core import ch, label_scope, pg
 from server.core.datetimes import naive_utc_now
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
+    ErasureRunningError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
@@ -61,6 +66,7 @@ from server.knowledge.app import record_writes, report_refs
 from server.knowledge.domain import reports as rules
 from server.knowledge.store import pg_reports
 from server.knowledge.store import reports as reports_store
+from server.memory.domain.provenance import ANSWER_FEEDBACK_ACTOR
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -440,10 +446,14 @@ async def write_version(
     people: set[str],
     *,
     read: Mapping[str, Any] | None,
+    actor: str = "",
+    source_class: str = "",
 ) -> None:
     """Write a report version stamped with its writer. `people`: everyone the version
     names (`people_named`) and its writer; `read`: the head the version was built from,
-    None for a report's first version.
+    None for a report's first version. `actor` stamps a server process in place of the
+    token's principal, for a version the server files on a person's behalf (`writer`),
+    with `source_class` (`derived` when empty).
 
     ClickHouse-only inserts it inside the write fence both report erasers take, under the
     claim its caller holds. Under the Postgres authority the version is the report's head,
@@ -453,6 +463,8 @@ async def write_version(
     replaces the note of a report the first boot copied rewrites the note in its frozen
     ClickHouse versions first, so a failed rewrite leaves the head to retry from."""
     stamped = record_writes.stamped(row, writer)
+    if actor:
+        stamped |= {"actor": actor, "source_class": source_class or "derived"}
     if not pg.enabled():
         await record_writes.fenced_insert(
             stamped,
@@ -766,29 +778,99 @@ async def handle_knowledge_reports_submit(
     row["target_sha256"] = input.target_sha256 or target.sha256
     await _check_cited(row, _cited(evidence, input.run_id))
     row["search"] = rules.search_text(search, await _recorded_hits(row, search))
-    people = {row["reporter"], row["user_id"]}
+    state, version, _ = await file_once(row, started_s)
+    return KnowledgeReportsSubmitOutput(report_id=report_id, state=state, version=version)
+
+
+async def file_once(
+    row: dict[str, Any], started_s: int, *, actor: str = "", source_class: str = ""
+) -> tuple[rules.ReportState, int, bool]:
+    """Write version 1 of `row` unless its report exists: the report's state and version,
+    and whether this call filed it. ClickHouse-only looks for the report and writes it
+    under the report's claim, so one replica files it; under the Postgres authority no
+    claim is held, and a filing of the same report meets this one as the insert's
+    conflict. Raises `busy()` when the claim is held, or when the report met was erased
+    since. `actor` and `source_class` go to `write_version`."""
+    org, namespace, report_id = row["org"], row["namespace"], row["report_id"]
+
+    async def write() -> None:
+        people = {row["reporter"], row["user_id"]}
+        await write_version(
+            row,
+            row["reporter"],
+            started_s,
+            people,
+            read=None,
+            actor=actor,
+            source_class=source_class,
+        )
+
     if pg.enabled():
-        # No claim: a filing of the same report meets this one as the insert's conflict.
         try:
-            await write_version(row, row["reporter"], started_s, people, read=None)
+            await write()
         except HeadMoved:
-            existing = await reports_store.latest(input.org, input.namespace, report_id)
+            existing = await reports_store.latest(org, namespace, report_id)
             if existing is None:  # filed and erased since
                 raise busy() from None
-            return KnowledgeReportsSubmitOutput(
-                report_id=report_id, state=existing["state"], version=int(existing["version"])
-            )
-        return KnowledgeReportsSubmitOutput(report_id=report_id, state="open", version=1)
-    async with record_writes.claim(claim_name(input.org, input.namespace, report_id)) as held:
+            return existing["state"], int(existing["version"]), False
+        return "open", 1, True
+    async with record_writes.claim(claim_name(org, namespace, report_id)) as held:
         if not held:
             raise busy()
-        existing = await reports_store.latest(input.org, input.namespace, report_id)
+        existing = await reports_store.latest(org, namespace, report_id)
         if existing is not None:
-            return KnowledgeReportsSubmitOutput(
-                report_id=report_id, state=existing["state"], version=int(existing["version"])
-            )
-        await write_version(row, row["reporter"], started_s, people, read=None)
-    return KnowledgeReportsSubmitOutput(report_id=report_id, state="open", version=1)
+            return existing["state"], int(existing["version"]), False
+        await write()
+    return "open", 1, True
+
+
+async def file_answer_drafts(
+    org: str, run_id: str, targets: Sequence[CitedItem], *, labeler: str
+) -> int:
+    """The review drafts a person's `wrong` label on an answer's run opens: one open
+    `incorrect` report per target, in the target's namespace, filed under
+    `ANSWER_FEEDBACK_ACTOR` with the labeler as its reporter. A target is skipped when the
+    labeler does not read its namespace now, or when a read of it now no longer holds the
+    cited version (and the cited copy, when the answer read one). A memory target is read
+    as a namespace-wide `memory.get` reads it, so a person's own row never takes a draft
+    from someone else's label. The problem text names the run, so a repeat of the label
+    files nothing new. Returns how many of the drafts exist now, filed by this call or an
+    earlier one; a target whose filing fails is skipped and logged by the error's class."""
+    from server.auth.authz import row_in_scope
+    from server.operations.base import Role
+
+    held = 0
+    started_s = int(time.time())
+    for target in targets:
+        if not await row_in_scope(org, target.namespace, Role.VIEWER, hides_answer=False):
+            continue
+        row = {
+            **blank_version(org, target.namespace, labeler),
+            "kind": "incorrect",
+            "target_kind": target.kind,
+            "target_key": target.item_key,
+            "problem": rules.check_problem(answer_problem(run_id, target)),
+            "run_id": run_id,
+        }
+        now = await _target_now(row, exact=False)
+        if (
+            now is None
+            or now.version != target.version
+            or (target.doc_id and now.doc_id != target.doc_id)
+        ):
+            continue
+        row["target_copy"] = now.copy
+        if now.identity is not None:
+            row["agent"], row["user_id"], row["session_id"] = now.identity
+        row["target_version"], row["target_sha256"] = now.version, now.sha256
+        row["report_id"] = _report_id(row)
+        try:
+            await file_once(row, started_s, actor=ANSWER_FEEDBACK_ACTOR, source_class="derived")
+        except (ErasureRunningError, OverloadedError, BackendUnavailableError) as e:
+            log.info("answer draft skipped: %s", type(e).__name__)
+            continue
+        held += 1
+    return held
 
 
 class ReportRead(NamedTuple):

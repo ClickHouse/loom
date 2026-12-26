@@ -3,6 +3,48 @@
 import { post } from "../api";
 import type { GrantRole, Identity } from "../api";
 
+/** A place whose rows were written from a namespace a grant change narrows: once it lands,
+ *  only people who can still read that namespace are served them. `rows` is estimated as of
+ *  each entry's last count, so it can trail writes made since; `counted` is false while one
+ *  of the place's entries has not been counted yet, and `rows` is then a lower bound.
+ *  `by_rule`: `rows` by the removal rule each rested on. */
+export type WithheldTarget = { namespace: string; rows: number; counted?: boolean; by_rule?: Record<string, number> };
+
+/** A document source that writes into a collection, as a public grant's dry run names it. */
+export type FeedingSource = { name: string; kind: string; sync_status: string; last_synced_at: string | null };
+
+/** What a grant of a collection to `public` opens: its own documents and the sources that
+ *  write into it, at most 200 (`feeding_sources_truncated` past them). */
+export type PublicGrantOpened = {
+  items_readable: number;
+  feeding_sources: FeedingSource[];
+  feeding_sources_truncated?: boolean;
+};
+
+/** What a public grant opens and what stays withheld from it, counted over what the caller
+ *  reads: its own memory rows and records, each place whose rows its lapsing removals
+ *  withhold, and the rows of its derived shadow that stay withheld. */
+export type PublicGrantCounts = PublicGrantOpened & {
+  rows_readable: number;
+  lapsed_withheld: WithheldTarget[];
+  lapsed_withheld_truncated?: boolean;
+  shadow_rows_withheld: number;
+};
+
+export type GrantReply = {
+  subject: string;
+  role: GrantRole;
+  /** False for a dry run's answer: nothing was granted. */
+  granted?: boolean;
+  /** A dry run of a grant to `public`: what it would open, and the hash its confirm sends. */
+  preview?: (PublicGrantCounts & { preview_sha256: string }) | null;
+  /** A confirmed grant to `public`: what its dry run counted as opened. */
+  previewed?: PublicGrantOpened | null;
+  /** A confirmed grant to `public`: the counts taken again as it was granted. */
+  applied?: PublicGrantCounts | null;
+  ignored_args?: string[] | null;
+};
+
 export async function createGrant(
   id: Pick<Identity, "org" | "namespace">,
   subject: string,
@@ -11,10 +53,12 @@ export async function createGrant(
    *  GRANT_WOULD_DOWNGRADE) unless `replace` is set. Only the explicit "change role"
    *  control passes it; "add member" never does, so re-adding an existing admin as writer
    *  cannot demote them. `fieldClasses` sets the field classes the grant lets its subject
-   *  read unmasked; left out, the grant keeps those it lists. */
-  opts: { replace?: boolean; fieldClasses?: string[] } = {},
-): Promise<unknown> {
-  return post("/v1/grants.create", {
+   *  read unmasked; left out, the grant keeps those it lists. A grant to `public` alone takes
+   *  `dryRun`, which grants nothing and answers its preview, and then `previewSha256`, the
+   *  preview's hash, which grants. */
+  opts: { replace?: boolean; fieldClasses?: string[]; dryRun?: boolean; previewSha256?: string } = {},
+): Promise<GrantReply> {
+  return post<GrantReply>("/v1/grants.create", {
     org: id.org,
     namespace: id.namespace,
     subject,
@@ -22,15 +66,10 @@ export async function createGrant(
     granted_by: "dashboard",
     ...(opts.replace ? { replace: true } : {}),
     ...(opts.fieldClasses ? { field_classes: opts.fieldClasses } : {}),
+    ...(opts.dryRun ? { dry_run: true } : {}),
+    ...(opts.previewSha256 ? { preview_sha256: opts.previewSha256 } : {}),
   });
 }
-
-/** A place whose rows were written from the namespace a revoke narrows: once the grant
- *  goes, only people who can still read that namespace are served them. `rows` is estimated
- *  as of each entry's last count, so it can trail writes made since; `counted` is false
- *  while one of the place's entries has not been counted yet, and `rows` is then a lower
- *  bound. */
-export type WithheldTarget = { namespace: string; rows: number; counted?: boolean };
 
 export type RevokeReply = {
   revoked: boolean;

@@ -70,6 +70,20 @@
           "type": "boolean",
           "description": "True lets a non-loopback bind start with auth off, MCP open mode, open self-signup outside trust-network, the dev signing secret or a weak root, gateway or end-user key. Only for a port others cannot reach."
         },
+        "answer_feedback_note_chars": {
+          "default": 2000,
+          "maximum": 8000,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Characters one answer-feedback note may hold; a longer note is refused (422), never cut, and 0 refuses every note."
+        },
+        "answer_feedback_retention_days": {
+          "default": 365,
+          "maximum": 3650,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Days an answer's record and its labels are kept: stamped on each row when written, and reads also drop rows older than the current value."
+        },
         "answer_judge_max_input_tokens": {
           "default": 32000,
           "maximum": 200000,
@@ -126,6 +140,13 @@
           "minimum": 4096,
           "type": "integer",
           "description": "UTF-8 bytes of the complete context, tools and messages included."
+        },
+        "assistant_max_namespaces": {
+          "default": 16,
+          "maximum": 100,
+          "minimum": 1,
+          "type": "integer",
+          "description": "Namespaces one answer reads, the home namespace included; more is refused (VALIDATION_FAILED, reason namespaces_over_limit), never cut."
         },
         "assistant_max_output_chars": {
           "default": 20000,

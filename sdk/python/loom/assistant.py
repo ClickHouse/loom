@@ -2,13 +2,18 @@
 written, `ask` returns it whole. Both send `POST /v1/assistant/chat/completions` with the
 agent's namespace; the server checks each citation the answer writes against Loom, as
 the caller, when the answer ends. An answer that began is never resent: asking again
-is a new answer, with its own spend.
+is a new answer, with its own spend. `namespaces` names more namespaces for the answer to
+read beside its own, and `audience` the reader it is written for: the answer reads only
+what that reader may also read.
 
     async for event in agent.assistant.stream("When are deploys frozen?"):
         if isinstance(event, AssistantText):
             print(event.text, end="")
         else:  # the AssistantAnswer, last
             print(event.support, [c.text for c in event.citations if c.verified])
+
+`feedback` labels an answer's run (`AssistantAnswer.run_id`) once its answer says it takes
+one (`feedback_recorded`).
 """
 
 from __future__ import annotations
@@ -18,6 +23,7 @@ from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from loom._not_applied import missing_fields, not_applied_error
 from loom.errors import LoomError, from_response
 
 if TYPE_CHECKING:
@@ -27,6 +33,13 @@ ROUTE = "/v1/assistant/chat/completions"
 
 # How long one read waits by default: the answer is silent while one tool call runs.
 DEFAULT_READ_TIMEOUT_S = 300.0
+
+# The fields of the request's `loom` object, each with the field of the answer only a
+# server that applied it sends.
+_APPLIED = {"namespaces": "namespaces_read", "audience": "audience"}
+# What the answer's last event echoes of what it read.
+_ECHO = ("namespaces_read", "namespaces_unread_count", "audience")
+FEEDBACK_ROUTE = "/v1/assistant.feedback.submit"
 
 
 @dataclass(frozen=True)
@@ -100,7 +113,16 @@ class AssistantAnswer:
 
     `steps`: what it read, oldest first, on a streamed answer; empty when the run made no
     call, when the server could not read the run, or from an older server. `steps_cut`: the
-    run held more than 200 ledger rows, so `steps` lists its first ones."""
+    run held more than 200 ledger rows, so `steps` lists its first ones.
+
+    `namespaces_read`: the namespaces it read, its own first, then each named one its
+    caller (and its `audience`) may read; `namespaces_unread_count`: how many named ones it
+    left out, never which; `audience`: the audience it was written for, as sent, or ''.
+    Each is empty from an older server.
+
+    `feedback_recorded`: whether its run takes a label (`AssistantClient.feedback`); None
+    from a server that does not say, which predates answer feedback. `feedback_note_chars`:
+    the characters a label's note may hold then, 0 when the run takes none."""
 
     text: str
     run_id: str
@@ -112,6 +134,11 @@ class AssistantAnswer:
     unknown_names: tuple[str, ...] = ()
     steps: tuple[AssistantStep, ...] = ()
     steps_cut: bool = False
+    namespaces_read: tuple[str, ...] = ()
+    namespaces_unread_count: int = 0
+    audience: str = ""
+    feedback_recorded: bool | None = None
+    feedback_note_chars: int = 0
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -131,8 +158,14 @@ class _Reading:
     unknown_names: tuple[str, ...] = ()
     steps: tuple[AssistantStep, ...] = ()
     steps_cut: bool = False
+    # What the answer echoed of what it read, as the server sent it.
+    echo: dict[str, Any] = field(default_factory=dict)
+    # Whether its run takes a label, None when the server did not say, and the note bound.
+    feedback_recorded: bool | None = None
+    feedback_note_chars: int = 0
 
     def answer(self) -> AssistantAnswer:
+        read, unread = self.echo.get("namespaces_read"), self.echo.get("namespaces_unread_count")
         return AssistantAnswer(
             "".join(self.text),
             self.run_id,
@@ -144,6 +177,11 @@ class _Reading:
             self.unknown_names,
             self.steps,
             self.steps_cut,
+            tuple(str(n) for n in read) if isinstance(read, list) else (),
+            _int(unread),
+            str(self.echo.get("audience") or ""),
+            self.feedback_recorded,
+            self.feedback_note_chars,
         )
 
 
@@ -195,6 +233,16 @@ def _messages(question: str, history: Sequence[dict[str, str]] | None) -> list[d
     return [*(history or []), {"role": "user", "content": question}]
 
 
+def _options(namespaces: Sequence[str] | None, audience: str | None) -> dict[str, Any]:
+    """The request's `loom` object: what the answer reads beyond its own namespace."""
+    options: dict[str, Any] = {}
+    if namespaces is not None:
+        options["namespaces"] = list(namespaces)
+    if audience:
+        options["audience"] = audience
+    return options
+
+
 class AssistantClient:
     def __init__(self, agent: Agent) -> None:
         self._agent = agent
@@ -209,15 +257,23 @@ class AssistantClient:
         *,
         history: Sequence[dict[str, str]] | None = None,
         namespace: str | None = None,
+        namespaces: Sequence[str] | None = None,
+        audience: str | None = None,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
     ) -> AsyncIterator[AssistantText | AssistantAnswer]:
         """The answer to `question` about `namespace` (default: this agent's), with
         the earlier turns in `history` (`{"role": "user" | "assistant", "content"}`):
         an `AssistantText` for each piece as it is written, then one `AssistantAnswer`.
+        `namespaces` names more namespaces to read (one the caller cannot read is left
+        out and counted); `audience` (`user:<id>`, `group:<name>`, `service_account:<id>`
+        or `public`) narrows what it reads to what that reader may read too.
         A refusal before the answer starts raises its typed error; a failure once it
         has started (The native assistant failing, the answer limit) raises the same way, after
-        the text written so far."""
-        body = {"stream": True, "messages": _messages(question, history)}
+        the text written so far. A server that did not apply `namespaces` or `audience`
+        raises `NotAppliedError` once the answer ends, in place of the answer."""
+        body: dict[str, Any] = {"stream": True, "messages": _messages(question, history)}
+        if options := _options(namespaces, audience):
+            body["loom"] = options
         reading = _Reading()
         complete = False
         async with self._agent.transport.stream(
@@ -253,6 +309,10 @@ class AssistantClient:
             err = LoomError(f"{ROUTE}: the stream ended before completion")
             err.request_id = request_id
             raise err
+        if missing := missing_fields(_APPLIED, options, reading.echo):
+            unapplied = not_applied_error(ROUTE, missing, stored=False)
+            unapplied.request_id = request_id
+            raise unapplied
         yield reading.answer()
 
     async def ask(
@@ -261,15 +321,33 @@ class AssistantClient:
         *,
         history: Sequence[dict[str, str]] | None = None,
         namespace: str | None = None,
+        namespaces: Sequence[str] | None = None,
+        audience: str | None = None,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
     ) -> AssistantAnswer:
         """`stream`, whole: the `AssistantAnswer` once the answer ends."""
         async for event in self.stream(
-            question, history=history, namespace=namespace, read_timeout_s=read_timeout_s
+            question,
+            history=history,
+            namespace=namespace,
+            namespaces=namespaces,
+            audience=audience,
+            read_timeout_s=read_timeout_s,
         ):
             if isinstance(event, AssistantAnswer):
                 return event
         raise AssertionError("unreachable: stream ends with an answer or raises")
+
+    async def feedback(self, run_id: str, label: str, *, note: str | None = None) -> dict[str, Any]:
+        """Label one answer by its run id: `correct`, `partly_correct`, `wrong`, `unsure`, or
+        `retracted` to withdraw your label. The label is stored under the person the token
+        stands for (or acts for), replaces your earlier label on the run, and answers 404 for
+        a run you cannot read."""
+        body: dict[str, Any] = {"org": self._agent.org, "run_id": run_id, "label": label}
+        if note:
+            body["note"] = note
+        out: dict[str, Any] = await self._agent.transport.post(FEEDBACK_ROUTE, body)
+        return out
 
 
 def _read(event: dict[str, Any], reading: _Reading) -> str:
@@ -281,6 +359,10 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         reading.unknown_names = tuple(str(n) for n in names) if isinstance(names, list) else ()
         reading.steps = _steps(event.get("steps"))
         reading.steps_cut = event.get("steps_cut") is True
+        reading.echo = {k: event[k] for k in _ECHO if k in event}
+        recorded = event.get("feedback_recorded")
+        reading.feedback_recorded = recorded if isinstance(recorded, bool) else None
+        reading.feedback_note_chars = _int(event.get("feedback_note_chars"))
         return ""
     if event.get("object") == "loom.step":
         return ""  # the steps so far, while the answer streams: the answer carries them

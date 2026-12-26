@@ -28,6 +28,7 @@ from server.identity.api.models_grants import (
     GrantsPendingForMeOutput,
     GrantsRevokeInput,
     GrantsRevokeOutput,
+    PublicGrantOpened,
     WithheldTarget,
     _GrantEntry,
     _PendingForMeEntry,
@@ -35,6 +36,7 @@ from server.identity.api.models_grants import (
 from server.identity.app.namespace_autoregister import refuse_new_name
 from server.identity.domain.grants import GrantState, PendingGrant
 from server.identity.store import grants as grants_repo
+from server.identity.store import public_previews
 from server.operations.base import Role, grant_rank
 from server.operations.read_projection import project_rows
 
@@ -47,8 +49,11 @@ log = logging.getLogger(__name__)
 # A revoke that finds the grant made admin under it starts over this many times.
 _REVOKE_TRIES = 3
 # The refusal of a grant written under the reserved subject `public`
-# (`principals.PUBLIC`), however it would be written.
-PUBLIC_RESERVED = "public is a reserved subject: no grant is written under it"
+# (`principals.PUBLIC`) by any path but a collection's confirmed public grant.
+PUBLIC_RESERVED = (
+    "public is a reserved subject: no grant is written under it but a collection's "
+    "confirmed public grant (grants.create with its dry run's preview_sha256)"
+)
 
 
 def _public_reserved(message: str = PUBLIC_RESERVED) -> ValidationError:
@@ -71,7 +76,9 @@ async def adopt_namespace(
     from server.core.ch import get_client
 
     if is_public(new_admin):
-        raise _public_reserved(f"{PUBLIC_RESERVED}: name the person who adopts the namespace")
+        raise _public_reserved(
+            "public is a reserved subject: name the person who adopts the namespace"
+        )
     if is_collection(namespace):
         raise ValidationError("a collection is not adopted; a platform admin can grant on it")
     ch = get_client()
@@ -217,9 +224,55 @@ async def handle_grants_create(input: GrantsCreateInput) -> GrantsCreateOutput:
     so no approval step. A pending elevation the new role does not satisfy
     is carried forward; one it satisfies is answered by the grant. A grants-only bot
     grants a person at most its maximum role, and never writes over a wider grant
-    (`bot_flags.check_grant_change`)."""
+    (`bot_flags.check_grant_change`). A grant to `public` takes its own path: a dry run,
+    then a confirm with its hash (`public_grant`). Any other grant has nothing to preview,
+    so `dry_run` or `preview_sha256` refuses it, 422 `nothing_to_preview`, and nothing is
+    written."""
     check = bot_flags.check_grant_change(current_auth(), subject=input.subject, role=input.role)
+    if is_public(input.subject):
+        from server.identity.app.public_grant import handle_public_grant  # it imports this
+
+        return await handle_public_grant(input)
+    if input.dry_run or input.preview_sha256:
+        raise ValidationError(
+            "only a grant to public has a dry run: send the grant without dry_run and "
+            "preview_sha256",
+            reason="nothing_to_preview",
+        )
     return await create_grant(input, check)
+
+
+def grants_create_audit_subject(
+    input: GrantsCreateInput, response: dict[str, Any]
+) -> dict[str, Any]:
+    """What `grants.create`'s audit row records: the input, as any op's
+    (`audit.input_subject`); for `public`, whether it granted, the hash keyed as the dry
+    run's record holds it (`public_previews.keyed`), and on a confirm what the dry run and
+    the grant counted as opened (`PublicGrantOpened`), which every reader of the
+    collection is told as stored."""
+    from server.observability import audit
+
+    if not is_public(input.subject):
+        return audit.input_subject(input)
+    preview = response.get("preview") or {}
+    answered = preview.get("preview_sha256") or input.preview_sha256
+    return {
+        "org": input.org,
+        "namespace": input.namespace,
+        "subject": PUBLIC,
+        "role": input.role,
+        "dry_run": not response.get("granted"),
+        "preview_hmac": public_previews.keyed(answered) if answered else "",
+        "previewed": _opened(response.get("previewed")),
+        "applied": _opened(response.get("applied")),
+    }
+
+
+def _opened(counts: dict[str, Any] | None) -> dict[str, Any] | None:
+    """What `counts` holds of what a public grant opens: the withheld counts are left out."""
+    if counts is None:
+        return None
+    return PublicGrantOpened.model_validate(counts).model_dump(mode="json")
 
 
 async def create_grant(
@@ -616,10 +669,15 @@ async def _revoke_preview(input: GrantsRevokeInput, *, held: bool) -> GrantsRevo
     return GrantsRevokeOutput(
         revoked=False,
         dry_run=True,
-        withheld=[
-            WithheldTarget(namespace=w.target, rows=w.rows, counted=w.counted) for w in withheld
-        ],
+        withheld=[withheld_target(w) for w in withheld],
         withheld_truncated=cut,
+    )
+
+
+def withheld_target(w: namespace_labels.Withheld) -> WithheldTarget:
+    """A place a lapse preview lists, as a dry run answers it."""
+    return WithheldTarget(
+        namespace=w.target, rows=w.rows, counted=w.counted, by_rule=dict(w.by_rule)
     )
 
 

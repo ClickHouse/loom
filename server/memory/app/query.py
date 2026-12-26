@@ -1240,12 +1240,16 @@ async def live_row_count(org: str, namespace: str, *, ch: Any | None = None) -> 
     return await memory_repo.live_row_count(org, namespace, ch=ch)
 
 
-async def memory_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
+async def memory_tally(
+    org: str, namespace: str, *, stored_only: bool = False
+) -> tuple[int, datetime | None]:
     """How many live memory rows the namespace holds inside the request's read scope,
-    and the newest write."""
+    and the newest write; `stored_only`, of its own rows, without its shadow's."""
     import server.memory.store as memory_repo
 
-    return await memory_repo.live_tally(org, namespace, scope=request_scope())
+    return await memory_repo.live_tally(
+        org, namespace, scope=request_scope(), stored_only=stored_only
+    )
 
 
 async def document_decision_tally(

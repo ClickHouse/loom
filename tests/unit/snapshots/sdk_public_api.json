@@ -163,12 +163,21 @@
           "question",
           "history",
           "namespace",
+          "namespaces",
+          "audience",
           "read_timeout_s"
+        ],
+        "feedback": [
+          "run_id",
+          "label",
+          "note"
         ],
         "stream": [
           "question",
           "history",
           "namespace",
+          "namespaces",
+          "audience",
           "read_timeout_s"
         ]
       }
@@ -282,6 +291,18 @@
           "class": "AssistantOps",
           "methods": {
             "ask": [
+              "body",
+              "options"
+            ],
+            "feedback_close": [
+              "body",
+              "options"
+            ],
+            "feedback_list": [
+              "body",
+              "options"
+            ],
+            "feedback_submit": [
               "body",
               "options"
             ]
@@ -3693,7 +3714,9 @@
           "subject",
           "role",
           "granted_by",
-          "replace"
+          "replace",
+          "dry_run",
+          "preview_sha256"
         ],
         "list": [
           "limit",

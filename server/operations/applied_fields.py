@@ -34,6 +34,9 @@ _ENTRY_LABEL_FIELDS: dict[str, str] = {
 }
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
+    # A server a release behind answers over the home namespace alone, names `namespaces`
+    # in `ignored_args` and answers no `namespaces_read`.
+    "assistant.ask": {"namespaces": "namespaces_read"},
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document; it names the fields in `ignored_args`.
     "audit.list": {"document": "", "document_day": "", "document_source": ""},

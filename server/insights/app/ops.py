@@ -934,5 +934,6 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
         access_lists="enforced" if await assigned_sources.access_lists_stored() else "pending",
         bot_flags=await bot_flags.state(),
         audience=await reach.state(),
+        assistant_audience="enforced",
         write_labels=await namespace_labels.capability(),
     )

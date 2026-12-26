@@ -150,6 +150,7 @@ _PERSON_VALUES: dict[str, dict[str, object]] = {
         "name": "wiki",
         "profile_digest": "a" * 64,
     },
+    "grants.create": {"subject": "public"},
     "knowledge.source.exclude": {"mode": "privacy"},
     "namespace.register": {"attribution_opt_out_remove": ["ana@example.com"]},
 }

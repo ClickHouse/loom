@@ -46,6 +46,7 @@ from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from typing import Any
 
+from server.assistant.app.feedback import answer_reports_waiting
 from server.core.ch import own_write_reads, sequential_reads_active
 from server.core.datetimes import naive_utc_now, to_naive_utc, utc_now
 from server.core.errors import LoomServerError, OverloadedError
@@ -79,6 +80,7 @@ from server.memory.domain.record_kinds import NON_DECISION_KINDS
 from server.memory.domain.review_state import DISCUSSION_ORIGINS
 from server.memory.domain.stewardship import WAITING_STATES
 from server.memory.domain.worklist import (
+    ANSWER_REPORT,
     CHANNEL_PENDING_NOTICE,
     DISCUSSION_DECISION,
     DOCUMENT_DRAFT,
@@ -352,6 +354,7 @@ async def _discussion_decisions(
 # Kind name → the lister of a kind that is not a memory row. A lister of another plane
 # lives in that plane's `app` package and is named here.
 LISTERS: dict[str, Lister] = {
+    ANSWER_REPORT: answer_reports_waiting,
     CHANNEL_PENDING_NOTICE: channels_waiting,
     "correction": corrections_waiting,
     CURATOR_DRAFT_KIND: _curator_drafts,
@@ -379,6 +382,7 @@ LISTERS: dict[str, Lister] = {
 # row's suggestions only to who sees the held row.
 ANY_CALLER: frozenset[str] = frozenset(
     {
+        ANSWER_REPORT,
         CHANNEL_PENDING_NOTICE,
         CURATOR_DRAFT_KIND,
         "definition_dispute",

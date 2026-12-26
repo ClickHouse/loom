@@ -109,13 +109,6 @@ _SENTENCES: dict[str, tuple[str, str, bool | None, str | None]] = {
         False,
         "configuration",
     ),
-    "assistant_audience_unsupported": (
-        "misconfigured",
-        "This server does not answer under an audience yet; ask without one, or ask again "
-        "once ops.capabilities reports assistant_audience as enforced.",
-        False,
-        "configuration",
-    ),
     "disabled": ("disabled", "Answers are switched off right now.", False, "configuration"),
     "misconfigured": (
         "misconfigured",
@@ -166,6 +159,9 @@ def test_a_wait_fills_its_sentence_and_nothing_else_does() -> None:
 
     assert step("RATE_LIMITED", "", 7) == "Too many questions right now; try again in 7 s."
     assert step("OVERLOADED", "answer_slots", 0.2) == "The assistant is busy; try again in 1 s."
+    assert step("OVERLOADED", "rollout_incomplete", 30) == (
+        "The assistant is busy; try again in 30 s."
+    )
     assert step("RATE_LIMITED", "daily_cap", 3600) == (
         "Today's answer budget is spent; try again later."
     )
@@ -238,12 +234,16 @@ _UPSTREAM: dict[str, dict[str, Any]] = {
     "tool_failed": {"turns": ["ok"], "tools_answer": _refused_tool},
     "model_failed": {"turns": [Turn(raise_=httpx.ConnectError("/var/lib/loom/probe.db"))]},
     "provider_refused": {"turns": [Turn(raise_=_provider_refusal())]},
+    "namespace_not_in_set": {
+        "turns": [Turn(calls=[("loom_memory_search", {"query": "x", "namespace": "elsewhere"})])]
+    },
 }
 _UPSTREAM_ROW = {
     **dict.fromkeys(ANSWER_BOUNDS, "too_broad"),
     "deadline": "deadline",
     "tool_failed": "failed",
     "model_failed": "failed",
+    "namespace_not_in_set": "failed",
     "provider_refused": "misconfigured",
 }
 
@@ -538,7 +538,6 @@ def test_every_raise_names_a_known_reason() -> None:
         "narrowed",
         "org_wide",
         "no_read",
-        "assistant_audience_unsupported",
     }
     for path in assistant:
         for call in _calls_of(ast.parse(path.read_text()), "AuthInsufficientError"):

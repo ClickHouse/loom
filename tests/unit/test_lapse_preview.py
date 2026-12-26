@@ -83,7 +83,10 @@ async def test_a_target_the_caller_reads_is_listed_with_its_estimate(world: Any)
         # to the estimate and leaves the place counted.
         Removal("t1", "n2", 0, "everyone", est_rows=9, cleared=True),
     ]
-    assert await namespace_labels.lapse_preview(ORG, REVOKE) == ([("t1", 4, True)], False)
+    assert await namespace_labels.lapse_preview(ORG, REVOKE) == (
+        [("t1", 4, True, {"everyone": 4})],
+        False,
+    )
     # The revoke of a parent reaches every collection below it.
     assert summary.named == [{"n", "n2", "n3"}]
 
@@ -103,7 +106,7 @@ async def test_a_target_whose_entries_no_count_reached_is_listed_as_not_counted(
         Removal("t3", "n", 0, "everyone", cleared=True),
     ]
     assert await namespace_labels.lapse_preview(ORG, REVOKE) == (
-        [("t1", 4, False), ("t2", 0, False)],
+        [("t1", 4, False, {"everyone": 4}), ("t2", 0, False, {"everyone": 0})],
         False,
     )
 
@@ -119,7 +122,7 @@ async def test_a_target_the_caller_does_not_read_leaves_no_trace(world: Any) -> 
             Removal("t2", "n", 0, "everyone", est_rows=rows),
         ]
         replies.append(await namespace_labels.lapse_preview(ORG, REVOKE))
-    assert replies[0] == replies[1] == ([("t1", 4, True)], False)
+    assert replies[0] == replies[1] == ([("t1", 4, True, {"everyone": 4})], False)
 
 
 async def test_an_unverified_reach_drops_the_target(world: Any) -> None:
@@ -136,7 +139,10 @@ async def test_a_descendant_with_its_own_grant_is_not_listed(world: Any) -> None
         Removal("t3", "n2", 0, "everyone", est_rows=2),
     ]
     reach["t3"] = True
-    assert await namespace_labels.lapse_preview(ORG, REVOKE) == ([("t3", 2, True)], False)
+    assert await namespace_labels.lapse_preview(ORG, REVOKE) == (
+        [("t3", 2, True, {"everyone": 2})],
+        False,
+    )
 
 
 async def test_the_cut_is_taken_after_the_reach_filter(world: Any) -> None:
@@ -151,6 +157,77 @@ async def test_the_cut_is_taken_after_the_reach_filter(world: Any) -> None:
     reach.update(dict.fromkeys(names, True))
     listed, cut = await namespace_labels.lapse_preview(ORG, REVOKE)
     assert ([w.target for w in listed], cut) == (names[:200], True)
+
+
+async def test_the_entries_a_confirm_hashes_are_every_lapsing_one_uncut(world: Any) -> None:
+    """Fails when `lapse_entries` leaves out an entry the dry run counts past its cut of
+    200 places, or one a count cleared, which still lapses, or names one of a place the
+    caller does not read: the hash would then miss an entry that starts to lapse, or tell
+    its absence."""
+    summary, reach = world
+    names = [f"t{i:03}" for i in range(202)]
+    reach.update(dict.fromkeys(names, True))
+    reach["t000"] = False
+    summary.entries = [
+        *(Removal(t, "n", 0, "everyone", est_rows=1) for t in names),
+        Removal("t000", "n2", 0, "everyone", cleared=True),
+        Removal("t001", "n2", 0, "everyone"),
+        Removal("t002", "n2", 0, "everyone", est_rows=7, cleared=True),
+        Removal("t203", "n2", 0, "everyone", cleared=True),
+    ]
+    reach["t203"] = True
+    _, cut = await namespace_labels.lapse_preview(ORG, REVOKE)
+    entries = await namespace_labels.lapse_entries(ORG, REVOKE)
+    assert cut is True
+    assert sorted(entries) == sorted(
+        [
+            *((f"{t}:n#0", "everyone") for t in names[1:]),
+            ("t001:n2#0", "everyone"),
+            ("t002:n2#0", "everyone"),
+            ("t203:n2#0", "everyone"),
+        ]
+    )
+
+
+async def test_one_read_answers_the_hashed_entries_and_the_preview_alike(world: Any) -> None:
+    """Fails when `lapse_decision`, the one read a dry run hashes and counts from, answers
+    other entries than `lapse_entries` or other places than `lapse_preview`: past the cut,
+    with an entry a count cleared, and with a place the caller does not read."""
+    summary, reach = world
+    names = [f"t{i:03}" for i in range(202)]
+    reach.update(dict.fromkeys(names, True))
+    reach["t000"] = False
+    summary.entries = [
+        *(Removal(t, "n", 0, "everyone", est_rows=1) for t in names),
+        Removal("t001", "n2", 0, "everyone", est_rows=7, cleared=True),
+        Removal("t300", "n2", 0, "everyone", cleared=True),
+    ]
+    reach["t300"] = True
+    entries, preview = await namespace_labels.lapse_decision(ORG, REVOKE)
+    assert entries == await namespace_labels.lapse_entries(ORG, REVOKE)
+    assert preview == await namespace_labels.lapse_preview(ORG, REVOKE)
+    assert preview[1] is True and ("t300:n2#0", "everyone") in entries
+
+
+async def test_a_count_that_clears_an_entry_leaves_the_hashed_entries_as_they_were(
+    world: Any,
+) -> None:
+    """Fails when the entries a confirm hashes follow a count: a recount that clears an
+    entry, or a labelled write that stores it again uncleared, would refuse a confirm
+    though nothing the decision rested on changed."""
+    summary, _ = world
+    summary.entries = [
+        Removal("t1", "n", 0, "everyone", est_rows=4),
+        Removal("t1", "n2", 0, "everyone", est_rows=3),
+    ]
+    before = sorted(await namespace_labels.lapse_entries(ORG, REVOKE))
+    assert before == [("t1:n#0", "everyone"), ("t1:n2#0", "everyone")]
+    summary.entries = [
+        Removal("t1", "n", 0, "everyone", cleared=True),
+        Removal("t1", "n2", 0, "everyone", est_rows=3, cleared=True),
+    ]
+    assert sorted(await namespace_labels.lapse_entries(ORG, REVOKE)) == before
+    assert await namespace_labels.lapse_preview(ORG, REVOKE) == ([], False)
 
 
 class _Directory:
@@ -253,7 +330,9 @@ async def test_a_revoke_dry_run_reports_the_rows_and_a_person_none(
         GrantsRevokeInput(org=ORG, namespace="n", subject="Everyone", dry_run=True), held=True
     )
     assert (out.revoked, out.dry_run, out.withheld_truncated) == (False, True, False)
-    assert [(w.namespace, w.rows, w.counted) for w in out.withheld] == [("t1", 4, True)]
+    assert [(w.namespace, w.rows, w.counted, w.by_rule) for w in out.withheld] == [
+        ("t1", 4, True, {"everyone": 4})
+    ]
     assert asked == [REVOKE]
     for subject, held in (("user:ana@example.com", True), ("everyone", False)):
         out = await grants._revoke_preview(

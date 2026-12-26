@@ -282,7 +282,7 @@ const status = await loom.knowledge.ingestFile({
 
 ### The assistant
 
-`loom.assistant.stream({ namespace, question, history, signal, readTimeoutMs })` asks the
+`loom.assistant.stream({ namespace, question, history, namespaces, audience, signal, readTimeoutMs })` asks the
 Loom assistant through `POST /v1/assistant/chat/completions` as the client's token and
 yields `{ type: "text", text }` for each piece of the answer, then one `{ type: "answer",
 answer }` with its `runId`, usage and the citations the server checked (`{ kind, text,
@@ -296,7 +296,12 @@ from an older server, reads as `"unchecked"`), and its `steps`: what it read, on
 text, ok }` per tool call ([steps](../architecture/assistant.md#steps); `[]` from an older
 server, and when the server could not read the run (a run that made no call has none
 either)), with `stepsCut` when the run held more than 200 ledger rows, so `steps` lists
-its first ones. The live `loom.step` events and `loom.text_done` are skipped. A refusal
+its first ones. The live `loom.step` events and `loom.text_done` are skipped. `namespaces`
+names more namespaces to read and `audience` the reader the answer is written for, sent
+in the body's `loom` object ([answer sets](../architecture/answer-sets.md)); the answer's
+`namespacesRead`, `namespacesUnreadCount` and `audience` say what it read (empty from an
+older server), and a server that did not apply either throws `NotAppliedError` once the
+answer ends, in place of the answer. A refusal
 throws its typed error before any text; an `error` event after the answer began throws the
 same way. An answer that began is never resent, nor one refused with a 429; a 401 with a
 token provider, which comes before the answer starts, is sent once more with a fresh

@@ -435,6 +435,20 @@ _INSTEAD: dict[str, str] = {
         "the CLI's `loom call` with this operation and the link's state, from the person's own "
         "sign-in",
     ),
+    "assistant.feedback.submit": person_decision(
+        "over HTTP or an SDK, where the person who read an answer labels its run with "
+        "their own credential",
+        "the CLI's `loom call` with this operation, the answer's run id and the label",
+    ),
+    "assistant.feedback.close": person_decision(
+        "on the dashboard's Review queue → Reports → Answers → Close, which a namespace admin uses",
+        "the CLI's `loom call` with this operation, the run id and the labeler",
+    ),
+    "assistant.feedback.list": operator_read(
+        "over HTTP or an SDK, where a namespace admin lists the labels people gave its "
+        "assistant answers",
+        "the CLI's `loom call` with this operation and the namespace",
+    ),
     "cost.summary": operator_read(
         "on the dashboard's Usage page", "the CLI's `loom call` with this operation"
     ),
@@ -595,7 +609,18 @@ _SECRET_POLICY = (
     "knowledge.source.update org=<org> namespace=<ns> name=<source> secret_policy=hold` "
     f"(the SDK CLI). Tell the user which policy or patterns to set. {_NO_WORKAROUND}"
 )
-# What to do instead of giving a field only a person may give (`Operation.person_fields`).
+_PUBLIC_GRANT = (
+    "A collection admin who is also an org admin, or a platform admin, grants a collection "
+    "to public, as viewer, after a dry run: in the dashboard (Documents → the collection → "
+    "Share → Grant readable outside the org…) or with the SDK CLI: `loom call grants.create "
+    "org=<org> namespace=<collection> subject=public role=viewer dry_run=true` prints what "
+    "the grant opens and its preview_sha256, then the same call with `preview_sha256=<hash>` "
+    "in place of `dry_run=true` grants it. Tell the user which collection to open. "
+    f"{_NO_WORKAROUND}"
+)
+# What to do instead of giving a field only a person may give (`Operation.person_fields`):
+# by (op, field) for a field whose name other ops use too, else by field.
+_OP_PERSON_FIELD_INSTEAD = {("grants.create", "subject"): _PUBLIC_GRANT}
 _PERSON_FIELD_INSTEAD = {
     "secret_policy": _SECRET_POLICY,
     "secret_allow_patterns": _SECRET_POLICY,
@@ -653,7 +678,8 @@ def person_field_refusal(name: str, fields: tuple[str, ...]) -> dict[str, Any]:
         "error": f"{name} with {', '.join(fields)} is not callable on this MCP connection",
         "code": "OP_NOT_ON_MCP",
         "fields": list(fields),
-        "instead": _PERSON_FIELD_INSTEAD[fields[0]],
+        "instead": _OP_PERSON_FIELD_INSTEAD.get((name, fields[0]))
+        or _PERSON_FIELD_INSTEAD[fields[0]],
     }
 
 

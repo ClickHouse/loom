@@ -53,7 +53,9 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.label_scope import RemovalRule
+from server.core.principals import PUBLIC
 from server.core.ttl_cache import TtlCache
+from server.identity.app.request_scope import request_scope
 from server.memory.api.models_labels import DERIVED_FROM_REFS_MAX
 from server.memory.app import run_reads
 from server.memory.domain import labels as rules
@@ -70,6 +72,7 @@ from server.memory.domain.labels import (
 from server.memory.domain.run_reads import READS_MAX, RunReads, entry_text
 from server.memory.store import label_sets, label_sets_pg
 from server.memory.store.label_sets import RemovalKey
+from server.memory.store.reads import shadow_set_rows
 from server.observability import metrics, run_context
 from server.observability.invocation import call_transport
 from server.operations.base import Role
@@ -594,7 +597,6 @@ async def _item(ctx: WriteContext, ref: EvidenceRef) -> tuple[str, tuple[str, ..
         return None
     if ref.kind == "memory":
         import server.memory.store as memory_repo
-        from server.identity.app.request_scope import request_scope
 
         # The key under any agent, user and session the request's own scope reads.
         identity = memory_repo.Identity(
@@ -643,6 +645,42 @@ async def _grant_target_facts(org: str, target: str, names: Collection[str]) -> 
         granted_everyone=everyone,
         mirrors=frozenset(n for n in names if naming.is_mirror_name(n)),
     )
+
+
+async def shadow_rows_withheld(org: str, namespace: str) -> int:
+    """The rows of `namespace`'s derived shadow that stay withheld from the public once
+    `namespace` is granted to it: those whose label set names a person, or a namespace the
+    public does not reach then. Only the label sets the request's label scope admits, the
+    rows its removal entries do not leave out and the memory rows inside its read scope
+    are counted, so no row the caller cannot read is; past the label sets one read loads
+    (`namespace_labels.SETS_READ_MAX`), the rest are not, and the count is a lower
+    bound."""
+    shadow = naming.shadow_of(namespace)
+    label = await label_scope.scope(org, [namespace])
+    admitted = set(label.shadows.get(shadow, ()))
+    if not admitted:
+        return 0
+    sets = [
+        (i, {label_scope.entry_namespace(e) for e in entries})
+        for i, entries in (await namespace_labels.shadow_sets(org, [shadow])).get(shadow, ())
+        if i in admitted
+    ]
+    named = set().union(*(names for _, names in sets))
+    public = label_scope.public_reach(
+        label_scope.with_change(
+            await namespace_labels.primitives(org, named),
+            label_scope.GrantChange("grant", namespace, subject=PUBLIC),
+        )
+    )
+    withheld = {i for i, names in sets if not names <= public}
+    if not withheld:
+        return 0
+    # One read of the shadow, counted by label set: it binds no id, and stops at the first
+    # `SETS_READ_MAX` ids, as one read of the sets does.
+    rows = await shadow_set_rows(
+        org, shadow, scope=request_scope(), label=label, limit=namespace_labels.SETS_READ_MAX
+    )
+    return sum(n for i, n in rows.items() if i in withheld)
 
 
 async def label_for_copy(
