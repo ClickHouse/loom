@@ -134,8 +134,9 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A namespace set to another method keeps its `generation` row: its reads route by
-    no cluster, so its writers load and assign none, but while a move from `ivf` to it
-    is still checked; a move to `ivf` routes by none until its check passed."""
+    no cluster, so its writers load and assign none, but while a move from `ivf` to it,
+    a cleared override included, is still checked; a move to `ivf` routes by none until
+    its check passed, nor does a namespace that follows a class default of `ivf`."""
     values = {(NS, methods.GENERATION_SLOT): "2:a1"}
     moves: dict[tuple[str, str], vi.Move] = {}
     loads: list[str] = []
@@ -172,6 +173,16 @@ async def test_a_namespace_of_another_method_loads_no_centroids(
     moves[(NS, vi.BUILD)] = vi.Move("exact", vi.IVF)
     assert (await ivf_routers.centroids(ORG, NS, MODEL)).generation == 2  # type: ignore[union-attr]
     ivf_routers.reset_cache()
+    values[(NS, vi.METHOD)] = vi.DEFAULT
+    monkeypatch.setattr(settings, "vector_method_default_documents", "exact")
+    assert (await ivf_routers.centroids(ORG, NS, MODEL)).generation == 2  # type: ignore[union-attr]
+    ivf_routers.reset_cache()
+
+    moves.clear()
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+    for method in ("", vi.DEFAULT):
+        values[(NS, vi.METHOD)] = method
+        assert await ivf_routers.centroids(ORG, NS, MODEL) is None
 
 
 async def test_a_generation_takes_the_detail_its_row_records_for_it_alone(

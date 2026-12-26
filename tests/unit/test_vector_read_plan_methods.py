@@ -3,7 +3,8 @@
 against the method state's own rows where the plan reads a default or fails to read it.
 
 A defect these fail on: a namespace ranked by another path than its method; one whose
-`hnsw` is the class default alone named `building`, though no build begins for it; a
+`hnsw` is the class default alone named `building`, though no build begins for it;
+clusters that serve under a cleared override sent to the scan; a
 state read once per namespace, so that an unreadable one costs a read and a warning
 each; a scan named `codes_first` while it sends no codes; a brute-force request that
 keeps a namespace off the exact scan; a past-time or hidden read, or one whose filters
@@ -296,6 +297,25 @@ async def test_a_namespace_whose_hnsw_is_the_default_alone_is_scanned_with_no_re
     plan = await _plan(_q("plain", "set"))
 
     assert _paths(plan) == {"plain": (SCAN, None), "set": (SCAN, "building")}
+
+
+async def test_clusters_are_read_wherever_they_serve(world: _World) -> None:
+    """A namespace is read through its clusters whenever they serve it, whatever its
+    source: under a `method` row that names `ivf`, and while a move from `ivf` to a
+    cleared override is still checked."""
+    world.on("i", _method("ivf"))
+    moving = MethodState(
+        "documents",
+        "",
+        configured="exact",
+        serving="ivf",
+        phase="queued",
+        source="default",
+        reason="moving",
+    )
+    world.on("m", moving)
+
+    assert _paths(await _plan(_q("i", "m"))) == {"i": ("ivf", None), "m": ("ivf", None)}
 
 
 @pytest.mark.parametrize(("kept", "graph"), [(290, False), (300, True), (310, True)])

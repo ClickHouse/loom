@@ -8,7 +8,8 @@ value it does not know, served as itself instead of as the class's scan; a store
 `codes_first` sent to a table without a Quantized codec; a graph served before its build
 is ready, or the scan served while a build keeps the graph it replaces serving; a move
 to a scan or to clusters served before its check passed, by a graph its row keeps no
-figures of, or a move checked for a scope no build checks; a build
+figures of, or a move checked for a scope no build checks; a class default of `ivf`
+served by clusters its searches do not read, or a set of it that moves from them; a build
 the release before failed for the index cache read as failed rather than held; an unreadable state that serves anything but the scan; a scope that ignores the
 namespace-wide row; a class default setting that admits a method the build cannot serve,
 or one read once and kept; and a migration constant that names no file.
@@ -159,6 +160,42 @@ async def test_ivf_serves_documents_at_its_generation(rows: dict[tuple[str, str]
     rows[(NS, "generation")] = "not-a-number"
     found = await _method("documents")
     assert (found.phase, found.generation) == ("ready", 0)
+
+
+@pytest.mark.parametrize("method", ["", vi.DEFAULT])
+async def test_an_ivf_class_default_serves_the_scan(
+    rows: dict[tuple[str, str], str], monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """Searches route by no cluster for a scope that follows a class default of `ivf`:
+    the scan serves, with no generation or phase from the rows an earlier `ivf` row
+    left."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+    rows.update({(NS, "method"): method, (NS, "build"): "ready", (NS, "generation"): "4"})
+    found = await _method("documents")
+    assert (found.configured, found.serving, found.source) == ("ivf", "codes_first", "default")
+    assert (found.phase, found.reason, found.generation) == ("queued", "not_built", 0)
+
+
+@pytest.mark.parametrize(
+    ("method", "moves"), [("codes_first", False), ("exact", True), ("ivf", True)]
+)
+async def test_a_set_on_an_ivf_class_default_moves_from_the_scan(
+    monkeypatch: pytest.MonkeyPatch, method: classes.Method, moves: bool
+) -> None:
+    """A scope that follows a class default of `ivf` is served by the scan, so a set of
+    it moves from that scan, never from clusters its searches do not read: `codes_first`
+    serves at once, and the row of a move to `exact` or `ivf` names the scan as what
+    serves until its check passes."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+
+    async def fresh(spec: vi.IndexSpec, org: str) -> state.SlotValues:
+        return state.SlotValues({(NS, vi.BUILD): vi.FAILED, (NS, "generation"): "3"})
+
+    monkeypatch.setattr(state, "fresh_slot_values", fresh)
+    change = await methods.plan(ORG, NS, "documents", "", method, clear=False, spec=DOCUMENT_INDEX)
+    assert (change.builds, change.moves, change.current.serving) == (True, moves, "codes_first")
+    detail, _stamps = vi.move_row(change.method, change.current.serving, change.kept)
+    assert detail == {"method": method, vi.SERVING: "codes_first"}
 
 
 async def test_a_method_another_class_does_not_serve_reads_as_the_scan(

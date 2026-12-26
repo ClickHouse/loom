@@ -256,8 +256,10 @@ class Flights:
 def in_flight(state: IndexState) -> bool:
     """Whether the build holds a slot: it is building a graph that has never been
     ready, or training, filling or checking the clusters of an `ivf` copy. A ready
-    index catching up holds none: it serves while it catches up, and so does the check
-    of a move to a scan or to clusters (`IndexState.move`), which takes one pass."""
+    index catching up holds none: it serves while it catches up. Nor does the check of
+    a move to a scan or to clusters (`IndexState.move`), a `verifying` move to `ivf`
+    included: it runs in what is left of each pass's budget, over as many passes as it
+    takes."""
     if state.move() is not None:
         return False
     if state.method == vi.IVF:

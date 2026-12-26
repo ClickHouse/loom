@@ -104,7 +104,9 @@ row whose detail is `{"source": "upgrade"}` is the upgrade's, and its scope's so
 `upgrade`; every other writer's detail is `{}`, an override. `hnsw` serves once its
 `build` row is `ready` (for memory's `private` and `shared` scopes and a conversation's
 agent scopes, the namespace-wide `build` row: one build fills every partition), `ivf` serves as one cluster until its
-`generation` row names a generation, and an unreadable state serves the scan. A move of
+`generation` row names a generation, and an unreadable state serves the scan. A scope
+that follows a class default of `ivf` is served by the class's scan, as its searches
+read it: they route by no cluster, and no build reads the default. A move of
 the documents whole-namespace scope to `exact`, `codes_first` or `ivf` serves the method
 it moves from until the index build's check of it passes
 ([below](#moves-to-a-scan-or-to-clusters)). A writer of a
@@ -231,16 +233,17 @@ The graph of the documents whole-namespace scope lives in that scope's partition
 
 A set of the documents whole-namespace scope to `exact`, `codes_first` or `ivf` from
 another method that serves is a move (`domain.move_of`): its `queued` `build` row names
-the target under `method` and what serves meanwhile under `serving`. A move away from a
-graph that serves keeps the graph's figures, its warm replicas and when it was last
-verified in that row (`domain.kept_graph`), but only for a graph of the namespace's
-current reset that a pass vouched for in the last ten minutes, with no erasure's drop to
-come; otherwise the scan serves meanwhile. `method_for` serves `serving` while the row is `queued`,
-`verifying` or `failed` (reason `moving`, or `failed`), a graph only while the row keeps
-its figures, and the target once it is `ready`. Every other class and scope moves at
-once. A scoped `build` row is read by no build, and the memory index build, which reads
-memory's namespace-wide `build` row, checks no move: it turns a method that asks for no
-graph `off`, whatever that row names (`methods.moves_checked`).
+the target under `method` and what serves meanwhile under `serving`, the scan for a
+scope that follows a class default of `ivf`. A move away from a graph that serves keeps
+the graph's figures, its warm replicas and when it was last verified in that row
+(`domain.kept_graph`), but only for a graph of the namespace's current reset that a pass
+vouched for in the last ten minutes, with no erasure's drop to come; otherwise the scan
+serves meanwhile. `method_for` serves `serving` while the row is `queued`, `verifying`
+or `failed` (reason `moving`, or `failed`), a graph only while the row keeps its
+figures, and the target once it is `ready`. Every other class and scope moves at once. A
+scoped `build` row is read by no build, and the memory index build, which reads memory's
+namespace-wide `build` row, checks no move: it turns a method that asks for no graph
+`off`, whatever that row names (`methods.moves_checked`).
 
 The document index worker checks the move each pass, before the `ivf` builds
 (`server/knowledge/app/vector_method_move.py`). The check reads the row again, checks
@@ -277,7 +280,12 @@ writes the row `off` once every writer and search has read it (`build.end_move`)
 partitions are dropped once its graph stopped serving, and its row stays `failed`,
 stamped `dropped_at`. No `ivf` namespace then holds index rows, and an erasure's reset
 after a write that raced it drops the namespace's partitions at once
-(`domain.drop_to_come` is false for `ivf` once a move's partitions are dropped).
+(`domain.drop_to_come` is false for `ivf` once a move's partitions are dropped). Each
+of those writes reads the row again first and leaves a row written since the pass read
+it: a set made meanwhile, a retry of a failed move included, stands and is checked in a
+later pass. Setting `hnsw` again during a move queues a graph build with a reset, as
+any set of `hnsw` does: the build begins from an empty partition and the scan serves
+until it is ready, the graph the move kept serving read no more.
 
 While a move away from `ivf` keeps the clusters serving, until its check passes or, once
 it failed, until the next set, the writers keep filing rows into them
@@ -291,15 +299,17 @@ configures `exact`, `codes_first` or `ivf` and whose `build` row names another m
 under `method` (a graph's row names none) as a lost move, and queues the move again from
 the `method` row, with the scan serving until its check passes (`build.lost_move`,
 `build.requeue_move`): no pass vouches for a graph the lost row names, and the writers
-may have stopped copying rows into it. A `queued` row younger than the state cache period
-and a write's time limit is left to the set whose `method` row may still be coming, and a
-`brute_force` row, which no set writes, is a method turned off. Until the next pass the
-target serves unchecked. The hourly sweep drops the index partitions of every namespace
-whose `build` row is an `ivf` build's own and older than that period, among those that
-hold rows, which the sweep's one read of the index table's namespaces finds beside the
-ones with no `method` row (`build.sweep`): a build that
-checks no move takes a queued move to `ivf` for its own build and leaves the graph's
-rows behind ([rolling upgrades](rolling-upgrades.md), rule 912).
+may have stopped copying rows into it. Only an org that takes work has a lost move
+queued again: the move check skips any other, so a suspended or deleting org's lost move
+waits as it is. A `queued` row younger than the state cache period and a write's time
+limit is left to the set whose `method` row may still be coming, and a `brute_force`
+row, which no set writes, is a method turned off. Until the next pass the target serves
+unchecked. The hourly sweep drops the index partitions of every namespace whose `build`
+row is an `ivf` build's own and older than that period, among those that hold rows,
+which the sweep's one read of the index table's namespaces finds beside the ones with no
+`method` row (`build.sweep`): a build that checks no move takes a queued move to `ivf`
+for its own build and leaves the graph's rows behind ([rolling
+upgrades](rolling-upgrades.md), rule 912).
 
 ## The upgrade
 

@@ -31,7 +31,9 @@ one, after its kind and class, which hold none.
   the namespace-wide `build` row; so do a conversation's agent scopes
   (`agent:<agent>`), whose partitions one build of the namespace fills too;
 - `ivf` serves at the generation its `generation` row names, or, with none, as one
-  cluster, a scan of the whole coded copy. Its phase is its `build` row's;
+  cluster, a scan of the whole coded copy. Its phase is its `build` row's. A scope
+  whose `ivf` is the class default is served by the class's scan, as a search reads
+  it: searches route by no cluster, and no build reads the default;
 - a move of the documents namespace-wide scope to `exact`, `codes_first` or `ivf`
   keeps the method it moves from serving until the index build's check of it passes
   (`state.SlotValues.moves`): queued, verifying or failed, its `build` row names what
@@ -366,6 +368,11 @@ def method_from(
                 reason = None  # the graph the build replaces serves until its swap
             else:
                 serving = scan
+    elif method == "ivf" and source == "default":
+        # Searches route by no cluster and no build reads the class default: the scan
+        # serves, and a move away from it moves from that scan.
+        serving = scan
+        phase, reason = _QUEUED
     elif method == "ivf":
         phase = _IVF_PHASES.get(build, "queued")
     generation = (

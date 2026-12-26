@@ -555,7 +555,7 @@ async def plan(
         full = state.serving == "exact" or class_exact
         if q.brute_force:
             legs[ns] = LegPlan(ns, "exact", vi.SKIP_REQUESTED)
-        elif state.serving == "ivf" and state.source != "default":
+        elif state.serving == "ivf":
             if why := _clusters_reason(q):
                 legs[ns] = LegPlan(ns, scan, why)
             else:
@@ -806,10 +806,11 @@ def _clustered(
     out: AbstractSet[str],
     scan: Method,
 ) -> list[LegPlan]:
-    """The legs of the namespaces whose `method` row says `ivf`: read through their
-    clusters, or sent to `scan` with why: the namespace is among those `out` names,
-    holding a withheld copy or rows the label condition leaves out for the caller
-    (`filtered`), or this process skips its clustered read after a failure (`failed`)."""
+    """The legs of the namespaces whose clusters serve (`methods.method_from`): read
+    through their clusters, or sent to `scan` with why: the namespace is among those
+    `out` names, holding a withheld copy or rows the label condition leaves out for the
+    caller (`filtered`), or this process skips its clustered read after a failure
+    (`failed`)."""
     legs: list[LegPlan] = []
     for ns in clusters:
         if ns in out:
