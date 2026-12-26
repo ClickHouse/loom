@@ -641,9 +641,9 @@ class _Planner:
 
     def _leave_out(self, hidden: set[IdentityKey]) -> None:
         """Drop the memories whose head the request may not read, so no later step reads
-        or says anything of them. None is a deleted memory: a named one answers as an id
-        the plan did not find, a candidate counts as refused, and a cited line stays as it
-        is, as a foreign marker's does."""
+        or says anything of them. None is a deleted memory: a named one is refused
+        `not_found`, a candidate counts as refused, and a cited line stays as it is, as a
+        foreign marker's does."""
         refused = [(a, m) for a, m in self.named if m.identity in hidden]
         for as_named, _ in refused:
             self._refuse(as_named, "not_found")

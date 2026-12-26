@@ -347,6 +347,19 @@ async def test_located_memory_whose_head_the_label_scope_leaves_out_is_no_rule(
     assert [keys for _, keys, _, _ in world.ood_reads] == [("rules/k3",)]
 
 
+async def test_named_memory_the_scan_skips_and_the_label_scope_leaves_out_counts_nowhere(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The scan counts no located memory of a status it skips. Fails when a named one
+    whose head the label scope leaves out is counted as refused all the same."""
+    world.memory(1, status="rejected")
+    world.revise(1, reach_removed=[ENTRY])
+    _label_scope(monkeypatch, unheld={"P": (ENTRY,)})
+    out = await plan(memory_ids=[mid(1)])
+    assert [(r.memory_id, r.reason, r.detail) for r in out.refused] == [(mid(1), "not_found", "")]
+    assert (out.scanned.repo_tagged, out.scanned.other) == (0, 0)
+
+
 @pytest.mark.parametrize(("label_set", "added"), [(1, True), (2, False)])
 async def test_named_id_of_a_derived_shadow_row(
     world: World, monkeypatch: pytest.MonkeyPatch, label_set: int, added: bool
