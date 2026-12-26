@@ -244,6 +244,48 @@ def test_a_passage_of_a_row_is_left_out_beside_the_row() -> None:
     assert receipts([passage], {}) == [(passage, NOT_RECORDED)]
 
 
+def test_a_row_known_by_its_hash_alone_is_left_out_beside_a_version_with_that_hash() -> None:
+    """A row read through both tables, which one part of the answer carries at a version
+    and another names by key. Fails when the answer writes a second receipt for the one
+    revision, or when a receipt that says something else goes with it."""
+    notes = _notes((MEMORY, "n", "k", Noted(3, SHA)), (MEMORY, "n", "k", Noted(8, SHA)))
+    hit, named = Item(MEMORY, "n", "k", 3), Item(MEMORY, "n", "k")
+    assert receipts([hit, named], notes) == receipts([named, hit], notes) == [(hit, Noted(3, SHA))]
+    # no part of the answer carries a version: the hash is all it knows
+    assert receipts([named, named], notes) == [(named, Noted(0, SHA))]
+    # two versions the answer carries are two receipts
+    row = Item(MEMORY, "n", "k", 8)
+    assert receipts([hit, row, named], notes) == [(hit, Noted(3, SHA)), (row, Noted(8, SHA))]
+    # a version of another content, or whose hash no read held, does not say this hash
+    other = _notes(
+        (MEMORY, "n", "k", Noted(3, SHA)),
+        (MEMORY, "n", "k", Noted(8, SHA)),
+        (MEMORY, "n", "k", Noted(9, OTHER_SHA, by_version=True)),
+    )
+    claim, unnoted = Item(MEMORY, "n", "k", 9), Item(MEMORY, "n", "k", 5)
+    assert receipts([claim, unnoted, named], other) == [
+        (claim, Noted(9, OTHER_SHA)),
+        (unnoted, Noted(5)),
+        (named, Noted(0, SHA)),
+    ]
+    # nor does the same hash under another key or namespace
+    elsewhere = _notes(
+        (MEMORY, "n", "k", Noted(3, SHA)),
+        (MEMORY, "n", "k", Noted(8, SHA)),
+        (MEMORY, "n", "copy", Noted(4, SHA)),
+        (MEMORY, "m", "k", Noted(4, SHA)),
+    )
+    copies = [Item(MEMORY, "n", "copy", 4), Item(MEMORY, "m", "k", 4)]
+    assert receipts([*copies, named], elsewhere) == [
+        *((copy, Noted(4, SHA)) for copy in copies),
+        (named, Noted(0, SHA)),
+    ]
+    # a document's stored version with no revision has no hash to be said by another
+    stored = _notes((DOCUMENT, "n", "doc", Noted(0, "", 9)))
+    first, second = Item(DOCUMENT, "n", "doc", 2), Item(DOCUMENT, "n", "doc", 0)
+    assert receipts([first, second], stored) == [(first, Noted(2)), (second, Noted(0, "", 9))]
+
+
 def test_one_receipt_for_each_revision_and_chunk() -> None:
     notes = _notes((MEMORY, "n", "k", Noted(1, SHA)), (DOCUMENT, "n", "doc", Noted(2, "", 9)))
     row = Item(MEMORY, "n", "k", 1)
@@ -2349,7 +2391,8 @@ def test_a_versionless_answer_records_the_hash_of_a_row_read_through_two_tables(
     written: list[list[dict[str, Any]]],
 ) -> None:
     """A context pack names a row of its memory stack by key. One read noted the row's
-    search document, at that document's version, and another the memory row."""
+    search document, at that document's version, and another the memory row. The same row
+    printed from a search hit too has one receipt, at the hit's version."""
     from server.memory.api.models_context import ContextPackInput, ContextPackOutput
 
     def note() -> None:
@@ -2361,6 +2404,9 @@ def test_a_versionless_answer_records_the_hash_of_a_row_read_through_two_tables(
     input = ContextPackInput(org="o", namespace="n", agent="a", query="q")
     _run(_op(note, pack, rr.pack_items), input)
     assert _receipts(written) == [_receipt(MEMORY, "n", "k", 0, SHA)]
+    pack._served_items = [Item(MEMORY, "n", "k"), Item(MEMORY, "n", "k", 8)]
+    _run(_op(note, pack, rr.pack_items), input)
+    assert _receipts(written)[1:] == [_receipt(MEMORY, "n", "k", 8, SHA)]
 
 
 class _Selected:

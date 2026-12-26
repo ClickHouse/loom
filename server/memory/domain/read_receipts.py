@@ -194,9 +194,10 @@ def every_noted(notes: Notes) -> list[tuple[Item, Noted]]:
 def receipts(items: Iterable[Item], notes: Notes) -> list[tuple[Item, Noted]]:
     """Each item of the answer with its revision, once per revision, source and live
     operation: two legs of one operation with different parameters are two reads, and so
-    are two sources' searches. An item whose revision is not recorded is left out when the
-    answer also carries a recorded revision of it: a passage of a row beside the row
-    itself."""
+    are two sources' searches. An item is left out when another of the answer's says all
+    its receipt would: one whose revision is not recorded beside a recorded revision (a
+    passage of a row beside the row itself), and one known by its hash alone beside a
+    version with that hash (a row named by key beside the search hit of it)."""
     paired: dict[tuple[str, str, str, int, str, str, Noted], Item] = {}
     for item in items:
         noted = revision_of(item, notes)
@@ -212,11 +213,15 @@ def receipts(items: Iterable[Item], notes: Notes) -> list[tuple[Item, Noted]]:
             )
             paired.setdefault(place, item)
     recorded = {place[:6] for place in paired if place[6] != NOT_RECORDED}
-    return [
-        (item, place[6])
-        for place, item in paired.items()
-        if place[6] != NOT_RECORDED or place[:6] not in recorded
-    ]
+    versioned = {(place[:6], place[6].sha256) for place in paired if place[6].version}
+
+    def repeats(at: tuple[str, str, str, int, str, str], noted: Noted) -> bool:
+        if noted == NOT_RECORDED:
+            return at in recorded
+        # With neither, it names a document's stored version alone, which nothing repeats.
+        return bool(noted.sha256) and not noted.version and (at, noted.sha256) in versioned
+
+    return [(item, place[6]) for place, item in paired.items() if not repeats(place[:6], place[6])]
 
 
 def live_receipt_items(legs: Iterable[LegResult]) -> list[Item]:

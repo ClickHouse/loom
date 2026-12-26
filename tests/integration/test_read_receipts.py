@@ -308,27 +308,30 @@ async def test_a_row_read_through_both_tables_records_its_stored_hash(
     control_plane_url: str, ch_client: Any
 ) -> None:
     """A lock writes the row again and leaves its search document, so the two hold
-    different versions of one content. A context pack names its rows without a version
-    and reads them through either table, so the version its receipt holds is either
-    table's or none: the hash is the content's all the same."""
+    different versions of one content. A context pack prints the row twice: from a search
+    hit, which carries its search document's version, and from the stack, which reads the
+    row and names it by key alone. The pack's one receipt for it names the hit's version,
+    the only one its items carry, with the content's hash."""
     from loom import Agent
 
     ns = _ns("lock")
     async with Agent(org=ORG, namespace=ns, agent="w", base_url=control_plane_url) as a:
-        # Its search document is older than the row the lock writes.
         await a.memory.set("backup_window", FIRST, memory_type="semantic", wait_for_verdict=True)
         await _read(a, "memory.lock", memory_key="backup_window", **LOCK)
 
         async def packed() -> str:
             rid = _request_id("pack")
             out = await _read(a, "context.pack", request_id=rid, query=QUERY)
-            return rid if "02:00 UTC" in str(out) else ""
+            printed = [out["sections"].get(name, "") for name in ("memories", "memory_stack")]
+            return rid if all("02:00 UTC" in text for text in printed) else ""
 
-        rid = await eventually(packed, description="the pack prints the fact")
+        rid = await eventually(packed, description="both sections of the pack print the fact")
 
-    stored = await _stored_hash(ch_client, ns, "backup_window")
-    [row] = await _landed(ch_client, ns, request_id=rid, item_key="backup_window")
-    assert row["content_sha256"] == stored
+    row = await _stored(ch_client, ns, "backup_window")
+    document = await _stored(ch_client, ns, "backup_window", table="loom.memory_embeddings")
+    assert document[0] < row[0] and document[1] == row[1]
+    [receipt] = await _landed(ch_client, ns, request_id=rid, item_key="backup_window")
+    assert (receipt["version"], receipt["content_sha256"]) == document
 
 
 async def test_two_writers_rows_under_one_key_each_keep_their_own_revision(

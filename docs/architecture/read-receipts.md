@@ -249,6 +249,12 @@ session, and one op can read a row through more than one table.
     the row itself noted the same version. A listed row that another row's guidance
     also carries, at a later version of its key, keeps the revision its listing read,
     and the receipts name both.
+- **A row the answer carries at its version and also names by key has one receipt.** A
+  context pack prints a memory from a search hit and again from its stack. When the
+  hit's note and the stack's hold one content hash at two versions, the entry named by
+  key adds nothing to the hit's receipt and is left out: the receipt keeps the hit's
+  version and the hash. Two versions the answer carries, and two contents, keep a
+  receipt each.
 - **A chunk hit** is filed under its parent row's key. The read held a
   passage, not the row, so its receipt has version 0 and no hash, and it is left out when
   the answer also carries the row itself.
