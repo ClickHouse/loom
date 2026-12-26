@@ -627,8 +627,9 @@ instead of replacing:
   security mirror the ClickHouse copy brings would stay behind its head; a records
   commit's unsent `record.publish` job refuses it too, while a finished one is carried);
   left behind (the source's sends, claims, enrolled workers, replays, cache counters,
-  sign-in state, upstream budgets, read-your-writes marks, the governance outbox and the
-  grants to SQL users, as in the ClickHouse copy); or derived (`task_counts`, and each
+  sign-in state, upstream budgets, read-your-writes marks, the governance outbox, the
+  content directory, whose rows name the source's content shards, which no pass reads, and
+  the grants to SQL users, as in the ClickHouse copy); or derived (`task_counts`, and each
   org's mark in `code_repos_changes`, taken from this deployment's sequence so that every
   process reads the copied repositories). The copy needs the hourly partitions of the
   journal and of the published document copies for the rows' hours: its session holds
