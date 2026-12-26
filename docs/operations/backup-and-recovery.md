@@ -1235,9 +1235,9 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   reopened; after a ClickHouse restore, one whose restored row shows it completed or
   abandoned has its Postgres ledger row marked so instead. After a ClickHouse restore
   the open ones include each erasure the Postgres ledger records as abandoned since
-  the point, counted on the open line: its checkpoint is written again as theirs is,
-  with its attempts counted from one, and its Postgres ledger row reads open again.
-  The resumed saga runs as any
+  the point, counted on the "erasures still open" line: its checkpoint is written again
+  as theirs is, with its attempts counted from one, and its Postgres ledger row reads
+  open again. The resumed saga runs as any
   does, its census included, which counts what the user wrote in its scope since; so
   does one that completed after the point while its Postgres ledger row missed the
   completion, an edge the recovery pass closes at its first pass ten minutes after the

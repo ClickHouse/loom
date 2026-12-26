@@ -116,7 +116,7 @@ def _restored_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ledger, "mirror_mark", none)
     monkeypatch.setattr(ledger, "promote_mirror_mark", none)
     monkeypatch.setattr(ledger, "abandoned_since", no_rows)
-    # No Postgres ledger row for a requeue to read open again.
+    # No Postgres ledger row for a requeue to reopen.
     monkeypatch.setattr(pg_ledger, "reopen", none)
     monkeypatch.setattr(knowledge_reconcile, "held_sources", no_sources)
     monkeypatch.setattr(knowledge_reconcile, "dataset_sources_lost", no_lost)
@@ -5834,7 +5834,7 @@ def test_a_requeue_marks_the_ledger_row_of_an_erasure_the_restored_row_ended(
         raise AssertionError("requeued an erasure that ended")
 
     async def no_reopen(org: str, erasure_id: str) -> None:
-        raise AssertionError("read the ledger row of an erasure that ended open")
+        raise AssertionError("reopened the ledger row of an erasure that ended")
 
     monkeypatch.setattr(ledger, "trusted_row", restored)
     monkeypatch.setattr(pg_ledger, "complete", mark("completed"))
