@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Any
 
+from loom.file_links import Link, connected, read_links
 from loom.file_selection import (
     _complete,
     _locations,
@@ -53,6 +54,8 @@ class FileCatalog:
     _owners: Mapping[str, tuple[_Declaration, ...]] = field(repr=False)
     _modules: tuple[Topic, ...] = field(repr=False)
 
+    _links: tuple[Link, ...] = field(default=(), repr=False)
+
     def _matches(self, name: str) -> list[_Declaration]:
         leaf = name.rsplit(".", 1)[-1]
         return [
@@ -82,7 +85,8 @@ class FileCatalog:
             paths = {d.path for d in self._matches(query.replace("::", "."))}
             return tuple(paths) if len(paths) == 1 else ()
         if anchors := _ordered_anchors(query):
-            return _locations(query, self._linked(anchors))
+            named = self._linked(anchors)
+            return _locations(query, named or connected(query, anchors, self._owners, self._links))
         if query.isidentifier():
             matches = self._matches(query)
             if matches:
@@ -95,7 +99,8 @@ class FileCatalog:
                     and d.qualified == d.path[:-3].replace("/", ".") + "::" + query
                 ]
                 return tuple(top) if len(top) == 1 and len(matches) > 1 else ()
-        return _locations(query, match(self._modules, query))
+        answer = _locations(query, match(self._modules, query))
+        return answer or connected(query, (), self._owners, self._links)
 
 
 def _declaration(path: str, loc: int, row: Any) -> _Declaration | None:
@@ -189,6 +194,7 @@ def from_files(
     *,
     path_prefix: str = "",
     extension: str = "",
+    include_links: bool = False,
 ) -> FileCatalog | None:
     """A missing or cut file could contain a conflicting declaration."""
     files, state = reply.get("files"), reply.get("as_of")
@@ -218,6 +224,7 @@ def from_files(
         return None
     owners: dict[str, list[_Declaration]] = defaultdict(list)
     modules: list[Topic] = []
+    by_file: list[list[_Declaration]] = []
     paths: set[str] = set()
     count = 0
     for row in files:
@@ -236,6 +243,7 @@ def from_files(
         ):
             return None
         paths.add(path)
+        by_file.append(records)
         if implementation_path(path):
             modules.append(_module(path, records))
             for record in records:
@@ -244,5 +252,13 @@ def from_files(
         return None
     by_name = MappingProxyType({k: tuple(v) for k, v in owners.items()})
     return FileCatalog(
-        org, namespace, commit, trace, path_prefix, extension, by_name, tuple(modules)
+        org,
+        namespace,
+        commit,
+        trace,
+        path_prefix,
+        extension,
+        by_name,
+        tuple(modules),
+        read_links(files, by_file) if include_links else (),
     )
