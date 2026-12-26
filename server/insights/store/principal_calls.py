@@ -10,6 +10,7 @@ from typing import Final, NamedTuple
 
 from server.core.ch import CHClient
 from server.core.datetimes import as_aware_utc
+from server.core.event_source import ALL_EVENTS
 
 # not a setting: well past the ops and the few other names a transport files a request
 # under; a ledger naming more for a bot is refused rather than judged in part
@@ -24,24 +25,15 @@ _CALLER = """multiIf(
     startsWith(subject, 'sa:'), splitByChar(':', subject)[2],
     startsWith(impersonated_by, 'sa:'), splitByChar(':', impersonated_by)[2],
     '')"""
-# One stream's request rows of the bots asked. `org` leads both tables' key.
-_STREAM_SQL = """
-SELECT {caller} AS caller, operation, ts
-FROM {table}
+# Read once for every bot of the org, over both streams: a call that read a mirror is kept
+# in `loom.agent_events_private` only. `org` leads both tables' key.
+PRINCIPAL_CALLS_SQL = f"""
+SELECT {_CALLER} AS caller, operation, count() AS calls, min(ts) AS first_ts, max(ts) AS last_ts
+FROM {ALL_EVENTS}
 WHERE org = {{org:String}}
   AND ts >= now64(3) - toIntervalDay({{days:UInt16}})
   AND kind = 'request'
   AND caller IN {{bots:Array(String)}}
-"""
-# Both streams, read once for every bot of the org: a call that read a mirror is kept in
-# `loom.agent_events_private` only.
-PRINCIPAL_CALLS_SQL = f"""
-SELECT caller, operation, count() AS calls, min(ts) AS first_ts, max(ts) AS last_ts
-FROM (
-{_STREAM_SQL.format(caller=_CALLER, table="loom.agent_events")}
-UNION ALL
-{_STREAM_SQL.format(caller=_CALLER, table="loom.agent_events_private")}
-)
 GROUP BY caller, operation
 ORDER BY caller, operation
 LIMIT {MAX_OPERATIONS + 1} BY caller

@@ -5841,6 +5841,7 @@ d52dcca70cd9	SELECT e.agent AS agent, e.user_id AS user_id, e.session_id AS sess
 d530f48dec22	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 d536c8ece6cb	SELECT src, dst, relation, direction, pair_co_occur, provenance, valid_from, valid_to FROM ( -- The aggregate alias must NOT be `co_occur`: shadowing the source -- column makes ClickHouse resolve the
 d54f95298ec7	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, e.content_sha256 AS content_sha256, cosineDistance(e.em
+d5581783ac0f	SELECT multiIf( bot != ?, bot, startsWith(subject, ?), splitByChar(?, subject)[?], startsWith(impersonated_by, ?), splitByChar(?, impersonated_by)[?], ?) AS caller, operation, count() AS calls, min(ts
 d558290e19c8	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 d56018c48d81	SELECT count() AS n FROM loom.document_anchors WHERE org = {org:String} AND namespace = {ns:String} AND NOT ((namespace, source_uri) IN ( SELECT namespace, source_uri FROM loom.documents FINAL ARRAY J
 d583dc882d9b	WITH ( SELECT groupArray((subject, relation, object, co_occur, last_seen, provenance_tier, facet_only, swapped)) FROM ( SELECT subject, relation, object, sum(co_occur) AS co_occur, max(last_seen) AS l
@@ -6707,7 +6708,6 @@ f4a7b1b62a06	ALTER TABLE loom.conversation_threads DELETE WHERE (org = {org:Stri
 f4c30fefd785	SELECT model, count() AS turns, uniqExact(session_id) AS sessions, sum(toUInt64(input_tokens)) AS input_tokens, sum(toUInt64(cache_read_tokens)) AS cache_read_tokens, sum(toUInt64(cache_creation_5m_to
 f4c4e860b34e	WITH (SELECT (toFloat64(count()), sumMap(arrayFilter(s -> has({stems:Array(String)}, s), arrayDistinct(arrayMap( t -> stem(t, ?), splitByChar(?, translate(lower(memory_key), ?, ?))))) AS ks, arrayResi
 f4d434880411	SELECT memory_key, memory_type, content_excerpt, ? - cosineDistance(embedding, {qv:Array(Float32)}) AS similarity, toString(coalesce(temporal_anchor, toDateTime(?))) AS temporal_anchor, temporal_confi
-f4d491a83ccb	SELECT caller, operation, count() AS calls, min(ts) AS first_ts, max(ts) AS last_ts FROM ( SELECT multiIf( bot != ?, bot, startsWith(subject, ?), splitByChar(?, subject)[?], startsWith(impersonated_by
 f4d6e0d4c5e1	SELECT count() AS n FROM loom.skill_reviews WHERE org = {org:String} AND namespace = {ns:String}
 f4db18510fe2	SELECT e.memory_key AS memory_key, e.memory_type AS memory_type, e.content_excerpt AS content_excerpt, e.status AS status, e.version AS version, -- The content hash, for the read receipt of a hit this
 f4dbaa91b45f	SELECT count() AS n FROM loom.entity_type_rows WHERE org = {org:String} AND user_id = {uid:String} AND memory_id NOT IN (SELECT memory_id FROM loom.memory FINAL WHERE org = {org:String} AND memory_id

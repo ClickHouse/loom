@@ -1,12 +1,14 @@
 """A consumer census holds each bot's ops against this build's maturities: `check` fails a
 run-time call of an experimental op with no disposition, naming the bot and the op, and
 `judge_calls` fails a migrated bot's ledger calls that its census does not cover. The
-report refuses a bot the registry does not hold in its census org, and reads each org's
-ledger once, finding a bot by its column or by its subject."""
+report refuses a bot the registry does not hold in its census org, reads each org's ledger
+once, finding a bot by its column or by its subject, and prints no report from a registry
+or ledger it could not read whole."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -23,7 +25,6 @@ from server.operations.consumer_census import (
     CensusPrincipal,
     ConsumerCensus,
     Finding,
-    OpCalls,
     check,
     judge_calls,
     load,
@@ -67,8 +68,8 @@ def _at(day: int) -> datetime:
     return datetime(2027, 1, day, 12, tzinfo=UTC)
 
 
-def _calls(op: str, *, last: int = 9) -> OpCalls:
-    return OpCalls(op, 3, _at(1), _at(last))
+def _calls(op: str, *, last: int = 9) -> principal_calls.OpCallsRow:
+    return principal_calls.OpCallsRow(op, 3, _at(1), _at(last))
 
 
 def test_the_fixture_census_passes_the_check_and_names_every_disposition(
@@ -216,9 +217,13 @@ def test_a_name_this_build_has_no_op_of_is_listed_and_not_judged() -> None:
 
     assert findings == []
     assert [(r.op, r.maturity, r.calls, r.verdict) for r in rows] == [
-        ("mcp.initialize", "-", 3, "-"),
-        ("memory.no_such_op", "-", 0, "-"),
+        ("mcp.initialize", None, 3, None),
+        ("memory.no_such_op", None, 0, None),
     ]
+    # `--json` carries an absent value as null, the tab line as '-'.
+    unknown = rows[1].as_dict()
+    assert [unknown[k] for k in ("maturity", "disposition", "last_ts", "verdict")] == [None] * 4
+    assert rows[1].line() == f"{BOT}\tmemory.no_such_op\t-\t-\t0\t-\t-"
 
 
 def _ops(n: int) -> list[dict[str, Any]]:
@@ -350,6 +355,89 @@ def test_the_report_fails_closed_when_the_ledger_cannot_be_read(
     out, err = capsys.readouterr()
     assert (code, out) == (2, "")
     assert err == "the call ledger could not be read: ConnectionError: connection refused\n"
+
+
+def test_the_report_names_the_registry_when_the_registry_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def refused(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        raise ConnectionError("connection refused")
+
+    ch = RecordingCH().on("loom.machine_identities", refused)
+
+    code = _report(ch, monkeypatch, "--census", str(FIXTURE))
+
+    out, err = capsys.readouterr()
+    assert (code, out) == (2, "")
+    assert err == "the bot registry could not be read: ConnectionError: connection refused\n"
+    assert len(ch.calls) == 1  # no ledger read
+
+
+def _ledger_of(n: int) -> list[dict[str, Any]]:
+    """`n` ops one bot called, as the ledger read answers them."""
+    ts = datetime(2027, 1, 2)
+    return [
+        {
+            "caller": BOT,
+            "operation": f"memory.op_{i:04d}",
+            "calls": 1,
+            "first_ts": ts,
+            "last_ts": ts,
+        }
+        for i in range(n)
+    ]
+
+
+def test_a_ledger_past_its_bound_for_a_bot_is_refused_not_judged_in_part(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    bound = principal_calls.MAX_OPERATIONS
+    whole = RecordingCH().on("GROUP BY caller", _ledger_of(bound))
+    past = _registry(RecordingCH(), **{BOT: "acme", DIGEST: "globex"})
+    past.on("GROUP BY caller", _ledger_of(bound + 1))
+
+    read = asyncio.run(principal_calls.op_calls_by_bot(whole, org="acme", bots=[BOT], days=14))
+    assert len(read[BOT]) == bound
+    refused = f"the ledger names more than {bound} operations for {BOT}"
+    with pytest.raises(ValueError, match=refused):
+        asyncio.run(principal_calls.op_calls_by_bot(past, org="acme", bots=[BOT], days=14))
+    code = _report(past, monkeypatch, "--census", str(FIXTURE))
+
+    out, err = capsys.readouterr()
+    assert (code, out) == (2, "")
+    assert err == f"the call ledger could not be read: ValueError: {refused}\n"
+
+
+def test_the_report_of_one_principal_reads_its_bot_and_its_org_alone(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ch = _registry(RecordingCH(), **{DIGEST: "globex"}).on("GROUP BY caller", [])
+
+    code = _report(ch, monkeypatch, "--census", str(FIXTURE), "--principal", DIGEST, "--json")
+
+    out, err = capsys.readouterr()
+    assert (code, err) == (0, "")
+    [registry, ledger] = ch.calls
+    assert registry.params == {"names": [DIGEST]}
+    assert (ledger.params["org"], ledger.params["bots"]) == ("globex", [DIGEST])
+    [digest] = json.loads(out)["principals"]
+    assert digest["principal"] == DIGEST
+    # An op not called, with no disposition: null in the document, not '-'.
+    [listed] = [r for r in digest["rows"] if r["op"] == "insights.query"]
+    assert (listed["disposition"], listed["calls"], listed["last_ts"]) == (None, 0, None)
+
+
+def test_the_report_refuses_a_principal_its_census_does_not_name(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ch = RecordingCH()
+
+    code = _report(ch, monkeypatch, "--census", str(FIXTURE), "--principal", "example-other-bot")
+
+    out, err = capsys.readouterr()
+    assert (code, out) == (2, "")
+    assert err == f"  ✗ {FIXTURE}: no principal example-other-bot\n"
+    assert ch.calls == []
 
 
 def _event(

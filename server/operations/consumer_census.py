@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Final, Literal, Self
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, Self
 
 import yaml
 from pydantic import (
@@ -45,8 +45,8 @@ FindingCode = Literal[
     "optional_adopted",
     "remap_pending",
 ]
-# A report row's: `ok`, the code of its first finding, or `-` for a name not judged.
-Verdict = Literal["ok", "-"] | FindingCode
+# A report row's: `ok`, the code of its first finding, or None for a name not judged.
+Verdict = Literal["ok"] | FindingCode | None
 # An op's name: two to four dotted words.
 _OP: Final = r"^[a-z_]+(?:\.[a-z_]+){1,3}$"
 # not a setting: a census is a reviewed file, and this bounds what one load reads
@@ -145,47 +145,52 @@ class Finding:
         return f"{self.principal}\t{self.op}\t{self.code}\t{self.message}"
 
 
-@dataclass(frozen=True)
-class OpCalls:
-    """A principal's calls of one op in the ledger, with the first and last (aware UTC)."""
+class OpCalls(Protocol):
+    """A principal's calls of one op in the ledger, with the first and last (aware UTC):
+    a row of `server.insights.store.principal_calls`."""
 
-    op: str
-    calls: int
-    first_ts: datetime
-    last_ts: datetime
+    @property
+    def op(self) -> str: ...
+    @property
+    def calls(self) -> int: ...
+    @property
+    def first_ts(self) -> datetime: ...
+    @property
+    def last_ts(self) -> datetime: ...
 
 
 @dataclass(frozen=True)
 class ReportRow:
     principal: str
     op: str
-    # '-' for a name this build has no op of.
-    maturity: str
-    # '-' for none.
-    disposition: str
+    # None for a name this build has no op of.
+    maturity: str | None
+    disposition: Disposition | None
     calls: int
     # None: not called.
     last_ts: datetime | None
     verdict: Verdict
 
     def as_dict(self) -> dict[str, Any]:
+        """The row for `--json`, an absent value as None."""
         return {
             "principal": self.principal,
             "op": self.op,
             "maturity": self.maturity,
             "disposition": self.disposition,
             "calls": self.calls,
-            "last_ts": _stamp(self.last_ts),
+            "last_ts": None if self.last_ts is None else _stamp(self.last_ts),
             "verdict": self.verdict,
         }
 
     def line(self) -> str:
-        return "\t".join(str(v) for v in self.as_dict().values())
+        """The row's fields separated by tabs, an absent value as '-'."""
+        return "\t".join("-" if v is None else str(v) for v in self.as_dict().values())
 
 
-def _stamp(ts: datetime | None) -> str:
-    """`ts` as an ISO UTC second, '-' for None."""
-    return "-" if ts is None else ts.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+def _stamp(ts: datetime) -> str:
+    """`ts` as an ISO UTC second."""
+    return ts.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def load(path: Path) -> ConsumerCensus:
@@ -224,7 +229,7 @@ def judge_calls(
     p: CensusPrincipal, calls: Sequence[OpCalls], *, ops: Mapping[str, Operation]
 ) -> tuple[list[ReportRow], list[Finding]]:
     """A row for each op `p` called or its census names, by name, and the findings of its
-    calls. A name this build has no op of is listed with maturity and verdict `-`, not
+    calls. A name this build has no op of is listed with no maturity and no verdict, not
     judged."""
     entries = {entry.op: entry for entry in p.ops}
     called = {c.op: c for c in calls}
@@ -234,13 +239,13 @@ def judge_calls(
         op, entry, c = ops.get(name), entries.get(name), called.get(name)
         found = [] if c is None or op is None else _call_findings(p.principal, c, entry, op, ops)
         findings += found
-        verdict: Verdict = "-" if op is None else (found[0].code if found else "ok")
+        verdict: Verdict = None if op is None else (found[0].code if found else "ok")
         rows.append(
             ReportRow(
                 principal=p.principal,
                 op=name,
-                maturity="-" if op is None else op.maturity,
-                disposition=(None if entry is None else entry.disposition) or "-",
+                maturity=None if op is None else op.maturity,
+                disposition=None if entry is None else entry.disposition,
                 calls=0 if c is None else c.calls,
                 last_ts=None if c is None else c.last_ts,
                 verdict=verdict,

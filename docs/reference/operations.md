@@ -267,9 +267,11 @@ is the bot's when the ledger names the bot behind it, or, on a row written befor
 ledger named one, when it came from or acted for the bot's subject (`sa:<name>`, or an
 agent of its CI trust). The report prints a row per op the bot called or the census names,
 its fields separated by tabs, or one JSON document with `--json`: principal, op, maturity,
-disposition, calls, the last call and the verdict. The verdict is `ok`, the code of the
-row's first finding, or `-` for a name the build has no op of, such as an MCP connection's
-`mcp.initialize`, which is listed with maturity `-` and not judged. A call's findings:
+disposition, calls, the last call and the verdict. The verdict is `ok`, or the code of the
+row's first finding. A name the build has no op of, such as an MCP connection's
+`mcp.initialize`, is listed with no maturity and no verdict, and not judged. A field with no
+value, such as the last call of an op not called, is `-` in a tab line and `null` in the
+JSON document. A call's findings:
 
 | Code                                               | Finding                                                                                                                                           |
 | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -280,9 +282,9 @@ row's first finding, or `-` for a name the build has no op of, such as an MCP co
 | `no_disposition`, `not_stable`, `remap_not_stable` | As `check` finds them, for an op the bot called.                                                                                                  |
 
 The findings are printed to stderr. Those of a `migrated` bot fail the report with exit
-code 1; before its cutover a bot's findings are printed as warnings. When the ledger cannot
-be read the report exits 2 with `the call ledger could not be read: <reason>` and prints no
-rows.
+code 1; before its cutover a bot's findings are printed as warnings. When the bot registry
+or the ledger cannot be read the report exits 2 with `the bot registry could not be read:
+<reason>` or `the call ledger could not be read: <reason>`, and prints no rows.
 
 ## How the table is generated
 
