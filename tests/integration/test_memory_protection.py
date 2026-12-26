@@ -45,6 +45,7 @@ from server.memory.app import (
     key_supersession,
     memory_import,
     pipeline,
+    run_retention,
     snapshot_rows,
 )
 from server.memory.app.pipeline_state import WorkflowState
@@ -886,10 +887,11 @@ def test_a_bulk_change_leaves_a_key_its_shadow_holds_protected(
     assert team.head(plain).version > before[1]
 
 
-def _held_apart(team: _Team) -> tuple[MemoryRow, MemoryRow]:
+def _held_apart(team: _Team, **more: Any) -> tuple[MemoryRow, MemoryRow]:
     """A live row at KEY in the target beside the newer memory of the shadow that ann
-    verified, as a restore of the target alone leaves them: the row and the memory."""
-    team.set("bot")
+    verified, as a restore of the target alone leaves them: the row, which holds `more`,
+    and the memory."""
+    team.set("bot", **more)
     old = _stored(team, NS)
     team.call("ann", "memory.verify", memory_id=_from_elsewhere(team, OTHER))
     memory = _stored(team, SHADOW)
@@ -925,6 +927,95 @@ def test_a_conflict_mark_leaves_a_peer_its_shadow_holds_protected(team: _Team) -
     )
     assert _in_process.run(lambda: marked) == "conflict"
     assert team.head(new).status == "conflicted"
+    assert (_stored(team, NS), _stored(team, SHADOW)) == apart
+
+
+@pytest.mark.usefixtures("as_agent")
+@pytest.mark.parametrize("apart", [False, True], ids=["itself", "under the other name"])
+def test_a_late_verdict_leaves_a_memory_a_person_stands_behind_by_now(
+    team: _Team, apart: bool
+) -> None:
+    """Ann verified the stored row before the check of its write ended, or the memory its key
+    holds in the shadow: no duplicate of another is made of it."""
+    plain = team.set("bot", SLOW, memory_key=PLAIN)["memory_id"]
+    if apart:
+        _held_apart(team)
+    else:
+        team.call("ann", "memory.verify", memory_id=team.set("bot")["memory_id"])
+    row = _stored(team, NS)
+    landed = conflicts.mark_judged_write(
+        org=team.org,
+        namespace=NS,
+        memory_id=str(row.memory_id),
+        expected_sha256=row.content_sha256,
+        update=lambda _row: {"status": "duplicate", "duplicate_of": plain},
+    )
+    assert not _in_process.run(lambda: landed)
+    assert _stored(team, NS) == row
+
+
+@pytest.mark.usefixtures("as_agent")
+@pytest.mark.parametrize("apart", [False, True], ids=["itself", "under the other name"])
+def test_a_runs_retention_leaves_a_memory_a_person_stands_behind_by_now(
+    team: _Team, apart: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ann verified a row of the run after the retention read it, or the memory its key holds
+    in the shadow. The run's other row is demoted."""
+    run = {"run_id": f"run-{uuid.uuid4().hex[:8]}"}
+    plain = team.set("bot", memory_key=PLAIN, **run)["memory_id"]
+    if apart:
+        _held_apart(team, **run)
+    else:
+        team.set("bot", **run)
+    row = _stored(team, NS)
+    ch, scope = get_client(), {"org": team.org, "namespace": NS, **run}
+    wait_until(
+        lambda: (
+            len(_in_process.run(lambda: run_retention.load_run_rows(ch, limit=9, **scope))) == 2
+        ),
+        max_wait=15 + publisher_wait_s(),
+        description="the run's rows to reach ClickHouse",
+    )
+
+    async def none_promoted(_ch: Any, **_: Any) -> set[str]:
+        if not apart:
+            team.call("ann", "memory.verify", memory_id=str(row.memory_id))
+        return set()
+
+    monkeypatch.setattr(run_retention, "promoted_keys_of", none_promoted)
+    retained = run_retention.apply(
+        ch=ch,
+        mode="demote",
+        demote_factor=0.5,
+        demote_floor=0.05,
+        expire_days=7,
+        source_operation="run.complete",
+        **scope,
+    )
+    counts = _in_process.run(lambda: retained)
+    assert (counts.retained, counts.demoted) == (1, 1)
+    assert _stored(team, NS).confidence == row.confidence
+    assert team.head(plain).confidence == pytest.approx(row.confidence / 2)
+
+
+def test_an_experiment_lands_beside_a_hypothesis_its_shadow_holds_protected(
+    team: _Team,
+) -> None:
+    """The held hypothesis keeps its tags, and the other one takes its status."""
+    claim = {"agent": AGENT, "name": "office dog", "claim": SLOW}
+    team.call("bot", "hypothesis.record", memory_key=PLAIN, **claim)
+    apart = _held_apart(team, memory_type="hypothesis")
+    out = team.call(
+        "bot",
+        "experiment.record",
+        agent=AGENT,
+        name="a week of refunds",
+        tried="Timed each refund of one week.",
+        result="Each took two days.",
+        status="done",
+        tests=[{"key": key, "outcome": "refutes"} for key in (KEY, PLAIN)],
+    )
+    assert [(s["memory_key"], s["status"]) for s in out["status_set"]] == [(PLAIN, "refuted")]
     assert (_stored(team, NS), _stored(team, SHADOW)) == apart
 
 

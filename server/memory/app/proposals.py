@@ -56,6 +56,7 @@ from server.memory.app.provenance import hold_mark
 from server.memory.domain import proposal_triage as triage
 from server.memory.domain.capture_review import is_capture, live_peers, split_peers
 from server.memory.domain.proposal_policy import ProposalPolicy, parse_policy
+from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.temporal_sql import VALUE_STATUSES
 from server.memory.domain.trust import hash_is_set, is_valid_actor, subject_of
 from server.memory.store import protection_gate
@@ -1041,7 +1042,7 @@ async def _surface_conflicts(org: str, landed: list[tuple[Any, list[str]]]) -> N
                 peers,
                 _flag(str(row.memory_id)),
                 namespace=row.namespace,
-                skip=lambda peer: _retired(peer) or held(peer),
+                skip=lambda peer: _retired(peer) or (holds_fact(peer) and held(peer)),
             )
         )
 

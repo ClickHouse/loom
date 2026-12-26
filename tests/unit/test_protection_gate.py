@@ -3,16 +3,23 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from typing import Any
 
 import pytest
 
+import server.memory.store as memory_repo
 from server.core.errors import OverloadedError
+from server.memory.app import conflicts, proposals
 from server.memory.domain import protection, review_policy
 from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.review_policy import INDEPENDENT, NamespaceRules
-from server.memory.store import build_memory_version_row, protection_gate, review_gate
+from server.memory.store import (
+    MemoryRow,
+    build_memory_version_row,
+    protection_gate,
+    review_gate,
+)
 from server.memory.store.rows import identity_key
 from server.settings import settings
 from tests.unit.test_memory_verify import _row
@@ -149,6 +156,94 @@ async def test_a_batch_leaves_the_rows_held_apart_after_one_refused_commit(
     assert await protection_gate.rejudged_apart(write) == 2
     assert passes == [["a", "b", "c"], ["b", "c"]]
     assert [[(k[1], k[5]) for k in keys] for keys in asked] == [[("ns~derived", k) for k in "abc"]]
+
+
+class _Store:
+    """The rows of `ns` by id, and those their keys hold in its shadow. A write of versions
+    is judged as its commit judges it."""
+
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, *rows: MemoryRow, beside: Sequence[MemoryRow] = ()
+    ) -> None:
+        self.rows = {str(r.memory_id): r for r in rows}
+        self.beside = {identity_key(r): r for r in beside}
+        self.written: dict[str, str] = {}  # memory key -> the status of its new version
+        monkeypatch.setattr(memory_repo, "heads_by_ids", self.heads_by_ids)
+        monkeypatch.setattr(memory_repo, "write_versions_by_ids", self.write)
+        monkeypatch.setattr(protection_gate, "memory_rows_by_identity_keys", self.by_keys)
+
+    async def heads_by_ids(self, _org: str, _ns: str, ids: list[str], **_: Any) -> dict[str, Any]:
+        return {mid: self.rows[mid] for mid in ids}
+
+    async def by_keys(self, keys: Any, **_: Any) -> dict[Any, Any]:
+        return {k: self.beside[k] for k in keys if k in self.beside}
+
+    async def write(self, _org: str, ids: list[str], update: Any, *, skip: Any, **_: Any) -> int:
+        heads = [head for mid in ids if not skip(head := self.rows[mid])]
+        rows = [
+            build_memory_version_row(h, **{"version": h.version + 1} | update(h)) for h in heads
+        ]
+        current = {identity_key(r): r for r in self.rows.values()} | self.beside
+        protection.enforce_protection(rows, current, protection=frozenset({("o", "ns")}))
+        self.written |= {r["memory_key"]: r["status"] for r in rows}
+        return len(rows)
+
+
+async def _flag_peers(new: MemoryRow, peers: list[str]) -> None:
+    await conflicts.mark_peers_conflicted(
+        org="o", namespace="ns", new_memory_id=str(new.memory_id), peer_ids=peers
+    )
+
+
+async def _surface(new: MemoryRow, peers: list[str]) -> None:
+    await proposals._surface_conflicts("o", [(new, peers)])
+
+
+@pytest.mark.parametrize("mark", [_flag_peers, _surface])
+async def test_a_conflict_mark_leaves_the_peer_held_apart_and_marks_a_proposal(
+    monkeypatch: pytest.MonkeyPatch, mark: Callable[[MemoryRow, list[str]], Awaitable[None]]
+) -> None:
+    """Both of their keys hold a protected memory in the shadow. A proposal serves nothing,
+    so it takes no memory's place, whatever else the batch holds."""
+    new, held, trial, free = (
+        _row(memory_key=key, memory_id=f"id-{key}", status=status)
+        for key, status in (
+            ("new", "active"),
+            ("held", "active"),
+            ("trial", "proposed"),
+            ("free", "active"),
+        )
+    )
+    beside = [
+        _row(memory_key=key, namespace="ns~derived", pinned=True, version=900)
+        for key in ("held", "trial")
+    ]
+    store = _Store(monkeypatch, new, held, trial, free, beside=beside)
+    await mark(new, [str(r.memory_id) for r in (held, trial, free)])
+    store.written.pop("new", None)
+    assert store.written == {"trial": "proposed", "free": "conflicted"}
+
+
+@pytest.mark.parametrize("apart", [False, True], ids=["itself", "under the other name"])
+@pytest.mark.parametrize("status", ["duplicate", "conflicted"])
+async def test_a_late_verdict_leaves_what_only_a_person_may_change(
+    monkeypatch: pytest.MonkeyPatch, status: str, apart: bool
+) -> None:
+    """A person pinned the stored row before its verdict, or the memory its key holds in the
+    shadow. The write stands, and a flag on a pinned row is no change of it."""
+    pin = {"pinned": True}
+    row = _row(content_sha256="judged", **{} if apart else pin)
+    beside = [_row(namespace="ns~derived", version=900, **pin)] if apart else []
+    store = _Store(monkeypatch, row, beside=beside)
+    landed = await conflicts.mark_judged_write(
+        org="o",
+        namespace="ns",
+        memory_id=str(row.memory_id),
+        expected_sha256="judged",
+        update=lambda _row: {"status": status},
+    )
+    lands = status == "conflicted" and not apart
+    assert (landed, store.written) == (lands, {row.memory_key: status} if lands else {})
 
 
 async def test_a_pass_judges_its_write_by_one_read(ch: _Namespaces) -> None:

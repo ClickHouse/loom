@@ -33,6 +33,7 @@ from server.core import pg
 from server.core.datetimes import naive_utc_now
 from server.core.shielded import finish_cleanup
 from server.memory.app import webhooks
+from server.memory.domain.proposal_review import row_field
 from server.memory.domain.webhook_events import memory_change
 from server.memory.store import protection_gate
 
@@ -57,6 +58,11 @@ class Counts:
         return {"retained": self.retained, "demoted": self.demoted, "expiring": self.expiring}
 
 
+def _stood_behind(row: Any) -> bool:
+    """Whether the row, as read for the retention or for its write, is pinned or verified."""
+    return bool(row_field(row, "pinned")) or row_field(row, "verified_at") is not None
+
+
 def select(
     rows: list[dict[str, Any]], *, promoted_keys: set[str]
 ) -> tuple[list[dict[str, Any]], int]:
@@ -68,8 +74,7 @@ def select(
     retained = 0
     for r in rows:
         if (
-            bool(r.get("pinned"))
-            or r.get("verified_at") is not None
+            _stood_behind(r)
             or str(r.get("memory_key") or "") in promoted_keys
             or str(r.get("memory_type") or "") in _NOT_FACTS
             or str(r.get("status") or "active") not in ("active", "conflicted")
@@ -228,11 +233,12 @@ async def apply(
                 _update,
                 namespace=namespace,
                 ch=ch,
-                skip=held,
+                skip=lambda row: _stood_behind(row) or held(row),
             )
 
         n = await protection_gate.rejudged_apart(_write, "expire", ch=ch)
-        # The count is the memory rows revised, whatever becomes of their mirror.
+        # The counts are of the memory rows, whatever becomes of their mirror.
+        counts.retained += len(act) - n
         if mode == "demote":
             counts.demoted = n
         else:

@@ -36,7 +36,7 @@ import dataclasses
 import functools
 import logging
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -55,7 +55,7 @@ from server.identity.domain.read_scope import (
     row_in_read_scope,
     scope_and,
 )
-from server.memory.domain import fact_scope, memory_stage
+from server.memory.domain import fact_scope, memory_stage, protection
 from server.memory.domain.conflicts import (
     APPEND_ONLY_POLICY,
     ConflictPeer,
@@ -75,7 +75,9 @@ from server.memory.domain.memory_types import (
     KEY_IDENTIFIED_TYPES,
     judged_alone,
 )
+from server.memory.domain.protection import MemoryProtectedError
 from server.memory.domain.provenance import is_okf_trace
+from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.temporal_sql import LIVE_STATUSES
 from server.memory.domain.vector_index import state_spec
 from server.memory.store import conflicts as _conflicts_repo
@@ -1425,7 +1427,7 @@ async def mark_peers_conflicted(
             # Retired (or, judged, revised or pinned) between the read above and this
             # write: left as it is.
             namespace=namespace,
-            skip=lambda row: _peer_moved(row) or held(row),
+            skip=lambda row: _peer_moved(row) or (holds_fact(row) and held(row)),
             strong=True,
             judged=peer_sha256 is not None,
         )
@@ -1443,7 +1445,10 @@ async def mark_judged_write(
 ) -> bool:
     """Land a verdict reached after a write on that row alone, no peer touched:
     `update(row)`'s columns, at its read version + 1, while it is live and still holds
-    the content `expected_sha256` hashes (`judged_write`). Whether it landed."""
+    the content `expected_sha256` hashes (`judged_write`). A verdict the namespace's
+    protection refuses leaves the row: a person stands behind it by now, and only they
+    retire it, or behind the memory its key holds under the other name. Whether it
+    landed."""
     import server.memory.store as memory_repo
 
     judged_skip, version = judged_write(expected_sha256)
@@ -1453,18 +1458,19 @@ async def mark_judged_write(
     def _moved(row: Any) -> bool:
         return row.status not in _MARKABLE or judged_skip(row)
 
-    marked = await protection_gate.rejudged_apart(
-        lambda held: memory_repo.write_versions_by_ids(
-            org,
-            [memory_id],
-            lambda row: update(row) | version(row),
-            namespace=namespace,
-            skip=lambda row: _moved(row) or held(row),
-            strong=True,
-            judged=True,
+    with suppress(MemoryProtectedError), protection.unanswered():
+        return bool(
+            await memory_repo.write_versions_by_ids(
+                org,
+                [memory_id],
+                lambda row: update(row) | version(row),
+                namespace=namespace,
+                skip=_moved,
+                strong=True,
+                judged=True,
+            )
         )
-    )
-    return bool(marked)
+    return False
 
 
 def judged_write(

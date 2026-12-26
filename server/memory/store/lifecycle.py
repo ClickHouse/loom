@@ -1232,7 +1232,7 @@ async def _write_dependents(
         # A flagged summary is still served, and refused each time while its key holds a
         # protected memory under the other name: it is left, and the rest are written.
         served = [h for h, r in zip(read, rows, strict=True) if holds_fact(r)]
-        apart = await protection_gate.held_apart(served, ch=ch)
+        apart = await protection_gate.keys_held_apart(served, ch=ch)
         if not apart:
             return set(), True
         rest = [k for k in keys if k not in apart]

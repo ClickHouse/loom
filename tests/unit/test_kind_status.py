@@ -27,9 +27,10 @@ from server.core import label_scope, pg
 from server.core.label_scope import LabelScope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app import kind_status
+from server.memory.domain import protection
 from server.memory.domain.record_kinds import KindHead
 from server.memory.domain.upstream import Edge
-from server.memory.store import KindRecord, operator_edges, pg_memory, reads
+from server.memory.store import KindRecord, operator_edges, pg_memory, protection_gate, reads
 from server.memory.store.lifecycle import CONTENDED_TRIES
 from server.memory.store.records import active_kind_records
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -63,6 +64,8 @@ class _World:
         self.at_read: Callable[[int], None] = lambda _n: None
         self.at_write: Callable[[], None] = lambda: None
         self.contended = 0
+        # The keys whose other name holds a protected memory: a write of one is refused.
+        self.apart: set[str] = set()
 
     def hypothesis(self) -> KindHead:
         return self.heads["h1"]
@@ -110,6 +113,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             row.tags = list(h.tags)
             if not skip(row):
                 rows.append((mid, h, update(row)))
+        if any(h.memory_key in w.apart for _mid, h, _o in rows):
+            raise protection.refusal(_verified(), "verification", "text")
         for mid, h, overrides in rows:
             w.heads[mid] = dataclasses.replace(
                 h, tags=tuple(overrides["tags"]), version=h.version + 1
@@ -123,6 +128,10 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(kind_status, "active_kind_records", active_kind_records)
     monkeypatch.setattr(kind_status, "write_versions_by_ids", write_versions_by_ids)
     return w
+
+
+def _verified(**over: Any) -> dict[str, Any]:
+    return {"memory_key": HYP, "pinned": True, "status": "active", "version": 9} | over
 
 
 def _recompute(keys: list[str] | None = None) -> Any:
@@ -325,6 +334,27 @@ def test_recompute_retries_a_contended_write_then_answers_503(world: _World) -> 
     with pytest.raises(pg_memory.AdmissionContendedError):
         _recompute()
     assert world.hypothesis().tags == ("perf",)
+
+
+def test_a_key_held_under_its_other_name_keeps_its_tags_and_the_rest_take_their_status(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The evidence has landed: its call is not refused, and answers the statuses it set."""
+    free = "hyp:cache-warm"
+    world.heads |= {
+        "h2": head("hypothesis", (), memory_key=free, memory_id="h2"),
+        "exp:a": _exp("exp:a"),
+    }
+    refutes = _edge("exp:a", "refutes")
+    world.edges = [refutes, dataclasses.replace(refutes, to_key=free)]
+    world.apart = {HYP}
+
+    async def beside(keys: list[Any], **_: Any) -> dict[Any, Any]:
+        return {k: _verified() for k in keys if k[5] == HYP}
+
+    monkeypatch.setattr(protection_gate, "memory_rows_by_identity_keys", beside)
+    assert [(s.memory_id, s.status) for s in _recompute([HYP, free])] == [("h2", "refuted")]
+    assert world.writes == [{"h2": REFUTED}] and world.hypothesis().tags == ("perf",)
 
 
 def test_an_experiment_a_reader_cannot_reach_sets_nothing(world: _World) -> None:

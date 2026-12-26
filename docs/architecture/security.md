@@ -2093,7 +2093,8 @@ and in every scope.
   caller may not read has an empty `memory_id`, `version` 0 and `refused_action: "text"`
   whatever the write said (`MemoryProtectedError.withhold`), so the caller's own text is not
   compared with the memory's for them, and an entry of a call over many that reports the
-  refusal says no more. It does say that a protected memory holds the key.
+  refusal says no more. It does say that a protected memory holds the key, and in `held_by`
+  whether by a pin or by a person's verification.
 - **What stands beside it.** Reads would rank an agent's pin above the person's row, so
   an agent's new pin, and a new text or scope under a pin an agent made, answer the same 423
   while a pinned row a person stands behind holds the key and scope under another identity
@@ -2147,8 +2148,10 @@ and in every scope.
   unrefused batch sends no statement more. A key where a row would take the place of a
   protected memory is one more left by `memory.bulk_set`, a rollback and a `memory.touch` of
   many keys. A write that only marks a row leaves it as well: a conflict flag, a verdict, a
-  run's retention and the flag on a summary whose source is gone. The write that led to the
-  mark stands.
+  hypothesis's status, a run's retention and the flag on a summary whose source is gone. The
+  write that led to the mark stands. A verdict that would retire a row, and a retention,
+  leave one a person pinned or verified since it was read too. A proposal in the batch is
+  written, since it takes no memory's place.
 - **Exempt.** `protection.exempt(cause)` is opened by a handler or a worker's tick, never
   by a store function, for one of seven causes: what a stored review record says
   (`review_record`), the label of a secret the sensitivity sweep's detector reads

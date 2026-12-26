@@ -15,6 +15,8 @@ import pytest
 from server.memory.app import projection_failures as pf
 from server.memory.app import run_retention as rr
 from server.memory.app.expiry import FailedMirrors
+from server.memory.domain import protection
+from server.memory.store import protection_gate
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
 from tests.unit.memory_rows import memory_head
 
@@ -555,6 +557,38 @@ def test_the_count_is_the_rows_written_whatever_the_mirror_does(
     counts = _retain(monkeypatch, store, mode)
     assert sorted(store.written) == ["k1", "k2"]
     assert getattr(counts, counted) == 2
+
+
+@pytest.mark.parametrize(("mode", "counted"), [("demote", "demoted"), ("expire", "expiring")])
+def test_a_row_verified_since_the_run_was_read_is_retained_and_the_rest_are_revised(
+    monkeypatch: pytest.MonkeyPatch, mode: str, counted: str
+) -> None:
+    """The commit refuses the batch for it, and the next pass leaves it as the first would
+    have left a row read verified."""
+    store = _Store([_head(1, confidence=0.8), _head(2, confidence=0.8)])
+    write, tries = store.write_versions_by_ids, []
+
+    async def verified_meanwhile(
+        org: str, ids: list[str], update: Any, *, skip: Any, **kw: Any
+    ) -> int:
+        kept = [mid for mid in ids if not skip(store.heads[mid])]
+        tries.append(len(kept))
+        if len(tries) == 1:
+            for mid in kept:
+                update(store.heads[mid])
+            store.heads[ids[0]] = _head(1, confidence=0.8, verified_by="human:ann", verified_at=T0)
+            raise protection.refusal(store.heads[ids[0]], "verification", "expire")
+        return await write(org, kept, update, **kw)
+
+    async def nothing_beside(_keys: Any, **_: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(store, "write_versions_by_ids", verified_meanwhile)
+    monkeypatch.setattr(protection_gate, "memory_rows_by_identity_keys", nothing_beside)
+    counts = _retain(monkeypatch, store, mode)
+    assert tries == [2, 1]
+    assert (list(store.written), list(store.reemitted)) == (["k2"], [_identity("k2")])
+    assert (counts.retained, getattr(counts, counted)) == (1, 1)
 
 
 def test_run_complete_threads_retain_and_the_server_default(monkeypatch) -> None:

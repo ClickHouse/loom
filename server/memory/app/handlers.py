@@ -122,6 +122,7 @@ from server.memory.domain.provenance import chunk_class, fenced_class
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
+from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.search_types import NotesRead
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -2574,7 +2575,7 @@ async def _touch(
     failed: FailedMirrors | None = None,
     held: Callable[[Any], bool] | None = None,
 ) -> MemoryTouchOutput:
-    """One pass of `handle_memory_touch`, which leaves a head `held` is true for."""
+    """One pass of `handle_memory_touch`, which leaves a served head `held` is true for."""
     import server.memory.store as memory_repo
 
     own = failed is None
@@ -2624,7 +2625,7 @@ async def _touch(
     if not input.clear_expiry:
         new_expires_at = datetime.now(UTC) + timedelta(seconds=input.ttl_seconds or 0)
     naive_expiry = new_expires_at.replace(tzinfo=None) if new_expires_at else None
-    free = {k: r for k, r in by_key.items() if held is None or not held(r)}
+    free = {k: r for k, r in by_key.items() if held is None or not (holds_fact(r) and held(r))}
     touch_rows, touched, versions = _touch_rows(input, wanted, free, new_expires_at, leaves)
     if touch_rows:
 

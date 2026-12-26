@@ -428,7 +428,8 @@ it. To protect it, a person opens it in the dashboard and presses Verify."
   request would show the memory's readers a text they may not read. A person's own labelled
   write passes.
 - **A memory the caller may not read** is held too. The refusal then says that the key is
-  held, with an empty `memory_id`, and nothing else of the memory.
+  held, and whether by a pin or by a person's verification, with an empty `memory_id`, and
+  nothing else of the memory.
 - **A call over many memories goes on.** It leaves each protected memory it would change in
   one of those ways and counts it in `skipped_protected`: `memory.apply` (the row answers
   `refused` with the detail `memory_protected`; an `expire` to a later end and a `demote`

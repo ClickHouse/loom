@@ -108,7 +108,9 @@ async def refuse_row(
             protection.enforce_protection([row], dict(enumerate(heads)), protection=rule)
 
 
-async def held_apart(heads: Iterable[Any], *, ch: _CHClient | None = None) -> set[tuple[str, ...]]:
+async def keys_held_apart(
+    heads: Iterable[Any], *, ch: _CHClient | None = None
+) -> set[tuple[str, ...]]:
     """The identity keys of those of `heads` over which a served row would take the place of
     a memory a person stands behind, which the key holds under its other name
     (`protection.held_apart`)."""
@@ -165,10 +167,12 @@ async def rejudged_apart[T](
     ch: _CHClient | None = None,
 ) -> T:
     """`rejudged` for a batch whose rows are served, so that one may take the place of a
-    memory its key holds under the other name (`held_apart`). `write` asks the test it is
-    given of each head it would write over, and leaves one the test is true for. It is true
-    for none until a refused commit has the other names read, so a batch no commit refuses
-    sends no statement more."""
+    memory its key holds under the other name (`keys_held_apart`). `write` asks the test it
+    is given of each head over which it would write a served row, and leaves one the test is
+    true for; of a proposal that stays one it does not ask, since that takes no memory's
+    place. The test is true for none until a refused commit has the other names read, so a
+    batch no commit refuses sends no statement more. A head that is protected itself is
+    left by `write`'s own test, where its change is one only a person may make."""
     heads: list[Any] = []
     apart: set[tuple[str, ...]] = set()
 
@@ -182,7 +186,7 @@ async def rejudged_apart[T](
     async def once() -> T:
         nonlocal apart
         if heads:
-            apart = await held_apart(heads, ch=ch)
+            apart = await keys_held_apart(heads, ch=ch)
             heads.clear()
         return await write(held)
 

@@ -1815,7 +1815,8 @@ tombstoned one included.
   `created_at`, entities and the reply all read `served` alone. A hidden version is never
   compared, inherited, counted or named: the answer over a key whose only version is
   hidden is the answer over a key with none, but for a pinned and a protected one, whose
-  refusal says that the key is held and no more.
+  refusal says that the key is held and whether by a pin or by a person's verification, and
+  nothing else of it.
 - **Protect.** Where only people change what a person pinned or verified, a write is judged
   against the protected version of its key under either name, hidden or served, since it
   would serve in its place: an agent's is refused 423 `memory_protected`, which names
