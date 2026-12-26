@@ -286,16 +286,18 @@ def _whole(
 
 
 async def _serve(state: IndexState, move: vi.Move, checked: dict[str, Any]) -> str:
-    """Write the move `ready` with its target serving, and audit it."""
+    """Write the move `ready` with its target serving, and audit it, naming what served
+    before as the status did (`methods.served`)."""
     recall = checked["recall"]
     if not await _write(state, move, vi.READY, {**checked, vi.SERVING: move.target}, vi.READY_AT):
         return "waiting"
+    moved_from = methods.served(move.serving, "documents")
     log.info(
         "vector method move %s/%s: %s serves after %s, recall %s",
         log_value(state.org),
         log_value(state.namespace),
         move.target,
-        move.serving,
+        moved_from,
         recall,
     )
     await audit.emit(
@@ -307,7 +309,7 @@ async def _serve(state: IndexState, move: vi.Move, checked: dict[str, Any]) -> s
             "index": DOCUMENT_INDEX.index_name,
             "method": move.target,
             "recall": recall,
-            "moved_from": move.serving,
+            "moved_from": moved_from,
         },
     )
     return vi.READY

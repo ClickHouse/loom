@@ -342,7 +342,9 @@ def method_from(
     method, reason = _configured(raw, cls)
     serving: Method = method
     phase: MethodPhase = "ready"
-    build_slot = (ns, slot("build", cls, scope))
+    # The `build` row that says whether the scope's method is ready (`_build_scope`): a
+    # move and `ivf` are of documents scopes alone, whose own row it is.
+    build_slot = (ns, slot("build", cls, _build_scope(cls, scope)))
     build = values.get(build_slot, "")
     move = values.moves.get(build_slot) if moves_checked(cls, scope) else None
     if method not in SERVED[cls]:
@@ -355,8 +357,6 @@ def method_from(
         kept = move.serving != vi.HNSW or build_slot in values.serving_graphs
         serving = served(move.serving, cls) if kept else scan
     elif method == "hnsw":
-        build_slot = (ns, slot("build", cls, _build_scope(cls, scope)))
-        build = values.get(build_slot, "")
         if build != vi.READY:
             phase, reason = _NOT_READY.get(build, _QUEUED)
             if build_slot in values.serving_graphs:

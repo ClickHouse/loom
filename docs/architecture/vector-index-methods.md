@@ -255,7 +255,8 @@ While a move keeps a graph serving, the writers keep writing its rows
 (`domain.indexed_namespaces`), the budget counts it (`budget.loads_graph`), and the
 graph's turn vouches for it as for a build (`build.advance`) until an audit period after
 the move began; a graph of another reset, model or width, a process below the migration
-live since the move began, or every index turned off stops it serving at once. Once a
+live since the move began or since a pass last vouched for the graph (the stamp the row
+kept, which may predate the move), or every index turned off stops it serving at once. Once a
 move is `ready` the index build drops the namespace's partitions of `chunk_vectors` and
 writes the row `off` once every writer and search has read it (`build.end_move`); an
 `ivf` build begins only from no `build` row, `off` or its own. A failed move's
@@ -280,8 +281,9 @@ may have stopped copying rows into it. A `queued` row younger than the state cac
 and a write's time limit is left to the set whose `method` row may still be coming, and a
 `brute_force` row, which no set writes, is a method turned off. Until the next pass the
 target serves unchecked. The hourly sweep drops the index partitions of every namespace
-whose `build` row is an `ivf` build's own and older than that period, among those one
-read of the index table's namespaces finds holding rows (`build.sweep`): a build that
+whose `build` row is an `ivf` build's own and older than that period, among those that
+hold rows, which the sweep's one read of the index table's namespaces finds beside the
+ones with no `method` row (`build.sweep`): a build that
 checks no move takes a queued move to `ivf` for its own build and leaves the graph's
 rows behind ([rolling upgrades](rolling-upgrades.md), rule 912).
 

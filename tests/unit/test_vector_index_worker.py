@@ -35,7 +35,8 @@ sent again, a finished one ClickHouse no longer lists read as killed, a mutation
 ended between the build's reads sent again, an old graph served past an audit period
 from the build's start or by figures its parts left behind, and a ready index left
 without its stamp behind the fleet gate. Of the moves to a scan or to clusters: a
-move's graph dropped before its check passed, a move a graph turn wrote over turned off
+move's graph dropped before its check passed, or served after a process below the
+migration beat past its kept stamp, a move a graph turn wrote over turned off
 or taken by an `ivf` build, a memory namespace set to a scan left queued for a check
 no pass runs, and the rows of a graph an earlier release's `ivf` build left behind
 kept. Of the warm-ups: a graph whose warm-up read
@@ -106,7 +107,6 @@ COUNTS = {sql: key for key, sql in repo._COUNTS.items()}
 MATERIALIZE = staging.materialize_sql(DOCUMENT_INDEX)
 REPLACE = staging.replace_sql(DOCUMENT_INDEX)
 STAGED = staging.staged_sql(DOCUMENT_INDEX)
-INDEXED = staging.indexed_sql(DOCUMENT_INDEX)
 # The warm-up's statements as they read with no cluster set: each replica's part is a
 # subquery on the connected server.
 WARM = warm.WARM_SQL.replace("{replicas}", f"({repo.WARM_EACH})")
@@ -348,15 +348,20 @@ class _CH:
             return list(self.memory_states)
         if sql == S.build_state:
             return [self._shown(scope)] if scope in self.rows else []
-        if sql == repo.ORPHANS:
+        if sql == repo.INDEXED_NAMED:
             return [
-                {"org": o, "namespace": n}
+                {
+                    "org": o,
+                    "namespace": n,
+                    "named": int(bool(self.rows.get((o, n), {}).get("method"))),
+                }
                 for (o, n), keys in sorted(self.index.items())
-                if keys and not self.rows.get((o, n), {}).get("method")
+                if keys
             ]
-        if sql in (STAGED, INDEXED):
-            table = self.staging if sql == STAGED else self.index
-            return [{"org": o, "namespace": n} for (o, n), keys in sorted(table.items()) if keys]
+        if sql == STAGED:
+            return [
+                {"org": o, "namespace": n} for (o, n), keys in sorted(self.staging.items()) if keys
+            ]
         if sql == staging.STAGING_PARTS:
             assert p["table"] == DOCUMENT_INDEX.staging_name
             out = []
@@ -3323,7 +3328,7 @@ async def test_turning_off_drops_after_the_wait(ch: _CH) -> None:
     # Off is where it stays: the next pass reads the state and nothing else.
     held = len(ch.calls)
     await build.run_once()
-    assert _build_statements(ch, held) == [S.build_states, repo.ORPHANS, STAGED]
+    assert _build_statements(ch, held) == [S.build_states, repo.INDEXED_NAMED, STAGED]
 
 
 async def test_turning_off_waits_out_the_searches_whatever_a_write_may_take(
@@ -3436,16 +3441,21 @@ async def test_a_failed_move_turns_from_its_graph_an_audit_period_on_and_drops_i
     assert len(ch.builds) == held and _drops(ch) == 1
 
 
-@pytest.mark.parametrize("why", ["switched_off", "reset"])
+@pytest.mark.parametrize("why", ["switched_off", "reset", "beat"])
 async def test_a_move_turns_from_its_graph_at_once_where_no_search_may_read_it(
     ch: _CH, monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
-    """With every index switched off, or a reset newer than the graph's, the graph a
-    move keeps stops serving in the next pass; the move is still checked."""
+    """With every index switched off, a reset newer than the graph's, or a process below
+    the migration that beat after the graph's kept stamp, though before the move began,
+    the graph a move keeps stops serving in the next pass; the move is still checked."""
     ch.add(1)
     _moved(ch, vi.EXACT)
     if why == "reset":
         ch.reset(1)
+    elif why == "beat":
+        # The move kept a ready row vouched for 300 s ago; the process beat 120 s ago.
+        ch.times[SCOPE][vi.GRAPH_VERIFIED_AT] = 300_000
+        ch.below = (120_000, False)
     else:
         monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
 
@@ -3581,8 +3591,8 @@ async def test_the_sweep_drops_the_graph_rows_an_earlier_release_left_under_an_i
     the graph's rows in the index table. The hourly sweep drops them once the `ivf`
     build's row is old enough that no writer or search still reads the graph under the
     move's; a row written just now, or a move's, keeps them. A namespace whose index
-    holds no row costs no partition read: one read of the index table's namespaces
-    finds those that hold rows."""
+    holds no row costs no partition read: the sweep's one read of the index table's
+    namespaces, which finds the orphans, finds those that hold rows."""
     ch.add(1, 2)
     ch.ready()
     ch.method(vi.IVF)
@@ -3601,7 +3611,7 @@ async def test_the_sweep_drops_the_graph_rows_an_earlier_release_left_under_an_i
     held = len(ch.calls)
     assert await engine.sweep(build.DOCUMENTS, [ch.state()]) == 0
     assert [sql for _, sql, _, _ in ch.calls[held:] if "_partition_id" in sql] == []
-    assert len(ch.statements(INDEXED)) == 2
+    assert len(ch.statements(repo.INDEXED_NAMED)) == 4
 
 
 async def test_an_erased_writes_reset_rebuilds_an_index_turned_on_again_before_its_drop(
@@ -3659,8 +3669,8 @@ async def test_a_pass_with_no_indexed_namespace_is_the_state_read(ch: _CH) -> No
 
     for last_sweep, expected in (
         (now - 60, [S.build_states]),
-        (now - 3600, [S.build_states, repo.ORPHANS, STAGED]),
-        ("", [S.build_states, repo.ORPHANS, STAGED]),
+        (now - 3600, [S.build_states, repo.INDEXED_NAMED, STAGED]),
+        ("", [S.build_states, repo.INDEXED_NAMED, STAGED]),
     ):
         ch.calls.clear()
         ctx = pass_context.begin(build.WORKER, resume_cursor=str(last_sweep))
@@ -4164,7 +4174,7 @@ def test_the_state_read_computes_every_age_and_a_write_carries_the_times(
 
 
 @needs_clickhouse
-def test_the_orphans_are_the_namespaces_with_index_rows_and_no_method_row(
+def test_the_indexed_namespaces_say_whether_each_holds_a_method_row(
     tmp_path: Path,
 ) -> None:
     ch = _Local(tmp_path, "chunk_vector_state", "chunk_vectors")
@@ -4179,9 +4189,11 @@ def test_the_orphans_are_the_namespaces_with_index_rows_and_no_method_row(
     ch.run(_STATE_ROW, ns="off", slot="method", value="brute_force", detail="{}", ago=1)
     ch.run(_STATE_ROW, ns="orphan", slot="build", value="building", detail="{}", ago=1)
 
-    assert ch.run(repo.ORPHANS) == [
-        {"org": "o", "namespace": "orphan"},
-        {"org": "o2", "namespace": "indexed"},
+    assert ch.run(repo.INDEXED_NAMED) == [
+        {"org": "o", "namespace": "indexed", "named": True},
+        {"org": "o", "namespace": "off", "named": True},
+        {"org": "o", "namespace": "orphan", "named": False},
+        {"org": "o2", "namespace": "indexed", "named": False},
     ]
 
 
@@ -4216,7 +4228,7 @@ async def test_the_budget_at_zero_drops_a_ready_index_after_the_wait(
     held = len(ch.calls)
     await build.run_once()
     issued = [sql for _, sql, _, _ in ch.calls[held:]]
-    assert issued[:2] == [S.build_states, repo.ORPHANS] and _drops(ch) == 1
+    assert issued[:2] == [S.build_states, repo.INDEXED_NAMED] and _drops(ch) == 1
     assert not any("loom.instances" in sql or sql in (S.write_build, repo.FILL) for sql in issued)
 
 
@@ -4396,7 +4408,7 @@ async def test_a_sweep_deletes_a_build_row_with_no_method_inside_the_builds_jour
     state table. Fails when the delete runs outside the build's path: the sweep raises,
     and a server counts a governance bypass."""
     sent = RecordingCH()
-    sent.on("NOT IN (SELECT org, namespace FROM loom.", [])  # no orphan partitions
+    sent.on(f"FROM {plane.spec.index_table} GROUP BY", [])  # no index rows
     sent.on(f"FROM {plane.spec.staging_table} GROUP BY", [])  # no staging rows
     sent.on("system.mutations", [{"is_done": 1}])
     sent.install(monkeypatch)

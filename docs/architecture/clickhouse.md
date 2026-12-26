@@ -1652,12 +1652,12 @@ read the method as `hnsw` may still read the index. A move of a document namespa
 a scan or to clusters keeps the graph serving until its recall check passes, and its
 partitions are dropped only from that `ready` row
 ([moves](vector-index-methods.md#moves-to-a-scan-or-to-clusters)); the memory index
-checks no move. Once an hour it drops the partitions of every namespace that holds
-index rows and no `method` row, and deletes a `build` row that has no `method` row
+checks no move. Once an hour one read of the index table's namespaces finds those that
+hold index rows, each with whether it holds a `method` row. The pass drops the
+partitions of each that holds none, and deletes a `build` row that has no `method` row
 beside it: what a build left that wrote after an erasure deleted the namespace's state.
-It drops too the index partitions of every document namespace whose `build` row is an
-`ivf` build's own, 90 s old, and that one read of the index table's namespaces finds
-holding rows: no graph a search reads is there.
+It drops too the index partitions of every document namespace among them whose `build`
+row is an `ivf` build's own, 90 s old: no graph a search reads is there.
 
 **Turning the index off for the deployment.**
 `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES=0` is the switch, a live setting, and it turns

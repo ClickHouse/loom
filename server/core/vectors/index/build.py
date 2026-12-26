@@ -351,7 +351,7 @@ class IndexStore(Protocol):
         seconds: int,
     ) -> dict[str, float]: ...
 
-    async def orphans(self) -> list[tuple[str, str]]: ...
+    async def indexed(self) -> dict[tuple[str, str], bool]: ...
 
     async def staging_load_probe(
         self,
@@ -934,12 +934,18 @@ async def _keep_serving(turn: _Turn) -> str:
     """The turn of a move that keeps the graph it moves from serving (`_moving`): the
     graph is vouched for as a build's is (`_vouch`), for an audit period from the
     move's start. A graph of another reset, model or width, or one a process below the
-    migration beat past since the move began, turns its searches to the scan at once.
-    The plane's own pass checks the move (`Plane.after_pass`), and `end_move` drops the
-    graph once it passed."""
+    migration beat past since the move began or since a pass last vouched for it (the
+    kept stamp, as `IndexState.refusal` reads it, which may predate the move), turns its
+    searches to the scan at once. The plane's own pass checks the move
+    (`Plane.after_pass`), and `end_move` drops the graph once it passed."""
     state, env = turn.state, turn.env
-    started_ms = state.ages_ms.get(vi.STARTED_AT, 0)
-    if not state.names(model=env.model, width=env.width) or env.below_age_ms < started_ms:
+    verified_ms = state.ages_ms.get(vi.GRAPH_VERIFIED_AT)
+    beaten = (
+        verified_ms is None
+        or env.below_age_ms <= verified_ms
+        or env.below_age_ms < state.ages_ms.get(vi.STARTED_AT, 0)
+    )
+    if beaten or not state.names(model=env.model, width=env.width):
         await _unserve(turn, state.build)
     else:
         await _vouch(turn)
@@ -1906,14 +1912,17 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
     drop again the partitions of every namespace the build turned off: a process that
     had not read the setting may have written index rows since. On a plane whose pass
     checks moves, drop the index table's partitions of every namespace whose `build` row
-    is an `ivf` build's own (`_clustered`) and that holds index rows, which one read of
-    the table finds: the release before this one took a queued move to `ivf` for its own
-    build and left the graph's rows behind. How many namespaces it cleared."""
+    is an `ivf` build's own (`_clustered`) and that holds index rows: the release before
+    this one took a queued move to `ivf` for its own build and left the graph's rows
+    behind. One read of the index table finds the namespaces that hold rows, and whether
+    each holds a `method` row (`IndexStore.indexed`). How many namespaces it cleared."""
     moves = methods.moves_checked(graph_class(plane.spec.index_table), "")
     swept = 0
-    for org, namespace in await plane.store.orphans():
-        await _drop(plane, org, namespace)
-        swept += 1
+    indexed = await plane.store.indexed()
+    for (org, namespace), named in indexed.items():
+        if not named:
+            await _drop(plane, org, namespace)
+            swept += 1
     filling = {(s.org, s.namespace) for s in states if _fills_staging(s)}
     for org, namespace in await staging.staged(plane.spec):
         if (org, namespace) not in filling:
@@ -1928,14 +1937,10 @@ async def sweep(plane: Plane, states: Sequence[IndexState], *, disabled: bool = 
             swept += 1
         elif disabled and state.method == vi.HNSW and state.build == vi.OFF:
             await _drop(plane, state.org, state.namespace)
-    clustered = [(s.org, s.namespace) for s in states if moves and _clustered(s)]
-    if clustered:
-        # Nearly no clustered namespace holds index rows: one read finds those that do.
-        held = await staging.indexed(plane.spec)
-        for org, namespace in clustered:
-            if (org, namespace) in held:
-                await _drop_partitions(plane, org, namespace, plane.spec.index_table)
-                swept += 1
+    for state in states:
+        if moves and (state.org, state.namespace) in indexed and _clustered(state):
+            await _drop_partitions(plane, state.org, state.namespace, plane.spec.index_table)
+            swept += 1
     return swept
 
 

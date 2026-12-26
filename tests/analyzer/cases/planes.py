@@ -1116,7 +1116,6 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     await index_staging.materialize_state(DOCS, "0a1b", since="2026-01-01 00:00:00.000", ch=ch)
     await index_staging.replace(DOCS, "0a1b", ch=ch)
     await index_staging.staged(DOCS, ch=ch)
-    await index_staging.indexed(DOCS, ch=ch)
     await V.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
     own = ("doc://a", 0, 1)
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
@@ -1126,7 +1125,7 @@ async def _vector_index_build(ch: RecordingCH, c: dict[str, Any]) -> None:
     await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
     await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
     await V.staging_held_keys(ORG, NS, model="m", keys=[own, ("doc://b", 1, 2)], ch=ch)
-    await V.orphans(ch=ch)
+    await V.indexed(ch=ch)
     await instances.read_below_both(ch, 155, 444)
     await steps_ledgers.delete_index_build_row(ORG, NS, ch=ch)
 
@@ -1224,7 +1223,7 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
         ch=ch,
     )
     await V.graph_rows(ORG, NS, model="m", dim=8, ch=ch)
-    await V.orphans(ch=ch)
+    await V.indexed(ch=ch)
     await steps_ledgers.delete_index_build_row(ORG, NS, table="loom.memory_vector_state", ch=ch)
 
 

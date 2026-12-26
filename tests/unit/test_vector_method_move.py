@@ -6,7 +6,8 @@ A defect these fail on: a move called ready below the recall floor, or failed at
 check that reads the copy otherwise than a search of the target will (clusters of a
 generation no search routes by, another count of candidates, another multiplier, other
 probes, or codes where the scan reads full precision); a failure that is not counted,
-audited or named with what keeps serving; a check cut by the pass's
+audited or named with what keeps serving, or a passed one audited with a stored word
+in place of the method that served; a check cut by the pass's
 budget that samples again in its next pass, or reads again what it read; a write over
 a row a set or another pass wrote while the check read the copy; a row checked that is
 not a move still to check, or one left unchecked whose method row clears its override;
@@ -267,11 +268,18 @@ async def test_a_move_to_codes_first_serves_only_at_the_recall_floor(
     ]
 
 
-async def test_a_failed_move_from_the_scan_names_the_class_scan_as_serving(world: World) -> None:
+@pytest.mark.parametrize(
+    ("found", "outcome", "key"), [(5, vi.FAILED, "serving"), (10, vi.READY, "moved_from")]
+)
+async def test_a_move_from_the_scan_names_the_class_scan_in_its_audit(
+    world: World, found: int, outcome: str, key: str
+) -> None:
+    """Failed or passed, the audit of a move from the scan names the class's scan, as
+    the status does, never the stored word."""
     world.move("codes_first", serving=vi.BRUTE_FORCE)
-    world.found = 5
-    assert await _turn(world) == vi.FAILED
-    assert world.audits[-1][1]["serving"] == methods.class_scan("documents")
+    world.found = found
+    assert await _turn(world) == outcome
+    assert world.audits[-1][1][key] == methods.class_scan("documents")
 
 
 async def test_a_move_to_clusters_is_read_as_its_searches_will_read_it(

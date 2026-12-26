@@ -2,9 +2,8 @@
 the same for every plane: the table's active parts by partition, the mutation that builds
 a partition's graphs and its state since a read of ClickHouse's clock beside whether the
 partition's parts hold their graphs, the swap of a partition into the index table, and
-the namespaces that hold rows of the staging table or of the index table. The plane's
-store sends the ones that read its source table (`build.IndexStore`), and picks each
-one's table by `BuildReads`.
+the namespaces that hold staging rows. The plane's store sends the ones that read its
+source table (`build.IndexStore`), and picks each one's table by `BuildReads`.
 
 A partition id is checked to be hexadecimal before a mutation or a swap names it
 (`checked_ids`, the check the stores and the erasure step make too), and every table
@@ -84,19 +83,12 @@ def replace_sql(spec: IndexSpec) -> str:
 
 
 def staged_sql(spec: IndexSpec) -> str:
-    """The namespaces that hold a row of the spec's staging table (`_held_sql`)."""
-    return _held_sql(spec.staging_table)
-
-
-def indexed_sql(spec: IndexSpec) -> str:
-    """The namespaces that hold a row of the spec's index table (`_held_sql`)."""
-    return _held_sql(spec.index_table)
-
-
-def _held_sql(table: str) -> str:
-    """The namespaces that hold a row of `table`, the spec's staging or index table: a
-    scan of its `org` and `namespace` columns, the first two of its sort key."""
-    return f"SELECT org, namespace FROM {table} GROUP BY org, namespace ORDER BY org, namespace"
+    """The namespaces that hold a row of the spec's staging table: a scan of its `org` and
+    `namespace` columns, the first two of its sort key."""
+    return (
+        f"SELECT org, namespace FROM {spec.staging_table} GROUP BY org, namespace "
+        "ORDER BY org, namespace"
+    )
 
 
 class BuildReads(NamedTuple):
@@ -220,9 +212,3 @@ async def staged(spec: IndexSpec, *, ch: _CHClient | None = None) -> list[tuple[
     """Every (org, namespace) that holds a row of the spec's staging table."""
     rows = await (ch or _default_client()).query_all(staged_sql(spec))
     return [(str(r["org"]), str(r["namespace"])) for r in rows]
-
-
-async def indexed(spec: IndexSpec, *, ch: _CHClient | None = None) -> frozenset[tuple[str, str]]:
-    """Every (org, namespace) that holds a row of the spec's index table."""
-    rows = await (ch or _default_client()).query_all(indexed_sql(spec))
-    return frozenset((str(r["org"]), str(r["namespace"])) for r in rows)

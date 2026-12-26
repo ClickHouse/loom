@@ -1062,6 +1062,44 @@ async def test_clusters_that_follow_the_class_default_say_the_scope_is_scanned(
     assert scope.detail.startswith("Graph and cluster indexes are switched off")
 
 
+async def test_a_move_to_the_clusters_default_keeps_the_graph_serving_until_it_passes(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A cleared override while the documents default is `ivf` is a move to `ivf`: until
+    its check passes, the status names the graph it keeps serving and the move's phase,
+    never the scan a scope that follows the default reads once the move passed; a failed
+    one names its recall while the graph still serves."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+    moving = {
+        "method": vi.IVF,
+        vi.SERVING: vi.HNSW,
+        "reset": 7,
+        "model": MODEL,
+        "width": WIDTH,
+        vi.GRAPH: {"rows": 900, "estimate": 2560},
+    }
+    world.row.update(method=vi.DEFAULT, build=vi.QUEUED, build_detail=json.dumps(moving))
+    scope = _scope(await _status())
+    assert (scope.configured, scope.source, scope.serving, scope.phase, scope.reason) == (
+        "ivf",
+        "default",
+        "hnsw",
+        "queued",
+        "moving",
+    )
+
+    failed = {**moving, "recall": 0.81, "reason": vi.RECALL_CHECK_FAILED}
+    world.row.update(build=vi.FAILED, build_detail=json.dumps(failed))
+    scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason, scope.recall) == (
+        "hnsw",
+        "failed",
+        vi.RECALL_CHECK_FAILED,
+        0.81,
+    )
+    assert scope.detail == "The recall check measured 0.81 (needs 0.95); HNSW keeps serving."
+
+
 def _default_search() -> search.HybridSearchQuery:
     """The vector leg of a search that sets no field but its query."""
     return search.HybridSearchQuery(

@@ -13,9 +13,11 @@ table deduplicates identical inserted blocks), and a second reset must land.
 
 A write asks which of its namespaces take an index row, on every batch, so the answer
 is the org's state rows read once and kept `STATE_CACHE_SECONDS`, with the set of
-namespaces whose method is `hnsw` computed at that read. An org that has such a
-namespace also keeps the width the table's index is declared for: only vectors of that
-width get an index row. Fail closed: an org whose state cannot be read has no index,
+namespaces whose index takes rows computed at that read: those whose method is `hnsw`,
+and those whose `build` row keeps a graph serving, as a move to another method does
+until its check passes (`domain.indexed_namespaces`). An org that has such a namespace
+also keeps the width the table's index is declared for: only vectors of that width get
+an index row. Fail closed: an org whose state cannot be read has no index,
 so a writer writes no index row. The state is rows in ClickHouse; a process that loses
 its cache reads them again.
 
@@ -804,7 +806,7 @@ class _State:
     """What one read of an org's state holds."""
 
     rows: list[dict[str, Any]]
-    indexed: frozenset[str]  # the namespaces whose method is `hnsw`
+    indexed: frozenset[str]  # the namespaces whose index takes rows (`indexed_in`)
     width: int  # the declared index's vector width; 0 with no such namespace or index
 
     @functools.cached_property
@@ -853,7 +855,8 @@ class Verified(NamedTuple):
 
     def refusal(self, namespace: str, *, model: str, width: int) -> str:
         """Why a search of `model` at `width` may not read the index of a namespace
-        whose method is `hnsw` now; '' when it may (`IndexState.refusal`)."""
+        whose method is `hnsw` now, or whose move to another method keeps its graph
+        serving; '' when it may (`IndexState.refusal`)."""
         return self.states[namespace].refusal(
             model=model,
             width=width,
@@ -966,7 +969,8 @@ async def slot_vectors(spec: IndexSpec, org: str) -> dict[tuple[str, str], SlotV
 
 
 async def indexed_namespaces(spec: IndexSpec, org: str) -> frozenset[str]:
-    """The namespaces of `org` whose method is `hnsw`; none when the state is
+    """The namespaces of `org` whose index takes rows: method `hnsw`, or a `build` row
+    that keeps a graph serving (`domain.indexed_namespaces`); none when the state is
     unreadable or the index is turned off for the deployment."""
     if switched_off():
         return frozenset()
