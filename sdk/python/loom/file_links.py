@@ -85,14 +85,28 @@ _COMMON = frozenset(
 
 def _plain(text: str) -> str:
     # Arguments describe the call site. They cannot identify the other file.
-    text = text.replace("::", ".").replace("`", "")
-    return re.sub(r"(?<=\w)\s*\((?:[^()]|\([^()]*\))*\)", "", text)
+    depth = 0
+    words: list[str] = []
+    for char in text.replace("::", "."):
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            if not depth:
+                return ""
+            depth -= 1
+            if depth == 0:
+                words.append(" ")
+        elif depth:
+            if char in "\"'`":
+                return ""
+        elif char != "`":
+            words.append(char)
+    return "" if depth else " ".join("".join(words).split())
 
 
 def _terms(text: str) -> set[str]:
     # Names on one side cannot corroborate the other. Keep separate
     # mentions of the same words in the description.
-    text = _plain(text)
     actions: set[str] = set()
     # Strip a qualified name before a second mention can remove just its suffix.
     for name in sorted(_ordered_anchors(text), key=len, reverse=True):
@@ -166,10 +180,26 @@ _BACKWARD = re.compile(
 )
 
 
+_DIRECTION = re.compile(
+    r"\b(?:call(?:s|er|ee|ed|ing)?|invok(?:e[sd]?|ing)|invocations?|us(?:e[sd]?|ing)|"
+    r"extend(?:s|ed|ing)?|inherit(?:s|ed|ing)?|subclass(?:es)?|base (?:class|type))\b",
+    re.I,
+)
+
+
 def _roles(query: str, name: str) -> tuple[bool, bool]:
     # The order of the questions and the direction of the dependency can differ.
-    text = re.sub(r"(?<!\w)" + re.escape(name) + r"(?!\w)", "@", _plain(query.replace("@", " ")))
-    return bool(_FORWARD.search(text)), bool(_BACKWARD.search(text))
+    text = re.sub(r"(?<!\w)" + re.escape(name) + r"(?!\w)", "@", query.replace("@", " "))
+    clauses = _WHERE.split(text)
+    if len(clauses) == 3 and "@" in clauses[1] and "@" not in clauses[2]:
+        # In a follow-up question "it" can be either the caller or the callee.
+        follow = re.sub(r"\bit\b", "@", clauses[2], flags=re.I)
+        text = text.removesuffix(clauses[2]) + follow
+    forward, backward = bool(_FORWARD.search(text)), bool(_BACKWARD.search(text))
+    if not (forward or backward) and _DIRECTION.search(text):
+        # A request names a relationship whose direction we cannot establish.
+        return True, True
+    return forward, backward
 
 
 def _fits_sides(
@@ -192,6 +222,9 @@ def connected(
 ) -> tuple[str, ...]:
     """Require a named endpoint, independent support and one file pair."""
     if not links or len(anchors) > 3 or _OTHER_INTENT.search(query):
+        return ()
+    query = _plain(query)
+    if not query or _ordered_anchors(query) != anchors:
         return ()
     clauses = _WHERE.split(query)
     if len(clauses) > 3 or len(clauses) < 3 and not _MULTIPLE.search(query):
