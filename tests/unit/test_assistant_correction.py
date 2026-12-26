@@ -193,7 +193,9 @@ def test_a_failed_quote_gets_one_correction_turn_and_the_corrected_text_is_kept(
     voided, correction = model.requests[1][-2:]
     assert voided == {"role": "assistant", "content": BAD}
     assert correction["role"] == "user"
-    assert correction["content"] == corrections.message([(WRONG_QUOTE, "quote_not_found")], [])
+    assert correction["content"] == corrections.message(
+        [(WRONG_QUOTE, "quote_not_found")], [], reads=True
+    )
     cited = fenced_line("citation", WRONG_QUOTE, corrections.CITED_CHARS)
     assert f"- {cited}: {REASON_TEXT['quote_not_found']}" in correction["content"]
 
@@ -244,7 +246,9 @@ def test_a_correction_turn_asking_for_more_tool_calls_than_are_left_ends_on_the_
     answer, events, model = _answer(monkeypatch, [BAD, three], assistant_max_tool_calls=host + 2)
     # The message invited a read; the turn asked for three.
     assert len(model.requests) == 2
-    assert _correction(model) == corrections.message([(WRONG_QUOTE, "quote_not_found")], [])
+    assert _correction(model) == corrections.message(
+        [(WRONG_QUOTE, "quote_not_found")], [], reads=True
+    )
     _ended_on_the_first_text(answer, events, "cannot_finish")
     assert _model_reads(answer) == []
 
@@ -626,6 +630,7 @@ def test_the_correction_message_lists_at_most_its_items_each_on_one_line_and_fen
     text = corrections.message(
         [(long_marker, "not_read"), (statement, "not_read"), *failures],
         ["memory.frobnicate", "memory.defrobnicate"],
+        reads=True,
     )
     lines = text.splitlines()
     assert lines[0].startswith("Some citations or names in your answer could not be checked.")

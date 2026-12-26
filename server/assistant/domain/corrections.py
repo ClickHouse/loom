@@ -61,7 +61,7 @@ _NO_READ: Final = (
 
 
 def message(
-    failures: Sequence[tuple[str, Failure]], unknown_names: Sequence[str], *, reads: bool = True
+    failures: Sequence[tuple[str, Failure]], unknown_names: Sequence[str], *, reads: bool
 ) -> str:
     """The correction turn's message: the lead, which invites the model to read what it
     has not read yet when it `reads`, then one line per failed citation and per unknown

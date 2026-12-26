@@ -92,7 +92,8 @@ class Turn:
 
 
 class ScriptedModel:
-    """A `server.llm.agent.AgentModel` that plays its turns in order, one per request."""
+    """A `server.llm.agent.AgentModel` that plays its turns in order, one per request; a
+    request past its last turn fails the test."""
 
     def __init__(self, turns: Sequence[Turn | str]) -> None:
         self.turns = [Turn(text=t) if isinstance(t, str) else t for t in turns]
@@ -110,6 +111,10 @@ class ScriptedModel:
         del max_tokens
         self.requests.append(messages)
         self.offered.append([t["function"]["name"] for t in tools])
+        # Not an IndexError: the model turn reads that as a frame its route cannot read,
+        # which a correction turn survives, so an unplanned turn would pass unseen.
+        if len(self.requests) > len(self.turns):
+            raise AssertionError(f"no scripted turn {len(self.requests)}")
         step = self.turns[len(self.requests) - 1]
         if step.stall:
             await asyncio.sleep(step.stall)

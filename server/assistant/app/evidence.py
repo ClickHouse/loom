@@ -277,7 +277,7 @@ def match(
     receipts: Sequence[Receipt],
     *,
     require_quotes: bool,
-    folded: dict[int, str] | None = None,
+    folded: dict[tuple[bool, int], str] | None = None,
 ) -> Match:
     """What verifies `citation` among `receipts`, or the failure that leaves it unverified:
     a help citation by its page (`_help`), a statement by its own call (`_sql_match`), a
@@ -287,7 +287,8 @@ def match(
     (`quotes.quote_forms`), must be in the text of the item it is checked against (the
     rows a live call read), and the first item holding it is the one matched; with
     `require_quotes` a doc, memory or live citation without one fails. `folded` keeps each
-    item's folded text across the citations of one check."""
+    item's folded text across the citations of one check, by the item and whether it was
+    read as a live call, whose text holds its page reads too."""
     if citation.kind == "help":
         source = _help(citation, receipts)
         return Match(None, help=source) if source else Match("not_read")
@@ -296,17 +297,18 @@ def match(
         return Match(failure) if bound is None else Match(None, bound, bound.result)
     text_of: Callable[[Mapping[str, Any]], str] = read_text
     held: Iterator[tuple[Receipt, dict[str, Any]]]
-    if citation.kind == "live":
+    live = citation.kind == "live"
+    if live:
         hit, failure = _live_call(citation, receipts)
         if hit is None:
             return Match(failure)
         held, text_of = iter([hit]), _live_text(receipts)
     else:
-        found = ((r, node, ok) for r in receipts for node, ok in _candidates(citation, r))
-        named = next(found, None)
+        candidates = ((r, node, ok) for r in receipts for node, ok in _candidates(citation, r))
+        named = next(candidates, None)
         if named is None:
             return Match("not_read")
-        held = ((r, node) for r, node, ok in chain([named], found) if ok)
+        held = ((r, node) for r, node, ok in chain([named], candidates) if ok)
     first = next(held, None)
     if first is None:
         return Match("section_not_returned")
@@ -319,9 +321,10 @@ def match(
         return Match("quote_length")
     texts = {} if folded is None else folded
     for receipt, node in chain([first], held):
-        if id(node) not in texts:
-            texts[id(node)] = quotes.fold(text_of(node))
-        if any(form in texts[id(node)] for form in wanted):
+        key = (live, id(node))
+        if key not in texts:
+            texts[key] = quotes.fold(text_of(node))
+        if any(form in texts[key] for form in wanted):
             return Match(None, receipt, node)
     return Match("quote_not_found")
 
@@ -565,7 +568,7 @@ def _verified(
     QUOTE_MAX_CHARS, as its quote, never the provider's quote, which only has to fold to a
     part of them."""
     failed, quoted = _span_checks(spans, run_id)
-    folded: dict[int, str] = {}
+    folded: dict[tuple[bool, int], str] = {}
     out: list[tuple[AssistantCitation, Failure | None]] = []
     matched: list[Matched] = []
     for citation in parse(text):
