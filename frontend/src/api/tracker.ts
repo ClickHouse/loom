@@ -250,8 +250,8 @@ export async function setTrackerMapping(
 }
 
 /** Switch the store a registered tracker reads, or change its store spec: `store_spec` for
- *  Loom's store, and on a switch to its external database a `mapping` (omitted keeps the
- *  stored one). `allow_address_ids` accepts items whose ids follow their address. A dry run
+ *  Loom's store; a switch to its external database keeps the stored mapping.
+ *  `allow_address_ids` accepts items whose ids follow their address. A dry run
  *  checks and writes nothing. A server of a release before store switching names `store`
  *  in `ignored_args` and serves the call as a mapping change with no mapping, which a real
  *  switch stores: that answer is a refusal (`NotAppliedError`), never a switch. */

@@ -510,7 +510,7 @@ Change a registered tracker's mapping, or switch the store it reads.
 | --- | --- | --- | --- |
 | `org` | `str` | required | The org. |
 | `name` | `str` | required | The tracker's name. |
-| `mapping` | `dict[str, Any] \| None` | `None` | As tracker.source.add's `mapping`; on a switch to store external, omitted keeps the stored one. |
+| `mapping` | `dict[str, Any] \| None` | `None` | As tracker.source.add's `mapping`; on a switch to store external, omitted keeps the stored one; refused, `null` included, with store loom or a `store_spec`. |
 | `dry_run` | `bool` | `False` | Check and write nothing. |
 | `store` | `Literal['external', 'loom'] \| None` | `None` | Switch the tracker to this store; omitted keeps the store it reads. |
 | `store_spec` | `StoreSpec \| None` | `None` | For store loom, as tracker.source.add's `store_spec`; omitted keeps the stored one. |
