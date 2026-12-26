@@ -2608,7 +2608,7 @@ within an index worker's pass, and a command writes none.
 
 The classes `code`, `conversations`, `entities`, `tracker` and `other` each have one
 graph table, `<class>_hnsw`, its staging table `<class>_hnsw_staging` and a state table
-`<class>_vector_state`, created by migration 452 (`server/core/vectors/index/classes.py`).
+`<class>_vector_state`, created by migration 454 (`server/core/vectors/index/classes.py`).
 One graph table holds the copies of every base table of its class, and a class's worker
 `<class>_vector_index` builds them with the document index's build, state slots and
 checks (`server/memory/app/class_index_build.py`, `server/core/vectors/index/class_store.py`).
@@ -2716,8 +2716,8 @@ builds no graph. An agent's conversations scope takes a scan alone, since one bu
 fills every agent's partition of the namespace. The builds take build slots and count
 against the vector index memory budget beside the document and memory indexes, and a
 budget of `0` turns them off and drops every partition. No class build begins, and no
-set queues one, while a process below migration 452 is live
-([rolling upgrades rule 909](rolling-upgrades.md#the-rules)).
+set queues one, while a process below migration 454 is live
+([rolling upgrades rule 912](rolling-upgrades.md#the-rules)).
 
 ## Text indexes and lexical search
 

@@ -79,7 +79,7 @@ SHARED_GRAPH_CLASSES: Final[tuple[VectorClass, ...]] = (
 # one, while a process below it is live (`IndexSpec.migration`), since such a process
 # writes base rows without their index rows. tests/unit/test_class_index_keys.py ties it
 # to the file.
-CLASS_INDEX_MIGRATION: Final = 452
+CLASS_INDEX_MIGRATION: Final = 454
 
 
 def _class_index(cls: VectorClass) -> IndexSpec:

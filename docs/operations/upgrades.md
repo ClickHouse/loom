@@ -405,12 +405,12 @@ makes the choice the admin's
 
 ## Class graph indexes
 
-Migration 452 creates a graph table, a staging table and a state table for each of the
+Migration 454 creates a graph table, a staging table and a state table for each of the
 vector classes `code`, `conversations`, `entities`, `tracker` and `other`
 ([the class graph tables](../architecture/clickhouse.md#the-class-graph-tables)). They
 start empty, and every search of those classes reads the scan it read before. No
-class build begins while a process below migration 452 is live
-([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 909).
+class build begins while a process below migration 454 is live
+([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 912).
 
 A namespace admin moves a namespace's class to a graph with `knowledge.vector_search_set`,
 as for documents, here the code class of the namespace that indexes the branch `main` of
@@ -428,7 +428,7 @@ namespace back to the scan, and the build then drops its partitions. A conversat
 graph holds a partition for each agent and serves the reads of one agent; a read across
 agents scans, and an agent's scope takes a scan alone.
 
-A build below migration 452 kept these classes' `method` and `build` rows in
+A build below migration 454 kept these classes' `method` and `build` rows in
 `loom.chunk_vector_state`, under `method/<class>/<scope>` and `build/<class>/<scope>`,
 and no step copies them into the class state tables. A scan override set there is not
 read once the upgrade is done: the scope reads its class default until an admin sets it

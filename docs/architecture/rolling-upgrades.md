@@ -22267,8 +22267,8 @@ in ClickHouse as before.
      checks N's sweep and `tests/unit/test_vector_methods.py` its reading of N-1's row;
      the mixed-version gate does not check this rule.
 
-909. **The vector classes code, conversations, entities, tracker and other take a graph
-     index** (`452_class_index_tables.sql`: `loom.<class>_hnsw`,
+912. **The vector classes code, conversations, entities, tracker and other take a graph
+     index** (`454_class_index_tables.sql`: `loom.<class>_hnsw`,
      `loom.<class>_hnsw_staging` and `loom.<class>_vector_state` for each;
      `classes.CLASS_INDEX_MIGRATION`, every class's `IndexSpec.migration` and
      `staging_migration`): N's workers `<class>_vector_index` build a namespace's graph
@@ -22277,7 +22277,7 @@ in ClickHouse as before.
      a width, N's searches read a ready graph's candidates, and N's erasure drops the
      tables' partitions. N-1 knows none of the tables: its writers send no index row,
      its searches scan every class, and its erasure drops none of them. So N begins no
-     class build while `loom.instances` holds a live process below migration 452, as
+     class build while `loom.instances` holds a live process below migration 454, as
      rule 886 says of the staging tables: until then no `build` row names a model, no
      writer sends an index row and every search of the classes scans, and
      `knowledge.vector_search_set` refuses to queue a class graph (`rollout_incomplete`).
