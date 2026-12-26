@@ -908,38 +908,23 @@ def definition_digest(tool: ToolDefinition) -> str:
 _NO_VALUE = object()
 
 
-def fill(
-    template: Any,
-    values: abc.Mapping[str, Any],
-    marker: str = PLACEHOLDER,
-    *,
-    keep_empty: bool = False,
-) -> Any:
+def fill(template: Any, values: abc.Mapping[str, Any], marker: str = PLACEHOLDER) -> Any:
     """The template with each placeholder, `{marker: name}`, replaced by its value. A
-    placeholder whose value is absent or None drops its key, or its place in a list, and
-    so does one whose value is "" unless `keep_empty`."""
+    placeholder whose value is absent or None drops its key, or its place in a list. A
+    sync call's placeholder drops one whose value is "" too; a live operation's `$param`
+    puts any other value in as it is, 0, false and "" included, so the upstream never
+    applies its own default in place of one the caller sent."""
     if isinstance(template, dict):
         if marker in template:
             value = values.get(template[marker])
-            dropped = value is None or (value == "" and not keep_empty)
+            dropped = value is None or (value == "" and marker != PARAM)
             return _NO_VALUE if dropped else value
-        filled = {
-            key: fill(value, values, marker, keep_empty=keep_empty)
-            for key, value in template.items()
-        }
+        filled = {key: fill(value, values, marker) for key, value in template.items()}
         return {key: value for key, value in filled.items() if value is not _NO_VALUE}
     if isinstance(template, list):
         return [
             value
-            for value in (fill(item, values, marker, keep_empty=keep_empty) for item in template)
+            for value in (fill(item, values, marker) for item in template)
             if value is not _NO_VALUE
         ]
     return template
-
-
-def fill_typed(template: Any, values: abc.Mapping[str, Any]) -> Any:
-    """A live operation's template with each `{"$param": name}` replaced by its typed
-    value. A parameter that is absent or None drops its key, or its place in a list;
-    any other value, 0, false and "" included, goes in as it is, so the upstream never
-    applies its own default in place of one the caller sent."""
-    return fill(template, values, PARAM, keep_empty=True)

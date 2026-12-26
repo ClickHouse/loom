@@ -647,8 +647,10 @@ answer is `denied`.
 
 A reply the worker answered with `200` holds one `status`, which the channel accepts
 only whole: a reason that does not fit the status, a parameter outside `param_invalid`,
-a wait outside `rate_limited`, rows outside `ok`, a row whose cells do not match the
-columns, a key it does not know or another request's id is `denied`.
+a wait outside `rate_limited`, rows outside `ok`, a row with another number of cells than
+columns, a cell that is neither null nor of its column's JSON type (a `datetime` or
+`json` cell is a string, and a boolean is no number), a key it does not know or another
+request's id is `denied`.
 
 | Status         | Reason            | Meaning                                                                                                                                                                  |
 | -------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

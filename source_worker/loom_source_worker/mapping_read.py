@@ -1,7 +1,8 @@
 """How the mapped reader reads a result through a mapping: its paths, its dates, the
 revision that carries a listed link, the answers its matchers and error states name,
-and which transport runs a mapping. The request an HTTP call sends, and the bound and
-the value of an answer, are the same for a live operation of a live profile.
+and which transport runs a mapping. The request an HTTP call sends, and the content,
+the bound and the value of an answer, are the same for a live operation of a live
+profile.
 
 A path is a version 1 list of object keys or a version 2 JSON path (`jsonpath`). A key
 list keeps the reader's rules of version 1. A JSON path reaches nothing through an
@@ -25,8 +26,9 @@ import httpx
 from . import jsonpath
 from ._syntax import canonical, folded_revision, utf8_size
 from .jsonpath import Star
-from .mapping import PLACEHOLDER, DateFormat, HttpCall, Mapping, Matcher, PathSpec
+from .mapping import PARAM, PLACEHOLDER, DateFormat, HttpCall, Mapping, Matcher, PathSpec
 from .sync_types import ReaderCode, ReaderError, ToolResult
+from .upstream_http import Answer, charset
 
 EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
 # The `Accept` header of an HTTP call, by the result it reads.
@@ -253,16 +255,11 @@ def placeholder_text(value: Any) -> str:
     raise ReaderError("protocol")
 
 
-def request_target(
-    call: HttpCall,
-    values: abc.Mapping[str, Any],
-    marker: str = PLACEHOLDER,
-    *,
-    keep_empty: bool = False,
-) -> str:
+def request_target(call: HttpCall, values: abc.Mapping[str, Any], marker: str = PLACEHOLDER) -> str:
     """The path and query of `call` with its placeholders, `{marker: name}`, filled:
     each path part one encoded segment. A path part with no value refuses; a query key
-    with none is left out, and so is one whose value is "" unless `keep_empty`."""
+    with none is left out, and so is one whose value is "" but for a live operation's
+    `$param` (`mapping.fill`)."""
     parts: list[str] = []
     for part in call.path:
         value = part if isinstance(part, str) else values.get(part.get(marker, ""))
@@ -272,7 +269,7 @@ def request_target(
     query = []
     for key, part in call.query.items():
         value = part if isinstance(part, str) else values.get(part.get(marker, ""))
-        if value is not None and (keep_empty or value != ""):
+        if value is not None and (value != "" or marker == PARAM):
             query.append((key, placeholder_text(value)))
     path = "/" + "/".join(parts)
     return f"{path}?{urlencode(query, quote_via=quote)}" if query else path
@@ -298,6 +295,21 @@ def sized(result: ToolResult, most: int) -> ToolResult:
     if total > most:
         raise ReaderError("too_large")
     return result
+
+
+def answer_content(answer: Answer, result: Literal["json", "text"]) -> tuple[Any, str]:
+    """A successful HTTP answer's structured content and its one text, as `result_value`
+    reads them: for a `json` call the body parsed as JSON, None for a body that is no
+    JSON, and the body as UTF-8; for a `text` call no structured content and the body in
+    the character set it declares (`upstream_http.charset`, which refuses one it does
+    not decode). Bytes that do not decode are replaced."""
+    if result == "text":
+        return None, answer.body.decode(charset(answer.headers), "replace")
+    try:
+        structured = json.loads(answer.body)
+    except (ValueError, RecursionError):
+        structured = None
+    return structured, answer.body.decode("utf-8", "replace")
 
 
 def result_value(structured: Any, texts: Sequence[str], mode: str) -> Any:

@@ -935,15 +935,15 @@ A body with another digest or of another shape answers `400 invalid` and reads n
   `parameter` null. Nothing is sent. Each path parameter is one percent-encoded
   segment.
 - `rate_limited`: the upstream asked for a wait, in `retry_after_s` when it named one.
-- `unavailable` with `upstream_error`: the upstream failed or redirected.
+- `unavailable` with `upstream_error`: the upstream failed or redirected, or answered
+  what the operation cannot read. A `text` answer is read in the character set its
+  `Content-Type` declares, as a read mapping reads it.
 
 `rate` holds the upstream answer's rate-limit headers by the budget's allow-list; a
 tool call's answer carries none. The worker keeps, indexes and logs none of the
-parameters, rows or credential.
-
-- Proxy: the bundled `proxy.conf` has an exact location for the route, as for the
-  watch route: a content length is required and a body of at most 524,288 bytes
-  passes.
+parameters, rows or credential. The bundled `proxy.conf` has an exact location for the
+route, as for the watch route: a content length is required and a body of at most
+524,288 bytes passes.
 
 ## Enrollment
 

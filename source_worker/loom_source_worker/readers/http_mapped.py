@@ -20,7 +20,6 @@ answer. A `request_header` asks every request for that version.
 
 from __future__ import annotations
 
-import json
 import re
 from collections import abc
 from typing import Any, Final
@@ -28,9 +27,9 @@ from typing import Any, Final
 import httpx
 
 from ..mapping import PLACEHOLDER, Call, HttpCall, Mapping, fill
-from ..mapping_read import found, request_headers, request_target, transport
+from ..mapping_read import answer_content, found, request_headers, request_target, transport
 from ..sync_types import ReaderError
-from ..upstream_http import Answer, PinnedOrigin, Spacing, Token, charset, classify
+from ..upstream_http import Answer, PinnedOrigin, Spacing, Token, classify
 from .mapped import MappedSite, Reply, check_version
 
 # One `<target>; parameters` entry of a `Link` header, and its relation types.
@@ -134,19 +133,15 @@ class HttpBinder:
             every_status=True,
         )
         refusal = classify(answer)
-        structured = None
-        text = answer.body.decode("utf-8", "replace")
-        if refusal is None and call.result == "json":
+        structured, text = None, ""
+        if refusal is None:
             try:
-                structured = json.loads(answer.body)
-            except (ValueError, RecursionError):
-                structured = None
-        elif refusal is None:
-            # A text result is read in the character set its answer declares.
-            try:
-                text = answer.body.decode(charset(answer.headers), "replace")
+                structured, text = answer_content(answer, call.result)
             except ReaderError as e:
                 refusal = e
+        if refusal is not None:
+            # The error states read an answer that holds no value as UTF-8.
+            text = answer.body.decode("utf-8", "replace")
         self._check_version(call, answer, structured)
         return Reply(
             structured,

@@ -33,8 +33,9 @@ mapping and no tool channel.
   through a mapping: its paths, its dates (`date_of`), the revision that carries a link
   (`effective_revision`), the one transport of a mapping's calls (`transport`) and the
   error state an answer matches (`error_state`). The request an HTTP call sends
-  (`request_target`, `request_headers`), a tool result's bound (`sized`) and an answer's
-  value (`result_value`) are shared with the live operations of the source worker.
+  (`request_target`, `request_headers`), what an HTTP answer holds (`answer_content`), a
+  tool result's bound (`sized`) and an answer's value (`result_value`) are shared with
+  the live operations of the source worker.
 - `source_worker/loom_source_worker/link_pattern.py` (`check`, `link_id`): the
   `link_pattern` template ([ids, links and moves](#ids-links-and-moves)).
 - `source_worker/loom_source_worker/readers/mapped.py` (`MappedReader`, `Binder`):
@@ -310,8 +311,9 @@ qualify it exits 2 and prints why:
 
 `--live` takes no mapping, since a mapping qualifies live on its host's turn. The golden
 run of a live operation fills its parameters into the call's `{"$param": name}`
-placeholders, and calls the tool only while the upstream advertises it read-only under
-the definition the operation pins: otherwise the `live_ops` word fails
+placeholders as the live route does, `0`, `false` and `""` included, leaving out only an
+absent or null one. It calls the tool only while the upstream advertises it read-only
+under the definition the operation pins: otherwise the `live_ops` word fails
 `reader:mapping_changed`. The result is read as `result` says, at `result_path` when the
 operation names one (a `text` result names none), under the mapping's `limits` and
 `denied`, and `result_schema` checks it. In a turn's live stage each run is a step of
