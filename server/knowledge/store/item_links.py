@@ -426,8 +426,8 @@ async def owned_end_rows(
     """The live `item_link_ends` rows of `relation` whose `direction` end is one of `ends`
     and whose asserter the class `prefixes` owns, in `namespace`, at their stored
     authority (`authority` '' for either), `limit` at most: one read per form field's
-    worth of ends, `limit` in all, on every replica's writes, since the writer diffs its
-    next write against them."""
+    worth of ends, `limit` in all, whatever their labels and on every replica's writes,
+    since the writer diffs its next write against them."""
     client = ch or _default_client()
     rows: list[dict[str, Any]] = []
     with sequential_reads():
