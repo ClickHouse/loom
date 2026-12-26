@@ -16416,7 +16416,10 @@ in ClickHouse as before.
        protects the decision until N projects it again.
      - A commit N-1 serves reads no `memory_protection`: it stores an agent's change of a
        protected memory. A build that enforces the rule and does not skip refuses a whole
-       bulk call because of one protected row.
+       bulk call because of one protected row. One that enforces it and gives a derived
+       shadow rules of its own judges no labelled write by the target's rules: until every
+       replica runs N, such a replica stores one that N refuses. N's commits then hold the
+       memory under both names, and take the fence of a shadow's key that N-1 takes.
      - `changed_at`, `deps_changed`, `deps_more` and `deps_checked_commit` of
        `loom.memory_code_links`: N-1's rewrite of a link resets all four. N reads the time
        of a mark without one as the link's last check, and an empty `deps_checked_commit`
@@ -20592,12 +20595,15 @@ in ClickHouse as before.
      `backfill_days` and the upload's `moved_from` are additive. A worker that does not
      know the floor fetches every item and the put keeps it out; it sends no
      `moved_from` either, so it reports gone the listed copy of a document it finds
-     moved before the window, whose upload answers `unchanged`. N-1 keeps nothing out by
-     a window, names `moved_from` in a put's `ignored_args` and ignores it in a
-     `put_batch` entry. An N-1 write of the source's controls row (its secret policy)
-     writes no `backfill_days` and so clears the window; none happens once the gate
-     passes. Rolled back to N-1 with retention set on such a source, N-1's put of it
-     fails on the unreadable controls and stores nothing, and N-1 refuses
+     moved before the window, whose upload answers `unchanged`. That copy is removed,
+     and the window keeps the document out from then on, so the source workers are
+     upgraded before a window is set on a source whose reader follows moves
+     ([upgrades](../operations/upgrades.md#a-first-run-window-on-a-workers-source)). N-1
+     keeps nothing out by a window, names `moved_from` in a put's `ignored_args` and
+     ignores it in a `put_batch` entry. An N-1 write of the source's controls row (its
+     secret policy) writes no `backfill_days` and so clears the window; none happens
+     once the gate passes. Rolled back to N-1 with retention set on such a source, N-1's
+     put of it fails on the unreadable controls and stores nothing, and N-1 refuses
      `set_retention` on it (`not_governable`), so a namespace admin turns the retention
      off on N before the rollback; a window alone is ignored.
      `tests/unit/test_source_set_retention.py` checks the gate, and the mixed-version
@@ -21718,6 +21724,45 @@ in ClickHouse as before.
      rollback needs no step. `tests/unit/test_keep_out_remove_address.py` and
      `tests/unit/test_sdk_suppressions_remove.py` check N's side, and the mixed-version
      gate checks the refusal (`one_document_remove_on_the_base`).
+
+892. **`audit.reads` filters by run** (no migration, nothing stored): N's `audit.reads`
+     takes `run` and lists only the receipts of that run. The field is not `run_id`, the
+     identity key every SDK call carries, which N would read as a filter and N-1 would
+     drop without naming it. N-1 names `run` in `ignored_args` and lists the receipts of
+     every run, so a page an N-1 replica answers is not filtered; a client that filters
+     during a rollout reads `ignored_args` on each answer. A continuation's filters digest
+     holds `run` only when the request sets it, so the `next` cursor of a request without
+     it pages across both builds. The cursor N issues for a request with it is refused as
+     not issued by N-1, which digests the request without the field; the `next` call N-1
+     issues for such a request carries no `run`, since N-1 dropped it. The Audit log's
+     Reads tab sends `run` only while its Run filter is set. A rollback needs no step.
+     `tests/unit/test_audit_reads.py` checks N's side; the mixed-version gate does not
+     check this rule.
+
+893. **A `grants.create` row leaves out every argument its input does not declare** (no
+     migration, no statement; the stored form is the `args` map of a `grants.create` row
+     of `loom.agent_events`, its `_sha256`): N marks `preview_sha256` `LEDGER_HIDDEN`, as
+     rule 712 marks its fields, so N builds the map of a `grants.create` call and its
+     digest without every argument the input does not declare, except a key the
+     transports read and the mark of a restricted namespace (`event_args.read_args`); the
+     row of a `policy.check` call reads the `grants.create` call it judges the same way.
+     N-1 keeps them. Both builds leave `preview_sha256` itself out, as an argument named
+     for a SHA-256. The hash is an unkeyed SHA-256 over the collection's live grants, its
+     label settings and the removal entries the grant lapses, which the dry run's
+     `grants.public_preview` row and the call's audit row hold only keyed
+     (`public_previews.keyed`); sent under another name, such as `previewSha256`, which
+     the call refuses 422, it lands in N-1's digest, against which a reader tests a
+     guessed preview. For a call that sends only declared arguments both builds store the
+     same map and digest. Each build writes its own rows and no build rewrites one, so a
+     row N-1 wrote keeps its digest for the window of rule 712. One reader compares these
+     digests: a history rule whose leaf names `_sha256` in `args_equal`, on the gate and
+     in `policy.check`. On N two `grants.create` calls that differ only in undeclared
+     arguments are one call to such a leaf; for a call that sends an undeclared argument,
+     such a leaf matches only the rows of the build that judges the call, until every
+     replica runs N and the leaf's window has passed. Rolled back, N-1 reads the rows N
+     wrote for such a call as rows of another call, and keeps the undeclared arguments in
+     the rows it writes. `tests/unit/test_ledger_keyed_args.py` checks N's side; the
+     mixed-version gate does not check this rule.
 
 ## What checks them
 

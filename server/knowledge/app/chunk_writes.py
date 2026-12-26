@@ -189,11 +189,13 @@ async def copy_revision(
     to_version: int,
     to_revision: int,
     flags: chunks_repo.ChunkFlags | None = None,
+    labels: tuple[int, Sequence[str]] | None = None,
 ) -> bool:
     """A move's copy of a document's chunks into `to_namespace`, or a revision's chunks
-    re-flagged with `flags` (`chunks.copy_revision`): its copy rows first, then its
-    index rows when that namespace's method is `hnsw`, then the chunks, without their
-    vectors once the fleet stores none (`vectors_dropped`). Whether every chunk landed."""
+    re-flagged with `flags` or relabelled with `labels` (`chunks.copy_revision`): its copy
+    rows first, then its index rows when that namespace's method is `hnsw`, then the
+    chunks, without their vectors once the fleet stores none (`vectors_dropped`). Whether
+    every chunk landed."""
     stamp = await _target_stamp(org, to_namespace)
     if vector_copy.holds(to_namespace):
         async with _copy_write([to_namespace]):
@@ -207,6 +209,7 @@ async def copy_revision(
                 to_version=to_version,
                 stamp=stamp,
                 flags=flags,
+                labels=labels,
             )
     width = await _width_of_index(org, to_namespace)
     if width:
@@ -239,6 +242,7 @@ async def copy_revision(
         to_revision=to_revision,
         stamp=stamp,
         flags=flags,
+        labels=labels,
         drop_vector=await _drops(to_namespace),
     )
 

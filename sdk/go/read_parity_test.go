@@ -88,6 +88,9 @@ var parityCalls = map[string]parityCall{
 	"erasure.status": typedCall(func(ctx context.Context, c *Client, in ErasureStatusInput) (*ErasureStatusOutput, error) {
 		return c.Erasure.Status(ctx, in.ErasureID, WithInput(in))
 	}),
+	"governance.labelled_list": typedCall(func(ctx context.Context, c *Client, in GovernanceLabelledListInput) (*GovernanceLabelledListOutput, error) {
+		return c.Governance.LabelledList(ctx, in.View, WithInput(in))
+	}),
 	"identity.members_in": typedCall(func(ctx context.Context, c *Client, in IdentityMembersInInput) (*IdentityMembersInOutput, error) {
 		return c.Identity.MembersIn(ctx, in)
 	}),

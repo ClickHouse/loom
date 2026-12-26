@@ -583,6 +583,7 @@
  "dashboard_redirect_url": "",
  "decision_cascade_behind_interval_seconds": 30,
  "decision_cascade_enabled": true,
+ "declassify_rows_max": 100,
  "default_daily_cost_cap_usd": 1.0,
  "default_daily_user_cost_cap_usd": 0.0,
  "default_namespace": "local",

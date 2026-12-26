@@ -68,12 +68,12 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import httpx
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from bench._gate import DEFAULT_FAILURE_LIMIT, measurement_fields
+from bench._gate import DEFAULT_FAILURE_LIMIT, GoldProvenance, measurement_fields
 from bench._http import apost_json
 from bench.bench_namespaces import (
     erase_on_exit,
@@ -116,6 +116,9 @@ _DEFAULT_READER = os.environ.get("BENCH_READER_MODEL") or "gpt-4o-mini"
 _PINNED_JUDGE = "gpt-4o-2024-08-06"
 _DEFAULT_JUDGE = os.environ.get("BENCH_JUDGE_MODEL") or _PINNED_JUDGE
 _JUDGE_ATTEMPTS = 4  # per judge request, with backoff between them
+# BEAM's probing questions and rubrics were generated with a model and validated by people
+# (docs/benchmarks/methodology.md, Ground truth).
+GOLD: Final[GoldProvenance] = "person_verified"
 
 # BEAM's generator stamps every user turn with its plan coordinates.
 _MARKER_RE = re.compile(r"\s*->->\s*[\d,\s]+$")

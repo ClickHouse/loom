@@ -123,6 +123,7 @@ from server.memory.domain.provenance import chunk_class, fenced_class
 from server.memory.domain.record_kinds import KINDS
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.resolved_head import assert_head_at
+from server.memory.domain.review_policy import holds_fact
 from server.memory.domain.search_types import NotesRead
 from server.memory.domain.served import served_totals
 from server.memory.domain.temporal_sql import SERVED_STATUSES
@@ -1156,6 +1157,7 @@ async def _handle_memory_get(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
+        label=await labels.view_of(input.org, row),
         **served,
     )
     set_states([out], states)
@@ -1396,12 +1398,14 @@ async def handle_memory_delete(
         assert_head_at(existing, expected_version)
     _lock.assert_unlocked(existing, "delete", op="memory.delete")
     assert_own_row(existing, op="memory.delete")
-    # Before the removal's record: replayed, it would delete a row this call may not.
-    await protection_gate.refuse_early([existing], "delete")
+    # Before the removal's record: replayed, it would delete a row this call may not. A
+    # version the caller is not served stays, unnamed.
+    others = list(pair.others(existing.namespace))
+    await protection_gate.refuse_early([existing, *pair.admitted(others)], "delete")
+    others = await protection_gate.left_to(others, "delete")
     # The version is drawn here, right before the insert: the vector retire skips rows at
     # or above it, so the later it is drawn the fewer late vector writes it leaves live.
     version = version_over(existing)
-    others = pair.others(existing.namespace)
     async with _removal("memory.delete", existing, {"ids": _ids([existing, *others])}):
         await _write_tombstone_row(existing, version=version, refuse_value=True)
         try:
@@ -1416,7 +1420,7 @@ async def handle_memory_delete(
             # the event is recorded whatever fails while retiring what was derived from it.
             if await webhooks.announce([("memory.tombstoned", memory_change(existing, version))]):
                 note_webhook_shape()
-        tombstoned, downgraded = await _retire_other_names(existing, pair)
+        tombstoned, downgraded = await _retire_other_names(existing, others, pair)
     return MemoryDeleteOutput(
         tombstoned=True,
         version=version,
@@ -1425,11 +1429,12 @@ async def handle_memory_delete(
     )
 
 
-async def _retire_other_names(existing: Any, pair: Pair[Any]) -> tuple[int, int]:
-    """Tombstone the key's versions under the other name than the deleted `existing`, then
-    judge the summaries that cite the key; a failure raises only when a version the caller
-    is served stays."""
-    others = pair.others(existing.namespace)
+async def _retire_other_names(
+    existing: Any, others: Sequence[Any], pair: Pair[Any]
+) -> tuple[int, int]:
+    """Tombstone `others`, the versions of the key's `pair` under the other name than the
+    deleted `existing` that go with it, then judge the summaries that cite the key; a
+    failure raises only when a version the caller is served stays."""
     left: Exception | None = None
     try:
         await tombstone_unannounced(
@@ -1463,8 +1468,11 @@ async def _delete_unserved(rows: Sequence[Any], asked: Any) -> None:
     be written nothing is removed, and when a write of the removal fails what it did not
     remove stays: either way the answer is still the missing key's (an error would tell
     the caller the key holds a version), and what stays goes with the next delete or keyed
-    write."""
+    write. A version only a person may delete stays the same way, and no record names it."""
     try:
+        rows = await protection_gate.left_to(rows, "delete")
+        if not rows:
+            return
         async with _removal("memory.delete", asked, {"ids": _ids(rows)}):
             gone = await tombstone_unannounced(rows, trace=DELETED_LABEL_TRACE, op="memory.delete")
             if not gone:
@@ -2581,7 +2589,9 @@ async def handle_memory_touch(
     if expected_version is not None and input.memory_keys:
         raise ValueError("`expected_version` names the head of one `memory_key`")
     if input.memory_keys:
-        return await protection_gate.rejudged(functools.partial(_touch, input, failed=failed))
+        return await protection_gate.rejudged_apart(
+            lambda held: _touch(input, failed=failed, held=held), "expire"
+        )
     return await _touch(input, expected_version=expected_version, failed=failed)
 
 
@@ -2590,8 +2600,9 @@ async def _touch(
     *,
     expected_version: int | None = None,
     failed: FailedMirrors | None = None,
+    held: Callable[[Any], bool] | None = None,
 ) -> MemoryTouchOutput:
-    """One pass of `handle_memory_touch`."""
+    """One pass of `handle_memory_touch`, which leaves a served head `held` is true for."""
     import server.memory.store as memory_repo
 
     own = failed is None
@@ -2641,7 +2652,8 @@ async def _touch(
     if not input.clear_expiry:
         new_expires_at = datetime.now(UTC) + timedelta(seconds=input.ttl_seconds or 0)
     naive_expiry = new_expires_at.replace(tzinfo=None) if new_expires_at else None
-    touch_rows, touched, versions = _touch_rows(input, wanted, by_key, new_expires_at, leaves)
+    free = {k: r for k, r in by_key.items() if held is None or not (holds_fact(r) and held(r))}
+    touch_rows, touched, versions = _touch_rows(input, wanted, free, new_expires_at, leaves)
     if touch_rows:
 
         def revived() -> None:
@@ -2987,6 +2999,7 @@ async def handle_memory_get_by_id(
         upstream_changes_more=upstream_read.more,
         names_replaced=list(replaced.marks),
         names_replaced_more=replaced.more,
+        label=await labels.view_of(input.org, row),
     )
     apply_row_trust(out, trust, upstream_state=upstream_read.state)
     if to_reader:

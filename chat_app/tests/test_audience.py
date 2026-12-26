@@ -11,10 +11,11 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+import loom
 import pytest
 from conftest import Backend, Clock
 from fake_loom import FakeLoom
-from loom_chat_app import audience
+from loom_chat_app import audience, inventory
 from loom_chat_app.adapters.base import (
     ConversationInfo,
     ConversationKind,
@@ -222,6 +223,11 @@ def test_the_withheld_note_is_due_when_the_audience_left_out_what_the_asker_may_
 def test_a_direct_conversation_never_gets_the_withheld_note() -> None:
     direct = Resolution(None, "thread", False, "direct")
     assert not audience.withheld_note_due(answer(coverage={"withheld": {"audience": 2}}), direct)
+
+
+def test_the_withheld_note_says_what_the_sdk_tells_the_asker() -> None:
+    (node,) = inventory.load()["withheld_for_audience"].template
+    assert node == {"text": loom.WITHHELD_FOR_AUDIENCE}
 
 
 @pytest.fixture

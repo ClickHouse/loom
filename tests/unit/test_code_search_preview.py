@@ -162,6 +162,9 @@ def test_preview_is_listed_for_agent_code_search():
 
     for profile in ("standard", "compact", "plugin"):
         operation = listed_tools("coding", profile, code=True)["loom_code_search"]
+        assert "file names only" in operation["description"]
+        assert "paths" in operation["description"]
+        assert "matching lines" in operation["description"]
         field = operation["inputSchema"]["properties"]["bodies"]
         assert "paths" in field["description"] and "paths" in str(field)
         assert "preview" in field["description"] and "preview" in str(field)

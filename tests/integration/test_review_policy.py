@@ -2368,16 +2368,22 @@ def _elsewhere(space: _Space) -> dict[str, Any]:
     )
 
 
+def _held(r: httpx.Response) -> None:
+    assert r.status_code == 403, f"{r.status_code} {r.text[:400]}"
+    assert r.json()["detail"]["reason"] == "review_required", r.text[:400]
+
+
 async def _copy(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     await asyncio.to_thread(_elsewhere, space)
     source = {"from_org": space.org, "from_namespace": ELSEWHERE, "to_namespace": NS}
-    _bot(space, "memory.copy_to", {**source, "memory_key": "notes/elsewhere"})
+    # Stored apart, under the label of the namespace it is copied from.
+    _held(_bot(space, "memory.copy_to", {**source, "memory_key": "notes/elsewhere"}))
 
 
 async def _cross_promote(space: _Space, ch: Any, owned: dict[str, Any]) -> None:
     row = await asyncio.to_thread(_elsewhere, space)
     source = {"from_org": space.org, "from_namespace": ELSEWHERE, "to_namespace": NS}
-    _bot(space, "memory.cross_promote", {**source, "from_memory_id": row["memory_id"]})
+    _held(_bot(space, "memory.cross_promote", {**source, "from_memory_id": row["memory_id"]}))
 
 
 TRAIN = (

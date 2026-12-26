@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import ClassVar, Final, Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from loom_chat_app.renderer import ir
 from loom_chat_app.renderer.split import Limits
@@ -24,6 +26,11 @@ ConversationKind = Literal["direct", "group_direct", "public", "private"]
 SessionState = Literal["processing", "idle"]
 # The most messages `Adapter.thread` reads of one thread, its oldest first.
 THREAD_MAX: Final = 2000
+# The events that start no turn and are never stored: a person opened the app's Home, or
+# started a new conversation with the app in the platform's agent view.
+HOME_EVENTS: Final = frozenset({"home_opened", "conversation_started"})
+# The most suggested prompts a conversation shows.
+PROMPTS_MAX: Final = 4
 
 
 @dataclass(frozen=True)
@@ -86,9 +93,33 @@ class FoundPost:
     seq: str = ""  # "k/n" on a part of an answer posted as several messages
 
 
+class Prompt(BaseModel):
+    """A suggested prompt of a new conversation: the title its button shows, and the
+    message a click sends. The config's `ui.suggested_prompts` holds these."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    title: str = Field(min_length=1, max_length=40)
+    message: str = Field(min_length=1, max_length=300)
+
+
 @dataclass(frozen=True)
 class PlatformEvent:
-    kind: Literal["mention", "direct", "follow_up", "edit", "deleted", "action", "stop", "other"]
+    # A person opening the app's Home (kind "home_opened") is `requester`, with no
+    # conversation; a new conversation in the agent view ("conversation_started") names
+    # its conversation, its thread in `thread_key`, and who started it in `requester`.
+    kind: Literal[
+        "mention",
+        "direct",
+        "follow_up",
+        "edit",
+        "deleted",
+        "action",
+        "stop",
+        "home_opened",
+        "conversation_started",
+        "other",
+    ]
     platform: str
     workspace: str
     conversation: str
@@ -299,3 +330,10 @@ class Adapter(Protocol):
         whose metadata names this turn and the part "answer", in posting order; [] when
         there are none, and for a `Target.dm`, whose conversation nothing names. A
         progress message, a note or a pointer never counts."""
+
+    async def publish_home(self, user_id: str, view: ir.Rendered) -> None:
+        """Show an inventory payload of place `home` as the person's Home of the app. A
+        view is no message: it carries no metadata, and replaces the Home shown before."""
+
+    async def set_prompts(self, ref: ThreadRef, prompts: Sequence[Prompt]) -> None:
+        """Offer `prompts`, at most `PROMPTS_MAX`, in the new conversation's thread."""

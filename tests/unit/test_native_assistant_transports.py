@@ -1516,9 +1516,9 @@ def test_a_source_the_reader_cannot_read_is_refused_as_one_nothing_holds(
     request = tools.Tools._request
 
     async def recorded(self, tool, arguments):
-        reply = await request(self, tool, arguments)
+        reply, ifc = await request(self, tool, arguments)
         bodies.append(reply.body)
-        return reply
+        return reply, ifc
 
     monkeypatch.setattr(tools.Tools, "_request", recorded)
 

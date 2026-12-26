@@ -320,6 +320,23 @@ async def test_a_reflag_copies_with_its_flags(install: Any) -> None:
     assert ch.writes() == [COPY, "loom.chunks"]
 
 
+async def test_a_relabel_copies_with_its_label(install: Any) -> None:
+    """A declassify's relabel in place writes its copy rows with the label it binds, as
+    the chunk copy writes its chunks, and binds the copy's parameters with it."""
+    ch = install(_CH())
+    copy = {**MOVE, "to_namespace": "docs", "to_revision": 3}
+    labels = (7, ["legal#0:public"])
+    assert await chunk_writes.copy_revision("o", "docs", "doc://a", **copy, labels=labels)  # type: ignore[arg-type]
+
+    [(sql, params, _)] = ch.statements(COPY)
+    assert sql == vector_copy_repo.COPY_REVISION_RELABELLED
+    assert (params["l_set"], params["l_removed"]) == (7, ["legal#0:public"])
+    assert (params["to_ns"], params["to_v"]) == ("docs", 11)
+    [(chunk_sql, chunk_params, _)] = ch.statements("loom.chunks")
+    assert "{l_set:UInt64} AS label_set_id" in chunk_sql and chunk_params["l_set"] == 7
+    assert ch.writes() == [COPY, "loom.chunks"]
+
+
 async def test_a_tag_rewrite_copies_its_copy_rows_first(install: Any) -> None:
     moves = [
         chunks_repo.RevisionMove("doc://a", revision=3, upto_version=9, to_version=11, tags=["x"]),
@@ -338,10 +355,12 @@ def test_the_copy_statements_pick_the_rows_the_chunk_copy_picks() -> None:
     """Each copy statement reads the chunk rows its chunk copy reads that carry a vector,
     takes their vectors from their copy rows at their own key and width, leaves
     `part_key` to the table's default and writes `set_id`, `cid` and `band` as 0. A
-    re-flag's hidden flag is its flags'."""
+    re-flag's hidden flag is its flags', and a relabel's label columns are the label it
+    binds."""
     statements = {
         vector_copy_repo.COPY_REVISION: chunks_repo.REVISION_PICK,
         vector_copy_repo.COPY_REVISION_FLAGGED: chunks_repo.REVISION_PICK,
+        vector_copy_repo.COPY_REVISION_RELABELLED: chunks_repo.REVISION_PICK,
         vector_copy_repo.COPY_REVISIONS: chunks_repo.MOVED_SQL,
     }
     for sql, pick in statements.items():
@@ -355,6 +374,9 @@ def test_the_copy_statements_pick_the_rows_the_chunk_copy_picks() -> None:
         assert "length(c.embedding) = k.embedding_dim" in sql
         assert (chunks_repo.FLAGGED_HIDDEN in sql) is (
             sql == vector_copy_repo.COPY_REVISION_FLAGGED
+        )
+        assert ("{l_set:UInt64}, {l_removed:Array(String)}" in sql) is (
+            sql == vector_copy_repo.COPY_REVISION_RELABELLED
         )
 
 

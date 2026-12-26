@@ -36,7 +36,7 @@ from server.settings import settings
 from server.transport._common import validation_errors
 from server.transport.arg_feedback import feedback, tool_error
 from server.transport.mcp_refusals import classify_tool_errors, refusal_body, refusal_text
-from tests.unit._assistant_script import Turn, run_answer, tool_call
+from tests.unit._assistant_script import Turn, run_answer, tool_call, unlabelled
 
 SEARCH = "loom_knowledge_search"
 QUERY = "loom_insights_query"
@@ -140,7 +140,7 @@ def _replying(monkeypatch: pytest.MonkeyPatch, reply: tools.Reply) -> list[dict[
         sent.append(args)
         return reply
 
-    monkeypatch.setattr(tools.Tools, "_request", request)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(request))
     return sent
 
 
