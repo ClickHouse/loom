@@ -541,11 +541,16 @@ def test_each_location_question_needs_its_own_candidate():
     "question",
     [
         "How can a writer submit another message while pending updates stay ordered?",
+        "How does the writer work when the queue is blocked?",
+        "How does the writer work if the queue is blocked?",
+        "How does the writer work whenever the queue is blocked?",
         "How can a writer submit a message without losing the previous one?",
         "Where is a writer invoked but recursion prevented?",
         "Where is a writer invoked and how do pending updates stay ordered?",
         "While pending updates stay ordered, how can a writer submit another message?",
         "Which module preserves pending updates instead of the writer?",
+        "Which module preserves pending updates instead  of the writer?",
+        "Which module preserves pending updates rather   than the writer?",
     ],
 )
 def test_a_filename_cannot_resolve_a_separate_condition(question):

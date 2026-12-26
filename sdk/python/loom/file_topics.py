@@ -11,8 +11,8 @@ from pathlib import PurePosixPath
 from loom.file_selection import _parts, _root, _spelling
 
 _QUALIFIER = re.compile(
-    r"\b(?:while|whereas|although|though|unless|without|but|rather than|instead of|"
-    r"(?:and|or)\s+(?:how|why|what|which|where|who|when))\b",
+    r"\b(?:if|when|whenever|provided|assuming|while|whereas|although|though|unless|"
+    r"without|but|rather\s+than|instead\s+of|(?:and|or)\s+(?:how|why|what|which|where|who))\b",
     re.I,
 )
 
