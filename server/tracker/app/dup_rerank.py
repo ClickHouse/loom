@@ -127,7 +127,8 @@ def _key(c: dict[str, Any]) -> int:
 def parse_top(text: str, numbers: list[int]) -> list[tuple[int, str, float]] | None:
     """The model's picks among the numbers asked, `same` before `related`,
     each by confidence; any other entry is ignored. None when the reply is not an
-    object with a `top` list, which is no answer; an empty list is one."""
+    object with a `top` list of objects or compact rows of at least two fields,
+    which is no answer; an empty list is one."""
     obj = json_object(text)
     top = obj.get("top") if isinstance(obj, dict) else None
     if not isinstance(top, list):
@@ -139,7 +140,7 @@ def parse_top(text: str, numbers: list[int]) -> list[tuple[int, str, float]] | N
         if isinstance(x, list | tuple) and len(x) >= 2:
             x = {"n": x[0], "l": x[1], "c": x[2] if len(x) > 2 else 0.0}
         if not isinstance(x, dict):
-            continue
+            return None
         raw = x.get("n") or x.get("number") or 0
         try:
             n = int(raw)

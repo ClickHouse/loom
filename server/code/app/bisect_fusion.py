@@ -373,7 +373,8 @@ async def rerank_stage(
         ranking = json.loads(body).get("ranking")
         if not isinstance(ranking, list):
             raise ValueError("the reply's ranking is not a list")
-        ranking = [x for x in ranking if isinstance(x, dict)]
+        if not all(isinstance(x, dict) for x in ranking):
+            raise ValueError("the reply's ranking contains a non-object item")
     except ModelEndpointInsecure as e:
         # Held unsent (logged where held), as a rerank keeps its input order.
         return _fused_order(pool, extras, weak, e)

@@ -82,7 +82,7 @@ def parse_verdicts(text: str, numbers: list[int]) -> tuple[dict[int, str], dict[
     """{number: label}, {number: reason} for the numbers asked; any other entry
     is ignored, an unknown label is ignored, and a `duplicate` with no reason is
     read as `related`. None when the reply is not an object with a `verdicts`
-    list, which is no answer; an empty list is one."""
+    list of objects, which is no answer; an empty list is one."""
     obj = json_object(text)
     verdicts = obj.get("verdicts") if isinstance(obj, dict) else None
     if not isinstance(verdicts, list):
@@ -92,7 +92,7 @@ def parse_verdicts(text: str, numbers: list[int]) -> tuple[dict[int, str], dict[
     reasons: dict[int, str] = {}
     for v in verdicts:
         if not isinstance(v, dict):
-            continue
+            return None
         raw = v.get("number") or 0
         try:
             n = int(raw)
