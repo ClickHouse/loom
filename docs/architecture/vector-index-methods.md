@@ -222,8 +222,11 @@ graph that serves keeps the graph's figures, its warm replicas and when it was l
 verified in that row (`domain.kept_graph`), but only for a graph of the namespace's
 current reset that a pass vouched for in the last ten minutes, with no erasure's drop to
 come; otherwise the scan serves meanwhile. `method_for` serves `serving` while the row is `queued`,
-`verifying` or `failed` (reason `moving`, or `failed`), and the target once it is
-`ready`. Every other class and scope moves at once: no build reads its `build` row.
+`verifying` or `failed` (reason `moving`, or `failed`), a graph only while the row keeps
+its figures, and the target once it is `ready`. Every other class and scope moves at
+once. A scoped `build` row is read by no build, and the memory index build, which reads
+memory's namespace-wide `build` row, checks no move: it turns a method that asks for no
+graph `off`, whatever that row names (`methods.moves_checked`).
 
 The document index worker checks the move each pass, before the `ivf` builds
 (`server/knowledge/app/vector_method_move.py`). The check reads the row again, checks
@@ -235,8 +238,12 @@ names, at that generation's probes and multiplier, for a `method` row that names
 and the whole copy as one cluster otherwise. At the floor (`RECALL_FLOOR_METHOD`) it
 writes the row `ready` with the target serving and audits `vector_index.method_serving`;
 below it, `failed` with `recall_check_failed`, counted under the coded copy's table and
-audited `vector_index.build_failed`. A check the pass's budget cut is written
-`verifying` with its sample and goes on in the next pass.
+audited `vector_index.build_failed`. The budget is checked between two exact scans and
+between two reads of the sample: a check it cut is written `verifying` with its sample,
+the exact neighbours and the reads so far, and goes on from them in the next pass. The
+check reads the row again before it writes, and writes nothing over a row that is no
+longer the move it checked (another target, a later start, or another method serving),
+so a set made while it read the copy stands.
 
 While a move keeps a graph serving, the writers keep writing its rows
 (`domain.indexed_namespaces`), the budget counts it (`budget.loads_graph`), and the
@@ -245,11 +252,26 @@ the move began; a graph of another reset, model or width, a process below the mi
 live since the move began, or every index turned off stops it serving at once. Once a
 move is `ready` the index build drops the namespace's partitions of `chunk_vectors` and
 writes the row `off` once every writer and search has read it (`build.end_move`); an
-`ivf` build begins only from `off`. A failed move's partitions are dropped once its
-graph stopped serving, and its row stays `failed`, stamped `dropped_at`. No `ivf`
-namespace then holds index rows, and an erasure's reset after a write that raced it
-drops the namespace's partitions at once (`domain.drop_to_come` is false for `ivf` once
-a move's partitions are dropped).
+`ivf` build begins only from no `build` row, `off` or its own. A failed move's
+partitions are dropped once its graph stopped serving, and its row stays `failed`,
+stamped `dropped_at`. No `ivf` namespace then holds index rows, and an erasure's reset
+after a write that raced it drops the namespace's partitions at once
+(`domain.drop_to_come` is false for `ivf` once a move's partitions are dropped).
+
+A graph turn that read the state before a set may still write its row over the move's,
+up to a pass's budget later, and a set may write the move's row and fail before its
+`method` row. Each pass therefore reads a documents namespace whose `method` row
+configures `exact`, `codes_first` or `ivf` and whose `build` row names another method
+under `method` (a graph's row names none) as a lost move, and queues the move again from
+the `method` row, with the scan serving until its check passes (`build.lost_move`,
+`build.requeue_move`): no pass vouches for a graph the lost row names, and the writers
+may have stopped copying rows into it. A `queued` row younger than the state cache period
+and a write's time limit is left to the set whose `method` row may still be coming, and a
+`brute_force` row, which no set writes, is a method turned off. Until the next pass the
+target serves unchecked. The hourly sweep drops the index partitions of every namespace
+whose `build` row is an `ivf` build's own and older than that period (`build.sweep`): a
+build that checks no move takes a queued move to `ivf` for its own build and leaves the
+graph's rows behind ([rolling upgrades](rolling-upgrades.md), rule 912).
 
 ## The upgrade
 

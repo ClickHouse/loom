@@ -33,8 +33,9 @@ up whole; `scopes_of` alone cuts one, after its kind and class, which hold none.
 - a move of the documents namespace-wide scope to `exact`, `codes_first` or `ivf`
   keeps the method it moves from serving until the index build's check of it passes
   (`state.SlotValues.moves`): queued, verifying or failed, its `build` row names what
-  serves, the graph it moves from included, whose figures the row keeps
-  (`domain.kept_graph`). A move of any other scope serves at once: no build checks it.
+  serves, the graph it moves from only while the row keeps that graph's figures
+  (`domain.kept_graph`, `state.SlotValues.serving_graphs`), the scan otherwise. A move
+  of any other scope serves at once: no build checks it.
 
 So a replica of this build returns correct results while a newer one moves a scope to a
 method this build does not know. A writer of a slot this module names, or of a method
@@ -347,9 +348,12 @@ def method_from(
     if method not in SERVED[cls]:
         serving, reason = scan, "method_not_served"
     elif move is not None and move.target == method:
-        # The method moved from serves until the build's check of the move passes.
+        # The method moved from serves until the build's check of the move passes, a
+        # graph only while the row keeps it: a row the release before this one wrote
+        # names `hnsw` with no graph.
         phase, reason = _MOVE_PHASES.get(build, _MOVE_PHASES[vi.QUEUED])
-        serving = _served(move.serving, cls, scan)
+        kept = move.serving != vi.HNSW or build_slot in values.serving_graphs
+        serving = served(move.serving, cls, scan) if kept else scan
     elif method == "hnsw":
         build_slot = (ns, slot("build", cls, _build_scope(cls, scope)))
         build = values.get(build_slot, "")
@@ -412,10 +416,10 @@ def moves_checked(cls: VectorClass, scope: str) -> bool:
     return cls == "documents" and not scope
 
 
-def _served(word: str, cls: VectorClass, scan: Scan) -> Method:
-    """The method a stored word serves for the class: a method this build serves, but
-    `codes_first` where the class's scan is `exact`; any other word, `brute_force`
-    among them, reads as the class's scan."""
+def served(word: str, cls: VectorClass, scan: Scan) -> Method:
+    """The method a stored word serves for the class whose scan is `scan`: a method this
+    build serves, but `codes_first` where the class's scan is `exact`; any other word,
+    `brute_force` among them, reads as the class's scan."""
     if not _known(word) or word not in SERVED[cls]:
         return scan
     return "exact" if word == "codes_first" and scan == "exact" else word
@@ -593,16 +597,13 @@ async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
     cls, scope = change.cls, change.scope
     method_slot, build_slot = slot("method", cls, scope), slot("build", cls, scope)
     if change.builds:
-        serving: str = change.current.serving
-        if change.moves and serving == vi.HNSW and vi.GRAPH not in change.kept:
-            # No graph a search may read is kept: the scan serves until the check passes.
-            serving = vi.BRUTE_FORCE
-        detail = json.dumps({"method": change.method, "serving": serving, **change.kept})
+        body: Mapping[str, Any] = {"method": change.method, "serving": change.current.serving}
+        stamp: tuple[str, ...] = (vi.QUEUED_AT,)
+        if change.moves:
+            body, stamp = vi.move_row(change.method, change.current.serving, change.kept)
+        detail = json.dumps(body)
         # A fill statement may still commit: the drop that begins the build waits it out.
         keep = (vi.FILL_STARTED_AT,)
-        # A move begins now, unless the graph it keeps serving began serving so earlier.
-        began = change.moves and vi.STARTED_AT not in change.kept
-        stamp = (vi.QUEUED_AT, vi.STARTED_AT) if began else (vi.QUEUED_AT,)
         if build_slot == vi.BUILD:
             if change.value == vi.HNSW:
                 await state.request_reset(spec, org, [ns], vi.RESET_SET, actor=actor)

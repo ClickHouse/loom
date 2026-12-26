@@ -830,6 +830,16 @@ async def test_no_turn_for_a_move_to_ivf_until_the_graph_build_turned_it_off(
     assert w.writes == []
 
 
+async def test_no_turn_over_a_graph_row_written_over_a_move_to_ivf(world: Any) -> None:
+    """A graph turn that read the state before a set to `ivf` may write its row over the
+    move's: the graph build queues that move again (`build.lost_move`), and the `ivf`
+    build begins over no row but none, `off` and its own."""
+    w = world()
+    graph = {"reset": 0, "model": "m", "width": 4, vi.GRAPH_BYTES: 10}
+    assert await ivf_build.run_once(_after([w.state(build=vi.READY, detail=graph)])) == {}
+    assert w.writes == []
+
+
 async def test_no_turn_beside_a_process_below_the_centroids_migration(
     world: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:

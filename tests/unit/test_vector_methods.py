@@ -7,8 +7,8 @@ value it does not know, served as itself instead of as the class's scan; a store
 `brute_force` or a cleared override read as anything but the scan and the class default;
 `codes_first` sent to a table without a Quantized codec; a graph served before its build
 is ready, or the scan served while a build keeps the graph it replaces serving; a move
-to a scan or to clusters served before its check passed, or a move checked for a scope
-no build checks; a build
+to a scan or to clusters served before its check passed, by a graph its row keeps no
+figures of, or a move checked for a scope no build checks; a build
 the release before failed for the index cache read as failed rather than held; an unreadable state that serves anything but the scan; a scope that ignores the
 namespace-wide row; a class default setting that admits a method the build cannot serve,
 or one read once and kept; and a migration constant that names no file.
@@ -362,16 +362,20 @@ async def test_a_set_over_the_upgrades_row_makes_the_choice_the_admins(
     assert (change.writes_method, change.builds, change.changed) == (writes, builds, writes)
 
 
-def _moved(store: str, ns: str, value: str, target: str, serving: str) -> dict[str, object]:
+def _moved(
+    store: str, ns: str, value: str, target: str, serving: str, *, graph: bool = True
+) -> dict[str, object]:
     """A `build` row of a move to `target` with `serving` serving meanwhile, as the cached
     state reads it from `store`: ClickHouse's with its detail, Postgres's with the
-    columns its read selects."""
+    columns its read selects. A move from `hnsw` keeps the graph's figures, unless not
+    `graph`."""
     row: dict[str, object] = {"namespace": ns, "slot": vi.BUILD, "value": value}
     detail = {"method": target, vi.SERVING: serving}
-    if serving == vi.HNSW:
+    kept = serving == vi.HNSW and graph
+    if kept:
         detail[vi.GRAPH] = {"rows": 10, vi.GRAPH_BYTES: 10}
     if store == "postgres":
-        keeps = serving == vi.HNSW and value != vi.READY
+        keeps = kept and value != vi.READY
         return row | {
             "reason": None,
             "keeps_old_graph": keeps,
@@ -411,6 +415,26 @@ def test_a_move_serves_the_method_it_moves_from_until_its_check_passes(store: st
     assert served("scan") == ("ivf", "exact", "verifying", "moving", 0)
     assert served("clusters") == ("codes_first", "ivf", "failed", "failed", 4)
     assert served("done") == ("ivf", "ivf", "ready", None, 0)
+
+
+@pytest.mark.parametrize("store", ["clickhouse", "postgres"])
+def test_a_move_from_a_graph_it_keeps_no_figures_of_serves_the_scan(store: str) -> None:
+    """A row the release before this one wrote for a set from `hnsw` to a scan names
+    `hnsw` serving and keeps no graph, which no search may read: the scan serves, as
+    the read plan finds, and the status says so."""
+    rows = [
+        {"namespace": NS, "slot": vi.METHOD, "value": vi.EXACT},
+        _moved(store, NS, vi.QUEUED, vi.EXACT, vi.HNSW, graph=False),
+    ]
+    values = state._State(rows, frozenset(), 0).values
+    found = methods.method_from(values, NS, "documents")
+    scan = methods.class_scan("documents")
+    assert (found.serving, found.phase, found.reason, found.table) == (
+        scan,
+        "queued",
+        "moving",
+        None,
+    )
 
 
 def test_a_move_of_another_scope_or_a_target_already_serving_is_none() -> None:

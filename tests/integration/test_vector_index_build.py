@@ -16,9 +16,10 @@ exact scan that names a key twice, a partition left after the method is turned o
 a rebuild under the recall floor that stops the graph it was to replace serving or
 leaves no audit row, a build that changes another namespace's index parts, a ready
 index whose graphs no replica is recorded to hold, a move to a scan or to clusters
-that stops the graph serving before its recall check passed, drops it before then or
-keeps it after, or leaves no audit row, a set of `hnsw` that serves anything but the
-scan before its graph is ready, and a statement ClickHouse refuses.
+that stops the graph serving before its recall check passed, whose searches do not
+read a full page through the graph until then and the target after, drops it before
+then or keeps it after, or leaves no audit row, a set of `hnsw` that serves anything
+but the scan before its graph is ready, and a statement ClickHouse refuses.
 A build fills a staging table, waits there for the mutation that builds its graphs and
 moves the parts in once their recall holds, so the turns poll while ClickHouse runs it.
 
@@ -26,7 +27,8 @@ The method row is written through the state module, to the store that holds the
 state (Postgres's under the Postgres authority), and the chunks into `loom.chunks` with
 their copy rows; a method change is written as `knowledge.vector_search_set` writes it
 (`methods.plan`, `methods.switch`), and what a search reads is resolved from the state
-read now (`methods.method_from`). Each test drives its own namespace's turns, so no other namespace
+read now (`methods.method_from`) and planned as a search plans it
+(`vector_index_read.plan`). Each test drives its own namespace's turns, so no other namespace
 of the ClickHouse is read or dropped.
 """
 
@@ -46,8 +48,8 @@ from server.core.vectors.index import budget, methods, warm
 from server.core.vectors.index import build as engine
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
+from server.knowledge.app import search, vector_index_read, vector_method_move
 from server.knowledge.app import vector_index_build as build
-from server.knowledge.app import vector_method_move
 from server.knowledge.domain import vector_index as docs
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import chunks as chunks_repo
@@ -107,6 +109,12 @@ _STAGED_ROWS = f"SELECT {_KEY} FROM loom.chunk_vectors_staging WHERE {_SCOPE} OR
 _STORED_VECTOR = (
     "SELECT CAST(embedding AS Array(Float32)) AS v FROM loom.chunk_vectors WHERE "
     f"{_SCOPE} AND source_uri = {{uri:String}} AND chunk_idx = 0 AND doc_version = 1 LIMIT 1"
+)
+# The vector the coded copy stores for the namespace's first chunk: a search's query.
+_COPY_VECTOR = (
+    "SELECT CAST(embedding AS Array(Float32)) AS v FROM loom.chunk_ivf "
+    "WHERE org = {org:String} AND namespace = {ns:String} "
+    "ORDER BY source_uri, chunk_idx LIMIT 1"
 )
 # Index rows whose vector is not the vector of the chunk with the same key.
 _OTHER_VECTORS = (
@@ -333,6 +341,29 @@ class _Namespace:
     async def end_move(self) -> str | None:
         """The graph side of the namespace's move, as the index worker's pass runs it."""
         return await engine.end_move(build.DOCUMENTS, await self.state())
+
+    async def searched(self) -> tuple[str, str | None]:
+        """The leg a search of the namespace by a vector it stores takes now, its state
+        read afresh (`vector_index_read.plan`): the method it reads by and why that is
+        not the namespace's method. A graph's leg is one only once a page of ten reads
+        in full through it (`vector_index_read.page`)."""
+        index_state.forget(DOCUMENT_INDEX, self.org)
+        vector_index_read.reset_skips()
+        (stored,) = await get_client().query_all(_COPY_VECTOR, self.params)
+        q = search.HybridSearchQuery(
+            org=self.org,
+            namespaces=(self.ns,),
+            embedding_model=MODEL,
+            query_vec=list(stored["v"]),
+            top_k=10,
+        )
+        ch = get_client()
+        plan = await vector_index_read.plan(q, ch)
+        (leg,) = plan.legs
+        if leg.method == vi.HNSW:
+            page = await vector_index_read.page(q, plan, ch)
+            assert (len(page.hits), page.fell) == (10, {}), page.fell
+        return leg.method, leg.skipped
 
     async def stamp(self) -> Any:
         """The version of the namespace's `build` row."""
@@ -826,10 +857,14 @@ async def test_a_move_to_ivf_keeps_the_graph_serving_until_its_check_passes_and_
     # A floor every read reaches: the check's outcome is the case's, its recall the copy's.
     monkeypatch.setattr(vi, "RECALL_FLOOR_METHOD", 0.0)
 
+    assert await ns.searched() == (vi.HNSW, None)
+
     await ns.switch(vi.IVF)
     assert await ns.serving() == (vi.HNSW, "queued", "moving")
+    assert await ns.searched() == (vi.HNSW, None)
     assert await ns.turn() == engine.MOVING  # vouches for the graph that still serves
     assert await ns.readable()
+    assert await ns.searched() == (vi.HNSW, None)
     assert await ns.end_move() is None
     assert await ns.rows(_INDEX_ROWS) == indexed
 
@@ -838,6 +873,7 @@ async def test_a_move_to_ivf_keeps_the_graph_serving_until_its_check_passes_and_
     recall = state.detail["recall"]
     assert 0 < recall <= 1 and state.detail[vi.SERVING] == vi.IVF
     assert (await ns.serving())[0] == vi.IVF
+    assert await ns.searched() == (vi.IVF, None)
     assert {
         "index": DOCUMENT_INDEX.index_name,
         "method": vi.IVF,
@@ -848,14 +884,18 @@ async def test_a_move_to_ivf_keeps_the_graph_serving_until_its_check_passes_and_
     assert await ns.rows(_INDEX_ROWS) == []
     assert (await ns.state()).build == vi.OFF
     assert (await ns.serving())[0] == vi.IVF
+    assert await ns.searched() == (vi.IVF, None)
 
     await ns.switch(vi.HNSW)
     scan = methods.class_scan("documents")
     assert (await ns.serving())[:2] == (scan, "queued")
     await ns.turn()
     assert (await ns.serving())[0] == scan
+    method, skipped = await ns.searched()
+    assert method not in (vi.HNSW, vi.IVF) and skipped is not None
     await ns.until_ready()
     assert await ns.serving() == (vi.HNSW, "ready", None)
+    assert await ns.searched() == (vi.HNSW, None)
     assert await ns.index_is_the_live_chunks() == 100 * CHUNKS_PER_DOC
 
 
@@ -865,12 +905,15 @@ async def test_a_move_to_exact_passes_its_check_at_once_and_drops_the_graph() ->
     await ns.switch(vi.EXACT)
     assert await ns.serving() == (vi.HNSW, "queued", "moving")
     assert await ns.readable()
+    assert await ns.searched() == (vi.HNSW, None)
 
     assert await ns.check_move() == vi.READY
     assert (await ns.state()).detail["recall"] == 1.0
     assert await ns.serving() == (vi.EXACT, "ready", None)
+    assert await ns.searched() == (vi.EXACT, None)
     assert await ns.end_move() == vi.OFF
     assert await ns.rows(_INDEX_ROWS) == []
+    assert await ns.searched() == (vi.EXACT, None)
 
 
 async def test_a_move_below_the_floor_keeps_the_graph_serving_and_audits_its_recall(
@@ -892,6 +935,7 @@ async def test_a_move_below_the_floor_keeps_the_graph_serving_and_audits_its_rec
     assert await ns.serving() == (vi.HNSW, "failed", "failed")
     assert await ns.turn() == engine.MOVING
     assert await ns.readable()
+    assert await ns.searched() == (vi.HNSW, None)
     assert await ns.end_move() is None
     assert await ns.rows(_INDEX_ROWS) == indexed
     assert await ns.audited(engine.BUILD_FAILED_EVENT) == [

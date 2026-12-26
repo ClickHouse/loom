@@ -1648,13 +1648,15 @@ that finds nothing missing issues no insert.
 `brute_force`, once the method row is 90 s old and no fill statement can still commit,
 the pass drops the namespace's partitions and writes `off`. The 90 s are the state
 cache period and a write's time limit, and never less than the 35.25 s a search that
-read the method as `hnsw` may still read the index. A move to a scan or to clusters
-keeps the graph serving until its recall check passes, and its partitions are dropped
-only from that `ready` row ([moves](vector-index-methods.md#moves-to-a-scan-or-to-clusters)).
-Once an hour it drops the
-partitions of every namespace that holds index rows and no `method` row, and deletes a
-`build` row that has no `method` row beside it: what a build left that wrote after an
-erasure deleted the namespace's state.
+read the method as `hnsw` may still read the index. A move of a document namespace to
+a scan or to clusters keeps the graph serving until its recall check passes, and its
+partitions are dropped only from that `ready` row
+([moves](vector-index-methods.md#moves-to-a-scan-or-to-clusters)); the memory index
+checks no move. Once an hour it drops the partitions of every namespace that holds
+index rows and no `method` row, and deletes a `build` row that has no `method` row
+beside it: what a build left that wrote after an erasure deleted the namespace's state.
+It drops too the partitions of every document namespace whose `build` row is an `ivf`
+build's own, 90 s old: no graph a search reads is there.
 
 **Turning the index off for the deployment.**
 `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES=0` is the switch, a live setting, and it turns

@@ -76,16 +76,16 @@ SLOT_WRITERS: dict[str, dict[str, set[str]]] = {
         # `loom reconcile` after a restore
         "request_restore_reset": {"server/knowledge/app/restore_reconcile.py"},
     },
-    # the index build, which alone says what an index is, the check of a move to a scan
-    # or to clusters, and the switch of a method, which queues its build before the method
-    # row; core's state module sends the document index's to Postgres under its authority
+    # the index build, which alone says what an index is and writes the check of a move
+    # to a scan or to clusters (`build.rewrite`), and the switch of a method, which queues
+    # its build before the method row; core's state module sends the document index's to
+    # Postgres under its authority
     vi.BUILD: {
         "write_build": {
             "server/core/vectors/index/build.py",
             "server/core/vectors/index/methods.py",
             "server/core/vectors/index/state.py",
             "server/knowledge/app/vector_ivf_build.py",
-            "server/knowledge/app/vector_method_move.py",
         }
     },
     # a redaction, a refusal cleanup and the erasure of rows labelled with an erased

@@ -6,9 +6,10 @@ A defect these fail on: a move called ready below the recall floor, or failed at
 check that reads the copy otherwise than a search of the target will (clusters of a
 generation no search routes by, another multiplier or other probes); a failure that
 is not counted, audited or named with what keeps serving; a check cut by the pass's
-budget that samples again in its next pass; a row checked that is not a move still to
-check, or one left unchecked whose method row clears its override; one namespace's
-failure that costs the others their check.
+budget that samples again in its next pass, or reads again what it read; a write over
+a row a set or another pass wrote while the check read the copy; a row checked that is
+not a move still to check, or one left unchecked whose method row clears its override;
+one namespace's failure that costs the others their check.
 """
 
 from __future__ import annotations
@@ -308,6 +309,60 @@ async def test_a_check_cut_by_the_budget_goes_on_with_its_sample(world: World) -
 
     assert await _turn(world) == vi.READY
     assert world.samples == 1 and world.scans == vi.RECALL_SAMPLE_VECTORS
+
+
+async def test_a_check_cut_between_two_reads_goes_on_from_the_reads_it_kept(
+    world: World,
+) -> None:
+    """The budget is checked between two reads of the sample too: a check cut there is
+    written `verifying` with the reads so far, and the next pass reads the rest of the
+    sample alone, its recall counting every read once."""
+    world.move("codes_first")
+    world.found = 9
+
+    def cut() -> bool:
+        return len(world.reads) >= 5
+
+    assert await _turn(world, cut) == vi.VERIFYING
+    value, detail, _stamp = world.written[-1]
+    assert value == vi.VERIFYING and len(world.reads) == 5
+    assert detail[vector_method_move.READS] == {"of": "", "done": 5, "hits": 45, "wanted": 50}
+
+    assert await _turn(world) == vi.FAILED
+    assert len(world.reads) == vi.RECALL_SAMPLE_VECTORS
+    assert world.samples == 1 and world.scans == vi.RECALL_SAMPLE_VECTORS
+    value, detail, _stamp = world.written[-1]
+    assert (value, detail["recall"]) == (vi.FAILED, 0.9)
+    assert vector_method_move.READS not in detail
+    assert vector_ivf_build.RECALL_REFERENCE not in detail
+
+
+@pytest.mark.parametrize("set_meanwhile", ["other_method", "begun_again", "unserved"])
+async def test_a_row_written_while_the_check_reads_the_copy_is_not_written_over(
+    world: World, monkeypatch: pytest.MonkeyPatch, set_meanwhile: str
+) -> None:
+    """The check reads the row again before its write: a set to another method, the same
+    move begun again, or the graph turned from searches while it read the copy stands,
+    and the check writes and audits nothing."""
+    world.move("codes_first")
+    read = world.candidates
+
+    async def candidates(*args: Any, **kw: Any) -> list[dict[str, Any]]:
+        if not world.reads:
+            match set_meanwhile:
+                case "other_method":
+                    world.move(vi.IVF, serving="exact")
+                case "begun_again":
+                    held = world.detail() | {vi.STARTED_AT: STAMPED}
+                    world.row["build_detail"] = json.dumps(held)
+                case "unserved":
+                    world.move("codes_first", serving=vi.BRUTE_FORCE)
+        return await read(*args, **kw)
+
+    monkeypatch.setattr(copy_repo, "candidates", candidates)
+
+    assert await _turn(world) == "waiting"
+    assert world.written == [] and world.audits == []
 
 
 @pytest.mark.parametrize(

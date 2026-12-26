@@ -73,7 +73,7 @@ import logging
 import secrets
 import time
 from collections import Counter
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -970,47 +970,42 @@ async def _recall(
     *,
     model: str,
 ) -> tuple[float, float]:
-    """Recall@10 of the clustered read on the sampled stored vectors (`recall_of`)."""
-
-    async def read(vector: Sequence[float]) -> list[dict[str, Any]]:
-        return await read_candidates(
+    """Recall@10 of the clustered read on the sampled stored vectors, with ties and
+    strictly by key (`neighbours_read`). Each read asks for the candidates a search of
+    the default page asks for (`vi.CANDIDATE_COUNT`, as the `hnsw` check does), since
+    its codes shortlist is a multiple of them."""
+    hits = strict = wanted = 0
+    for (own, vec), reference in zip(sample, exact, strict=True):
+        found = await read_candidates(
             org,
             namespace,
             cents,
             model=model,
-            vector=vector,
+            vector=vec,
             count=vi.CANDIDATE_COUNT,
             probes=probes,
             multiplier=multiplier,
         )
-
-    return await recall_of(sample, exact, read)
-
-
-async def recall_of(
-    sample: Sequence[tuple[copy_repo.Key, list[float]]],
-    exact: Sequence[dict[copy_repo.Key, float]],
-    read: Callable[[Sequence[float]], Awaitable[list[dict[str, Any]]]],
-) -> tuple[float, float]:
-    """Recall@10 of a copy read on the sampled stored vectors against their exact
-    neighbours, each one's own row left out: with ties (`vi.neighbours_found`), and
-    strictly by key. `read` of a query vector asks for the candidates a search of the
-    default page asks for (`vi.CANDIDATE_COUNT`, as the `hnsw` check does), since its
-    codes shortlist is a multiple of them, and is scored on its nearest
-    RECALL_NEIGHBOURS."""
-    hits = strict = wanted = 0
-    for (own, vec), reference in zip(sample, exact, strict=True):
-        found = await read(vec)
-        top = {
-            (str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])): float(r["distance"])
-            for r in found
-        }
-        top.pop(own, None)
-        top = dict(list(top.items())[: vi.RECALL_NEIGHBOURS])
-        got, of = vi.neighbours_found(top, reference)
-        hits, wanted = hits + got, wanted + of
-        strict += len(top.keys() & reference.keys())
+        got, by_key, of = neighbours_read(own, reference, found)
+        hits, strict, wanted = hits + got, strict + by_key, wanted + of
     return vi.recall(hits, wanted), vi.recall(strict, wanted)
+
+
+def neighbours_read(
+    own: copy_repo.Key, reference: Mapping[copy_repo.Key, float], found: Sequence[Mapping[str, Any]]
+) -> tuple[int, int, int]:
+    """What a copy read of the sampled stored vector `own`, `found`, holds of its exact
+    neighbours `reference`, on its nearest RECALL_NEIGHBOURS with `own` left out: the
+    neighbours found with ties (`vi.neighbours_found`), those found by key, and of how
+    many."""
+    top = {
+        (str(r["source_uri"]), int(r["chunk_idx"]), int(r["doc_version"])): float(r["distance"])
+        for r in found
+    }
+    top.pop(own, None)
+    top = dict(list(top.items())[: vi.RECALL_NEIGHBOURS])
+    got, of = vi.neighbours_found(top, reference)
+    return got, len(top.keys() & reference.keys()), of
 
 
 async def read_candidates(
@@ -1144,6 +1139,17 @@ async def _settled(t: _Turn) -> str:
     return await t.write(vi.READY)
 
 
+def _owns(state: IndexState) -> bool:
+    """Whether the namespace's `build` row is the `ivf` build's to take: none, `off`, or
+    one that names `ivf` and is no move. A move's row is the move check's
+    (`vector_method_move`) and then the graph build's, which drops the graph it moved
+    from and writes `off` once the move passed; any other row is one a graph turn wrote
+    over a move's, which the graph build queues again (`build.lost_move`)."""
+    if state.build in ("", vi.OFF):
+        return True
+    return state.detail.get("method") == vi.IVF and state.move() is None
+
+
 def _turn_order(state: IndexState) -> tuple[int, int]:
     """Builds under way first, then the settled ones, then the queued oldest first."""
     if state.build in (vi.CLUSTERING, vi.VERIFYING):
@@ -1183,12 +1189,10 @@ async def run_once(after: build.AfterPass) -> dict[str, int]:
     that take work and the builds in flight the `hnsw` pass read (`build.AfterPass`),
     inside the budget of the worker's pass: none with every index turned off for the
     deployment, and none while a process below the centroids' migration is live. Its
-    outcomes are named `ivf.<outcome>`; with no such namespace it reads nothing. A
-    namespace whose `build` row is still the move to `ivf` (`IndexState.move`) is the
-    move check's (`vector_method_move`) and then the graph build's, which writes it
-    `off` once the move passed: the build begins after that."""
+    outcomes are named `ivf.<outcome>`; with no such namespace it reads nothing. The
+    build takes a namespace whose `build` row is none, `off` or its own (`_owns`)."""
     build.seed_reasons(COPY_TABLE_NAME, _FAIL_REASONS)
-    asked = [s for s in after.states if s.method == vi.IVF and s.move() is None]
+    asked = [s for s in after.states if s.method == vi.IVF and _owns(s)]
     if not asked or budget.switched_off():
         return {}
     set_query_tag(QUERY_TAG)

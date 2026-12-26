@@ -191,10 +191,11 @@ later; the documents are untouched. An `ivf` build begins after that. A move tha
 short is `failed` with `recall_check_failed` and the recall it measured, and its graph
 serves until an hour after the move began, the time between two audits, and the scan
 after that, when its storage is dropped. A set to `default` while the documents
-default is `hnsw` or `ivf` is checked by nothing: searches stop reading the index within
-about 30 seconds and the build drops its storage about 90 seconds later, since no graph
-or clusters are built yet for a namespace that follows the class default, and its dry
-run and its status say so (`default_not_built`).
+default is `ivf` is a move to `ivf`, checked as one cluster: the whole coded copy read
+codes first. A set to `default` while the documents default is `hnsw` is checked by
+nothing: searches stop reading the index within about 30 seconds and the build drops its
+storage about 90 seconds later, since no graph is built yet for a namespace that follows
+the class default, and its dry run and its status say so (`default_not_built`).
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
 

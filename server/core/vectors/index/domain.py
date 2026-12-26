@@ -199,6 +199,9 @@ LIMIT: Final = "limit"
 # `block_capacity` (the allocator's block model of their parts).
 GRAPH_BYTES: Final = "graph_bytes"
 LOADED_BY: Final = "loaded_by"
+# The part sizes the observed loaded bytes are of: merges that change the parts send
+# the count back to the model.
+OBSERVED_PARTS: Final = "observed_parts"
 # Where a `building` build is, in its `detail`: waiting to drop the partitions, copying
 # the namespace's rows into the staging table, waiting for its merges, building its
 # graphs, checking their recall, moving its parts into the index table, copying what a
@@ -232,7 +235,7 @@ GRAPH_FACTS: Final = (
     "partition_rows",
     GRAPH_BYTES,
     LOADED_BY,
-    "observed_parts",
+    OBSERVED_PARTS,
 )
 # The methods a namespace moves to whose `build` row is a check of the move: its detail
 # names the method under `method` and what searches read until the check passes under
@@ -328,6 +331,10 @@ BUILD_TIMES: Final = (
     GRAPH_VERIFIED_AT,
     GRAPH_UNSERVED_AT,
 )
+# Every time a `build` row's `detail` holds, each written by the state store from its
+# own clock (ClickHouse's, or Postgres's under the Postgres authority): a write keeps
+# them as the row holds them.
+ROW_TIMES: Final = (FILL_STARTED_AT, *BUILD_TIMES)
 
 # Provisional, until a measurement on a corpus of production size pins them.
 # The rows a candidate read may fetch at full precision before a search scans instead.
@@ -527,6 +534,19 @@ def move_of(build: str, detail: Mapping[str, Any]) -> Move | None:
     if build == READY or (build in MOVE_HOLDING and serving != target):
         return Move(str(target), serving)
     return None
+
+
+def move_row(
+    target: str, serving: str, kept: Mapping[str, Any]
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """The `detail` and the stamps of the `queued` `build` row of a move to `target`
+    (`move_of`): what serves until its check passes, `serving`, but the scan for a graph
+    whose figures `kept` lacks, and what the row keeps of that graph (`kept_graph`).
+    Stamped queued, and begun, now, unless the kept graph began serving earlier."""
+    if serving == HNSW and GRAPH not in kept:
+        serving = BRUTE_FORCE
+    stamps = (QUEUED_AT,) if STARTED_AT in kept else (QUEUED_AT, STARTED_AT)
+    return {"method": target, SERVING: serving, **kept}, stamps
 
 
 def serving_graph(build: str, detail: Mapping[str, Any]) -> Mapping[str, Any] | None:
