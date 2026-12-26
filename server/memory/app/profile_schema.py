@@ -142,10 +142,10 @@ async def write_structured_profile(
 
 async def handle_profile_structured(input: ProfileStructuredInput) -> ProfileStructuredOutput:
     """The user's structured profile and whether it is current. No model call:
-    a profile that is behind is served as built, marked `stale`. Under Postgres the read
-    starts once ClickHouse holds every memory row the namespace committed (503
-    PROJECTION_BEHIND past the wait), as memory.list does: over fewer, a profile that is
-    behind a fact just saved would read `ready`."""
+    a profile that is behind is served as built, marked `stale`. Under Postgres the
+    memories are read once ClickHouse holds what the namespace still owed it (503
+    PROJECTION_BEHIND past the wait), as memory.list reads them: before that, a profile
+    behind a fact just saved would read `ready`. A parked delivery is not waited for."""
     # Lazy: server.auth.context pulls in authz -> operations -> the handlers, this one too.
     from server.auth.context import current_auth
 
@@ -166,18 +166,19 @@ async def handle_profile_structured(input: ProfileStructuredInput) -> ProfileStr
     if not uid or uid in ("-", "*"):
         raise ValidationError("profile.structured reads one user's profile: name user_id")
 
-    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
     with own_write_reads():
         schema = await repo.get(input.org, input.namespace)
-        if schema is None:
-            return ProfileStructuredOutput(status="no_schema")
-        try:
-            props = profile_schema.parse_stored(schema["schema_json"])
-        except (ValueError, ValidationError):
-            # A stored schema that no longer parses is the namespace's to fix, never
-            # the reader's: the worker builds nothing under it either.
-            return ProfileStructuredOutput(status="no_schema")
-        sha = str(schema["schema_sha256"])
+    if schema is None:
+        return ProfileStructuredOutput(status="no_schema")
+    try:
+        props = profile_schema.parse_stored(schema["schema_json"])
+    except (ValueError, ValidationError):
+        # A stored schema that no longer parses is the namespace's to fix, never
+        # the reader's: the worker builds nothing under it either.
+        return ProfileStructuredOutput(status="no_schema")
+    sha = str(schema["schema_sha256"])
+    await pg_validation.admit(input.org, [input.namespace], owed=pg_memory.MEMORY_ROW)
+    with own_write_reads():
         row = await profile_sources.profile_row(
             org=input.org,
             namespace=input.namespace,

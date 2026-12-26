@@ -137,7 +137,6 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "memory.list": ("memory.list", _IDENT),
     "memory.dedup_list": ("memory.dedup_list", {"org": "o", "namespace": "n"}),
     "memory.definitions.disputes": ("memory.definitions.disputes", _IDENT),
-    "profile.structured": ("profile.structured", {**_IDENT, "user_id": "u"}),
     # The shared heads hold the definitions it lists and the copy it traces.
     "memory.definitions.list": ("memory.definitions.list", {"org": "o", "namespace": "n"}),
     "memory.lineage": ("memory.lineage", _KEY),

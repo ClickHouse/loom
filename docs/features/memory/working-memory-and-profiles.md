@@ -239,7 +239,9 @@ async with Agent(org="acme", namespace="support", agent="chat") as bot:
 - **Sources.** The user's current `semantic`, `preference` and `decision` facts, under the
   same filter as the free-text fold: never a `high` row, a duplicate (its canonical row
   counts), a fact about someone else (`about:other`), a protected attribute, a memory
-  nobody decided (`stage=undecided`) or a stored request to forget. A pinned memory is
+  nobody decided (`stage=undecided`) or a stored request to forget. A
+  [labelled](../../architecture/labels.md) fact is no source either, whoever reads the
+  profile. A pinned memory is
   decided, and its fact reads the option without the hedge it was stored with. Each fact is
   dated by when it became true (`valid_at`), else when it last changed, and a build reads
   the most confident and most recently changed first, so an edit is read as the newest
@@ -267,8 +269,7 @@ async with Agent(org="acme", namespace="support", agent="chat") as bot:
   deletion (fewer sources than the profile counted) skips the cooldown and is rebuilt once
   the namespace is next scanned, at most `LOOM_STRUCTURED_PROFILE_SCAN_MAX_AGE_SECONDS`
   (600) later while passes have budget left; `profile.structured` reports it `stale` at
-  once (under [Postgres](../../architecture/storage-authority.md), the read waits for the
-  namespace's earlier writes to reach ClickHouse, else answers 503 `PROJECTION_BEHIND`). Other changes are rebuilt after `LOOM_STRUCTURED_PROFILE_COOLDOWN_SECONDS` (600).
+  once. Other changes are rebuilt after `LOOM_STRUCTURED_PROFILE_COOLDOWN_SECONDS` (600).
   A build short of a fact it should have read (one of the facts it counted, up to the
   memory limit, was not served: a ClickHouse replica behind the one its sources were
   counted on, or, under Postgres, a change the authority holds to that fact had not
@@ -279,7 +280,10 @@ async with Agent(org="acme", namespace="support", agent="chat") as bot:
   served (`pending`). A user whose facts are all gone gets an all-`null` profile without
   a model call. An expired or redacted profile row reads as no profile (`pending`) and is
   rebuilt. A `high` profile row also reads as no profile, but the worker leaves it as it
-  is: it holds like a pin until the key moves to a new version.
+  is: it holds like a pin until the key moves to a new version. Under Postgres a read
+  waits until ClickHouse holds the namespace's earlier writes, and answers 503
+  `PROJECTION_BEHIND` when the wait runs out. It does not wait for a write whose delivery
+  is parked ([publication](../../architecture/storage-authority.md#publication)).
 - **Output cap.** The model may write the `structured_profile` entry of `LLM_MAX_TOKENS`
   (32, changed through `LOOM_LLM_MAX_TOKENS_OVERRIDES`) plus the schema's estimate of a
   full answer: each key with its punctuation, and each value (one per property, `maxItems`

@@ -9,6 +9,7 @@ confirm."""
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Awaitable, Callable
 from contextlib import ExitStack
 from types import SimpleNamespace
@@ -196,7 +197,13 @@ async def test_each_caller_waits_through_the_owed_deliveries_barrier(
         fake.calls.append((sql, args))
         raise _Stopped
 
+    async def _schema(org: str, namespace: str) -> dict[str, Any]:
+        zone = {"type": "string", "description": "the user's time zone"}
+        shape = {"type": "object", "properties": {"timezone": zone}}
+        return {"schema_json": json.dumps(shape), "schema_sha256": "s"}
+
     monkeypatch.setattr(pg, "fetch", _fetch)
+    monkeypatch.setattr(profile_schema.repo, "get", _schema)
     with pytest.raises(_Stopped):
         await caller()
     ((sql, _),) = fake.calls
