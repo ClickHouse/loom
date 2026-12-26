@@ -1725,8 +1725,8 @@ jobs:
           tests/integration/test_policy.py::test_an_mcp_call_that_names_no_agent_is_recorded_and_judged_under_its_connections_agent
       # The statement corpus: every builder's shapes through
       # EXPLAIN QUERY TREE on the migrated service, and shapes.txt in step
-      # with the builders. ~10 s; a rejection here is a statement that would
-      # fail on a deployed server.
+      # with the builders. It takes minutes; a rejection here is a statement
+      # that would fail on a deployed server.
       - name: analyzer statement corpus
         if: matrix.part == 'isolation' && steps.migrate.outcome == 'success' && !cancelled()
         run: pytest tests/analyzer -q
