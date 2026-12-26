@@ -1892,21 +1892,24 @@ def copy_census(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return world
 
 
-def test_the_vector_copy_line_warns_until_every_namespaces_copy_is_ready(
+def test_the_vector_copy_line_counts_the_ready_copies_before_the_upgrade(
     copy_census: dict[str, Any],
 ) -> None:
-    """Fails when a copy still filling before the upgrade's migration grades as a pass or
-    a failure, when the line is another count than the census's, when the read skips the
-    deployment check, when a read the doctor's bound cuts runs on in ClickHouse, or when
-    the line counts once the ledger records the migration, from which every copy is
-    complete."""
+    """Fails when a copy not yet complete before the upgrade's migration grades as other
+    than a pass that says the migration copies it, when the line is another count than the
+    census's, when the read skips the deployment check, when a read the doctor's bound
+    cuts runs on in ClickHouse, or when the line counts once the ledger records the
+    migration, from which every copy is complete."""
     from server.cli import doctor
     from server.settings import settings
 
     copy_census["counts"] = (2, 3)
     name, grade, detail = doctor._doctor_vector_copy_check(settings)
-    assert (name, grade) == ("vector_copy", doctor.WARN)
-    assert detail.startswith("2 of 3 namespaces ready. The upgrade's migration refuses ")
+    assert (name, grade, detail) == (
+        "vector_copy",
+        doctor.PASS,
+        "2 of 3 namespaces ready: the upgrade's migration copies the others first",
+    )
     assert copy_census["connected"][0]["check_authority"] is True
     assert copy_census["cut"] == [True]
     copy_census["counts"] = (3, 3)

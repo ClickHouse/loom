@@ -1227,6 +1227,14 @@ def _excluded(subjects: Sequence[str]) -> list[str]:
     return [s.lower() for s in pg.storable(subjects)]
 
 
+# `ranked_live_grants` on the grants' head (`pg_grants.person_grants`).
+_PG_RANKED = f"""
+    SELECT namespace, role
+    FROM {pg_grants.person_grants("namespace, role, granted_at", LIVE_GRANT)} AS g
+    ORDER BY {pg_grants.RANK} DESC, granted_at DESC LIMIT $3
+"""
+
+
 async def ranked_live_grants(
     org: str, subjects: list[str], *, limit: int = 200, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
@@ -1234,14 +1242,7 @@ async def ranked_live_grants(
     first, then the most recent. A subject matches whatever its case, as
     at the gate (`authz.grant_role_for`)."""
     if pg.enabled():
-        return await pg.fetch_rows(
-            "SELECT namespace, role FROM loom.namespace_grants"
-            f" WHERE org = $1 AND lower(subject) = ANY($2::text[]) AND {LIVE_GRANT}"
-            f" ORDER BY {pg_grants.RANK} DESC, granted_at DESC LIMIT $3",
-            org,
-            [s.lower() for s in subjects],
-            int(limit),
-        )
+        return await pg.fetch_rows(_PG_RANKED, org, [s.lower() for s in subjects], int(limit))
     ch = ch or _default_client()
     rows = await ch.query_all(
         """
