@@ -26,6 +26,7 @@ class Topic:
     families: frozenset[tuple[str, str]]
     compounds: frozenset[tuple[str, ...]]
     rivals: frozenset[frozenset[str]]
+    owners: frozenset[str]
     members: tuple[tuple[frozenset[str], frozenset[str]], ...]
 
 
@@ -46,6 +47,11 @@ def _families(types: set[str], methods: dict[str, set[str]]) -> frozenset[tuple[
     return frozenset(result)
 
 
+def _rival_words(words: set[str]) -> frozenset[str]:
+    # Keep both forms for ambiguity checks even if the question only uses one.
+    return frozenset(words | {word.removesuffix("ation") for word in words if len(word) >= 9})
+
+
 def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
     file = PurePosixPath(path)
     directories = frozenset(t for part in file.parent.parts for t in _parts(part))
@@ -57,15 +63,22 @@ def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
     compounds = set()
     # Short words such as API can rule out a match even when they cannot
     # establish one on their own.
-    rivals = {frozenset(_parts(file.stem))}
+    rivals = {_rival_words(_parts(file.stem))}
+    owners: set[str] = set()
     for name, qualified, kind in declarations:
         parts = qualified.split("::")
+        # The complete spelling matters for a type with several capitals.
+        # A different language or tier may describe it with a different kind.
+        owners.add(_root(name))
         spelling = _parts(name)
-        if len(spelling) >= 2:
-            rivals.add(frozenset(spelling))
+        if spelling:
+            rivals.add(_rival_words(spelling))
         names.update(spelling)
         for owner in parts[1:-1]:
-            names.update(_parts(owner))
+            owners.add(_root(owner))
+            owner_words = _parts(owner)
+            names.update(owner_words)
+            rivals.add(_rival_words(owner_words))
         if kind in ("method", "function") and len(parts) > 2:
             functions[qualified.rsplit("::", 1)[0]].add(name)
         if kind in ("class", "struct", "interface"):
@@ -93,6 +106,7 @@ def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
         _families(declared, functions),
         frozenset(compounds),
         frozenset(rivals),
+        frozenset(owners),
         members,
     )
 
@@ -232,8 +246,7 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
         owners = {owner for owner, _ in pairs_found}
         for module in modules:
             if module.path != path and (
-                any(_root(word) in owners for word in module.simple)
-                or _rival(module, pairs_found, phrases)
+                owners & module.owners or _rival(module, pairs_found, phrases)
             ):
                 return ()
         return (path,)

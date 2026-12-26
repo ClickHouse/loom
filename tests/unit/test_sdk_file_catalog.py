@@ -398,11 +398,11 @@ def test_both_words_of_a_short_topic_must_have_evidence():
         )
 
 
-def _packet_methods(path: str, *methods: str, include_type: bool = True):
-    scope = path.rsplit(".", 1)[0].replace("/", ".") + "::Packet"
+def _packet_methods(path: str, *methods: str, include_type: bool = True, owner: str = "Packet"):
+    scope = path.rsplit(".", 1)[0].replace("/", ".") + "::" + owner
     rows = [_symbol(m, scope + "::" + m, kind="method") for m in methods]
     if include_type:
-        rows.append(_symbol("Packet", scope, kind="class"))
+        rows.append(_symbol(owner, scope, kind="class"))
     return _file(path, *rows)
 
 
@@ -453,3 +453,29 @@ def test_a_short_module_name_also_counts_in_a_rival_declaration():
         _file("lib/fetch.py", _symbol("apiToken")),
     ):
         assert not _catalog(api, rival).shortlist("api token", expected_commit=_HEAD)
+
+
+@pytest.mark.parametrize(
+    "kind", ["class", "struct", "interface", "type", "trait", "record", "enum"]
+)
+@pytest.mark.parametrize("owner", ["Packet", "WorkPacket"])
+def test_other_type_kinds_can_own_the_same_name(kind, owner):
+    parser = _packet_methods(
+        "lib/decode.py", "validHeader", "validLength", "validChecksum", owner=owner
+    )
+    duplicate = _file("lib/remote.ts", _symbol(owner, "pkg.remote::" + owner, kind=kind))
+    query = f"How does {owner.lower()} validation work?"
+    assert _catalog(parser).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
+    assert not _catalog(parser, duplicate).shortlist(query, expected_commit=_HEAD)
+
+
+def test_short_action_can_have_a_longer_rival():
+    parser = _packet_methods("lib/decode.py", "validHeader", "validLength", "validChecksum")
+    query = "Is the packet valid?"
+    assert _catalog(parser).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
+    for rival in (
+        _file("lib/run_packet_validation.py"),
+        _file("lib/service.py", _symbol("run_packet_validation")),
+        _file("lib/service.go", _symbol("RunPacketValidation")),
+    ):
+        assert not _catalog(parser, rival).shortlist(query, expected_commit=_HEAD)
