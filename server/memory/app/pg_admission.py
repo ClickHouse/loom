@@ -19,8 +19,9 @@ than the check reaches, measured on this process's copy of the vectors it commit
 near the reach is never ruled out on the local copy. Outside the transaction, a row another
 process committed is measured on the vectors its commit staged in Postgres while ClickHouse
 lacks its search document, and on ClickHouse's copy of its text once it is published
-(`_measure`, `embeddings.published_vectors`). A policy generation that moved (a blacklist or
-access change) always sends the write back to its check.
+(`_measure`, `embeddings.published_vectors`); a row whose vectors follow its answer, with
+none staged and no document yet, is out of reach. A policy generation that moved (a
+blacklist or access change) always sends the write back to its check.
 """
 
 from __future__ import annotations
@@ -132,15 +133,13 @@ async def wait_searchable(
     deadline: float | None = None,
     owed: int = pg_memory.SEARCHED,
     seqs: Sequence[int] | None = None,
-    for_peers: bool = False,
 ) -> None:
-    """Return once every revision at or below `through` (of `seqs` alone when given) has
-    the `owed` targets (by default both search tables) in ClickHouse; ProjectionBehindError
+    """Return once every revision at or below `through` (of `seqs` alone when given) has the
+    `owed` targets (by default both search tables) in ClickHouse; ProjectionBehindError
     after LOOM_PG_PROJECTION_WAIT_MS, or at `deadline` (monotonic) when the caller shares
     one budget over several. A writer's lease is LOOM_PG_PUBLISH_LEASE_SECONDS: past it,
-    what a writer that stopped left unpublished is published here. `for_peers`: a check that
-    measures peers by their vectors waits for no document whose vectors follow
-    (`pg_memory.search_backlog`)."""
+    what a writer that stopped left unpublished is published here. A document whose vectors
+    follow its answer is not waited for (`pg_memory.search_backlog`)."""
     from server.memory.app.pg_delivery import deliver_namespace
 
     if deadline is None:
@@ -148,9 +147,7 @@ async def wait_searchable(
     pause = 0.005
 
     async def behind() -> bool:
-        return await pg_memory.search_backlog(
-            org, namespace, through, owed, seqs=seqs, for_peers=for_peers
-        )
+        return await pg_memory.search_backlog(org, namespace, through, owed, seqs=seqs)
 
     while await behind():
         await deliver_namespace(org, namespace, seqs, deadline=deadline)
@@ -259,7 +256,7 @@ async def catch_up(
     gap."""
     if current - generations[(org, namespace)] <= settings.pg_admission_gap_rows:
         return generations
-    await wait_searchable(org, namespace, current, for_peers=True)
+    await wait_searchable(org, namespace, current)
     # Only the namespace's watermark moves: the policy stays the one the guards saw.
     fresh, _ = await pg_memory.capture(org, namespace)
     return {**generations, (org, namespace): fresh[(org, namespace)]}
@@ -332,7 +329,6 @@ async def _measure(
             owed=pg_memory.SEARCH_DOC,
             seqs=seqs,
             deadline=deadline,
-            for_peers=True,
         )
         published = iter(await embeddings.published_vectors(org, namespace, unstaged, model=model))
         vectors = [next(published) if v is None else v for v in vectors]

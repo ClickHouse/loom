@@ -233,7 +233,7 @@ that moves it.
 | `loom.authority_mover_copy`             | one row                                                    | the id of the pre-copy this Postgres holds, which ClickHouse's `loom.authority_copy` marker names, the epoch of `--apply`'s freeze (`frozen_epoch`), and once it fenced Loom's ClickHouse user, that user, its host lists before the lock and the time every server held it (`fenced_user`, `fenced_hosts`, `fenced_at`) ([authority migration](authority-migration.md))                                                                                                                                                                                                                       |
 | `loom.scope_generations`                | `(org, scope)`                                             | the last revision number of a namespace, or a policy generation (`scope = '*'`, org `''` for the global one)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields and its typed columns' fields, with its identity, `memory_id`, `version`, `seq`, `content_sha256` in typed columns                                                                                                                                                                                                                                                                                                                                                                                             |
-| `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token, and the commit time naming its journal row; deleted when the last target lands                                                                                                                                                                                                                                                                                                                              |
+| `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token, the commit time naming its journal row, and whether its writer inserts its search document after the answer (`vectors_follow`, migration 179); deleted when the last target lands                                                                                                                                                                                                                           |
 | `loom.memory_unconfirmed`               | `(org, namespace, id)`                                     | on a replicated ClickHouse, the rows ClickHouse acknowledged that no confirm has seen on every replica: a table, a witness row's key and version, and the revision (`seq`, `committed_at`) of a delivery's marker; keys and versions, no values ([confirmed publication](#confirmed-publication))                                                                                                                                                                                                                                                                                              |
 | `loom.content_deliveries`               | `(org, namespace, token)`                                  | a ClickHouse send of evidence, chunks, a user correction, a change request or a search document no delivery owes that may still land: a random token and its lease end, no content ([content deliveries](#content-deliveries))                                                                                                                                                                                                                                                                                                                                                                 |
 | `loom.memory_journal`                   | `(org, namespace, seq, committed_at)`                      | each commit's payload (its stored row without its typed columns and its audit row) with its identity in typed columns, partitioned by the hour of the commit; written by the commit and by a partition drop's carry-forward, `delivered_at` set by its late delivery, kept for the journal's horizon, and read by every reader of a revision ([the journal and the vector stage](#the-journal-and-the-vector-stage))                                                                                                                                                                           |
@@ -1424,16 +1424,18 @@ committed owing its search document, with no vectors staged, and the step after 
 embeds it, stores its search document once the lanes published the row, then judges it.
 `memory.get` by key serves the committed head at once, and `memory.search` finds the row
 once its document is stored. Until then the delivery owes that document with no vectors
-staged. A check that measures peers by their vectors (a waiting write's admission,
-`memory.update_by_id`'s check) does not wait for it: ClickHouse holds no vector of the row,
-and no wait brings one sooner than the step, so the check measures the row out of reach, as
-a check reading ClickHouse alone finds it, and a commit on the step's own process measures
-it by the step's vector (`pg_admission.remember`). A read that waits for the search tables
-(a `SEARCHED` barrier, the search overlay past its cap) waits for it, at most until the
-lanes send a stub 2 s after the commit. A row whose step never ran gets that stub, which the
-embedding worker fills, with no verdict. A verdict lands through commits over the heads it
-read, so one whose row or peer another write changed first is not landed, and counts as a
-failed step ([a verdict reached after the
+staged, which its commit marks on the delivery (`vectors_follow`). No wait waits for it:
+until the step ClickHouse holds at most a stub of the document, which no search ranks, and
+no wait brings a vector of the row sooner than the step. A check that measures peers by
+their vectors (a waiting write's admission, `memory.update_by_id`'s check) measures the row
+out of reach, as a check reading ClickHouse alone finds it, and a commit on the step's own
+process clears it, when it is far, by the step's vector (`pg_admission.remember`). A read
+that waits for the search tables (a `SEARCHED` barrier) passes it, and the search overlay
+leaves it out of its gap, since it has no vector to score it by, so a search neither waits
+for it nor counts it toward the overlay's cap. A row whose step never ran gets the stub the
+lanes send 2 s after its commit, which the embedding worker fills, with no verdict. A
+verdict lands through commits over the heads it read, so one whose row or peer another write
+changed first is not landed, and counts as a failed step ([a verdict reached after the
 answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 A lane claims each delivery under a new token and a lease of
@@ -1675,10 +1677,12 @@ ClickHouse retrieves and ranks; Postgres says what is current
 
 - **Overlay.** Before any leg, a `memory.search` reads the gap of each namespace it reads:
   the revisions through the namespace's generation whose delivery still owes a searched
-  target, owed or parked, and on self-managed replicas those whose clear left an unconfirmed
-  marker ([confirmed publication](#confirmed-publication)), each with the journal row a lane
-  would send for it, its key's head and the vectors its writer staged (`pg_memory.gap`). The
-  gap statement reads the deliveries, merging two legs by `seq`, the owed deliveries through
+  target, owed or parked, but for one owing only a search document whose vectors follow its
+  write's answer, which the overlay has no vector to score by (`pg_memory._VECTORS_FOLLOW`),
+  and on self-managed replicas those whose clear left an unconfirmed marker ([confirmed
+  publication](#confirmed-publication)), each with the journal row a lane would send for it,
+  its key's head and the vectors its writer staged (`pg_memory.gap`). The gap statement
+  reads the deliveries, merging two legs by `seq`, the owed deliveries through
   `memory_deliveries_owed` and the parked ones through `memory_deliveries_parked`: the two
   predicates are disjoint and together are every delivery not settled, so the read needs no
   index of its own. It reads each namespace's markers in the same snapshot, one backward
@@ -1749,8 +1753,10 @@ ClickHouse retrieves and ranks; Postgres says what is current
   a write about a pass after its commit ([publication](#publication)), and the barrier is
   one statement. It reads `loom.memory_deliveries` through `memory_deliveries_owed`, which
   holds only the deliveries still owed and not parked, so settled and parked rows are not
-  read. It stops at a listed namespace's first delivery owing a searched target. Owed rows
-  that owe only other targets are still read: the index leaves `targets` out, so clearing a
+  read. It stops at a listed namespace's first delivery owing a searched target, but for one
+  owing only a search document whose vectors follow its write's answer, of which ClickHouse
+  holds at most a stub that no search ranks (`pg_memory._VECTORS_FOLLOW`). Owed rows that
+  owe only other targets are still read: the index leaves `targets` out, so clearing a
   target stays a heap-only update. When a revision is pending, the read publishes its
   namespace's due deliveries itself, claiming them through the same index, within
   `LOOM_PG_PROJECTION_WAIT_MS` for all its namespaces together, then answers 503
