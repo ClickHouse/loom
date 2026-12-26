@@ -2283,13 +2283,17 @@ async def test_delivery_retains_only_the_document_admission_withheld(monkeypatch
     async def none(*a, **kw):
         return None
 
+    copy = {**claims[2].row, "version": 30}
+
     async def held(keys, **kw):
-        assert keys == [pg_publish.document_key(c.row) for c in claims]  # one read
+        if keys == [pg_publish.document_key(copy)]:  # the newer copy the head serves
+            return {}
+        assert keys == [pg_publish.document_key(c.row) for c in claims]
         return {pg_publish.document_key(claims[0].row): "m"}
 
     async def heads(owed, deadline):
         assert [c.seq for c in owed] == [2, 3, 4]
-        return [replace(claims[2], row={**claims[2].row, "version": 30}), claims[3]]
+        return [replace(claims[2], row=copy), claims[3]]
 
     def documents(built, **kw):
         return [dict(c.row) for c in built]
@@ -2325,6 +2329,71 @@ async def test_delivery_retains_only_the_document_admission_withheld(monkeypatch
         pg_memory.Clear(("o", "n", 3), doc, 13, 0, ""),
     ]
     assert held_back == [4] and [r["version"] for r in indexed] == [30]
+
+
+async def test_a_document_held_at_the_newer_copy_the_head_serves_settles_its_claim(
+    monkeypatch,
+) -> None:
+    """A claim whose revision staged no vectors, old enough to be sent as a stub, whose
+    key's head is now a pin copied over it at a later version: the writer of the revision
+    inserted its document at the copy's version (`set_after_answer`), so the claim settles
+    as held and no stub is sent over that document."""
+    from dataclasses import replace
+
+    from server.memory.app import pg_delivery
+    from server.memory.store import pg_publish
+
+    row = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s",
+        "memory_key": "k",
+        "version": 1,
+    }
+    claim = replace(
+        _claim(1, pg_memory.SEARCH_DOC),
+        lease_token=11,
+        deadline=time.monotonic() + 60,
+        row=row,
+    )
+    copy = {**row, "version": 2}
+    reads, completed, inserted = [], [], []
+
+    async def none(*a, **kw):
+        return None
+
+    async def held(keys, **kw):
+        reads.append(keys)
+        return (
+            {pg_publish.document_key(copy): "m"} if keys == [pg_publish.document_key(copy)] else {}
+        )
+
+    async def heads(owed, deadline):
+        return [replace(c, row=copy) for c in owed]
+
+    async def insert(rows, **kw):
+        inserted.extend(rows)
+        return rows
+
+    async def complete_each(clears):
+        completed.extend(clears)
+
+    monkeypatch.setattr("server.core.ch.get_client", lambda: object())
+    monkeypatch.setattr(pg_publish, "publish_rows", none)
+    monkeypatch.setattr(pg_publish, "held_document_keys", held)
+    monkeypatch.setattr(pg_publish, "retire_kind_records", none)
+    monkeypatch.setattr(pg_delivery, "_still_heads", heads)
+    monkeypatch.setattr(pg_delivery, "_search_documents", lambda b, **kw: [dict(c.row) for c in b])
+    monkeypatch.setattr(pg_delivery, "_retire_old_vectors", none)
+    monkeypatch.setattr("server.memory.store.insert_embedding_rows", insert)
+    monkeypatch.setattr(pg_memory, "complete_each", complete_each)
+    assert await pg_delivery._publish([claim]) == 1
+    assert reads == [[pg_publish.document_key(row)], [pg_publish.document_key(copy)]]
+    assert inserted == []
+    doc = pg_memory.SEARCH_DOC
+    assert completed == [pg_memory.Clear(("o", "n", 1), doc, 11, 0, "m")]
 
 
 @pytest.mark.parametrize("queue_fails", [False, True])
@@ -2507,6 +2576,39 @@ async def test_a_writer_reads_its_publication_less_often_the_longer_it_waits(
     poll = pg_publish.POLL_S
     # 0.2 s of reads 25 ms apart, then 50 ms and a pass of 100 ms
     assert pauses == pytest.approx([0.0, *[poll] * 8, 2 * poll, 0.1, 0.1])
+
+
+async def test_a_wait_for_the_memory_row_alone_leaves_the_write_for_a_whole_wait(
+    monkeypatch,
+) -> None:
+    """A writer that inserts its row's search document itself waits for the memory row
+    alone: the wait reads that target only, and the write stays recorded, so a graph fence
+    after it still waits for the whole delivery."""
+    from types import SimpleNamespace
+
+    from server.memory.store import pg_publish
+    from server.settings import settings
+
+    read: list[int] = []
+
+    async def owing(seqs: Any, owed: int) -> bool:
+        read.append(owed)
+        return owed != pg_memory.MEMORY_ROW and len(read) < 3
+
+    async def sleep(s: float) -> None:
+        return None
+
+    monkeypatch.setattr(settings, "pg_delivery_enabled", True)
+    monkeypatch.setattr(pg_memory, "owing", owing)
+    monkeypatch.setattr(pg_publish, "asyncio", SimpleNamespace(sleep=sleep))
+    committed = SimpleNamespace(seqs=[("o", "n", 1)], deadline=time.monotonic() + 60)
+    await pg_publish.publish(committed, wait=False)
+    await pg_publish.own_write_published(pg_memory.MEMORY_ROW)
+    assert read == [pg_memory.MEMORY_ROW]
+    assert pg_publish._own_write.get() is not None
+    await pg_publish.own_write_published()
+    assert read == [pg_memory.MEMORY_ROW, pg_publish.WAITED, pg_publish.WAITED]
+    assert pg_publish._own_write.get() is None
 
 
 @pytest.mark.parametrize(("returned_at", "first_pause"), [(0.08, 0.025), (0.02, 0.055)])

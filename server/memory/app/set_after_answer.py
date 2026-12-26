@@ -5,9 +5,9 @@ Before the answer the write stores what the answer and its refusals need: its la
 the row through the write fence (the erased-content, review-rule, protection and
 required-suite refusals), its audit receipt, its same-key supersession and the entity
 projection's in-flight mark, which a graph walk on any process reads (`graph_write_marks`).
-The answer's `conflict_verdict` is "pending". Under Postgres the row is committed with no
-search document and the lanes publish it to ClickHouse after the answer; a read by key
-serves the committed head at once.
+The answer's `conflict_verdict` is "pending". Under Postgres the row is committed owing its
+search document, with no vectors staged, and the lanes publish it to ClickHouse after the
+answer; a read by key serves the committed head at once.
 
 After the answer (`after_write.schedule`, step `loom-set-verdict`) the write embeds the row,
 writes its search document, then reaches its verdict and lands it on the row while the row
@@ -36,10 +36,11 @@ row; a write never retires the row that retired its own since its check
 (`conflicts.apply_refines`).
 
 A step that fails or is cancelled before its document is in queues the row for the embedding
-worker (`embed_queue.queue_written`), and a process that stops first leaves it to the
-worker's orphan scan: the row gets its vector, with no verdict, and a later write close to
-it is judged against it. A step whose every insert dropped the document, since the row
-kept changing, queues the row too, and still reaches its verdict.
+worker (`embed_queue.queue_written`). A process that stops first leaves it to the worker's
+orphan scan, under Postgres to the stub the lanes send once its commit is
+`pg_memory.STAGE_MISS_AFTER_S` old: the row gets its vector, with no verdict, and a later
+write close to it is judged against it. A step whose every insert dropped the document,
+since the row kept changing, queues the row too, and still reaches its verdict.
 """
 
 from __future__ import annotations
@@ -107,13 +108,16 @@ _admitted = 0
 
 def answers_before_verdict(w: _SetWrite) -> bool:
     """Whether an embedded write answers once its row is in: a new key (no live row under
-    it), stored in the namespace it names (not a labelled write's shadow), no `relations`,
-    not pinned, not a proposal, no precondition, a value its excerpt holds whole (no
-    chunks), no ask for the verdict (`wait_for_verdict`, a dry run), and fewer than
-    `memory_set_verdict_steps_max` writes admitted on this process (`_admitted`)."""
+    it, though under Postgres a deleted one may hold its head), stored in the namespace it
+    names (not a labelled write's shadow), no `relations`, under Postgres one that answers
+    at its commit (not over a profile section, `_answers_at_commit`), not pinned, not a
+    proposal, no precondition, a value its excerpt holds whole (no chunks), no ask for the
+    verdict (`wait_for_verdict`, a dry run), and fewer than `memory_set_verdict_steps_max`
+    writes admitted on this process (`_admitted`)."""
     input = w.input
     return not (
         (w.head is not None and w.head.tombstoned_at is None)
+        or (pg.enabled() and not _answers_at_commit(w))
         or w.stored_apart
         or input.relations
         or input.pinned
@@ -237,7 +241,8 @@ async def judge_after_answer(
     cost_accumulator.begin_op()
     try:
         await _set_embed(w, embedder)
-        if pg.enabled():  # what a commit beside this one measures the row by
+        if pg.enabled():
+            # Until its document is in, a commit on this process measures the row by it.
             pg_admission.remember(identity_key(w.memory_row), w.version, w.embedding)
         cfg = await cfg_task
         head, marked, owed = await _write_search_document(w, ch, cfg)

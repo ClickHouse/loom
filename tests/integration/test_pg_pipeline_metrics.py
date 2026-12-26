@@ -56,7 +56,7 @@ async def test_the_memory_backlog_counts_pending_and_parked_deliveries(org_call:
         "SELECT max(seq) FROM loom.memory_journal WHERE org = $1 AND namespace = $2", org, ns
     )
 
-    async def owe(lease: str) -> None:
+    async def owe(lease: str, targets: int = pg_memory.SEARCHED) -> None:
         # Stamped an hour back, as a delivery whose commit is that old is. No claim takes
         # it (due in a minute, then parked), so it need not point at a journal row.
         await pg.execute(
@@ -69,7 +69,7 @@ async def test_the_memory_backlog_counts_pending_and_parked_deliveries(org_call:
             org,
             ns,
             seq,
-            pg_memory.SEARCH_DOC,
+            targets,
         )
 
     try:
@@ -78,6 +78,12 @@ async def test_the_memory_backlog_counts_pending_and_parked_deliveries(org_call:
         assert due.pending >= 1 and not due.capped
         assert due.oldest_age_s is not None and due.oldest_age_s >= 3600  # this row's age
         assert (await pg_memory.backlog(0)).capped  # anything owed passes a cap of zero
+        # Owing only its search document, aged from when the lanes stop waiting for its
+        # vectors.
+        await owe("now() + interval '1 minute'", pg_memory.SEARCH_DOC)
+        due = await pg_memory.backlog(1_000_000)
+        assert due.oldest_age_s is not None
+        assert due.oldest_age_s >= 3600 - pg_memory.STAGE_MISS_AFTER_S
         await owe("'infinity'")
         parked = (await pg_memory.backlog(1_000_000)).parked
     finally:
