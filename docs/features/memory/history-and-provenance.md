@@ -878,9 +878,10 @@ quote's edges and the attestation. When a later write fails, a retry finishes it
 repeat writes no record), and so does the `decision_cascade` worker's next pass, which
 reconciles every decision with a new record, and every six hours every decision with a
 mark. Each write the worker makes leaves an audit row `decision.review.reconcile` by
-`process:loom-review-reconcile`, naming the decision, its status, the deciding record and
-the cause (`reject_unapplied`, `reopen_unapplied`, `edges_refused`, `edges_live` or
-`projection`).
+`system:loom-review-reconcile`. The row names the decision and the cause
+(`reject_unapplied`, `reopen_unapplied`, `edges_refused`, `edges_live` or `projection`).
+Status and edge writes include the decision's status. A projection write omits it.
+The `review_id` field is empty when no review record applies.
 
 `memory.get` and `memory.get_by_id` take `include_reviews=true` to return `reviews`,
 every record of the decision in order: `action`, `via` (`memory.verify`,

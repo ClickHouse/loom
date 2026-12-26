@@ -13,6 +13,7 @@ import pytest
 
 from server.memory.app import decision_review as dr
 from server.memory.app import verify as mv
+from server.memory.domain import trust
 from server.memory.domain.lineage import LineageEdge
 from server.memory.store import MemoryRow
 from tests.unit.test_decision_review import MID, SHA, T0, _decision, _World
@@ -163,6 +164,12 @@ def leg(monkeypatch: pytest.MonkeyPatch) -> _Leg:
 
 def _mid(n: int) -> str:
     return f"{n:08d}-0000-4000-8000-000000000000"
+
+
+def test_reconcile_audits_name_no_service_account() -> None:
+    assert trust.subject_of(dr.RECONCILE_ACTOR) == ""
+    name = dr.RECONCILE_ACTOR.partition(":")[2]
+    assert trust.subject_of(trust.actor_for(name, is_service_account=True)) == name
 
 
 async def test_a_decision_whose_columns_disagree_is_rewritten(leg: _Leg) -> None:
