@@ -69,7 +69,8 @@ served ahead of a nearer one the refill returned; still short, or with no such r
 its namespaces take their scan, named `filtered` (`permission` when only label removals
 filter it). Fewer rows than asked for, and fewer than the builds counted when they
 vouched for the indexes, are no page: the index table loses rows only by a partition
-drop, so such an index is empty or being filled again, and the scan answers.
+drop or by a TTL merge of rows past their expiry, so such an index is empty, being
+filled again, or lost rows the next pass records, and the scan answers.
 
 Each graph candidate statement has `vector_index_read_timeout_ms`. A read past it is
 answered by the scan in the same request, with no second wait, and names its namespaces
@@ -1029,7 +1030,7 @@ async def _whole_page(
         return _Read(None, False, timed_out=True)
     full = len(candidates) >= count
     if len(candidates) < min(count, sum(leg.rows for leg in legs)):
-        return _Read(None, full)  # a partition was dropped since the builds counted the rows
+        return _Read(None, full)  # a drop or a TTL merge removed rows since the builds counted
     # A read under filters reads as many keys as the share it expects them to keep
     # needs; a refill reads every one.
     share = min(leg.share for leg in legs)
