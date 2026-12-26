@@ -91,8 +91,9 @@ namespace the caller cannot read.
   rank), the score of the candidate at that rank of one tracker leg. In the fan-out of a
   repository that links this binding and another tracker, it compares with the other
   tracker's candidates that one leg found, and a candidate several legs found can
-  outscore it. `search_score` is the hit's own score. The one leg is `search`, and
-  `query.store` is `loom`. With an issue number, the record is read beside the search as
+  outscore it. `search_score` is the hit's own score. The one leg is `search`, which
+  runs whatever `legs` names (a request with `legs: ["vector"]` is answered from Loom's
+  search too), and `query.store` is `loom`. With an issue number, the record is read beside the search as
   on any binding: each item's `relation` is what the tracker graph records between the
   query item and it, and `query.record` is that read's status. A search that fails, that
   its deadline cuts or that skips the knowledge section, or whose items cannot then be
@@ -163,8 +164,9 @@ The answer carries the spec the binding stores, with every default written out:
 `tracker.source.add` refuses a spec with more read namespaces than
 `knowledge_search_max_namespaces`, a mirror, code store or derived namespace, a kind that is
 no source kind or keeps no numbered items (only `github` item addresses end in a number), an
-address outside its kind's, a relation no read namespace registers, and a relation a read
-namespace registers as a derived rule, each with `BAD_STORE_SPEC`.
+address outside its kind's, a decision relation (such as `supersedes`, which only decision
+lineage writes), a relation no read namespace registers, and a relation a read namespace
+registers as a derived rule, each with `BAD_STORE_SPEC`.
 A namespace the caller does not administer answers 403 `AUTH_INSUFFICIENT`, in the words a
 namespace that does not exist gets. A spec of the wrong shape, such as a template that does
 not end with `{number}`, a namespace named twice, an unknown column or table, or two edge

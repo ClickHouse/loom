@@ -322,12 +322,12 @@ A sync write identifies each participant by its own identifiers alone
   `LOOM_KNOWLEDGE_ENTITY_CATALOG_HISTORY_DAYS`. A store id names an account only inside its
   store, so no other origin's record is read, and a record with names and no contact key
   links nothing: a display name never identifies anyone. A sync turn does not read again
-  a store id's record it has read, however many of its items the member is in. A link
-  needs a source that both syncs through `write_item` and has records written under its
-  own name by an identity stream, and no source kind does both yet: only a source
-  assigned to a worker runs an identity stream, and its maps arrive through
-  `record_turn_map`, which stamps nothing. Until one does, the read finds no record and
-  `upstream_id` counts no participant.
+  a store id's record it has read, however many of its items the member is in. Only a
+  source whose identity stream is on reads a record, so a link needs a source that both
+  syncs through `write_item` and runs an identity stream, and no source kind does both
+  yet: only a source assigned to a worker runs an identity stream, and its maps arrive
+  through `record_turn_map`, which stamps nothing. Until one does, no write reads a
+  record and `upstream_id` counts no participant.
 
 A participant keeps at most 16 keys, its email's first, and stores them sorted. A name, a
 turn label, an unverified email and a directory alias are never read, so a participant

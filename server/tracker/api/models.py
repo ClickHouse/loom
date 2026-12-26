@@ -384,7 +384,8 @@ class TrackerSimilarInput(_TrackerIdentity, ReplyResume, PerItemInput, AudienceI
     # the legs to run — lexical, fields, frames, mentions, vector; the default
     # is all (the bench arms one at a time; `fields` are the equality boosts on
     # the lexical leg and run only with it; `mentions` are the items the text
-    # names by number)
+    # names by number). A binding on Loom's store reads none of them: its one
+    # leg, `search`, runs whatever this names
     legs: list[str] = Field(default_factory=list, max_length=5)
     # "text, issue_number or frames is required" is the handler's check,
     # raised after the namespace gate

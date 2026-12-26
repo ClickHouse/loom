@@ -215,8 +215,13 @@ async def document_discussion(
         and bool(await authz.row_reach(org, row.namespace, Role.ADMIN))
     )
     keyed = [i for i, p in enumerate(tm.participants) if p.person_keys] if persons else []
-    link, found = await gather_or_cancel(_row_link(org, row, tm), _persons(org, tm, keyed, holders))
-    assert isinstance(link, str) and isinstance(found, list)
+    if keyed:
+        link, found = await gather_or_cancel(
+            _row_link(org, row, tm), _persons(org, tm, keyed, holders)
+        )
+        assert isinstance(link, str) and isinstance(found, list)
+    else:  # no person to look up: the link alone, in this task
+        link, found = await _row_link(org, row, tm), [None] * len(tm.participants)
     answer = DiscussionDocument(
         kind=kind,
         title=row.title,

@@ -56,6 +56,7 @@ from server.knowledge.domain.kinds import github, github_boards
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, KnowledgeSource
 from server.knowledge.store import item_links as links_store
 from server.knowledge.store import source_boards
+from server.memory.app import labels
 from server.settings import settings
 from tests.unit.github_issues_fake import APP_ID, INSTALLATION, TOKEN, FakeGitHub, pem
 from tests.unit.test_item_links_write import NS, ORG, Store
@@ -630,6 +631,26 @@ async def test_the_state_is_read_fresh_and_written_only_when_it_changed(
     assert world.writes == 3 and _state(world)["boards"] == {}
 
 
+async def test_a_later_builds_state_is_left_to_that_build(
+    world: World, hub: FakeGitHub, links: Store
+) -> None:
+    """A state of a version past this build's would lose what this build cannot read if
+    written over: the turn lists no board, writes no link and leaves the row as it is."""
+    hub.board_item("acme", 7, repo=REPO, n=1)
+    world.stored = {_issue(1)}
+    later = {
+        "v": source_boards.VERSION + 1,
+        "source": _src().source_id,
+        "boards": {"acme/7": {"status": "ok", "listed_at": "", "tried_at": ""}},
+        "capped_by_owner": {"acme": 3},
+    }
+    world.states[_src().name] = json.dumps(later)
+    result = await _step(world, _src(), due=False)
+    assert (world.writes, json.loads(world.states[_src().name])) == (0, later)
+    assert hub.board_queries() == [] and links.calls == []
+    assert result.kind_state[step_module.HELD] is True
+
+
 async def test_a_source_added_again_under_the_name_reads_none_of_the_removed_ones_state(
     world: World, hub: FakeGitHub, links: Store
 ) -> None:
@@ -697,7 +718,7 @@ async def test_a_link_carries_its_heads_label_columns_and_follows_their_change(
     async def gated() -> bool:
         return True
 
-    monkeypatch.setattr(step_module.labels, "derivation_gated", gated)
+    monkeypatch.setattr(labels, "derivation_gated", gated)
     hub.board_item("acme", 7, repo=REPO, n=1, values={"PVTSSF_status": "Todo"})
     hub.board_item("acme", 7, repo=REPO, n=2, values={"PVTSSF_status": "Todo"})
     world.stored = {_issue(1), _issue(2)}
@@ -732,7 +753,7 @@ async def test_a_labelled_member_waits_until_every_build_copies_its_labels(
     async def gated() -> bool:
         return gate[0]
 
-    monkeypatch.setattr(step_module.labels, "derivation_gated", gated)
+    monkeypatch.setattr(labels, "derivation_gated", gated)
     hub.board_item("acme", 7, repo=REPO, n=1)
     hub.board_item("acme", 7, repo=REPO, n=2)
     world.stored = {_issue(1), _issue(2)}

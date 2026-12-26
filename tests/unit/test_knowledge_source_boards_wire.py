@@ -41,7 +41,15 @@ from server.observability import audit
 from server.operations.base import Role
 from server.settings import settings
 from tests.unit.github_issues_fake import FakeGitHub
-from tests.unit.test_knowledge_source_github import API, _add, _refusal, _repo, _stored, _update
+from tests.unit.test_knowledge_source_github import (
+    API,
+    WEB,
+    _add,
+    _refusal,
+    _repo,
+    _stored,
+    _update,
+)
 from tests.unit.test_knowledge_source_github import hub as hub  # the fixture
 from tests.unit.test_knowledge_source_github import key as key  # the fixture
 from tests.unit.test_knowledge_source_slack import _World
@@ -113,7 +121,8 @@ def test_more_boards_than_the_bound_are_refused(
     assert (refused["code"], refused["selected"], refused["limit"]) == ("BOARDS_MAX", 51, 50)
     assert "knowledge_boards_per_source_max is 50" in refused["message"]
     assert world.store.rows == {} and boards.requests == []
-    # A source over a bound lowered since may still drop boards, never add one.
+    # A source over a bound lowered since may keep or drop boards, or swap one for
+    # another, but never select more.
     asyncio.run(app.handle_knowledge_source_add(_add(key, items=[_repo(API, boards=[1, 2, 3])])))
     monkeypatch.setattr(settings, "knowledge_boards_per_source_max", 1)
     asyncio.run(app.handle_knowledge_source_update(_update(add_items=[_repo(API, boards=[1, 2])])))
@@ -186,6 +195,25 @@ def test_an_update_that_sets_rules_checks_the_permission_and_probes_no_item(
     # Clearing them needs nothing of the installation.
     del boards.permissions["organization_projects"]
     asyncio.run(app.handle_knowledge_source_update(_update(kind_options={"board_rules": []})))
+
+
+@pytest.mark.parametrize("held", ["boards", "rules"])
+def test_an_update_that_probes_checks_the_permission_while_the_source_has_boards(
+    world: _World, boards: FakeGitHub, key: tuple[str, Any], held: str
+) -> None:
+    """The probe reads the added repository alone, which names no board: the boards a held
+    item selects, or the board rules, need the projects read all the same."""
+    body: dict[str, Any] = (
+        {"items": [_repo(API, boards=[7])]} if held == "boards" else {"kind_options": RULES}
+    )
+    asyncio.run(app.handle_knowledge_source_add(_add(key, **body)))
+    del boards.permissions["organization_projects"]
+    refused = _refusal(app.handle_knowledge_source_update(_update(add_items=[_repo(WEB)])))
+    assert (refused["reason"], refused["permissions"]) == (
+        "permission_missing",
+        ["organization_projects:read"],
+    )
+    assert [i["id"] for i in _stored(world).items] == [API]
 
 
 def test_a_stored_sources_check_and_probe_answer_a_lost_projects_read(

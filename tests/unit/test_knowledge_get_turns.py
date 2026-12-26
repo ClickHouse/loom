@@ -281,7 +281,7 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
         discussion_hits.TURNS_SHAPE,
         discussion_hits.PERSONS_SHAPE,
     )
-    priced = {
+    budgeted = {
         *shapes,
         fetch_items.ITEMS_SHAPE,
         fetch_items.ITEMS_PERSONS_SHAPE,
@@ -290,7 +290,7 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
         item_links_read.WALK_SHAPE,
         links_derived.DERIVED_SHAPE,
     }
-    assert set(OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]) == priced
+    assert set(OP_SHAPE_BUDGETS_P99_MS["knowledge.get"]) == budgeted
     plan = SimpleNamespace(marked=False)
     monkeypatch.setattr(source_access, "prepare", AsyncMock(return_value=plan))
 
@@ -335,8 +335,8 @@ async def test_a_discussion_read_is_priced_as_its_own_shape(
 async def test_an_items_call_whose_reads_look_up_persons_is_priced_as_its_own_shape(
     stored: dict[str, Any], looked_up: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Each item's read looks up its own participants, and the call lifts the shape that
-    read noted in its gathered task into the request's context."""
+    """Each item's read looks up its own participants, and the call lifts each lookup
+    from the read's answer into the request's context."""
     uris = [f"zoom://m/{n}" for n in range(1, 4)]
     rows = {uri: _row(source_uri=uri) for uri in uris}
     _plain_get(monkeypatch, _row())

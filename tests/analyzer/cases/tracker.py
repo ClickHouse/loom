@@ -214,7 +214,7 @@ def _loom_binding(shadows: bool) -> Iterator[None]:
         password="",
         namespaces={LOOM_TRACKER: {"repos": ["acme/widgets"], "restricted": False}},
         store="loom",
-        store_spec_json=store_loom.spec_json(spec),
+        store_spec_json=spec.stored,
     )
     kept = (
         base._gate,

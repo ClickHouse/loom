@@ -28,7 +28,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property, lru_cache
-from typing import Any, Final
+from typing import Any, Final, Self
 
 from pydantic import Field, ValidationError, field_validator, model_validator
 
@@ -77,17 +77,22 @@ FACET_FAMILIES: Final = frozenset({"String", "Array(String)", "UInt", "Int", "Fl
 ITEM_TABLE: Final[Mapping[Family, str]] = {"issue": "github_issues", "change": "github_prs"}
 # The edge type of each family's items, as an external source's edges name them.
 EDGE_TYPE: Final[Mapping[Family, str]] = item_ids.LEGACY_KIND
-# The tables a spec may derive from item facets: not an item table, not the edge graph,
-# not the moved items' table (Loom's aliases answer moves) and no restricted-only table.
+# The tables a spec may derive from one family's item facets: not an item table, no
+# restricted-only table, and none of the tables named below.
 DERIVABLE: Final = (
     frozenset(COLUMNS_READ)
     - ITEM_TABLES
     - RESTRICTED_ONLY
     - {
+        # the links between items, and from a document to the instances it names, each
+        # read by the ids of rows already admitted
         "edges",
-        "item_aliases",
-        "qa_bugs",
         "rel_instance_mentions",
+        # the moved items' table: Loom's aliases answer moves
+        "item_aliases",
+        # issues, incidents and escalations in one view, not one family's items
+        "qa_bugs",
+        # the private build history a restricted namespace reads for `version_history`
         "version_history_private",
     }
 )
@@ -157,7 +162,7 @@ class StoreSpec(ClosedModel):
     The rest defaults to the github kind's issues and change requests, their state, merge
     time and base branch facets, and links named as the contract's relations. A spec is a
     value: nothing changes one in place (`filled` builds a new one), so its stored text is
-    rendered once."""
+    rendered once, and a copy (`model_copy`) renders its own."""
 
     read_namespaces: list[str] = Field(
         ..., min_length=1, max_length=1000, description="The namespaces whose documents it reads."
@@ -262,6 +267,13 @@ class StoreSpec(ClosedModel):
         and its projections."""
         return json.dumps(self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
 
+    def model_copy(self, *, update: Mapping[str, Any] | None = None, deep: bool = False) -> Self:
+        """The copy pydantic makes, less the stored text it copies with the fields: an
+        `update` would leave the copy keyed by its original's text."""
+        copied = super().model_copy(update=update, deep=deep)
+        copied.__dict__.pop("stored", None)
+        return copied
+
 
 def _item_family(column: str) -> str | None:
     """The contract type of an item column in either item table; None for no such column."""
@@ -305,11 +317,6 @@ def filled(spec: StoreSpec) -> StoreSpec:
 def default_spec(read_namespaces: Sequence[str]) -> StoreSpec:
     """The filled spec of a binding that names only its read namespaces."""
     return filled(StoreSpec(read_namespaces=list(read_namespaces)))
-
-
-def spec_json(spec: StoreSpec) -> str:
-    """The spec as the registry row stores it: canonical JSON."""
-    return spec.stored
 
 
 def spec_digest(spec: StoreSpec) -> str:
@@ -1009,6 +1016,5 @@ __all__ = [
     "report_for",
     "rewrite",
     "spec_digest",
-    "spec_json",
     "spelled",
 ]

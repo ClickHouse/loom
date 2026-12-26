@@ -3142,6 +3142,17 @@ _RESERVED = ("acl-0123456789abcdef01234567", "crs-0123456789abcdef01234567", "te
             "BAD_STORE_SPEC",
             "'closes' is not registered",
         ),
+        # registered in every namespace by the seed, but written by decision lineage alone
+        (
+            {
+                "store_spec": {
+                    "read_namespaces": [READ_NS],
+                    "relations": {"references": "supersedes"},
+                }
+            },
+            "BAD_STORE_SPEC",
+            "'supersedes' is a decision relation",
+        ),
     ],
 )
 async def test_add_on_loom_refuses_what_it_cannot_bind(

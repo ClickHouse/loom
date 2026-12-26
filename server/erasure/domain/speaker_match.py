@@ -33,7 +33,7 @@ from server.erasure.domain.scopes import SpeakerScope, hashed_identifiers
 from server.knowledge.domain import kinds as source_kinds
 from server.knowledge.domain.discussion import (
     SLACK_ITEM_TYPES,
-    UID_KINDS,
+    USER_ID_KINDS,
     Participant,
     Turn,
     TurnMap,
@@ -58,9 +58,9 @@ CHAT_KIND = "slack"
 # theirs by user id, `github:id:<n>`, which no login spells (a login holds no `:`).
 CODE_HOST_KIND = "github"
 # The kinds an upstream id given to a preview may be of: those whose items key their
-# authors by one (`discussion.UID_KINDS`) but the chat, whose member ids are given as chat
-# member ids.
-UPSTREAM_KINDS = tuple(k for k in UID_KINDS if k != CHAT_KIND)
+# authors by a user id (`discussion.USER_ID_KINDS`). The chat kind's member ids are given
+# as chat member ids.
+UPSTREAM_KINDS = USER_ID_KINDS
 # The name a document lists the person's turns that carry no label under (a wiki block's
 # turn names no speaker), and a participant entry of theirs with no name and no turn: a
 # selection keeps or leaves them as it does a name, so a listed document always has one.

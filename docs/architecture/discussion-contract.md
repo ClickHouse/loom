@@ -281,9 +281,10 @@ write that stored the row:
   its last transcript file completed (`source_modified_at`, the start when no file says);
   its revision stays the start, so a copy is rewritten only when it changes. A Meet
   export's source date is its last change. Before the document write, after the speaker
-  suppression and the attribution opt-out, it stamps each participant's person identity
-  from the participant's verified email and the record its upstream id names in the
-  source's identity stream ([person identities](entity-identity.md#person-identities)).
+  suppression and the attribution opt-out, `write_item` stamps each participant's person
+  identity from the participant's verified email and, while the source's identity stream
+  is on, the record its upstream id names in that stream
+  ([person identities](entity-identity.md#person-identities)).
 - `writes.commit_text` writes the map once the row is in, under the source's claim. A
   commit that answers `PUBLICATION_PENDING`, or a row in whose older versions were not
   retired, has its row in: the map is written from the same row before the error goes

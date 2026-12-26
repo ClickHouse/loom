@@ -70,12 +70,12 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeGetOutput,
 )
 from server.knowledge.api.models_links import Graph
-from server.knowledge.app import discussion_hits, field_masking, fresh_reads, item_links_read
+from server.knowledge.app import field_masking, fresh_reads, item_links_read
 from server.knowledge.app.item_links_read import LinkWalk
 from server.knowledge.domain.addresses import parse_entity
 from server.memory.app import person_identity
 from server.memory.app.entity_read import Served
-from server.observability.budget_shape import current_budget_shape, note_budget_shape
+from server.observability.budget_shape import note_budget_shape
 from server.operations.reply_shape import REPLY_CHARS_WIRE_MAX
 from server.settings import settings
 
@@ -179,7 +179,8 @@ async def handle_items(
     from server.knowledge.app import catalog_fetch, entity_fetch  # each imports this module
 
     # In the request's own context: a shape an item's read notes in its gathered task is
-    # lost to the transport, so the reads' person lookups are lifted from it (`one`). A
+    # lost to the transport, so the reads' person lookups are lifted from their answers
+    # (`one`). A
     # call with `fresh` waits on its sources, priced as a read of one document with it is.
     note_budget_shape(fresh_reads.FRESH_SHAPE if input.fresh else ITEMS_SHAPE)
     persons_read = False
@@ -213,8 +214,8 @@ async def handle_items(
 
     async def one(item: FetchItem, *, fresh: bool = False) -> Read:
         """The item's answer, read from its source too with `fresh`, and what keeps the
-        publication proofs its read retained; notes whether the read looked up persons,
-        by the shape it noted in its own task."""
+        publication proofs its read retained; notes whether a read without `fresh` looked
+        up persons, as its answer's discussion marks it (`_persons_read`)."""
         nonlocal persons_read
         with request_tail.publication_group() as publication:
             namespace = _namespace(input, item)
@@ -224,7 +225,8 @@ async def handle_items(
             read._person_holders = holders
             read._entity_records = records
             answer = await read_one(read)
-            persons_read |= current_budget_shape() == discussion_hits.PERSONS_SHAPE
+            if answer.discussion is not None and not read.fresh:
+                persons_read |= answer.discussion._persons_read
             return Read(_as_item(answer, namespace), publication.commit)
 
     # Read once, so the items read and the cut's `next` follow one bound. With `links` a

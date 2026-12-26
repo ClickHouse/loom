@@ -1187,9 +1187,11 @@ async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
     """Refuse a spec this binding may not read: too many read namespaces, a mirror, code
     store or derived one, one the caller does not administer (or that does not exist, in
     the same words), a kind that is no source kind or keeps no numbered items, an address
-    outside the kind's, or a relation no read namespace registers."""
+    outside the kind's, a decision relation, a relation no read namespace registers, or
+    one a read namespace registers as a derived rule."""
     from server.auth.fail_closed import note_answered_unverified
     from server.identity.app.namespace_ontology import load_relations_of
+    from server.identity.domain.relations import is_reserved
     from server.knowledge.domain import kinds
 
     names = list(spec.read_namespaces)
@@ -1238,6 +1240,15 @@ async def _check_store_spec(org: str, spec: store_loom.StoreSpec) -> None:
                 code="BAD_STORE_SPEC",
             )
     wanted = set((spec.relations or {}).values())
+    # Only decision lineage writes a decision relation, and the bulk `edges` read cannot
+    # tell its rows from another writer's, as one item's read does.
+    decisions = sorted(r for r in wanted if is_reserved(r))
+    if decisions:
+        raise ValidationError(
+            f"relation {decisions[0]!r} is a decision relation, which only decision lineage "
+            "writes; a binding reads item links only",
+            code="BAD_STORE_SPEC",
+        )
     if wanted:
         registered = await load_relations_of(org, names)
         held = {r for ix in registered.values() for r in ix.relations}
@@ -1456,7 +1467,7 @@ async def _add_on_loom(
         namespaces=_stored_namespaces(specs),
         created_by=subject,
         store="loom",
-        store_spec_json=store_loom.spec_json(spec),
+        store_spec_json=spec.stored,
     )
     taken_back = await _write_source(input, name, specs, src, subject, password=None)
     return TrackerSourceAddOutput(**common, namespaces=_planned_namespaces(specs, taken_back))
@@ -1746,7 +1757,7 @@ async def _switch_store(
                 code="IDS_FOLLOW_ADDRESSES",
                 ids_follow_addresses=follow,
             )
-        mapping_json, spec_json = src.mapping_json, store_loom.spec_json(spec)
+        mapping_json, spec_json = src.mapping_json, spec.stored
     else:
         if input.store_spec is not None or input.allow_address_ids:
             raise ValidationError(
