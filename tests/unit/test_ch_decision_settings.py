@@ -267,6 +267,7 @@ from server.memory.store import (
     decision_sources,
     entity_records,
     history,
+    label_heads_by_identity_keys,
     label_heads_by_keys,
     label_item_sets,
     label_sets,
@@ -3327,6 +3328,11 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         Identity(org="acme", namespace="team", agent="*", user_id="*", session_id="*"),
         ["k1", "k2"],
         scope=WHOLE_NAMESPACE,
+        ch=c,  # type: ignore[arg-type]
+    ),
+    # The heads a write revises pick the version it keeps the label of.
+    "label heads of revised keys": lambda c: label_heads_by_identity_keys(
+        [("acme", "team", "a", "-", "-", "k1")],
         ch=c,  # type: ignore[arg-type]
     ),
     "label heads of cited documents": lambda c: documents.head_reach(
