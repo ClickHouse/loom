@@ -765,7 +765,8 @@ def _check_no_copy_mark(client: Any, database: str) -> None:
             "(loom.authority_copy), which every erasure, redaction and purge here updates "
             "too: once no switch will finish, run `loom authority switch --abort` if ClickHouse "
             "records `migrating`, then `loom authority migrate --abort` with LOOM_PG_DSN naming "
-            "the copy's Postgres, which empties it and deletes the mark, then abandon the move"
+            "the copy's Postgres, which empties it and deletes the mark, then abandon the move; "
+            "when that Postgres is gone, delete the marker's row by its copy_id"
         )
 
 

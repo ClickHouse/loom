@@ -2716,8 +2716,6 @@ def _check_own_freeze(frozen_epoch: int | None, recorded: Mapping[str, Any]) -> 
     `frozen_epoch`: another Postgres's `--apply` wrote it, and only that Postgres undoes it,
     or, with no freeze recorded, the offline switch did, whose `--abort` undoes it."""
     if frozen_epoch is None:
-        # No freeze of this copy at all: the offline switch's, which its copy's row does
-        # not record, or another Postgres's.
         raise Refused(
             f"ClickHouse records `migrating` at epoch {recorded['epoch']}, which this "
             "Postgres's copy did not write: undo an offline switch's freeze with "

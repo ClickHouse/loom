@@ -1,4 +1,5 @@
-"""`loom authority switch` on a switch cut off after Postgres took the authority."""
+"""`loom authority switch`: its steps and their order, step 5 and its copies, a run cut off
+after Postgres took the authority, and `--abort`."""
 
 from __future__ import annotations
 
@@ -345,7 +346,7 @@ async def test_a_switch_refuses_a_record_an_abort_moved_before_its_lock(
     while the deployment serves on ClickHouse, and flip at the thaw's epoch."""
     frozen = {"authority": "migrating", "epoch": 4, "deployment_id": DEPLOYMENT}
     thawed = {"authority": "clickhouse", "epoch": 5, "deployment_id": DEPLOYMENT}
-    held = {"authority": "migrating", "epoch": 5, "deployment_id": DEPLOYMENT}
+    held = {"authority": "migrating", "epoch": 3, "deployment_id": DEPLOYMENT}
     events = _applied(monkeypatch, [frozen, thawed], [held])
     with pytest.raises(authority_switch.Refused, match="record changed since this switch read"):
         await authority_switch.switch(object(), 4, apply=True, forget_deleted=False)

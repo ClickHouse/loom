@@ -342,27 +342,26 @@ async def switch(ch: Any, threads: int, *, apply: bool, forget_deleted: bool) ->
     await check_directory_settled(ch, forget_deleted=forget_deleted)
     await mover.check_ingestions_drained(ch)
     await mover.check_no_ttl(ch)
+    # The freeze's and the switch's record writes: one a sequentially consistent read would
+    # not see refuses here, with nothing changed, the dry run's included.
+    await mover.check_quorum(ch, "loom.storage_authority")
     if not apply:
         print("✓ the checks pass; run again with --apply to switch")
         return 0
     await wait_for_mutations(ch)
-    # The freeze's and the switch's record writes: one a sequentially consistent read would
-    # not see refuses here, with nothing changed.
-    await mover.check_quorum(ch, "loom.storage_authority")
     # The epoch the deployment had under ClickHouse: a frozen record is one above it.
     epoch = int(recorded["epoch"]) - (1 if recorded["authority"] == "migrating" else 0)
     # From the first look at the copy to the last pass's write to it, as `--precopy` holds
     # it: another `loom authority` command that takes it refuses meanwhile, `--abort`
     # among them. Step 5 runs after it, on the long session place the lock holds.
     async with mover.pass_lock():
-        # The record read above, before the lock: an `--abort` that ran since moved it, and
-        # this switch would copy while the deployment serves on ClickHouse again.
-        if _record_key(await pg_profile.ch_record_if_migrated(ch, warn=False)) != _record_key(
-            recorded
-        ):
+        # The record read above, before the lock: an `--abort` or another switch that ran
+        # since moved it, and this switch would copy on a record it did not check.
+        current = await pg_profile.ch_record_if_migrated(ch, warn=False)
+        if _record_key(current) != _record_key(recorded):
             raise Refused(
-                "ClickHouse's authority record changed since this switch read it (an "
-                "`--abort` ran meanwhile): run the switch again"
+                "ClickHouse's authority record changed since this switch read it: run the "
+                "switch again"
             )
         marked = await mover.one_marker(ch)
         if marked is None:

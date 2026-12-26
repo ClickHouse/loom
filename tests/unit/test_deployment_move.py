@@ -2873,34 +2873,6 @@ def test_a_derived_memory_added_after_the_seed_reads_back_beside_the_seed_s_own(
     assert (report.failures, report.passed) == ([], 2 * 18 + 2)
 
 
-def test_a_labelled_write_answered_pending_is_written_again_to_judge_its_label() -> None:
-    """A labelled write a Postgres-authority server committed and is still publishing
-    answers no label: judged on that answer, a labelled memory would read as stored with
-    none. It stays, and another under a key of its own is judged."""
-
-    class Publishing(_Deployment):
-        pending = 1
-
-        def call(self, op: str, body: dict[str, Any], *, timeout: float = 60, run: str = "") -> Any:
-            answer = super().call(op, body, timeout=timeout, run=run)
-            if op == "memory.set" and body["memory_key"].startswith("labelled-") and self.pending:
-                self.pending -= 1
-                return dict(deployment_scenario.PENDING)
-            return answer
-
-    deployment = Publishing()
-    expected = deployment_scenario.seed(
-        deployment, org="acme", tag="a", namespaces=["team", "notes"], owner="owner@example.com"
-    )
-    deployment_scenario.add_labelled(deployment, expected, "notes", "team", required=True)
-    held = expected["namespaces"]["notes"]["labelled"]
-    assert [(key, names) for key, _, names in held] == [("labelled-a-0-1", ["team"])]
-    assert ("acme", "notes~derived", "agent-a", "labelled-a-0") in deployment.memories
-    report = deployment_scenario.Report()
-    deployment_scenario.verify(deployment, expected, {}, report)
-    assert report.failures == []
-
-
 class _Publishing(_Deployment):
     """A deployment that answers its first `pending` labelled writes still publishing."""
 
@@ -2912,6 +2884,25 @@ class _Publishing(_Deployment):
             self.pending -= 1
             return dict(deployment_scenario.PENDING)
         return answer
+
+
+def test_a_labelled_write_answered_pending_is_written_again_to_judge_its_label() -> None:
+    """A labelled write a Postgres-authority server committed and is still publishing
+    answers no label: judged on that answer, a labelled memory would read as stored with
+    none. It stays, and another under a key of its own is judged."""
+
+    deployment = _Publishing()
+    deployment.pending = 1
+    expected = deployment_scenario.seed(
+        deployment, org="acme", tag="a", namespaces=["team", "notes"], owner="owner@example.com"
+    )
+    deployment_scenario.add_labelled(deployment, expected, "notes", "team", required=True)
+    held = expected["namespaces"]["notes"]["labelled"]
+    assert [(key, names) for key, _, names in held] == [("labelled-a-0-1", ["team"])]
+    assert ("acme", "notes~derived", "agent-a", "labelled-a-0") in deployment.memories
+    report = deployment_scenario.Report()
+    deployment_scenario.verify(deployment, expected, {}, report)
+    assert report.failures == []
 
 
 def test_three_labelled_writes_answered_pending_add_nothing_unless_the_label_is_required() -> None:
