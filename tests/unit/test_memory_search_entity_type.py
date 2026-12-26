@@ -1005,6 +1005,57 @@ async def test_a_page_names_a_dropped_taken_up_namespace_only_to_its_reader(
     assert (dropped in later.degraded) is reads
 
 
+@pytest.mark.parametrize("scope", ["all_mine", "taken_up"])
+async def test_a_page_whose_readers_fan_out_is_unread_names_the_addressed_namespace_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    """A page a reply budget cut from a typed search, read while the reader's fan-out cannot
+    be read: an `all_mine` search whose `type_check` names `ops`, which the type is not one
+    of, and a `taken_up` search whose read of `billing` did not answer. Fails when the page
+    names any namespace but the addressed one in `type_check`, or restores the note that
+    names `billing`, instead of narrowing to the addressed namespace and saying so."""
+    from server.auth.fanout import Fanout
+    from server.memory.app import search_pages
+
+    async def fanout(org: str, *_: object) -> Fanout:
+        return Fanout(org=org, namespaces=(HOME, "ops"), cap=32)
+
+    async def unread(org: str, *_: object) -> Fanout:
+        raise RuntimeError("the directory did not answer")
+
+    monkeypatch.setattr("server.memory.app.search.scope.resolve_fanout", fanout)
+    monkeypatch.setattr(search_pages, "get_client", lambda: world.ch)
+    monkeypatch.setattr(type_check, "TYPE_SET_MAX", 1)
+    world.trees["ops"] = type_tree.build([TypeEntry("ticket", "accepted")])
+    _billing_taken_up(world, monkeypatch)
+    world.ch.fail["set:billing"] = RuntimeError("the read did not answer")
+    first = await _search(entity_type="account", namespace_scope=scope)
+    dropped = "memory.search: taken_up_namespace_dropped (billing)"
+    assert first.type_check is not None
+    if scope == "all_mine":
+        assert first.type_check.skipped == ["ops"]
+    else:
+        assert dropped in degradations.current()
+    asked = MemorySearchInput(
+        org="o",
+        namespace=HOME,
+        agent="a",
+        query="q",
+        auto_touch=False,
+        entity_type="account",
+        namespace_scope=scope,
+    )
+    park = search_pages.memory_search_parker(first, None, asked)
+    parked = await park([first.results[1].model_dump()], 1)
+    assert parked is not None
+    monkeypatch.setattr("server.auth.fanout.resolve_fanout", unread)
+    later = await _search(page=parked.arguments["page"])
+    assert _keys(later) == ["globex-contract"]
+    assert later.type_check == TypeCheck(ranked_only=[HOME], skipped=[], partial=False)
+    assert dropped not in later.degraded
+    assert [n for n in later.degraded if n.startswith("memory.search: page_narrowed")]
+
+
 async def _with_private_notes(world: _World, monkeypatch: pytest.MonkeyPatch, **more: Any) -> Any:
     """A search whose caller keeps private notes about the namespace in `~ada`."""
     from server.memory.app import private_notes
