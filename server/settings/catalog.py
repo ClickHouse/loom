@@ -9148,21 +9148,16 @@ class StorageSettings(BaseModel):
         return v
 
 
-def _declared_bound(model: type[BaseModel], field: str, kind: type[Ge | Le]) -> int:
-    """The `kind` (`Ge` or `Le`) bound `field` of `model` declares."""
-    m = next(m for m in model.model_fields[field].metadata if isinstance(m, kind))
-    bound: Any = m.ge if isinstance(m, Ge) else m.le
-    return int(bound)
-
-
 def lower_bound(model: type[BaseModel], field: str) -> int:
     """The `ge` bound `field` of `model` declares."""
-    return _declared_bound(model, field, Ge)
+    bound: Any = next(m.ge for m in model.model_fields[field].metadata if isinstance(m, Ge))
+    return int(bound)
 
 
 def upper_bound(model: type[BaseModel], field: str) -> int:
     """The `le` bound `field` of `model` declares."""
-    return _declared_bound(model, field, Le)
+    bound: Any = next(m.le for m in model.model_fields[field].metadata if isinstance(m, Le))
+    return int(bound)
 
 
 def retention_cache_cap_s() -> int:

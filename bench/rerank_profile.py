@@ -8,8 +8,8 @@ with no literal pass (`fetch_heads`). Each hit becomes an excerpt by the search'
 function (`rerank_excerpt`): the title and section breadcrumb as its context, then its
 text, cut at `--excerpt-chars`. The harness cannot read the deployment's settings, so a
 deployment whose `LOOM_KNOWLEDGE_SEARCH_RERANK_EXCERPT_CHARS` is not the default passes
-it there. Then, per head, every query with at least that many hits sends its first
-`head` excerpts straight to the endpoint in the common shape's body
+it as `--excerpt-chars`. Then, per head, every query with at least that many hits sends
+its first `head` excerpts straight to the endpoint in the common shape's body
 (`common_shape_body`), shortest first as the search sends them, after `--warm` calls
 that are not counted. A row is the head's p50 and p95 by nearest rank over
 the measured calls, the pairs a second (head × calls ÷ wall seconds), the timeout the
@@ -151,7 +151,7 @@ class HeadRow:
 def timeout_for(p95_ms: int) -> float:
     """The timeout the page's rule gives a p95, in seconds: 1.5 × p95, rounded up to
     10 ms."""
-    return -(-3 * p95_ms // 20) / 100
+    return math.ceil(3 * p95_ms / 20) / 100
 
 
 def read_queries(path: Path) -> list[str]:
