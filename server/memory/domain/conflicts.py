@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -514,14 +515,16 @@ def quotes_old_value(written: str, current: str, other: str) -> bool:
     _, previous = _stated_values(written)
     if signs := _changed_signs(other, current):
         return any(value_tokens(prior) == signs for prior in previous)
-    numbers = value_tokens(other) - value_tokens(current)
-    old = set(canonical(other).split()) - set(canonical(current).split())
+    # A server number can equal the limit being revised. Count the two
+    # occurrences separately so that the shared subject cancels only one.
+    numbers = Counter(_values(other)) - Counter(_values(current))
+    old = Counter(canonical(other).split()) - Counter(canonical(current).split())
     if not old:
         return False
     # A date or a second update can contain some of the same words.
     # One previous value must account for the whole difference.
     return any(
-        numbers <= value_tokens(value) and old <= set(canonical(value).split())
+        numbers <= Counter(_values(value)) and old <= Counter(canonical(value).split())
         for value in previous
     )
 
@@ -629,9 +632,12 @@ def compatible_bounds(a: str, b: str) -> bool | None:
 
 
 _LOCATION = r"(?:latitude|longitude|station|sensor|probe)"
-_LOCATION_FIELD = re.compile(rf"\b{_LOCATION}\s*[:=]\s*", re.I)
+_FIELD = r"(?:\b(?:is|are|was|were|equals)\s+(?:now\s+)?|[:=]\s*)"
+# “Probe reads −15” gives a measurement, while “probe: −15” can name the site.
+_VALUE_PREFIX = rf"(?:{_FIELD}|\breads\s+(?:now\s+)?)"
+_LOCATION_FIELD = re.compile(rf"\b{_LOCATION}\s*{_FIELD}", re.I)
 _LOCATION_SIGN = re.compile(rf"(\bat\s+{_LOCATION}\s+|{_LOCATION_FIELD.pattern})-(?=\d)", re.I)
-_READING = re.compile(r"(?:\b(?:is|was|reads)\s+|[:=]\s*)[-−]?\d", re.I)
+_READING = re.compile(rf"{_VALUE_PREFIX}[-−]?[$€£]?\d", re.I)
 
 
 def different_locations(a: str, b: str) -> bool:
@@ -649,15 +655,14 @@ def different_locations(a: str, b: str) -> bool:
     )
 
 
-_READING_SIGN = re.compile(
-    r"(\b(?:is|are|was|were|reads|equals)\s+(?:now\s+)?|[:=]\s*)[-−](?=[$€£]?\d)", re.I
-)
+_READING_SIGN = re.compile(rf"({_VALUE_PREFIX})[-−](?=[$€£]?\d)", re.I)
 
 
 def _reading_subject(text: str) -> str:
-    """Keep a sign in the location even when it follows a field separator."""
-    situated = _LOCATION_SIGN.sub(r"\1minus", text.replace("−", "-"))
-    return canonical(_READING_SIGN.sub(r"\1", situated))
+    """A coordinate can be the reading itself, or locate another reading."""
+    if _READING.search(_LOCATION_FIELD.sub(" ", text)):
+        text = _LOCATION_SIGN.sub(r"\1minus", text.replace("−", "-"))
+    return canonical(_READING_SIGN.sub(r"\1", text))
 
 
 def different_readings(a: str, b: str) -> bool:

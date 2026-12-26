@@ -395,6 +395,10 @@ def test_an_old_value_can_still_describe_the_same_fact(old: str, new: str) -> No
     [
         "The temperature at latitude {}45 is 15 degrees.",
         "Latitude: {}45, Temperature: 15",
+        "Latitude is {}45, temperature is 15.",
+        "The temperature is 15 degrees where latitude is {}45.",
+        "Longitude was {}45 and the temperature was -15 degrees.",
+        "The pressure reads 1010 where the latitude is now {}45.",
         "Temperature = -15, Longitude = {}45",
         "The temperature is 15 degrees at longitude {}45.",
         "The reading at probe {}45 is 15 degrees.",
@@ -424,6 +428,9 @@ async def test_a_signed_location_can_distinguish_two_identical_readings(
         "The sensor is at latitude {}45.",
         "The latitude is {}45 degrees.",
         "The temperature is at most {}15 degrees.",
+        "The probe reads {}15 degrees and the target is 15 degrees.",
+        "The sensor reads {}15 degrees where the latitude is 45.",
+        "The station reads {}15 and the baseline is 14.",
     ],
 )
 async def test_a_signed_value_at_the_same_location_can_still_conflict(env: NS, text: str) -> None:
@@ -750,6 +757,18 @@ def test_an_alarm_change_must_quote_the_whole_time() -> None:
         ),
         ("The temperature is −0.5 degrees.", "The temperature changed from -0.5 to 0.5 degrees."),
         ("The retry limit is 12.", "The retry limit changed from 12 to 40 on March 12."),
+        (
+            "The retry limit for server 12 is 12.",
+            "The retry limit for server 12 changed from 12 to 40.",
+        ),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 changed from 5 to 15 degrees.",
+        ),
+        (
+            "The maintainer for project Robin is Robin.",
+            "The maintainer for project Robin changed from Robin to Pat.",
+        ),
         (
             "The retry limit is 12.",
             "The retry limit changed from 12 to 40. Another service has a limit of 12.",

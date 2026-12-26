@@ -1428,11 +1428,15 @@ async def test_only_unsettled_inverted_bounds_can_override_a_clear_verdict(
 
 @pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize("verdict", ["contradiction", "update", "unrelated"])
+@pytest.mark.parametrize(
+    "text",
+    ["The temperature is 15 degrees at latitude {}45.", "Latitude is {}45, temperature is 15."],
+)
 async def test_a_signed_latitude_changes_the_location_of_the_reading(
-    row_env: NS, reverse: bool, verdict: str
+    row_env: NS, reverse: bool, verdict: str, text: str
 ) -> None:
-    left = "The temperature is 15 degrees at latitude −45."
-    right = "The temperature is 15 degrees at latitude 45."
+    left = text.format("−")
+    right = text.format("")
     row_env.mem.conflict_with = ["m2"]
     _pair_values(row_env, *((left, right) if reverse else (right, left)))
     row_env.answer = _answer(_entry("p1", verdict, 1.0))
@@ -1742,6 +1746,18 @@ async def test_a_sign_can_be_the_only_difference_in_a_dispute(
         ),
         ("The temperature is −0.5 degrees.", "The temperature changed from -0.5 to 0.5 degrees."),
         ("The retry limit is 12.", "The retry limit changed from 12 to 40 on March 12."),
+        (
+            "The retry limit for server 12 is 12.",
+            "The retry limit for server 12 changed from 12 to 40.",
+        ),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 changed from 5 to 15 degrees.",
+        ),
+        (
+            "The maintainer for project Robin is Robin.",
+            "The maintainer for project Robin changed from Robin to Pat.",
+        ),
         (
             "The retry limit is 12.",
             "The retry limit changed from 12 to 40. Another service has a limit of 12.",
