@@ -972,6 +972,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         ),
         _ADMITTED,
     ),
+    "server.knowledge.store.documents:uris_at_address_sha256": (
+        "locates the addresses at the hashes its caller names and serves none of them: "
+        "`document_state.stored_at` reads each one's head again under the condition "
+        "(`documents.admitted_heads`), so a hidden document answers as one not stored"
+    ),
     **dict.fromkeys(
         (
             "server.knowledge.store.catalog:pushed_sets",
