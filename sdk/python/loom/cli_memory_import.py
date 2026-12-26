@@ -48,9 +48,10 @@ it dropped, and how to import the rest.
 Progress and refusals go to standard error. The summary goes to standard output: the
 counts, then the next step, a preview of merges of near-duplicates. `--json` prints one
 JSON document on standard output in its place, and the summary on standard error. After
-the summary, one line on standard error counts the written rows that draw on restricted
-items and are labelled with them or kept apart, so they may not reach every reader of the
-namespace: the document and the checkpoint name that count `withheld`.
+the summary, when there are any, one line on standard error counts the rows written (in a
+dry run, to be written) that draw on restricted items and are labelled with them or kept
+apart, so they may not reach every reader of the namespace: the document and the
+checkpoint name that count `withheld`.
 
 Exit 0 when the import wrote every row, found it already held or left it as stored, when
 every batch of a dry run was answered (its holds and the rows it would refuse listed),
@@ -478,11 +479,13 @@ def _line_of(batch: Sequence[Row], result: Mapping[str, Any]) -> str:
     return f"entry {_escaped(index)}"
 
 
-def _withheld(result: Mapping[str, Any]) -> bool:
-    """Whether a result row answers that it draws on restricted items and is labelled with
-    them or kept apart (`withheld`, or `withheld_from_readers` above 0), so it may not reach
-    every reader of the namespace. A row not written answers it too, and stored nothing."""
-    return bool(result.get("withheld") or result.get("withheld_from_readers"))
+def _counts_withheld(result: Mapping[str, Any]) -> bool:
+    """Whether a result row counts as `withheld`: written, and answering that it draws on
+    restricted items and is labelled with them or kept apart (`withheld`, or
+    `withheld_from_readers` above 0), so it may not reach every reader of the namespace."""
+    return result.get("outcome") == "written" and bool(
+        result.get("withheld") or result.get("withheld_from_readers")
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -512,7 +515,8 @@ class Tally:
         refused: list[str] = []
         for result in out.get("results") or ():
             outcome, reason = str(result.get("outcome", "")), str(result.get("reason") or "")
-            withheld += outcome == "written" and _withheld(result)
+            if _counts_withheld(result):
+                withheld += 1
             if reason:
                 reasons[f"{outcome}:{reason}"] += 1
             if outcome == "refused":
@@ -914,8 +918,8 @@ def finish(
 ) -> None:
     """The summary `lines` on standard output, or with `--json` the document there and
     the lines on standard error; then, on standard error, the line that names the rows
-    counted as `withheld`, when there are any, and the notes of the answers that carry
-    them."""
+    counted as `withheld`, when there are any, and then the notes, from the answers that
+    carry notes."""
     out: TextIO = sys.stdout
     if args.json:
         doc = document(p, tally, dry_run=args.dry_run, complete=complete, checkpoint=checkpoint)

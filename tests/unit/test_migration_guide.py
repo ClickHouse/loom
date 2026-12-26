@@ -6,8 +6,8 @@ each field is in its op's input or answer. Every dotted name, setting and comman
 names is a row, each step ends with the surface it uses, the prose names no product, and
 the code of steps 11 and 12 and of the worked example is the example file's. Step 12's
 table of answers classes each answer of a write once: its stored rows are the reasons
-`memory.set` answers `withheld` with, its 422 rows every reason a write's label is refused
-for, and each refused reason is one the server raises.
+`memory.set` answers `withheld` with, its 422 rows the reasons a write sent alone is refused
+for its label (`LABEL_REFUSALS`), and each refused reason is one the server raises.
 docs/guides/headless-bots.md gives each credential the writer rule `writer_of` computes
 from the claims this test states for that credential's token; no token is minted. Pure: no
 server, no network."""
@@ -27,7 +27,6 @@ from pathlib import Path
 from typing import Any, Final, Literal, get_args
 
 import loom
-import pytest
 
 from server.cli.login import runs_sdk_command
 from server.memory.domain.labels import Claims, writer_of
@@ -128,7 +127,6 @@ _LINK = re.compile(r"(?<!!)\[([^\]]*)\]\([^)\s]+\)")
 _ITEM = re.compile(r"^(?:[-*]|\d+\.)\s+")
 _WORD = re.compile(r"[A-Za-z][A-Za-z0-9-]*")
 _SENTENCE_END = re.compile(r"[.!?][\"')]*\s+")
-_STATUS = re.compile(r"\d+")
 # A span that sets a field, such as `order: "recent"`.
 _SETS = re.compile(r"([a-z][a-z0-9_]*): ")
 
@@ -173,29 +171,13 @@ class AnswerRow:
     reasons: tuple[str, ...]
 
 
-def answer_rows(text: str) -> list[AnswerRow]:
-    """The rows of the table under `ANSWERS` in step 12 of `text`. ValueError when the
-    heading is missing from step 12, on a header other than `ANSWER_COLUMNS`, on a status
-    outside `ANSWER_STATUSES` and on a Reasons cell with no code span."""
-    _, found, body = sections(text).get(12, "").partition(f"\n{ANSWERS}\n")
-    if not found:
-        raise ValueError(f"step 12 has no {ANSWERS!r}")
-    table_lines = itertools.takewhile(
-        lambda line: line.startswith("|"),
-        itertools.dropwhile(lambda line: not line.startswith("|"), body.splitlines()),
-    )
-    head, _, *lines = (cells(line) for line in table_lines)
-    if head != ANSWER_COLUMNS:
-        raise ValueError(f"the table of answers' header is {head}")
-    out: list[AnswerRow] = []
-    for answer, reasons, *_ in lines:
-        status = _STATUS.match(answer)
-        if status is None or int(status.group()) not in ANSWER_STATUSES:
-            raise ValueError(f"{answer!r}: no status of {sorted(ANSWER_STATUSES)}")
-        if not (spans := tuple(spans_in(reasons))):
-            raise ValueError(f"{answer!r}: no reason")
-        out.append(AnswerRow(int(status.group()), spans))
-    return out
+def answer_rows() -> list[AnswerRow]:
+    """The rows of the guide's table under `ANSWERS`: an Answer cell is its status, alone
+    or before a comma."""
+    return [
+        AnswerRow(int(row["Answer"].split(",", 1)[0]), tuple(spans_in(row["Reasons"])))
+        for row in table(GUIDE, ANSWERS, ANSWER_COLUMNS)
+    ]
 
 
 def prose(text: str) -> str:
@@ -367,7 +349,7 @@ def _allowed(word: str) -> bool:
 TEXT = GUIDE.read_text(encoding="utf-8")
 ROWS = rows(TEXT)
 SECTIONS = sections(TEXT)
-ANSWER_ROWS = answer_rows(TEXT)
+ANSWER_ROWS = answer_rows()
 
 
 def _of(kind: Kind) -> list[Row]:
@@ -516,6 +498,7 @@ def test_section_12_classes_each_answer_once() -> None:
     body = SECTIONS[12]
     assert body.index(f"\n{ANSWERS}\n") < body.rindex(f"\n{SURFACE}")
     assert {row.status for row in ANSWER_ROWS} == ANSWER_STATUSES
+    assert all(row.reasons for row in ANSWER_ROWS)
     # No reason is classed twice among the refusals or twice among the stored answers:
     # `derived_from_mirror` refuses a mirror a write declares, and is the reason a write
     # drawn from items it read one by one is kept or labelled.
@@ -541,23 +524,6 @@ def test_refused_reasons_are_raised() -> None:
     raised = _server_literals(named)
     unraised = [f"{r} ({row.status})" for row in refused for r in row.reasons if r not in raised]
     assert not unraised, f"no server file raises {unraised}"
-
-
-def test_the_answers_table_is_read_as_written() -> None:
-    page = (
-        "## 12. Write under labels\n\n{heading}\n\n"
-        "| Answer | Reasons | What it means | What to do |\n| --- | --- | --- | --- |\n"
-        "| {answer} | {reasons} | Stored. | Not an error. |\n\n**Surface:** x\n"
-    )
-    read = answer_rows(page.format(heading=ANSWERS, answer="200, `withheld`", reasons="`a`, `b`"))
-    assert read == [AnswerRow(STORED, ("a", "b"))]
-    for wrong in (
-        {"heading": "### Answers", "answer": "200", "reasons": "`a`"},
-        {"heading": ANSWERS, "answer": "404", "reasons": "`a`"},
-        {"heading": ANSWERS, "answer": "200", "reasons": "none"},
-    ):
-        with pytest.raises(ValueError):
-            answer_rows(page.format(**wrong))
 
 
 def test_the_guide_names_no_product() -> None:
