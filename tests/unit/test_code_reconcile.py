@@ -810,7 +810,7 @@ class _Killed(BaseException):
 
 
 class _BackfillRepo(_Repo):
-    """`_Repo` with the round's live reads, and the symbols an ingest wrote."""
+    """`_Repo` with the symbols an ingest wrote."""
 
     def __init__(self) -> None:
         super().__init__([])
@@ -818,21 +818,6 @@ class _BackfillRepo(_Repo):
 
     async def live_symbols_for_paths(self, org, ns, paths, tier="treesitter"):
         return {p: self.symbols.get(p, []) for p in paths}
-
-    async def live_edges_for_paths(self, *_a: Any, **_k: Any) -> dict[str, Any]:
-        return {}
-
-    async def live_call_misses_for_paths(self, *_a: Any, **_k: Any) -> dict[str, Any]:
-        return {}
-
-    async def live_call_guards_for_paths(self, *_a: Any, **_k: Any) -> dict[str, Any]:
-        return {}
-
-    async def name_candidates(self, *_a: Any, **_k: Any) -> dict[str, Any]:
-        return {}
-
-    async def repair_clock(self) -> int:
-        return 1
 
 
 def _owed_paths(repo: _Repo) -> dict[str, Any]:

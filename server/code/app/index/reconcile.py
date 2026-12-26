@@ -475,11 +475,12 @@ async def heal(
     cursor advances by `attempted`. A held model call (`customer.HOLDS`) raises
     instead, its round's peers cancelled, so the caller's cursor stays.
 
-    `before_write` is awaited once a round, after the round's files are read and parsed and
-    before any of them is ingested, with the round's paths ingest may index symbols for, and
-    not for a round with none. A file the denylist refuses other than as generated, or that
-    the round's parse reads as no language, is left out. A file over the byte cap is
-    recorded as its blob is read, before the call; it indexes no symbol.
+    `before_write` is awaited once a round, after the round's files are read, and parsed
+    when the round is parsed ahead, and before any of them is ingested, with the round's
+    paths ingest may index symbols for, and not for a round with none. A file the denylist
+    refuses other than as generated is left out, and so is a file the round's parse reads as
+    no language; a round not parsed ahead (`round_files` 0) keeps every other file. An
+    oversize file is recorded as its blob is read, before the call, and indexes no symbol.
 
     Once a file's rows may have been written, the heal records `name_table` on its way
     out, when it raises too, so every caller (the server's reconcile and re-chunk, and

@@ -716,8 +716,9 @@ the name table the same way, so it runs the same step over the files it changed,
 same caps. Before each write, a commit's round of files and a reconciliation's batch record
 those files' symbols in their own `code_index_state` row (`dependents_owed`), which no queue
 writer rewrites, adding to any record already there. A backfill of files the index has no
-row for records, once a round's files are read and parsed, the files ingest may index and
-leaves out those it refuses: a refused file writes no symbol, so no dependent's answer
+row for records, once a round's files are read, the files ingest may index: it leaves out a
+file the denylist refuses other than as generated and, when the round is parsed ahead, a
+file its parse reads as no language. Neither writes a symbol, so no dependent's answer
 changes. The step reads the change from the rows against that record, then drops the files
 it ran over from it. A worker that dies between the writes and the step, a commit sliced
 across passes, or a step that fails leaves them for the next commit's step or the next

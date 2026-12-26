@@ -1002,7 +1002,7 @@ async def _backfill_missing(
 ) -> tuple[Any, dict[str, str], dict[str, str]]:
     """A path in scope the index has no row for (the prefix list widened, or the walk never
     reached it) is ingested at head inside what is `left` of the heal budget. Each round
-    records in `owed` the paths ingest will index before it writes them (`owe_dependents`);
+    records in `owed` the paths ingest may index before it writes them (`owe_dependents`);
     a refused file writes no symbol, so no dependent's answer changes. Returns the heal, the
     paths ingest refused, and the refusals to keep."""
     from server.code.app.index.reconcile import backfill_missing, owe_dependents
