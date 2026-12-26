@@ -10312,10 +10312,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # A draw takes the namespace's claim and reads its sources, mirrors and withheld
     # copies, one statement per sample kind, the drawn decisions' records, the drawn
     # documents' heads and the sampled documents' links, then inserts the task in one
-    # batch; a get reads the task, one aggregate over its items with a head read per item
-    # namespace, and a page of items with one keyed label read of its documents
+    # batch; a get reads the task, its item, claim, label and adjudication rows without
+    # label bodies, the items' heads per item namespace in slices that fit one form
+    # field, the sampled decisions' heads and review records per decision namespace, its
+    # stored report, and a page of items with one keyed label read of its documents
     # (`documents.admitted_at`) and one access check of its per-item copies
-    # (`known_documents`). Not measured.
+    # (`known_documents`). A report reads every row of the task, the items' heads, the
+    # sampled decisions' heads and review records, the labelled documents' turn maps,
+    # the edges on them and the texts a person span names, then inserts one row and
+    # answers as a get over what it read and wrote. Not measured.
     "knowledge.suites.decision_sample": 5000,
     # A labelling action reads the task, the caller's sets (one statement, by their items'
     # ids in the sort key), their items' heads per item namespace, a checked list read per

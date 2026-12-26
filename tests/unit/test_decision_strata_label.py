@@ -45,7 +45,8 @@ from server.knowledge.store import decision_strata as strata_store
 from server.knowledge.store import documents
 from server.knowledge.store.documents import RevisionHead
 from server.memory.app import decision_sample
-from server.memory.domain.review_state import ReviewRecord
+from server.memory.app.decision_sample import Review
+from server.memory.domain.review_state import ReviewOutcome, ReviewRecord
 from server.memory.store.decision_reviews import RecordsRead
 
 ORG, NS, TASK = "acme", "policies", "t1"
@@ -404,7 +405,7 @@ class World:
     unread: dict[str, set[str]] = field(default_factory=dict)  # labeller -> items they lost
     maps: dict[tuple[str, str, int], TurnMap] = field(default_factory=dict)
     texts: dict[tuple[str, str], str] = field(default_factory=dict)
-    reviews: dict[tuple[str, str], str] = field(default_factory=dict)
+    reviews: dict[tuple[str, str], ReviewOutcome] = field(default_factory=dict)
     statements: list[str] = field(default_factory=list)
     texts_read: list[tuple[str, str]] = field(default_factory=list)
     maps_read: list[tuple[str, str, int]] = field(default_factory=list)
@@ -550,12 +551,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         lost = w.unread.get(_WHO.get(), set())
         return {str(r["item_id"]) for r in items if r["item_id"] not in lost}
 
-    async def live_heads(org: str, rows: Iterable[Mapping[str, Any]]) -> dict:
-        return {
-            (r["namespace"], r["source_uri"]): RevisionHead(w.live[key], 1, 100)
-            for r in rows
-            if (key := (r["namespace"], r["source_uri"])) in w.live
-        }
+    async def live_heads(org: str, at: Iterable[tuple[str, str]]) -> dict:
+        return {a: RevisionHead(w.live[a], 1, 100) for a in at if a in w.live}
 
     async def turn_maps_many(org: str, keys: Sequence[tuple[str, str, int]]) -> dict:
         w.maps_read += keys
@@ -569,8 +566,8 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             if (ns, u) in w.texts
         ]
 
-    async def review_outcomes(org: str, refs: Iterable[tuple[str, str]]) -> dict:
-        return {ref: w.reviews.get(ref, "pending") for ref in refs}
+    async def reviews(org: str, refs: Iterable[tuple[str, str]]) -> dict:
+        return {ref: Review(w.reviews.get(ref, "pending")) for ref in refs}
 
     async def require_fleet() -> None:
         w.statements.append("fleet")
@@ -598,9 +595,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     }.items():
         monkeypatch.setattr(app.store, name, fake)
     monkeypatch.setattr(app, "admitted", admitted)
-    monkeypatch.setattr(app, "live_heads", live_heads)
+    monkeypatch.setattr(strata_app, "live_heads", live_heads)
     monkeypatch.setattr(app, "turn_maps_many", turn_maps_many)
-    monkeypatch.setattr(app, "review_outcomes", review_outcomes)
+    monkeypatch.setattr(app.decision_sample, "reviews", reviews)
     monkeypatch.setattr(app, "require_fleet", require_fleet)
     monkeypatch.setattr(app, "labeller_of", labeller_of)
     monkeypatch.setattr(documents, "get_many_by_uris", get_many_by_uris)
@@ -1521,6 +1518,8 @@ async def test_a_sampled_decisions_review_reads_from_its_standing_records(
     monkeypatch.setattr(decision_sample, "heads_by_ids", heads_by_ids)
     monkeypatch.setattr(decision_sample.decision_reviews, "records_of", records_of)
     refs = [(stored[m], m) for m in ids]
-    out = await decision_sample.review_outcomes(ORG, refs)
-    assert out == {(stored[m], m): outcome for m, outcome in ids.items()}
+    out = await decision_sample.reviews(ORG, refs)
+    assert {ref: r.outcome for ref, r in out.items()} == {
+        (stored[m], m): outcome for m, outcome in ids.items()
+    }
     assert read == [refs], "one read of the records, whichever namespace stores each"

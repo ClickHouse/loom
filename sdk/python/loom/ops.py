@@ -32590,11 +32590,11 @@ class LabelItemOut(TypedDict, total=False):
 
 
 class KnowledgeSuitesDecisionSampleInput(TypedDict, total=False):
-    "Draw, read or close a namespace's measurement task of mined decisions."
+    "Draw, read, report on or close a namespace's measurement task of mined decisions."
 
     org: Required[str]
     namespace: Required[str]
-    action: Required[Literal["draw", "get", "close"]]
+    action: Required[Literal["draw", "get", "report", "close"]]
     task_id: NotRequired[str]
     rule: NotRequired[Optional["SampleRuleIn"]]
     include_items: NotRequired[bool]
@@ -32614,11 +32614,11 @@ class SampleRuleIn(TypedDict, total=False):
 
 
 class KnowledgeSuitesDecisionSampleBody(TypedDict, total=False):
-    "Draw, read or close a namespace's measurement task of mined decisions."
+    "Draw, read, report on or close a namespace's measurement task of mined decisions."
 
     org: NotRequired[str]
     namespace: NotRequired[str]
-    action: Required[Literal["draw", "get", "close"]]
+    action: Required[Literal["draw", "get", "report", "close"]]
     task_id: NotRequired[str]
     rule: NotRequired[Optional["SampleRuleIn"]]
     include_items: NotRequired[bool]
@@ -32636,10 +32636,16 @@ class KnowledgeSuitesDecisionSampleOutput(TypedDict, total=False):
     items: NotRequired[list["SampledItemOut"]]
     hidden_items: NotRequired[int]
     next_cursor: NotRequired[str]
+    figures: NotRequired[dict[str, "OriginFigures"]]
+    by_source: NotRequired[dict[str, "SourceFigures"]]
+    below_gate: NotRequired[list[str]]
+    reported_at: NotRequired[Optional[str]]
+    public_default_origins: NotRequired[list[str]]
 
 
 class OriginProgress(TypedDict, total=False):
     precision_drawn: NotRequired[int]
+    precision_reviewed: NotRequired[int]
     documents_drawn: NotRequired[int]
     linked_drawn: NotRequired[int]
     claimed: NotRequired[int]
@@ -32660,6 +32666,31 @@ class SampledItemOut(TypedDict, total=False):
     set_id: Required[str]
     memory_id: NotRequired[str]
     memory_key: NotRequired[str]
+
+
+class OriginFigures(TypedDict, total=False):
+    decision_precision: NotRequired["FigureOut"]
+    maker_precision: NotRequired["FigureOut"]
+    owner_precision: NotRequired["FigureOut"]
+    due_precision: NotRequired["FigureOut"]
+    decision_recall: NotRequired["FigureOut"]
+    owner_recall: NotRequired["FigureOut"]
+    lineage_precision: NotRequired["FigureOut"]
+    lineage_recall: NotRequired["FigureOut"]
+
+
+class FigureOut(TypedDict, total=False):
+    hits: NotRequired[int]
+    n: NotRequired[int]
+    value: NotRequired[Optional[float]]
+    ci_low: NotRequired[Optional[float]]
+    ci_high: NotRequired[Optional[float]]
+    state: NotRequired[Literal["pass", "fail", "too_few", "not_measured"]]
+
+
+class SourceFigures(TypedDict, total=False):
+    decision_precision: NotRequired["FigureOut"]
+    decision_recall: NotRequired["FigureOut"]
 
 
 class KnowledgeSuitesDismissDraftsInput(TypedDict, total=False):

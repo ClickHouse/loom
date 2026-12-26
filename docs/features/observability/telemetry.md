@@ -1078,6 +1078,12 @@ stored without keys until the rollout is done and the heartbeats read. A rising
 `unavailable` means the entity hash key is not loaded or a record read failed:
 participants keep only their own email's keys, or none, until the item's next write.
 
+### Decision quality
+
+| Metric                             | Type  | Meaning                                                                                                                                                                                                                                                                                    |
+| ---------------------------------- | ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `loom.decision.stratum.below_gate` | gauge | namespaces whose open [deployment decision stratum](../memory/decision-strata.md#the-report) task's latest report has a figure below the decision quality gate, by `origin`, 0 for an origin none has; read from the store every five minutes by the process that holds the workers' lease |
+
 ### Run coordination
 
 | Metric                     | Type    | Meaning                                                                                                                                                                                                                                                                                                             |
