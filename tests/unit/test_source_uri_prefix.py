@@ -283,7 +283,12 @@ def test_the_sources_listing_prints_each_sources_prefix(
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda url, op, body, token: (200, answer))
     args = SimpleNamespace(
-        token="t", org=ORG, namespace=HOME, server_url="http://loom.invalid", progress=False
+        token="t",
+        org=ORG,
+        namespace=HOME,
+        server_url="http://loom.invalid",
+        progress=False,
+        unread=False,
     )
     assert cli._cmd_list(args) == 0
     printed = {
