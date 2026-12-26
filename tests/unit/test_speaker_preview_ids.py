@@ -351,6 +351,8 @@ def test_an_upstream_id_of_no_searched_kind_is_refused_naming_the_kinds(
         "github:id:octo",
         "github:id:0",
         "github:id:04242",
+        "github:ID:4242",
+        "github:user:4242",
         "linear:u-ana-1",
         f"linear:{ANA_UID.replace('-', '')}",
         f"notion:{ANA_UID[:-1]}",
@@ -359,7 +361,8 @@ def test_an_upstream_id_of_no_searched_kind_is_refused_naming_the_kinds(
 )
 def test_a_user_id_its_kind_s_maps_never_store_is_refused(value: str) -> None:
     """Such an id matches no one: answered as supplied, it would clear the source's
-    unchecked line while nothing of the person was found."""
+    unchecked line while nothing of the person was found. A code-host value with a `:`
+    that is no user id is no login either: no login holds one."""
     forms = "github:id:<number>, linear:<user id>, notion:<user id>"
     with pytest.raises(PydanticValidationError, match=f"a user id is one of {forms},"):
         _input(identifiers=_ids(upstream_ids=[value]))

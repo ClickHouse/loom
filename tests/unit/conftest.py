@@ -25,7 +25,7 @@ import threading
 import time
 import types
 import unittest.mock
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -357,6 +357,26 @@ def _person_identities_closed() -> Iterator[None]:
     person_identity.identities_open = closed  # type: ignore[assignment]
     yield
     person_identity.identities_open = real  # type: ignore[assignment]
+
+
+@pytest.fixture(autouse=True)
+def _decision_marks_unset() -> Iterator[tuple[Callable[[], Awaitable[bool]], ...]]:
+    """The decision lineage, people and revision marks read unset, with no fleet read; a
+    test of a write after them sets them with `monkeypatch.setattr(decision_gates, ...)`.
+    Yields the real `lineage_ready`, `people_ready` and `revision_ready`, for the test of
+    the gates themselves. (Not `monkeypatch`, as `_no_usage_meter_state` says.)"""
+    from server.memory.app import decision_gates
+
+    async def unset() -> bool:
+        return False
+
+    names = ("lineage_ready", "people_ready", "revision_ready")
+    real = tuple(getattr(decision_gates, name) for name in names)
+    for name in names:
+        setattr(decision_gates, name, unset)
+    yield real
+    for name, gate in zip(names, real, strict=True):
+        setattr(decision_gates, name, gate)
 
 
 @pytest.fixture(autouse=True)
@@ -1739,6 +1759,7 @@ _SHARED_THREAD_PREFIXES = (
     "asyncio_",
     "loom-object-store",
     "loom-blacklist",
+    "loom-sweep",
     "loom-archive",
     "loom-overlay-parse",
     "loom-overlay-bind",

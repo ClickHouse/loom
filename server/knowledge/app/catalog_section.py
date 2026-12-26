@@ -51,8 +51,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
-from server.auth import audience_label, machines, reach
-from server.core import governance_journal, leases
+from server.auth import audience_label, reach
+from server.core import governance_journal, instances, leases
 from server.core.background import detached_task, register_deferred_task
 from server.core.ch import query_step_tag, query_tag, sequential_reads
 from server.core.datetimes import utc_now
@@ -271,11 +271,11 @@ def rank(cards: Sequence[RankedCard], *, min_similarity: float) -> list[RankedCa
 class CatalogSection:
     """The catalogue cards the query names or means, over the namespaces of the knowledge
     section's scope (`scope`). It needs words, and a request that filters by literal
-    text, tags, dates or review, or orders by date, is left out: a card holds none of them
-    and is ranked by relevance alone. A source filter keeps the selected sources' cards.
-    A request at another time is left out too, since a card is read as it is now. It runs
-    beside the other sections (`run_sections`), and `mcp_loom_search_catalog_enabled`
-    turns it off."""
+    text, tags, dates, review or an entity type, or orders by date, is left out: a card
+    holds none of them and is ranked by relevance alone. A source filter keeps the
+    selected sources' cards. A request at another time is left out too, since a card is
+    read as it is now. It runs beside the other sections (`run_sections`), and
+    `mcp_loom_search_catalog_enabled` turns it off."""
 
     name = SECTION
 
@@ -285,7 +285,13 @@ class CatalogSection:
         if (skipped := time_skip(self.name, plan)) is not None:
             return skipped
         asked = plan.input
-        if asked.reviewed_only or asked.tags or asked.exclude_tags or date_window.asked(asked):
+        if (
+            asked.reviewed_only
+            or asked.entity_type is not None
+            or asked.tags
+            or asked.exclude_tags
+            or date_window.asked(asked)
+        ):
             return LegCoverage(leg=self.name, state="skipped", reason="filtered_out")
         # A filter first, then the words and the order (`order_skip`), as every section
         # checks them: a source filter keeps the selected sources' cards, and cards are
@@ -665,7 +671,7 @@ async def refresh_index(
     another refresh holds the lease past `wait_s`. A read, an embed or a write that fails
     raises, keeping the lines written so far."""
     with query_tag(ROUTE), customer.for_org(org, namespace=namespace):
-        if not await machines.fleet_at_cached(catalog_store.INDEX_MIGRATION):
+        if not await instances.fleet_at_cached(catalog_store.INDEX_MIGRATION):
             return False
         try:
             async with leases.cluster_lease(

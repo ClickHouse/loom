@@ -34,6 +34,7 @@ import pytest
 
 from server.core.ch import sequential_reads_active
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
+from server.core.schema import preflight
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
 from server.core.vectors.index import budget, methods, warm
@@ -238,12 +239,51 @@ async def test_a_memory_set_writes_the_bare_memory_row(world: World) -> None:
     assert _scope(answer, "memory").configured == "exact"
 
 
-@pytest.mark.parametrize("method", ["hnsw", "ivf"])
-async def test_a_method_the_class_is_not_served_is_unavailable(world: World, method: str) -> None:
+async def test_hnsw_for_memory_queues_the_namespace_graph(world: World) -> None:
+    """Memory serves `hnsw` on its namespace-wide scope: the set resets and queues the
+    graph's build in the memory state table before the method row, as for documents."""
+    answer = await _set(vi.HNSW, vector_class="memory")
+
+    assert [(w[0], w[2], w[3]) for w in world.written] == [
+        (MEMORY_INDEX.state_table, vi.RESET, ""),
+        (MEMORY_INDEX.state_table, vi.BUILD, vi.QUEUED),
+        (MEMORY_INDEX.state_table, vi.METHOD, vi.HNSW),
+    ]
+    assert _scope(answer, "memory").configured == "hnsw"
+
+
+async def test_a_memory_graph_is_priced_by_the_rows_its_build_copies(world: World) -> None:
+    """A dry run states the bytes of the value and key rows the graph would hold, and a
+    graph past the budget is refused as a documents graph is."""
+    world.memory_rows = 600_000
+    dry = (await _set(vi.HNSW, vector_class="memory", dry_run=True)).dry_run
+    assert dry is not None and dry.memory_bytes > 0 and dry.storage_bytes > 0
+    assert dry.build_seconds > 0
+    world.weight = budget.Weight(limit=dry.memory_bytes, deployment=MIB, org=0, own=0)
+    refused = await _refused(world, ValidationError, "budget_exceeded", vector_class="memory")
+    assert rules.size(dry.memory_bytes) in refused.message
+
+
+async def test_a_memory_graph_waits_for_every_server_to_write_key_rows(world: World) -> None:
+    """A set that queues a memory graph waits for the index's migration, and a scan
+    for the method slots alone."""
+    world.fleet_runs = MEMORY_INDEX.migration - 1
+    assert methods.METHOD_SLOTS_MIGRATION <= world.fleet_runs
+    with pytest.raises(OverloadedError) as refused:
+        await _set(vi.HNSW, vector_class="memory")
+    assert refused.value.extra["reason"] == "rollout_incomplete"
+    assert world.written == []
+    assert (await _set(vi.HNSW, vector_class="memory", dry_run=True)).changed is False
+    assert (await _set("exact", vector_class="memory")).changed is True
+    # The documents graph is built of rows every such process writes.
+    assert (await _set(vi.HNSW)).changed is True
+
+
+async def test_a_method_the_class_is_not_served_is_unavailable(world: World) -> None:
     refused = await _refused(
-        world, ValidationError, "method_unavailable", method=method, vector_class="memory"
+        world, ValidationError, "method_unavailable", method="ivf", vector_class="memory"
     )
-    assert refused.message == f"The memory class cannot use {rules.words(method)} yet."
+    assert refused.message == f"The memory class cannot use {rules.words('ivf')} yet."
 
 
 async def test_default_clears_the_override_and_follows_the_class_default(
@@ -277,6 +317,82 @@ async def test_default_over_another_method_queues_the_default(world: World) -> N
     assert world.written[0][4]["method"] == "hnsw"
 
 
+# --- A namespace the upgrade kept on its scan ---
+
+KEPT_TEXT = (
+    "Kept on compressed scan by the upgrade although past the minimum size; choose the "
+    "class default (HNSW) to adopt it."
+)
+
+
+def _kept(world: World) -> None:
+    """The upgrade wrote the namespace's `method` row: the scan it served."""
+    world.row["method"] = vi.CODES_FIRST
+    world.upgraded.add((NS, vi.METHOD))
+
+
+async def test_a_kept_namespace_past_the_minimum_warns_until_the_default_is_set(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The status names the upgrade as the source and, from the graph minimum's chunks
+    on, says how to adopt the class default; `default` queues its build, and the scope
+    then follows it with no warning."""
+    _kept(world)
+    monkeypatch.setattr(settings, "knowledge_vector_index_min_chunks", world.chunks)
+    scope = _scope(await _status())
+    assert (scope.configured, scope.serving, scope.source) == (
+        "codes_first",
+        "codes_first",
+        "upgrade",
+    )
+    assert [(w.code, w.text) for w in scope.warnings] == [("kept_by_upgrade", KEPT_TEXT)]
+
+    answer = await _set(vi.DEFAULT)
+
+    assert world.wrote() == [(NS, vi.BUILD, vi.QUEUED), (NS, vi.METHOD, "default")]
+    scope = _scope(answer)
+    assert (scope.configured, scope.source, scope.warnings) == ("hnsw", "default", [])
+
+
+async def test_a_kept_namespace_warns_only_past_the_minimum_under_an_indexed_default(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _kept(world)
+    monkeypatch.setattr(settings, "knowledge_vector_index_min_chunks", world.chunks + 1)
+    scope = _scope(await _status())
+    assert (scope.source, scope.warnings) == ("upgrade", [])
+    monkeypatch.setattr(settings, "knowledge_vector_index_min_chunks", 0)
+    monkeypatch.setattr(settings, "vector_method_default_documents", "exact")
+    assert _scope(await _status()).warnings == []
+    monkeypatch.setattr(settings, "vector_method_default_documents", "ivf")
+    assert [w.code for w in _scope(await _status()).warnings] == ["kept_by_upgrade"]
+
+
+async def test_an_admins_scan_carries_no_upgrade_warning(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.row["method"] = vi.CODES_FIRST
+    monkeypatch.setattr(settings, "knowledge_vector_index_min_chunks", 0)
+    scope = _scope(await _status())
+    assert (scope.source, scope.warnings) == ("override", [])
+
+
+async def test_setting_the_kept_method_makes_it_the_admins(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The row is written again with no detail and no build: the source is `override`,
+    and the warning leaves."""
+    _kept(world)
+    monkeypatch.setattr(settings, "knowledge_vector_index_min_chunks", 0)
+    answer = await _set(vi.CODES_FIRST)
+    assert world.wrote() == [(NS, vi.METHOD, vi.CODES_FIRST)]
+    assert world.written[0][4] == {} and answer.changed is True
+    scope = _scope(answer)
+    assert (scope.configured, scope.source, scope.warnings) == ("codes_first", "override", [])
+    # Set again, it is the admin's already: nothing is written.
+    assert (await _set(vi.CODES_FIRST)).changed is False and len(world.written) == 1
+
+
 async def test_an_agent_scope_writes_its_own_slots(world: World) -> None:
     await _set("exact", vector_class="conversations", scope="agent:bot-1")
     assert world.wrote() == [
@@ -308,8 +424,6 @@ async def test_a_scope_the_class_does_not_take_is_invalid(
 async def test_a_clickhouse_replica_below_looms_floor_is_not_eligible(
     world: World, version: str
 ) -> None:
-    from server.core.schema import preflight
-
     world.version = version
     refused = await _refused(world, PreconditionFailedError, "not_eligible")
     assert refused.message == preflight.floor_refusal(version)
@@ -319,7 +433,6 @@ async def test_a_clickhouse_replica_below_looms_floor_is_not_eligible(
     ("change", "method", "sentence"),
     [
         ({"version": RuntimeError("down")}, "hnsw", rules.VERSION_UNREAD),
-        ({"namespace_retention_days": 30}, "hnsw", rules.RETENTION),
         ({"weight": RuntimeError("down")}, "hnsw", rules.BUDGET_UNREAD),
         ({"weight": RuntimeError("down")}, "ivf", rules.BUDGET_UNREAD),
     ],
@@ -417,7 +530,6 @@ async def test_a_scan_is_never_refused_by_a_deployment_state(
 ) -> None:
     world.indexed(vi.READY)
     world.version, world.weight = RuntimeError("down"), RuntimeError("down")
-    world.namespace_retention_days = 30
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
 
     answer = await _set("codes_first")
@@ -445,7 +557,7 @@ async def test_a_graph_past_the_budget_names_the_setting_and_its_own_need(world:
     )
     need = reference.dry_run(
         "hnsw",
-        reference.Scope("documents", "", 300_000, 0, WIDTH, "b1", 32, 0, 40, 0.2, None),
+        reference.Scope("documents", "", 300_000, 0, WIDTH, "b1", 32, 0, 40, 0.2, None, 0, 0),
         budget=None,
         platform_admin=False,
         part_budget=2500,
@@ -488,13 +600,54 @@ async def test_a_build_past_the_budget_is_no_refused_entry_of_the_status(world: 
 
 
 async def test_refused_holds_the_deployment_states_of_each_method(world: World) -> None:
-    world.namespace_retention_days = 30
-    assert _scope(await _status()).refused == {"hnsw": rules.RETENTION}
+    world.version = RuntimeError("down")
+    assert _scope(await _status()).refused == {"hnsw": rules.VERSION_UNREAD}
     world.weight = RuntimeError("down")
     assert _scope(await _status()).refused == {
-        "hnsw": rules.RETENTION,
+        "hnsw": rules.VERSION_UNREAD,
         "ivf": rules.BUDGET_UNREAD,
     }
+
+
+async def test_a_namespace_whose_chunks_expire_takes_hnsw(world: World) -> None:
+    """Index rows expire with their chunks: a chunk retention refuses nothing, and the
+    status counts the chunks not past their expiry, the ones an index holds, while the
+    coded copy counts every live chunk, which it holds until a TTL merge removes it."""
+    world.ttl_days, world.chunks, world.expired = 30, 250_000, 1_000
+    world.row.update(method="codes_first", build=vi.OFF, build_detail="{}")
+
+    assert _scope(await _status()).refused == {}
+    answer = await _set()
+
+    assert answer.changed and world.wrote()[-1] == (NS, vi.METHOD, vi.HNSW)
+    assert _scope(answer).rows == 249_000
+    copy = answer.classes[0].vector_copy
+    assert copy is not None and (copy.copied, copy.total) == (250_000, 250_000)
+
+
+async def test_a_dry_run_says_when_the_graphs_rows_expire(world: World) -> None:
+    """A graph of a namespace whose chunks expire warns that its rows expire with them,
+    the window, the TTL merge grace and the audit period each in one unit; without a
+    window no warning, and no grace is read."""
+    world.ttl_days = 30
+    answer = await _set(dry_run=True)
+
+    assert answer.dry_run is not None
+    [warning] = [w for w in answer.dry_run.warnings if w.code == "index_rows_expire"]
+    assert warning.setting is None
+    assert warning.text == reference.INDEX_ROWS_EXPIRE.format(
+        window="30 days", grace="8 h", audit="1 h"
+    )
+    assert world.written == []
+
+    world.ttl_days = 0
+    answer = await _set(dry_run=True)
+    assert answer.dry_run is not None
+    assert "index_rows_expire" not in {w.code for w in answer.dry_run.warnings}
+    world.ttl_days = 30
+    answer = await _set("codes_first", dry_run=True)
+    assert answer.dry_run is not None
+    assert "index_rows_expire" not in {w.code for w in answer.dry_run.warnings}
 
 
 def test_the_methods_and_scopes_are_closed() -> None:
@@ -570,10 +723,10 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
     class's presence. The deployment states are read only for a graph or clusters, or an
     answer that holds the documents class's refusals."""
     calls: list[str] = []
-    weigh, present, retention = (
+    weigh, present, version = (
         budget.weigh,
         methods.classes_present,
-        option.namespace_retention_days,
+        preflight.oldest_replica_version,
     )
 
     def counted(name: str, read: Any) -> Any:
@@ -585,20 +738,20 @@ async def test_a_set_reads_the_budget_and_the_deployment_once(
 
     monkeypatch.setattr(budget, "weigh", counted("weigh", weigh))
     monkeypatch.setattr(methods, "classes_present", counted("present", present))
-    monkeypatch.setattr(option, "namespace_retention_days", counted("retention", retention))
+    monkeypatch.setattr(preflight, "oldest_replica_version", counted("version", version))
     world.row["method"] = "codes_first"
 
     await _set(dry_run=True)
-    assert calls == ["weigh", "retention"]
+    assert calls == ["weigh", "version"]
     calls.clear()
     await _set()
-    assert calls == ["weigh", "retention", "present"]
+    assert calls == ["weigh", "version", "present"]
     calls.clear()
     await _set("exact", vector_class="memory", dry_run=True)
     assert calls == ["weigh"]
     calls.clear()
     await _set("exact", vector_class="memory")
-    assert calls == ["weigh", "present", "retention"]
+    assert calls == ["weigh", "present", "version"]
 
 
 async def test_a_write_that_fails_part_way_drops_the_cached_state(
@@ -1313,7 +1466,6 @@ _TEMPLATES = [
     rules.ORG_SHARE_EXCEEDED,
     rules.VERSION_UNREAD,
     rules.RESERVED,
-    rules.RETENTION,
     rules.BUDGET_UNREAD,
     rules.GRAPH_IN_PLACE,
     rules.INDEX_STATE_UNREAD,
@@ -1324,9 +1476,10 @@ _TEMPLATES = [
     reference.PART_BUDGET,
     reference.COLD_LOAD,
     reference.NO_REFERENCE,
-    reference.ONE_CLUSTER,
+    rules.ONE_CLUSTER,
     reference.SCOPED_GRAPH,
     reference.DEFAULT_NOT_BUILT,
+    reference.INDEX_ROWS_EXPIRE,
 ]
 _METHOD_ID = re.compile(r"codes_first|\bhnsw\b|\bivf\b")
 

@@ -21,6 +21,7 @@ import pytest
 
 from server.auth import authz, machines
 from server.auth import context as auth_ctx
+from server.core import instances
 from server.core.ch import current_query_tag, query_tag, sequential_reads_active
 from server.core.errors import OverloadedError, PreconditionFailedError, ValidationError
 from server.identity.api.models_namespace_catalog import (
@@ -218,7 +219,7 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> list[int]:
         return await fleet_at(None, migration)
 
     monkeypatch.setattr(machines, "fleet_at", fleet_at)
-    monkeypatch.setattr(machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(instances, "fleet_at_cached", fleet_at_cached)
     return asked
 
 
@@ -478,9 +479,9 @@ async def test_a_memory_verb_of_an_inverse_spelling_keeps_the_relation_off_memor
     assert snap.relation_map.by_stored["fix_by"] == ("fixes", True)
 
 
-# `caused_by`'s and `member_of`'s inverse is their seed's only relation field: a save that
-# sends `inverse: ""` alone has no relation field and follows the seed again, so the
-# refusal asks for another inverse or another field.
+# `caused_by`'s inverse is its seed's only relation field: a save that sends `inverse: ""`
+# alone has no relation field and follows the seed again, so the refusal asks for another
+# inverse or another field.
 _BARE = "another inverse; with no inverse, it follows the seed unless another relation field is set"
 
 
@@ -507,7 +508,15 @@ _BARE = "another inverse; with no inverse, it follows the seed unless another re
             _BARE,
             {"inverse": "", "from_types": ["item"]},
         ),
-        ("has_member", "has_member", "member_of", "inverse", _BARE, {"inverse": "holds"}),
+        # `member_of`'s seed holds attributes too, so a save may clear its inverse alone.
+        (
+            "has_member",
+            "has_member",
+            "member_of",
+            "inverse",
+            "an inverse of its own ('' for none)",
+            {"inverse": "holds"},
+        ),
     ],
     ids=["fixes", "backport_of", "caused_by-new-inverse", "caused_by-other-field", "member_of"],
 )
@@ -1053,7 +1062,7 @@ async def test_a_code_refs_write_waits_for_the_code_refs_gate(
         cached.append(migration)
         return False
 
-    monkeypatch.setattr(machines, "fleet_at_cached", behind)
+    monkeypatch.setattr(instances, "fleet_at_cached", behind)
     with pytest.raises(OverloadedError) as waiting:
         await _entity(name="customer", code_refs=[])
     assert waiting.value.extra["reason"] == "rollout_incomplete"

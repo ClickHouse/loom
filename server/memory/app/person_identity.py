@@ -29,8 +29,8 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Final
 
-from server.auth import aliases, machines
-from server.core import keyed_hash
+from server.auth import aliases
+from server.core import instances, keyed_hash
 from server.core.error_summary import error_summary
 from server.identity.app.namespace_ontology import load_entity_kinds, person_kinds
 from server.memory.app import entity_key, entity_read
@@ -62,8 +62,8 @@ HOP_KEYS_MAX: Final = 2 * PERSON_KEYS_MAX
 async def identities_open() -> bool:
     """True once every live replica runs PERSON_IDENTITY_MIGRATION, and so finds the
     participants that hold a person's keys in a speaker preview; read at most once per
-    `machines.FLEET_CACHE_S` per process, False on any read error."""
-    return await machines.fleet_at_cached(PERSON_IDENTITY_MIGRATION)
+    `instances.FLEET_CACHE_S` per process, False on any read error."""
+    return await instances.fleet_at_cached(PERSON_IDENTITY_MIGRATION)
 
 
 async def identify(

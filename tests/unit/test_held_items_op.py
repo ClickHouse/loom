@@ -526,9 +526,9 @@ async def test_a_list_and_an_unconfirmed_release_or_purge_refuse_a_request_a_fie
 ) -> None:
     """Fails when the list, or a release or purge sent without its confirm, reads the
     source or names a document for a request a field class of the namespace is hidden
-    from: an admin under an audience, an agent of a bot, or a person whose call runs
-    through a bot; or when a call with no item id, a confirmed release, or the admin alone
-    is refused for the class."""
+    from: an admin under an audience, an agent of a bot, a person whose call runs through
+    a bot, or a person or a bot on a call a trusted caller carries; or when a call with no
+    item id, a confirmed release, or the admin alone is refused for the class."""
     title = "Call with ACME-7"
     held = row(1, preview=f"{title} deploys with {PLACEHOLDER}")
     item_id = held["item_id"]

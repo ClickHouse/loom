@@ -16,15 +16,18 @@ from server.memory.domain.suite_gate import SuiteAnswer
 
 
 def other_names(
-    rows: Sequence[Mapping[str, Any]], rules: Rules, protection: Protection
+    rows: Sequence[Mapping[str, Any]], rules: Rules, protection: Protection, suite: SuiteAnswer
 ) -> list[tuple[str, str, str, str, str, str]]:
     """The identity keys whose heads `admit` compares `rows` with beside their own: the same
     keys under their other name, a target's or its derived shadow's. A commit function reads
-    them in the statement that reads the rows' own; none where no rule is on."""
+    them in the statement that reads the rows' own; none where no rule is on and no required
+    suite holds a row of a shadow."""
     return [
         other_name(row_identity(r))
         for r in rows
-        if memory_protection.compared(r, protection) or review_policy.compared(r, rules)
+        if memory_protection.compared(r, protection)
+        or review_policy.compared(r, rules)
+        or suite_gate.compared(r, suite)
     ]
 
 

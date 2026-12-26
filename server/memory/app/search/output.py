@@ -26,6 +26,7 @@ from server.memory.app.search import (
     settled_first,
     taken_up,
     term_leg,
+    type_check,
 )
 from server.memory.app.search.context import SearchContext, entities_for
 from server.memory.app.search.evidence import _decorate_hits
@@ -162,6 +163,7 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
         raise ValidationError(
             "since and until cannot change between pages: send the first page's or none"
         )
+    type_check.refuse_another_type(input.entity_type, payload.get("entity_type"))
     if _tag_filter_changed(parked_tag_filter(input), payload):
         # The parked tail holds the rows the first page's hard tag filter kept alone.
         raise ValidationError(
@@ -220,7 +222,10 @@ async def _serve_parked_page(input: MemorySearchInput) -> MemorySearchOutput:
     )
     # The page's own filters, which the call that reads it need not send again.
     out._page_filters = PageFilters(
-        bool(payload.get("reviewed_only")), payload.get("date_window"), payload.get("tag_filter")
+        bool(payload.get("reviewed_only")),
+        payload.get("date_window"),
+        payload.get("tag_filter"),
+        payload.get("entity_type"),
     )
     out._reply_cut = bool(payload.get("reply_cut"))
     # A note of a namespace the caller no longer reads is among the withheld rows.
@@ -802,7 +807,7 @@ def _build_search_output(
             abstain_code,
         ),
         recipe=getattr(input, "recipe", "") or "",
-        score_explanation=f"{_score_explanation(input)}; plan={search_plan.explain()}",
+        score_explanation=_explained(ctx),
         retrieval_confidence=calibration.confidence,
         retrieval_risk=cast(
             Literal["low", "medium", "high", "abstain"],
@@ -817,6 +822,7 @@ def _build_search_output(
         retrieval_cost_estimate=run.retrieval_cost_estimate,
         retrieval_work=_actual_work_payload(actual_work, search_budget, clock=_clock),
         term_leg=ctx.term_leg_status,
+        type_check=None if ctx.type_scope is None else ctx.type_scope.answer(),
     )
     if getattr(input, "render", "") == "reader":
         # in memory.ask's order, not `kinds_first`'s
@@ -824,6 +830,13 @@ def _build_search_output(
         _render_reader_block(_output, input)
     _output.set_expansion_phrases = len(ctx.set_expansion_phrases)
     return _output
+
+
+def _explained(ctx: SearchContext) -> str:
+    """The answer's `score_explanation`: the request's scoring, its plan and, under
+    `entity_type`, how the type was applied (`TypeScope.explain`)."""
+    said = f"{_score_explanation(ctx.input)}; plan={ctx.search_plan.explain()}"
+    return said if ctx.type_scope is None else f"{said}; {ctx.type_scope.explain()}"
 
 
 def _render_reader_block(out: MemorySearchOutput, input: MemorySearchInput) -> None:
@@ -851,6 +864,7 @@ async def finish_beside(ctx: SearchContext, output: MemorySearchOutput) -> None:
     """Join the reads of other namespaces the pass made beside its own, whose hits `output`
     answers apart from its results: the taken-up ones and the caller's private notes."""
     await gather_or_cancel(taken_up.finish(ctx, output), private.finish(ctx, output))
+    private.name_home(output)
 
 
 async def _finish_search_output(
@@ -899,6 +913,7 @@ async def _finish_search_output(
                 reviewed_only=input.reviewed_only,
                 date_window=date_window.parked_window(input),
                 tag_filter=parked_tag_filter(input),
+                entity_type=input.entity_type,
                 counted_notes=_output._counted_notes,
             )
             _blob_key = await _pages.store_page(
@@ -953,6 +968,7 @@ _HARD_FILTERS = (
     "reviewed_only",
     "since",
     "until",
+    "entity_type",
 )
 
 

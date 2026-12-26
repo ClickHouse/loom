@@ -2620,7 +2620,7 @@ def fleet(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         state.asked.append(migration)
         return bool(state.ready)
 
-    monkeypatch.setattr(hm.machines, "fleet_at_cached", fleet_at)
+    monkeypatch.setattr(hm.instances, "fleet_at_cached", fleet_at)
     return state
 
 

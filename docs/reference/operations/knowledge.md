@@ -90,7 +90,7 @@ WHAT: Ingest a document into the knowledge base for later retrieval via loom_sea
 
 Batched ingestion: many documents in one CH round-trip.
 
-`POST /v1/knowledge.bulk_add` · MCP `loom_knowledge_bulk_add` · role `writer` · idempotent · contract 1 (stable)
+`POST /v1/knowledge.bulk_add` · MCP `loom_knowledge_bulk_add` · role `writer` · idempotent · contract 2 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -138,7 +138,7 @@ Soft-delete multiple documents by source_uri, in one commit.
 
 Each source's card in the namespaces you read: what it holds, its items, how it is read and how current it is, then the repository and pushed document sets.
 
-`POST /v1/knowledge.catalog` · MCP `loom_knowledge_catalog` · role `viewer` · read · stable
+`POST /v1/knowledge.catalog` · MCP `loom_knowledge_catalog` · role `viewer` · read · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1176,7 +1176,7 @@ Audit one extractor version of a source: read its label counts and Wilson interv
 | `upper_bound` | `float \| None` |  |
 | `floor` | `float` |  |
 | `min_labels` | `int` |  |
-| `labels_to_pass` | `int \| None` | More correct labels after which the version's links serve strong: those that pass an inline rule, those that lift a shipped rule's share of correct labels to the floor. |
+| `labels_to_promote` | `int \| None` | More correct labels after which the version's links serve strong: those that pass an inline rule, those that lift a shipped rule's share of correct labels to the floor. |
 | `samples` | `list[LinkAuditSample]` | The samples the caller may read: every owner and end readable. |
 
 ## `knowledge.links.confirm`
@@ -3217,6 +3217,35 @@ File a draft case for the regression suite that covers a memory key.
 | --- | --- | --- |
 | `case_id` | `str` | The id the server issued for the draft: `draft-` and 12 hex characters. |
 
+## `knowledge.suites.decision_sample`
+
+Draw, read or close a namespace's measurement task of mined decisions.
+
+`POST /v1/knowledge.suites.decision_sample` · not served over MCP · role `admin` · write · audited · experimental
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `action` | `Literal['draw', 'get', 'close']` | required | `draw` a new task (refused while one is open), `get` a task, `close` it. |
+| `task_id` | `str` | `''` | With `get` or `close`, the task; '' names the open task, else the newest closed one. |
+| `rule` | `SampleRuleIn \| None` | `None` | With `draw` only: the rule the task is drawn by; unset takes every default. |
+| `include_items` | `bool` | `False` | With `get`: also list the sampled items your own read admits, a page at a time. |
+| `limit` | `int` | `50` | Items per page (1-100). |
+| `cursor` | `str` | `''` | The `next_cursor` of the page before. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `task_id` | `str` | '' with state `none`. |
+| `state` | `Literal['open', 'closed', 'none']` | `none`: the namespace has no task. |
+| `rule` | `SampleRuleIn \| None` | The rule the task was drawn by, every default filled in. |
+| `rule_text` | `str` | The rule as one sentence a person can check. |
+| `drawn_at` | `datetime \| None` | When the task was drawn (UTC). |
+| `origins` | `dict[str, OriginProgress]` | Each drawn origin's progress. |
+| `items` | `list[SampledItemOut]` | With `include_items`: the page's items your own read admits, by reference. |
+| `hidden_items` | `int` | The page's items your read does not admit. |
+| `next_cursor` | `str` | Pass as `cursor` for the next page; '' on the last. |
+
 ## `knowledge.suites.dismiss_drafts`
 
 Dismiss pending drafts of one suite.
@@ -3509,8 +3538,7 @@ The fields of knowledge.add, and what the write declares it came from beside wha
 | `draft_id` | `str` | With `draft`: the draft that holds this write; with a conflict over your open draft, that draft. '' otherwise. |
 | `content_sha256` | `str` | That draft's content_sha256: send it as expected_draft_sha256 on your next write of this document. |
 | `last_decision` | `LastDecisionOut \| None` | Under Agent drafts: what became of your last draft of this document within 30 days (published, rejected with the person's note, or outdated); null for none. |
-| `label_checked` | `bool \| None` | True when the server computed this write's label; false when stored without one (see label_unchecked_reason); null from a server that does not check labels. |
-| `label_unchecked_reason` | `str` | Why label_checked is false: derivation_required, the write declared no derivation and its run read nothing. |
+| `label_checked` | `bool \| None` | True when the server computed this write's label; null from a server that does not check labels. |
 | `input_namespaces` | `list[str]` | Namespaces the label of the stored row names; empty when the write stored it in the namespace itself, or stored no row (a merge, a restatement or a dry run). |
 | `doc_id` | `str` | Id of the document version this call wrote (a fresh UUID per write); with `unchanged` or `conflict`, the live document's ('' when none is live). |
 | `chunks_created` | `int` | How many chunks the new content was split into and embedded. |

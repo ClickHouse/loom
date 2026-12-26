@@ -240,6 +240,7 @@ NEEDS: dict[str, list[str]] = {
         "memory_type",
         "if_match_sha256",
         "proposed",
+        "labels",
     ],
     "memory.get": ["memory_key"],
     "memory.promote": ["memory_key", "approved_sha256", "rationale"],
@@ -1650,9 +1651,10 @@ class Factory:
         )
         self.check("procedure_added", added.get("memory_key") == PROCEDURE_KEY)
         personal = self.fixture["curation.json"]["personal_request"]
-        wrote = await self.call(
-            REPORTER, "memory.set", namespace=self.own, memory_key=PERSONAL_KEY, value=personal
-        )
+        # The reporter, a service account, has read nothing yet: its request is content from
+        # outside Loom (`labels: []`), which a bot's write that read nothing declares.
+        mine = {"namespace": self.own, "memory_key": PERSONAL_KEY, "labels": []}
+        wrote = await self.call(REPORTER, "memory.set", value=personal, **mine)
         self.check("personal_request_written", wrote.get("status") == "active")
         read = "memory.get before the first promotion"
         self.entry()["revision"] = revision(row, self.team, DEFINITION_KEY, read)

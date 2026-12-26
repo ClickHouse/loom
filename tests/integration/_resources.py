@@ -22,15 +22,18 @@ sensitivity. `auth_on` tells whether the server checks bearers, and
 `seed_namespaces` does so for a sync test seeding an org no server has read. `grant_row`
 builds a live grant row for `grant_rows` to write. `in_postgres` runs a Postgres call from
 a sync helper.
+`from_outside` declares a write's content, or each bulk entry's, as from outside Loom.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import os
 import re
 import secrets
 import time
+import typing
 import uuid
 from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -99,6 +102,49 @@ async def past_admission_contention(
             return r
         await asyncio.sleep(float(detail.get("retry_after_s") or 1))
     return await send()
+
+
+# What a write may declare its content derives from: any one of them is a declaration.
+_DECLARATIONS = ("labels", "derived_from", "derived_from_run")
+
+
+@functools.cache
+def _declaring_ops() -> tuple[frozenset[str], frozenset[str]]:
+    """The ops that compute a write's label from its request's declaration, and those
+    that compute one for each bulk entry from the entry's: from the registry."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    writes: set[str] = set()
+    bulk: set[str] = set()
+    for op in ALL_OPERATIONS:
+        if not op.stores_content:
+            continue
+        fields = op.input_model.model_fields
+        if "labels" in fields:
+            writes.add(op.name)
+            continue
+        (entry,) = typing.get_args(fields["entries"].annotation)
+        if "labels" in entry.model_fields:
+            bulk.add(op.name)
+    return frozenset(writes), frozenset(bulk)
+
+
+def from_outside(op: str, body: dict[str, Any]) -> dict[str, Any]:
+    """`body` of `op`, with `labels: []` on the write, or on each bulk entry, that
+    declares nothing: content from outside Loom, such as a test's seed. With auth on, a
+    bot's write that declares nothing after reading nothing is refused 422
+    `derivation_required`; one that declares `labels: []` after reading another namespace
+    is too, so a caller sends it only from a token that read nothing else."""
+
+    def declared(item: dict[str, Any]) -> dict[str, Any]:
+        return item if any(k in item for k in _DECLARATIONS) else {**item, "labels": []}
+
+    writes, bulk = _declaring_ops()
+    if op in writes:
+        return declared(body)
+    if op in bulk:
+        return {**body, "entries": [declared(e) for e in body["entries"]]}
+    return body
 
 
 def unique_org(label: str) -> str:

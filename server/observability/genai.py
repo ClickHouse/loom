@@ -136,6 +136,8 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         "structured_profile",
         # The sampled retrieval judge: the query and the excerpts it returned.
         "retrieval_judge",
+        # The sampled online answer judge: one call per criterion of a finished answer.
+        "answer_judge",
         "code_answer",
         "ask_synthesize",
         "ask_synthesize_cheap",
@@ -174,6 +176,9 @@ _KNOWN_STAGES: frozenset[str] = frozenset(
         # (decision_extract) and the support check of what was read (decision_support).
         "decision_extract",
         "decision_support",
+        # decision.record: whether the turns a call names as evidence state its people
+        # fields, one call per record.
+        "decision_evidence",
         # tracker.duplicate_check judge over the uncertain band
         "dupcheck_judge",
         "observe_extract.event",

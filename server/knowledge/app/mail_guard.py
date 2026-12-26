@@ -28,8 +28,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
-from server.auth import alias_rows, machines, scim
-from server.core import governance_journal
+from server.auth import alias_rows, scim
+from server.core import governance_journal, instances
 from server.core.datetimes import utc_now
 from server.core.errors import OverloadedError, ValidationError
 from server.core.governance_fields import Effect
@@ -395,7 +395,7 @@ async def claim_mailboxes(
     source names a mailbox before then. A card this build cannot read raises
     MailUnreadable, which blocks that source alone: its turn would withhold no mailbox the
     card names."""
-    if not await machines.fleet_at_cached(rules.MAIL_SOURCES_MIGRATION):
+    if not await instances.fleet_at_cached(rules.MAIL_SOURCES_MIGRATION):
         return None
     config = rules.mail_config(await _card_mail(src))
     if config is None:

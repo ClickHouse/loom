@@ -296,9 +296,15 @@ def _register_assign(ssub: Any) -> None:
 
 def _register_reads(ssub: Any) -> None:
     """`list`, then `inspect`, `check` and `locate`."""
-    p_list = ssub.add_parser("list", help="List the namespace's sources, items and sync state.")
+    text = "List the namespace's sources, items and sync state (knowledge.source.list)."
+    p_list = ssub.add_parser("list", help=text, description=text)
     _common(p_list)
     shown = p_list.add_mutually_exclusive_group()
+    shown.add_argument(
+        "--json",
+        action="store_true",
+        help="Print the answer as JSON, as the command does without --progress or --unread",
+    )
     shown.add_argument(
         "--progress",
         action="store_true",
@@ -1376,7 +1382,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         "--mailbox",
         action="append",
         default=None,
-        metavar="ADDRESS",
+        metavar="MAILBOX",
         help="A mailbox or list archive the mail source reads; repeatable. The mailboxes "
         "given replace the stored list, and the attestation of one they drop is withdrawn",
     )
@@ -1385,7 +1391,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         nargs=3,
         action="append",
         default=[],
-        metavar=("ADDRESS", "PURPOSE", "OWNER"),
+        metavar=("MAILBOX", "PURPOSE", "OWNER"),
         help="A person admin's attestation of a mailbox the directory reports no type for: "
         "its purpose and the team that owns it; repeatable, three values each. Adds or "
         "replaces this mailbox's attestation; others stay",
@@ -1394,7 +1400,7 @@ def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
         "--withdraw-attestation",
         action="append",
         default=[],
-        metavar="ADDRESS",
+        metavar="MAILBOX",
         help="Withdraw this mailbox's attestation; repeatable. Others stay",
     )
     p.add_argument(

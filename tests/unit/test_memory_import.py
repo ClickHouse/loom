@@ -1175,7 +1175,6 @@ async def test_the_batchs_audit_row_names_each_entrys_declaration(
     assert subject["labels"] == {
         import_key("Dog is Biscuit."): {
             "label_checked": True,
-            "label_unchecked_reason": "",
             "declaration": "external",
             "derived_from_run": "",
         }

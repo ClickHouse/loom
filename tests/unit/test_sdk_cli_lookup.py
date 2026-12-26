@@ -128,7 +128,10 @@ def test_def_prints_one_definition_a_line_and_asks_for_no_source(wired, capsys) 
         NS,
         "parse",
     )
-    assert not any(body[k] for k in cli_lookup._PLACES_ONLY)
+    assert not any(
+        body[k]
+        for k in ("include_body", "include_history", "include_examples", "include_lessons", "lead")
+    )
 
 
 def test_def_of_an_ambiguous_name_prints_each_and_exits_3(wired, capsys) -> None:

@@ -659,7 +659,6 @@ async def test_a_bots_listing_of_three_mirrored_copies_is_one_request_of_three_r
     source and the credential mode of an indexed copy, under `mirror` with no version and
     no hash. The handlers run here as the transport runs them, on a server that requires
     auth, which is where a copy is served."""
-    from server.auth import machines
     from server.auth.context import set_current_auth
     from server.auth.jwt import AuthInfo
     from server.core import instances, request_work
@@ -680,7 +679,7 @@ async def test_a_bots_listing_of_three_mirrored_copies_is_one_request_of_three_r
     # This process sends no heartbeat: every replica reads as at the receipt tables'
     # migration, so receipts are written and `audit.reads` serves.
     monkeypatch.setattr(instances, "live_rows", lambda: [{"schema_version": store.MIGRATION_V2}])
-    monkeypatch.setattr(machines, "fleet_at_cached", current)
+    monkeypatch.setattr(instances, "fleet_at_cached", current)
     monkeypatch.setattr(settings, "read_receipts_enabled", True)
     ns, person, rid = _ns("bot"), "pat@example.com", f"ar-bot-{uuid.uuid4().hex[:12]}"
     # A trusted bot acting for a person, as `gateway.effective_auth` makes its token.

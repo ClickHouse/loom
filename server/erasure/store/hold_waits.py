@@ -13,6 +13,7 @@ from server.core.ch import decision_reads, sequential_reads
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.erasure.store.mutations import delete_scoped
 from server.erasure.store.steps_held import held_params_of
+from server.erasure.store.steps_index_vectors import CHUNK_COPIES
 from server.knowledge.domain.legal_holds import HELD_DOCUMENTS_SQL, HELD_TARGETS_SQL, covered_sql
 
 TABLE: Final = "loom.erasure_hold_waits"
@@ -311,21 +312,29 @@ async def released_vectors_left(
     user_id: str = "",
     ch: _CHClient | None = None,
 ) -> dict[str, int]:
-    """Vector rows of `uris` still stored, per address, of `user_id`'s chunks only when
-    given (what a user's runner deleted): counted after a rebuild."""
+    """Vector rows of `uris` still stored in the document index's build staging table
+    and in the index (`CHUNK_COPIES`, read in that order), per address, of `user_id`'s chunks
+    only when given (what a user's runner deleted): counted after a rebuild. A decision
+    read: an address with none left finishes its wait row."""
     if not uris:
         return {}
     mine = " AND user_id = {uid:String}" if user_id else ""
-    with sequential_reads():
-        rows = await query_all_sliced(
-            _ch(ch),
-            "SELECT source_uri, count() AS n FROM loom.chunk_vectors WHERE org = {org:String} "
-            f"AND namespace = {{ns:String}} AND source_uri IN {{uris:Array(String)}}{mine} "
-            "GROUP BY source_uri",
-            {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id},
-            "uris",
-        )
-    return {str(r["source_uri"]): int(r["n"]) for r in rows}
+    params = {"org": org, "ns": namespace, "uris": list(uris), "uid": user_id}
+    left: dict[str, int] = {}
+    with sequential_reads(), decision_reads():
+        for table in CHUNK_COPIES:
+            rows = await query_all_sliced(
+                _ch(ch),
+                f"SELECT source_uri, count() AS n FROM {table} WHERE org = {{org:String}} "
+                f"AND namespace = {{ns:String}} AND source_uri IN {{uris:Array(String)}}{mine} "
+                "GROUP BY source_uri",
+                params,
+                "uris",
+            )
+            for r in rows:
+                uri = str(r["source_uri"])
+                left[uri] = left.get(uri, 0) + int(r["n"])
+    return left
 
 
 async def visible_namespaces(

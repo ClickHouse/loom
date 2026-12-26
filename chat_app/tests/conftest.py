@@ -231,6 +231,8 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
         audience: dict[str, Any] | None = None,
         loom: dict[str, Any] | None = None,
         threads: dict[str, Any] | None = None,
+        charts: dict[str, Any] | None = None,
+        feedback: dict[str, Any] | None = None,
         **store: Any,
     ) -> ChatAppConfig:
         return ChatAppConfig.model_validate(
@@ -250,6 +252,8 @@ def make_config(tmp_path: Path, fake_loom: FakeLoom) -> Callable[..., ChatAppCon
                 "readiness": {"status_file": str(tmp_path / "ready.json")},
                 "audience": audience or {},
                 "threads": threads or {},
+                "charts": charts or {},
+                "feedback": feedback or {},
             }
         )
 
@@ -332,6 +336,8 @@ def make_runner(
         loom: dict[str, Any] | None = None,
         clock: Callable[[], datetime] = lambda: T0,
         threads: dict[str, Any] | None = None,
+        charts: dict[str, Any] | None = None,
+        feedback: dict[str, Any] | None = None,
         **store: Any,
     ) -> Runner:
         """A runner on the test's store, platform and fake Loom; its clock reads `T0`,
@@ -343,6 +349,8 @@ def make_runner(
             audience=audience,
             loom=loom,
             threads=threads,
+            charts=charts,
+            feedback=feedback,
             **store,
         )
         return Runner(

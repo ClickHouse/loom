@@ -3,7 +3,8 @@
 The connection is outbound only, so the app takes no inbound traffic. Each event
 envelope is acknowledged on the connection it came on, once intake stored its turn; an
 envelope the app does not answer is acknowledged at once. The platform delivers an
-unacknowledged envelope again, and the turn id absorbs the repeat.
+unacknowledged envelope again, and the turn id absorbs the repeat. A dialog sent is
+acknowledged with the answer that closes it.
 """
 
 from __future__ import annotations
@@ -238,6 +239,51 @@ def to_action(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | N
         envelope_id,
         action=action_id.removeprefix(ACTION_PREFIX),
         value=_text(first.get("value")),
+        trigger=_text(payload.get("trigger_id")),
+    )
+
+
+def _submitted(state: object) -> dict[str, str]:
+    """What a modal's fields hold, by block id: a choice's value or an input's text; a
+    field left empty is left out."""
+    blocks = state.get("values") if isinstance(state, Mapping) else None
+    found: dict[str, str] = {}
+    if not isinstance(blocks, Mapping):
+        return found
+    for block_id, fields in blocks.items():
+        field = next(iter(fields.values()), None) if isinstance(fields, Mapping) else None
+        if not isinstance(field, Mapping):
+            continue
+        chosen = field.get("selected_option")
+        value = _text(chosen.get("value")) if isinstance(chosen, Mapping) else ""
+        if value := value or _text(field.get("value")):
+            found[str(block_id)] = value
+    return found
+
+
+def to_dialog(payload: Mapping[str, Any], envelope_id: str) -> PlatformEvent | None:
+    """A person sent one of the app's dialogs; None for any other view."""
+    view = payload.get("view")
+    if payload.get("type") != "view_submission" or not isinstance(view, Mapping):
+        return None
+    callback_id = _text(view.get("callback_id"))
+    if not callback_id.startswith(ACTION_PREFIX):
+        return None
+    return PlatformEvent(
+        "dialog_submit",
+        NAME,
+        _field(payload, "team", "id") or _field(payload, "user", "team_id"),
+        "",
+        "",
+        "",
+        _field(payload, "user", "id"),
+        datetime.now(UTC),
+        False,
+        "",
+        envelope_id,
+        action=callback_id.removeprefix(ACTION_PREFIX),
+        values=_submitted(view.get("state")),
+        private=_text(view.get("private_metadata")),
     )
 
 
@@ -248,7 +294,7 @@ def _read(kind: object, payload: object, envelope_id: str, own_user: str) -> Pla
     if kind == "events_api":
         return to_event(payload, envelope_id, own_user)
     if kind == "interactive":
-        return to_action(payload, envelope_id)
+        return to_action(payload, envelope_id) or to_dialog(payload, envelope_id)
     return None
 
 
@@ -323,11 +369,13 @@ class SocketEvents:
                 if self._down_at is None:
                     self._down_at = self._clock()
 
-    async def ack(self, envelope_id: str) -> None:
-        """Acknowledge an envelope; a connection that closed since leaves it to come again."""
+    async def ack(self, envelope_id: str, payload: Mapping[str, Any] | None = None) -> None:
+        """Acknowledge an envelope, with `payload` as the answer when one is given; a
+        connection that closed since leaves it to come again."""
         ws = self._ws
         if ws is not None:
+            frame = {"envelope_id": envelope_id} | ({"payload": payload} if payload else {})
             try:
-                await ws.send(json.dumps({"envelope_id": envelope_id}))
+                await ws.send(json.dumps(frame))
             except websockets.ConnectionClosed:
                 return

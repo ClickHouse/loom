@@ -70,7 +70,9 @@ async def _grant_rows(*rows: dict[str, Any]) -> None:
 
 
 async def _assert_unaddressed_write_lands_in(base_url: str, token: str, namespace: str) -> None:
-    """An MCP memory_set naming no namespace, read back by key in `namespace`."""
+    """An MCP memory_set naming no namespace, read back by key in `namespace`. The minted
+    token is a service account's that served no read, so the write declares its content
+    from outside Loom (`labels: []`)."""
     key = f"mint-default-{uuid.uuid4().hex[:8]}"
     value = {"check": key}
     set_args = {
@@ -78,6 +80,7 @@ async def _assert_unaddressed_write_lands_in(base_url: str, token: str, namespac
         "memory_key": key,
         "memory_type": "semantic",
         "value": value,
+        "labels": [],
     }
 
     async def _write() -> dict | None:
@@ -374,7 +377,8 @@ async def test_a_restricted_namespace_beside_star_reads_at_the_persons_grant(
         return None if result["result"]["isError"] else result
 
     await eventually(_reads, description="the token reads the restricted namespace")
-    write = {**read, "memory_type": "semantic", "value": {"x": 1}}
+    # Declared, so the refusal is the viewer's role on the namespace.
+    write = {**read, "memory_type": "semantic", "value": {"x": 1}, "labels": []}
     r = await _mcp_post(control_plane_url, _tool_call("loom_memory_set", write), token)
     assert r.json()["result"]["isError"] is True
     await _assert_unaddressed_write_lands_in(control_plane_url, token, home)

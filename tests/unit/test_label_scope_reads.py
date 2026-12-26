@@ -142,6 +142,16 @@ _OWNER_HEAD = (
     "document head under the reader's condition (`item_links_read.visible`): each link "
     "copies its owner head's label columns"
 )
+_DETAIL = "serves the detail sentence a check keeps beside its statement: it runs no statement"
+_JUDGED_VERSIONS = (
+    "reads versions or keys by the names alone, and serves only what the statement or the "
+    "rule after it judges by each version's or head's label columns: a past change read's "
+    "heads, the upstream ladder (`upstream_reads.ladder_versions`)"
+)
+_SPELLINGS = (
+    "the entity spellings a search's filter adds: a spelling only a row the request may not "
+    "read holds matches no row the search serves"
+)
 
 LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
@@ -305,6 +315,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.reads:pending_heads_by_keys",
             "server.memory.store.reads:served_key_rows",
             "server.memory.store.reads:versions_above",
+            "server.memory.store.reads:whole_rows",
             "server.memory.store.record_rewrites:delete_below",
             "server.memory.store.record_rewrites:restamp",
             "server.memory.store.record_rewrites:stored",
@@ -363,6 +374,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.app.search:_held",
             "server.knowledge.app.search:_nearest_in_copy",
             "server.knowledge.app.vector_index_read:_hit_rows",
+            "server.knowledge.app.vector_index_read:_kept_share",
             "server.knowledge.domain.live_chunks:has_live_chunks_sql",
             "server.knowledge.domain.live_chunks:live_chunk_keys_sql",
             "server.knowledge.store.chunk_terms:_candidates",
@@ -403,6 +415,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:ranked",
             "server.knowledge.store.vector_copy:ranked_in_runs",
             "server.knowledge.store.vector_copy:ranked_within",
+            "server.knowledge.store.vector_index:filter_matches",
             "server.memory.app.deep_evidence:_links_sql",
             "server.memory.app.for_file:_namespace_sql",
             "server.memory.app.for_file:_naming_file",
@@ -433,7 +446,6 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.app.search.named_memories:memories_sql",
             "server.memory.app.search.payload:_source_links_sql",
             "server.memory.app.search.payload:_usage_rows_sql",
-            "server.memory.app.search.sql:_key_stats",
             "server.memory.app.search.sql:anchor_pool_sql",
             "server.memory.app.search.sql:digest_descent_sql",
             "server.memory.app.search.sql:key_match_component_sql",
@@ -479,11 +491,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.documents:highest_number",
             "server.knowledge.store.past_time:holds_imported",
             "server.knowledge.store.past_time:retained_from",
-            "server.knowledge.store.vector_index:filter_matches",
             "server.knowledge.store.vector_index:live_chunks",
             "server.knowledge.store.vector_index:written_7d",
             "server.memory.app.procedure_plane_health:procedure_plane",
             "server.memory.app.retrieval.key_axis:_probe_key_reuse",
+            "server.memory.app.search.sql:_key_stats",
             "server.memory.app.search_bm25:_read",
             "server.memory.store.capacity:_pg_live_heads",
             "server.memory.store.capacity:live_heads",
@@ -491,9 +503,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.embeddings:holds_user_rows",
             "server.memory.store.embeddings:namespace_vector_rows",
             "server.memory.store.entity_identity:taxonomy_versions",
+            "server.memory.store.history:earliest_version_in_namespace",
+            "server.memory.store.past_time:before_retained_history",
+            "server.memory.store.profile_sources:sources_digest",
             "server.memory.store.reads:namespace_version",
             "server.memory.store.record_query:record_history_start",
             "server.memory.store.record_query:shared_record_count",
+            "server.memory.store.vector_index:kept_count",
         ),
         _STATISTICS,
     ),
@@ -546,10 +562,13 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.vector_copy:unheld_copies",
             "server.knowledge.store.vector_index:_counts",
             "server.knowledge.store.vector_index:_fill",
+            "server.knowledge.store.vector_index:_fill_versions",
             "server.knowledge.store.vector_index:_missing_rows",
             "server.knowledge.store.vector_index:batch_end",
-            "server.knowledge.store.vector_index:fill_versions",
+            "server.knowledge.store.vector_index:count_past",
+            "server.knowledge.store.vector_index:namespaces_before",
             "server.knowledge.store.vector_index:staging_exact_neighbours",
+            "server.knowledge.store.vector_index:unlisted_orgs",
             "server.knowledge.store.vector_recentre:_held",
             "server.memory.app.edge_repair:close_overtaken_values",
             "server.memory.app.edge_repair:value_ended_at",
@@ -619,6 +638,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.memory.store.sweeps:find_orphans_in_slice",
             "server.memory.store.sweeps:memory_mirror_rows_for_keys",
             "server.memory.store.term_freq:rebuild",
+            "server.memory.store.vector_index:_missing_rows",
             "server.memory.store.vector_index:batch_end",
             "server.memory.store.webhooks:keys_with_history",
         ),
@@ -723,6 +743,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.core.ch:probe_reader_user",
             "server.core.pg_profile:_ch_holds_memory",
             "server.core.pg_profile:_require_authority",
+            "server.core.schema.prechecks:_say_other_widths",
             "server.core.schema.prechecks:copy_backfill_complete",
             "server.core.schema.prechecks:no_ordinary_access_lists",
             "server.knowledge.domain.chunk_terms:view_select_sql",
@@ -793,6 +814,18 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
         _BACKGROUND,
     ),
     "server.memory.store.usage:newest_key_ids": _USAGE_LEDGER,
+    "server.identity.app.namespace_validate:meaning": _DETAIL,
+    "server.memory.store.entities:held_entity_spellings": _SPELLINGS,
+    **dict.fromkeys(
+        (
+            "server.memory.store.past_time:_change_range",
+            "server.memory.store.upstream_reads:_changed_sql",
+            "server.memory.store.upstream_reads:decision_changes_since",
+            "server.memory.store.upstream_reads:decision_lapses_since",
+        ),
+        _JUDGED_VERSIONS,
+    ),
+    "server.core.schema.prechecks:_fill_copy": _WRITE,
     **dict.fromkeys(
         ("server.memory.store.declassify:heads", "server.memory.store.declassify:sql"), _BUILDER
     ),
@@ -931,8 +964,11 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.memory.store.graph_support:support_sql",
-            "server.memory.store.pg_memory:tagged_revisions",
             "server.memory.store.pg_memory:newest_version",
+            "server.memory.store.pg_memory:tagged_revisions",
+            "server.memory.store.reads:evidence_marks",
+            "server.memory.store.reads:high_memory_ids",
+            "server.memory.store.redaction:keys_redacted",
         ),
         _GUARD,
     ),
@@ -955,8 +991,12 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     **dict.fromkeys(
         (
             "server.knowledge.store.document_text:_published",
+            "server.memory.store.curator:cited_evidence",
+            "server.memory.store.curator:opinion_texts",
+            "server.memory.store.curator:shown_chars",
             "server.memory.store.inspect:view_newest",
             "server.memory.store.proposals:fetch_previews",
+            "server.memory.store.proposals:text_floors",
             "server.memory.store.reads:fetch_holds",
             "server.memory.store.reads:get_many_by_keys",
         ),
@@ -964,11 +1004,17 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
     ),
     **dict.fromkeys(
         (
-            "server.knowledge.store.session_lexical:session_source",
             "server.knowledge.store.near_duplicates:_copied",
+            "server.knowledge.store.session_lexical:session_source",
             "server.knowledge.store.vector_copy:distances",
+            "server.memory.app.procedure:_load_key_embeddings",
+            "server.memory.store.decision_reviews:corrected_in_review",
             "server.memory.store.embeddings:vector_models",
             "server.memory.store.past_time:_span_end",
+            "server.memory.store.past_time:key_of_id",
+            "server.memory.store.past_time:namespaces_of_id",
+            "server.memory.store.past_time:scope_reduction",
+            "server.memory.store.past_time_search:as_of_set",
             "server.memory.store.record_query:record_field_states",
         ),
         _ADMITTED,
@@ -1277,6 +1323,26 @@ async def names_alone(ch, org, ns):
     )
 
 
+_KEYED = "SELECT 1 FROM loom.documents WHERE org = {org:String} AND /*key*/"
+
+
+async def filled_names_alone(ch, org, ns):
+    params = {"org": org}
+    sql = await label_scope.filled(_KEYED, params, org=org, targets=[ns])
+    return await ch.query_all(sql, params)
+
+
+async def filled(ch, org, ns):
+    params = {"org": org}
+    sql = await label_scope.filled(
+        "SELECT 1 FROM loom.documents FINAL WHERE org = {org:String} AND /*label*/",
+        params,
+        org=org,
+        targets=[ns],
+    )
+    return await ch.query_all(sql, params)
+
+
 async def converted_keeping_its_term(ch, org, ns):
     params = {"org": org, "ns": ns}
     names = await label_scope.where(params, org=org, targets=[ns])
@@ -1386,12 +1452,13 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
     """Fails when the check passes a read of a labelled table that takes no condition
     (named directly, through a constant, through a constant built of calls that each name a
     table, or through a statement builder it hands the plain namespace term), filters by
-    the names alone (`key_sql` over a computed `scope`), or calls a parameter named as a
-    guarded nested function or method; or a converted read that keeps its own namespace
-    term; or fails one that takes the condition itself, through a condition builder, a
-    labelled org scope or a nested function, or hands it to a statement builder, or keeps
-    a namespace term on a table without labels read beside it; or passes a term left in a
-    statement that joins a labelled table to one without labels."""
+    the names alone (`key_sql` over a computed `scope`, or a `filled` statement whose only
+    place is `/*key*/`), or calls a parameter named as a guarded nested function or method;
+    or a converted read that keeps its own namespace term; or fails one that takes the
+    condition itself, through a condition builder, a labelled org scope or a nested
+    function, or hands it to a statement builder, or keeps a namespace term on a table
+    without labels read beside it; or passes a term left in a statement that joins a
+    labelled table to one without labels."""
     module = label_reads.parse("server.fixture", "server/fixture.py", _FIXTURE)
     index = label_reads.analyse([module], {"server.fixture:_statement"})
     reads = {fn.name: fn for fn in index["server.fixture"].functions if fn.tables}
@@ -1401,6 +1468,8 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
         "through_described",
         "converted",
         "names_alone",
+        "filled_names_alone",
+        "filled",
         "converted_keeping_its_term",
         "converted_beside_a_directory_read",
         "converted_joining_a_directory_read",
@@ -1418,6 +1487,7 @@ def test_the_check_tells_an_unguarded_read_from_a_converted_one() -> None:
         "through_constant",
         "through_described",
         "names_alone",
+        "filled_names_alone",
         "org_wide_unlabelled",
         "_statement",
         "plain_into_statement_builder",

@@ -19,6 +19,7 @@ from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.memory.domain.labels import ItemKind
 from server.operations.arguments import PerItemInput
+from server.operations.reply_shape import ReplyResume
 
 # The most items, tags and namespaces one call names.
 # not a setting: the input schema's bounds, which the SDKs and the dashboard are built on
@@ -227,7 +228,7 @@ LabelledView = Literal[
 ]
 
 
-class GovernanceLabelledListInput(PerItemInput, AudienceInput):
+class GovernanceLabelledListInput(ReplyResume, PerItemInput, AudienceInput):
     """The labelled outputs a caller reviews: the label namespaces whose declassify role it
     holds and the targets it answers for (`namespaces`), a label namespace's labelled rows
     (`rows`) and rows whose removal lapsed (`removal_lapsed`), and of one target the counts

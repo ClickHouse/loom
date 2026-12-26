@@ -188,7 +188,11 @@ def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[World]:
     monkeypatch.setattr(machines, "get", get)
     monkeypatch.setattr(run_context, "claimed_run", lambda: "")
     monkeypatch.setattr(run_context, "current_session_run", lambda: "")
-    for name in ("count_write_token_run_excluded", "count_write_derivation_declared_complete"):
+    for name in (
+        "count_write_token_run_excluded",
+        "count_write_derivation_declared_complete",
+        "count_write_derivation_missing",
+    ):
         monkeypatch.setattr(
             labels.metrics, name, lambda op, name=name: w.counted.append((name, op))
         )
@@ -251,6 +255,18 @@ async def test_derived_from_complete_is_refused_from_any_other_writer(
     }
 
 
+async def test_a_declared_complete_write_that_declares_nothing_is_refused_uncounted(
+    world: World,
+) -> None:
+    """Fails when a declared-complete write with nothing declared is stored, or counted as
+    a bot's undeclared write that read nothing: its runs may have read, and it declared."""
+    world.records["tok:jti-x::"] = _reads("r1")
+    with pytest.raises(DerivationRequiredError) as e:
+        await _label(auth=_bot_token(declares_derivation=True), complete=True)
+    assert e.value.to_detail()["reason"] == "derivation_required"
+    assert world.counted == []
+
+
 async def test_a_delegated_bot_declares_by_its_row(world: World) -> None:
     world.bots["x"] = {"org": ORG, "declares_derivation": True}
     got = await _label(DELEGATED, labels=("k",), complete=True)
@@ -279,6 +295,8 @@ async def test_a_persons_run_is_read_only_where_the_target_labels_peoples_writes
 async def test_a_personal_agent_that_declares_nothing_is_refused_on_a_stable_op(
     world: World,
 ) -> None:
+    """Fails when the refusal is lost, or counted as a bot's undeclared write that read
+    nothing (`loom.write.derivation_missing`): it rests on the target's setting."""
     world.person_writes.add("c")
     with pytest.raises(DerivationRequiredError) as e:
         await _label(AGENT)
@@ -289,6 +307,7 @@ async def test_a_personal_agent_that_declares_nothing_is_refused_on_a_stable_op(
         "namespaces": [],
         "setting": "label_person_writes",
     }
+    assert world.counted == []
     world.person_writes.clear()
     assert (await _label(AGENT)).checked
 
@@ -405,8 +424,9 @@ async def test_reads_for_two_people_are_refused_in_their_own_words(
 async def test_a_token_run_counts_only_under_the_audience_it_read_for(world: World) -> None:
     world.records["tok:jti-x::group:s"] = _reads("r1")
     assert (await _label(audience="group:s")).entries == ("r1#0",)
-    got = await _label(audience="group:e")
-    assert (got.entries, got.checked) == ((), False)
+    # Under another audience the token read nothing: an undeclared write is refused.
+    with pytest.raises(DerivationRequiredError):
+        await _label(audience="group:e")
 
 
 async def test_a_companion_writer_citing_a_person_audience_run_names_the_person_alone(
