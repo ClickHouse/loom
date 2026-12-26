@@ -128,5 +128,19 @@
     ["Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)", "Building", "Serving compressed scan"],
     ["Vector copy: ready", "Clustering 42%", "Serving compressed scan"],
     ["Vector copy: ready", "Ready", "Serving IVF, 812 clusters"]
-  ]
+  ],
+  "rounding": {
+    "durations": [
+      { "seconds": 2.5, "text": "3 s" },
+      { "seconds": 150, "text": "3 min" },
+      { "seconds": 9000, "text": "3 h" },
+      { "seconds": 216000, "text": "3 days" }
+    ],
+    "budgets": [
+      {
+        "org_budget": { "memory_share": 0.125, "parts_share": 0.625 },
+        "line": "Organization budget use: memory 13%, parts 63%"
+      }
+    ]
+  }
 }

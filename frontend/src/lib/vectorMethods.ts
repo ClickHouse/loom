@@ -73,8 +73,8 @@ export function size(bytes: number): string {
   return `${value.toFixed(1)} TiB`;
 }
 
-/** A duration in one unit, rounded, as the server and the command line print it: `45 s`,
- *  `12 min`, `4 h`, `7 days`. */
+/** A duration in one unit, halves rounded up, as the server and the command line print it:
+ *  `45 s`, `12 min`, `4 h`, `7 days`. */
 export function durationText(seconds: number): string {
   const whole = Math.max(0, Math.round(seconds));
   if (whole < 60) return `${whole} s`;

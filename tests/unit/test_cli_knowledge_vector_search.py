@@ -563,6 +563,26 @@ def test_the_dry_run_prints_every_figure_the_answer_holds() -> None:
     assert scan[0].startswith("Loaded memory: ")
 
 
+def test_the_dry_run_rounds_a_half_up_as_the_dashboard_does() -> None:
+    """Python's `round` and format specs round a half to even; the dashboard's dialog
+    rounds it up, and the two print one dry run."""
+    halves = _dry(
+        build_seconds=150,
+        rebuild_seconds=9000,
+        cold_load_seconds=2.5,
+        p95_ms=12.5,
+        cpu_ms_per_search=0.5,
+        org_share=0.125,
+        deployment_share=0.625,
+        warnings=[],
+    )
+    lines = cli.dry_run_lines(halves)
+    assert "Build: 3 min; rebuild: 3 h; cold load: 3 s" in lines
+    assert "Search p95: 13 ms; CPU per search: 1 ms" in lines
+    assert "Organization share of loaded memory: 13%" in lines
+    assert "Deployment share of loaded memory: 63%" in lines
+
+
 def test_set_default_names_the_method_it_resolves_to(
     server: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:

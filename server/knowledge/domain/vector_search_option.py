@@ -298,9 +298,15 @@ NO_RECOMMENDATION: Final[dict[str, str]] = {
 }
 
 
+def whole(value: float) -> int:
+    """A figure as a whole number, halves rounded up as the dashboard's `Math.round`
+    rounds them: Python's `round` and format specs round halves to even."""
+    return math.floor(value + 0.5)
+
+
 def percent(share: float) -> int:
     """A share as a whole percent, halves rounded up as the dashboard rounds them."""
-    return math.floor(share * 100 + 0.5)
+    return whole(share * 100)
 
 
 def binding_text(binding: str, share: float, method: str, filtered: float | None) -> str:
@@ -450,15 +456,15 @@ def size(count: int) -> str:
 
 
 def duration_text(seconds: float) -> str:
-    """A duration in one unit, rounded: `45 s`, `12 min`, `4 h`, `7 days`."""
-    whole = max(0, round(seconds))
-    if whole < 60:
-        return f"{whole} s"
-    if (minutes := round(whole / 60)) < 60:
+    """A duration in one unit, halves rounded up: `45 s`, `12 min`, `4 h`, `7 days`."""
+    total = max(0, whole(seconds))
+    if total < 60:
+        return f"{total} s"
+    if (minutes := whole(total / 60)) < 60:
         return f"{minutes} min"
-    if (hours := round(whole / 3600)) < 24:
+    if (hours := whole(total / 3600)) < 24:
         return f"{hours} h"
-    days = round(whole / 86400)
+    days = whole(total / 86400)
     return f"{days} day" if days == 1 else f"{days} days"
 
 

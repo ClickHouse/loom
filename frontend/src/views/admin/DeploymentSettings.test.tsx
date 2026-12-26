@@ -145,9 +145,10 @@ describe("DeploymentSettings", () => {
   });
 
   // Fails when a link to one setting opens on the changed settings alone, so a setting at
-  // its default is not on the page, or the search typed after it is lost on reload.
-  it("opens on the setting a link names, changed or not, and keeps the search in the address", async () => {
-    window.history.replaceState(null, "", "/admin/settings?q=memory_search_default_mode");
+  // its default is not on the page, or the search or Changed only is lost on reload.
+  it("opens on the setting a link names, changed or not, and keeps the search and Changed only in the address", async () => {
+    const address = () => new URLSearchParams(window.location.search);
+    window.history.replaceState(null, "", "/admin/settings?q=memory_search_default_mode&all=1");
     try {
       render(<DeploymentSettings />);
       expect(await screen.findByText("memory_search_default_mode")).toBeInTheDocument();
@@ -155,7 +156,19 @@ describe("DeploymentSettings", () => {
       expect(screen.getByRole("checkbox", { name: "Changed only" })).not.toBeChecked();
       expect(screen.queryByText("ch_host")).toBeNull();
       fireEvent.change(screen.getByRole("textbox", { name: "Filter settings" }), { target: { value: "ch_" } });
-      expect(new URLSearchParams(window.location.search).get("q")).toBe("ch_");
+      expect(address().get("q")).toBe("ch_");
+      fireEvent.click(screen.getByRole("checkbox", { name: "Changed only" }));
+      expect(address().get("all")).toBeNull();
+
+      // A search of one's own keeps Changed only as it was set.
+      cleanup();
+      window.history.replaceState(null, "", "/admin/settings?q=memory");
+      render(<DeploymentSettings />);
+      expect(await screen.findAllByText("memory_ask_recency_weight")).toHaveLength(2);
+      expect(screen.getByRole("checkbox", { name: "Changed only" })).toBeChecked();
+      expect(screen.queryByText("memory_search_default_mode")).toBeNull();
+      fireEvent.click(screen.getByRole("checkbox", { name: "Changed only" }));
+      expect(address().get("all")).toBe("1");
     } finally {
       window.history.replaceState(null, "", "/");
     }

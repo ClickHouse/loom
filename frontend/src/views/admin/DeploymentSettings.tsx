@@ -86,10 +86,10 @@ export function DeploymentSettings() {
   const [clickhouse, setClickhouse] = useState<ClickHouseFloor | null | undefined>(undefined);
   const [changes, setChanges] = useState<SettingChange[]>([]);
   const [error, setError] = useState<unknown>(null);
-  // The search rides the address (`?q=`): a link to one setting opens on it, with every
-  // value shown, changed or not.
+  // The search and Changed only ride the address (`?q=`, and `?all=1` with Changed only
+  // off), so a reload keeps both and a link to one setting opens on it, changed or not.
   const [query, setQuery] = useState(() => urlParam("q") ?? "");
-  const [changedOnly, setChangedOnly] = useState(() => !urlParam("q"));
+  const [changedOnly, setChangedOnly] = useState(() => urlParam("all") !== "1");
   const [liveOnly, setLiveOnly] = useState(false);
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = usePageSize("deployment-settings");
@@ -194,6 +194,7 @@ export function DeploymentSettings() {
           checked={changedOnly}
           onCheckedChange={(x) => {
             setChangedOnly(x === true);
+            setViewParam("all", x === true ? null : "1");
             setPage(0);
           }}
         />

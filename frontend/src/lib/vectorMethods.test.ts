@@ -158,6 +158,13 @@ describe("a scope's phase, progress and serving line", () => {
     expect(servingText({ serving: "codes_first", clusters: 9 })).toBe("Serving compressed scan");
   });
 
+  // Fails when the dashboard rounds a half otherwise than the command line, which
+  // test_cli_vector_search_progress.py asserts from the same figures.
+  it("round a half up, as the command line does", () => {
+    for (const { seconds, text } of progress.rounding.durations) expect(durationText(seconds)).toBe(text);
+    for (const { org_budget, line } of progress.rounding.budgets) expect(budgetText(org_budget)).toBe(line);
+  });
+
   it("word the org's budget use, and a memory budget switched off", () => {
     expect(budgetText({ memory_share: 0.42, parts_share: null })).toBe("Organization budget use: memory 42%");
     expect(budgetText({ memory_share: 0.42, parts_share: 0.18 })).toBe(

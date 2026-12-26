@@ -42,6 +42,7 @@ from server.knowledge.domain.vector_search_option import (
     no_recommendation,
     percent,
     size,
+    whole,
 )
 
 REPORT_OP: Final = "knowledge.vector_search_report"
@@ -256,8 +257,8 @@ def threshold_line(scope: dict[str, Any]) -> list[str]:
     else:
         head = (
             f"threshold {state}{', not helping' if not_helping else ''}: {text}; projected "
-            f"p95 {held['projected_p95_ms']:,.0f} ms, {held['cpu_ms_per_search']:,.0f} ms CPU "
-            "per search"
+            f"p95 {whole(held['projected_p95_ms']):,} ms, {whole(held['cpu_ms_per_search']):,} "
+            "ms CPU per search"
         )
     if recommended:
         return [f"{head} (recommended {', '.join(recommended)})"]
@@ -295,9 +296,9 @@ def budget_line(out: dict[str, Any]) -> list[str]:
         return []
     if held.get("memory_share") is None:
         return ["Organization budget use: index memory budget switched off"]
-    line = f"Organization budget use: memory {held['memory_share']:.0%}"
+    line = f"Organization budget use: memory {percent(held['memory_share'])}%"
     if held.get("parts_share") is not None:
-        line += f", parts {held['parts_share']:.0%}"
+        line += f", parts {percent(held['parts_share'])}%"
     return [line]
 
 
@@ -352,13 +353,13 @@ def dry_run_lines(dry: dict[str, Any]) -> list[str]:
     if dry.get("p95_ms") is not None:
         cpu = dry.get("cpu_ms_per_search")
         lines.append(
-            f"Search p95: {dry['p95_ms']:,.0f} ms"
-            + (f"; CPU per search: {cpu:,.0f} ms" if cpu is not None else "")
+            f"Search p95: {whole(dry['p95_ms']):,} ms"
+            + (f"; CPU per search: {whole(cpu):,} ms" if cpu is not None else "")
         )
     if dry.get("org_share") is not None:
-        lines.append(f"Organization share of loaded memory: {dry['org_share']:.0%}")
+        lines.append(f"Organization share of loaded memory: {percent(dry['org_share'])}%")
     if dry.get("deployment_share") is not None:
-        lines.append(f"Deployment share of loaded memory: {dry['deployment_share']:.0%}")
+        lines.append(f"Deployment share of loaded memory: {percent(dry['deployment_share'])}%")
     if dry.get("clusters") is not None:
         lines.append(f"Clusters: {dry['clusters']:,}")
     for w in dry.get("warnings") or []:
@@ -487,8 +488,8 @@ def _report_rows(rank: int | None, e: dict[str, Any]) -> list[str]:
     )
     figures = (
         f"      scan CPU {percent(e['scan_cpu_share'])}%; projected p95 "
-        f"{e['projected_p95_ms']:,.0f} ms, {e['cpu_ms_per_search']:,.0f} ms CPU per search; "
-        f"filtered {'—' if filtered is None else f'{percent(filtered)}%'}"
+        f"{whole(e['projected_p95_ms']):,} ms, {whole(e['cpu_ms_per_search']):,} ms CPU per "
+        f"search; filtered {'—' if filtered is None else f'{percent(filtered)}%'}"
     )
     recommended = e.get("recommended") or []
     if not recommended:
@@ -498,7 +499,7 @@ def _report_rows(rank: int | None, e: dict[str, Any]) -> list[str]:
         return [head, figures, f"      {why}"]
     advice = f"      recommended {', '.join(recommended)}"
     if cost := e.get("cost"):
-        minutes = max(1, round(cost["build_seconds"] / 60))
+        minutes = max(1, whole(cost["build_seconds"] / 60))
         advice += (
             f" ({recommended[0]}: {size(cost['memory_bytes'])} loaded, about {minutes:,} min "
             "to build)"

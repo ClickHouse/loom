@@ -231,8 +231,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // Namespaces in your org carries the page namespace's open settings and their tab
   // (`?settings=open&settings_tab=vector_search`).
   browse: ["settings", "settings_tab"],
-  // Deployment settings carries its search (`?q=`), which a link to one setting fills.
-  "admin:settings": ["q"],
+  // Deployment settings carries its search (`?q=`) and whether it lists every setting,
+  // changed or not (`?all=1`); a link to one setting names both.
+  "admin:settings": ["q", "all"],
 };
 
 /** The key naming the namespace a page shows. The app's own addresses carry it first (a

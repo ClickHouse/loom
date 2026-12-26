@@ -278,7 +278,7 @@ describe("NamespaceVectorSearchControl", () => {
     await show(answer({ documents: [scope()] }, { can_change_defaults: true }));
     expect(screen.getByRole("link", { name: "Change in Deployment settings: the memory default" })).toHaveAttribute(
       "href",
-      "/admin/settings?namespace=docs&q=vector_method_default_memory",
+      "/admin/settings?namespace=docs&q=vector_method_default_memory&all=1",
     );
     cleanup();
     await show(answer({ documents: [scope()] }));
@@ -494,8 +494,8 @@ describe("NamespaceVectorSearchControl", () => {
     expect(sets().map((b) => b.method)).toEqual(["hnsw", "ivf"]);
   });
 
-  // Fails when a refused dry run hides the server's words or its request id, or leaves
-  // Confirm usable.
+  // Fails when a refused dry run hides the server's words or its request id, leaves
+  // Confirm usable, or is announced twice.
   it("shows a refused dry run in the server's words with its request id", async () => {
     setAnswer = () =>
       respond({ detail: { code: "INVALID_SCOPE", message: "The memory class cannot use IVF yet." } }, 422, {
@@ -507,6 +507,7 @@ describe("NamespaceVectorSearchControl", () => {
     const alert = within(dialog()).getByRole("alert");
     expect(alert).toHaveTextContent("The memory class cannot use IVF yet.");
     expect(alert).toHaveTextContent("Request id: req-123");
+    expect(live(dialog()).textContent).toBe("");
     expect(confirm()).toHaveAttribute("aria-disabled", "true");
   });
 

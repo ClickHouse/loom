@@ -3589,9 +3589,9 @@ projection failures, for an org admin) and **Repairs**. **Is it good** holds the
 what is stored: **Extraction quality**, **How agents use memory** (the operation mix of
 agents' calls, for an org admin; the calls the dashboard and Ask AI make for a person are
 not counted, and the section says so), **This namespace's memory** and, once the namespace
-has a consolidation run, **Merged memories**. **This namespace's memory** lists each vector
-scope of the namespace past its search method's threshold, or whose graph is not helping,
-with **Review in Vector search**, which opens the namespace's Vector search settings. The operation mix's **Whole org** choice counts the org only for an
+has a consolidation run, **Merged memories**. For an admin of the namespace, **This
+namespace's memory** lists each vector scope of the namespace past its search method's
+threshold, or whose graph is not helping, with **Review in Vector search**, which opens the namespace's Vector search settings. The operation mix's **Whole org** choice counts the org only for an
 admin that reads all of it: for one a restricted namespace or a repository is hidden from,
 the org is counted per namespace, so the namespace's mix stays and a note takes the
 choice's place, or, with no namespace picked, the section asks for one. Each section says in a sentence or two what it shows and what to do

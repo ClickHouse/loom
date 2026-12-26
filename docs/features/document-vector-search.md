@@ -217,9 +217,9 @@ follows a default no build reads (`default_not_built`) takes the default's own m
 like any other. Anyone else reads the same tables with no **Change**.
 
 Health links here: each row of the current org on the **Index methods** tab opens the
-Vector search tab of the namespace that sets it, and the namespace section of **Is it
-good** lists each scope of the namespace past its method's threshold, or whose graph is
-not helping, with **Review in Vector search**.
+Vector search tab of the namespace that sets it, and for an admin of the namespace, the
+namespace section of **Is it good** lists each scope of the namespace past its method's
+threshold, or whose graph is not helping, with **Review in Vector search**.
 
 ## Warm-up after a restart
 
@@ -620,7 +620,8 @@ Where to read it:
 
 - the **Index methods** tab of the dashboard's **Health** page, for an org admin (a
   platform admin can read every org at once), each row of the current org linked to the
-  Vector search settings that change it, and the namespace section of the same page;
+  Vector search settings that change it, and, for an admin of the namespace, the
+  namespace section of the same page;
 - `loom knowledge vector-search report` (`--every-org` for a platform admin, `--all` for
   every page, `--json`);
 - `loom doctor --capacity --check` (`--capacity-org <org>` for one org's scopes), which

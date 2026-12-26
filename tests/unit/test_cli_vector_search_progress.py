@@ -4,7 +4,8 @@ and vectorMethods.test.ts asserts the dashboard's lines from the same answers.
 
 A defect these fail on: a phase the command line words otherwise than the dashboard, a
 phase either side has no word for, a copy line that differs from the dashboard's, a
-percentage or a cluster count one side prints and the other does not.
+percentage or a cluster count one side prints and the other does not, a half one side
+rounds up and the other to even.
 """
 
 from __future__ import annotations
@@ -15,12 +16,14 @@ from typing import Any, get_args
 
 from server.cli import knowledge_vector_search as cli
 from server.core.vectors.index.methods import MethodPhase
+from server.knowledge.domain.vector_search_option import duration_text
 
 FIXTURE = Path(__file__).resolve().parents[2] / "frontend/src/lib/vectorStatusProgress.fixture.json"
 
 
 def _fixture() -> dict[str, Any]:
-    return json.loads(FIXTURE.read_text(encoding="utf-8"))
+    held: dict[str, Any] = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    return held
 
 
 def test_the_phase_words_are_the_dashboards_and_cover_every_phase() -> None:
@@ -37,3 +40,11 @@ def test_each_answer_prints_the_dashboards_copy_line_phase_percentage_and_cluste
     assert printed[0][1] == "  Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows)"
     assert printed[1][2] == "  whole namespace: configured ivf; serving codes_first; clustering 42%"
     assert printed[2][2] == "  whole namespace: configured ivf; serving ivf, 812 clusters; ready"
+
+
+def test_a_half_rounds_up_as_the_dashboard_rounds_it() -> None:
+    rounding = _fixture()["rounding"]
+    for case in rounding["durations"]:
+        assert duration_text(case["seconds"]) == case["text"]
+    for case in rounding["budgets"]:
+        assert cli.budget_line({"org_budget": case["org_budget"]}) == [case["line"]]
