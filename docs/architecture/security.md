@@ -5708,8 +5708,8 @@ Task inbox webhooks and memory webhooks share one sender (`server/core/webhooks.
   `person.alias_remove`, the requester of `knowledge.source.remove` and
   `knowledge.source.exclude`, the rules of `knowledge.source.set_rules`, the cases of
   `knowledge.suites.publish` and `knowledge.suites.add_draft`, the `crawl_options` of
-  `knowledge.source.add` and `knowledge.source.update`, and the `alias_id` of
-  `person.alias_confirm`. The op's audit row holds an address or a text of such a field
+  `knowledge.source.add` and `knowledge.source.update`, the `preview_sha256` of
+  `grants.create`, and the `alias_id` of `person.alias_confirm`. The op's audit row holds an address or a text of such a field
   only as a hash keyed by the root secret (a principal requester, `user:<id>`, it names in
   clear, as it names its actor). An alias's id is an unkeyed hash of the org, the person
   and the address (`alias_rows.alias_id`). The audit rows of the alias's add and removal
