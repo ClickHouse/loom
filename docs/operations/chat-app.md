@@ -43,10 +43,11 @@ error line naming the check.
    uses: `app_mentions:read`, `channels:history`, `channels:read`, `chat:write`,
    `groups:history`, `groups:read`, `im:history`, `im:read`, `mpim:read`,
    `reactions:write`, `users:read` and `users:read.email`. It subscribes to direct
-   messages (`message.im`) and mentions of the app (`app_mention`), and turns on socket
-   mode, so the chat app opens an outbound connection and takes no inbound traffic from
-   the platform. An installed app gets a scope the manifest adds only once it is
-   installed again.
+   messages (`message.im`), mentions of the app (`app_mention`) and a person stopping
+   the app's session (`agent_session_stopped`), turns on interactivity for the Stop
+   button, and turns on socket mode, so the chat app opens an outbound connection, and
+   the button's clicks come over it: the app takes no inbound traffic from the platform.
+   An installed app gets a scope the manifest adds only once it is installed again.
 2. Install the app to the workspace and copy its bot token.
 3. Create an app-level token with the `connections:write` scope, which opens the event
    connection.
@@ -62,7 +63,9 @@ couldn't check this conversation; please try again.", and each failed lookup log
 scope, such as `channels:history` or `groups:history`, readiness fails
 `missing_scope:<scope>` and every question, a mention in a channel included, gets the
 unavailable note. The earlier build runs on the wider install unchanged, since it only
-acknowledges the events it does not handle.
+acknowledges the events it does not handle. While replicas of the previous build still
+run, a Stop that reaches one of them, or that targets a turn one of them runs, is
+ignored, and the answer posts.
 
 ## Credentials
 
@@ -356,6 +359,51 @@ ui:
   window only the reaction. Neither is answered later.
 - A question over 20,000 characters reads "Your message is over 20,000 characters; send
   the relevant part."
+
+## What the asker sees while it answers
+
+```yaml
+ui:
+  stop_button: true
+  marks:
+    start: eyes
+    done: white_check_mark
+    failed: x
+```
+
+Once a question passes its checks it gets the `ui.marks.start` reaction, the platform
+shows the app working in the question's thread where it can, and a progress message in
+the thread names what the answer is doing, with a Stop button under `ui.stop_button`.
+When the answer goes to the asker alone, the reaction is all the conversation shows, and
+the progress message is in the asker's direct conversation with the app. When the turn
+ends, the progress message is deleted, the platform's working status cleared and the
+reaction replaced by `ui.marks.done` (answered or stopped) or `ui.marks.failed`. Since
+one reaction replaces another, the app refuses a config in which `ui.marks.start`,
+`done` and `failed` do not name three different reactions (`marks_not_distinct`).
+
+Each of these keys has its default, so the config may leave them out. A replica refuses
+a config naming a key its build does not know (`unknown_key`): set `ui.stop_button` or
+`ui.marks.start`, `done` or `failed` only once no replica of the previous build runs, as
+one restarting mid-rollout would refuse the config, and take them out of the config
+before rolling back to that build.
+
+Only the asker's Stop stops an answer: within 2 seconds the app posts "Stopped." and the
+answer is not posted. Anyone else's click gets "Only the person who asked can stop this
+answer.", which only they see. `loom.chat_app.stops{source,result}` counts the Stops,
+and `loom.chat_app.first_signal{surface}` the seconds from the app taking a question to
+its reaction.
+
+### A mark that stays
+
+A reaction, progress message or working status the platform refused to clear is tried
+again by a sweep on every replica, with a growing wait, for about two hours;
+`loom.chat_app.unsettled_marks{result}` counts each try. `abandoned` counts a turn whose
+signal the app gave up on: the platform kept refusing the call, so remove the reaction
+or the message by hand. A rise in `retry` with the `settle_failed` log lines' `error`
+names why, such as a missing scope after an upgrade (install the app again from the
+current manifest). `loom.chat_app.progress_updates_dropped` counts the progress updates
+the platform refused or asked the app to wait for; the answer itself never waits on
+them.
 
 ## Checking what it posts
 

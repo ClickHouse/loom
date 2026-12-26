@@ -40,6 +40,7 @@ import numpy as np
 import pytest
 from fastapi import HTTPException
 
+from server.assistant.store import feedback as feedback_store
 from server.auth import (
     agents,
     alias_rows,
@@ -3274,6 +3275,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The shadow's label sets that carry no items: an export leaves every other row behind.
     "export plain label sets": lambda c: instance_export._plain_label_sets(
         c, "acme", "docs~derived"
+    ),
+    # Who may label an assistant answer's run is decided on its answer row.
+    "answer run lookup": lambda c: feedback_store.answer_by_run(
+        "acme", "assistant-" + "0" * 32, retention=365
     ),
     # A grant of a collection to the public confirms only its caller's own dry run, and
     # never a collection whose directory row says restricted.

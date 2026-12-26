@@ -345,7 +345,10 @@ reported one
 `costUsd`, null when unknown and never 0 for unknown, `costStatus`, `durationMs`,
 `queueMs`, `usage`, `steps`, `toolCalls`, `runId`, `model`, `requestId`, `outcome`,
 `effortApplied`, whether a model turn was sent with a reasoning effort and false from a
-server that does not send it, and `turnKeyChecked`;
+server that does not send it, `turnKeyChecked`, `feedbackRecorded`, whether the run takes
+a label, and `feedbackNoteChars`, the characters a label's note may hold then (0 when the
+run takes none), both absent from a server that predates
+[answer feedback](../architecture/assistant.md#answer-feedback);
 [how an answer ran](../architecture/assistant.md#how-an-answer-ran); `null` from an older
 server), and `historyUsed`, what the server did with `history` to fit its budget
 (`AssistantHistoryUsed`: `read`, `leftOut` and `cut`, counted over the turns that hold
@@ -379,6 +382,19 @@ token. `readTimeoutMs` (300,000) bounds the request and then each read, as an an
 silent while a tool call runs: past it the stream throws `TimeoutError`. An abort through
 `signal` closes the answer on the server too. `loom.assistant.ask` is the op: one whole
 answer.
+
+`loom.assistant.feedback(runId, label, { note, org })` labels one answer's run through
+`assistant.feedback.submit`, in `org` or else the token's org: `label` (`AnswerLabel`) is
+`"correct"`, `"partly_correct"`, `"wrong"`, `"unsure"`, or `"retracted"` to withdraw the
+caller's label, which takes no note. Send it once the answer's
+`completion.feedbackRecorded` is true. The label is stored under the person the token
+stands for (or acts for) and replaces their earlier label on the run. A run the caller
+cannot read, of another org, past retention or with no record throws the 404
+`RESOURCE_NOT_FOUND` of a missing run. A note longer than `completion.feedbackNoteChars`
+(the server's `answer_feedback_note_chars`, 2,000 by default) throws the 422 with `reason`
+`note_too_long` and the `limit`; it is never cut. It resolves to the server's output
+(`AnswerFeedback`: `run_id`, `label`, `labeler_kind`, `person` or `automation`, and
+`recorded_at`).
 
 ### Audience labels
 

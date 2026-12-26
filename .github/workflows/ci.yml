@@ -1526,7 +1526,7 @@ jobs:
           LOOM_BASE_URL: http://localhost:7778
           LOOM_CH_ANALYSIS_PROBE_INTERVAL_S: "10"
           # This server's assistant answers with its offline provider (set where it
-          # boots), so the test that asks it a question runs.
+          # boots), so the tests that ask it a question run.
           LOOM_TEST_ASSISTANT_OFFLINE: "1"
         run: >-
           pytest -q
@@ -1538,6 +1538,8 @@ jobs:
           tests/integration/test_assistant_options.py
           tests/integration/test_assistant_turn_keys.py
           tests/integration/test_assistant_answer_set.py
+          tests/integration/test_answer_feedback.py
+          tests/integration/test_answer_defaults.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_write_labels_http.py
           tests/integration/test_label_shadow_reads.py

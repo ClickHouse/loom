@@ -665,8 +665,9 @@ export interface LinkNode {
   kind: string;
   /** The namespace to read it in; "" for an entity. */
   namespace: string;
-  /** `revised`: changed since a link named a revision; `gone`: deleted; `unresolved`: an
-   *  entity no item stands for. */
+  /** `live` (an entity: one record, or one verified key's records, answers it);
+   *  `revised`: changed since a link named a revision; `gone`: deleted; `unresolved`: an
+   *  entity no record answers strongly. */
   state: "live" | "revised" | "gone" | "unresolved";
   /** Hops from the document read: 0 for the document itself. */
   hop: number;
