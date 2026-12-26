@@ -31,6 +31,8 @@ JUDGE_OPTION = re.compile(r"""["']--judge(-model)?["']""")
 # Module constants a judge function may read without naming them: text is prompt text or
 # not (an endpoint, a reader prompt), which the scan cannot tell apart.
 NON_TEXT_CONSTANT = (int, float, tuple, list, dict, set, frozenset, re.Pattern)
+# Every entry that names a judge's code: the registered judges and the spec-file ones.
+ENTRIES = {**jc.REGISTRY, **jc.SPEC_JUDGES}
 
 
 def _bench_modules() -> Iterator[tuple[str, Path]]:
@@ -72,13 +74,13 @@ def test_the_pinned_file_is_current() -> None:
 def test_every_module_that_names_a_judge_is_classified() -> None:
     found = {module: s for module, path in _bench_modules() if (s := _judge_symbols(path))}
     assert "bench.design_rationale.run" in found  # the scan reaches subpackages
-    registered = {spec.module for spec in jc.REGISTRY.values()}
+    registered = {spec.module for spec in ENTRIES.values()}
     assert not registered & set(jc.NOT_A_JUDGE)
     # In a module no entry is for, such as one an entry reads a helper from, each name
     # counts only when an entry names it or NOT_A_JUDGE gives its reason.
     cleared = set(jc.NOT_A_JUDGE) | {
         f"{module}:{path.partition('.')[0]}"
-        for spec in jc.REGISTRY.values()
+        for spec in ENTRIES.values()
         for module, path in spec.objects()
     }
     unclassified = [
@@ -92,13 +94,16 @@ def test_every_module_that_names_a_judge_is_classified() -> None:
         "a bench module names a judge: add its JudgeSpec to REGISTRY, name it in an entry, "
         "or give its reason in NOT_A_JUDGE, in bench/judge_configs.py"
     )
-    every_module = set().union(*(spec.modules() for spec in jc.REGISTRY.values()))
+    every_module = set().union(*(spec.modules() for spec in ENTRIES.values()))
     for key in sorted(every_module | set(jc.NOT_A_JUDGE)):
         module, _, name = key.partition(":")
         assert _module_path(module).is_file(), key
         assert not name or name in found.get(module, ()), f"{key}: the scan finds no {name}"
     assert all(jc.NOT_A_JUDGE.values())
     assert jc.ONLINE_JUDGE not in jc.REGISTRY
+    assert not set(jc.SPEC_JUDGES) & {*jc.REGISTRY, jc.ONLINE_JUDGE}
+    # A spec-file judge's models and rubric come from its spec file, never its entry.
+    assert not any(s.models or s.rubric_files for s in jc.SPEC_JUDGES.values())
 
 
 def test_the_scan_sees_each_way_a_module_names_a_judge(tmp_path: Path) -> None:
@@ -120,7 +125,7 @@ def test_the_scan_sees_each_way_a_module_names_a_judge(tmp_path: Path) -> None:
 def _constants() -> list[tuple[str, str]]:
     return [
         (name, const)
-        for name, spec in sorted(jc.REGISTRY.items())
+        for name, spec in sorted(ENTRIES.items())
         for const in (*spec.models, *spec.prompts, *(n for _, n in spec.budgets), *spec.constants)
     ]
 
@@ -143,7 +148,7 @@ def _changed(value: Any) -> Any:
 def test_each_named_constant_moves_the_fingerprint(
     monkeypatch: pytest.MonkeyPatch, name: str, const: str
 ) -> None:
-    module, attr = jc.resolve(jc.REGISTRY[name], const)
+    module, attr = jc.resolve(ENTRIES[name], const)
     before = jc.fingerprint_of(name)
     monkeypatch.setattr(module, attr, _changed(getattr(module, attr)))
     assert jc.fingerprint_of(name) != before
@@ -163,7 +168,7 @@ def _globals_read(fn: Callable[..., Any]) -> set[str]:
 
 def test_every_non_text_constant_a_judge_reads_is_named() -> None:
     unnamed = []
-    for name, spec in sorted(jc.REGISTRY.items()):
+    for name, spec in sorted(ENTRIES.items()):
         named = {(module, path.partition(".")[0]) for module, path in spec.objects()}
         for ref in (*spec.prompt_functions, *spec.scoring):
             owner, attr = jc.resolve(spec, ref)
@@ -211,7 +216,7 @@ def _variant_21() -> Callable[..., Any]:
 def _functions() -> list[tuple[str, str]]:
     return [
         (name, fn)
-        for name, spec in sorted(jc.REGISTRY.items())
+        for name, spec in sorted(ENTRIES.items())
         for fn in (*spec.prompt_functions, *spec.scoring)
     ]
 
@@ -220,7 +225,7 @@ def _functions() -> list[tuple[str, str]]:
 def test_each_named_function_counts_by_its_logic(
     monkeypatch: pytest.MonkeyPatch, name: str, fn: str
 ) -> None:
-    module, attr = jc.resolve(jc.REGISTRY[name], fn)
+    module, attr = jc.resolve(ENTRIES[name], fn)
     before = jc.fingerprint_of(name)
     monkeypatch.setattr(module, attr, _variant_20())
     replaced = jc.fingerprint_of(name)

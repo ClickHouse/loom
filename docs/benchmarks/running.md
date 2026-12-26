@@ -516,6 +516,57 @@ measure the judge. `bench/fixtures/judge_trust/` holds inputs that write a passi
 snapshot. A `read_surface.py` plan states the thresholds
 (`plan --trust-thresholds`) and `goal_report.py` reads the snapshot its manifest names.
 
+#### Claim verifier
+
+`bench/claim_verifier.py` judges two arms' answers claim by claim, reading Loom's
+documents through the `context` MCP listing ([claim verifier](./methodology.md#claim-verifier)).
+`run` pays two models for every answer and repeat, so it runs on request only, under
+`--max-spend-usd`; it refuses before any model request when an input, a model, the token
+or the listing does not fit the judge spec. Run it after a rollout completes, so every
+replica serves the listing the spec pins.
+
+1. Copy `bench/fixtures/judge_trust/judge_spec.json` and set `reach` to the org and
+   namespaces the verifier reads.
+2. Mint a viewer token with exactly that reach, for a subject that holds no grant in the
+   org: a token also reads, at the grant's role, where its subject holds a grant, and
+   `run` refuses a token that reads a namespace the spec does not declare or holds more
+   than viewer anywhere. A repository the org lets every member read stays readable under
+   any token of the org.
+
+   ```bash
+   loom mint-token --subject verifier --org <org> --namespaces <ns> --roles viewer
+   ```
+
+3. Pin the digest of the three read tools this checkout serves as
+   `verifier_toolset_sha256`:
+
+   ```bash
+   PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py toolset
+   ```
+
+4. Judge, then gate:
+
+   ```bash
+   LOOM_TOKEN=<viewer token> PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py run \
+     --spec spec.json --items items.jsonl --answers answers.jsonl \
+     --base-url "$LOOM_BASE_URL" --max-spend-usd 20 --out bench/out/claims
+   PYTHONPATH=$PWD .venv/bin/python bench/claim_verifier.py gate --spec spec.json \
+     --items items.jsonl --judgments bench/out/claims/judgments.jsonl --a base --b change \
+     --trust-snapshot bench/out/trust_snapshot.json
+   ```
+
+Each `--items` line is `{id, cohort, question, gold}`, with gold a person wrote or
+verified ([gold](./methodology.md#gold-a-person-wrote-or-verified)), and no id is listed
+twice. Each `--answers` line is one answer of one arm and trial: `answer_id`, `item_id`,
+`arm`, `trial`, `answer`, `answer_usd` and `models`, every model that answered, ranked or
+reranked it, for the circular check; `run` refuses a repeated `answer_id` and a second
+answer of one arm to one item in one trial. `run` writes `judgments.jsonl`, one line per
+answer with its repeat labels, each claim's decision and citations and no answer text, and
+`run.json` with the spend and the counts by reason. `gate` always prints the verdict
+block, and exits 0 on pass, 1 on fail, 3 on any other verdict and 2 when it refuses: rows
+of two judges, rows whose judge is not the one `--spec` and `--scoring` describe, or an
+arm that judges one item and trial twice.
+
 ### Replaying a ranking-neutral change
 
 A change that claims not to move ranking replays `memory.search` on main and on the

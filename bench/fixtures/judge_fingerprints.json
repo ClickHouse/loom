@@ -10,6 +10,13 @@
         "gpt-4o-2024-08-06"
       ]
     },
+    "claim_verifier": {
+      "fingerprint": "jf1:3766fabe09abff2b80395810ef74662b",
+      "models": [
+        "claude-haiku-4-5",
+        "claude-sonnet-4-6"
+      ]
+    },
     "code_intel_qa": {
       "fingerprint": "jf1:e27c0cfc0502e153c266d6a89e4f2af7",
       "models": [
