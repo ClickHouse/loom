@@ -3,10 +3,10 @@
 form prints each entry, then a line per document it names: the state, the source, the
 address, the reason, the rule and the keep-out entries that hold the address; a document
 in an item the caller is not admitted to prints its source and how current the source's
-listing is. An entry that names no document prints what to give instead and the source
-kinds whose link forms do not read it. `--json` prints the answer whole. The command exits
-0 on an answer and 1 on a refusal; the server, the token and every refusal are
-`server.cli.knowledge_source._call`'s."""
+listing is. An entry that names no document prints what to give instead, the source
+kinds whose link forms do not read it and the sources whose spec reads no link pattern.
+`--json` prints the answer whole. The command exits 0 on an answer and 1 on a refusal;
+the server, the token and every refusal are `server.cli.knowledge_source._call`'s."""
 
 from __future__ import annotations
 
@@ -23,6 +23,11 @@ _HELP = (
 )
 # A cell the answer leaves empty prints as this, so that the columns stay in place.
 _EMPTY = "-"
+# The lists an unrecognised entry names, each printed on its line after its label.
+_UNRECOGNISED_LISTS = (
+    ("kinds whose link forms do not read it", "kinds_not_reading"),
+    ("sources with no link pattern", "sources_without_pattern"),
+)
 
 
 def register_knowledge_source_locate_cli(ssub: Any) -> None:
@@ -84,9 +89,10 @@ def entry_lines(entry: dict[str, Any]) -> list[str]:
     unrecognised = entry.get("unrecognised")
     if isinstance(unrecognised, dict):
         lines.append(f"  {_one_line(str(unrecognised.get('message', '')))}")
-        kinds = [_one_line(str(k)) for k in unrecognised.get("kinds_not_reading") or []]
-        if kinds:
-            lines.append(f"  kinds whose link forms do not read it: {', '.join(kinds)}")
+        for label, key in _UNRECOGNISED_LISTS:
+            named = [_one_line(str(n)) for n in unrecognised.get(key) or []]
+            if named:
+                lines.append(f"  {label}: {', '.join(named)}")
     return lines
 
 

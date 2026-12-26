@@ -1139,6 +1139,7 @@ NOT_CONTENT: dict[str, str] = {
     "server.knowledge.api.models_source_locate:KnowledgeSourceLocateMatch.source": "own_name",
     "server.knowledge.api.models_source_locate:KnowledgeSourceLocateUnrecognised.kinds_not_reading": "enum",
     "server.knowledge.api.models_source_locate:KnowledgeSourceLocateUnrecognised.message": "server_text",
+    "server.knowledge.api.models_source_locate:KnowledgeSourceLocateUnrecognised.sources_without_pattern": "own_name",
     "server.knowledge.api.models_source_progress:KnowledgeSourcePass.engine": "enum",
     "server.knowledge.api.models_source_progress:KnowledgeSourcePass.trigger": "enum",
     "server.knowledge.api.models_source_progress:KnowledgeSourceProgress.engine": "enum",

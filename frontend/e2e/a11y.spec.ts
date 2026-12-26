@@ -1441,8 +1441,9 @@ for (const width of [1400, 375]) {
           more: false,
           unrecognised: {
             state: "unrecognised",
-            message: "link not recognised: no link form here reads it",
+            message: "link not recognised: no link form or link pattern here reads it",
             kinds_not_reading: [],
+            sources_without_pattern: ["pages"],
           },
         },
       ],
@@ -1464,7 +1465,7 @@ for (const width of [1400, 375]) {
       await check.getByLabel("Links or addresses, one a line").fill(locate.entries.map((e) => e.entry).join("\n"));
       await check.getByRole("button", { name: "Check", exact: true }).click();
       await expect(check.getByRole("list", { name: "Answers" }).getByRole("listitem")).not.toHaveCount(0);
-      await expect(check.getByText("link not recognised: no link form here reads it")).toBeVisible();
+      await expect(check.getByText("link not recognised: no link form or link pattern here reads it")).toBeVisible();
       expect(await violations(page)).toEqual([]);
     });
 

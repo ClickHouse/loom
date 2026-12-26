@@ -78257,6 +78257,8 @@ pub struct KnowledgeSourceLocateUnrecognised {
     pub message: String,
     #[serde(default = "default_knowledge_source_locate_unrecognised_kinds_not_reading")]
     pub kinds_not_reading: Vec<String>,
+    #[serde(default = "default_knowledge_source_locate_unrecognised_sources_without_pattern")]
+    pub sources_without_pattern: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -172004,6 +172006,9 @@ fn default_knowledge_source_locate_unrecognised_state() -> KnowledgeSourceLocate
     serde_json::from_str("\"unrecognised\"").expect("schema default")
 }
 fn default_knowledge_source_locate_unrecognised_kinds_not_reading() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_locate_unrecognised_sources_without_pattern() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_locate_entry_unrecognised() -> Option<KnowledgeSourceLocateUnrecognised>

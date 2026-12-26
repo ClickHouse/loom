@@ -26,6 +26,8 @@ export interface LocateUnrecognised {
   state: "unrecognised";
   message: string;
   kinds_not_reading: string[];
+  /** The sources that run a spec and read no link pattern from it. */
+  sources_without_pattern: string[];
 }
 
 /** One answered entry of `knowledge.source.locate`, in the order the entries were sent. */
@@ -59,19 +61,21 @@ export const LOCATE_STATE_WORDS = {
 } as const;
 
 /** What a match's `reason` reads as beside its state: a person erasure, a missing listing
- *  row, a stale access list, a copy no worker verified in time, else the unread reason's
- *  words or the removal's cause. */
+ *  row, a stale access list, a copy no worker verified in time, a deletion clock past its
+ *  bound, else the unread reason's words or the removal's cause. */
 const OWN_REASON_WORDS: Record<string, string> = {
   person: "kept out by a person erasure",
   not_listed: "no listing recorded it",
   acl_stale: "its access list is stale",
   unverified_copy: "no worker verified its source in time",
   stale_copy: "older than its source allows, due for deletion",
+  deletion: "its source's deletion clock is past its bound",
 };
 
 export const NOT_ADMITTED = "In an item you are not admitted to";
 export const MORE_MATCH = "More documents match; give a document's address to see it alone.";
 export const KINDS_NOT_READING = "Source kinds whose link forms do not read it:";
+export const SOURCES_WITHOUT_PATTERN = "Sources with no link pattern:";
 
 /** A state in words; one the dashboard does not know shows as itself. */
 export function stateWords(state: string): string {

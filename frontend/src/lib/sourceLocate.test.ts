@@ -33,6 +33,7 @@ describe("sourceLocate", () => {
     expect(locateReasonWords("not_listed")).toBe("no listing recorded it");
     expect(locateReasonWords("unverified_copy")).toBe("no worker verified its source in time");
     expect(locateReasonWords("stale_copy")).toBe("older than its source allows, due for deletion");
+    expect(locateReasonWords("deletion")).toBe("its source's deletion clock is past its bound");
     expect(locateReasonWords("too_large")).toBe("too large");
     expect(locateReasonWords("")).toBe("");
   });

@@ -14424,9 +14424,10 @@ type KnowledgeSourceLocateOutput struct {
 
 // KnowledgeSourceLocateUnrecognised is a model used by Loom operations.
 type KnowledgeSourceLocateUnrecognised struct {
-	State           *string   `json:"state,omitempty"`
-	Message         string    `json:"message"`
-	KindsNotReading *[]string `json:"kinds_not_reading,omitempty"`
+	State                 *string   `json:"state,omitempty"`
+	Message               string    `json:"message"`
+	KindsNotReading       *[]string `json:"kinds_not_reading,omitempty"`
+	SourcesWithoutPattern *[]string `json:"sources_without_pattern,omitempty"`
 }
 
 // KnowledgeSourceMailbox is a model used by Loom operations.

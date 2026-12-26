@@ -15266,6 +15266,8 @@ export interface KnowledgeSourceLocateUnrecognised {
   message: string;
   /** The source kinds whose host the link is on and whose link forms do not read it. */
   kinds_not_reading?: string[];
+  /** Of the sources looked in, those that run a spec and read no link pattern from it, sorted: a spec that declares none, or one whose fixture check of it has not pa */
+  sources_without_pattern?: string[];
 }
 
 export interface KnowledgeSourceLocateOutput {

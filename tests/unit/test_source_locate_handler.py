@@ -11,11 +11,17 @@ namespace whose worker has not verified its source within the bound answers with
 does, to a platform admin, a live mirror copy whose source's listing, or own list, is past
 its bound; every list a read binds fits one parameter; every read, the mirror's copy
 stream included, is a decision read, under the tag the transport bound; a failed read or
-access plan answers 503 with nothing partial, and no upstream is called."""
+access plan answers 503 with nothing partial, and no upstream is called. A link an
+assigned source's proven link pattern reads names that source's copy of its id; until a
+pattern is proven, an entry nothing else names says which sources read none; a code
+host's issue link names its issue's address; a native source's document withheld under
+its deletion clock answers withheld; a mirror copy past its source's recheck age is not
+admitted, since admitting it would take a live recheck."""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -34,12 +40,20 @@ from server.core.ch_params import FIELD_BYTES, rendered_width
 from server.core.errors import BackendUnavailableError, NotFoundError
 from server.erasure.app.speaker_entries import Holder
 from server.knowledge.api.models_source_locate import KnowledgeSourceLocateInput
+from server.knowledge.api.models_source_worker import KnowledgeSourceWorkerLinkPatternCheck
+from server.knowledge.app import conformance
 from server.knowledge.app import source_locate as app
-from server.knowledge.app.copy_freshness import SourceStamp
+from server.knowledge.app.copy_freshness import SourceStamp, Withheld
 from server.knowledge.app.document_state import HeadFacts
 from server.knowledge.app.removal_audit import address_sha256
 from server.knowledge.domain.access_list import AccessList, to_json
-from server.knowledge.domain.assigned_source import assigned_uri, copy_uri
+from server.knowledge.domain.assigned_source import (
+    AssignedItem,
+    AssignedSourceConfig,
+    assigned_uri,
+    copy_uri,
+    encode_assigned_source,
+)
 from server.knowledge.domain.source_exclusions import Exclusion, encode
 from server.knowledge.domain.source_locate import (
     CHECK_BATCH,
@@ -51,9 +65,10 @@ from server.knowledge.domain.source_locate import (
     OTHER_SOURCE_WORDS,
     UNRECOGNISED_WORDS,
 )
-from server.knowledge.domain.sources import KnowledgeSource
+from server.knowledge.domain.sources import NAMESPACE_ACCESS, KnowledgeSource
 from server.knowledge.store.source_exclusions import StoredList
 from server.settings import settings
+from tests.unit.test_source_conformance import DIGEST, NOW, _report
 
 ORG, NS, MIRROR = "acme", "docs", "docs-mirror"
 # The tag the transport binds for the call: the op and its request id.
@@ -92,6 +107,50 @@ TASKS = KnowledgeSource(
     credential_mode="worker",
     worker_subject="worker-1",
 )
+PAGES_ID = "55555555-5555-4555-8555-555555555555"
+PATTERN = "https://pages.example.com/p/{id}"
+
+
+def pages(access: str = NAMESPACE_ACCESS) -> KnowledgeSource:
+    """`pages`, a source assigned to a worker subject whose spec runs on `DIGEST`."""
+    config = AssignedSourceConfig(
+        version=1,
+        reader="sitemap",
+        ref="pages-1",
+        generation=1,
+        profile_digest=DIGEST,
+        selection="listed",
+        changed_since=False,
+        max_documents=100,
+        paused=False,
+    )
+    return encode_assigned_source(
+        org=ORG,
+        namespace=NS,
+        name="pages",
+        source_id=PAGES_ID,
+        worker_subject="worker-1",
+        registrant="sa:control",
+        access=access,
+        config=config,
+        items=(AssignedItem(id="site"),),
+    )
+
+
+def declared(*, passed: bool) -> dict[str, Any]:
+    """A sync state of `pages` whose spec declares `PATTERN`, its fixture check passed under
+    the spec's digest, or never run."""
+    check = KnowledgeSourceWorkerLinkPatternCheck(outcome="passed") if passed else None
+    detail, _ = conformance.recorded(
+        {},
+        _report(listing=("proven", "")),
+        profile_digest=DIGEST,
+        done=True,
+        now=NOW,
+        claimed_at=NOW,
+        check=check,
+    )
+    return conformance.pattern_recorded(detail, PATTERN, profile_digest=DIGEST, done=True)
 
 
 def head(*, deleted: bool = False, link: str = "", tags: Sequence[str] = ()) -> HeadFacts:
@@ -119,18 +178,21 @@ def fits(values: Sequence[Any]) -> bool:
 
 @dataclass
 class Plan:
-    """A caller's access plan: admits the `(namespace, source_uri)` pairs of `admits`, and
-    records each check."""
+    """A caller's access plan: admits the `(namespace, source_uri)` pairs of `admits`, of
+    which those in `aged` are past their source's recheck age, and records each check."""
 
     admits: set[tuple[str, str]] = field(default_factory=set)
     failed: bool = False
     unread: bool = False
     sources: tuple[str, ...] = (DRIVE_ID,)
     stale_sources: frozenset[tuple[str, str]] = frozenset()
+    aged: set[tuple[str, str]] = field(default_factory=set)
     checked: list[list[tuple[str, str]]] = field(default_factory=list)
     fail_at: int = -1  # the check that fails, as one that raised sets `failed`
 
-    async def check(self, candidates: list[dict[str, Any]]) -> list[Any]:
+    async def check(self, candidates: list[dict[str, Any]], *, live: bool = True) -> list[Any]:
+        # A live check asks a source about each copy past its recheck age: locate asks none.
+        assert live is False, "locate asks no source"
         set_query_tag("knowledge.mirror.check")  # as the real check tags its reads
         if self.failed:
             return []
@@ -146,6 +208,9 @@ class Plan:
             if p in self.admits
         ]
 
+    def past_age(self, item: Any) -> bool:
+        return (item.candidate["namespace"], item.candidate["source_uri"]) in self.aged
+
     def listing_current(self, mirror: str, source_id: str) -> bool:
         return True
 
@@ -155,6 +220,7 @@ class Stores:
     """What the fake stores hold, and the addresses each read was asked for."""
 
     sources: list[KnowledgeSource] = field(default_factory=lambda: [WIKI])
+    details: dict[str, dict[str, Any]] = field(default_factory=dict)  # sync state, by name
     mirror: str = ""
     heads: dict[tuple[str, str], HeadFacts] = field(default_factory=dict)
     by_link: list[tuple[str, str]] = field(default_factory=list)
@@ -200,7 +266,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         return list(s.sources)
 
     async def read_states(org: str, namespace: str, names: Any) -> dict[str, Any]:
-        return {}
+        return {n: {"detail": json.dumps(s.details[n])} for n in names if n in s.details}
 
     async def live_mirror(org: str, namespace: str) -> str:
         return s.mirror
@@ -1041,6 +1107,7 @@ def test_a_call_about_one_source_names_nothing_of_a_link_of_another_kind(stores:
             "state": "unrecognised",
             "message": NOT_IN_SOURCE_WORDS,
             "kinds_not_reading": [],
+            "sources_without_pattern": [],
         }
     assert "heads" not in stores.reads  # no form was placed, so no head was asked for
     whole_file, whole_chat = locate(FILE, CHAT)
@@ -1082,3 +1149,153 @@ def test_a_mirror_stream_cut_or_garbled_answers_503(stores: Stores) -> None:
     with pytest.raises(BackendUnavailableError):
         locate(LINK)
     assert "heads" not in stores.reads
+
+
+def test_a_link_a_proven_pattern_reads_names_the_sources_copy_of_its_id(stores: Stores) -> None:
+    """Before its pattern is proven, the stored link answers the copy that stores it, and a
+    link to a page no copy stores, held or not, answers `unrecognised` naming the source
+    whose spec reads no pattern. Once the pattern's fixture check passed, the stored link
+    still answers the one copy, the unheld page `not_seen` at its copy address, and the
+    kept-out page `excluded` with `person`, its entry and its copy address."""
+    src = pages()
+    stores.sources = [WIKI, src]
+    stored, unheld, kept = (f"https://pages.example.com/p/{i}" for i in ("one", "two", "three"))
+    copies = {link: copy_uri(src, link.rsplit("/", 1)[1]) for link in (stored, unheld, kept)}
+    tags = ("source:pages", f"source-id:{PAGES_ID}")
+    stores.by_link = [(copies[stored], stored)]
+    stores.heads = {(NS, copies[stored]): head(link=stored, tags=tags)}
+    stores.hold(copies[kept], Holder("sx_8", AT, True))
+
+    for unproven in ({}, declared(passed=False)):
+        stores.details = {"pages": unproven}
+        found, two, three = locate(stored, unheld, kept)
+        assert states(found) == [("indexed", "pages", copies[stored], "")]
+        for entry in (two, three):
+            assert entry["matches"] == [] and entry["unrecognised"] == {
+                "state": "unrecognised",
+                "message": UNRECOGNISED_WORDS,
+                "kinds_not_reading": [],
+                "sources_without_pattern": ["pages"],
+            }
+
+    stores.details = {"pages": declared(passed=True)}
+    found, two, three, other = locate(stored, unheld, kept, "https://example.com/elsewhere")
+    assert [states(e) for e in (found, two, three)] == [
+        [("indexed", "pages", copies[stored], "")],
+        [("not_seen", "pages", copies[unheld], "not_listed")],
+        [("excluded", "pages", copies[kept], "person")],
+    ]
+    assert [h["entry_id"] for h in three["matches"][0]["holders"]] == ["sx_8"]
+    assert other["unrecognised"]["sources_without_pattern"] == []
+
+
+def test_a_mirrored_sources_pattern_places_its_suffixed_copy_read_per_item(stores: Stores) -> None:
+    """A source that keeps its copies in the mirror stores the copy of the id under its
+    suffix: an admin the check admits is told its state there, one it does not admit the
+    listing state alone, whether or not the copy is stored."""
+    src = pages(access="mirrored")
+    stores.sources, stores.mirror, stores.platform_admin = [WIKI, src], MIRROR, False
+    stores.details = {"pages": declared(passed=True)}
+    held, never = "https://pages.example.com/p/held", "https://pages.example.com/p/never"
+    stored = copy_uri(src, "held")
+    assert stored == f"{assigned_uri(PAGES_ID, 'held')}#{PAGES_ID}"
+    stores.heads = {(MIRROR, stored): head(link=held, tags=(f"source-id:{PAGES_ID}",))}
+    stores.plan = Plan(admits={(MIRROR, stored)}, sources=(PAGES_ID,))
+    [shown] = locate(held)
+    assert states(shown) == [("indexed", "pages", stored, "")]
+    stores.plan = Plan(sources=(PAGES_ID,))
+    hidden = locate(held, never)
+    assert hidden[0]["matches"] == hidden[1]["matches"] != []
+    assert [(m["source"], m["state"], m["address"]) for m in hidden[0]["matches"]] == [
+        ("pages", "", "")
+    ]
+
+
+def test_a_code_hosts_issue_link_names_its_issues_address(stores: Stores) -> None:
+    """An issue that an entry keeps out, that the source's exclusion list holds or that its
+    listing left unread has no row that stores the link: its issue address answers each,
+    and an issue nothing holds answers `not_seen` there."""
+    issues_id = "66666666-6666-4666-8666-666666666666"
+    tracker = KnowledgeSource(
+        org=ORG, namespace=NS, name="issues", kind="github", source_id=issues_id
+    )
+    stores.sources = [WIKI, tracker]
+    link = "https://github.com/Acme/Widgets/issues/{}".format
+    address = "github://acme/widgets/issues/{}".format
+    stores.hold(address(1), Holder("sx_10", AT, True))
+    excluded = encode([Exclusion(address(2), "Issue 2", "")])
+    stores.exclusions = {"issues": StoredList(issues_id, excluded)}
+    stores.unread = [
+        {
+            "namespace": NS,
+            "source_id": issues_id,
+            "reason": "ignored_label",
+            "rule_id": "label:wontfix",
+            "address": address(3),
+            "item_key": "",
+            "item_private": False,
+            "seen_at": AT,
+        }
+    ]
+    kept, listed, unread, free = locate(link(1), link(2), link(3), f"{link(4)}#issuecomment-9")
+    assert [states(e) for e in (kept, listed, unread, free)] == [
+        [("excluded", "issues", address(1), "person")],
+        [("excluded", "issues", address(2), "excluded")],
+        [("excluded", "issues", address(3), "ignored_label")],
+        [("not_seen", "issues", address(4), "not_listed")],
+    ]
+    # A pull request's link names its own address first, since the two share numbers.
+    stores.heads = {(NS, "github://acme/widgets/pull/5"): head(tags=("source:issues",))}
+    [pull] = locate("https://github.com/acme/widgets/pull/5/files")
+    assert states(pull) == [("indexed", "issues", "github://acme/widgets/pull/5", "")]
+
+
+def test_a_document_withheld_under_its_deletion_clock_answers_withheld(
+    stores: Stores, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A native source whose admin chose withhold, its deletion clock past its bound:
+    reads leave its live documents out, so they answer `withheld` with the clock's name,
+    read by the test search and fetch apply. Withhold cards or clocks that were not read
+    answer 503, never `indexed`."""
+    stores.heads = {
+        (NS, "notion:live"): head(tags=("source:wiki",)),
+        (NS, "notion:gone"): head(deleted=True, tags=("source:wiki",)),
+    }
+
+    def withholding(native: Withheld) -> None:
+        """The native part of what reads leave out now, as the withhold cards give it."""
+
+        async def answer(org: str, namespaces: Any, ch: Any) -> Withheld:
+            return native
+
+        monkeypatch.setattr(app.copy_freshness, "_native", answer)
+
+    async def tags_of(org: str, namespace: str, uris: Any, **_: Any) -> dict[str, list[str]]:
+        return {u: list(h.tags) for (ns, u), h in stores.heads.items() if ns == namespace}
+
+    monkeypatch.setattr(app.copy_freshness.documents, "tags_of", tags_of)
+    withholding(Withheld(org=ORG, tagged=frozenset({(NS, "source:wiki")})))
+    live, gone = locate("notion:live", "notion:gone")
+    assert states(live) == [("withheld", "wiki", "notion:live", "deletion")]
+    assert states(gone) == [("retired", "wiki", "notion:gone", "")]
+    unread = frozenset({NS})
+    for held in (Withheld(org=ORG, unread_native=unread), Withheld(org=ORG, unread_clocks=unread)):
+        withholding(held)
+        with pytest.raises(BackendUnavailableError):
+            locate("notion:live")
+
+
+def test_a_mirror_copy_past_its_recheck_age_is_not_admitted(stores: Stores) -> None:
+    """Only a live recheck of its source serves such a copy, and locate asks none: the
+    copy answers its listing state alone by its address, and its stored link adds
+    nothing."""
+    stores.sources, stores.mirror, stores.platform_admin = [WIKI, DRIVE], MIRROR, False
+    fresh, aged = copy("fresh"), copy("aged")
+    _mirror_link(stores, [fresh, aged], [])
+    stores.plan.aged = {(MIRROR, aged)}  # type: ignore[union-attr]
+    by_link, by_fresh, by_aged = locate(LINK, fresh, aged)
+    assert states(by_link) == [("indexed", "drive", fresh, "")]
+    assert states(by_fresh) == [("indexed", "drive", fresh, "")]
+    assert [(m["source"], m["state"], m["address"]) for m in by_aged["matches"]] == [
+        ("drive", "", "")
+    ]

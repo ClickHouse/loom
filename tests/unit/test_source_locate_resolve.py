@@ -3,16 +3,23 @@ native link forms, as each source of the kind stores them, and the stored link t
 looks up; a chat message link names its thread, its day and its channel's prefix in each
 workspace a chat source reads; a link no form of the namespace reads names the kind whose
 host it is on; a link pasted with no scheme on a native kind's host is a web link; a call
-about one source names nothing of a kind it does not read; anything else is a stored
-address, owned by the one source whose address form it is, and in a call about one source
-an address in another source's form is that source's. Each unread reason answers a
-state."""
+about one source names nothing of a kind it does not read; a code host's issue or pull
+request link names its item's address; a link a source's proven link pattern reads names
+that source's copy of the id; anything else is a stored address, owned by the one source
+whose address form it is, and in a call about one source an address in another source's
+form is that source's. Each unread reason answers a state."""
 
 from __future__ import annotations
 
 from typing import get_args
 
-from server.knowledge.domain.assigned_source import assigned_uri
+from server.knowledge.domain.assigned_source import (
+    AssignedItem,
+    AssignedSourceConfig,
+    assigned_uri,
+    copy_uri,
+    encode_assigned_source,
+)
 from server.knowledge.domain.source_links import link_kind, web_link
 from server.knowledge.domain.source_locate import (
     LOCATE_STATE,
@@ -20,9 +27,11 @@ from server.knowledge.domain.source_locate import (
     Placed,
     SourceForms,
     resolve,
+    sources_without_pattern,
     unread_state,
 )
 from server.knowledge.domain.source_unread import REASONS
+from server.knowledge.domain.sources import MIRRORED_ACCESS, NAMESPACE_ACCESS, KnowledgeSource
 
 CHAT = "https://acme.slack.com/archives/C0123ABCD/p1700000000123456"
 TEAM = "T0123ABCD"
@@ -143,3 +152,85 @@ def test_a_call_about_one_source_answers_an_address_in_another_sources_form_as_t
     drive = [SourceForms("s1", "drive", "gdrive", suffixed=True)]
     own = resolve("gdrive:abc#s1", drive, narrowed=True, others={"s3"})
     assert (own.placed, own.other_source) == ((Placed("s1", ("gdrive:abc#s1",), "gdrive"),), False)
+
+
+ISSUE = "https://github.com/Acme/Widgets/issues/7"
+ISSUE_FORMS = ("github://acme/widgets/issues/7", "github://acme/widgets/pull/7")
+PAGES_ID = "55555555-5555-4555-8555-555555555555"
+PATTERN = "https://pages.example.com/p/{id}"
+
+
+def test_a_code_hosts_issue_link_names_its_items_address() -> None:
+    """The issue's address first, then the pull request's of the same number, which the
+    host serves at either link; a pull request's link the other way round. A link to the
+    repository names no item, so the kind's forms do not read it."""
+    tracker = SourceForms("s4", "issues", "github")
+    r = resolve(f"{ISSUE}#issuecomment-1", [tracker])
+    assert (r.placed, r.kinds_not_reading) == ((Placed("", ISSUE_FORMS, "github"),), ())
+    pull = resolve("https://www.github.com/acme/widgets/pull/7/files", [])
+    assert pull.placed == (Placed("", ISSUE_FORMS[::-1], "github"),)
+    assert (
+        web_link("github.com/acme/widgets/issues/7") == "https://github.com/acme/widgets/issues/7"
+    )
+    repo = resolve("https://github.com/acme/widgets", [tracker])
+    assert (repo.placed, repo.kinds_not_reading) == ((), ("github",))
+    assert resolve(ISSUE, [SourceForms("s3", "wiki", "notion")], narrowed=True).placed == ()
+
+
+def _assigned(access: str) -> KnowledgeSource:
+    config = AssignedSourceConfig(
+        version=1,
+        reader="sitemap",
+        ref="pages-1",
+        generation=1,
+        profile_digest="ab" * 32,
+        selection="listed",
+        changed_since=False,
+        max_documents=100,
+        paused=False,
+    )
+    return encode_assigned_source(
+        org="acme",
+        namespace="docs",
+        name="pages",
+        source_id=PAGES_ID,
+        worker_subject="worker-1",
+        registrant="sa:control",
+        access=access,
+        config=config,
+        items=(AssignedItem(id="site"),),
+    )
+
+
+def test_a_proven_pattern_names_the_sources_copy_of_the_id_it_reads() -> None:
+    """At the address the source stores its copy of the id at (`copy_uri`), with its suffix
+    for a source that keeps its copies in the mirror; a link the pattern does not read, or
+    a source with no proven pattern, names nothing."""
+    link = "https://pages.example.com/p/page-1?ref=mail"
+    for access, suffixed in ((NAMESPACE_ACCESS, False), (MIRRORED_ACCESS, True)):
+        src = SourceForms(PAGES_ID, "pages", "mcp", suffixed=suffixed, pattern=PATTERN, spec=True)
+        r = resolve(link, [src])
+        expected = copy_uri(_assigned(access), "page-1")
+        assert (r.link, r.placed, r.kinds_not_reading) == (
+            link,
+            (Placed(PAGES_ID, (expected,), "mcp"),),
+            (),
+        )
+    proven = SourceForms(PAGES_ID, "pages", "mcp", pattern=PATTERN, spec=True)
+    assert resolve("https://example.com/p/page-1", [proven]).placed == ()
+    unproven = SourceForms(PAGES_ID, "pages", "mcp", spec=True)
+    assert resolve(link, [unproven]).placed == ()
+    # A call about another source reads no pattern of this one.
+    wiki = SourceForms("s3", "wiki", "notion")
+    assert resolve(link, [wiki], narrowed=True).placed == ()
+
+
+def test_the_sources_without_pattern_are_those_that_run_a_spec_and_read_none() -> None:
+    forms = [
+        SourceForms("s5", "zeta", "mcp", spec=True),
+        SourceForms(PAGES_ID, "pages", "mcp", pattern=PATTERN, spec=True),
+        SourceForms("s6", "alpha", "mcp", spec=True),
+        SourceForms("s3", "wiki", "notion"),
+    ]
+    assert sources_without_pattern(forms) == ("alpha", "zeta")
+    assert sources_without_pattern(forms[1:2]) == ()

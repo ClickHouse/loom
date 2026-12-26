@@ -81,7 +81,8 @@ class KnowledgeSourceLocateMatch(BaseModel):
         default="",
         description="Why the state holds: `person` (kept out by a person erasure), an unread "
         "reason, `acl_stale`, `unverified_copy` or `stale_copy` (a copy no worker verified in "
-        "time), a removal's cause or `not_listed`; '' when indexed.",
+        "time), `deletion` (its source's deletion clock is past its bound), a removal's cause "
+        "or `not_listed`; '' when indexed.",
     )
     rule_id: str = Field(default="", description="The rule that keeps it out, when one does.")
     holders: list[KnowledgeSourceLocateHolder] = Field(
@@ -99,7 +100,7 @@ class KnowledgeSourceLocateMatch(BaseModel):
 
 
 class KnowledgeSourceLocateUnrecognised(BaseModel):
-    """An entry no link form, stored link or address names."""
+    """An entry no link form, link pattern, stored link or address names."""
 
     state: Literal["unrecognised"] = "unrecognised"
     message: str = Field(..., description="What to give instead.")
@@ -107,6 +108,12 @@ class KnowledgeSourceLocateUnrecognised(BaseModel):
         default_factory=list,
         description="The source kinds whose host the link is on and whose link forms do "
         "not read it.",
+    )
+    sources_without_pattern: list[str] = Field(
+        default_factory=list,
+        description="Of the sources looked in, those that run a spec and read no link "
+        "pattern from it, sorted: a spec that declares none, or one whose fixture check of it "
+        "has not passed.",
     )
 
 

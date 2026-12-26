@@ -618,20 +618,34 @@ class ReadPlan:
                 coverage_tally.add_withheld("acl_stale", [_address(item)])
         return out
 
+    def _due(self, item: Admitted, at: datetime) -> RecheckAge | None:
+        """The recheck age of the copy's source when the copy is past it at `at`; None
+        while it is within it, or for a source that sets none. A synced copy's list carries
+        no time of its own, so its age is its source's last listing start."""
+        evidence = AccessEvidence.from_admitted(item)
+        key = (evidence.namespace, evidence.source_id)
+        age = self.recheck_ages.get(key)
+        if age is None or fresh(self.listing_starts.get(key), at, age.seconds):
+            return None
+        return age
+
+    def past_age(self, item: Admitted, *, at: datetime | None = None) -> bool:
+        """Whether an admitted copy is past its source's recheck age at `at` (now by
+        default): only a live recheck (`confirm`) serves it, so a read that asks no source
+        treats it as not admitted."""
+        return self._due(item, at or now()) is not None
+
     async def _past_age(
         self, items: list[Admitted]
     ) -> tuple[dict[coverage_tally.Address, Admitted], set[coverage_tally.Address]]:
-        """Of `items`, the copies past their source's recheck age: those its source can be
-        asked about, by address, and the addresses of the rest. A synced copy's list
-        carries no time of its own, so its age is its source's last listing start."""
+        """Of `items`, the copies past their source's recheck age (`_due`): those its source
+        can be asked about, by address, and the addresses of the rest."""
         at, asks = now(), permission_recheck.asks(self._auth)
         askable: dict[coverage_tally.Address, Admitted] = {}
         unaskable: set[coverage_tally.Address] = set()
         for item in items:
-            evidence = AccessEvidence.from_admitted(item)
-            key = (evidence.namespace, evidence.source_id)
-            age = self.recheck_ages.get(key)
-            if age is None or fresh(self.listing_starts.get(key), at, age.seconds):
+            age = self._due(item, at)
+            if age is None:
                 continue
             if asks and await self._answers(age, _address(item)[1]):
                 askable[_address(item)] = item

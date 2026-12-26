@@ -29812,11 +29812,12 @@ class KnowledgeSourceLocateHolder(TypedDict, total=False):
 
 
 class KnowledgeSourceLocateUnrecognised(TypedDict, total=False):
-    "An entry no link form, stored link or address names."
+    "An entry no link form, link pattern, stored link or address names."
 
     state: NotRequired[Literal["unrecognised"]]
     message: Required[str]
     kinds_not_reading: NotRequired[list[str]]
+    sources_without_pattern: NotRequired[list[str]]
 
 
 class KnowledgeSourceParseLinksInput(TypedDict, total=False):

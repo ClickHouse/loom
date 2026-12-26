@@ -25,6 +25,7 @@ import {
   LOCATE_MAX_ENTRIES,
   matchLine,
   MORE_MATCH,
+  SOURCES_WITHOUT_PATTERN,
   type LocateEntry,
   type LocateMatch,
 } from "../lib/sourceLocate";
@@ -86,6 +87,7 @@ function MatchRow({ match }: { match: LocateMatch }) {
 
 function EntryAnswer({ entry }: { entry: LocateEntry }) {
   const kinds = entry.unrecognised?.kinds_not_reading ?? [];
+  const unpatterned = entry.unrecognised?.sources_without_pattern ?? [];
   return (
     <li className="space-y-1 py-2">
       <div className="font-mono text-xs break-all">{entry.entry}</div>
@@ -103,6 +105,11 @@ function EntryAnswer({ entry }: { entry: LocateEntry }) {
           {kinds.length > 0 && (
             <p className="text-xs text-text-muted">
               {KINDS_NOT_READING} <span className="font-mono">{kinds.join(", ")}</span>
+            </p>
+          )}
+          {unpatterned.length > 0 && (
+            <p className="text-xs text-text-muted">
+              {SOURCES_WITHOUT_PATTERN} <span>{unpatterned.join(", ")}</span>
             </p>
           )}
         </div>

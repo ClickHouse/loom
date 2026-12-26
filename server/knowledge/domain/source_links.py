@@ -19,6 +19,7 @@ from urllib.parse import SplitResult, parse_qs, urlsplit
 
 from server.core.errors import BadConfigError
 from server.knowledge.domain import slack
+from server.knowledge.domain.kinds import github
 from server.knowledge.domain.sources import page_store_id, parse_items
 
 _DRIVE_FOLDER_RE = re.compile(r"/drive(?:/u/\d+)?(?:/mobile)?/folders/([^/]+)")
@@ -81,25 +82,31 @@ def _web_url(link: str) -> SplitResult | None:
     return url if url.scheme in ("https", "http") else None
 
 
+def _document_kind(host: str) -> str:
+    """The native kind whose links to one document live on `host`: one whose links are
+    read as items (`KIND_HOSTS`), or the code host, whose issue and pull request links
+    each name one document (`github.LINK_HOSTS`); '' for none."""
+    return kind_of_host(host) or (github.SPEC.kind if host in github.LINK_HOSTS else "")
+
+
 def web_link(text: str) -> str:
     """`text` as an http(s) link: itself, trimmed, when it is one, and with `https://`
     before it when it has no scheme and starts with a host a native kind's links live on
-    (`KIND_HOSTS`), as a pasted link is read; '' for anything else, a stored address
+    (`_document_kind`), as a pasted link is read; '' for anything else, a stored address
     included."""
     typed = text.strip()
     if _web_url(typed) is not None:
         return typed
     pasted = f"https://{typed}"
     url = _web_url(pasted) if "://" not in typed else None
-    return pasted if url is not None and kind_of_host(url.hostname or "") else ""
+    return pasted if url is not None and _document_kind(url.hostname or "") else ""
 
 
 def link_kind(link: str) -> str:
-    """The native kind whose host the web link `link` is on (`KIND_HOSTS`), the same table
-    a link read as an item takes; '' for another host and for anything but an http(s)
-    link."""
+    """The native kind whose host the web link `link` is on (`_document_kind`); '' for
+    another host and for anything but an http(s) link."""
     url = _web_url(link)
-    return kind_of_host(url.hostname or "") if url is not None else ""
+    return _document_kind(url.hostname or "") if url is not None else ""
 
 
 def _parse(link: str) -> ParsedLink:

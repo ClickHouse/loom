@@ -1,13 +1,20 @@
 /** Check a link: one call with the place and the pasted lines, never a source; each answer
  *  in the order sent, a match's state in words with its code, a match in an item the caller
  *  is not admitted to shown with its source and listing state alone, an entry that names
- *  nothing with what to give instead, a server without the op said so, and a refusal shown
- *  with its request id. */
+ *  nothing with what to give instead, the kinds whose forms do not read it and the sources
+ *  with no link pattern, a server without the op said so, and a refusal shown with its
+ *  request id. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import userEvent from "@testing-library/user-event";
 import { axeViolations } from "../test/axe";
 import { act, cleanup, render, screen, within } from "../test/rtl";
-import { ENTRY_MAX_CHARS, KINDS_NOT_READING, LOCATE_STATE_WORDS, NOT_ADMITTED } from "../lib/sourceLocate";
+import {
+  ENTRY_MAX_CHARS,
+  KINDS_NOT_READING,
+  LOCATE_STATE_WORDS,
+  NOT_ADMITTED,
+  SOURCES_WITHOUT_PATTERN,
+} from "../lib/sourceLocate";
 import {
   CHECK,
   CheckLinkDialog,
@@ -129,7 +136,7 @@ describe("Check a link", () => {
   });
 
   // Fails when a match the caller is not admitted to shows anything but its source and
-  // listing state, or an unrecognised entry loses its words or kinds.
+  // listing state, or an unrecognised entry loses its words, kinds or sources.
   it("shows a match it does not admit with its source alone, and an entry that names nothing", async () => {
     answers = [
       {
@@ -144,7 +151,12 @@ describe("Check a link", () => {
             entry: "https://example.com/x",
             matches: [],
             more: false,
-            unrecognised: { state: "unrecognised", message: "link not recognised", kinds_not_reading: ["slack"] },
+            unrecognised: {
+              state: "unrecognised",
+              message: "link not recognised",
+              kinds_not_reading: ["slack"],
+              sources_without_pattern: ["pages", "tables"],
+            },
           },
         ],
       },
@@ -156,6 +168,7 @@ describe("Check a link", () => {
     expect(status).toHaveTextContent("fresh");
     expect(status).toHaveTextContent("link not recognised");
     expect(status).toHaveTextContent(`${KINDS_NOT_READING} slack`);
+    expect(status).toHaveTextContent(`${SOURCES_WITHOUT_PATTERN} pages, tables`);
   });
 
   it("says a server that does not serve it does not check links yet", async () => {

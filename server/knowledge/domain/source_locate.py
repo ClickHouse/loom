@@ -2,17 +2,20 @@
 documents an entry may name, read from the entry and the namespace's sources alone, and
 the state each answers. Pure: no I/O (docs/architecture/document-sources.md, Check a link).
 
-A web link names the documents its kind's native link forms read: a page, file or
-issue store's forms (`source_links.document_addresses`), and a chat message link's thread
-and day addresses in each workspace a chat source reads, with its channel's prefix, under
-which a listing records a channel it did not read. Each source of the kind that keeps a
-copy per source (`SourceForms.suffixed`) gets the forms as it stores them (`mirror_uri`);
-the plain forms stay, owned by no one source, for a kind with any other source or none.
-A call about one source reads that source's forms alone, so a link of a kind it does not
-read names nothing of it. Any other entry is a stored address, owned by the source whose
-address form it is; in a call about one source, an address in another source's form (its
-copy address, or a copy stored under its suffix) is that source's. The documents whose
-stored `source_link` equals the link are found by the store, not here.
+A web link names the documents its kind's native link forms read: a page or file store's
+forms (`source_links.document_addresses`), a code host's issue or pull request
+(`github.link_addresses`), and a chat message link's thread and day addresses in each
+workspace a chat source reads, with its channel's prefix, under which a listing records a
+channel it did not read. Each source of the kind that keeps a copy per source
+(`SourceForms.suffixed`) gets the forms as it stores them (`mirror_uri`); the plain forms
+stay, owned by no one source, for a kind with any other source or none. A link a source's
+approved link pattern reads names that source's copy of the id the pattern takes from it
+(`source_contract.link_id`). A call about one source reads that source's forms and
+pattern alone, so a link of a kind it does not read names nothing of it. Any other entry
+is a stored address, owned by the source whose address form it is; in a call about one
+source, an address in another source's form (its copy address, or a copy stored under its
+suffix) is that source's. The documents whose stored `source_link` equals the link are
+found by the store, not here.
 """
 
 from __future__ import annotations
@@ -23,7 +26,9 @@ from types import MappingProxyType
 from typing import Final, Literal, cast
 
 from server.knowledge.domain import slack, source_fields, source_links
-from server.knowledge.domain.assigned_source import copy_source_id
+from server.knowledge.domain.assigned_source import assigned_uri, copy_source_id
+from server.knowledge.domain.kinds import github
+from server.knowledge.domain.source_contract import ClockName, link_id
 from server.knowledge.domain.source_unread import Reason
 from server.knowledge.domain.sources import mirror_uri, mirror_uri_suffix
 
@@ -55,15 +60,18 @@ def unread_state(reason: str) -> LocateState:
 NOT_LISTED: Final = "not_listed"
 # The rule id of a match its source's exclusion list keeps out.
 EXCLUDE_LIST_RULE: Final = "exclude_list"
+# The reason of a live document reads leave out while its source's deletion clock is past
+# its bound: the clock's name.
+DELETION_CLOCK: Final[ClockName] = "deletion"
 
 LOCATE_MAX_ENTRIES: Final = 20  # not a setting: bounds one call's point reads
 ENTRY_MAX_CHARS: Final = 2048  # not a setting: a link longer than this names nothing
 MATCHES_MAX: Final = 16  # not a setting: distinct addresses one entry answers
 CHECK_BATCH: Final = 64  # not a setting: mirror rows one access check takes, as mirror search
 UNRECOGNISED_WORDS: Final = (
-    "link not recognised: no link form here reads it, and no document stores it as its "
-    "link; give the document's address, from a person erasure's receipt or its copy filed "
-    "with the request"
+    "link not recognised: no link form or link pattern here reads it, and no document "
+    "stores it as its link; give the document's address, from a person erasure's receipt "
+    "or its copy filed with the request, or add a link pattern to the source's spec"
 )
 # What an entry answers when a call about one source dropped every document it names as
 # another source's.
@@ -74,9 +82,9 @@ OTHER_SOURCE_WORDS: Final = (
 # What an entry answers when a call about one source found nothing: no other source's
 # documents were read, so whether one names it is not said.
 NOT_IN_SOURCE_WORDS: Final = (
-    "not found in this source: no link form of this source reads it, and none of its "
-    "documents stores it as its link; ask without a source to see where it stands in the "
-    "namespace"
+    "not found in this source: no link form or link pattern of this source reads it, and "
+    "none of its documents stores it as its link; ask without a source to see where it "
+    "stands in the namespace"
 )
 
 
@@ -91,13 +99,19 @@ class SourceForms:
     team_ids: tuple[str, ...] = ()
     # It stores each copy at `mirror_uri(address, source_id)`.
     suffixed: bool = False
+    # The link pattern of the spec it runs, once that spec's fixture check of it passed
+    # (`conformance.link_pattern_for`); '' for none.
+    pattern: str = ""
+    # It runs a spec, which may declare a link pattern: a source assigned to a worker
+    # subject.
+    spec: bool = False
 
 
 @dataclass(frozen=True, slots=True)
 class Placed:
-    """One document a link form or an address names: `addresses` are its lookup forms,
-    most specific first; `source_id` is '' for a kind's plain forms, which no one source
-    owns."""
+    """One document a link form, a link pattern or an address names: `addresses` are its
+    lookup forms, most specific first; `source_id` is '' for a kind's plain forms, which no
+    one source owns."""
 
     source_id: str
     addresses: tuple[str, ...]
@@ -140,19 +154,40 @@ def resolve(
     kind = source_links.link_kind(link)
     of_kind = [s for s in sources if s.kind == kind]
     reads = bool(kind) and (bool(of_kind) or not narrowed)
-    placed = tuple(dict.fromkeys(_native(link, kind, of_kind))) if reads else ()
+    native = tuple(dict.fromkeys(_native(link, kind, of_kind))) if reads else ()
     return Resolution(
         link=source_fields.stored_link(link) or "",
-        placed=placed,
-        kinds_not_reading=(kind,) if reads and not placed else (),
+        placed=native + tuple(_patterned(link, sources)),
+        kinds_not_reading=(kind,) if reads and not native else (),
     )
+
+
+def sources_without_pattern(sources: Sequence[SourceForms]) -> tuple[str, ...]:
+    """The names of `sources` that run a spec and read no link pattern from it, sorted: a
+    spec that declares none, or one whose fixture check of it has not passed."""
+    return tuple(sorted(s.name for s in sources if s.spec and not s.pattern))
 
 
 def _native(link: str, kind: str, sources: Sequence[SourceForms]) -> Iterator[Placed]:
     if kind == "slack":
         yield from _chat(link, sources)
+    elif kind == github.SPEC.kind:
+        yield from _stored_as(github.link_addresses(link), kind, sources)
     else:
         yield from _stored_as(tuple(source_links.document_addresses(link)), kind, sources)
+
+
+def _patterned(link: str, sources: Sequence[SourceForms]) -> Iterator[Placed]:
+    """The copy each source whose approved link pattern reads `link` keeps of the id the
+    pattern takes from it (`source_contract.link_id`), at the address it stores that copy
+    at: `assigned_source.copy_uri`'s, with its suffix for a source that keeps its copies in
+    the mirror."""
+    for src in sources:
+        if src.pattern and (document_id := link_id(src.pattern, link)) is not None:
+            uri = assigned_uri(src.source_id, document_id)
+            yield Placed(
+                src.source_id, (mirror_uri(uri, src.source_id) if src.suffixed else uri,), src.kind
+            )
 
 
 def _chat(link: str, sources: Sequence[SourceForms]) -> Iterator[Placed]:

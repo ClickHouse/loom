@@ -2,33 +2,38 @@
 read from stored state alone, with no upstream call (docs/architecture/document-sources.md,
 Check a link).
 
-Each entry resolves with no I/O to the documents its link forms or its address name
-(`source_locate.resolve`), and the store adds the documents whose stored source link is
-the link: the home namespace's, at most `MATCHES_MAX + 1` a link, and the mirror's
-copies, streamed in order and checked `CHECK_BATCH` at a time, as mirror search checks
-them, until each link has `MATCHES_MAX + 1` the caller may read: a copy the caller may
-not read changes neither which copies show nor `more`. A copy is admitted as a fetch by
-address admits it (`ReadPlan.check`), with no `discoverable` filter as search adds: the
-entry names the document exactly, as an address does. Each distinct address answers
-once (`_state`): kept out whole by a person erasure's entry with no live head, else on
-its source's exclusion list, else its head's state, else its source's last listing's
-unread row, else `not_seen`. A live copy no reader is served answers `withheld`: one of a
-source assigned to a worker subject whose worker has not verified it within the bound
-(`copy_freshness`), and, to a platform admin, a mirror copy past its permission bound.
+Each entry resolves with no I/O to the documents its link forms, the link patterns of
+its sources' approved specs or its address name (`source_locate.resolve`), and the store
+adds the documents whose stored source link is the link: the home namespace's, at most
+`MATCHES_MAX + 1` a link, and the mirror's copies, streamed in order and checked
+`CHECK_BATCH` at a time, as mirror search checks them, until each link has
+`MATCHES_MAX + 1` the caller may read: a copy the caller may not read changes neither
+which copies show nor `more`. A copy is admitted as a fetch by address admits it
+(`ReadPlan.check`), with no `discoverable` filter as search adds: the entry names the
+document exactly, as an address does. Each distinct address answers once (`_state`): kept
+out whole by a person erasure's entry with no live head, else on its source's exclusion
+list, else its head's state, else its source's last listing's unread row, else
+`not_seen`. A live document no reader is served answers `withheld`: a copy of a source
+assigned to a worker subject whose worker has not verified it within the bound, or a
+document of a native source withheld while its deletion clock is past its bound (the
+test search and fetch apply, `copy_freshness`), and, to a platform admin, a mirror copy
+past its permission bound.
 
 A match read per item (a mirrored source's, or a copy in the mirror) answers a namespace
 admin its access check does not admit with its source and listing-state code alone, the
 same whether or not Loom stores the item (`catalog_card.visible_item`), and a mirror copy
-named only by its stored link adds nothing for that admin. A platform admin sees every
-state and address; with sign-in off the caller is no platform admin. Keep-out entries
-and exclusion lists are read for every address, a mirror copy's included, at the address
-a write tests against them (`_tested_at`), the entries from the home namespace, where an
-erasure writes them. Every read decides a match or its state, so each is a decision
-read, with the query condition cache off: the mirror's copy stream included, since a row
-the cache skipped would drop a copy from the answer. A failed read, or an access plan
-that failed or could not be prepared, answers 503 with nothing partial: an unread
-keep-out list or plan would turn `excluded` into `not_seen`, or drop an admitted admin's
-mirror matches. Any other exception is a fault of this build and answers 500.
+named only by its stored link adds nothing for that admin. The check asks no source: a
+copy past its source's recheck age, which only a live recheck serves, is not admitted
+(`ReadPlan.past_age`). A platform admin sees every state and address; with sign-in off
+the caller is no platform admin. Keep-out entries and exclusion lists are read for every
+address, a mirror copy's included, at the address a write tests against them
+(`_tested_at`), the entries from the home namespace, where an erasure writes them. Every
+read decides a match or its state, so each is a decision read, with the query condition
+cache off: the mirror's copy stream included, since a row the cache skipped would drop a
+copy from the answer. A failed read, or an access plan that failed or could not be
+prepared, answers 503 with nothing partial: an unread keep-out list or plan would turn
+`excluded` into `not_seen`, or drop an admitted admin's mirror matches. Any other
+exception is a fault of this build and answers 500.
 """
 
 from __future__ import annotations
@@ -62,7 +67,7 @@ from server.knowledge.api.models_source_locate import (
     KnowledgeSourceLocateUnrecognised,
     LocateEntry,
 )
-from server.knowledge.app import copy_freshness, mirrors, source_access
+from server.knowledge.app import conformance, copy_freshness, mirrors, source_access
 from server.knowledge.app.copy_freshness import StampsUnread
 from server.knowledge.app.document_state import HeadFacts, head_facts
 from server.knowledge.app.removal_audit import address_sha256
@@ -78,12 +83,14 @@ from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.source_locate import (
     CHECK_BATCH,
     MATCHES_MAX,
+    LocateState,
     Resolution,
     SourceForms,
 )
 from server.knowledge.domain.source_passes import listing_in_mirror
 from server.knowledge.domain.source_unread import SUMMARY_KEY, Summary
 from server.knowledge.domain.sources import (
+    MIRRORED_ACCESS,
     NAMESPACE_ACCESS,
     SOURCE_TAG_PREFIX,
     KnowledgeSource,
@@ -146,8 +153,10 @@ class _View:
         return src.name if src is not None else ""
 
     def per_item(self, source_id: str) -> bool:
-        """Whether the source's copies are read per item: any access but every reader of
-        the namespace, a value this build does not know included."""
+        """Whether the source's copies are read per item, in the namespace's mirror: any
+        access but every reader of the namespace, as `sources.home` places them, a value
+        this build does not know included. A worker source whose owner's copy the sync
+        keeps always carries mirrored access (`decode_worker_source`)."""
         src = self.by_id.get(source_id)
         return src is not None and src.access != NAMESPACE_ACCESS
 
@@ -254,7 +263,8 @@ async def _view(org: str, namespace: str, source: str) -> _View:
     )
     mirror = await mirrors.live_mirror(org, namespace)
     if mirror and not request_work.mark_mirrored():
-        raise RuntimeError("unbound")  # an unbound direct call reads no mirror
+        # Outside a request no mirror is read: nothing would count what it serves.
+        raise BackendUnavailableError("the namespace's mirror cannot be read here")
     details = await _details(org, namespace, mirror, srcs)
     plan = None
     if mirror and not viewer.platform_admin:
@@ -303,6 +313,8 @@ async def _details(
 
 
 def _forms(src: KnowledgeSource, detail: Mapping[str, Any]) -> SourceForms:
+    """What `resolve` reads of the source, from its row and its sync-state `detail`: a chat
+    source's workspaces, and the link pattern of the spec it runs once proven."""
     copy = detail.get("slack_config")
     teams = (src.config.get("team_id"), copy.get("team_id") if isinstance(copy, dict) else None)
     return SourceForms(
@@ -310,9 +322,20 @@ def _forms(src: KnowledgeSource, detail: Mapping[str, Any]) -> SourceForms:
         name=src.name,
         kind=src.kind,
         team_ids=tuple(dict.fromkeys(t for t in teams if isinstance(t, str) and t)),
-        suffixed=not is_worker_source(src)
-        and (mirror_synced(src) or src.credential_mode == "connected"),
+        suffixed=_suffixed(src),
+        pattern=conformance.link_pattern_for(src, detail) or "",
+        spec=is_assigned(src),
     )
+
+
+def _suffixed(src: KnowledgeSource) -> bool:
+    """Whether `src` stores each copy at `mirror_uri(address, source_id)`: a source assigned
+    to a worker subject that keeps its copies in the mirror (`sources.stored_uri`), and a
+    native source the sync writes into the mirror or that reads through a connected
+    credential."""
+    if is_worker_source(src):
+        return is_assigned(src) and src.access == MIRRORED_ACCESS
+    return mirror_synced(src) or src.credential_mode == "connected"
 
 
 async def _answer(view: _View, entries: Sequence[str]) -> list[KnowledgeSourceLocateEntry]:
@@ -346,11 +369,11 @@ async def _decided(
         for r in resolved
     ]
     found.heads = await _heads(view, [m for ms in candidates for m in ms])
-    others: list[bool] = []  # by entry: every match it had is another source's
+    foreign_only: list[bool] = []  # by entry: every match it had is another source's
     for r, matches in zip(resolved, candidates, strict=True):
         standing = [m for m in matches if _stands(m, found.heads)]
         matches[:] = [m for m in standing if _owned(view, m, found.heads)]
-        others.append(r.other_source or (bool(standing) and not matches))
+        foreign_only.append(r.other_source or (bool(standing) and not matches))
     await _admit(view, [m for ms in candidates for m in ms], found.heads)
     # A read that gave its full bound may have left matches out, whatever it confirmed.
     full = {
@@ -363,7 +386,7 @@ async def _decided(
     await _read_shown(view, [m for ms in shown for m in ms if _full(view, m)], found)
     return [
         _entry(view, e, r, ms, more=len(ms) > MATCHES_MAX or r.link in full, other=o, found=found)
-        for e, r, ms, o in zip(entries, resolved, candidates, others, strict=True)
+        for e, r, ms, o in zip(entries, resolved, candidates, foreign_only, strict=True)
     ]
 
 
@@ -420,19 +443,23 @@ async def _mirror_links(
 
 async def _admitted(plan: source_access.ReadPlan, rows: Sequence[Mapping[str, Any]]) -> set[Pair]:
     """The `(namespace, source_uri)` of `rows` the caller's access admits now, checked a
-    bound list at a time. A check that failed empties every later one, so an empty
-    answer is "not read" then: 503 at once."""
+    bound list at a time. The check asks no source (`live=False`): a copy past its source's
+    recheck age, which only a live recheck serves, is not admitted. A check that failed
+    empties every later one, so an empty answer is "not read" then: 503 at once."""
     pairs = sorted({(str(r["namespace"]), str(r["source_uri"])) for r in rows})
     out: set[Pair] = set()
     for part in ch_params.chunks(pairs):
         candidates = [{"namespace": ns, "source_uri": uri} for ns, uri in part]
         # The check tags its own reads: the call's tag is back for every read after it.
         with query_tag(current_query_tag()):
-            checked = await plan.check(candidates)
-        for item in checked:
-            out.add((str(item.candidate["namespace"]), str(item.candidate["source_uri"])))
+            checked = await plan.check(candidates, live=False)
         if plan.failed:
             raise BackendUnavailableError(_UNREAD)
+        out.update(
+            (str(item.candidate["namespace"]), str(item.candidate["source_uri"]))
+            for item in checked
+            if not plan.past_age(item)
+        )
     return out
 
 
@@ -563,7 +590,7 @@ async def _read_shown(view: _View, matches: Sequence[_Match], found: _Found) -> 
     found.excluded = await _excluded(view)
     found.unread = await _unread(view, {a for uris in by_ns.values() for a in uris})
     if view.namespace in by_ns:
-        found.withheld.update(await _unverified(view, by_ns[view.namespace], found.heads))
+        found.withheld.update(await _withheld(view, by_ns[view.namespace], found.heads))
     if view.viewer.platform_admin and view.mirror in by_ns:
         stale = await _stale(view, by_ns[view.mirror], found.heads)
         found.withheld.update(dict.fromkeys(stale, "acl_stale"))
@@ -637,32 +664,33 @@ async def _unread(view: _View, addresses: set[str]) -> dict[str, dict[str, Any]]
     return out
 
 
-async def _unverified(
+async def _withheld(
     view: _View, uris: Iterable[str], heads: Mapping[Pair, HeadFacts]
 ) -> dict[Pair, str]:
-    """The live copies of the home namespace that no reader is served because no worker
-    verified their source within the bound (`copy_freshness`), each with its reason:
-    `stale_copy` past the copy age bound, else `unverified_copy`. No copy address, no
-    read. Stamps that cannot be read raise StampsUnread: read as none, every such copy
-    would answer `indexed`."""
+    """The live documents of the home namespace no reader is served, by the test search
+    and fetch apply (`copy_freshness.withheld_for`, then `kept` with `strict`), each with
+    its reason: a copy of a source no worker verified within the bound, `stale_copy` past
+    the copy age bound and else `unverified_copy`; a document of a native source withheld
+    while its deletion clock is past its bound, the clock's name. A withhold state that
+    was not read (the copy stamps, the withhold cards, their sources' clocks or the
+    documents' tags) raises StampsUnread, as a strict reader refuses: read as nothing,
+    every such document would answer `indexed`."""
     home = view.namespace
-    live = [
-        (home, uri)
-        for uri in sorted(uris)
-        if is_copy_address(uri) and _live(heads.get((home, uri)))
-    ]
+    live = [uri for uri in sorted(uris) if _live(heads.get((home, uri)))]
     if not live:
         return {}
-    # The stamps' read tags its own statement: the call's tag is back for every read after.
+    # The reads tag their own statements: the call's tag is back for every read after.
     with query_tag(current_query_tag()):
-        held = await copy_freshness.withheld_for(view.org, live)
-    if held.unread:
-        raise StampsUnread("the namespace's copy stamps were not read")
-    return {
-        pair: "stale_copy" if source in held.stale else "unverified_copy"
-        for pair in live
-        if (source := (home, copy_source_id(pair[1]))) in held.pairs
-    }
+        held = await copy_freshness.withheld_for(view.org, [(home, uri) for uri in live])
+        served = set(await copy_freshness.kept(held, view.org, home, live, strict=True))
+    return {(home, uri): _withheld_reason(held, home, uri) for uri in live if uri not in served}
+
+
+def _withheld_reason(held: copy_freshness.Withheld, namespace: str, uri: str) -> str:
+    """Why `held` leaves the live document at `uri` out."""
+    if not is_copy_address(uri):
+        return domain.DELETION_CLOCK
+    return "stale_copy" if (namespace, copy_source_id(uri)) in held.stale else "unverified_copy"
 
 
 async def _stale(view: _View, uris: Iterable[str], heads: Mapping[Pair, HeadFacts]) -> set[Pair]:
@@ -762,7 +790,9 @@ def _entry(
         entry=entry,
         more=more,
         unrecognised=KnowledgeSourceLocateUnrecognised(
-            message=words, kinds_not_reading=list(r.kinds_not_reading)
+            message=words,
+            kinds_not_reading=list(r.kinds_not_reading),
+            sources_without_pattern=list(domain.sources_without_pattern(view.forms)),
         ),
     )
 
@@ -788,14 +818,19 @@ def _match(view: _View, m: _Match, found: _Found) -> KnowledgeSourceLocateMatch:
     )
     kind = m.kind or next((s.kind for s in view.by_id.values() if s.name == source), "")
     holders = found.holders.get((m.namespace, address), ())
-    match = KnowledgeSourceLocateMatch(
+    state, reason, rule_id, seen_at = _state(
+        (m.namespace, address), source, head, row, holders, found
+    )
+    return KnowledgeSourceLocateMatch(
         source=source,
         kind=kind,
+        state=state,
         address=address,
+        reason=reason,
+        rule_id=rule_id,
         holders=[_holder(h) for h in holders],
+        seen_at=seen_at,
     )
-    _state(match, head, row, holders, found, (m.namespace, address))
-    return match
 
 
 def _placed_at(m: _Match, address: str, found: _Found) -> bool:
@@ -811,33 +846,31 @@ def _placed_at(m: _Match, address: str, found: _Found) -> bool:
 
 
 def _state(
-    match: KnowledgeSourceLocateMatch,
+    pair: Pair,
+    source: str,
     head: HeadFacts | None,
     row: Mapping[str, Any] | None,
     holders: Sequence[Holder],
     found: _Found,
-    pair: Pair,
-) -> None:
-    """The first state that holds: kept out whole with no live head, on its source's
-    exclusion list, its head's (`withheld` for a live copy no reader is served), its last
-    listing's unread row, else not seen."""
+) -> tuple[LocateState, str, str, str]:
+    """`(state, reason, rule_id, seen_at)` of the address of `pair`, whose source is
+    `source`, the first that holds: kept out whole with no live head, on its source's
+    exclusion list, its head's (`withheld` for a live document no reader is served), its
+    last listing's unread row, else not seen."""
     if any(h.whole for h in holders) and not _live(head):
-        match.state, match.reason = "excluded", "person"
-    elif (names := found.excluded.get(_tested_at(match.address))) and (
-        not match.source or match.source in names
-    ):
-        match.state, match.reason, match.rule_id = "excluded", "excluded", domain.EXCLUDE_LIST_RULE
-    elif head is not None and head.deleted:
-        match.state, match.reason = "retired", found.causes.get(pair, "")
-    elif head is not None:
+        return "excluded", "person", "", ""
+    names = found.excluded.get(_tested_at(pair[1]))
+    if names and (not source or source in names):
+        return "excluded", "excluded", domain.EXCLUDE_LIST_RULE, ""
+    if head is not None and head.deleted:
+        return "retired", found.causes.get(pair, ""), "", ""
+    if head is not None:
         withheld = found.withheld.get(pair, "")
-        match.state, match.reason = ("withheld", withheld) if withheld else ("indexed", "")
-    elif row is not None:
-        match.state = domain.unread_state(str(row["reason"]))
-        match.reason, match.rule_id = str(row["reason"]), str(row["rule_id"])
-        match.seen_at = iso_seconds(row["seen_at"])
-    else:
-        match.state, match.reason = "not_seen", domain.NOT_LISTED
+        return ("withheld", withheld, "", "") if withheld else ("indexed", "", "", "")
+    if row is not None:
+        reason = str(row["reason"])
+        return domain.unread_state(reason), reason, str(row["rule_id"]), iso_seconds(row["seen_at"])
+    return "not_seen", domain.NOT_LISTED, "", ""
 
 
 def _tagged(view: _View, head: HeadFacts, address: str) -> str:
