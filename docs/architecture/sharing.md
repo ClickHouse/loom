@@ -889,7 +889,7 @@ these rules too.
 An invitation never outlasts its maker's admin. Its maker is the account the admin
 rests on: the caller, or a delegated token's creator, whose live grant holds the token to
 it. `grants.invite` and `grants.accept_invite` both read that account's grants as the gate
-reads them (`authz.subject_grant_role`): on a collection its own, its groups' and
+reads them (`authz.account_grant_role`): on a collection its own, its groups' and
 everyone's, there or on a collection above; elsewhere its grant, or an inheriting service
 account's creator's. The maker's account must also be active and their subject not
 revoked, as for a token they delegated (`delegation.creator_account_active`,

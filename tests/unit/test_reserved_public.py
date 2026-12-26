@@ -9,16 +9,29 @@ import re
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 from fastapi import HTTPException, Request
 
-from server.auth import aliases, authz, delegation, personal_namespace, service_accounts
+from server.auth import (
+    aliases,
+    authz,
+    delegation,
+    field_access,
+    personal_namespace,
+    reach,
+    revocation,
+    scim,
+    service_accounts,
+)
 from server.auth.jwt import AuthInfo, mint_token
+from server.auth.reader_identity import ReaderIdentity
 from server.code.app.index import maintainers
-from server.core import pg, principals
+from server.core import grant_cache, pg, principals
 from server.core.errors import ValidationError
+from server.core.field_classes import EVERY, Held
 from server.identity.api.models import (
     NamespaceCancelRequestInput,
     NamespaceJoinInput,
@@ -48,8 +61,10 @@ from server.identity.app.direct_roles import direct_roles
 from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.identity.domain.grants import GrantState
 from server.identity.store import grants as grants_repo
+from server.knowledge.app import access_explain
 from server.knowledge.app import connected_accounts as connections
-from server.operations.base import Role
+from server.memory.app import copy_rule_standing
+from server.operations.base import Role, grant_rank, rank_role
 from server.settings import settings
 from server.tracker.app import sources as tracker_sources
 from tests.unit.join_fake import JoinCH, directory_row, wire_join
@@ -552,9 +567,14 @@ def reads(directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> I
 
 
 _Read = Callable[[_Reads], Awaitable[Any]]
+# The account under the handle `public`, as an access explanation resolves the person.
+_PERSON = access_explain._Person(
+    "public", ReaderIdentity("public", frozenset({_ADDRESS}), frozenset())
+)
 # The readers of a subject's grants this file drives, each with the parameter its
 # statement matches a grant row's subject against: those keyed by the caller, `_ADDRESS`,
-# or by a token that inherits from them. A reader that is not listed here is not checked.
+# or by a token that inherits from them, then those keyed by the account's handle,
+# `public`. A reader that is not listed here is not checked.
 _GRANT_READS: dict[str, tuple[_Read, str]] = {
     "personal_namespace": (
         lambda ch: personal_namespace.ensure_personal_namespace_cached(
@@ -577,6 +597,16 @@ _GRANT_READS: dict[str, tuple[_Read, str]] = {
     ),
     "taken_up": (lambda ch: ns._grant_state(ch, "acme", _ADDRESS), "subs"),
     "inherited_list": (lambda ch: ns._inherited_rows(ch, "acme", "sa:helper", set()), "subs"),
+    "invitation_maker": (lambda ch: invites._maker_admin("acme", "team", "public"), "subs"),
+    "source_owner": (lambda ch: connections.owner_writes("acme", "team", "public"), "subs"),
+    "explained_person": (
+        lambda ch: access_explain._granted("acme", "team", _PERSON, direct=True),
+        "subs",
+    ),
+    "person_audience": (
+        lambda ch: field_access._audience("acme", "team", reach.Audience("user", "public")),
+        "subs",
+    ),
 }
 
 
@@ -585,9 +615,9 @@ async def test_no_grant_statement_of_its_person_matches_a_row_under_it(
     reads: _Reads, reader: str
 ) -> None:
     """Fails when a statement that reads the grants of a person whose older account's
-    handle is `public`, or of a token that inherits from them, matches the subject
-    `public`: the row under it is the public principal's, which the gate counts for no
-    person."""
+    handle is `public`, of a token that inherits from them, or of that account named by
+    its handle, matches the subject `public`: the row under it is the public principal's,
+    which the gate counts for no person."""
     read, name = _GRANT_READS[reader]
     await read(reads)
     assert {tuple(bound) for bound in reads.took(name)} == {(_ADDRESS,)}
@@ -939,3 +969,213 @@ async def test_a_token_made_under_its_handle_reads_through_no_row_under_it(
     assert await ns._inherited_rows(ch, "acme", "sa:helper", set()) == []
     assert (read, ch.bound) == ([], [])
     assert await caller_home._ranked_subjects(None, "acme", "sa:helper") == ["sa:helper"]
+
+
+async def test_an_account_named_by_its_handle_is_read_under_its_other_spellings(
+    directory: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a reader keyed by an account asks the gate about the handle `public`,
+    which the gate reads as the public principal, or reads the directory for any other
+    account, which the gate ties itself."""
+    assert await aliases.account_grant_subjects("acme", "public") == [_ADDRESS]
+    assert await aliases.account_grant_subjects("acme", "public", tied=["public"]) == []
+
+    async def unread(org: str, subject: str, **_: Any) -> list[str]:
+        pytest.fail("the directory was read for an account the gate ties itself")
+
+    monkeypatch.setattr(aliases, "subject_aliases", unread)
+    for account in ("ann", _ADDRESS, "sa:helper"):
+        assert await aliases.account_grant_subjects("acme", account) == [account]
+    tied = ["public", _ADDRESS, "x-alias@example.com"]
+    assert await aliases.account_grant_subjects("acme", "public", tied=tied) == tied[1:]
+
+
+# The grant rows of the `granted` world, (namespace, stored subject) to (role, field
+# classes). `team`, `notes` and `vault` hold the public principal's row alone; the others
+# hold one under the verified email of the account stored under the handle `public`.
+_ROWS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
+    ("team", "public"): ("admin", ()),
+    ("notes", "public"): ("viewer", ("pay",)),
+    ("vault", "public"): ("admin", ()),
+    ("docs", _ADDRESS): ("admin", ()),
+    ("wiki", _ADDRESS): ("viewer", ("pay",)),
+    ("safe", _ADDRESS): ("viewer", ()),
+}
+_RESTRICTED = frozenset({"vault", "safe"})
+
+
+class _Namespaces:
+    """A directory of plain namespaces, those of `_RESTRICTED` restricted: none is a
+    repository or a branch, and no repository's audience names a principal."""
+
+    async def is_restricted(self, org: str, namespace: str) -> bool:
+        return namespace in _RESTRICTED
+
+    def code_entry(self, org: str, namespace: str) -> None:
+        return None
+
+    async def is_repository(self, org: str, namespace: str, **_: bool) -> bool:
+        return False
+
+    async def trunk_of(self, org: str, namespace: str) -> str:
+        return ""
+
+    def inheriting_branches(self, org: str, trunks: Any) -> dict[str, tuple[str, ...]]:
+        return {}
+
+    async def audience_granted(self, org: str, grants: Any) -> frozenset[str]:
+        return frozenset()
+
+
+@pytest.fixture
+def granted(reads: _Reads, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The `reads` world over the grant rows `_ROWS`. The gate's uncached read answers the
+    highest role under the spellings it is given, and its cached map counts a subject's
+    rows as `grant_cache._read` does: those under the spellings the directory ties to it,
+    a row under `public` for the public principal alone."""
+
+    async def role(org: str, namespace: str, spellings: list[str]) -> Role | None:
+        under = aliases.lowered(spellings)
+        ranks = [grant_rank(r) for (n, s), (r, _) in _ROWS.items() if n == namespace and s in under]
+        return rank_role(max(ranks, default=0))
+
+    async def read(org: str, subject: str) -> grant_cache.GrantMap:
+        own = principals.is_public(subject)
+        tied = [subject] if own else await aliases.subject_aliases(org, subject)
+        ranks: dict[str, int] = {}
+        classes: dict[str, frozenset[str]] = {}
+        for (namespace, under), (granted_role, listed) in _ROWS.items():
+            if under not in aliases.lowered(tied):
+                continue
+            admits = own or under != "public"
+            ranks[namespace] = max(ranks.get(namespace, 0), grant_rank(granted_role) * admits)
+            if admits and listed:
+                classes[namespace] = frozenset(listed)
+        return grant_cache.GrantMap(ranks=ranks, held=tuple(tied), classes=classes)
+
+    namespaces = _Namespaces()
+    monkeypatch.setattr(authz, "read_grant_role", role)
+    monkeypatch.setattr(grant_cache, "_read", read)
+    monkeypatch.setattr("server.auth.directory.directory", lambda: namespaces)
+    for module in (authz, access_explain, copy_rule_standing):
+        monkeypatch.setattr(module, "directory", lambda: namespaces)
+
+
+async def test_an_invitation_stands_on_its_makers_own_grants_and_no_row_under_it(
+    granted: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a link made by the account stored under the handle `public` stands on
+    the public principal's admin grant, or does not stand on the admin grant under the
+    account's verified email."""
+
+    async def active(org: str, creator: str) -> bool:
+        return True
+
+    monkeypatch.setattr(invites, "creator_account_active", active)
+    assert await invites._maker_admin("acme", "team", "public") is False
+    assert await invites._maker_admin("acme", "docs", "public") is True
+    assert await invites._maker_admin("acme", "wiki", "public") is False
+
+
+async def test_a_sources_owner_writes_on_its_own_grants_and_no_row_under_it(
+    granted: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a source whose owner is stored under the handle `public` is copied or
+    read live on the public principal's grant, or stops although the owner's verified
+    email holds a writer grant."""
+
+    async def active(src: Any) -> bool:
+        return True
+
+    monkeypatch.setattr(connections, "_worker_owner_active", active)
+    for namespace, writes in (("team", False), ("docs", True), ("wiki", False)):
+        src = SimpleNamespace(org="acme", namespace=namespace, owner_subject="public")
+        assert await connections.owner_writes("acme", namespace, "public") is writes
+        assert await connections.team_owner_standing(cast(Any, src)) is writes
+
+
+async def test_a_copy_rule_stands_on_its_owners_own_grants_and_no_row_under_it(
+    granted: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a copy rule whose owner is stored under the handle `public` runs on the
+    public principal's grants, or is stopped although the owner's verified email reads the
+    source and writes the destination."""
+
+    async def no_cutoffs(subjects: list[str], **_: Any) -> dict[str, int | None]:
+        return {}
+
+    async def admitted(*_: Any, **__: Any) -> bool:
+        return False
+
+    async def quiet(*_: Any, **__: Any) -> None:
+        return None
+
+    monkeypatch.setattr(revocation, "cutoffs", no_cutoffs)
+    monkeypatch.setattr(scim, "refuses_auth", admitted)
+    monkeypatch.setattr("server.auth.tenancy.ensure_held", quiet)
+    at = datetime(2031, 5, 7, 12)
+    standing = copy_rule_standing.standing
+    assert await standing("acme", "public", "team", "team", at) == "owner_lost_access"
+    assert await standing("acme", "public", "wiki", "docs", at) == "ok"
+    assert await standing("acme", "public", "wiki", "wiki", at) == "owner_lost_access"
+
+
+@pytest.mark.parametrize(
+    ("namespace", "code"),
+    [("team", None), ("docs", "namespace_grant"), ("vault", None), ("safe", "namespace_grant")],
+)
+async def test_an_explanation_reads_the_persons_own_grants_and_no_row_under_it(
+    granted: None, monkeypatch: pytest.MonkeyPatch, namespace: str, code: str | None
+) -> None:
+    """Fails when an access explanation for the person whose account is stored under the
+    handle `public` counts the public principal's grant as theirs, or misses the grant
+    under their verified email, on a plain namespace or a restricted one."""
+
+    async def no_admin(org: str, subject: str) -> bool:
+        return False
+
+    monkeypatch.setattr(access_explain, "_org_admin", no_admin)
+    monkeypatch.setattr(settings, "restricted_serve", True)
+    assert await access_explain._admitted("acme", namespace, _PERSON, every_source=False) == code
+
+
+@pytest.mark.parametrize(
+    ("namespace", "code"),
+    [("team", "namespace_grant"), ("docs", None), ("vault", "namespace_grant"), ("safe", None)],
+)
+async def test_an_explanation_of_the_public_principal_reads_the_rows_under_it(
+    granted: None, monkeypatch: pytest.MonkeyPatch, namespace: str, code: str | None
+) -> None:
+    """Fails when an access explanation for `public`, named where no account with a
+    verified email is stored under that handle, reads anything but the public principal's
+    own rows."""
+
+    async def no_admin(org: str, subject: str) -> bool:
+        return False
+
+    monkeypatch.setattr(access_explain, "_org_admin", no_admin)
+    monkeypatch.setattr(settings, "restricted_serve", True)
+    principal = access_explain._Person("public", ReaderIdentity("public", frozenset(), frozenset()))
+    assert await access_explain._admitted("acme", namespace, principal, every_source=False) == code
+
+
+async def test_a_person_audience_reaches_the_persons_own_grants_and_no_row_under_it(
+    granted: None,
+) -> None:
+    """Fails when the reach of a person audience whose account is stored under the handle
+    `public` holds the namespaces the public principal is granted, or leaves out those
+    granted to the person's verified email."""
+    assert await reach._person_reach("acme", "public") == {"docs", "wiki", "safe"}
+
+
+async def test_a_person_audience_reads_the_persons_own_classes_and_no_row_under_it(
+    granted: None,
+) -> None:
+    """Fails when a read narrowed to a person audience whose account is stored under the
+    handle `public` shows the field classes of the public principal's grants, every class
+    where that grant is admin, or masks the classes the person's verified email holds."""
+    audience = reach.Audience("user", "public")
+    assert await field_access._audience("acme", "team", audience) == Held(False)
+    assert await field_access._audience("acme", "notes", audience) == Held(False)
+    assert await field_access._audience("acme", "docs", audience) == EVERY
+    assert await field_access._audience("acme", "wiki", audience) == Held(False, frozenset({"pay"}))

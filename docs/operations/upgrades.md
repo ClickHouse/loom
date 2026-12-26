@@ -1210,8 +1210,10 @@ the handle is not that person's grant, and no read of the person's grants counts
 their `namespace.join`, `namespace.leave` and `namespace.cancel_request` leave it as it
 is, and their namespace lists name no role from it. A service account made under the
 handle inherits no grant, and with no verified email the account is not active for a
-consent, an invitation link or a connected account that names it. An instance import and
-a snapshot restore leave out a grant they would write under `public` and count it as
+consent, an invitation link or a connected account that names it. An invitation link the
+account made, a source or a copy rule it owns, and an audience or an access explanation
+that names it, read its grants under its verified email. An instance import and a
+snapshot restore leave out a grant they would write under `public` and count it as
 `grants_public_reserved`, and `loom sso link` carries no revoked grant to the handle and
 reads no row under an address `public` as an account's. No migration is involved.
 

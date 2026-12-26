@@ -2032,9 +2032,13 @@ async def gate_spellings(org: str, subject: str, grants: GrantMap) -> list[str]:
     (`grant_role_for`) and a ClickHouse-only namespace list (`context._person_spellings`)
     both take them, so the list names what the read admits. A row under `public` is the
     public principal's alone, as the cached map ranks it (`grant_cache._read`), which
-    reads no tie for that principal either (`aliases.grant_spellings`). A creator the
-    gate reads is never `public`: no token carries one (`jwt._creator_claim`) and no
-    service account inherits from one (`service_accounts.read_inheriting_creator`)."""
+    reads no tie for that principal either (`aliases.grant_spellings`). So `subject` is
+    the caller, a principal, or an account under a spelling other than `public`. A
+    creator the gate reads is never `public`: no token carries one (`jwt._creator_claim`)
+    and no service account inherits from one
+    (`service_accounts.read_inheriting_creator`). A reader keyed by any other account,
+    whose stored handle can be `public`, asks under the subjects
+    `aliases.account_grant_subjects` gives it (`account_grant_role`)."""
     from server.auth.aliases import grant_spellings, subject_aliases
 
     tied = dict.fromkeys([*await subject_aliases(org, subject), *grants.held])
@@ -2097,6 +2101,31 @@ async def read_grant_role(org: str, namespace: str, spellings: list[str]) -> Rol
         params={"org": org, "ns": namespace, "subs": subjects},
     )
     return None if row is None else grant_role(row.get("role"))
+
+
+async def account_grant_role(
+    org: str,
+    namespace: str,
+    account: str,
+    *,
+    direct: bool = False,
+    tied: Iterable[str] | None = None,
+) -> Role | None:
+    """The role the grants of `account` give it on (org, namespace) with no token, for a
+    key that is always an account and never the public principal: an invitation link's
+    maker, a source's owner, the person an access explanation names. `subject_grant_role`
+    answers it, or with `direct` `grant_role_for`, the namespace's own rows under the
+    account's spellings alone, for each subject the account's grants are read by
+    (`aliases.account_grant_subjects`, which takes `tied`); the highest counts. Any
+    account but the one stored under the handle `public` is read as itself. That one
+    takes no role from a row under `public`, which is the public principal's, and takes
+    the role of the rows under its other spellings."""
+    from server.auth.aliases import account_grant_subjects
+
+    read = grant_role_for if direct else subject_grant_role
+    subjects = await account_grant_subjects(org, account, tied=tied)
+    roles = [await read(org, namespace, subject) for subject in subjects]
+    return max((role for role in roles if role is not None), default=None)
 
 
 # The restricted gate's refusal of an org admin's own token: the way in it has, a grant of

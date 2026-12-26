@@ -787,13 +787,14 @@ async def erase_worker_sources(org: str, owner: str, before: int | None) -> None
 
 
 async def owner_writes(org: str, namespace: str, subject: str) -> bool:
-    """Whether `subject` holds a writer grant in the namespace, read uncached. The alias
-    cache is invalidated after an uncached verified tie read, so the grant contract reads
+    """Whether `subject`, a source's owner, holds a writer grant in the namespace, read
+    uncached as an account's (`authz.account_grant_role`). The alias cache is invalidated
+    for every spelling an uncached verified tie read finds, so the grant contract reads
     this person's current spellings rather than a departed alias."""
-    await aliases.verified_spellings(org, subject)
-    aliases.invalidate(org, [subject])
+    spellings = await aliases.verified_spellings(org, subject)
+    aliases.invalidate(org, spellings)
     with own_write_reads():
-        role = await authz.grant_role_for(org, namespace, subject)
+        role = await authz.account_grant_role(org, namespace, subject, direct=True, tied=spellings)
     return role is not None and role >= Role.WRITER
 
 
@@ -819,13 +820,15 @@ async def worker_owner_standing(src: KnowledgeSource) -> bool:
 async def team_owner_standing(src: KnowledgeSource) -> bool:
     """The owner's standing a team reader's live read needs, at every check of the read
     and of each frame, as the reader's own is checked. The directory reads are those of a
-    copy turn; the writer grant is read through the alias cache, without evicting it,
-    which bounds a departed alias's grant by `grant_cache_ttl_seconds`, as the reader's own
-    role check is bounded."""
+    copy turn; the writer grant is read as an account's (`authz.account_grant_role`)
+    through the alias cache, without evicting it, which bounds a departed alias's grant by
+    `grant_cache_ttl_seconds`, as the reader's own role check is bounded."""
     if not await _worker_owner_active(src):
         return False
     with own_write_reads():
-        role = await authz.grant_role_for(src.org, src.namespace, src.owner_subject)
+        role = await authz.account_grant_role(
+            src.org, src.namespace, src.owner_subject, direct=True
+        )
     return role is not None and role >= Role.WRITER
 
 

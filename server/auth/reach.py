@@ -664,7 +664,9 @@ async def _person_reach(org: str, handle: str) -> set[str]:
     collections they, their groups (none past `knowledge_identity_max_groups_per_reader`),
     everyone and the public principal read, and the repositories whose audience grants
     name one of their groups or the public principal: a person reads what each audience
-    they belong to reads."""
+    they belong to reads. `handle` is an account, whose direct grants are read under the
+    subjects the gate reads an account's by (`aliases.account_grant_subjects`): a row
+    under `public` is the public principal's, whatever the handle."""
     from server.auth import aliases, sharing
     from server.auth.directory import directory
     from server.core import grant_cache
@@ -676,9 +678,10 @@ async def _person_reach(org: str, handle: str) -> set[str]:
         _tick("groups_capped")
         groups = []
     found = await sharing.audience_collections(org, [*spellings, *groups, EVERYONE, PUBLIC])
-    for ns, rank in (await grant_cache.grant_map(org, handle)).ranks.items():
-        if rank > 0 and ns and not sharing.collection_kind(ns):
-            found.add(ns)
+    for subject in await aliases.account_grant_subjects(org, handle, tied=spellings):
+        for ns, rank in (await grant_cache.grant_map(org, subject)).ranks.items():
+            if rank > 0 and ns and not sharing.collection_kind(ns):
+                found.add(ns)
     found |= await directory().audience_granted(org, [*groups, PUBLIC])
     return found
 

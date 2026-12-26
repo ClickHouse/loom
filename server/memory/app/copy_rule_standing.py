@@ -9,6 +9,7 @@ namespaces from those alone, by the caller's own check a request takes
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 from datetime import datetime
 from typing import Literal
@@ -88,9 +89,16 @@ async def _decided(
         return "owner_revoked"
     # Past this process's cache: the grant read asks for the owner's spellings again.
     aliases.invalidate(org, spellings)
+    # The owner is an account: its grants are read under the subjects the gate reads an
+    # account's by, which leave a row under `public` to the public principal.
+    kept = [
+        dataclasses.replace(claims, subject=subject)
+        for subject in await aliases.account_grant_subjects(org, owner, tied=spellings)
+    ]
     with own_write_reads():
         for namespace, role in ((source, Role.VIEWER), (destination, Role.WRITER)):
-            reach = await authz.claims_reach(claims, org, namespace, role)
-            if not reach:
-                return "unverified" if reach is None else "owner_lost_access"
+            reaches = [await authz.claims_reach(k, org, namespace, role) for k in kept]
+            if not any(reaches):
+                # None of them reaches it: unverified where a read one needed failed.
+                return "unverified" if None in reaches else "owner_lost_access"
     return "ok"
