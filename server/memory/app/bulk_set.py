@@ -2010,8 +2010,8 @@ async def _bulk_review(
     `state.fact_keys` holds the batch's keys that hold an accepted fact. A failed rule
     read refuses the batch with 503.
 
-    Under Postgres a moved head or admission starts the batch over with a new state, so
-    each pass reads all of this again: nothing that must happen once belongs here."""
+    A moved head or admission starts the batch over with a new state, so each pass reads
+    all of this again: nothing that must happen once belongs here."""
     import server.memory.store as memory_repo
 
     if input._propose and not state.strict_append:

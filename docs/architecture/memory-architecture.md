@@ -2552,7 +2552,10 @@ and any other is stored as a new memory, with a new `memory_id`. A write whose k
 at each of `LOOM_PG_ADMISSION_ROUNDS` passes answers 503 `ADMISSION_CONTENDED`, nothing
 stored. Only the sweep's tombstone carries its `expire_reason` marker; every other version
 drops it (a `namespace.rollback` to a time the tombstone held writes it back as it was), and
-no caller may write it.
+no caller may write it. One write is not checked this way: a write under the agent `*` that
+read another agent's row as the key's head did not read the `*` row's own, so it cannot tell
+that a sweep deleted that row meanwhile, and the version order decides which of the two is
+served.
 
 A copy of the row a write replaces is passed over the same way. `memory.apply`'s label and
 demotion, and the other writes that carry a row's value forward, draw their version when

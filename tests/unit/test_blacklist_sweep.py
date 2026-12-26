@@ -704,12 +704,21 @@ async def test_a_contended_match_the_caller_cannot_read_is_not_answered(monkeypa
 
 async def test_a_row_unprotected_between_two_tries_is_not_counted_as_protected(monkeypatch) -> None:
     """Fails when a row a refused try found protected, and the next one deleted, is answered
-    as both."""
+    as both, or counted once for each try."""
 
-    async def skipper(*_a: Any, **_k: Any) -> Any:
-        return lambda head: getattr(head, "pinned", False)
+    counted: list[int] = []
+
+    async def skipper(*_a: Any, counted: bool = True, **_k: Any) -> Any:
+        def leaves(head: Any) -> bool:
+            held = bool(getattr(head, "pinned", False))
+            if held and counted:
+                bs.protection_gate.count_skipped("delete")
+            return held
+
+        return leaves
 
     monkeypatch.setattr(bs.protection_gate, "skipper", skipper)
+    monkeypatch.setattr(bs.protection_gate, "count_skipped", lambda _action, n=1: counted.append(n))
     store = _Heads(monkeypatch, {"m1": "a secret", "m2": "a secret", "m3": "a secret"})
     store.heads["m1"].pinned = store.heads["m3"].pinned = True
     unpin = store.heads["m1"]
@@ -728,6 +737,7 @@ async def test_a_row_unprotected_between_two_tries_is_not_counted_as_protected(m
     monkeypatch.setattr("server.memory.store.tombstone_cascade_by_ids", unpinned_after)
     res = await _sweep(_matched("m1", "m2", "m3"))
     assert (res.matched, res.tombstoned, res.protected) == (3, 2, 1)
+    assert sum(counted) == 1  # the metric too: a try that landed nothing counts nothing
 
 
 async def test_a_busy_fence_stops_the_sweep_without_a_split(monkeypatch) -> None:

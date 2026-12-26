@@ -5,9 +5,9 @@ path) and filters search. A row stored before the pattern existed stays in the t
 and readers that do not go through search still see it. The sweep finds the live rows a
 pattern matches — inside the caller's org, and inside the namespace for a
 namespace-scoped pattern — and tombstones them through the one by-id funnel that also
-mirrors the tombstone onto the embeddings table, leaving a `memory_drops` row per
-pattern so the ledger says what a Refuse removed, and a `memory.tombstoned` event per
-row for the namespace's webhooks. It matches every row of the pattern's scope, the
+mirrors the tombstone onto the embeddings table. `memory_drops` records the rows removed
+by namespace, so the ledger says what a Refuse removed, and the namespace's webhooks get
+a `memory.tombstoned` event per row. It matches every row of the pattern's scope, the
 namespace's derived shadow and, for an org pattern, every namespace of the org included,
 and answers, announces and records only those the caller's label scope admits: a match
 the caller cannot read is tombstoned unannounced and uncounted, as memory.delete removes
@@ -204,23 +204,23 @@ class _Tombstoner:
         self, ns: str, ids: list[str], *, announced: bool
     ) -> list[dict[str, Any]]:
         """One pass over the matches of a namespace: the rows it tombstoned. A protected
-        row stays, counted only when the caller reads it (`announced`)."""
+        row stays, counted once the pass lands (a refused one is judged again), and
+        answered only when the caller reads it (`announced`)."""
         import server.memory.store as memory_repo
 
-        if announced:  # a pass before this one judged heads that have moved since
-            self.protected.difference_update((ns, mid) for mid in ids)
-        leaves = await protection_gate.skipper(self.org, ns, "delete", ch=self.ch)
+        leaves = await protection_gate.skipper(self.org, ns, "delete", counted=False, ch=self.ch)
+        kept: set[tuple[str, str]] = set()
 
         def stays(head: MemoryRow) -> bool:
             if self.skip(head):
                 return True
-            if (left := leaves(head)) and announced:
-                self.protected.add((ns, str(head.memory_id)))
+            if left := leaves(head):
+                kept.add((ns, str(head.memory_id)))
             return left
 
         # `stays` judges the current text, and after a refused commit the version that
         # commit judged.
-        return await memory_repo.tombstone_cascade_by_ids(
+        done = await memory_repo.tombstone_cascade_by_ids(
             self.org,
             ids,
             when=self.when,
@@ -230,6 +230,11 @@ class _Tombstoner:
             skip=stays,
             skip_on=_JUDGE,
         )
+        if kept:
+            protection_gate.count_skipped("delete", len(kept))
+        if announced:
+            self.protected |= kept
+        return done
 
 
 async def _tombstone_parked(

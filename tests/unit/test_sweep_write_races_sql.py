@@ -20,7 +20,15 @@ from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory import store as memory_repo
 from server.memory.api.models_bulk import MemoryBulkSetInput
 from server.memory.api.models_crud import MemoryDeleteInput, MemorySetInput
-from server.memory.app import blacklist_guard, blacklist_sweep, bulk_set, write
+from server.memory.app import (
+    after_write,
+    blacklist_guard,
+    blacklist_sweep,
+    bulk_set,
+    set_after_answer,
+    set_commit,
+    write,
+)
 from server.memory.app import handlers as hm
 from server.memory.store import blacklist as blacklist_repo
 from server.memory.store import lifecycle
@@ -113,7 +121,11 @@ class _World:
 
 @pytest.fixture
 def world(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> _World:  # noqa: F811
-    ch.create("SET enable_quantized_codec = 1", ddl_less_vector_codec("memory_embeddings"))
+    ch.create(
+        "SET enable_quantized_codec = 1",
+        ddl_less_vector_codec("memory_embeddings"),
+        ddl_less_vector_codec("memory_chunks"),
+    )
     w = _World(ch, monkeypatch)
 
     async def announce(changes: Any) -> None:
@@ -150,16 +162,22 @@ async def _set(world: _World, *, before_insert: Hook | None = None, **fields: An
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
 
+    def after_the_hook(land: Callable[..., Awaitable[Any]], hook: Hook) -> Any:
+        async def paused(*args: Any, **kw: Any) -> Any:
+            await hook()
+            return await land(*args, **kw)
+
+        return paused
+
     monkeypatch.setattr(write, "get_client", lambda: world.ch)
     monkeypatch.setattr("server.memory.app.set_commit._project_set_entities_fail_open", nothing)
     if before_insert is not None:
-        dual_write = write._set_dual_write
-
-        async def build_then_write(w: Any, *args: Any) -> Any:
-            await before_insert()
-            return await dual_write(w, *args)
-
-        monkeypatch.setattr(write, "_set_dual_write", build_then_write)
+        for module, name in (
+            (write, "_set_dual_write"),
+            (set_commit, "_land_plain_clickhouse"),  # a row with no vector
+            (set_after_answer, "_land_plain_clickhouse"),  # one embedded after its answer
+        ):
+            monkeypatch.setattr(module, name, after_the_hook(getattr(module, name), before_insert))
     return await write._memory_set_phases(_set_input(**fields))
 
 
@@ -324,6 +342,51 @@ async def test_a_set_in_flight_during_a_sweep_lands_above_its_tombstone(
     assert [int(v["version"]) for v in await _live_vectors(ch)] == [out.version]
 
 
+_PLAIN = [
+    pytest.param({"memory_type": "episodic"}, id="not_searched"),
+    pytest.param({"memory_type": "semantic", "sensitivity": "high"}, id="high"),
+]
+
+
+@pytest.mark.usefixtures("no_blacklisted_values")
+@pytest.mark.parametrize("fields", _PLAIN)
+async def test_a_set_with_no_vector_in_flight_during_a_sweep_lands_above_its_tombstone(
+    ch: KeptCH,  # noqa: F811
+    world: _World,
+    fields: dict[str, Any],
+) -> None:
+    """As for an embedded write: the row a write with no vector inserts is checked too."""
+    await ch.insert("loom.memory", [_row("Tuesdays", time.time_ns() - 10 * S)])
+
+    async def sweep() -> None:
+        assert (await world.sweep()).tombstoned == 1
+
+    out = await _set(world, before_insert=_once(sweep), **fields)
+    got = await _read_back(ch)
+    assert got is not None and got.value == "Thursdays" and got.version == out.version
+
+
+@pytest.mark.usefixtures("no_blacklisted_values")
+async def test_a_set_that_answers_first_lands_above_a_sweeps_tombstone(
+    ch: KeptCH,  # noqa: F811
+    world: _World,
+) -> None:
+    """Fails when a write that answers before its verdict is hidden under the tombstone of
+    a row stored and swept since it read its key, or when a pass that starts over keeps
+    its place among the writes admitted to answer first."""
+
+    async def stored_and_swept() -> None:
+        await ch.insert("loom.memory", [_row("Tuesdays", time.time_ns())])
+        assert (await world.sweep()).tombstoned == 1
+
+    out = await _set(world, before_insert=_once(stored_and_swept), wait_for_verdict=False)
+    assert out.conflict_verdict == "pending"
+    got = await _read_back(ch)
+    assert got is not None and got.value == "Thursdays" and got.version == out.version
+    await after_write.drain(timeout_s=10)
+    assert set_after_answer._admitted == 0
+
+
 @pytest.mark.usefixtures("no_blacklisted_values")
 async def test_a_set_begun_after_a_sweep_from_a_clock_ahead_is_served(
     ch: KeptCH,  # noqa: F811
@@ -380,10 +443,12 @@ def guard(ch: KeptCH, monkeypatch: pytest.MonkeyPatch) -> Any:  # noqa: F811
     return add
 
 
+@pytest.mark.parametrize("fields", [pytest.param({}, id="embedded"), *_PLAIN])
 async def test_a_set_in_flight_with_the_refused_text_answers_422(
     ch: KeptCH,  # noqa: F811
     world: _World,
     guard: Any,
+    fields: dict[str, Any],
 ) -> None:
     """Fails when a write that starts over is checked against the patterns this process
     read before the sweep's was added: inside the check interval it would land the refused
@@ -395,7 +460,7 @@ async def test_a_set_in_flight_with_the_refused_text_answers_422(
         assert (await world.sweep()).tombstoned == 1
 
     with pytest.raises(HTTPException) as refused:
-        await _set(world, before_insert=_once(refuse), value="Tuesdays again")
+        await _set(world, before_insert=_once(refuse), value="Tuesdays again", **fields)
     assert refused.value.status_code == 422
     assert refused.value.detail["code"] == "BLACKLISTED"
     assert await _read_back(ch) is None
@@ -515,7 +580,6 @@ async def test_a_set_that_starts_over_embeds_once(
             return [[1.0] + [0.0] * (self.dim - 1) for _ in texts]
 
     world.monkeypatch.setattr(write, "get_embedder", Counting)
-    world.monkeypatch.setattr("server.memory.app.set_commit.get_embedder", Counting)
 
     async def sweep() -> None:
         assert (await world.sweep()).tombstoned == 1

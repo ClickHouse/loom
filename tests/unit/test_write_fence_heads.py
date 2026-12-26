@@ -13,7 +13,7 @@ import pytest
 
 from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX, is_sweep_tombstone
 from server.memory.store import MemoryRow, refusals, review_gate, suite_gate, write_fence
-from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
+from server.memory.store.pg_memory import HeadMoved
 from server.memory.store.rows import IdentityKey, build_memory_version_row, identity_key
 from server.memory.store.suite_gate import SuiteAnswer
 
@@ -147,10 +147,8 @@ async def test_a_copy_over_a_sweeps_tombstone_never_raises_head_moved(fence: _Fe
     """Fails when the check applies to a writer that has no loop to start over in: its caller
     would answer 500."""
     fence.current = [_row(102, **_SWEPT)]
-    try:
-        await fence.write(_row(104), _row(100))
-    except AdmissionContendedError:
-        pass  # a refusal every copy's caller handles
+    await fence.write(_row(104), _row(100))
+    assert fence.admitted == 1
 
 
 async def test_a_wildcard_write_over_its_swept_key_lands_beside_another_agents_row(

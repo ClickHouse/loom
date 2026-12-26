@@ -2851,10 +2851,10 @@ judged again, until the row that moved is alone; that one gets three tries. A ro
 head moved under each of them stays, the rows after it are still judged, and the sweep's
 `error` says `ADMISSION_CONTENDED` (or the call answers it, when no row the caller reads
 was tombstoned). Under the ClickHouse authority the insert fence compares the heads, with
-the same answers. Its `matched` counts what ClickHouse matched and the parked heads it
-tombstoned. A failed match query is answered in `error`. A failure while tombstoning is
-the call's error until a row may have landed, and after that the sweep answers what
-landed, with `error` set; `blacklist.add` reports either in `sweep_error` with the pattern
+the same answers. The sweep's `matched` counts what ClickHouse matched and the parked
+heads it tombstoned. A failed match query is answered in `error`. A failure while
+tombstoning is the call's error until a row may have landed, and after that the sweep
+answers what landed, with `error` set; `blacklist.add` reports either in `sweep_error` with the pattern
 kept. A commit whose answer was lost may have landed: its tombstones are in the authority,
 each with its audit row, and the answer does not count them; their `memory.tombstoned`
 events and `memory_drops` count are not sent.

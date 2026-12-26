@@ -346,7 +346,8 @@ async def live_heads_of_key(
     other, then as `get_by_key` orders them, so a head the caller cannot read never hides
     one it can. `strong`: read with sequential consistency, as a write's read of the head it
     replaces is. `include_tombstoned`: a name's deleted head too, which a write goes above.
-    Under the Postgres authority, from the authority."""
+    Under the Postgres authority, from the authority, which orders a name's heads by the
+    scope, then as `get_by_key` does: there a deleted head can come before a live proposal."""
     target = target_of(identity.namespace)
     if pg.enabled():
         heads = await pg_memory.live_heads_of_key(
