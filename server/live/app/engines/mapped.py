@@ -337,6 +337,18 @@ def _golden_code(reply: WorkerLiveOpReply | str, op: Operation) -> str | None:
     return None
 
 
+def _golden_failed(op_id: str, code: str) -> CheckResult:
+    """The golden item, failed by operation `op_id` with `code`."""
+    return checks.result(
+        "golden",
+        False,
+        engine="mapped",
+        detail=code,
+        operation=op_id,
+        fix=checks.MAPPED_GOLDEN_FIXES[code],
+    )
+
+
 async def _always_current() -> bool:
     # A golden answer reaches no caller: only its column names are read.
     return True
@@ -350,12 +362,12 @@ async def check_spec(
     `deadline` (monotonic). A `service` or `none` operation names `principal` as its
     requester; a `connected` or `obo` one reads the approving admin's own account
     (`approver`, the subject of their own sign-in session) on the account profile, and
-    with none fails as `no_account`. A failure names the first operation by id that
-    failed and its code (`mapping_changed`, `denied`, `reconnect`, `columns_missing`,
-    `cut_off` for an answer past the operation's byte bound, `upstream_error`, `timeout`,
-    `no_account`, or `golden_params_invalid` for golden parameters that no longer bind,
-    sending nothing, or that the worker's schema refuses); a worker or profile no longer
-    configured fails its own item."""
+    with none fails as `no_account`, sending no golden call. A failure names the first
+    operation by id that failed and its code (`mapping_changed`, `denied`, `reconnect`,
+    `columns_missing`, `cut_off` for an answer past the operation's byte bound,
+    `upstream_error`, `timeout`, `no_account`, or `golden_params_invalid` for golden
+    parameters that no longer bind, sending nothing, or that the worker's schema refuses);
+    a worker or profile no longer configured fails its own item."""
     from server.knowledge.app.mcp_worker_read import LiveOpScope, WorkerReadRefused
 
     opts = MappedOptions.model_validate_json(row.engine_json)
@@ -367,15 +379,14 @@ async def check_spec(
     if person_ops and approver:
         handle = await aliases.canonical_subject(row.org, approver)
         account = await _person_account(row.org, row.namespace, handle, opts)
+    if person_ops and account is None:
+        return _golden_failed(min(op.id for op in person_ops), "no_account")
     ops = [spec.operations[i] for i in sorted(spec.operations)]
     codes: dict[str, str | None] = {}
 
     async def golden(op: Operation) -> None:
         mode = op_mode(op, row)
         person = mode in PERSON_MODES
-        if person and account is None:
-            codes[op.id] = "no_account"
-            return
         scope = LiveOpScope(
             worker_id=opts.worker_id,
             org=row.org,
@@ -407,14 +418,7 @@ async def check_spec(
         pass  # the operations not reached by the deadline read `timeout`
     for op in ops:
         if (code := codes.get(op.id, "timeout")) is not None:
-            return checks.result(
-                "golden",
-                False,
-                engine="mapped",
-                detail=code,
-                operation=op.id,
-                fix=checks.MAPPED_GOLDEN_FIXES[code],
-            )
+            return _golden_failed(op.id, code)
     return checks.result("golden", True, engine="mapped")
 
 

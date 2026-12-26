@@ -30,6 +30,7 @@ from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_catalog import KnowledgeSourceRate
 from server.live.api.models_catalogues import LiveCatalogueChange, LiveCatalogueState
 from server.live.domain import promql
+from server.live.domain.mapped import MAX_LIVE_OPS
 from server.live.domain.model import (
     COLUMN_PATTERN,
     DIGEST_PATTERN,
@@ -654,7 +655,7 @@ class LiveSourceSetSpecInput(BaseModel):
     )
     attest_read_posts: list[Annotated[str, Field(pattern=OPERATION_PATTERN)]] = Field(
         default_factory=list,
-        max_length=64,
+        max_length=MAX_LIVE_OPS,
         description="A mapped source's operations sending a POST that the admin attests "
         "only read; an operation sending a POST is refused without it.",
     )

@@ -39,6 +39,7 @@ from server.live.app import egress_hosts, engines
 from server.live.app import sources as handlers
 from server.live.app.engines import mapped as engine
 from server.live.domain import checks
+from server.live.domain.mapped import MAX_LIVE_OPS
 from server.live.domain.model import SourceRow
 from server.operations.base import Role
 from server.settings import settings
@@ -346,6 +347,13 @@ async def _registered(store: Store, **fields: Any) -> None:
     await handlers.handle_add(_add(account_profile_digest=ACCOUNT_PROFILE, **fields))
 
 
+def test_attestations_name_at_most_a_specs_operations() -> None:
+    names = [f"op_{i}" for i in range(MAX_LIVE_OPS)]
+    assert _set([OP], attest_read_posts=names).attest_read_posts == names
+    with pytest.raises(pydantic.ValidationError):
+        _set([OP], attest_read_posts=[*names, "one_more"])
+
+
 async def test_a_post_without_attestation_stores_nothing(
     store: Store, worker: FakeWorker, ch: SpecCH
 ) -> None:
@@ -489,6 +497,20 @@ async def test_a_token_the_admin_minted_approves_with_no_account(
     with _as("agent-1", creator="admin@example.com"):
         e = await _refusal(handlers.handle_approve(_approve(out.digest)))
     assert "no_account" in e.message and worker.calls == []
+
+
+async def test_with_no_account_not_even_a_service_operation_is_sent(
+    store: Store, worker: FakeWorker, ch: SpecCH, accounts: dict[str, int]
+) -> None:
+    await _registered(store)
+    out = await handlers.handle_set_spec(_set([OP, SEARCH], attest_read_posts=["find_issues"]))
+    # The service operation's call could pass, but no approval can without the account.
+    with _as("admin@example.com"):
+        e = await _refusal(handlers.handle_approve(_approve(out.digest)))
+    [item] = e.extra["checks"]
+    assert (item["code"], item["operation"]) == ("golden", "find_issues")
+    assert e.message == "Operation find_issues failed its golden call (no_account)."
+    assert worker.calls == []
 
 
 async def test_a_spec_set_with_a_post_records_its_operations(store: Store) -> None:

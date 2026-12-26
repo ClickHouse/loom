@@ -17,10 +17,12 @@ monotonic deadline and the caller's reach:
 1. **Classify.** Every leg is checked before any starts, all checks at once: the caller
    reads the registration's namespace, and the operation's audience when it names one
    (`not_found` otherwise); the reach could be read (`unavailable: reach_unverified`
-   otherwise); a leg that reads a person's account runs only for whom its credential
-   mode allows (`skipped: owner` or `skipped: identity` otherwise,
-   [below](#whom-a-leg-runs-as)); the registration's environment tier matches the
-   deployment's or an override covers the pair (`unavailable: tier_mismatch` otherwise,
+   otherwise); a leg whose credential mode, its operation's own or else its
+   registration's, reads a person's account runs only for whom that mode allows, and
+   never under an audience that narrows the request (`skipped: owner`,
+   `skipped: identity` or `skipped: audience` otherwise, [below](#whom-a-leg-runs-as));
+   the registration's environment tier matches the deployment's or an override covers
+   the pair (`unavailable: tier_mismatch` otherwise,
    [environment tiers](security.md#environment-tiers)), asked before its check's age,
    which a held registration's checks stop renewing; the registration serves
    (`unavailable: registration_refused` otherwise, [below](#checks-and-their-age)). A

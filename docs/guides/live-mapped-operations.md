@@ -259,7 +259,7 @@ the check item's `statement`, and the approved spec keeps serving:
 | `cut_off`               | The answer passed the operation's `max_result_bytes`: narrow the golden parameters.                                        |
 | `upstream_error`        | The upstream failed.                                                                                                       |
 | `timeout`               | The call did not answer within the check's time.                                                                           |
-| `no_account`            | A person's operation, and the approving admin has no active account on the profile.                                        |
+| `no_account`            | A person's operation, and the approving admin has no active account on the profile; nothing was sent.                      |
 | `golden_params_invalid` | The golden parameters no longer bind to the operation's parameters, or the worker's schema refuses them; nothing was sent. |
 
 ## Credential modes
