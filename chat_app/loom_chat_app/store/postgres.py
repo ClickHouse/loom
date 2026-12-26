@@ -26,6 +26,7 @@ from loom_chat_app.store.base import (
     VERIFIER_KEEP,
     Delivery,
     DueTurns,
+    FeedbackValue,
     MarkKey,
     NewTurn,
     PersonVerdict,
@@ -130,6 +131,21 @@ UPDATE chat_turns
  WHERE turn_id = $1 AND jsonb_array_length(COALESCE(marks->'posted', '[]'::jsonb)) < $3
    AND NOT COALESCE(marks->'posted', '[]'::jsonb)
            @> jsonb_build_array(jsonb_build_object('key', $2::jsonb->>'key'))
+"""
+
+_CLEAR_POSTED = """
+UPDATE chat_turns
+   SET marks = jsonb_set(marks, '{posted}', COALESCE((
+         SELECT jsonb_agg(e) FROM jsonb_array_elements(COALESCE(marks->'posted', '[]'::jsonb)) e
+          WHERE NOT (e->>'part' = ANY($2::text[]))), '[]'::jsonb)),
+       updated_at = now()
+ WHERE turn_id = $1
+"""
+
+_FEEDBACK_FALLBACK = """
+INSERT INTO chat_feedback_fallback (run_id, voter, platform, workspace, value, created_at)
+VALUES ($1, $2, $3, $4, $5, now())
+ON CONFLICT (run_id, voter) DO UPDATE SET value = EXCLUDED.value, created_at = EXCLUDED.created_at
 """
 
 # Sets open[key] only when it is absent. `jsonb_set` never creates a missing parent, so
@@ -596,6 +612,16 @@ class PostgresStore:
     async def add_posted(self, turn_id: str, item: Mapping[str, str]) -> None:
         async with self._conn() as conn:
             await conn.execute(_ADD_POSTED, turn_id, dict(item), POSTED_MAX)
+
+    async def clear_posted(self, turn_id: str, parts: Collection[str]) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_CLEAR_POSTED, turn_id, list(parts))
+
+    async def record_feedback_fallback(
+        self, *, run_id: str, voter: str, platform: str, workspace: str, value: FeedbackValue
+    ) -> None:
+        async with self._conn() as conn:
+            await conn.execute(_FEEDBACK_FALLBACK, run_id, voter, platform, workspace, value)
 
     async def turn(self, turn_id: str) -> Turn | None:
         async with self._conn() as conn:

@@ -32,16 +32,17 @@ history (`threads.history`). It asks Loom under the turn's request id and audien
 posts nothing until the answer is whole: its citations checked, its completion read, and
 its echo showing it was read for that audience within the answer set. The answer is
 composed and split into at most four messages (`renderer.compose`, `renderer.split`),
-which `Runner.post_parts` posts in order, each marked with its place in the set; an
-answer with nothing to show is never posted. Every other post goes through
-`Runner.post`. Both fence the lease before each post, so a replica whose lease another
-one took posts nothing more, and both post only entries of the message inventory. Just
-before an answer goes to a conversation's thread, the conversation is read again past
-every cache, its members and membership check included: when it would no longer take, in
-the thread, an answer read for the answer's audience (`audience.covers`), or cannot be
-read, the answer goes to the asker alone instead. A resumed turn that finds only some of
-its answer's messages, or a refusal the platform would repeat after some of them posted,
-posts the lost-answer note in place of the rest.
+which `Runner.post_parts` posts in order, each marked with its place in the set, the
+last ending with the answer's buttons (`feedback.actions_for`), then its charts
+(`charts.post_charts`); an answer with nothing to show is never posted. Every other post
+goes through `Runner.post`. Both fence the lease before each post, so a replica whose
+lease another one took posts nothing more, and both post only entries of the message
+inventory. Just before an answer goes to a conversation's thread, the conversation is
+read again past every cache, its members and membership check included: when it would no
+longer take, in the thread, an answer read for the answer's audience (`audience.covers`),
+or cannot be read, the answer goes to the asker alone instead. A resumed turn that finds
+only some of its answer's messages, or a refusal the platform would repeat after some of
+them posted, posts the lost-answer note in place of the rest.
 """
 
 from __future__ import annotations
@@ -59,7 +60,9 @@ from loom_chat_app import (
     admission,
     alerts,
     audience,
+    charts,
     commands,
+    feedback,
     identity,
     inventory,
     limits,
@@ -632,12 +635,15 @@ class Runner:
         try:
             if turn.delivery == "asker":
                 noted = await self._deliver(
-                    turn, parts, vars, run_id=answer.run_id, withheld=withheld, kind=ctx.kind
+                    turn, parts, vars, answer=answer, withheld=withheld, kind=ctx.kind
                 )
             else:
                 target = self.answer_target(turn)
                 await self.post_parts(
                     turn, target, "answer", parts, vars, run_id=answer.run_id, kind=ctx.kind
+                )
+                await charts.post_charts(
+                    self, turn, answer, target, enabled=self.cfg.charts.enabled
                 )
                 noted = withheld and await self._withheld_note(turn, target, kind=ctx.kind)
         except AnswerLost:
@@ -687,6 +693,8 @@ class Runner:
             header=await self._header(turn, ctx),
             owner=owner,
             files=ctx.question.files,
+            trailer=charts.dropped_lines(answer),
+            actions=feedback.actions_for(turn, answer, feedback=self.cfg.feedback.enabled),
         )
         if cut:
             metrics.RENDERER_OMISSIONS.add(1, {"kind": "answer_cut"})
@@ -716,14 +724,15 @@ class Runner:
         parts: Sequence[tuple[ir.Block, ...]],
         vars: Mapping[str, str],
         *,
-        run_id: str,
+        answer: AnswerResult,
         withheld: bool,
         kind: ConversationKind,
     ) -> bool:
         """The answer in the asker's direct conversation, each message recorded where it
         landed as it lands, so a resumed turn finds the conversation and a follow-up under
-        the last message finds the turn; the note beside it when due, and the pointer only
-        the asker sees in the conversation; whether the note was posted."""
+        the last message finds the turn, then its charts; the note beside it when due, and
+        the pointer only the asker sees in the conversation; whether the note was
+        posted."""
         dm, place = self.answer_target(turn), audience.answer_place(turn.delivery)
 
         async def landed(post: Posted) -> None:
@@ -732,9 +741,19 @@ class Runner:
             )
 
         posted = await self.post_parts(
-            turn, dm, "answer", parts, vars, run_id=run_id, kind=kind, place=place, landed=landed
+            turn,
+            dm,
+            "answer",
+            parts,
+            vars,
+            run_id=answer.run_id,
+            kind=kind,
+            place=place,
+            landed=landed,
         )
         last = posted[-1]
+        at = Target(last.conversation, "")
+        await charts.post_charts(self, turn, answer, at, enabled=self.cfg.charts.enabled)
         noted = False
         if withheld:
             beside = Target(last.conversation, last.key)

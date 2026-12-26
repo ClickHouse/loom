@@ -1,12 +1,14 @@
 """A chat platform held in memory: conversations and their members, messages and the
 threads they reply in, people, posts with their payload and metadata, private posts,
 marks, session statuses, Home views, suggested prompts, acks, an event queue, the scopes
-the app uses and is granted, and how long its connection has been down. Tests drive it
-through `emit`, `conversations`, `members_of`, `messages`, `thread_of`, `people`, the
-`*_error` fields, `fail`, `latency_s`, `scopes`, `granted`, `down_s`, `now`, `posts`,
-`updates`, `deleted`, `marks`, `statuses`, `homes`, `prompts`, `calls` and `lookups`.
-A person's direct conversation with the app is `dm_conversation(user_id)`. Each post of
-the app is also a message, sent at `now()`, which reads of the conversation return."""
+the app uses and is granted, how long its connection has been down, uploaded files,
+opened dialogs and the workspace's admins. Tests drive it through `emit`,
+`conversations`, `members_of`, `messages`, `thread_of`, `people`, the `*_error` fields,
+`fail`, `latency_s`, `scopes`, `granted`, `down_s`, `now`, `posts`, `updates`,
+`deleted`, `marks`, `statuses`, `homes`, `prompts`, `calls`, `lookups`, `files`,
+`dialogs` and `admins`. A person's direct conversation with the app is
+`dm_conversation(user_id)`. Each post of the app is also a message, sent at `now()`,
+which reads of the conversation return."""
 
 from __future__ import annotations
 
@@ -62,21 +64,25 @@ LIMITS: Final = Limits(
 )
 
 
-def _buttons(doc: ir.Document) -> list[list[str]]:
-    return [
-        [b.action, b.text, b.value]
-        for n in doc.nodes
-        if isinstance(n, ir.Actions)
-        for b in n.buttons
-    ]
+def _buttons(doc: ir.Document) -> list[ir.Button]:
+    return [b for n in doc.nodes if isinstance(n, ir.Actions) for b in n.buttons]
 
 
 def render(doc: ir.Document) -> ir.Payload:
-    """The document as plain text, one line per block with text, and its buttons beside:
-    how the test platforms render."""
+    """The document as plain text, one line per block with text, its images by file, and
+    its buttons beside, with the names in words and the confirmations of those that have
+    them, by action: how the test platforms render."""
     text = "\n".join(t for n in doc.nodes if (t := ir.plain_blocks((n,))))
-    buttons = _buttons(doc)
-    return ir.Payload({"text": text, "buttons": buttons} if buttons else {"text": text}, text)
+    body: dict[str, Any] = {"text": text}
+    if images := [n.file for n in doc.nodes if isinstance(n, ir.Image)]:
+        body["images"] = images
+    if buttons := _buttons(doc):
+        body["buttons"] = [[b.action, b.text, b.value] for b in buttons]
+        if labels := {b.action: b.label for b in buttons if b.label}:
+            body["labels"] = labels
+        if confirms := {b.action: b.confirm for b in buttons if b.confirm is not None}:
+            body["confirms"] = {a: dataclasses.asdict(c) for a, c in confirms.items()}
+    return ir.Payload(body, text)
 
 
 def plain_mentions(text: str) -> str:
@@ -145,6 +151,14 @@ def since(
     return min(n, limit), n > limit
 
 
+def drop_file(files: list[MemoryFile], posted: Posted) -> list[MemoryFile]:
+    """`files` without the uploaded file `posted`; `no_post` when none is it."""
+    kept = [f for f in files if f.posted != posted]
+    if len(kept) == len(files):
+        raise PlatformError("no_post", retryable=False)
+    return kept
+
+
 DIRECT = ConversationInfo("direct", external=False)
 
 
@@ -155,6 +169,16 @@ def dm_conversation(user_id: str) -> str:
 
 def target_conversation(target: Target) -> str:
     return target.conversation or dm_conversation(target.dm_user)
+
+
+@dataclass(frozen=True)
+class MemoryFile:
+    """A file the app uploaded: shared with no conversation, so no read returns it."""
+
+    posted: Posted
+    png: bytes
+    title: str
+    alt: str
 
 
 @dataclass(frozen=True)
@@ -194,6 +218,10 @@ class MemoryPlatform:
     posts: list[MemoryPost] = field(default_factory=list)
     updates: list[MemoryPost] = field(default_factory=list)  # each update, as it read
     deleted: list[Posted] = field(default_factory=list)
+    files: list[MemoryFile] = field(default_factory=list)  # uploaded, not deleted
+    dialogs: list[tuple[str, ir.Dialog]] = field(default_factory=list)  # (trigger, dialog)
+    admins: set[str] = field(default_factory=set)  # who administers or owns the workspace
+    admin_error: PlatformError | None = None  # raised by every admin check when set
     marks: list[tuple[MessageRef, str]] = field(default_factory=list)  # placed, not removed
     statuses: list[tuple[ThreadRef, SessionState, str]] = field(default_factory=list)
     homes: list[tuple[str, ir.Rendered]] = field(default_factory=list)  # (user id, view)
@@ -201,7 +229,8 @@ class MemoryPlatform:
     status_kinds: frozenset[ConversationKind] = frozenset({"direct", "public", "private"})
     acks: list[PlatformEvent] = field(default_factory=list)
     lookups: Counter[str] = field(default_factory=Counter)  # person and conversation lookups
-    calls: list[str] = field(default_factory=list)  # each post, update, delete, mark and status
+    # Each post, update, delete, mark, status, upload, dialog and admin check.
+    calls: list[str] = field(default_factory=list)
     # The errors the next calls of a method raise, in order, and every call's wait.
     fail: dict[str, list[PlatformError]] = field(default_factory=dict)
     latency_s: float = 0.0
@@ -324,9 +353,29 @@ class MemoryPlatform:
 
     async def delete(self, posted: Posted) -> None:
         await self._call("delete")
-        del self.posts[self._shown(posted)]
-        self.messages.pop(MessageRef(posted.conversation, posted.key), None)
+        if posted.kind == "file":
+            self.files = drop_file(self.files, posted)
+        else:
+            del self.posts[self._shown(posted)]
+            self.messages.pop(MessageRef(posted.conversation, posted.key), None)
         self.deleted.append(posted)
+
+    async def upload(self, png: bytes, *, title: str, alt: str) -> Posted:
+        await self._call("upload")
+        posted = Posted("", f"file-{next(self._keys)}", "file")
+        self.files.append(MemoryFile(posted, png, title, alt))
+        return posted
+
+    async def open_dialog(self, trigger: str, dialog: ir.Dialog) -> None:
+        inventory.check_dialog(dialog)
+        await self._call("open_dialog")
+        self.dialogs.append((trigger, dialog))
+
+    async def is_workspace_admin(self, user_id: str) -> bool:
+        await self._call("is_workspace_admin")
+        if self.admin_error is not None:
+            raise self.admin_error
+        return user_id in self.admins
 
     async def mark(self, ref: MessageRef, mark: str) -> None:
         await self._call("mark")

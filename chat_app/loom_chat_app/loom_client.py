@@ -7,9 +7,10 @@ runs one answer per turn however many replicas ask, and tells a second asker whe
 that answer is still running or completed. It carries the turn's request id, so Loom's
 ledger row of the answer is found by the id the turn's notes show. `classify` decides
 what a turn does after a failure. `whoami` and `call` are the checks the app makes before
-it asks, and `members_in` whether a conversation's members all belong to a group. The
-client keeps when Loom last refused a request for want of room, and `no_room_within`
-tells the status command whether that was lately.
+it asks, `members_in` whether a conversation's members all belong to a group, and
+`feedback` records a person's label of an answer acting for them. The client keeps when
+Loom last refused a request for want of room, and `no_room_within` tells the status
+command whether that was lately.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ from typing import Any, Literal
 import loom
 from loom.assistant import (
     AssistantAnswer,
+    AssistantChart,
     AssistantCitation,
     AssistantCompletion,
     AssistantHistoryUsed,
@@ -31,6 +33,7 @@ from loom.assistant import (
     AssistantProgress,
     AssistantStep,
     AssistantTextRetry,
+    ChartDropped,
 )
 from loom.errors import LoomError
 from loom.machine import MachineLogin
@@ -92,6 +95,14 @@ class AnswerResult:
     not_checked: tuple[AssistantNotChecked, ...] = ()
     # Its time and cost; None when the stream carried no completion.
     completion: AssistantCompletion | None = None
+    # The charts it declared over its own query results, in order, and those Loom left
+    # out, each with why.
+    charts: tuple[AssistantChart, ...] = ()
+    charts_dropped: tuple[ChartDropped, ...] = ()
+    # Whether its run takes a label: None when the completion does not say, as from a
+    # Loom that predates labels, never read as False; and how long a label's note may be.
+    feedback_recorded: bool | None = None
+    feedback_note_chars: int = 0
 
 
 @dataclass(frozen=True)
@@ -107,25 +118,19 @@ class TextRetry:
 
 
 @dataclass(frozen=True)
-class Chart:
-    """One chart of the answer, just before `Final`."""
-
-    chart: Mapping[str, Any]
-
-
-@dataclass(frozen=True)
 class Final:
     """The whole answer, after the stream ended: the only input a post is built from."""
 
     answer: AnswerResult
 
 
-LoomEvent = Step | TextRetry | Chart | Final
+LoomEvent = Step | TextRetry | Final
 
 
 class LoomFailure(Exception):
     """Loom refused or failed the question. `reason`, `next_step` and `outcome` are
-    Loom's own fields ('' from a server that sends none)."""
+    Loom's own fields ('' from a server that sends none); `detail` is the error's whole
+    detail, `{}` for a failure no answer carried."""
 
     def __init__(
         self,
@@ -139,6 +144,7 @@ class LoomFailure(Exception):
         run_id: str = "",
         retryable: bool = False,
         retry_after_s: float | None = None,
+        detail: Mapping[str, Any] | None = None,
     ) -> None:
         super().__init__(code)
         self.code = code
@@ -150,6 +156,7 @@ class LoomFailure(Exception):
         self.run_id = run_id
         self.retryable = retryable
         self.retry_after_s = retry_after_s  # the wait Loom asked for, when it named one
+        self.detail: Mapping[str, Any] = detail or {}
 
     @classmethod
     def of(cls, e: LoomError, request_id: str) -> LoomFailure:
@@ -174,6 +181,7 @@ class LoomFailure(Exception):
             # settles `failed` at once, as after a 401, and never `dead`.
             retryable=e.retryable or (e.status == 0 and e.category == "dependency"),
             retry_after_s=_wait(e),
+            detail=detail,
         )
 
     @classmethod
@@ -458,6 +466,19 @@ class LoomClient:
             raise self._failure(e, request_id) from e
         return result.data
 
+    async def feedback(
+        self, voter: str, run_id: str, label: str, *, note: str | None, request_id: str
+    ) -> None:
+        """Label the answer's run acting for `voter` (a verified email), so the label is
+        stored as theirs; `LoomFailure` when Loom refused or could not be reached."""
+        body = {"org": self._cfg.org, "run_id": run_id, "label": label}
+        await self.call(
+            "assistant.feedback.submit",
+            body | ({"note": note} if note else {}),
+            request_id=request_id,
+            on_behalf_of=voter,
+        )
+
     async def members_in(self, group: str, persons: Sequence[str], *, request_id: str) -> bool:
         """Whether every one of `persons` (verified emails) is a member of `group`
         (`group:<id>`, one the app's bot is registered for), as the app itself;
@@ -499,4 +520,8 @@ def _result(answer: AssistantAnswer) -> AnswerResult:
         answer.wrapped_up,
         answer.not_checked,
         done,
+        answer.charts,
+        answer.charts_dropped,
+        done.feedback_recorded if done else None,
+        done.feedback_note_chars if done else 0,
     )
