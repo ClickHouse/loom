@@ -21758,6 +21758,7 @@ in ClickHouse as before.
      replica runs N and the leaf's window has passed. Rolled back, N-1 reads the rows N
      wrote for such a call as rows of another call, and keeps the undeclared arguments in
      the rows it writes. `tests/unit/test_ledger_keyed_args.py` checks N's side; the
+     mixed-version gate does not check this rule.
 
 894. **`memory.list` with `deleted_only` marks the deleted rows whose whole text is refused**
      (no migration, no stored form; a wire field added: `restore_refused` on a list entry).
