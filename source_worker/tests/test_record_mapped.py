@@ -17,7 +17,13 @@ from uuid import NAMESPACE_URL, uuid5
 
 import pytest
 from conformance_fakes import outcome, qualified, subject
-from loom_source_worker.conformance.fixtures import fixtures_digest, load_fixtures
+from loom_source_worker.conformance.fixtures import (
+    FIXTURE_BYTES_MAX,
+    FIXTURE_FILE_BYTES_MAX,
+    FIXTURE_FILES_MAX,
+    fixtures_digest,
+    load_fixtures,
+)
 from loom_source_worker.mapping import load
 from loom_source_worker.readers.mcp_mapped import mcp_reader
 from loom_source_worker.sync_types import ReaderError, ToolDefinition, ToolResult
@@ -487,7 +493,9 @@ async def test_neutralizing_gives_one_value_to_an_id_and_a_cursor_across_persons
 async def test_a_listing_past_the_pages_a_call_reads_is_recorded_whole(tmp_path: Path) -> None:
     """Fails when a person's recording stops at the pages one listing call reads, which
     the harness's walk goes on from: the neutralized set would then fail `fixture_miss`,
-    and the cut page's cursor, which no call carries, would stay upstream."""
+    and the cut page's cursor, which no call carries, would stay upstream. The proof is
+    enumeration incomplete: a call that goes on from a checkpoint names only the rest of
+    the listing, so no walk ends complete."""
     raw, mapping = await _record_people(tmp_path, pages_per_call=1)
     first = {"data": {"collection_id": _Workspace.scope, "page_size": 2}}
     second = {"data": {**first["data"], "start_cursor": _Workspace.cursor}}
@@ -508,6 +516,68 @@ async def test_a_listing_past_the_pages_a_call_reads_is_recorded_whole(tmp_path:
     (pair / "spec.json").write_text(json.dumps(spec))
     result = await qualified(subject(pair, fixtures=out))
     assert outcome(result, "person_listing") == ("proven", "")
+    (found,) = (r for r in result.results if r.word == "person_listing")
+    assert found.enumeration_complete is False
+
+
+def _filled(out: Path, sizes: list[int]) -> str:
+    """Fixtures of no top-level epoch, with one file of each of `sizes` bytes beside the
+    manifest, whose text it answers; a file's bytes are sparse, so a large one costs no
+    disk."""
+    (out / "notes").mkdir(parents=True)
+    manifest = json.dumps({"version": 1, "transport": "mcp", "epochs": [], "expect": {}})
+    (out / "manifest.json").write_text(manifest)
+    for n, size in enumerate(sizes):
+        with (out / "notes" / f"{n:04d}.txt").open("wb") as file:
+            file.truncate(size)
+    return manifest
+
+
+def _room(raw: Path) -> int:
+    """The other files fixtures hold at most beside the ones neutralizing `raw` writes:
+    each person epoch's files and the manifest."""
+    return FIXTURE_FILES_MAX - len(list((raw / "persons").rglob("*.json"))) - 1
+
+
+@pytest.mark.parametrize(
+    ("bound", "says"),
+    [
+        ("files", "files; fixtures hold"),
+        ("file_bytes", "the most a fixture holds"),
+        ("bytes", "bytes; fixtures hold"),
+    ],
+)
+async def test_neutralizing_past_the_bounds_of_the_fixtures_writes_nothing(
+    tmp_path: Path, bound: str, says: str
+) -> None:
+    """Fails when the person tree is written into fixtures it takes past the files or
+    bytes the loader reads, counted with what they already hold: the loader would refuse
+    the directory and fail every word the profile claims."""
+    raw, mapping = await _record_people(tmp_path)
+    sizes = {
+        "files": [1] * (_room(raw) + 1),
+        "file_bytes": [FIXTURE_FILE_BYTES_MAX + 1],
+        "bytes": [FIXTURE_FILE_BYTES_MAX] * (FIXTURE_BYTES_MAX // FIXTURE_FILE_BYTES_MAX),
+    }[bound]
+    out = tmp_path / "set"
+    manifest = _filled(out, sizes)
+    before = sorted(out.rglob("*"))
+    with pytest.raises(Refused, match=says):
+        await neutralize(mapping, raw, out, scope=_Workspace.scope)
+    assert sorted(out.rglob("*")) == before and (out / "manifest.json").read_text() == manifest
+
+
+async def test_neutralizing_up_to_the_bounds_of_the_fixtures_writes_a_set_that_loads(
+    tmp_path: Path,
+) -> None:
+    """Fails when the recorder counts the files of fixtures otherwise than the loader does,
+    and refuses a set it would read."""
+    raw, mapping = await _record_people(tmp_path)
+    out = tmp_path / "set"
+    _filled(out, [1] * _room(raw))
+    await neutralize(mapping, raw, out, scope=_Workspace.scope)
+    assert len([path for path in out.rglob("*") if path.is_file()]) == FIXTURE_FILES_MAX
+    assert set(load_fixtures(out, sha256=fixtures_digest(out)).persons) == {"a", "b"}
 
 
 def test_neutralizing_into_fixtures_of_another_transport_exits_2(

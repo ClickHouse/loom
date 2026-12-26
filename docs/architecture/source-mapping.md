@@ -1137,8 +1137,10 @@ each `--name`, across every person and epoch. It writes the tree under
 `<out>/persons/` and the neutral ground truth into `<out>/manifest.json` as
 `expect.person_listing`, keeping the rest of that manifest, and writes nothing while a
 file still holds an upstream id or name, or a call names a document or cursor the map
-did not reach. It exits 2 for an `<out>/manifest.json` whose `transport` is not `mcp`:
-the loader reads the tree in the manifest's transport. Run `make format` on the written files before committing them.
+did not reach. It exits 2 for an `<out>/manifest.json` whose `transport` is not `mcp`,
+since the loader reads the tree in the manifest's transport, and for a tree that would
+take `<out>` past the files or bytes the loader reads, counted with what `<out>`
+already holds. Run `make format` on the written files before committing them.
 
 ## Related
 

@@ -170,11 +170,12 @@ def _enumeration(result: WordResult) -> dict[str, bool]:
     return {"enumeration_complete": result.enumeration_complete is True}
 
 
-def served(wire: dict[str, Any], features: frozenset[str]) -> dict[str, Any]:
-    """The commit's `qualification` as a server with `features` reads it: without
-    PERSON_LISTING, the `person_listing` result leaves `results`, since that server's
-    report parser and commit model refuse a word they do not know."""
-    if PERSON_LISTING in features:
+def served(wire: dict[str, Any], person_listing: bool) -> dict[str, Any]:
+    """The commit's `qualification` as a server reads it: one that does not read
+    `person_listing` (a claim without PERSON_LISTING among its `server_features`) is sent
+    no result for the word, since its report parser and commit model refuse a word they
+    do not know."""
+    if person_listing:
         return wire
     kept = [r for r in wire["results"] if r["word"] != PERSON_LISTING]
     return {**wire, "results": kept}

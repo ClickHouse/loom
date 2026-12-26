@@ -15,11 +15,13 @@ from loom_source_worker.conformance.fixtures import (
     FIXTURE_FILE_BYTES_MAX,
     FIXTURE_FILES_MAX,
     FixtureRefused,
+    PersonName,
     fixtures_digest,
     load_fixtures,
 )
 from loom_source_worker.mapping import load
 from loom_source_worker.readers.mcp_mapped import mcp_reader
+from pydantic import TypeAdapter, ValidationError
 
 _PAIR = Path(__file__).parent / "fixtures" / "conformance" / "listing" / "meets" / "fixtures"
 
@@ -194,8 +196,8 @@ def test_a_person_directory_the_ground_truth_does_not_name_is_refused(tmp_path: 
 
 @pytest.mark.parametrize("person", ["../x", "a" * 17, "B", "1b"])
 def test_a_person_name_that_is_no_directory_name_is_refused(tmp_path: Path, person: str) -> None:
-    """Fails when the name pattern matches anywhere in the string rather than all of it,
-    which would admit a name that walks out of the persons tree or is too long."""
+    """Fails when a manifest whose ground truth names a person that is no directory name
+    of the persons tree loads."""
     directory = _persons_copy(tmp_path)
     manifest = json.loads((directory / "manifest.json").read_text())
     renamed = json.dumps(manifest["expect"]["person_listing"]).replace('"b"', json.dumps(person))
@@ -203,6 +205,28 @@ def test_a_person_name_that_is_no_directory_name_is_refused(tmp_path: Path, pers
     (directory / "manifest.json").write_text(json.dumps(manifest))
     shutil.rmtree(directory / "persons" / "b")
     assert _manifest_refused(directory) == "manifest"
+
+
+@pytest.mark.parametrize(
+    ("name", "valid"),
+    [
+        ("a", True),
+        ("b_2", True),
+        ("a" * 16, True),
+        ("../x", False),
+        ("a" * 17, False),
+        ("1b", False),
+    ],
+)
+def test_a_person_name_matches_the_pattern_whole(name: str, valid: bool) -> None:
+    """Fails when the name pattern matches anywhere in the string rather than all of it:
+    each refused name holds a part that is a valid name."""
+    adapter = TypeAdapter(PersonName)
+    if valid:
+        assert adapter.validate_python(name) == name
+    else:
+        with pytest.raises(ValidationError):
+            adapter.validate_python(name)
 
 
 def test_a_person_directory_without_an_epoch_is_refused(tmp_path: Path) -> None:

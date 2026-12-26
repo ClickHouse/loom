@@ -454,8 +454,11 @@ refused and a returned item as opened; any other failure of that open fails the 
 
 A listing of one page makes no second call for the faulted walk to fail, so how the
 reader answers a page error is unproven, and that person's walk counts as ending
-complete only after a page error. A proof is enumeration complete only when each
-person's listing spans at least two pages of the reader's page size.
+complete only after a page error. A walk that goes on from a checkpoint names only the
+rest of the listing, so its last page never reads complete either. A proof is
+enumeration complete only when each person's listing spans at least two pages of the
+reader's page size and fits in one listing call: a mapped reader reads at most its
+mapping's `max_pages_per_turn` pages a call.
 
 The word has no live check. A turn holds one credential, so the offline result stands
 at the live stage, and the live part is the recording under each test person's

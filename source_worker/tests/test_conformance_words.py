@@ -25,7 +25,6 @@ from loom_source_worker.conformance import criteria
 from loom_source_worker.conformance.fake_upstream import Faults, Recorded
 from loom_source_worker.conformance.fixtures import load_fixtures
 from loom_source_worker.conformance.harness import (
-    PERSON_LISTING,
     CapabilityResult,
     CheckResult,
     Stage,
@@ -688,7 +687,7 @@ def _person_report(complete: bool) -> CapabilityResult:
 
 def test_a_server_that_does_not_list_the_word_is_sent_no_person_listing_result() -> None:
     wire = _person_report(True).wire()
-    kept = served(wire, frozenset({"contract_v2"}))
+    kept = served(wire, person_listing=False)
     assert [r["word"] for r in kept["results"]] == ["listing"]
     assert kept["spec_digest"] == wire["spec_digest"] and len(wire["results"]) == 2
-    assert served(wire, frozenset({"contract_v2", PERSON_LISTING})) == wire
+    assert served(wire, person_listing=True) == wire

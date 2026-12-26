@@ -539,7 +539,6 @@ class _Turn:
         features = frozenset(
             one for one in (answered if isinstance(answered, list) else []) if isinstance(one, str)
         )
-        self._features = features
         # Whether the server takes the error `upstream_disabled` and its action.
         self._disabled = UPSTREAM_DISABLED in features
         # Whether the server takes the error `api_version_changed` and the version seen.
@@ -552,6 +551,8 @@ class _Turn:
         # Only a server that advertises the contract stores a report: an older one is
         # never sent one.
         self._qualify = isinstance(source.get("qualify"), dict) and CONTRACT_V2 in features
+        # Whether the server reads a report's `person_listing` result.
+        self._person_listing = harness.PERSON_LISTING in features
         # The report the turn's last commit carries.
         self._qualification: dict[str, Any] | None = None
         self._mirrored = _read(source, "access", str) == "mirrored"
@@ -788,7 +789,7 @@ class _Turn:
         if done and self._absence_checked:
             arguments["absence_checked"] = True
         if done and self._qualification is not None:
-            arguments["qualification"] = harness.served(self._qualification, self._features)
+            arguments["qualification"] = harness.served(self._qualification, self._person_listing)
         if disabled_action:
             arguments["disabled_action"] = disabled_action
         if observed_api_version is not None:

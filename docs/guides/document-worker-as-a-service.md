@@ -436,10 +436,11 @@ every recording in that transport, so `--neutralize` refuses to write tool calls
 it: they would refuse the manifest and fail every word the profile claims.
 
 1. Make a test workspace of made-up pages with at least two test persons who have
-   different rights, each able to open more pages than one listing page holds: a person
-   whose listing fits one page leaves the proof enumeration incomplete. Write
-   `ground_truth.json` from the upstream's own record of who may open each page, never
-   from a listing.
+   different rights, each able to open more pages than one listing page holds and no
+   more than one listing call reads, the mapping's `max_pages_per_turn` pages: a person
+   whose listing fits one page, or goes on past one call, leaves the proof enumeration
+   incomplete. Write `ground_truth.json` from the upstream's own record of who may open
+   each page, never from a listing.
 2. Record each person's `e0` with `record_mapped.py --person`, remove the revoked
    person's access to the revoked page, record that person's `e1`, and neutralize the
    tree into the profile's fixtures directory with `--neutralize`

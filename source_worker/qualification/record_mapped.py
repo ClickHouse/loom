@@ -56,7 +56,6 @@ import hashlib
 import importlib
 import json
 import re
-import shutil
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Final
@@ -66,6 +65,8 @@ from loom_source_worker.conformance.criteria import REFUSED
 from loom_source_worker.conformance.fake_upstream import FixtureMiss
 from loom_source_worker.conformance.fixtures import (
     EXPECTED,
+    FIXTURE_BYTES_MAX,
+    FIXTURE_FILE_BYTES_MAX,
     FIXTURE_FILES_MAX,
     MANIFEST,
     PERSONS,
@@ -160,9 +161,13 @@ def _read(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _encoded(value: Any) -> bytes:
+    return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
+
+
 def write_json(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    path.write_bytes(_encoded(value))
 
 
 class Replay:
@@ -365,7 +370,8 @@ async def _walk(reader: SourceReader, deadline: float) -> list[Page]:
     """Every page of a full listing, as the harness walks a recording: a reader yields at
     most its mapping's `max_pages_per_turn` pages a call, so the walk calls again from the
     last page's checkpoint while that page says more is left. Refused past
-    FIXTURE_FILES_MAX pages, more than fixtures hold."""
+    FIXTURE_FILES_MAX pages, which no fixtures directory holds, so a cursor that cycles
+    ends early; `neutralize` checks the whole tree against the loader's bounds."""
     pages: list[Page] = []
     checkpoint = None
     while True:
@@ -484,6 +490,20 @@ def _raw_tree(raw: Path) -> dict[Path, dict[str, bytes]]:
     return tree
 
 
+def _bounded(out: Path, writes: dict[Path, bytes]) -> None:
+    """Refused unless `out`, once `writes` are written beside what it already holds, stays
+    within the bounds the fixtures loader reads: its files, each file's bytes and their
+    sum. Past any of them the loader refuses the whole directory."""
+    kept = [path for path in out.rglob("*") if path.is_file() and path not in writes]
+    sizes = [path.stat().st_size for path in kept] + [len(data) for data in writes.values()]
+    if len(sizes) > FIXTURE_FILES_MAX:
+        raise Refused(f"{out} would hold {len(sizes)} files; fixtures hold {FIXTURE_FILES_MAX}")
+    if max(sizes) > FIXTURE_FILE_BYTES_MAX:
+        raise Refused(f"a file would pass {FIXTURE_FILE_BYTES_MAX} bytes, the most a fixture holds")
+    if sum(sizes) > FIXTURE_BYTES_MAX:
+        raise Refused(f"{out} would hold {sum(sizes)} bytes; fixtures hold {FIXTURE_BYTES_MAX}")
+
+
 def _manifest(path: Path, scope: str) -> dict[str, Any]:
     """The manifest the neutral ground truth goes into: the fixtures' own, or a new one of
     tool calls. Refused for one that does not read or names another transport: the loader
@@ -511,7 +531,8 @@ async def neutralize(
     truth and each of `names` get one neutral value across every person and epoch.
     Nothing is written while a file still holds an upstream id or one of those values,
     or a call names a document or cursor the map did not reach, nor into fixtures whose
-    manifest names a transport other than `mcp`."""
+    manifest names a transport other than `mcp` or that the tree would take past the
+    loader's bounds."""
     listing = mapping.listing
     if listing is None:
         raise Refused("the recorder needs a mapping with a listing")
@@ -557,14 +578,17 @@ async def neutralize(
                 raise Refused(f"{folder.relative_to(raw)}/{name} still holds an upstream id")
     if upstream_ids(json.dumps(neutral_truth)):
         raise Refused(f"{GROUND_TRUTH} still holds an upstream id")
+    writes: dict[Path, bytes] = {}
     for folder, calls in scrubbed.items():
         target = out / folder.relative_to(raw)
-        target.mkdir(parents=True)
-        shutil.copyfile(folder / TOOLS, target / TOOLS)
-        for name, call in calls.items():
-            write_json(target / name, call)
+        writes[target / TOOLS] = recorded[folder][TOOLS]
+        writes.update((target / name, _encoded(call)) for name, call in calls.items())
     manifest.setdefault("expect", {})["person_listing"] = neutral_truth
-    write_json(out / MANIFEST, manifest)
+    writes[out / MANIFEST] = _encoded(manifest)
+    _bounded(out, writes)
+    for path, data in writes.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
 
 
 def _epoch(name: str) -> str:
