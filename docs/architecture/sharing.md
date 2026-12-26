@@ -236,8 +236,11 @@ member takes effect within the consistency window below.
 `grants.create` of `public` is its own path (`server/identity/app/public_grant.py`). It is
 refused unless the collection is shared and not restricted, the role is `viewer`, the
 grant lists no field class (one would unmask its fields to anyone), and the caller is an
-admin of the collection (the op's role) and an org admin (`authz.org_wide_admin`); then,
-until every live replica runs the audience migration, it
+admin of the collection and an org admin (`authz.org_wide_admin`). The op's gate admits an
+org admin on every shared collection, so the handler asks the gate again for the admin
+role without the access administration flag, before it reads the classification: an org
+admin with no admin grant there is answered as for a missing collection. Then, until every
+live replica runs the audience migration, it
 refuses with 503 `OVERLOADED`, `reason: "rollout_incomplete"`, and a 30-second retry
 (`machines.require_fleet`), so no older build serves a child of the collection under
 `public`. A dry run counts what the grant opens and what stays withheld, over what the
