@@ -181,11 +181,33 @@ async def rising(
     return rows
 
 
+def demote_names(input: MemorySearchInput, hits: list[_MemorySearchHit]) -> set[int]:
+    """A tag added after ranking removes a name's lift, but the row
+    can still fill a place after the rows without that tag."""
+    demoted = []
+    for hit in hits:
+        scores = hit.score_components
+        if not scores.get("named_match") or not tag_demoted(input, hit):
+            continue
+        del scores["named_match"]
+        hit._named_basis = ""
+        if lift := scores.pop("identifier_lift", 0.0):
+            hit.rank_score -= lift
+            scores["rank_score"] = hit.rank_score
+            hit.explanation = ""
+        demoted.append(hit)
+    _decorate_hits(demoted, input=input)
+    return {id(h) for h in demoted}
+
+
 def beside(window: list[_MemorySearchHit], rows: list[_MemorySearchHit]) -> list[_MemorySearchHit]:
-    """`window` with `rows` after its last row that is no filler: a move stops at filler."""
+    """Strong replacements can pass filler. New filler follows the original ones."""
     filler = sum(1 for _ in takewhile(code_change.below_the_floor, reversed(window)))
-    end = len(window) - filler
-    return [*window[:end], *rows, *window[end:]]
+    if not filler:
+        return [*window, *rows]
+    strong = [h for h in rows if not code_change.below_the_floor(h)]
+    weak = [h for h in rows if code_change.below_the_floor(h)]
+    return [*window[:-filler], *strong, *window[-filler:], *weak]
 
 
 def put_back(

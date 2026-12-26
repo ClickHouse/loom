@@ -143,7 +143,9 @@ def parked_row(hit: Any) -> dict[str, Any]:
     # A continuation still needs the basis for the match and its warning.
     if "score_components" not in out:
         scores = getattr(hit, "score_components", {}) or {}
-        if marks := {k: scores[k] for k in ("named_match", "below_floor") if k in scores}:
+        if marks := {
+            k: scores[k] for k in ("named_match", "identifier_lift", "below_floor") if k in scores
+        }:
             out["score_components"] = marks
     if basis := getattr(hit, "_named_basis", ""):
         out["named_basis"] = basis

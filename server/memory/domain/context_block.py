@@ -509,7 +509,11 @@ def next_rows(ranked: list[Any], block: list[Any], count: int, namespace: str) -
             # A different writer or session can answer under the same key.
             # The head read can reject a replacement as well as the original.
             return {row}
-        return {row, hit_row(hit, namespace), (_norm(hit.content_excerpt),)}
+        # An ID-only result has no excerpt to compare.
+        keys = {row, hit_row(hit, namespace)}
+        if text := _norm(hit.content_excerpt):
+            keys.add((text,))
+        return keys
 
     seen = {name for hit in block if not is_replaced(hit) for name in names(hit)}
     out: list[Any] = []

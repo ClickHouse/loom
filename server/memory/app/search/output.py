@@ -494,6 +494,7 @@ async def _parked_slice(
             same_parked_scope=same_scope,
             reviewed_only=reviewed_only,
         )
+        settled_first.demote_names(input, current)
         current_ids = {id(h) for h in current}
         for (at, _), is_stale, is_withheld, hit in zip(
             window, stale, definitions_withheld, refreshed, strict=True
@@ -650,14 +651,16 @@ def _kinds_first(
 
 
 async def _current_hits(
-    input: MemorySearchInput,
+    ctx: SearchContext,
     hits: list[_MemorySearchHit],
     caller: settled_first.Caller | None,
     *,
     replacing_name: bool = False,
 ) -> list[_MemorySearchHit]:
+    input = ctx.input
     await flag_upstream(input, hits, move=True)
     checked = await attach_search_guidance(input, hits, replacing_name=replacing_name)
+    ctx.named_replacements.update(settled_first.demote_names(input, checked))
     mark_not_current(checked, caller)
     return checked
 
@@ -741,7 +744,7 @@ async def _select_served_hits(
         else await settled_first.rising(ctx, run, window, caller)
     )
     hits = await _current_hits(
-        input, settled_first.beside(window, rows), caller, replacing_name=ctx.name_rejected
+        ctx, settled_first.beside(window, rows), caller, replacing_name=ctx.name_rejected
     )
     kept = {id(h) for h in hits}
     dropped = any(id(h) not in kept for h in window)
@@ -764,7 +767,7 @@ async def _select_served_hits(
             if named:
                 rows = await settled_first.rising(ctx, run, hits, caller, vacancies=vacancies)
                 if rows:
-                    checked = await _current_hits(input, rows, caller, replacing_name=True)
+                    checked = await _current_hits(ctx, rows, caller, replacing_name=True)
                     hits, more = settled_first.check_names(
                         ctx, run, hits, rows, settled_first.beside(hits, checked)
                     )

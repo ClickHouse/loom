@@ -480,11 +480,7 @@ async def _unconfirmed_names(
         denied.update(
             i for i, row in evidence.items() if "tags" in row and not tags_match(rule, row["tags"])
         )
-    demote = set(input.demote_tags)
-    for i in named - denied:
-        tags = evidence[i].get("tags", hits[i]._row_tags) or ()
-        if not demote.isdisjoint(tags):
-            denied.add(i)
+    demote = input.demote_tags
     reviews = {}
     for i, key in keys.items():
         hit = hits[i]

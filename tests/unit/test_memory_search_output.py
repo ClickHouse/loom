@@ -668,37 +668,48 @@ async def test_a_rejected_name_leaves_room_for_a_distinct_voice_or_excerpt(
 @pytest.mark.parametrize("postgres", [True, False])
 @pytest.mark.parametrize("mode", ["readmit", "ids_only", "drop"])
 @pytest.mark.parametrize("paging", [True, False])
-async def test_a_rejected_name_leaves_a_weak_match_only_as_requested(
+@pytest.mark.parametrize("size", [1, 2])
+async def test_a_rejected_name_keeps_distinct_weak_matches_in_rank_order(
     world: SimpleNamespace,
     monkeypatch: pytest.MonkeyPatch,
     postgres: bool,
     mode: str,
     paging: bool,
+    size: int,
 ) -> None:
     key = "accounts/review"
-    _hold(world, **{key: (HERE,), "guide": (HERE,)})
-    named, guide = world.hits_by_ns["ns"]
+    _hold(world, **{key: (HERE,), "guide": (HERE,), "another": (HERE,)})
+    named, guide, other = world.hits_by_ns["ns"]
     world.hits_by_ns["ns"] = [
         replace(named, status="active", content_sha256="a" * 64),
-        replace(guide, status="active", distance=0.65, rank_score=0.35),
+        replace(guide, status="active", distance=0.61, rank_score=0.39, content_sha256="c" * 64),
+        replace(other, status="active", distance=0.65, rank_score=0.35, content_sha256="d" * 64),
     ]
     if postgres:
         _stale_key(monkeypatch, key)
     world.heads[key] = {"version": 2, "content_sha256": "b" * 64}
+    world.heads["guide"] = {"content_sha256": "c" * 64}
+    world.heads["another"] = {"content_sha256": "d" * 64}
     out = await handler.handle_memory_search_op(
         _asked(
             query=key,
             paging=paging,
-            top_k=1,
+            top_k=size,
             key_match_mode="always",
             retrieval_budget="deep",
             min_similarity=0.5,
             floor_mode=mode,
         )
     )
-    assert _keys(out) == ([] if mode == "drop" else ["guide"])
-    if mode != "drop":
-        hit = out.results[0]
+    expected = [] if mode == "drop" else ["guide", "another"]
+    assert _keys(out) == expected[:size]
+    results = list(out.results)
+    if paging and len(expected) > size:
+        assert out.next_page
+        out = await handler.handle_memory_search_op(_asked(page=out.next_page, top_k=size))
+        assert _keys(out) == expected[size:]
+        results.extend(out.results)
+    for hit in results:
         assert bool(hit.content_excerpt) == (mode == "readmit")
         assert hit.score_components.get("below_floor")
     assert not out.next_page
@@ -1755,6 +1766,51 @@ async def test_a_replacement_also_checks_the_current_tags(
 
 
 @pytest.mark.usefixtures("pages")
+@pytest.mark.parametrize("size", [1, 2])
+@pytest.mark.parametrize("guide", [True, False])
+@pytest.mark.parametrize("similarity", [0.9, 0.62])
+async def test_a_tag_change_demotes_a_named_result_without_hiding_it(
+    world: SimpleNamespace, size: int, guide: bool, similarity: float
+) -> None:
+    key = "accounts/review"
+    _hold(world, **{key: (HERE,), "guide": (HERE,)})
+    match, other = world.hits_by_ns["ns"]
+    world.hits_by_ns["ns"] = [
+        replace(
+            match,
+            status="active",
+            content_sha256="a" * 64,
+            distance=1 - similarity,
+            rank_score=similarity,
+        )
+    ]
+    world.heads[key] = {"version": 2, "content_sha256": "a" * 64, "tags": [HERE, "noise"]}
+    if guide:
+        world.hits_by_ns["ns"].append(
+            replace(
+                other,
+                status="active",
+                content_sha256="d" * 64,
+                content_excerpt="Check the receipt.",
+            )
+        )
+        world.heads["guide"] = {"content_sha256": "d" * 64}
+    asked = _asked(query=key, top_k=size, paging=True, demote_tags=["noise"])
+    out = await handler.handle_memory_search_op(asked)
+    expected = ["guide", key] if guide else [key]
+    assert _keys(out) == expected[:size]
+    if len(expected) > size:
+        assert out.next_page
+        out = await handler.handle_memory_search_op(_asked(page=out.next_page, top_k=size))
+        assert _keys(out) == [key]
+    assert not out.next_page
+    hit = out.results[-1]
+    assert not hit.score_components.get("named_match")
+    assert not hit.score_components.get("identifier_lift")
+    assert hit.rank_score == pytest.approx(similarity)
+
+
+@pytest.mark.usefixtures("pages")
 @pytest.mark.parametrize("query", ["accounts/review", "AccountSweep", "needs the payment report"])
 @pytest.mark.parametrize("change", ["demote", "exclude", "require", "every", "soft", "other"])
 @pytest.mark.parametrize("phase", ["fresh", "cut", "again"])
@@ -1805,8 +1861,10 @@ async def test_a_named_result_still_needs_its_tags_at_the_head(
         asked = _asked(page=str(call.arguments["page"]), top_k=1, query="continue")
     world.heads[key].update(version=4 if reindexed else 2, tags=[HERE, "noise"])
     final = await handler.handle_memory_search_op(asked)
-    eligible = change in ("other", "soft")
+    eligible = change in ("other", "soft") or (change == "demote" and phase != "fresh")
     assert _keys(final) == ([key] if eligible else ["guide"] if phase == "fresh" else [])
+    if change == "demote":
+        assert all(not hit.score_components.get("named_match") for hit in final.results)
 
 
 @pytest.mark.parametrize("edit", ["different", "same", "absent", "same_version", "later"])

@@ -133,8 +133,8 @@ class SearchContext:
     stale_dropped: int = 0
     # A full page can lose its last name with no replacement in the tail.
     name_rejected: bool = False
-    # Rows filling in for a named result which Postgres rejected. Their
-    # similarity, body and current tags are still checked after validation.
+    # Rows replacing a stale name or losing their own priority after a tag
+    # change. They can still fill a vacancy as ordinary results.
     named_replacements: set[int] = field(default_factory=set)
     # The versions it dropped, so a tier does not count them again.
     stale_versions: StaleVersions = field(default_factory=dict)
