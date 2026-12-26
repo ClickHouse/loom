@@ -152,15 +152,12 @@ async def conflict_backlog(
     with `ch`); None when the read fails, noted under `op`."""
     from server.memory.store import conflicts as conflicts_repo
 
+    reads = repo if repo is not None else conflicts_repo
     try:
-        if repo is not None:
-            split: dict[str, dict[str, int]] = await repo.count_conflict_backlog(
-                org, namespace, scope=scope, label=label
-            )
-            return split
-        return await conflicts_repo.count_conflict_backlog(
+        split: dict[str, dict[str, int]] = await reads.count_conflict_backlog(
             org, namespace, scope=scope, label=label, ch=ch
         )
+        return split
     except Exception as e:  # noqa: BLE001 — the counts beside the split still answer
         degradations.partial(op, "backlog_unread", e)
         log.warning("conflicts backlog read failed for %s/%s: %s", org, namespace, e)
