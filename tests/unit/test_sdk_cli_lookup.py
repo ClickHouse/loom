@@ -789,3 +789,154 @@ def test_paths_warns_of_a_failing_tier_even_when_the_head_is_fresh(wired, capsys
     wired(_search("src/a.py", as_of=state))
     code, out, err = _run(capsys, "paths", "parser")
     assert code == 0 and out == "src/a.py\n" and "tier" in err and "--json" in err
+
+
+def _preview_answer(*paths: str, **fields: Any) -> dict[str, Any]:
+    answer = _search(*paths, **fields)
+    for row in answer["results"]:
+        row.update(
+            granularity="preview",
+            body="40\tdef parse(text):\r\n42\t    return text",
+            elided=False,
+            next="code.read expected_commit=" + "b" * 40,
+        )
+    return answer
+
+
+def test_preview_asks_once_for_verified_lines_in_rank_order_and_keeps_json(wired, capsys):
+    answer = _preview_answer("src/z.py", "src/a.py")
+    server = wired(answer)
+    question = "where do we parse tokens?"
+    code, out, err = _run(capsys, "preview", question)
+    assert code == 0 and not err
+    assert out == (
+        "src/z.py\nlines 40-60\n40  def parse(text):\n42      return text\n"
+        "src/a.py\nlines 40-60\n40  def parse(text):\n42      return text\n"
+        f"code.read expected_commit={'b' * 40}\n"
+    )
+    ((op, body),) = server.sent
+    request = CodeSearchInput.model_validate(body)
+    assert (op, request.namespace, request.query) == ("code.search", NS, question)
+    assert (request.bodies, request.top_k) == ("preview", 8)
+    assert not request.include_lessons and not request.annotate
+    assert request.rerank == request.llm_legs == "none"
+    code, out, err = _run(capsys, "preview", question, "--json")
+    assert code == 0 and not err and json.loads(out) == answer
+
+
+def test_preview_keeps_file_pins_locations_warnings_and_escapes_terminal_text(wired, capsys):
+    answer = _preview_answer(
+        "a.py",
+        "b.py",
+        "c.py",
+        note='Preview omits results. Use bodies="auto" to page the ranking.',
+        retrieval_risk="high",
+        partial=True,
+        partial_reason="deadline",
+        as_of={"status": "behind", "commit": "d" * 40},
+    )
+    a, b, c = answer["results"]
+    a["body"] = "40\t\tpass\x1b[2J\u2028\u202e\n41\t\n"
+    b.update(granularity="card", body="", elided=True, next="code.read")
+    c["next"] = "code.read expected_commit=" + "c" * 40
+    wired(answer)
+    code, out, err = _run(capsys, "preview", "parser")
+    assert code == 0
+    assert out == (
+        f"a.py\nlines 40-60\n40  \\tpass\\x1b[2J\\u2028\\u202e\n41  \n{a['next']}\n"
+        "b.py\nlines 40-60\n[location only] code.read\n"
+        f"c.py\nlines 40-60\n40  def parse(text):\n42      return text\n{c['next']}\n"
+    )
+    assert all(s in err for s in ("high", "partial", "deadline", "behind", answer["note"]))
+
+
+@pytest.mark.parametrize("reason", ["empty", "abstain", "risk"])
+def test_preview_does_not_quote_an_abstention(wired, capsys, reason):
+    answer = _preview_answer()
+    if reason == "abstain":
+        answer = _preview_answer("src/a.py", abstain=True, abstain_reason="weak\x1b[2J\nanswer")
+    if reason == "risk":
+        answer = _preview_answer("src/a.py", retrieval_risk="abstain")
+    wired(answer)
+    code, out, err = _run(capsys, "preview", "parser")
+    assert code == 4 and not out and err and "\x1b" not in err
+    code, out, err = _run(capsys, "preview", "parser", "--json")
+    assert code == 4 and json.loads(out) == answer and not err
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"namespace": "code-other"},
+        {"path": "../outside.py"},
+        {"path": "a.py"},
+        {"path": "a\x1b.py"},
+        {"start_line": True},
+        {"start_line": 0},
+        {"end_line": 39},
+        {"end_line": 2**32},
+        {"next": "code.read"},
+        {"next": "code.read expected_commit=" + "a" * 39},
+        {"next": "code.read expected_commit=" + "a" * 40 + " --extra"},
+        {"granularity": "unit"},
+        {"elided": True},
+        {"body": "40\tfirst\nunquoted"},
+        {"body": "40\ta\n40\tb"},
+        {"body": "40\ta\n43\tb"},
+        {"body": "40\t" + "x" * 145},
+    ],
+)
+def test_preview_rejects_bad_rows_before_printing_any_result(wired, capsys, invalid):
+    answer = _preview_answer("a.py", "b.py")
+    answer["results"][1].update(invalid)
+    wired(answer)
+    for args in ([], ["--json"]):
+        code, out, err = _run(capsys, "preview", "parser", *args)
+        assert code == 1 and not out and err
+
+
+def test_preview_rejects_too_many_files_and_fanout(wired, capsys):
+    server = wired(_preview_answer("a.py", "b.py", "c.py", "d.py"))
+    assert _run(capsys, "preview", "parser")[:2] == (1, "")
+    server.reply = _preview_answer("a.py")
+    server.reply["fanout"] = {"code-other": {}}
+    assert _run(capsys, "preview", "parser")[:2] == (1, "")
+
+
+def test_preview_in_a_checkout_checks_quoted_files_at_their_own_revisions(wired, capsys, checkout):
+    pin = _head(checkout)
+    (checkout / "src/parser.py").write_text("two\n")
+    git(checkout, "commit", "-am", "edit parser")
+    head = _head(checkout)
+    (checkout / "src/main.py").write_text("two\n")
+    answer = _preview_answer(
+        "src/parser.py", "src/main.py", as_of={"status": "fresh", "commit": head}
+    )
+    answer["results"][0]["next"] = f"code.read expected_commit={pin}"
+    answer["results"][1].update(granularity="card", elided=True, body="", next="code.read")
+    server = wired(answer)
+    server.repos = {"repos": [_row("f" * 40)]}
+    code, out, err = _here(capsys, "preview", "parser.py:1")
+    assert code == 0 and "[location only]" in out
+    assert f"src/parser.py are from the indexed commit {pin[:10]}" in err
+    assert f"src/main.py are from the indexed commit {head[:10]}" in err
+    (_, _), (op, body) = server.sent
+    assert (op, body["namespace"], body["org"], body["query"]) == (
+        "code.search",
+        NS,
+        "code-org",
+        "parser.py:1",
+    )
+
+
+def test_preview_never_uses_the_default_repository_or_follows_an_outside_link(
+    wired, capsys, checkout
+):
+    server = wired(_preview_answer("src/link/outside.py"))
+    assert _here(capsys, "preview", "parser", "--namespace", "-")[0] == 2
+    assert not server.sent
+    assert _here(capsys, "preview", "parser")[0] == 2
+    assert [op for op, _ in server.sent] == ["code.repos"]
+    (checkout / "src/link").symlink_to(checkout.parent, target_is_directory=True)
+    server.repos = {"repos": [_row(_head(checkout))]}
+    assert _here(capsys, "preview", "parser")[:2] == (1, "")
