@@ -21,6 +21,7 @@ import pytest
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX
 from server.core import background, instances, request_work
 from server.core.diagnostics import private_work
+from server.core.hashing import sha256_value
 from server.core.read_envelope import ReplyBudget, bind_budget
 from server.knowledge.domain.catalog_card import CardType
 from server.memory.app import after_write, read_batch, served_reads
@@ -2610,10 +2611,11 @@ def test_a_hit_whose_leg_noted_nothing_takes_the_hash_its_head_confirms(
     written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A row only the lexical leg found, or a page parked: no leg of the op noted it, and
-    the head read confirms the hash of the version it serves. A context pack that prints it
-    from that hit and again from its stack has one receipt for it, and keeps the receipt of
-    a stack row whose key a hit of another writer's text shares. Fails when the pack stores
-    a second receipt for one revision, or loses the stack row's."""
+    the head read confirms the hash of the version its receipt names, the row's own where a
+    whole body was read before the page was parked. A context pack that prints it from that
+    hit and again from its stack has one receipt for it, and keeps the receipt of a stack
+    row whose key a hit of another writer's text shares. Fails when the pack stores a second
+    receipt for one revision, or loses the stack row's."""
     from server.memory.api.models_context import ContextPackInput, ContextPackOutput
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app import search_pages
@@ -2629,13 +2631,16 @@ def test_a_hit_whose_leg_noted_nothing_takes_the_hash_its_head_confirms(
     async def handler(_input: ContextPackInput) -> ContextPackOutput:
         hits = [_fact_hit(key, version=7) for key in ("locked", "shared_key")]
         first = await guidance.attach_search_guidance(search, hits)
-        parked = [search_pages.unparked(search_pages.parked_row(_fact_hit("paged", version=7)))]
+        cut = [_fact_hit(key, version=7) for key in ("paged", "paged_body")]
+        cut[1]._row_version = 8
+        parked = [search_pages.unparked(search_pages.parked_row(hit)) for hit in cut]
         page = await guidance.attach_search_guidance(search, parked, parked=True)  # type: ignore[arg-type]
-        for key, sha256 in (("locked", SHA), ("shared_key", OTHER_SHA), ("paged", SHA)):
+        stacked = {"locked": SHA, "shared_key": OTHER_SHA, "paged": SHA, "paged_body": SHA}
+        for key, sha256 in stacked.items():
             rr.note_selected("n", [{"memory_key": key, "version": 9, "content_sha256": sha256}])
         pack = ContextPackOutput(rendered="", sections={}, section_count=0, token_budget=1)
         pack._served_items = [rr.hit_item(hit, "n") for hit in (*first, *page)] + [
-            Item(MEMORY, "n", key) for key in ("locked", "shared_key", "paged")
+            Item(MEMORY, "n", key) for key in stacked
         ]
         return pack
 
@@ -2645,8 +2650,85 @@ def test_a_hit_whose_leg_noted_nothing_takes_the_hash_its_head_confirms(
         _receipt(MEMORY, "n", "locked", 7, SHA),
         _receipt(MEMORY, "n", "shared_key", 7, SHA),
         _receipt(MEMORY, "n", "paged", 7, SHA),
+        _receipt(MEMORY, "n", "paged_body", 8, SHA),
         _receipt(MEMORY, "n", "shared_key", 9, OTHER_SHA),
     ]
+
+
+@pytest.mark.parametrize("agent", ["a", "_shared"], ids=["row", "copy"])
+def test_a_later_page_pairs_a_whole_body_with_the_hash_of_its_own_revision(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch, agent: str
+) -> None:
+    """The row was edited between the head read of its guidance and the read of its whole
+    body, and a reply budget then cut the hit. Its later page serves the body while the head
+    holds that text, under the version and hash of the row it was read from. Fails when the
+    receipt pairs that version with the hash of the text before the edit, as a head edited
+    back to it would confirm."""
+    from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
+    from server.memory.app import search_pages
+    from server.memory.app.search import guidance
+
+    edited = sha256_value("edited")
+    head: dict[str, Any] = {"status": "active", "source_class": "asserted", "tags": [], "files": []}
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {key: dict(head) for key in keys}
+
+    async def copy_heads(_org: str, keys: list[tuple[str, str]]) -> Any:
+        return await heads(keys)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "shared_guidance_heads", copy_heads)
+    hit = _fact_hit("k", version=7)
+    hit._row_identity = (agent, "-", "-")
+    hit._guidance_content_sha256, hit._guidance_head_version = SHA, 7
+    row = _row(version=8, value="edited", content_sha256=edited)
+    _serve_whole_bodies(
+        monkeypatch, [hit], {}, rows={"k": row}, copies={"k": (json.dumps("edited"), 8)}
+    )
+    first = [_receipt(MEMORY, "n", "k", 8, edited)]
+    assert _receipts(written) == first
+
+    async def page(input: MemorySearchInput) -> MemorySearchOutput:
+        parked = [search_pages.unparked(search_pages.parked_row(hit))]
+        served = await guidance.attach_search_guidance(input, parked, parked=True)  # type: ignore[arg-type]
+        return MemorySearchOutput(results=served, embedding_model="e")
+
+    handler = rr.records_receipts(rr.search_items)(page)
+    input = MemorySearchInput(org="o", namespace="n", query="q")
+    head.update(version=9, content_sha256=edited)
+    assert [h.content_excerpt for h in _run(handler, input).results] == ["edited"]
+    assert _receipts(written) == first * 2
+    head.update(version=10, content_sha256=SHA)
+    assert _run(handler, input).results == [] and _receipts(written) == first * 2
+
+
+async def test_the_head_read_of_a_hit_notes_its_rows_label_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hit no other read noted, which the answer may then leave out: the run's record
+    takes the label set and removals of its row. Fails when it takes every set the request
+    may read in the shadow, or every removal of the target."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import guidance
+
+    labels = {"n~derived": (41, []), "n": (0, ["e1#4:everyone"])}
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        head = {"status": "active", "tags": [], "files": [], "version": 7, "content_sha256": SHA}
+        columns = ("label_set_id", "reach_removed")
+        return {key: head | dict(zip(columns, labels[key[1]], strict=True)) for key in keys}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hits = [_fact_hit(namespace, version=7) for namespace in labels]
+    for hit in hits:
+        hit._row_namespace = hit.memory_key
+    with request_work.collect_served() as served:
+        await guidance.attach_search_guidance(
+            MemorySearchInput(org="o", namespace="n", query="q"), hits
+        )
+    assert served.label_sets == {("n~derived", 41)} and served.removals == {"e1#4"}
+    assert served.fallback_shadows == set() and served.fallback_targets == set()
 
 
 def test_a_matched_procedure_records_the_stored_revision_of_its_body(
