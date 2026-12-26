@@ -140,6 +140,7 @@ from server.erasure.store.steps_pg import (
     pg_census,
     pg_people,
     pg_people_args,
+    pg_people_spellings,
     pg_residue,
 )
 from server.knowledge.domain.legal_holds import HoldsUnreadable
@@ -2404,6 +2405,7 @@ async def _pre_copy_residue(
         if named is None
         else pg_people_args([s for s in spellings if not pg.unstorable(s)], named),
         held=held,
+        widen=pg_people_spellings,
     )
 
 

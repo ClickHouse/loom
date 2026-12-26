@@ -1147,9 +1147,10 @@ _MEMORY_INDEX_ROWS = rows_by_substring(
 
 async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     """Every statement of the memory index: its writes and purge request, the build's
-    walk, counts and checks, the fill of the staging table, its parts, the graphs'
-    mutation and its state, the swap, the reads of a stored vector's candidates and the
-    read that loads the graphs."""
+    walk of both legs, counts and checks, the fill of the staging table, its parts, the
+    graphs' mutation and its state, the swap, the reads of a stored vector's candidates
+    of each leg, the read that loads the graphs, a search's candidates and the rows a
+    dry run prices a graph by."""
     from server.core.vectors.index import staging as index_staging
     from server.core.vectors.index import state as S
     from server.erasure.store import steps_ledgers
@@ -1190,14 +1191,28 @@ async def _memory_vector_index(ch: RecordingCH, c: dict[str, Any]) -> None:
     await index_staging.replace(MEMORY_INDEX, "0a1b", ch=ch)
     await index_staging.staged(MEMORY_INDEX, ch=ch)
     await V.staging_sample(ORG, NS, model="m", vectors=30, ch=ch)
-    own = ("agent", "a", "-", "-", "k", 1)
+    own = ("agent", "a", "-", "-", "k", 1, "value")
     read: dict[str, Any] = {"model": "m", "of": own, "count": 160}
     read.update(candidate_list=256, seconds=60)
     await V.warm(ORG, NS, **read, ch=ch)
     await V.staging_load_probe(ORG, NS, **read, ch=ch)
     await V.staging_nearest_keys(ORG, NS, **read, keys=20, ch=ch)
-    await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=own, count=10, ch=ch)
+    for leg in ("value", "key"):
+        of = (*own[:6], leg)
+        await V.staging_exact_neighbours(ORG, NS, model="m", dim=8, of=of, count=10, ch=ch)
     await V.staging_held_keys(ORG, NS, model="m", keys=[own], ch=ch)
+    await V.candidates(
+        ORG,
+        NS,
+        model="m",
+        scope="private",
+        vector=[0.0] * 8,
+        count=160,
+        candidate_list=256,
+        seconds=1,
+        ch=ch,
+    )
+    await V.graph_rows(ORG, NS, model="m", dim=8, ch=ch)
     await V.orphans(ch=ch)
     await steps_ledgers.delete_index_build_row(ORG, NS, table="loom.memory_vector_state", ch=ch)
 

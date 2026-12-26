@@ -32,7 +32,7 @@ import pytest
 
 from server.auth.fanout import AudienceCut, Fanout
 from server.core.ch import current_query_tag, query_tag
-from server.knowledge.app import coverage_tally
+from server.knowledge.app import coverage_tally, vector_index_read
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
 from server.memory.app import retrieval
 from server.memory.app.search import audience_count, handler, vector_legs
@@ -464,7 +464,7 @@ def test_the_memory_leg_reads_searched_only_when_its_fan_out_was_counted(
         out._settled_input = _settle_scope(asked)
     tally = coverage_tally.Tally(audience_uncounted=uncounted)
     tally.withheld["audience"] = {("s", "s1"), ("s", "s2")}
-    cov = handler._coverage(asked, out, tally)
+    cov = handler._coverage(asked, out, tally, vector_index_read.Report())
     [leg] = cov.legs
     assert leg.state == state
     assert cov.withheld == {"audience": 2} and cov.complete is False

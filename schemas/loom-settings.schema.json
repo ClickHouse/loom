@@ -10637,10 +10637,11 @@
           "default": "codes_first",
           "enum": [
             "exact",
-            "codes_first"
+            "codes_first",
+            "hnsw"
           ],
           "type": "string",
-          "description": "The default vector search method of memories: `exact` or `codes_first` (exact on a table without a codec). The main fact leg reads codes first unless it is `exact`, and the write-time conflict check's candidate read takes it for a namespace with no `method` row."
+          "description": "The default vector search method of memories: `exact`, `codes_first` (exact on a table without a codec) or `hnsw` (`hnsw` once every live process serves it). A memory search and the write-time conflict check's candidate read rank a scope with no `method` row by it, and `hnsw` by the scan: a graph is built only for a namespace whose `method` row says `hnsw`. The main fact leg reads codes first unless it is `exact`."
         },
         "vector_method_default_other": {
           "default": "codes_first",

@@ -1116,7 +1116,7 @@ whom every item's list admits; any other reader learns nothing of it, not even a
 A row can be built from one of the person's copies behind a mirror line: a file the mirror
 keeps for one of the namespace's per-item sources. The preview searches the copies only
 once every live process runs migration 439 (`per_item_rows.PERSON_PER_ITEM_MIGRATION`,
-read through `machines.fleet_at_cached`), since a build before it would keep such a row
+read through `instances.fleet_at_cached`), since a build before it would keep such a row
 whatever the request's lines say, or export it to any admin of its namespace
 ([rolling upgrade](#rolling-upgrade)). For each line of a block, it takes the copies there
 whose turn map may name the person (S1, at most `MAX_PREVIEW_DOCUMENTS` a mirror, read one
