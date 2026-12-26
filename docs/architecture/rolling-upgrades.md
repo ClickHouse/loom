@@ -22431,6 +22431,17 @@ in ClickHouse as before.
      such error by its wait and code. No stored row changes, so a rollback needs no step.
      `tests/unit/test_put_batch_failure_class.py` and
      `tests/unit/test_sdk_push_session.py` hold the classes.
+922. **A record row names its schema, and over MCP a person with no basis is fenced on a
+     decision's record alone** (no migration, nothing stored): nothing is gated. N's
+     `memory.record.query` and `memory.record.history` serve `schema_name` on each row,
+     and N fences a record's `decision_maker` or `owner` that names no basis only when
+     its row names the decision schema. N-1 serves rows without `schema_name`, which a
+     client reads as `""`, and over MCP fences such a field on a record of any schema that
+     holds a `scenario`, so the same record of another schema can come back fenced from
+     N-1 and as written from N; HTTP and the SDKs serve its text the same on both. A
+     rollback needs no step. `tests/unit/test_untrusted_fence.py` and
+     `tests/unit/test_memory_record_versions.py` check N; the mixed-version gate does not
+     check this rule.
 
 922. **A memory search's chunk leg reads its namespace's chunk graph**
      (`458_memory_chunk_vectors.sql`: `loom.memory_chunk_vectors` and

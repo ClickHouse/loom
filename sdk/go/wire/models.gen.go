@@ -20690,6 +20690,7 @@ type MemoryRecordQueryOutput struct {
 // MemoryRecordRow is a model used by Loom operations.
 type MemoryRecordRow struct {
 	RecordID     string                      `json:"record_id"`
+	SchemaName   *string                     `json:"schema_name,omitempty"`
 	MemoryKey    *string                     `json:"memory_key,omitempty"`
 	MemoryID     *string                     `json:"memory_id,omitempty"`
 	Record       *map[string]json.RawMessage `json:"record,omitempty"`

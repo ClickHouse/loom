@@ -191,6 +191,21 @@ def test_every_version_serves_the_extractor_as_maker_empty(monkeypatch) -> None:
     assert item.field_states == {"outcome": "value", "decision_maker": "absent"}
 
 
+def test_each_read_names_the_schema_of_its_record(monkeypatch) -> None:
+    """Fails when a record read serves a row without its schema: the MCP fence reads a
+    person served with no basis as a source's on a decision's record alone, which it tells
+    by the row's schema."""
+    (row,) = _history(_MergingCH([_row("active", 100, T0, None, "incident")]), monkeypatch)
+    assert row.schema_name == "incident"
+    ch = _MergingCH([_row("active", 100, T0, None, SCHEMA_NAME)])
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    (current,) = asyncio.run(h._records_by_ids("o", "n", [RID]))
+    assert current.schema_name == SCHEMA_NAME
+    then = {"rid": RID, "record_json": "{}", "next_version": 0, "status": "active"}
+    then |= {"version": 100, "since": "current"}
+    assert past_time_records._item(then, {}, "incident").schema_name == "incident"
+
+
 def test_current_reads_stay_on_the_live_table(monkeypatch) -> None:
     ch = _MergingCH([_row("active", 100, T0, None)])
     monkeypatch.setattr(h, "get_client", lambda: ch)

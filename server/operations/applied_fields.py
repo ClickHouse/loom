@@ -650,10 +650,11 @@ UNCHECKED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
 
 # The fields of an op with a contract that a server of this release names in
 # `ignored_args` on purpose, for a reason the caller's own request shows, each with that
-# reason. Every SDK checks them like any other contract field: the caller can leave the
-# field out. `tests/unit/test_ignored_args_census.py` holds every contract field that a
-# pinned op's handler module, or a `server.` module it imports, names in `ignored_args` to
-# this table or to `UNCHECKED_CONTRACT_FIELDS`.
+# reason, a field of each entry written `entries[].<name>` as its row writes it. Every SDK
+# checks them like any other field of the row: the caller can leave the field out.
+# `tests/unit/test_ignored_args_census.py` holds every name that a pinned op's handler
+# module, or a `server.` module it imports, names in `ignored_args` and the op's row
+# checks to this table, and every other contract field to `UNCHECKED_CONTRACT_FIELDS`.
 NAMED_CONTRACT_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.get": {
         "links": (

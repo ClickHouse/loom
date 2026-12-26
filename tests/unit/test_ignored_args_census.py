@@ -5,9 +5,11 @@ The census reads one import deep, and a copy of names that never spells one out 
 object's `ignored_args`, a parameter) is not read: such a function is listed in `UNREAD`
 with the names it can write.
 
-A field of an op with a contract that a handler names in `ignored_args` is either in
-`NAMED_CONTRACT_FIELDS`, checked by every SDK because the caller's own request shows why it
-was named and the caller can leave it out (`knowledge.get`'s `links` at a past time), or in
+A name a handler writes in `ignored_args` that every SDK checks for a pinned op, the bare
+name of a field of the op's row of the SDKs' table (`applied_fields()`), `f` of an entry's
+`entries[].f` included, is in `NAMED_CONTRACT_FIELDS` under the row's name for it: the
+caller's own request shows why it was named and the caller can leave it out
+(`knowledge.get`'s `links` at a past time). A contract field the row leaves out is in
 `UNCHECKED_CONTRACT_FIELDS`, left unchecked for a reason the caller cannot see
 (`knowledge.catalog`'s `lint`, named for the caller's role). A transport key a handler
 names, such as `knowledge.get`'s `explain`, is in the op's explicit `APPLIED_FIELDS` row,
@@ -29,16 +31,22 @@ other raises `_Unread`, which names the function unless `UNREAD` lists it:
   already there, or the field's name among field names: in a tuple passed to a projection
   (`omit`, `omit_none`, `project`), or in the set of a `frozenset` that is only tested for
   membership or passed to a projection, where it stands or through every use of the one
-  name it is assigned to.
+  name it is assigned to, bound as below with that assignment its only one. Such a set is
+  read as field names even where it picks the fields copied from another object (a
+  `setattr` loop that tests each name against it, a model built from a projection of
+  another's dump): the copy carries the names another write put in that object's
+  `ignored_args`, which the census reads where that write is, when it reads that module.
 
 A value `v` is a string, None, a list, tuple or set of strings, a conditional of two
 such values, a `Field(default_factory=list, ...)`, or a name standing as the whole value (a
 name inside a list, tuple, set or conditional is not read). A name is read when the writing
-function binds it, or when no function around the write binds it and the module does. Each
-binding must be one assignment with one target; no function inside the binding scope may
-store to the name; no parameter of the function or of one around it may have that name;
-and no `global` or `nonlocal` statement may name it. Its uses must be `.append(v)` or
-`.extend(v)`, the value of a write, or the test of an `if`.
+function binds it, or when no function around the write binds it and the module does.
+Every binding of the name in that scope and in the functions and classes inside it must be
+an assignment with one target and a value, in the scope itself: a parameter, an import, a
+`def` or `class`, an `except ... as`, a match capture, a loop or `with` target, a walrus, a
+`del`, a `global` or `nonlocal` statement, or a binding inside a function there leaves it
+unread. Its uses must be `.append(v)` or `.extend(v)`, the value of a write, or the test of
+an `if`.
 """
 
 from __future__ import annotations
@@ -46,12 +54,12 @@ from __future__ import annotations
 import ast
 import functools
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from pathlib import Path
 
 import pytest
 
-from scripts.codegen.common import contract_fields
+from scripts.codegen.common import applied_fields
 from server.operations.applied_fields import (
     APPLIED_FIELDS,
     NAMED_CONTRACT_FIELDS,
@@ -59,9 +67,11 @@ from server.operations.applied_fields import (
 )
 from server.operations.arguments import TRANSPORT_KEYS, wire_fields
 from server.operations.base import Operation
-from server.operations.registry import ALL_OPERATIONS
+from server.operations.registry import ALL_OPERATIONS, OPERATIONS_BY_NAME
 
 FIELD = "ignored_args"
+# How the SDKs' table writes a field of each item of a request's `entries` list.
+EACH = "entries[]."
 ROOT = Path(__file__).resolve().parents[2]
 
 # The functions, as `module:qualname`, that write `ignored_args` in a shape the census does
@@ -79,6 +89,8 @@ UNREAD: dict[str, frozenset[str]] = {
 _SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
 _ADDS = ("append", "extend")
 _PROJECTIONS = ("omit", "omit_none", "project")
+# A write's qualname, its line, and the strings it can write (None: a shape not read).
+Site = tuple[str, int, frozenset[str] | None]
 
 
 class _Unread(Exception):
@@ -94,7 +106,7 @@ class _Census:
             child: node for node in ast.walk(self.tree) for child in ast.iter_child_nodes(node)
         }
 
-    def sites(self) -> Iterator[tuple[str, int, frozenset[str] | None]]:
+    def sites(self) -> Iterator[Site]:
         """(qualname of the function, line, strings) per write, strings None for a mention
         of a shape the census does not read."""
         for node in ast.walk(self.tree):
@@ -158,7 +170,8 @@ class _Census:
 
     def _as_fields(self, value: ast.expr) -> bool:
         """Whether `value` is only tested for membership or passed to a projection: where it
-        stands, or through every use of the one name it is assigned to, which has a use."""
+        stands, or through every use of the one name it is assigned to (`_bound`), that
+        assignment being the name's only binding, which has a use."""
         if self._field_read(value):
             return True
         match self.parent.get(value):
@@ -166,11 +179,9 @@ class _Census:
                 ast.Assign(targets=[ast.Name(id=name)], value=bound)
                 | ast.AnnAssign(target=ast.Name(id=name), value=bound)
             ) if bound is value:
-                owner = self._scope(value)
-                names = [n for n in ast.walk(owner) if isinstance(n, ast.Name) and n.id == name]
-                stores = [n for n in names if isinstance(n.ctx, ast.Store)]
-                uses = [n for n in names if isinstance(n.ctx, ast.Load)]
-                return len(stores) == 1 and bool(uses) and all(map(self._field_read, uses))
+                _, values, uses = self._bound(name, self._scope(value))
+                only = len(values) == 1 and values[0] is value
+                return only and bool(uses) and all(map(self._field_read, uses))
         return False
 
     def _field_read(self, node: ast.expr) -> bool:
@@ -228,48 +239,44 @@ class _Census:
         raise _Unread
 
     def _values(self, name: str, scope: ast.AST) -> tuple[ast.AST, list[ast.expr]]:
-        """The scope that binds `name` for a read in `scope`, which is `scope` itself or the
-        module, with the values it assigns and what its uses add."""
+        """The scope that binds `name` for a read in `scope` (`_bound`), with the values it
+        assigns and what its uses add."""
+        owner, values, uses = self._bound(name, scope)
+        return owner, [*values, *(added for use in uses for added in self._use(use))]
+
+    def _bound(self, name: str, scope: ast.AST) -> tuple[ast.AST, list[ast.expr], list[ast.Name]]:
+        """For a use of `name` in `scope`: the scope that binds it, `scope` itself or, when
+        no function around the use binds it, the module; the value of each of its
+        assignments; and each use of it there and in the functions inside. _Unread when a
+        function around the use binds it, nothing does, or a binding of it there or in a
+        function or class inside is anything but an assignment with one target and a value
+        in the scope itself (`_binds`)."""
         owner = scope
-        while True:
-            if isinstance(owner, _SCOPES) and name in _parameters(owner):
-                raise _Unread
-            stores = [
-                node
-                for node in _own(owner)
-                if isinstance(node, ast.Name)
-                and node.id == name
-                and isinstance(node.ctx, ast.Store)
-            ]
-            if stores and owner is not scope and owner is not self.tree:
-                raise _Unread
-            if stores or owner is self.tree:
-                break
+        while not any(_binds(node, name) for node in _own(owner)):
+            if owner is self.tree:
+                raise _Unread  # nothing in the module binds it
             owner = self._scope(owner)
-        if not stores or any(
-            isinstance(node, (ast.Global, ast.Nonlocal)) and name in node.names
-            for node in ast.walk(self.tree)
-        ):
-            raise _Unread
-        if any(
-            isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Store)
-            for node in ast.walk(owner)
-            if node not in stores
-        ):
-            raise _Unread  # a function inside the binding scope stores to it
+        if owner is not scope and owner is not self.tree:
+            raise _Unread  # a function around the use binds it
+        own = {node for node in _own(owner) if _binds(node, name)}
         values: list[ast.expr] = []
-        for store in stores:
-            match self.parent[store]:
-                case ast.Assign(targets=[target], value=value) if target is store:
-                    values.append(value)
-                case ast.AnnAssign(target=target, value=value) if target is store and value:
+        for node in _inside(owner):
+            if not _binds(node, name):
+                continue
+            match self.parent[node]:
+                case (
+                    ast.Assign(targets=[target], value=value)
+                    | ast.AnnAssign(target=target, value=value)
+                ) if target is node and node in own and value is not None:
                     values.append(value)
                 case _:
                     raise _Unread
-        for node in ast.walk(owner):
-            if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load):
-                values += self._use(node)
-        return owner, values
+        uses = [
+            node
+            for node in _inside(owner)
+            if isinstance(node, ast.Name) and node.id == name and isinstance(node.ctx, ast.Load)
+        ]
+        return owner, values, uses
 
     def _use(self, node: ast.Name) -> list[ast.expr]:
         """What a use of a list of names adds to it: `.append(v)` or `.extend(v)` adds `v`,
@@ -336,6 +343,36 @@ def _own(scope: ast.AST) -> Iterator[ast.AST]:
             stack.extend(ast.iter_child_nodes(node))
 
 
+def _inside(scope: ast.AST) -> Iterator[ast.AST]:
+    """Every node under `scope`, the functions and classes it defines included."""
+    for child in ast.iter_child_nodes(scope):
+        yield from ast.walk(child)
+
+
+def _binds(node: ast.AST, name: str) -> bool:
+    """Whether `node` binds `name` in the scope it stands in, or names it another scope's:
+    a store or `del`, a parameter, an import (`*` binds every name), a `def` or `class`,
+    an `except ... as`, a match capture, or a `global` or `nonlocal` statement."""
+    match node:
+        case ast.Name(id=bound, ctx=ast.Store() | ast.Del()) | ast.arg(arg=bound):
+            return bound == name
+        case ast.alias(name=module, asname=alias):
+            return (alias or module.partition(".")[0]) in (name, "*")
+        case (
+            ast.FunctionDef(name=bound)
+            | ast.AsyncFunctionDef(name=bound)
+            | ast.ClassDef(name=bound)
+            | ast.ExceptHandler(name=bound)
+            | ast.MatchAs(name=bound)
+            | ast.MatchStar(name=bound)
+            | ast.MatchMapping(rest=bound)
+        ):
+            return bound == name
+        case ast.Global(names=names) | ast.Nonlocal(names=names):
+            return name in names
+    return False
+
+
 def _names_field(node: ast.AST) -> bool:
     match node:
         case ast.Attribute(attr=name) | ast.Name(id=name) | ast.keyword(arg=name):
@@ -351,12 +388,6 @@ def _called(call: ast.Call) -> str | None:
         case ast.Name(id=name) | ast.Attribute(attr=name):
             return name
     return None
-
-
-def _parameters(scope: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> set[str]:
-    a = scope.args
-    rest = [arg for arg in (a.vararg, a.kwarg) if arg is not None]
-    return {arg.arg for arg in (*a.posonlyargs, *a.args, *a.kwonlyargs, *rest)}
 
 
 def _source(module: str) -> Path | None:
@@ -394,28 +425,30 @@ def _scanned() -> dict[str, list[Operation]]:
 
 
 @functools.cache
-def _sites(module: str) -> tuple[tuple[str, int, frozenset[str] | None], ...]:
+def _sites(module: str) -> tuple[Site, ...]:
     path = _source(module)
     assert path, module
     return tuple(_Census(path.read_text(encoding="utf-8")).sites())
 
 
 def _problems(
-    unchecked: Mapping[str, Mapping[str, str]] = UNCHECKED_CONTRACT_FIELDS,
+    rows: Mapping[str, Mapping[str, str]] | None = None,
     named: Mapping[str, Mapping[str, str]] = NAMED_CONTRACT_FIELDS,
     unread: Mapping[str, frozenset[str]] = UNREAD,
-    explicit: Mapping[str, Mapping[str, str]] = APPLIED_FIELDS,
+    sites: Callable[[str], Iterable[Site]] = _sites,
 ) -> list[str]:
-    """What the census finds against the tables: a mention it does not read in a function
-    `unread` does not list, a contract field named and declared in neither table, a
-    transport key named and missing from the op's `explicit` row, an `unread` entry with
-    nothing unread, and a `named` entry no write names. The names an `unread` function
-    lists are checked once, as those of a write the census reads."""
+    """What the census finds in each module's `sites` against the tables: a mention it does
+    not read in a function `unread` does not list, a name written that the op's row of
+    `rows` (the SDKs' table, `applied_fields()`) checks and `named` does not declare, a
+    transport key named and missing from that row, an `unread` entry with nothing unread,
+    and a `named` entry no write names. The names an `unread` function lists are checked
+    once, as those of a write the census reads."""
+    rows = applied_fields() if rows is None else rows
     problems: list[str] = []
     writes: list[tuple[str, int, list[Operation], frozenset[str]]] = []
     unread_at: dict[str, tuple[int, list[Operation]]] = {}
     for module, ops in sorted(_scanned().items()):
-        for function, line, strings in _sites(module):
+        for function, line, strings in sites(module):
             where = f"{module}:{function}"
             if strings is not None:
                 writes.append((where, line, ops, strings))
@@ -433,22 +466,7 @@ def _problems(
     seen: set[tuple[str, str]] = set()
     for where, line, ops, strings in writes:
         for op in ops:
-            for field in sorted(strings & set(contract_fields(op))):
-                seen.add((op.name, field))
-                if field in unchecked.get(op.name, {}) or field in named.get(op.name, {}):
-                    continue
-                problems.append(
-                    f"{op.name} {field}: {where} (line {line}) names it in {FIELD}; add "
-                    "it to NAMED_CONTRACT_FIELDS if the request shows why it is named, "
-                    "else to UNCHECKED_CONTRACT_FIELDS, with the reason"
-                )
-            taken = strings & TRANSPORT_KEYS & wire_fields(op.input_model).keys()
-            for key in sorted(taken - explicit.get(op.name, {}).keys()):
-                problems.append(
-                    f"{op.name} {key}: {where} (line {line}) names the transport key in "
-                    f"{FIELD}; add it to the op's APPLIED_FIELDS row, since "
-                    "applied_fields() adds no transport key to a row"
-                )
+            problems += _undeclared(f"{where} (line {line})", op, strings, rows, named, seen)
     problems += [
         f"UNREAD lists {where}, where the census finds no mention it cannot read: the "
         "function now writes in shapes it reads, is gone, or is in a module it no longer "
@@ -464,17 +482,56 @@ def _problems(
     return problems
 
 
+def _undeclared(
+    where: str,
+    op: Operation,
+    strings: frozenset[str],
+    rows: Mapping[str, Mapping[str, str]],
+    named: Mapping[str, Mapping[str, str]],
+    seen: set[tuple[str, str]],
+) -> list[str]:
+    """What a write at `where` that can name `strings` for `op` leaves undeclared: each name
+    the op's row checks, the bare name of an entry's field included, that `named` does not
+    declare under the row's name for it, and each transport key the row does not hold.
+    Adds to `seen` each field of the row a name stands for."""
+    row = rows.get(op.name, {})
+    problems: list[str] = []
+    for field in sorted(row.keys() - TRANSPORT_KEYS):
+        if field.removeprefix(EACH) not in strings:
+            continue
+        seen.add((op.name, field))
+        if field not in named.get(op.name, {}):
+            unchecked = (
+                "take it out of the op's APPLIED_FIELDS row"
+                if field.startswith(EACH)
+                else "add it to UNCHECKED_CONTRACT_FIELDS"
+            )
+            problems.append(
+                f"{op.name} {field}: {where} names {field.removeprefix(EACH)} in {FIELD}, "
+                "which every SDK checks; add it to NAMED_CONTRACT_FIELDS if the request "
+                f"shows why it is named, else {unchecked}, with the reason"
+            )
+    taken = strings & TRANSPORT_KEYS & wire_fields(op.input_model).keys()
+    problems += [
+        f"{op.name} {key}: {where} names the transport key in {FIELD}; add it to the "
+        "op's APPLIED_FIELDS row, since applied_fields() adds no transport key to a row"
+        for key in sorted(taken - row.keys())
+    ]
+    return problems
+
+
 def test_every_contract_field_a_handler_names_is_declared() -> None:
     assert _problems() == []
 
 
-def test_a_field_named_on_purpose_is_a_checked_contract_field_with_a_reason() -> None:
-    pinned = {op.name: op for op in ALL_OPERATIONS if op.contract}
+def test_a_field_named_on_purpose_is_one_every_sdk_checks_with_a_reason() -> None:
+    """A declared field is one of a pinned op's row of the SDKs' table, an entry's
+    `entries[].f` included, and no transport key, which the op's explicit row holds."""
+    rows = applied_fields()
     for name, fields in NAMED_CONTRACT_FIELDS.items():
-        assert name in pinned, name
+        assert OPERATIONS_BY_NAME[name].contract, name
         for field, reason in fields.items():
-            assert field in contract_fields(pinned[name]), (name, field)
-            assert field not in UNCHECKED_CONTRACT_FIELDS.get(name, {}), (name, field)
+            assert field in rows[name] and field not in TRANSPORT_KEYS, (name, field)
             assert reason, (name, field)
 
 
@@ -492,7 +549,12 @@ def test_the_census_reads_the_fields_the_handlers_name() -> None:
 
 
 def test_a_field_named_for_the_callers_role_must_be_unchecked() -> None:
-    problems = _problems(unchecked={**UNCHECKED_CONTRACT_FIELDS, "knowledge.catalog": {}})
+    """Were `lint` not in UNCHECKED_CONTRACT_FIELDS, the op's row would hold it."""
+    rows = applied_fields()
+    assert "lint" in UNCHECKED_CONTRACT_FIELDS["knowledge.catalog"]
+    problems = _problems(
+        rows={**rows, "knowledge.catalog": {**rows["knowledge.catalog"], "lint": ""}}
+    )
     catalog = [p for p in problems if p.startswith("knowledge.catalog ")]
     assert len(catalog) == 1
     assert catalog[0].startswith("knowledge.catalog lint: server.knowledge.app.catalog:")
@@ -506,11 +568,30 @@ def test_a_field_named_on_purpose_must_be_declared() -> None:
 
 
 def test_a_transport_key_a_handler_names_is_in_the_ops_row() -> None:
-    row = {k: v for k, v in APPLIED_FIELDS["knowledge.get"].items() if k != "explain"}
-    problems = set(_problems(explicit={**APPLIED_FIELDS, "knowledge.get": row}))
+    rows = applied_fields()
+    assert "explain" in APPLIED_FIELDS["knowledge.get"]
+    row = {k: v for k, v in rows["knowledge.get"].items() if k != "explain"}
+    problems = set(_problems(rows={**rows, "knowledge.get": row}))
     problems -= set(_problems())
     assert len(problems) == 1
     assert problems.pop().startswith("knowledge.get explain: server.knowledge.app.document_reads:")
+
+
+def test_a_bulk_entry_field_a_handler_names_must_be_declared() -> None:
+    """Every SDK checks the bare name of an entry's field (`entries[].replaces`): a
+    `knowledge.bulk_add` handler that named `replaces` would make each SDK raise for a
+    call whose entries sent it."""
+    handler = OPERATIONS_BY_NAME["knowledge.bulk_add"].handler.__module__
+    write = ("handle", 1, frozenset({"replaces"}))
+
+    def sites(module: str) -> tuple[Site, ...]:
+        return (*_sites(module), write) if module == handler else _sites(module)
+
+    problems = set(_problems(sites=sites)) - set(_problems())
+    assert len(problems) == 1
+    assert problems.pop().startswith(f"knowledge.bulk_add entries[].replaces: {handler}:handle")
+    named = {**NAMED_CONTRACT_FIELDS, "knowledge.bulk_add": {"entries[].replaces": "why"}}
+    assert _problems(sites=sites, named=named) == _problems()
 
 
 def test_a_field_declared_named_that_no_write_names_fails() -> None:
@@ -533,6 +614,13 @@ def test_the_names_an_unread_function_lists_are_checked() -> None:
         'def f(key):\n    return key not in frozenset({"graph", "ignored_args"})',
         'KEEP = frozenset({"graph", "ignored_args"})\n'
         "def f(d, key):\n    return project(d, KEEP) if key in KEEP else d",
+        # A set that picks the fields copied from another object: the copy carries names
+        # another write put there, which the census reads where that write is.
+        'KEEP = frozenset({"graph", "ignored_args"})\ndef f(out, src):\n'
+        "    for key in type(src).model_fields:\n        if key in KEEP:\n"
+        "            setattr(out, key, getattr(src, key))",
+        'KEEP = frozenset({"graph", "ignored_args"})\n'
+        "def f(src):\n    return Out(**project(src.model_dump(), KEEP))",
     ],
 )
 def test_a_list_of_field_names_is_no_write(source: str) -> None:
@@ -619,6 +707,25 @@ def test_the_census_reads_the_shapes_it_lists(source: str, strings: set[str]) ->
         # A frozenset of field names nothing in the module reads.
         'KEYS = frozenset({"graph", "ignored_args"})',
         'KEYS = frozenset({"ignored_args"})\ndef f(out):\n    for key in KEYS:\n'
+        "        setattr(out, key, [])",
+        # A name bound again otherwise than by an assignment: an import, a def or a class, an
+        # `except ... as`, a match capture, a starred one and a mapping's rest.
+        'NAMES = ("a",)\nfrom server.x import NAMES\ndef f(out):\n    out.ignored_args = NAMES',
+        'NAMES = ("a",)\ndef f(out):\n    out.ignored_args = NAMES\ndef NAMES():\n    pass',
+        'NAMES = ("a",)\ndef f(out):\n    out.ignored_args = NAMES\nclass NAMES:\n    pass',
+        'def f(out):\n    names = ("a",)\n    try:\n        pass\n'
+        "    except Exception as names:\n        pass\n    out.ignored_args = names",
+        'def f(out, x):\n    names = ("a",)\n    match x:\n        case [names]:\n'
+        "            pass\n    out.ignored_args = names",
+        'def f(out, x):\n    names = ("a",)\n    match x:\n        case [*names]:\n'
+        "            pass\n    out.ignored_args = names",
+        'def f(out, x):\n    names = ("a",)\n    match x:\n        case {**names}:\n'
+        "            pass\n    out.ignored_args = names",
+        # A frozenset of field names an import binds again, and one bound under `global`.
+        'KEYS = frozenset({"ignored_args"})\nfrom server.x import KEYS\n'
+        "def f(out, key):\n    return key in KEYS",
+        'def setup(key):\n    global KEYS\n    KEYS = frozenset({"ignored_args"})\n'
+        "    return key in KEYS\ndef fill(out):\n    for key in KEYS:\n"
         "        setattr(out, key, [])",
     ],
 )

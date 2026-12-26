@@ -7,15 +7,17 @@ client whose model reads it, on every schema profile."""
 from __future__ import annotations
 
 import copy
+import dataclasses
 import functools
 import json
 import re
 import time
 from collections.abc import Callable, Iterator, Mapping
 from datetime import datetime
-from typing import Any, Final, Literal, cast, get_args, get_origin
+from typing import Any, Final, Literal, TypedDict, cast, get_args, get_origin
 
 import pytest
+from pydantic import BaseModel
 
 from server.assistant.app import agent, search_results
 from server.assistant.app.tools import Receipt
@@ -637,7 +639,9 @@ def test_a_mined_decision_record_s_people_are_fenced_on_record_reads(read: str) 
     written = _decision_record("asserted", "reviewed", "asserted")
     answer = model(
         rows=[
-            m.MemoryRecordRow(record_id=rid, memory_key=_MINED_KEY, record=record)
+            m.MemoryRecordRow(
+                record_id=rid, schema_name="decision", memory_key=_MINED_KEY, record=record
+            )
             for rid, record in (("r2", mined), ("r1", written))
         ]
     )
@@ -651,6 +655,37 @@ def test_a_mined_decision_record_s_people_are_fenced_on_record_reads(read: str) 
     assert second == served["rows"][1]
     assert count == len(sourced)
     assert lean_results.tool_text(model, served).startswith(UNTRUSTED_NOTE)
+
+
+@pytest.mark.parametrize("read", ["memory.record.query", "memory.record.history"])
+def test_a_person_with_no_basis_is_fenced_on_a_decision_record_alone(read: str) -> None:
+    """A record read names each record's schema: a decision's maker and owner served with
+    no basis, as a record written before decisions stored one serves them, are fenced, and
+    the owner of a record of another schema that holds a `scenario` too, which its writer
+    chose, is not."""
+    from server.memory.api import models_records as m
+
+    model = m.MemoryRecordQueryOutput if read.endswith("query") else m.MemoryRecordHistoryOutput
+    said = {"category": "release", "scenario": "Release day", "outcome": "Ship on Monday"}
+    decision = said | {"decision_maker": _MINED_MAKER, "owner": "Bo Chen"}
+    risk = m.MemoryRecordRow(
+        record_id="r1", schema_name="risk", record={"scenario": "The vendor folds", "owner": "Ada"}
+    )
+    answer = model(
+        rows=[m.MemoryRecordRow(record_id="r2", schema_name="decision", record=decision)]
+    )
+    served = answer.model_dump(mode="json")
+    other = model(rows=[risk]).model_dump(mode="json")
+
+    fenced, count = fence_untrusted(served, NONCE)
+
+    (row,) = fenced["rows"]
+    people = ("decision_maker", "owner")
+    assert row["record"] == decision | {k: _fenced(k, decision[k]) for k in people}
+    assert count == len(people)
+    assert other["rows"][0]["schema_name"] == "risk"
+    assert fence_untrusted(other, NONCE) == (other, 0)
+    assert not lean_results.tool_text(model, other).startswith(UNTRUSTED_NOTE)
 
 
 def test_a_decision_record_conflict_over_a_person_fences_both_values() -> None:
@@ -4036,16 +4071,52 @@ PEOPLE_BY_BASIS: Final = frozenset(
 )
 
 
-def _record_model(answer: Any, path: str) -> Any:
-    """The model of the record that holds the field at `path` of `answer` (its model), or
-    None when a part on the way is untyped."""
-    model = answer
-    for part in path.split(".")[:-1]:
-        field = model.model_fields.get(part.rstrip("[]{}"))
-        model = _model_of(field.annotation) if field is not None else None
-        if model is None:
-            return None
-    return model
+def _holder_fields(answer: Any, path: str) -> set[str]:
+    """The fields of the records that hold the field at `path` of `answer` (its model), each
+    part read as the content census reads it (`content.record_fields`): a pydantic model, a
+    TypedDict or a dataclass, any of the records a part's type holds under that part's
+    `[]` or `{}`. Fails when no record holds it, so no path is left out unseen."""
+    from server.operations import content
+
+    *parts, name = path.split(".")
+    records = [answer]
+    for part in parts:
+        field = part.rstrip("[]{}")
+        records = [
+            nested
+            for record in records
+            if (tp := dict(content.record_fields(record)).get(field)) is not None
+            for nested, suffix in content.text_shape(tp)[1]
+            if field + suffix == part
+        ]
+    held = [fields for r in records if name in (fields := dict(content.record_fields(r)))]
+    assert held, f"{answer.__name__}: no record holds {path}"
+    return set().union(*held)
+
+
+class _PeopleHeld(TypedDict):
+    scenario: str
+    owner: str
+
+
+@dataclasses.dataclass
+class _PeopleKept:
+    owner: str
+    owner_basis: str
+
+
+class _PeopleAnswer(BaseModel):
+    held: list[_PeopleHeld]
+    kept: dict[str, _PeopleKept]
+
+
+def test_the_basis_census_reads_a_typed_dict_and_a_dataclass_record() -> None:
+    """A person held by a TypedDict or a dataclass, as a search hit's section or a code
+    lesson is, is read beside the fields of its record, not skipped."""
+    assert _holder_fields(_PeopleAnswer, "held[].owner") == {"scenario", "owner"}
+    assert _holder_fields(_PeopleAnswer, "kept{}.owner") == {"owner", "owner_basis"}
+    with pytest.raises(AssertionError, match="no record holds held\\[\\].due_text"):
+        _holder_fields(_PeopleAnswer, "held[].due_text")
 
 
 def test_a_field_fenced_by_its_basis_is_a_decision_s_person() -> None:
@@ -4067,8 +4138,7 @@ def test_a_field_fenced_by_its_basis_is_a_decision_s_person() -> None:
                 prompt_fence.PEOPLE_ECHO_UNDER
             ):
                 continue
-            model = _record_model(op.output_model, v.path)
-            fields = model.model_fields if model is not None else {}
+            fields = _holder_fields(op.output_model, v.path)
             answer = not record and name in prompt_fence.UNTRUSTED_FIELDS_UNDER[""]
             if basis in fields or prompt_fence.DECISION_MARK in fields or answer:
                 reached.add(v.key)

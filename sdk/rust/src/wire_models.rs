@@ -116931,6 +116931,8 @@ pub enum MemoryRecordRowSince {
 #[non_exhaustive]
 pub struct MemoryRecordRow {
     pub record_id: String,
+    #[serde(default = "default_memory_record_row_schema_name")]
+    pub schema_name: String,
     #[serde(default = "default_memory_record_row_memory_key")]
     pub memory_key: String,
     #[serde(default = "default_memory_record_row_memory_id")]
@@ -182531,6 +182533,9 @@ fn default_memory_record_conflicts_output_truncated() -> bool {
 }
 fn default_memory_record_history_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_record_row_schema_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_memory_record_row_memory_key() -> String {
     serde_json::from_str("\"\"").expect("schema default")
