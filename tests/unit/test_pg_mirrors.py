@@ -163,7 +163,7 @@ class _Inserts:
         self.replica_reads: list[dict[str, Any]] = []
 
     async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any]:
-        assert sql is pg_mirrors._REPLICAS
+        assert sql is ch.TOTAL_REPLICAS
         self.replica_reads.append(params)
         if isinstance(self.replicas, Exception):
             raise self.replicas

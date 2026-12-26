@@ -135,11 +135,17 @@ the identity columns `agent`, `user_id` and `session_id` sit beside `body`.
 
 Inside `ch.quorum_writes()`:
 
-- Each insert is a quorum insert: `insert_quorum = 'auto'`,
-  `insert_quorum_parallel = 1` and `insert_quorum_timeout = 35000`, unless its caller set
-  its own `insert_quorum`. The wait ends past Keeper's default session timeout, by when a
-  replica that died without a clean shutdown has lost its active node. Parallel quorum
-  inserts let two removals write one table at once.
+- Unless the caller sets its own quorum, each insert uses `insert_quorum = 'auto'`,
+  `insert_quorum_parallel = 1` and `insert_quorum_timeout = 35000`. The wait ends past
+  Keeper's default session timeout, by when a replica that died without a clean shutdown
+  has lost its active node. Parallel quorum inserts let two removals write one table at once.
+- On replicated MergeTree tables each such batch reads the table's `total_replicas`
+  from `system.replicas`. With `LOOM_CH_REPLICATED_MERGETREE` unset the client
+  caches the engine of `_migrations` until it disconnects.
+  A table with exactly one replica uses
+  `insert_quorum = 1`. After a replica is dropped, an automatic quorum can wait for
+  another acknowledgement until the write deadline expires. A stopped replica still
+  counts toward the total. The next batch counts a replacement as soon as it joins.
 - An insert refused with `TOO_FEW_LIVE_REPLICAS` (285), `UNKNOWN_STATUS_OF_INSERT` (319) or
   `TIMEOUT_EXCEEDED` (159) is retried once with `insert_quorum` set to the active replica
   count `system.replicas` reports, the same block under the same deduplication token. A

@@ -554,6 +554,10 @@ _MUTATION_RE = re.compile(
     + r"|DELETE\s+FROM\s+(\S+))",
     re.IGNORECASE,
 )
+TOTAL_REPLICAS = (
+    "SELECT max(total_replicas) AS n FROM system.replicas "
+    "WHERE database = {db:String} AND table = {table:String}"
+)
 _ACTIVE_REPLICAS = (
     "SELECT max(active_replicas) AS n FROM system.replicas "
     "WHERE database = {db:String} AND table = {table:String}"
@@ -1709,6 +1713,7 @@ class CHClient:
     # For each kind of proof, the decided answer kept for later requests
     # (`mirror_latch.KeptAnswer`).
     kept_answers: dict[str, Any]
+    _replicated_layout: bool | None = None
     _reconnect_lock: asyncio.Lock
     _coordination_idle: list[_CoordinationTransport]
     _disconnecting: bool
@@ -1860,6 +1865,7 @@ class CHClient:
         # Tests and the CLI may connect again to another server or database, so the kept
         # answers go. _reconnect keeps them: a serving process's settings do not change.
         self.kept_answers.clear()
+        self._replicated_layout = None
         proofs = list(self.proof_tasks)
         for proof in proofs:
             proof.cancel()
@@ -2603,7 +2609,7 @@ class CHClient:
         named_quorum = "insert_quorum" in (settings or {})
         quorum = quorum_writes_var.get() and not named_quorum
         if quorum:
-            settings = {**(settings or {}), **QUORUM_SETTINGS}
+            settings = {**(settings or {}), **await self._removal_quorum(table)}
         columns = list(rows[0].keys())
         project_onto_table = table in PROJECTED_TABLES
         if project_onto_table:
@@ -2782,6 +2788,24 @@ class CHClient:
                 observe(table, rows)
             except Exception:
                 log.debug("ch insert observer %r failed", observe, exc_info=True)
+
+    async def _removal_quorum(self, table: str) -> dict[str, Any]:
+        # After a replica is dropped, auto can wait for a second acknowledgement
+        # on a table with just one replica. A stopped replica still counts.
+        replicated = settings.ch_replicated_mergetree
+        if replicated is None:
+            from server.core.schema.replicated_mergetree import deployment_uses_replicated_mergetree
+
+            # The ledger engine stays fixed for this deployment. The replica count can change.
+            if self._replicated_layout is None:
+                self._replicated_layout = await deployment_uses_replicated_mergetree(self, None)
+            replicated = self._replicated_layout
+        if replicated:
+            db, name = split_table(table)
+            row = await self.query_one(TOTAL_REPLICAS, {"db": db, "table": name})
+            if row and row["n"] == 1:
+                return {**QUORUM_SETTINGS, "insert_quorum": 1}
+        return QUORUM_SETTINGS
 
     async def _active_replicas(self, table: str) -> int:
         """How many replicas of `table` are active; 0 for a table that is not Replicated."""

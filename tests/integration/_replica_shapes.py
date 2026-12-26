@@ -162,11 +162,10 @@ class ReplicaStack:
 
     def configure(self, i: int, name: str, xml: str) -> None:
         """Replica `i`'s server configuration with `xml` as `config.d/<name>`, which the
-        server reloads; an empty `xml` removes the file."""
+        server reloads. An empty value clears the overrides."""
         path = f"/etc/clickhouse-server/config.d/{name}"
-        if not xml:
-            self._compose("exec", "-T", f"ch-{i + 1}", "rm", "-f", path)
-            return
+        # The server image has no rm. An empty fragment restores the base configuration.
+        xml = xml or "<clickhouse/>"
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / name
             source.write_text(xml)
