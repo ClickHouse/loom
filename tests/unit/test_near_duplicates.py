@@ -310,6 +310,7 @@ class FakeStore:
         self.more = False
         self.other = 0
         self.calibrated: float | None = None
+        self.copies: set[str] = set()  # the namespaces whose complete copy a read takes
         self.calls: dict[str, list[dict[str, object]]] = {}
         self.floors: list[float] = []
         p = monkeypatch.setattr
@@ -322,6 +323,7 @@ class FakeStore:
         p(app.store, "section_vectors", self.section_vectors)
         p(app.document_parses, "identical_bodies", self.identical_bodies)
         p(app.document_parses, "sections_of_many", self.sections_of_many)
+        p(app.vector_copy_fill, "copies_serve", self.copies_serve)
         floor = nd.candidate_floor
         p(nd, "candidate_floor", lambda t: self.floors.append(t) or floor(t))
 
@@ -354,9 +356,14 @@ class FakeStore:
             for i in range(len(self.docs[uri]))
         ]
 
+    async def copies_serve(self, org: str, namespaces: list[str], *, model: str) -> bool:
+        self._call("copies_serve", namespaces=list(namespaces), model=model)
+        return set(namespaces) <= self.copies
+
     async def section_vectors_page(
-        self, org: str, namespace: str, *, model: str, dim: int, page: nd.VectorPage
+        self, org: str, namespace: str, *, model: str, dim: int, page: nd.VectorPage, copy: bool
     ) -> bytes:
+        self._call("section_vectors_page", copy=copy)
         rows = [
             (d, i, v.tolist())
             for d, uri in enumerate(page.uris)
@@ -373,8 +380,9 @@ class FakeStore:
         dim: int,
         sections: list[tuple[str, int, str]],
         versions: dict[str, int],
+        copy: bool,
     ) -> bytes:
-        self._call("section_vectors", sections=list(sections))
+        self._call("section_vectors", sections=list(sections), copy=copy)
         return _section_rows([(o, self.docs[uri][i]) for o, (uri, i, _) in enumerate(sections)])
 
     async def identical_bodies(
@@ -498,6 +506,22 @@ async def test_a_report_of_one_document_keeps_its_groups_only(fake: FakeStore) -
     # c.md and d.md repeat each other, not a.md: never verified
     assert {s[0] for s in fake.calls["section_vectors"][0]["sections"]} == {"a.md", "b.md"}
     assert fake.calls["identical_bodies"] == [{"source_uri": "a.md"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("copies", "copy"), [(set(), False), ({"docs"}, True)])
+async def test_the_vectors_come_from_the_copy_once_the_namespace_holds_a_complete_one(
+    fake: FakeStore, copies: set[str], copy: bool
+) -> None:
+    """Fails when the comparison reads a copy that is not complete, asks for another
+    namespace's copy, or projects from one table and verifies from the other."""
+    fake.docs = {"a.md": [E1], "b.md": [E1]}
+    fake.copies = copies
+    out = await _find()
+    assert len(out.groups) == 1
+    assert fake.calls["copies_serve"] == [{"namespaces": ["docs"], "model": "m-1"}]
+    assert {c["copy"] for c in fake.calls["section_vectors_page"]} == {copy}
+    assert [c["copy"] for c in fake.calls["section_vectors"]] == [copy]
 
 
 @pytest.mark.asyncio

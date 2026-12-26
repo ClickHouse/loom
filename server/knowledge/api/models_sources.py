@@ -13,6 +13,7 @@ from pydantic import (
     ConfigDict,
     Field,
     SerializerFunctionWrapHandler,
+    StringConstraints,
     field_validator,
     model_serializer,
     model_validator,
@@ -63,6 +64,7 @@ from server.knowledge.domain.assigned_source import (
     MAX_ASSIGNED_ITEMS,
     MAX_ITEM_ID_BYTES,
 )
+from server.knowledge.domain.kinds.github import BOARD_RULE_CHARS, BOARD_RULES_MAX
 from server.knowledge.domain.kinds.notion import (
     UNSHARE_BOUND,
     UNSHARE_BOUND_MAX_S,
@@ -2696,6 +2698,18 @@ class KnowledgeSourceKindOptions(ClosedModel):
         "audience of the source's private repositories, required when the probe finds one "
         "it does not cover; refused over MCP (a person gives it).",
     )
+    board_rules: (
+        list[Annotated[str, StringConstraints(min_length=1, max_length=BOARD_RULE_CHARS)]] | None
+    ) = Field(
+        default=None,
+        max_length=BOARD_RULES_MAX,
+        description="github only: name patterns over the titles of the open boards of the "
+        "source's repository owners (`*` any run, `?` one character, `[...]` one of a set, "
+        "case folded, whole title); a board one matches is proposed for approval "
+        "(`proposed_boards` on inspect) and read only once added to a repository item's "
+        f"`boards`. At most {BOARD_RULES_MAX} rules of {BOARD_RULE_CHARS} characters; [] "
+        "clears them; null keeps the stored value on update.",
+    )
     unshare_bound_s: int | None = Field(
         default=None,
         ge=UNSHARE_BOUND_MIN_S,
@@ -4204,6 +4218,16 @@ class KnowledgeSourceUpdateOutput(AudienceEcho):
         "applied profile change that started one; left out otherwise.",
     )
     tier_check: TierCheckView | None = Field(default=None, description=_TIER_CHECK_WRITTEN)
+    boards_added: list[str] = Field(
+        default_factory=list,
+        description="github only: the boards the call selected that no item selected "
+        "before, each `<owner>/<number>`, sorted; [] otherwise.",
+    )
+    boards_removed: list[str] = Field(
+        default_factory=list,
+        description="github only: the boards no item selects any more after the call, each "
+        "`<owner>/<number>`, sorted; the next sync retracts their member links.",
+    )
 
 
 class KnowledgeSourceParseLinksInput(ReplyResume):
@@ -4334,6 +4358,56 @@ class SourceDecisions(BaseModel):
 
     unfrozen: int = 0
     frozen: int = 0
+
+
+class ProposedBoard(BaseModel):
+    """A board a `board_rules` pattern matched that no repository item selects.
+
+    Its items are read only once an admin adds its number to an item of its owner
+    (`boards`)."""
+
+    # The repository owner's login, lower-cased.
+    owner: str
+    # The board's number within the owner.
+    number: int
+    # Its title as last listed, cut to 256 characters.
+    title: str
+    # The pattern that matched it.
+    rule: str
+    # When it was first proposed, ISO UTC.
+    first_seen: str
+
+
+BoardStatus = Literal["ok", "pending", "no_permission", "no_access", "too_large", "failed"]
+
+
+class BoardView(BaseModel):
+    """One board the source's repository items select, as its last listing left it."""
+
+    # `<owner>/<number>`.
+    board: str
+    # Its title as last listed; '' before the first complete listing.
+    title: str = ""
+    # ok: the last listing was complete and its links written; pending: not listed yet, or
+    # listed while the links could not be written; no_permission: the installation lacks
+    # organization projects read; no_access: the installation cannot see the board;
+    # too_large: past the listing's page bound or one read of its links; failed: the
+    # listing failed, or the link writer refused its links (`error`). Every status but ok
+    # keeps the links already written.
+    status: BoardStatus = "pending"
+    # Why the last listing or its links failed; '' otherwise.
+    error: str = ""
+    # When the last complete listing started, ISO UTC; '' before the first.
+    listed_at: str = ""
+    # Each carried field's name by its id, as the board names it: a link carries the
+    # Status field's value as `status` and every other one as `field.<id>`.
+    fields: Annotated[dict[str, str], CONTENT] = Field(default_factory=dict)
+    # The last complete listing's items: member, withheld (an item the installation may
+    # not see, or one of a repository outside it), not_indexed, drafts and pending (listed,
+    # not stored yet).
+    counts: dict[str, int] = Field(default_factory=dict)
+    # The withheld items of each repository outside the installation the board names.
+    withheld_by_repository: dict[str, int] = Field(default_factory=dict)
 
 
 class UnfurlStoredView(BaseModel):
@@ -4671,6 +4745,22 @@ class KnowledgeSourceInspectOutput(AudienceEcho):
     derivation: KnowledgeSourceDerivation | None = Field(default=None, description=_DERIVATION)
     tier: str | None = Field(default=None, description=_TIER)
     tier_check: TierCheckView | None = Field(default=None, description=_TIER_CHECK)
+    proposed_boards: list[ProposedBoard] = Field(
+        default_factory=list,
+        description="github only, to a caller shown the source's details: the boards its "
+        "`board_rules` propose, as the last listing of the owners' boards found them; [] "
+        "otherwise.",
+    )
+    boards: list[BoardView] = Field(
+        default_factory=list,
+        description="github only, to a caller shown the source's details: each board its "
+        "repository items select, in board order; [] otherwise.",
+    )
+    proposals_capped: int = Field(
+        default=0,
+        description="github only: the matching boards left out of `proposed_boards` past the "
+        "room selection leaves under knowledge_boards_per_source_max; 0 otherwise.",
+    )
     unfurl: UnfurlView | None = Field(
         default=None,
         description="The source's unfurl option, for a source that takes one: the hosts whose "

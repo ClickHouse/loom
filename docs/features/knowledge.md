@@ -530,10 +530,11 @@ operation.
   duplicate to the item kept (`duplicate_of`), and an item to each commit it names by
   its full hash, which reaches the pull request holding that commit, since each pull
   request's commits, up to `LOOM_KNOWLEDGE_CHANGE_ALIAS_COMMITS_MAX` (50), are aliases
-  of it. Backport rules in its profile link a pull request to the original it carries
-  (`backport_of`): Library → Sources → the source's details → **Content** → **Link
-  profile** → **Backport rules**. An issue's links follow its facts at its next change
-  ([a GitHub source's links](../guides/source-profiles.md#a-github-sources-links)).
+  of it, and an item on a board the source selects to that board, under `member_of`
+  ([boards](#boards)). Backport rules in its profile link a pull request to the original
+  it carries (`backport_of`): Library → Sources → the source's details → **Content** →
+  **Link profile** → **Backport rules**. An issue's links follow its facts at its next
+  change ([a GitHub source's links](../guides/source-profiles.md#a-github-sources-links)).
 - A tracker source of teams:
   `loom knowledge source add --kind linear --item team:<key> --include issues,projects`
   with `--credential-file <file>`, or `--item workspace` for every team the key sees;
@@ -6004,6 +6005,106 @@ The follow item's patterns and the follow block's channel names go to the admins
 public source shows every channel to every reader, with `documents` counted over every
 copy.
 
+### Boards
+
+A `github` source reads the boards an admin selects on its repository items: `boards`
+lists the numbers of boards of the repository's owner, so
+`{"type":"repository","owner":"acme","name":"widgets","boards":[7]}` selects board 7 of
+`acme`, and two repositories of one owner that both name 7 select one board. A source
+selects at most `LOOM_KNOWLEDGE_BOARDS_PER_SOURCE_MAX` (50) boards over all its items; an
+add or update past it is refused with 422 `BOARDS_MAX`, naming `selected` and `limit`. An
+added item replaces the held item of its repository, so a board is added with the whole
+held item as `loom knowledge source list` shows it:
+
+```bash
+loom knowledge source update --namespace docs --name widgets \
+  --item-json '{"type":"repository","owner":"acme","name":"widgets","pulls":true,"boards":[7]}'
+```
+
+The same item without `"pulls":true` would turn its pull requests off and retire their
+documents. The update answers `boards_added` and `boards_removed`, each
+`<owner>/<number>`, and its audit row names them.
+
+The kind option `board_rules` holds up to 20 name patterns of up to 100 characters
+(`*` any run, `?` one character, `[...]` one of a set, matched against the whole title
+without case): `--kind-option 'board_rules:=["Roadmap *"]'`. Each open board of the
+repositories' owners whose title a rule matches, and that no item selects, is proposed:
+`knowledge.source.inspect` lists it in `proposed_boards` with its title, the rule and
+when it was first proposed. A proposal is read from the owners' board lists, titles
+only; its items are never read. Approving one is an update that adds its number to an
+item of its owner. A proposal stays while its board is open and its title matches a
+rule; to drop one, narrow the rule, and the next sync turn lists the owners' boards
+again. Proposals take only the room selection leaves under the limit; the rest are
+counted in `proposals_capped`, and an owner whose board list a turn could not read keeps
+its share of that count.
+
+Boards and board rules need the App's `organization_projects: read`. An add or update
+that sets either without it is refused with 422 `BAD_CONFIG`, reason
+`permission_missing`, naming `organization_projects:read`, and stores nothing; a
+projects write permission is refused as any permission beyond read is. A rotate, and an
+update that probes the installation, are refused the same way while the source has
+either. For a stored source whose installation lost it, `knowledge.source.check` answers
+`reachable: false` with the refused `permissions` line, a scheduled probe records
+`failed` with reason `credential_refused`, and a sync turn reads no board and shows each
+board `no_permission`; it removes nothing but the links of a board no item selects any
+more.
+
+A sync turn lists each selected board whole every 15 minutes at most, whether or not its
+last listing ended, the board whose last listing started longest ago first, and the
+owners' boards for proposals every hour at most and at the first turn after the rules
+change; an owner whose board list fails keeps the boards it proposed. Each board item the
+source stores as a document gets one strong `member_of` link from the item to the board,
+`github://<owner>/projects/<n>`, whose attributes are the board's status (`status`, the
+value of its Status field) and each other set value of a single select, number, date or
+iteration field, keyed by the field's id (`field.<id>`), so a renamed field keeps its
+key; a text field is never carried. A board's fields beyond
+`LOOM_KNOWLEDGE_RELATION_ATTRIBUTES_MAX` attributes are left off. A move rewrites the
+link's attributes, and an item gone from the board has its link removed, but only after
+a complete listing: a listing that fails, stops at a rate limit, runs past 10,000 items
+or the pass's time writes nothing and removes nothing, and an item listed but not stored
+yet keeps its link. A board whose item count is past 10,000 is not read past its first
+page. A board no item selects any more has its links removed at the next turn, and a
+source's removal removes every board link it wrote and its boards' state. A source writes
+and removes only its own links: two sources of a namespace that select one board each link
+their own items, and neither's listing, deselection or removal removes the other's.
+
+A read of a board item serves its link with the board as a node of kind `board` and state
+`unresolved`, since no item is stored at the board's address. The link carries its item's
+labels ([derived rows](../architecture/labels.md#derived-rows)): a relabelled item's link
+is written again at the board's next listing, and an item that is a shadow or carries a
+label or removals gets no link until every process runs the build that copies them. A
+board selected since the last turn is listed only once the turn has stored its state, so
+its deselection always finds the links to remove. A board pass that fails keeps what the
+turn read of the repositories, and the turn's error names it, `boards: <error type>`.
+
+An item the installation may not see, or one of a repository outside it, is counted
+`withheld` and never fetched another way. A repository of the source counts as inside it
+until its status is `withdrawn_pending`, so a turn whose read of the repository failed
+keeps its items' links. A turn reads the installation's list of repositories whole once
+a full interval and otherwise only until it names the source's own, so for an
+installation of more than 100 repositories a turn may not know whether another is inside
+it: it counts such a repository as the board's last listing did, `withheld` if that
+listing counted it so and `not_indexed` otherwise. A draft is counted in `drafts`, an
+issue of a repository the source does not hold, or a pull request of one whose item does
+not set `pulls`, in `not_indexed`, and one listed before the source stored it in
+`pending`; an archived item is not counted.
+`knowledge.source.inspect` answers each selected board in `boards`, to a caller shown the
+source's details: its title, status (`ok`, `pending`, `no_permission`, `no_access`,
+`too_large` or `failed`), when its last complete listing started, its carried fields'
+names by id, the counts, and the withheld items by repository. A board approved since
+the last turn is no longer proposed. A board whose links the link writer refuses reads
+`failed`, its error naming the reasons: a namespace's own `member_of` that declares
+attributes of its own is served as registered, so it must declare `status` and
+`field.*` as well for board links to be written under it.
+
+In the dashboard, Edit items shows a **Boards** field on each repository: its selected
+boards with their titles and statuses, the boards proposed for its owner, and **Another
+board number** for a board neither lists. It also takes the **Board rules**, and lists
+the **Proposed boards** with their owner, number and rule, each with **Approve**, which
+adds the board to the first repository of its owner. A board of an owner with no
+repository in the source cannot be approved until one is added. The source's details
+show each selected board's status and counts under Coverage.
+
 ### Syncing a project's documents
 
 A `linear` source's turn follows the rules above, with three differences. Every turn
@@ -6543,10 +6644,10 @@ is named in `applied` (`field` `candidates`, the candidates it wanted and the ce
 `setting` `vector_index_candidate_ceiling`); one that label removals alone widen is not,
 since the entry would say that a row of the namespace is hidden from the caller. Under the
 share the namespace is ranked by its scan, codes first or exact as its class reads, which
-filters before it ranks. A namespace whose method is `ivf` is scanned under any filter,
-and one read through its coded copy under any filter but `shared_only`, which the copy
-applies. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`, `until`,
-`sources`, `kinds`, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
+returns the nearest rows its filters keep. A namespace whose method is `ivf` is scanned
+under any filter, and one read through its coded copy under any filter but `shared_only`,
+which the copy applies. The filters are `tags`, `exclude_tags`, `since_seconds`, `since`,
+`until`, `sources`, `kinds`, `uri_prefix`, `session_ids`, `source_classes`, `formats`,
 `block_types`, `match: "all"`, `contains`, `facets`, `linked_to` and `not_linked`. The
 vector leg reads more rows than `top_k`: three times as many with `collapse_sections`,
 `dedupe`, `collapse_documents` or `exclude`, three times that again in hybrid mode, and at
@@ -6558,6 +6659,12 @@ the answer's `degraded` list: the answer is whole and exact, and slower than the
 would have made it. The other reasons are how the method works and add no note.
 [The search's read of the index](../architecture/clickhouse.md#a-search-through-the-index)
 has the statements and the rule for when an index is read.
+
+A scan of namespaces whose coded copies are complete ranks the copy rows and reads the
+chunk row of each hit. When the copy's nearest rows are of chunks the search no longer
+reads, such as those of an erasure stopped before it deleted their copy rows, the scan
+ranks the copy once more, 16 times as deep; a page still short then is served short,
+with `knowledge: copy_page_short` in `degraded`.
 
 ### Searching named live sources
 

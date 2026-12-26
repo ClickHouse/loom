@@ -4794,7 +4794,9 @@ settings:
   # knowledge_relations_max: 256
 
   # The most typed attributes one relation declares, 1 to 64; more is refused with 422
-  # `relation_attributes_max`. [live]
+  # `relation_attributes_max`. Also the most a link of a relation with an attribute
+  # family (`member_of`'s `field.*`) carries; a board's fields past it are left off.
+  # [live]
   # knowledge_relation_attributes_max: 16
 
   # The link rows one item may own over all its asserters, 100 to 20,000. Past it a
@@ -4885,6 +4887,11 @@ settings:
   # 100 past the first costs one more GraphQL query, and the rest count as
   # `commits_omitted`. [live]
   # knowledge_change_alias_commits_max: 50
+
+  # The boards a github source reads at most, 1 to 500, selected on its repository
+  # items; an add or update past it is refused with 422 `BOARDS_MAX`, and proposals past
+  # the room selection leaves are counted, not listed. [live]
+  # knowledge_boards_per_source_max: 50
 
   # The facet rules one source profile declares, 1 to 2,048; a profile past it is
   # refused with 422 `facet_rules_max`. [live]

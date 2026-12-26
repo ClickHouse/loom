@@ -384,6 +384,72 @@ async def live_aliases(
     return out
 
 
+def _owns_term(column: str) -> str:
+    """`item_links.owns` in SQL over the asserter `column`, for the class bound as
+    `prefixes`: an entry ending in `:`, `/` or `@` owns every asserter it starts, any
+    other exactly itself."""
+    return (
+        f"arrayExists(p -> if(match(p, '[:/@]$'), startsWith({column}, p), {column} = p), "
+        "{prefixes:Array(String)})"
+    )
+
+
+# The live rows one writer's class holds at given ends of one relation and direction, in
+# one namespace: the key prefix bounds the read to those ends' rows of the relation and
+# direction, in every namespace, and the rest filters inside that range.
+_OWNED_END_ROWS: Final = (
+    "SELECT end_address, owner_uri, asserter, other_address, "
+    "toString(authority) AS authority, attributes, asserted_revision, label_set_id, "
+    "reach_removed "
+    f"FROM {ENDS_TABLE} FINAL "
+    "WHERE org = {org:String} AND end_key IN {keys:Array(UInt64)} "
+    "AND relation = {relation:String} AND direction = {direction:String} "
+    "AND namespace = {ns:String} AND removed = 0 "
+    f"AND {_owns_term('asserter')} "
+    "AND ({authority:String} = '' OR toString(authority) = {authority:String}) "
+    "LIMIT {limit:UInt32}"
+)
+
+
+async def owned_end_rows(
+    org: str,
+    namespace: str,
+    ends: Sequence[str],
+    *,
+    relation: str,
+    direction: Literal["out", "in"],
+    prefixes: Sequence[str],
+    authority: str = "",
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live `item_link_ends` rows of `relation` whose `direction` end is one of `ends`
+    and whose asserter the class `prefixes` owns, in `namespace`, at their stored
+    authority (`authority` '' for either), `limit` at most: one read per form field's
+    worth of ends, `limit` in all, on every replica's writes, since the writer diffs its
+    next write against them."""
+    client = ch or _default_client()
+    rows: list[dict[str, Any]] = []
+    with sequential_reads():
+        for part in ch_params.chunks(sorted({key(org, e) for e in ends})):
+            if len(rows) >= limit:
+                break
+            rows += await client.query_all(
+                _OWNED_END_ROWS,
+                params={
+                    "org": org,
+                    "keys": part,
+                    "relation": relation,
+                    "direction": direction,
+                    "ns": namespace,
+                    "prefixes": list(prefixes),
+                    "authority": authority,
+                    "limit": limit - len(rows),
+                },
+            )
+    return rows
+
+
 ENTITY_ALIASES_PER_KEY: Final = 32  # not a setting: the alias rows one address resolves by
 # The live aliases of entity addresses under the given alias keys, in the given namespaces
 # only: the `(org, alias_key, namespace)` prefix of the table's key, so a row of another
@@ -702,9 +768,7 @@ FROM (
         ORDER BY owner_uri, asserter, relation, to_key, from_key, version DESC
         LIMIT 1 BY owner_uri, asserter, relation, to_key, from_key) AS l
     INNER JOIN (SELECT source_uri, version {_PAGE_ITEMS}) AS r ON l.owner_uri = r.source_uri
-    WHERE (l.removed = 0 OR l.version >= r.version)
-      AND arrayExists(p -> if(match(p, '[:/@]$'), startsWith(l.asserter, p), l.asserter = p),
-                      {{prefixes:Array(String)}}))"""
+    WHERE (l.removed = 0 OR l.version >= r.version) AND {_owns_term("l.asserter")})"""
 # Every alias a page's items own, read by owner and written to the alias-keyed table,
 # whose view copies the tombstones back; named column by column, as the two tables differ.
 _ALIAS_COLUMNS: Final = (

@@ -169,7 +169,6 @@ READS: dict[str, frozenset[str]] = {
             "live_keys_by_uri",
             "live_versions_by_uri",
             "revision_chunks",
-            "vectors_by_input",
         }
     ),
     "knowledge.store.inspect": frozenset(
@@ -268,6 +267,7 @@ NOT_READS: dict[str, frozenset[str]] = {
     "knowledge.store.chunks": frozenset(
         {
             "build_chunk_rows",
+            "column_file",  # an external table's file, no statement
             "copy_revision",
             "copy_revisions",
             "delete_versions",
@@ -614,8 +614,6 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # A batch's heads, which its one write stores over: the worker's own copies.
     "knowledge.app.ingest_lane._write": "worker",
     "knowledge.app.tune.document_drafts": "count",
-    # A write's stored vectors of the inputs it embeds: a vector, never a document's text.
-    "knowledge.app.vector_reuse._lookup": "writer",
     "knowledge.app.writes._bulk_delete": "writer",
     "knowledge.app.writes._bulk_delete_judged": "writer",
     "knowledge.app.writes._bulk_priors": "writer",
@@ -830,8 +828,10 @@ TABLE_MODULES: dict[str, str] = {
     "server/knowledge/store/tune.py": "store",
     # The vector copy's rows of the chunks a write copies, picked as the chunk copy picks,
     # and the back-fill's statements: the rows it fills, a namespace's counts of chunk
-    # rows and of rows its copy lacks, and the repair check of a complete copy.
-    "server/knowledge/store/vector_copy.py": "writer, count",
+    # rows and of rows its copy lacks, and the repair check of a complete copy. A write's
+    # stored vectors of the inputs it embeds (a vector, never a document's text), and the
+    # copy rows of the chunks a search's scope selects or a page read at their keys.
+    "server/knowledge/store/vector_copy.py": "writer, count, through: knowledge.app.search._where",
     "server/knowledge/store/vector_index.py": "writer",
     "server/knowledge/workers/blob_gc.py": "text",
     "server/knowledge/workers/chunk_terms.py": "text",

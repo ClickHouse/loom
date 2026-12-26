@@ -1,5 +1,6 @@
 """Checked source metadata, discovery and exact-identity read statements, the item
-link reads, the reads of field-class masking, and the one-column card reads."""
+link reads, a writer's read-back of its own rows at an end and a source's board state,
+the reads of field-class masking, and the one-column card reads."""
 
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from server.knowledge.store import (
     item_links,
     slack_removals,
     source_access,
+    source_boards,
     source_candidates,
     source_documents,
     source_passes,
@@ -221,8 +223,25 @@ async def _passes(ch: RecordingCH, _c: dict[str, Any]) -> None:
     await source_passes.written_since(ORG, [NS, _MIRROR], [_SOURCE], _DATED, ch=ch)
 
 
+async def _owned_ends(ch: RecordingCH, _c: dict[str, Any]) -> None:
+    # A board listing's read-back of its own rows at the board, then the source's state.
+    await item_links.owned_end_rows(
+        ORG,
+        NS,
+        ["github://acme/projects/7"],
+        relation="member_of",
+        direction="in",
+        prefixes=["board:widgets/acme/7"],
+        authority="strong",
+        limit=100,
+        ch=ch,
+    )
+    await source_boards.read(ORG, NS, "widgets", _SOURCE, ch=ch)
+
+
 def cases() -> list[Case]:
     return [
+        Case("item_link_owned_ends", item_links.__name__, _owned_ends, {}),
         Case(
             "item_link_reads",
             item_links.__name__,

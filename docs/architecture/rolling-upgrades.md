@@ -16917,7 +16917,7 @@ in ClickHouse as before.
      copies' `copy/documents` rows `vi.SEARCH_HOLD_SECONDS` before it swaps the emptied
      copy in, so no search whose cached state still says `ready` reads it; N-1 swaps
      at once. So N reads a namespace through its whole copy only behind the same gate
-     (`vector_index_read._copy_ready`); N's clustered reads, as N-1's, read the row
+     (`vector_copy_fill.read_copies`); N's clustered reads, as N-1's, read the row
      again when they come back short. A rollback to N-1 stops the back-fill and the
      whole-copy reads, and N-1's writers and erasure keep the copy whole, so its
      `ready` rows still hold when N serves again. A rollback below migration 361
@@ -21300,6 +21300,46 @@ in ClickHouse as before.
      `tests/unit/test_catalog_uri.py` check N's side, and the mixed-version gate checks
      that each build answers an entity address no record answers as `found: false`
      (`entity_address_across`).
+
+877. **A github source reads boards once every process runs the build that does**
+     (`438_github_boards_gate.sql`, no statement; `sources.GITHUB_BOARDS_MIGRATION`). N
+     reads a repository item's `boards` and the kind option `board_rules`, lists the
+     selected boards in the source's sync turn, writes `member_of` links as the source's
+     asserter of each board, `board:<source>/<owner>/<number>`, and keeps the boards'
+     state in a `knowledge_source_boards:<name>` row of `loom.code_index_state`. N-1
+     refuses `boards` on an item as a field it does not know and keeps no board state.
+     An add or update that leaves an item with `boards`, or that sends `board_rules`,
+     answers 503 `OVERLOADED` (`retry_after_s` 30, reason `rollout_incomplete`) until
+     `machines.fleet_at` says every live process runs the gate migration, so no N-1
+     process is live when a source first stores either; a dry run is answered at once.
+     The links are written only once the link write gate is open as well. N's
+     `member_of` seed relation declares the attributes `status` and `field.*`; N-1's
+     declares none, and reads N's stored rows as rows with attributes it does not check.
+     The `boards_added` and `boards_removed` of `knowledge.source.update` and the
+     `proposed_boards`, `boards` and `proposals_capped` of `knowledge.source.inspect` are
+     additive: N-1 serves none, and an older SDK ignores them. Rolled back to N-1, a
+     stored item keeps `boards` and the kind options keep `board_rules`, which N-1 reads
+     nothing from; the board links stay as written until their item's deletion, since
+     N-1's source removal retracts only its rules' rows, and N-1 never reads the board
+     state row. `tests/unit/test_knowledge_source_boards_wire.py` checks the gate; the
+     mixed-version gate does not check this rule.
+
+878. **The reads of a chunk's vector take it from a complete coded copy** (no migration;
+     `vector_copy_fill.read_copies`): N's vector scans (at a past time, filtered,
+     brute-force, literal, the rewrite leg's and the audience count's), the rewrite leg's
+     distance from the query on the index, cluster and copy pages, the lexical leg's
+     distances and tie groups, a write's stored-vector lookup, the near-duplicate check and
+     the `hnsw` build's recall check read the vectors of a namespace whose `copy/documents`
+     row is `ready` for the model from `loom.chunk_ivf`, behind the gate of rule 722; N-1
+     reads them from `loom.chunks`. Both builds write each vector to both tables, the copy
+     row first, so each build's read finds every row the other wrote, and both hold the
+     same BFloat16 values, so the two builds rank, measure and reuse alike. A namespace
+     with no complete copy, a derived shadow among them, is read from `loom.chunks` by
+     both. A build may stop storing the vector in `loom.chunks` only behind a migration of
+     its own that `machines.fleet_at` says every live replica runs: a build that reads
+     `chunks.embedding`, N-1 here, would otherwise rank an empty vector or reuse it in a
+     write. `tests/unit/test_chunk_vector_reads.py` lists the statements that still read
+     `chunks.embedding`; the mixed-version gate does not check this rule.
 
 ## What checks them
 

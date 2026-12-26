@@ -30,8 +30,9 @@ COPY_MIGRATION: Final = 361
 # and trainings and forgets the clusters it trains, and whose embedding rebuild empties
 # the copies only once no search reads them as complete
 # (schemas/migrations/370_copy_backfill_gate.sql): the back-fill begins
-# (`vector_copy_backfill.gate_open`), and a search reads a copy (`vector_index_read`),
-# only once every live replica of every deployment runs it.
+# (`vector_copy_backfill.gate_open`), and a read takes a chunk's vector from a copy
+# (`vector_copy_fill.read_copies`), only once every live replica of every deployment
+# runs it.
 COPY_BACKFILL_MIGRATION: Final = 370
 # The states of a namespace's copy, as the status, the gauge and the doctor line count
 # them: 'waiting' (the upgrade that writes copies is not on every replica yet), 'queued'
@@ -77,6 +78,10 @@ class CopyRows:
 
     where: str
     params: Mapping[str, Any]
+
+
+# The copy's table.
+TABLE: Final = "loom.chunk_ivf"
 
 
 def holds(namespace: str) -> bool:

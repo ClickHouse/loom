@@ -147,6 +147,7 @@ _source_redactions: Any = None
 _source_profile_refused: Any = None
 _revalidation: Any = None
 _change_requests_written: Any = None
+_board_items: Any = None
 _decision_cascade: Any = None
 _turn_map_writes: Any = None
 _person_identified: Any = None
@@ -718,6 +719,7 @@ def _init_document_instruments(meter: Any) -> None:
     _init_source_field_instruments(meter)
     _init_facet_instruments(meter)
     _init_revalidation_instruments(meter)
+    _init_board_instruments(meter)
     _init_hidden_text_instruments(meter)
     _init_screen_instruments(meter)
     _init_unfurl_instruments(meter)
@@ -982,6 +984,16 @@ def _init_revalidation_instruments(meter: Any) -> None:
     _change_requests_written = meter.create_counter(
         name="loom.knowledge.change_requests_written",
         description="Change request documents a source's sync wrote",
+        unit="1",
+    )
+
+
+def _init_board_instruments(meter: Any) -> None:
+    """The instrument of the board items a sync turn's board listing sees."""
+    global _board_items
+    _board_items = meter.create_counter(
+        name="loom.board.items",
+        description="Board items seen by a complete board listing, by state: member or withheld",
         unit="1",
     )
 
@@ -3775,6 +3787,20 @@ def record_change_request_written() -> None:
     try:
         if _change_requests_written is not None:
             _change_requests_written.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+BOARD_ITEM_STATES = frozenset({"member", "withheld"})
+
+
+@public_only
+def record_board_items(state: str, n: int) -> None:
+    """Add `n` items a complete board listing saw in `state` (BOARD_ITEM_STATES), a
+    closed set: no board, source or org is a label. Never raises."""
+    try:
+        if _board_items is not None and n > 0 and state in BOARD_ITEM_STATES:
+            _board_items.add(n, attributes={"state": state})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

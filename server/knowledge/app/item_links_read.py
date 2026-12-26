@@ -45,7 +45,7 @@ from server.auth.machines import fleet_at_cached
 from server.code.domain import units
 from server.core import ch_params, cursor_envelope, cursors, label_scope, naming, request_work
 from server.core.background import bounded_gather
-from server.core.ch import plain_reads, query_tag
+from server.core.ch import plain_reads, query_step_tag, query_tag
 from server.core.datetimes import as_aware_utc, to_whole_ms, utc_now
 from server.core.errors import CursorInvalidError, ReplyBudgetTooSmallError, ValidationError
 from server.core.label_scope import LabelScope
@@ -87,6 +87,7 @@ from server.knowledge.domain.item_links import (
     SEED_ORDER_MAX,
     WALK_START,
     AliasReason,
+    AsserterClass,
     Authority,
     AuthorityTerms,
     CursorMode,
@@ -109,6 +110,7 @@ from server.knowledge.domain.item_links import (
     take_steps,
     walk_digest,
 )
+from server.knowledge.domain.kinds import github_boards
 from server.knowledge.domain.link_checks import Holder
 from server.knowledge.domain.source_links import document_addresses
 from server.knowledge.domain.sources import (
@@ -677,7 +679,8 @@ async def resolve[K: Hashable](
     """What each of `ends` names now, and which of `owners` the reader may read, each with
     its admission when it is a mirrored copy (`visible`), in the same head reads. An
     entity is `unresolved` until the answer that serves its link resolves it
-    (`_with_entities`). An item is found through its alias, then by its stored forms
+    (`_with_entities`), and so is a board (`github_boards.board_at`), of kind `board`,
+    which no item stands for. An item is found through its alias, then by its stored forms
     in the namespace of each item asserting its link that the reader may read (one of
     `readable`, or of `owners` once checked) and in the seed's, the first live head the
     reader may read winning, else a deleted one (`gone`); an end no readable head answers
@@ -698,6 +701,8 @@ async def resolve[K: Hashable](
     for k, end in ends.items():
         if (entity := parse_entity(end.address)) is not None:
             out[k] = Resolved(end.address, "", "", "", "unresolved", kind=entity.kind)
+        elif github_boards.board_at(end.address) is not None:
+            out[k] = Resolved(end.address, "", "", "", "unresolved", kind=github_boards.NODE_KIND)
         elif end.address in records:
             if (node := records[end.address]) is not None:
                 out[k] = _finding_end(end.address, node)
@@ -2321,3 +2326,73 @@ async def expand(
     ]
     await _with_entities(scope.org, linked)
     return [built.get(at, _UNEXPANDED) if at is not None else _UNEXPANDED for at in placed]
+
+
+# ---- a writer's read-back of its own rows ----
+
+OWNED_ENDS_MAX: Final = 20_000  # not a setting: a bound on one read, not a page
+
+
+@dataclass(frozen=True, slots=True)
+class OwnedEnd:
+    """One live row a writer's class holds at an end: the item owning it, the asserter,
+    the other end, the stored authority, the attributes, the revision asserted at and the
+    owner head's label columns the row was written with."""
+
+    owner_uri: str
+    asserter: str
+    other_address: str
+    authority: Authority
+    attributes: Mapping[str, str]
+    asserted_revision: int
+    label_set_id: int = 0
+    reach_removed: tuple[str, ...] = ()
+
+
+async def owned_ends(
+    org: str,
+    namespace: str,
+    ends: Sequence[str],
+    *,
+    relation: str,
+    direction: Literal["out", "in"],
+    asserters: AsserterClass,
+    authority: Authority | None = None,
+    limit: int = OWNED_ENDS_MAX,
+) -> dict[str, list[OwnedEnd]]:
+    """The caller's own live links in `namespace` whose `direction` end is one of `ends`,
+    by end: rows of `asserters` only (`item_links.owns`), at their stored authority, which
+    `authority` filters. Neither another writer's rows on the same end nor the serving
+    rule of an extractor's audit apply: a reader reads those through `neighbours`. No
+    reach check: the caller's own gate admitted `namespace` (a worker for its own source,
+    an op for the namespace it serves). `limit` rows at most in all. ValueError for an
+    empty class or an empty entry of one, which would read other writers' rows."""
+    prefixes = (asserters,) if isinstance(asserters, str) else tuple(asserters)
+    if not prefixes or not all(prefixes):
+        raise ValueError("owned_ends: an empty asserter class reads other writers' rows")
+    with query_step_tag("knowledge.links.owned_ends"):
+        rows = await store.owned_end_rows(
+            org,
+            namespace,
+            ends,
+            relation=relation,
+            direction=direction,
+            prefixes=prefixes,
+            authority=str(authority or ""),
+            limit=limit,
+        )
+    out: dict[str, list[OwnedEnd]] = {e: [] for e in ends}
+    for r in rows:
+        out.setdefault(str(r["end_address"]), []).append(
+            OwnedEnd(
+                str(r["owner_uri"]),
+                str(r["asserter"]),
+                str(r["other_address"]),
+                Authority(str(r["authority"])),
+                dict(r["attributes"] or {}),
+                int(r["asserted_revision"]),
+                int(r.get("label_set_id") or 0),
+                tuple(r.get("reach_removed") or ()),
+            )
+        )
+    return out
