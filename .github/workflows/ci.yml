@@ -1402,6 +1402,7 @@ jobs:
           --ignore=tests/integration/test_mirror_checked_list_http.py
           --ignore=tests/integration/test_per_item_reads.py
           --ignore=tests/integration/test_collection_per_item_limits.py
+          --ignore=tests/integration/test_sdk_per_item_recall.py
           --ignore=tests/integration/test_usage_meter_requests.py
           --ignore=tests/integration/test_cross_principal_leakage.py
           --ignore=tests/integration/test_read_scope_isolation.py
@@ -1580,6 +1581,7 @@ jobs:
           tests/integration/test_recording_attendee_read.py
           tests/integration/test_per_item_reads.py
           tests/integration/test_collection_per_item_limits.py
+          tests/integration/test_sdk_per_item_recall.py
           tests/integration/test_permission_bound_cap.py::test_a_namespace_admin_cannot_raise_the_cap
           tests/integration/test_result_audience_labels.py
           tests/integration/test_read_labels.py
@@ -1659,6 +1661,26 @@ jobs:
           tests/integration/test_audience_leakage.py::test_a_mirrored_copy_never_reaches_another_persons_audience
           tests/integration/test_audience_leakage.py::test_a_mirrored_card_is_absent_for_the_public
           tests/integration/test_audience_leakage.py::test_a_mirrored_copy_is_not_counted_for_another_persons_audience
+      # LangChain's knowledge retriever over the mirrored copy of the per-item recall cases,
+      # with the SDK's langchain extra in a private target, outside the server's environment.
+      # The import check comes first: without the extra the case would skip, not fail.
+      - name: Install the LangChain client in a private target
+        id: langchain_client
+        if: matrix.part == 'isolation' && !cancelled() && steps.auth_on.outcome == 'success'
+        run: >-
+          uv pip install --python "$PWD/.venv/bin/python"
+          --target "$RUNNER_TEMP/loom-langchain-client" './sdk/python[langchain]'
+      - name: LangChain retriever per-item reads (auth on)
+        if: >-
+          matrix.part == 'isolation' && !cancelled()
+          && steps.langchain_client.outcome == 'success'
+        env:
+          LOOM_AUTH_REQUIRED: "true"
+          LOOM_BASE_URL: http://localhost:7778
+          PYTHONPATH: ${{ runner.temp }}/loom-langchain-client
+        run: |
+          python -c 'import langchain_core.tools.retriever'
+          pytest -q tests/integration/test_sdk_per_item_recall.py::test_a_knowledge_retriever_serves_the_copy_only_when_the_client_asks
       # The usage meter's billing cases include a POLICY_FORBIDDEN refusal, so they run
       # against a server that enforces the history policy (`policy_mode` is read at boot),
       # and so do the history policy's cases of an update by id, of a cap by agent, of a
@@ -2752,6 +2774,7 @@ jobs:
           tests/integration/test_mirror_checked_list_http.py
           tests/integration/test_per_item_reads.py
           tests/integration/test_collection_per_item_limits.py
+          tests/integration/test_sdk_per_item_recall.py
           tests/integration/test_analysis_isolation.py
           tests/integration/test_sensitivity_high_canary.py
           tests/integration/test_run_presence_leakage.py

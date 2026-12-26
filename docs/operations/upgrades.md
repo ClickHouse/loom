@@ -814,6 +814,18 @@ keyed read serve them as before. A client of an earlier release that calls one o
 reads over HTTP without the field gets the same documents, and from `knowledge.search` an
 `include_per_item` entry.
 
+The SDKs' framework adapters read on their own through `automatic_read`, which sends
+`include_per_item` set to the client's `automatic_per_item`, `"own"` unless the
+application sets it, and the header `X-Loom-Read: automatic`. Their knowledge readers
+(the LangChain, LlamaIndex, Haystack and DSPy retrievers and the Google ADK memory
+service) then serve no mirrored copy, warn once per process that they left the copies the
+caller may read out, and serve them again with `automatic_per_item=True`
+(`automaticPerItem: true` in TypeScript) within each collection's `recall_per_item`
+limit ([per-item content in automatic
+reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
+`loom history list` sends no `include_per_item` and counts the keys it left out; with
+`--include-per-item` it lists them.
+
 No migration runs. During the rollout a replica of the previous build serves the pack's
 mirrored passages as before and names `include_per_item` in `ignored_args`. A rollback
 leaves nothing behind.

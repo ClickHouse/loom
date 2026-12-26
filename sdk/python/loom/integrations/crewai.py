@@ -9,7 +9,9 @@ goes to Loom:
   save them: ``extract_memories`` hands the output through unchanged and
   ``remember_many`` sends it to ``memory.set_from_messages``, where Loom
   extracts the facts and resolves duplicates and conflicts;
-- before a task, ``recall`` runs ``memory.search``;
+- before a task, ``recall`` runs ``memory.search`` as a read the client makes on
+  its own (``Agent.automatic_read``), and so does the crew's memory tool, which
+  calls ``recall`` at the model's choice;
 - the memory tools' explicit save of one item (``remember``) writes one
   ``memory.set``, sent once more with ``labels=[]`` when refused because the
   agent's run read nothing in Loom and it declares nothing; a save of several
@@ -46,6 +48,7 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.integrations._outside import write_from_outside
 from loom.integrations._session_protection import _CallbackProtection
+from loom.memory import recall_body, search_result
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
 
@@ -173,6 +176,10 @@ class LoomCrewMemory(Memory):
         source: str | None = None,
         include_private: bool = False,
     ) -> list[MemoryMatch]:
+        """The memories that match ``query``, read as the client's own read
+        (``Agent.automatic_read``) whether the crew runs it before a task or the
+        model runs it through the memory tool: per-item rows come back as the
+        client's ``automatic_per_item`` says (``loom.per_item``)."""
         bound = self.agent.transport.session_protection
         self._protection.remember(bound)
         if not query.strip():
@@ -181,22 +188,21 @@ class LoomCrewMemory(Memory):
         # to the server and the categories narrow its rows here, from a pool of
         # five times the limit: at least 50, at most memory.search's bound of 500.
         wanted = set(categories) if self.tags and categories else set()
+        body = recall_body(
+            query,
+            top_k=min(max(limit * 5, 50) if wanted else limit, 500),
+            # CrewAI's read-only memory does not refresh access times on recall.
+            auto_touch=not self.read_only,
+            tags=list(self.tags or categories or []),
+            include_tags=bool(wanted),
+            # Read the namespace the crew writes to, whatever the deployment's default.
+            namespace_scope="this",
+        )
         scope_for = self._protection.automatic if automatic_roots() else self._protection.observing
         with scope_for(bound):
-            result = self.agent.memory.search(
-                query,
-                top_k=min(max(limit * 5, 50) if wanted else limit, 500),
-                # Pinned: the stored clip with no ranking terms, whatever the namespace's
-                # search defaults, and from a server a release behind too.
-                bodies="full",
-                explain=False,
-                # CrewAI's read-only memory does not refresh access times on recall.
-                auto_touch=not self.read_only,
-                tags=list(self.tags or categories or []) or None,
-                include_tags=bool(wanted),
-                user_id=self.user_id,
-                # Read the namespace the crew writes to, whatever the deployment's default.
-                namespace_scope="this",
+            # A read the crew makes on its own, also when its memory tool runs it.
+            result = search_result(
+                self.agent.automatic_read("memory.search", body, user_id=self.user_id)
             )
         hits = list(result)
         if wanted:

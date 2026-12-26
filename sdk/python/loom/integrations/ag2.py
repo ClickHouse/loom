@@ -49,6 +49,7 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.errors import LoomError
 from loom.integrations._session_protection import _CallbackProtection
+from loom.memory import recall_body, search_result
 from loom.sync import SyncAgent
 from loom.tools import ToolSource, framework_tools
 
@@ -62,9 +63,11 @@ class LoomRecallPolicy:
     """An AG2 assembly policy that adds Loom's memories to the prompt.
 
     Before each model call it runs ``memory.search`` of the namespace it is
-    bound to with the latest user message, and adds the matches as one prompt
-    block. With ``honour_abstain`` it leaves out memories below Loom's floor
-    and adds nothing when Loom abstains. It only reads: memories are written
+    bound to with the latest user message, as a read the client makes on its own
+    (``Agent.automatic_read``), and adds the matches as one prompt block: per-item
+    rows come back as the client's ``automatic_per_item`` says (``loom.per_item``).
+    With ``honour_abstain`` it leaves out memories below Loom's floor and adds
+    nothing when Loom abstains. It only reads: memories are written
     through ``loom_tools`` (``loom_remember``) or the SDK. Put it before a
     trimming policy (``SlidingWindowPolicy``, ``TokenBudgetPolicy``), which can
     cut the user's request out of the events this policy reads. Those policies
@@ -108,17 +111,10 @@ class LoomRecallPolicy:
             query = _latest_user_text(events)
             if not query:
                 return prompts, events
-            result = await self._agent.memory.search(
-                query,
-                top_k=self._top_k,
-                tags=self._tags or None,
-                user_id=self._user_id,
-                # Read the namespace this policy is bound to, whatever the deployment's default.
-                namespace_scope="this",
-                # Pinned: the stored clip with no ranking terms, whatever the namespace's
-                # search defaults, and from a server a release behind too.
-                bodies="full",
-                explain=False,
+            # Read the namespace this policy is bound to, whatever the deployment's default.
+            body = recall_body(query, top_k=self._top_k, tags=self._tags, namespace_scope="this")
+            result = search_result(
+                await self._agent.automatic_read("memory.search", body, user_id=self._user_id)
             )
             hits = list(result)
             if self._honour_abstain:

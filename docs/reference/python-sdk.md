@@ -156,7 +156,7 @@ Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_
       pacing=True, coalesce_sets=True, ratelimit_max_wait_s=None, auto_run=None,
       retry=None, consumer="", mentor_brief=None, profile=None, session_protection=None,
       declare_session_protection=False, auth=None, audience=None, membership_cache_s=600,
-      require_write_labels=False)
+      require_write_labels=False, automatic_per_item="own")
 ```
 
 | Argument                    | Meaning                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
@@ -174,6 +174,7 @@ Agent(org="", namespace="", agent=None, *, base_url=None, api_key=None, timeout_
 | `auto_run`                  | Bind an ambient run to the Agent's lifetime (or `LOOM_AUTO_RUN=1`): writes carry its `run_id`, and every call made once the run is open is labelled with `X-Loom-Run-Id`. Off by default, because a write under a run is scoped to it: a restatement of another scope's row is stored as a duplicate, not merged.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 | `mentor_brief`              | Fetch `mentor.brief` in the background on the first call (or `LOOM_MENTOR_BRIEF=on`); `await bot.mentor()` does it explicitly.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `require_write_labels`      | Send `memory.set`, `memory.pin`, `knowledge.upsert`, the working-memory writes and the bulk writes `memory.bulk_set`, `memory.import` and `knowledge.bulk_add` (`loom.ops.STORES_CONTENT`) only once `ops.capabilities` reads `write_labels: enforced`, every replica then storing a write under the label of what it was derived from. Until then such a call raises `NotAppliedError` (`fields` `("write_labels",)`, `stored` False) and sends nothing. `enforced` is kept for the client's life and `pending` for 30 s. Every other write of content (`knowledge.add`, `memory.update`, `memory.update_by_id`) computes no label and is sent and stored unlabelled whatever the option. `Transport`, `Agent`, `Datapack` and `SyncAgent` take the option.                                  |
+| `automatic_per_item`        | What a read the client makes on its own asks of per-item content: a framework adapter's recall callback or knowledge reader, or `agent.automatic_read`. `"own"` serves no document read through its own access list and only the per-item rows the caller wrote; `False` serves none; `True` serves every one the caller's per-item check admits, within each collection's `recall_per_item` limit ([per-item content in automatic reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)). Any other value raises `LoomError`. `Transport`, `Agent`, `Datapack` and `SyncAgent` take the option.                                                                                                                                                                 |
 
 ### Session protection
 
@@ -312,6 +313,15 @@ process.
   and `request_id=` is the id sent as `X-Request-Id`. A path that does not start
   with one `/` raises `ValueError` and nothing is sent, from the transport's `request`,
   `stream`, `post` and `post_with_meta` alike.
+- **A read the client makes on its own.** `await bot.automatic_read(op, body)` is `call`
+  for a read no model or person chose, such as a recall before each turn: it fills the
+  identity as `call` does, sends `include_per_item` with the client's
+  `automatic_per_item` and the header `X-Loom-Read: automatic`, and returns the response
+  dict. The framework adapters' recall callbacks and knowledge readers read through it
+  ([per-item content in automatic
+  reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
+  `loom.per_item.left_out(answer)` is how many per-item documents and rows the caller may
+  read an answer left out by its own `include_per_item`.
 - **Response metadata.** `call_with_meta(...)` returns a `CallResult` with
   `data`, `status`, `request_id` (finds the call in the server's ledger),
   `schema_version`, `server_timing_ms`, `rate_limit`, `attempts`, `hint`
@@ -994,6 +1004,12 @@ SDK's, which writes such numbers differently. The blocking twin is
   the completed turn to `memory.set_from_messages`; install the `[pipecat]`
   extra.
 
+The recall callbacks and knowledge readers of the LangChain, LlamaIndex, Haystack, DSPy,
+CrewAI, AutoGen, AG2, Microsoft Agent Framework, Google ADK and Pipecat adapters read
+through `agent.automatic_read`; a knowledge reader whose answer left out per-item
+documents the caller may read warns once per process with `loom.LoomPerItemWarning`
+([per-item content in automatic
+reads](../features/integrations/frameworks.md#per-item-content-in-automatic-reads)).
 The LangGraph and Strands adapters import without their framework installed. See
 [Frameworks](../features/integrations/frameworks.md).
 

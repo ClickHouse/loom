@@ -59,6 +59,7 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.errors import LoomError
 from loom.integrations._session_protection import _CallbackProtection
+from loom.memory import recall_body, search_result
 from loom.session_protection import AutomaticCaptureSuppressed, require_automatic_allowed
 from loom.sync import SyncAgent
 
@@ -74,7 +75,9 @@ class LoomMemoryService:
     """Pipecat recall and capture processors over a Loom ``Agent``.
 
     ``recall_processor`` runs ``memory.search`` with the turn's latest user
-    text and inserts the matches into the context; ``capture_processor`` sends
+    text, as a read the client makes on its own (``Agent.automatic_read``: per-item
+    rows come back as the client's ``automatic_per_item`` says, ``loom.per_item``),
+    and inserts the matches into the context; ``capture_processor`` sends
     the user and assistant text of the completed turn to
     ``memory.set_from_messages``. The mapping is in
     ``docs/features/integrations/frameworks.md`` (Pipecat). The processors are
@@ -140,16 +143,10 @@ class LoomMemoryService:
                 if user_message is self._last_user_message:
                     return
                 query = _message_text(user_message)
-                result = await self._agent.memory.search(
-                    query,
-                    top_k=self._top_k,
-                    user_id=self._user_id,
-                    # Read the namespace this service writes to, whatever the deployment's default.
-                    namespace_scope="this",
-                    # Pinned: the stored clip with no ranking terms, whatever the namespace's
-                    # search defaults, and from a server a release behind too.
-                    bodies="full",
-                    explain=False,
+                # Read the namespace this service writes to, whatever the deployment's default.
+                body = recall_body(query, top_k=self._top_k, namespace_scope="this")
+                result = search_result(
+                    await self._agent.automatic_read("memory.search", body, user_id=self._user_id)
                 )
                 self._last_user_message = user_message
                 hits = list(result)

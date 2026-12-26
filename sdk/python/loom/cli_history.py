@@ -67,7 +67,11 @@ next page, which is sent with the same times and filters. `--all` follows the cu
 the end: every page reads the record time of the first, and each is printed as it
 arrives, so a page the server refuses leaves those before it printed and the cursor to
 resume from.
-`--json` prints each page's answer on one line.
+`--json` prints each page's answer on one line. Keys drawn from documents read through
+their own access lists are listed only when you wrote them; when the list left out
+others you may read, a line before the coverage sentence counts them (each page counts
+those of its own window, and `--all` adds the pages' counts up), and
+`--include-per-item` lists them too.
 
 `loom history list --records SCHEMA` lists the typed records the schema held at
 `--known-as-of`, or with `--as-of` the record that applied then for each key, with
@@ -205,8 +209,8 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-from loom import cli_history_restore, cli_history_served
-from loom.cli_curator import _line, _session, _session_options
+from loom import cli_history_restore, cli_history_served, per_item
+from loom.cli_curator import _line, _plural, _session, _session_options
 from loom.cli_output import notes, print_note_lines, print_notes
 from loom.cli_runs import status_text
 from loom.cli_skill import _text
@@ -276,6 +280,48 @@ def add_parser(sub: Any) -> None:
         "--version", type=int, metavar="STAMP", help="the revision with this version stamp"
     )
     _shared_options(get)
+    _add_list(actions)
+    changes = actions.add_parser(
+        "changes",
+        help="the keys that changed between two record times, without their text",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    changes.add_argument("--namespace", required=True, help="the namespace to read")
+    changes.add_argument("--since", metavar="TIME", help="record time the window opens after")
+    changes.add_argument("--until", metavar="TIME", help="record time it closes at (default: now)")
+    changes.add_argument("--agent", help="only this agent's keys (default: every agent's)")
+    changes.add_argument("--user-id", help="only this user's keys (default: every user's)")
+    changes.add_argument("--session-id", help="only this session's keys (default: every one's)")
+    changes.add_argument(
+        "--kind",
+        action="append",
+        default=[],
+        choices=CHANGE_KINDS,
+        help="only changes of this kind (repeatable); the counts are not narrowed",
+    )
+    changes.add_argument("--limit", type=int, default=500, help="changes a page (default: 500)")
+    changes.add_argument("--cursor", help="the next-page cursor a previous page printed")
+    changes.add_argument("--all", action="store_true", help="follow the cursor to the last page")
+    changes.add_argument("--json", action="store_true", help="print each page's answer")
+    changes.add_argument(
+        "--fail-incomplete",
+        action="store_true",
+        help="exit 3 when the last page is not complete, or a page names a gap other than cut",
+    )
+    _session_options(changes)
+    _add_search(actions)
+    _add_versions(actions)
+    _add_coverage(actions)
+    _add_document(actions)
+    _add_amend(actions)
+    _add_run(actions)
+    cli_history_restore.add_restore(actions)
+    cli_history_served.add_parsers(actions)
+
+
+def _add_list(actions: Any) -> None:
+    """The `list` command: the keys a namespace held at another time."""
     listed = actions.add_parser(
         "list",
         help="the keys a namespace held at a record time or about a world time",
@@ -318,44 +364,13 @@ def add_parser(sub: Any) -> None:
     listed.add_argument("--limit", type=int, default=100, help="keys a page (default: 100)")
     listed.add_argument("--cursor", help="the next-page cursor a previous page printed")
     listed.add_argument("--all", action="store_true", help="follow the cursor to the last page")
-    _shared_options(listed)
-    changes = actions.add_parser(
-        "changes",
-        help="the keys that changed between two record times, without their text",
-        description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    changes.add_argument("--namespace", required=True, help="the namespace to read")
-    changes.add_argument("--since", metavar="TIME", help="record time the window opens after")
-    changes.add_argument("--until", metavar="TIME", help="record time it closes at (default: now)")
-    changes.add_argument("--agent", help="only this agent's keys (default: every agent's)")
-    changes.add_argument("--user-id", help="only this user's keys (default: every user's)")
-    changes.add_argument("--session-id", help="only this session's keys (default: every one's)")
-    changes.add_argument(
-        "--kind",
-        action="append",
-        default=[],
-        choices=CHANGE_KINDS,
-        help="only changes of this kind (repeatable); the counts are not narrowed",
-    )
-    changes.add_argument("--limit", type=int, default=500, help="changes a page (default: 500)")
-    changes.add_argument("--cursor", help="the next-page cursor a previous page printed")
-    changes.add_argument("--all", action="store_true", help="follow the cursor to the last page")
-    changes.add_argument("--json", action="store_true", help="print each page's answer")
-    changes.add_argument(
-        "--fail-incomplete",
+    listed.add_argument(
+        "--include-per-item",
         action="store_true",
-        help="exit 3 when the last page is not complete, or a page names a gap other than cut",
+        help="also list the keys drawn from documents read through their own access "
+        "lists that you may read but did not write",
     )
-    _session_options(changes)
-    _add_search(actions)
-    _add_versions(actions)
-    _add_coverage(actions)
-    _add_document(actions)
-    _add_amend(actions)
-    _add_run(actions)
-    cli_history_restore.add_restore(actions)
-    cli_history_served.add_parsers(actions)
+    _shared_options(listed)
 
 
 def _add_search(actions: Any) -> None:
@@ -658,9 +673,22 @@ def list_request(args: argparse.Namespace, cursor: str | None) -> dict[str, Any]
         body["tags"] = list(args.tag)
     if args.stated_only:
         body["stated_dates_only"] = True
+    if args.include_per_item:
+        body[per_item.FIELD] = True
     if cursor:
         body["cursor"] = cursor
     return body
+
+
+def left_out_line(count: int) -> str:
+    """The line that counts the keys a list left out because it was not sent
+    `--include-per-item`, or '' when it left out none."""
+    if not count:
+        return ""
+    return (
+        f"left out: {_plural(count, 'key')} you may read, drawn from documents read through "
+        "their own access lists (listed with --include-per-item)"
+    )
 
 
 def render_entry(entry: Mapping[str, Any]) -> str:
@@ -680,15 +708,18 @@ def render_entry(entry: Mapping[str, Any]) -> str:
     return "  ".join((*(_line(part) for part in parts), text))
 
 
-async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, str, list[str]]:
+async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, str, list[str], int]:
     """Prints the page asked for, or with `--all` every page to the last, each as it
     arrives: its entries and its gaps, or with `--json` its answer on one line. Returns
     whether any page was incomplete, the coverage sentence to end on (that of the last
-    page that is not complete, else of the last page) and the notes of the pages printed
-    as text. Nothing else is kept of a page once it is printed, and a page that fails
-    leaves the cursor it was asked with, then the notes of the pages before it."""
+    page that is not complete, else of the last page), the notes of the pages printed
+    as text and how many keys the pages left out that `--include-per-item` would list:
+    the sum of the pages' counts, each of which counts the keys of its own window.
+    Nothing else is kept of a page once it is printed, and a page that fails leaves the
+    cursor it was asked with, then the notes of the pages before it."""
     incomplete, sentence = False, ""
     said: list[str] = []
+    left_out = 0
     cursor = args.cursor
     async with _session(args, base_url) as agent:
         while True:
@@ -712,12 +743,13 @@ async def _list(args: argparse.Namespace, base_url: str | None) -> tuple[bool, s
                 if cursor and not more:
                     print(f"more: --cursor {cursor}")
                 said += notes(page)
+            left_out += per_item.left_out(page)
             if not coverage.get("complete"):
                 incomplete, sentence = True, str(coverage.get("summary") or "")
             elif not incomplete:
                 sentence = str(coverage.get("summary") or "")
             if not more:
-                return incomplete, sentence, said
+                return incomplete, sentence, said, left_out
 
 
 def search_request(args: argparse.Namespace) -> tuple[str, dict[str, Any]]:
@@ -1116,10 +1148,12 @@ def run_list(args: argparse.Namespace, base_url: str | None) -> int:
         )
         return 2
     try:
-        incomplete, sentence, said = asyncio.run(_list(args, base_url))
+        incomplete, sentence, said, left_out = asyncio.run(_list(args, base_url))
     except PastTimeNotAnswered:
         return _not_answered("list", args.fail_incomplete)
     if not args.json:
+        if line := left_out_line(left_out):
+            print(line)
         print(_line(sentence))
         print_note_lines(said)
     return 3 if args.fail_incomplete and incomplete else 0

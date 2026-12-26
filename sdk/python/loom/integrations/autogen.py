@@ -46,6 +46,7 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.integrations._outside import awrite_from_outside
 from loom.integrations._session_protection import _CallbackProtection
+from loom.memory import MemorySearchResult, recall_body, search_result
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
 
@@ -71,7 +72,9 @@ class LoomMemory(Memory):
     Constructor and callback contributors remain bound across client rebinding.
     Context assembly is automatic; direct ``query`` and ``add`` stay explicit
     unless their caller owns automatic work. Native user and session ids do not
-    select protection.
+    select protection. ``update_context`` sends its search as a read the client
+    makes on its own (``Agent.automatic_read``), and so does a direct ``query`` whose
+    caller owns automatic work; any other ``query`` is sent as the caller's own read.
     """
 
     def __init__(
@@ -120,55 +123,31 @@ class LoomMemory(Memory):
         cancellation_token: CancellationToken | None = None,
         **kwargs: Any,
     ) -> MemoryQueryResult:
-        scope = self._protection.automatic if automatic_roots() else self._protection.observing
+        """The memories that match ``query``: a read its caller asked for, sent as a
+        plain ``call``, unless the caller owns automatic work, which makes it the
+        client's own read, as ``update_context``'s search is."""
+        automatic = bool(automatic_roots())
+        scope = self._protection.automatic if automatic else self._protection.observing
         with scope(self._agent.transport.session_protection):
             text = query if isinstance(query, str) else _text(query)
+            if automatic:
+                return await self._automatic_query(text, kwargs.get("top_k"))
             if not text.strip():
                 return MemoryQueryResult(results=[])
-            top_k = min(
-                max(int(kwargs.get("top_k", self._top_k)), 1), 500
-            )  # memory.search's bounds
-            result = await self._agent.memory.search(
-                text,
-                top_k=top_k,
-                tags=self._tags or None,
-                user_id=self._user_id,
-                # Read the namespace this memory writes to, whatever the deployment's default.
-                namespace_scope="this",
-                # Pinned: the stored clip with no ranking terms, whatever the namespace's
-                # search defaults, and from a server a release behind too.
-                bodies="full",
-                explain=False,
+            top_k = self._window(kwargs.get("top_k"))
+            answer = await self._agent.call(
+                "memory.search", self._body(text, top_k), user_id=self._user_id
             )
-            hits = list(result)
-            if self._honour_abstain:
-                if result.abstain:
-                    return MemoryQueryResult(results=[])
-                # A response that does not abstain can still carry rows below the floor.
-                hits = [hit for hit in hits if not hit.below_threshold]
-            return MemoryQueryResult(
-                results=[
-                    MemoryContent(
-                        content=hit.content_excerpt,
-                        mime_type=MemoryMimeType.TEXT,
-                        metadata={
-                            "memory_key": hit.memory_key,
-                            "memory_type": hit.memory_type,
-                            "similarity": hit.similarity,
-                            "source": hit.source,
-                            **({"valid_at": hit.valid_at} if hit.valid_at else {}),
-                        },
-                    )
-                    # Derived rows may come back above the top_k slice: cut after filtering.
-                    for hit in hits[:top_k]
-                ]
-            )
+            return self._results(search_result(answer), top_k)
 
     async def update_context(self, model_context: ChatCompletionContext) -> UpdateContextResult:
+        """Add the memories that match the latest user message as a system message,
+        read as the client's own read (``Agent.automatic_read``): per-item rows come
+        back as the client's ``automatic_per_item`` says (``loom.per_item``)."""
         with self._protection.automatic(self._agent.transport.session_protection):
             messages = await model_context.get_messages()
             latest = next((m for m in reversed(messages) if isinstance(m, UserMessage)), None)
-            memories = await self.query(_user_text(latest) if latest else "")
+            memories = await self._automatic_query(_user_text(latest) if latest else "")
             if memories.results:
                 # query returns text; MemoryContent.content is typed to allow bytes too.
                 lines = "\n".join(
@@ -178,6 +157,49 @@ class LoomMemory(Memory):
                     SystemMessage(content=f"\nRelevant memory content from Loom:\n{lines}\n")
                 )
             return UpdateContextResult(memories=memories)
+
+    async def _automatic_query(self, text: str, top_k: Any = None) -> MemoryQueryResult:
+        if not text.strip():
+            return MemoryQueryResult(results=[])
+        top_k = self._window(top_k)
+        answer = await self._agent.automatic_read(
+            "memory.search", self._body(text, top_k), user_id=self._user_id
+        )
+        return self._results(search_result(answer), top_k)
+
+    def _window(self, top_k: Any = None) -> int:
+        """``top_k``, or the memory's own when None, within memory.search's bounds."""
+        return min(max(int(self._top_k if top_k is None else top_k), 1), 500)
+
+    def _body(self, text: str, top_k: int) -> dict[str, Any]:
+        """The ``memory.search`` body ``query`` and ``update_context`` send."""
+        # Read the namespace this memory writes to, whatever the deployment's default.
+        return recall_body(text, top_k=top_k, tags=self._tags, namespace_scope="this")
+
+    def _results(self, result: MemorySearchResult, top_k: int) -> MemoryQueryResult:
+        hits = list(result)
+        if self._honour_abstain:
+            if result.abstain:
+                return MemoryQueryResult(results=[])
+            # A response that does not abstain can still carry rows below the floor.
+            hits = [hit for hit in hits if not hit.below_threshold]
+        return MemoryQueryResult(
+            results=[
+                MemoryContent(
+                    content=hit.content_excerpt,
+                    mime_type=MemoryMimeType.TEXT,
+                    metadata={
+                        "memory_key": hit.memory_key,
+                        "memory_type": hit.memory_type,
+                        "similarity": hit.similarity,
+                        "source": hit.source,
+                        **({"valid_at": hit.valid_at} if hit.valid_at else {}),
+                    },
+                )
+                # Derived rows may come back above the top_k slice: cut after filtering.
+                for hit in hits[:top_k]
+            ]
+        )
 
     async def clear(self) -> None:
         raise NotImplementedError(

@@ -188,6 +188,60 @@ governed definition. They count toward `max_result_chars`, and `omitted` counts 
 out. `abstain` judges the team's memories alone, so a private note can come with
 `abstain: true`. When nothing was found, `searched` says where the search looked.
 
+## Per-item content in automatic reads
+
+A per-item document is one Loom serves through its own access list, as each copy of a
+mirrored source; a per-item row is a memory drawn from such a document ([which reads
+serve per-item content](../../architecture/access-lists.md#which-reads-serve-per-item-content)).
+The recall callbacks and knowledge readers of the adapters in the table below read on
+the application's behalf, not at a model's or a person's choice, so they read through
+`Agent.automatic_read` (`agent.automaticRead` in TypeScript): each read sends
+`include_per_item` set to the client's `automatic_per_item` and the header
+`X-Loom-Read: automatic`, with the body the SDK's own search method would send. The
+framework stores and sessions (LangGraph, Strands, OpenAI Agents, Agno and Mastra) read
+without the mark.
+
+| `automatic_per_item` | What the adapters' reads serve                                                                                                                                                                        |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `"own"` (default)    | no per-item document, and only the per-item rows the caller wrote                                                                                                                                     |
+| `False`              | no per-item document or row                                                                                                                                                                           |
+| `True`               | every per-item document and row the caller's per-item check admits, within the collection's `recall_per_item` limit ([per-item limits](../namespaces-and-sharing.md#per-item-limits-of-a-collection)) |
+
+Set it where the client is built: `Agent(..., automatic_per_item=True)` (also
+`SyncAgent`, `Datapack` and `Transport`), `new LoomClient({ automaticPerItem: true })` or
+an `Agent`'s options in TypeScript, and `LoomClient.builder().automaticPerItem(...)` in
+Java. Haystack's `LoomDocumentStore` builds its own clients, so it takes
+`automatic_per_item` itself and keeps it in `to_dict`.
+
+| Adapter                           | Reads it makes on its own                                                                                                                         |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| LangChain and LangChain.js        | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                                                            |
+| LlamaIndex                        | `LoomRetriever` (`knowledge.search`), `LoomMemoryBlock` (`memory.search`)                                                                         |
+| Haystack                          | `LoomRetriever` (`knowledge.search`, and `knowledge.get` of each document it returns)                                                             |
+| DSPy                              | `LoomKnowledgeRetriever` (`knowledge.search`), `LoomMemoryRetriever` (`memory.search`)                                                            |
+| CrewAI                            | `LoomCrewMemory.recall` (`memory.search`)                                                                                                         |
+| AutoGen                           | `LoomMemory.update_context` (`memory.search`); a direct `query` is a deliberate read unless its caller owns automatic work (`family.automatic()`) |
+| AG2                               | `LoomRecallPolicy` (`memory.search`)                                                                                                              |
+| Microsoft Agent Framework         | `LoomContextProvider` before each run (`memory.search`)                                                                                           |
+| Google ADK, Python and TypeScript | `LoomMemoryService.search_memory` (`searchMemory` in TypeScript; `memory.search`, then `knowledge.search`)                                        |
+| Pipecat                           | the recall processor (`memory.search`)                                                                                                            |
+
+A retriever handed to the model as a tool, such as through LangChain's
+`create_retriever_tool` or DSPy's `as_tool()`, keeps the mark: it still reads as the
+client's setting says. A model's own tool calls (`loom_recall` and the other
+[toolset tools](#a-server-toolset-as-the-models-tools)) are deliberate reads and send no
+mark.
+
+When a knowledge reader's answer left out per-item documents the caller may read
+(`applied`'s `include_per_item` entry counts them), the reader warns once per process
+for each reader class, naming the count and `automatic_per_item`. Python issues a
+`loom.LoomPerItemWarning`, a `UserWarning` that names the reader's own line in the SDK:
+a framework calls the reader from no fixed depth below your code, so filter it by
+category (`warnings.filterwarnings("ignore", category=loom.LoomPerItemWarning)`).
+TypeScript emits a process warning of type `LoomPerItemWarning`, or logs one where there
+is no `process`. A caller whose access admits none of the documents left out is counted
+0 and not warned.
+
 ## LangChain
 
 `LoomKnowledgeRetriever` searches the namespace's documents (`knowledge.search`) and
@@ -242,16 +296,16 @@ before relying on the chunk
 The LangChain.js, LlamaIndex and DSPy retrievers and the Python Google ADK memory service
 carry it too.
 
-| Field                                         | Retriever | Default                                   | Effect                                                                               |
-| --------------------------------------------- | --------- | ----------------------------------------- | ------------------------------------------------------------------------------------ |
-| `k`                                           | both      | 4                                         | documents per query                                                                  |
-| `search_tags`                                 | both      | none                                      | only rows carrying at least one of these Loom tags (`tags` is LangChain's own field) |
-| `uri_prefix`                                  | knowledge | none                                      | only documents whose `source_uri` starts with one of these                           |
-| `namespace_scope`                             | knowledge | `this`                                    | `all_mine` adds the caller's other namespaces, up to the server's fan-out cap        |
-| `search_kwargs`                               | knowledge | none                                      | further `knowledge.search` fields, such as `search_mode` or `rerank`                 |
-| `memory_type`                                 | memory    | every searchable type except `reflection` | only memories of this type                                                           |
-| `user_id`, `session_id`, `run_id`, `agent_id` | memory    | none                                      | only that user's, session's, run's or agent's memories                               |
-| `honour_abstain`                              | memory    | `True`                                    | leave out memories below Loom's floor; no documents when Loom abstains               |
+| Field                                         | Retriever | Default                                   | Effect                                                                                 |
+| --------------------------------------------- | --------- | ----------------------------------------- | -------------------------------------------------------------------------------------- |
+| `k`                                           | both      | 4                                         | documents per query                                                                    |
+| `search_tags`                                 | both      | none                                      | only rows carrying at least one of these Loom tags (`tags` is LangChain's own field)   |
+| `uri_prefix`                                  | knowledge | none                                      | only documents whose `source_uri` starts with one of these                             |
+| `namespace_scope`                             | knowledge | `this`                                    | `all_mine` adds the caller's other namespaces, up to the server's fan-out cap          |
+| `search_kwargs`                               | knowledge | none                                      | further `KnowledgeClient.search` arguments, such as `since`, `search_mode` or `rerank` |
+| `memory_type`                                 | memory    | every searchable type except `reflection` | only memories of this type                                                             |
+| `user_id`, `session_id`, `run_id`, `agent_id` | memory    | none                                      | only that user's, session's, run's or agent's memories                                 |
+| `honour_abstain`                              | memory    | `True`                                    | leave out memories below Loom's floor; no documents when Loom abstains                 |
 
 A LangChain agent built with `create_agent` runs on LangGraph: pass `LoomStore` (below)
 as its `store` for long-term memory.
@@ -324,13 +378,13 @@ the chunk has one), `namespace`, `tags` and the [stale signal](#langchain). Of t
 the model; the stale signal is not embedded. A query engine takes the retriever with
 `RetrieverQueryEngine.from_args(LoomRetriever(agent), llm=...)` and the LLM you use.
 
-| `LoomRetriever` argument | Default | Effect                                                                        |
-| ------------------------ | ------- | ----------------------------------------------------------------------------- |
-| `similarity_top_k`       | 4       | nodes per query                                                               |
-| `tags`                   | none    | only chunks carrying any of these Loom tags                                   |
-| `uri_prefix`             | none    | only documents whose `source_uri` starts with one of these                    |
-| `namespace_scope`        | `this`  | `all_mine` adds the caller's other namespaces, up to the server's fan-out cap |
-| `search_kwargs`          | none    | further `knowledge.search` fields, such as `search_mode` or `rerank`          |
+| `LoomRetriever` argument | Default | Effect                                                                                 |
+| ------------------------ | ------- | -------------------------------------------------------------------------------------- |
+| `similarity_top_k`       | 4       | nodes per query                                                                        |
+| `tags`                   | none    | only chunks carrying any of these Loom tags                                            |
+| `uri_prefix`             | none    | only documents whose `source_uri` starts with one of these                             |
+| `namespace_scope`        | `this`  | `all_mine` adds the caller's other namespaces, up to the server's fan-out cap          |
+| `search_kwargs`          | none    | further `KnowledgeClient.search` arguments, such as `since`, `search_mode` or `rerank` |
 
 To let LlamaIndex manage the short-term window, add the block to your native `Memory`
 instance. Configure its chat store explicitly: `Memory.from_defaults()` can open a
@@ -415,8 +469,10 @@ Set `LOOM_BASE_URL` and `LOOM_API_KEY` for the deployment. The token is a Haysta
 `Secret` referencing the environment by default, so `to_dict` and pipeline exports
 carry the variable name. A token supplied with `Secret.from_token` works at runtime
 but Haystack refuses to serialize it. The store accepts `base_url=`, `api_key=`,
-`agent=` (default `haystack`) and `store=` (default `default`). Explicit endpoint URLs
-cannot contain credentials, query strings or fragments.
+`agent=` (default `haystack`), `store=` (default `default`) and
+[`automatic_per_item=`](#per-item-content-in-automatic-reads) (default `"own"`, kept
+in `to_dict`). Explicit endpoint URLs cannot contain credentials, query strings or
+fragments.
 
 Each store maps a document id to a hashed URI under its own `haystack://` prefix and
 marks its rows with a store tag. Native document serialization preserves ids,
@@ -828,12 +884,12 @@ async with Agent(org="acme", namespace="support", session_protection=protection)
     result = await assistant.run(task="Which seat should I book?")
 ```
 
-| AutoGen          | Loom                                                                                                                                                                                                                                                                        |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `add`            | one `memory.set` under `autogen/<first 20 hex of sha256(text)>` of the stripped text; text and JSON content, not bytes or images; `metadata` and `mime_type` are not kept                                                                                                   |
-| `query`          | `memory.search` of the namespace it writes to; with `honour_abstain`, leaves out memories below Loom's floor and returns nothing when Loom abstains; each result's metadata carries `memory_key`, `memory_type`, `similarity`, `source` and `valid_at` when the row has one |
-| `update_context` | once per turn, before the agent's first model call: `query` with the latest user message (its text parts when multimodal), the matches added as one system message                                                                                                          |
-| `clear`          | raises: Loom deletes a memory when its key is named (`memory.delete`) or through [erasure](../memory/retention-and-erasure.md)                                                                                                                                              |
+| AutoGen          | Loom                                                                                                                                                                                                                                                                                                                                                                |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `add`            | one `memory.set` under `autogen/<first 20 hex of sha256(text)>` of the stripped text; text and JSON content, not bytes or images; `metadata` and `mime_type` are not kept                                                                                                                                                                                           |
+| `query`          | `memory.search` of the namespace it writes to; with `honour_abstain`, leaves out memories below Loom's floor and returns nothing when Loom abstains; each result's metadata carries `memory_key`, `memory_type`, `similarity`, `source` and `valid_at` when the row has one; inside `family.automatic()`, an [automatic read](#per-item-content-in-automatic-reads) |
+| `update_context` | once per turn, before the agent's first model call: the search `query` makes, as an [automatic read](#per-item-content-in-automatic-reads), with the latest user message (its text parts when multimodal), the matches added as one system message                                                                                                                  |
+| `clear`          | raises: Loom deletes a memory when its key is named (`memory.delete`) or through [erasure](../memory/retention-and-erasure.md)                                                                                                                                                                                                                                      |
 
 | `LoomMemory` argument | Default   | Effect                                                                                    |
 | --------------------- | --------- | ----------------------------------------------------------------------------------------- |

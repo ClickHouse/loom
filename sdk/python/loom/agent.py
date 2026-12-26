@@ -54,6 +54,13 @@ from loom.live import LiveClient
 from loom.machine import MachineLogin
 from loom.memory import SENTINEL, MemoryClient
 from loom.namespace import NamespaceClient
+from loom.per_item import (
+    AUTOMATIC,
+    DEFAULT_AUTOMATIC_PER_ITEM,
+    FIELD,
+    READ_HEADER,
+    AutomaticPerItem,
+)
 from loom.policy import PolicyClient
 from loom.procedure import ProcedureClient
 from loom.profile import ProfileClient
@@ -124,6 +131,7 @@ class Agent:
         audience: str | None = None,
         membership_cache_s: float = DEFAULT_MEMBERSHIP_CACHE_S,
         require_write_labels: bool = False,
+        automatic_per_item: AutomaticPerItem = DEFAULT_AUTOMATIC_PER_ITEM,
     ) -> None:
         """The options are described in docs/reference/python-sdk.md ("Construction").
         `auto_run` (None reads `LOOM_AUTO_RUN`) is off by default because a
@@ -132,7 +140,9 @@ class Agent:
         on every op body that names none; '' stamps nothing. `audience` (None
         reads `LOOM_AUDIENCE`) names who will read every answer, sent as
         `X-Loom-Audience` on every call; '' names none. `membership_cache_s` (0 to 600)
-        is how long `audience.check_members` keeps an answer."""
+        is how long `audience.check_members` keeps an answer. `automatic_per_item` is
+        what a read this client makes on its own asks of per-item content
+        (`automatic_read`)."""
         # "" leaves org and namespace to the server (python-sdk.md#identity-defaults).
         self.org = org
         self.namespace = namespace
@@ -185,6 +195,7 @@ class Agent:
             key_source=source,
             audience=configured_audience(audience),
             require_write_labels=require_write_labels,
+            automatic_per_item=automatic_per_item,
         )
         #: The consumer label as the transport stamps it ('' = none).
         self.consumer: str = self.transport.consumer
@@ -474,6 +485,44 @@ class Agent:
         return await self.transport.post_with_meta(
             path, payload, key, timeout_s=timeout_s, retry=retry
         )
+
+    async def automatic_read(
+        self,
+        /,
+        op: str,
+        body: Mapping[str, Any] | None = None,
+        *,
+        user_id: str | None = None,
+        session_id: str | None = None,
+        run_id: str | None = None,
+        agent_id: str | None = None,
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """`call` for a read this client makes on its own rather than one a person
+        asked for: a framework's recall callback or retriever. The body carries
+        `include_per_item` set to the client's `automatic_per_item` (a value in `body`
+        is replaced) and the request carries `X-Loom-Read: automatic`, so the server
+        holds the read to what an automatic read may serve. `loom.per_item` says what
+        each setting serves."""
+        path, payload, key = self._prepare_call(
+            op,
+            body,
+            user_id=user_id,
+            session_id=session_id,
+            run_id=run_id,
+            agent_id=agent_id,
+            idempotency_key=None,
+            fields={FIELD: self.transport.automatic_per_item},
+        )
+        self._start_mentor_brief()
+        result = await self.transport.post_with_meta(
+            path,
+            payload,
+            key,
+            timeout_s=timeout_s,
+            extra_headers={READ_HEADER: AUTOMATIC},
+        )
+        return result.data
 
     # ---- what the deployment serves and the token may call --
 

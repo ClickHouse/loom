@@ -76,6 +76,13 @@ import {
 } from "./logging.js";
 import type { TokenProvider } from "./machine.js";
 import { AUDIENCE_HEADER, checkApplied } from "./not-applied.js";
+import {
+  AUTOMATIC_READ,
+  type AutomaticPerItem,
+  asAutomaticPerItem,
+  DEFAULT_AUTOMATIC_PER_ITEM,
+  READ_HEADER,
+} from "./per-item.js";
 import { protectEventStream } from "./protected-stream.js";
 import {
   backoffDelayMs,
@@ -119,6 +126,13 @@ export interface TransportOptions {
    * and sends nothing. `enforced` is kept for the transport's life, `pending` for 30 s.
    */
   requireWriteLabels?: boolean;
+  /**
+   * What a read the client makes on its own asks of per-item content (`Agent.automaticRead`,
+   * `per-item.ts`): `"own"` (the default) serves no per-item document and only the per-item
+   * rows the caller wrote, `false` none, `true` every one the caller's per-item check admits,
+   * within each collection's limit. Another value is refused when the transport is built.
+   */
+  automaticPerItem?: AutomaticPerItem;
   apiKey?: string;
   /** A credential fetched per request (a bot's `MachineLogin`, a `StoredLogin`); not with `apiKey`. */
   tokenProvider?: TokenProvider;
@@ -189,6 +203,9 @@ export interface CallOptions {
    *  (`agent.withAudience` sets it on each call of its block). A content read's answer must
    *  echo it. Blank sends the client's. */
   audience?: string;
+  /** Mark the call as a read the client makes on its own, sent as `X-Loom-Read: automatic`.
+   *  `Agent.automaticRead` sets it with the body's `include_per_item`. */
+  automaticRead?: boolean;
   signal?: AbortSignal;
   /** Per-call retry override; `{ maxAttempts: 1 }` disables retries for this call. */
   retry?: RetryOverride;
@@ -412,6 +429,8 @@ export class Transport {
   readonly sessionProtection: SessionProtection | undefined;
   /** Send an op that stores content only once the server labels every write. */
   readonly requireWriteLabels: boolean;
+  /** What a read the client makes on its own sends as `include_per_item`. */
+  readonly automaticPerItem: AutomaticPerItem;
   /** The server's `write_labels` and until when (the transport's clock) it is kept. */
   #writeLabels: { value: WriteLabels; until: number } | undefined;
   /** Distinct `X-Loom-Hint` texts already logged by this transport. */
@@ -440,6 +459,11 @@ export class Transport {
   constructor(opts: TransportOptions) {
     this.sessionProtection = opts.sessionProtection;
     this.requireWriteLabels = opts.requireWriteLabels === true;
+    const automaticPerItem =
+      opts.automaticPerItem === undefined ? DEFAULT_AUTOMATIC_PER_ITEM : asAutomaticPerItem(opts.automaticPerItem);
+    if (automaticPerItem === undefined)
+      throw classed(new LoomError('Transport: automaticPerItem must be true, false or "own"'), "input", false);
+    this.automaticPerItem = automaticPerItem;
     this.baseUrl = trimTrailingSlashes(opts.baseUrl);
     // Every message, log line and string form of this transport names `baseUrl` as it is.
     checkBaseUrl(this.baseUrl);
@@ -766,13 +790,17 @@ export class Transport {
   }
 
   /**
-   * The headers a call carries beside the transport's own: the run its `runId` names.
-   * `postWithMeta` and the MCP session both use it, so a call is labelled alike over
-   * either transport.
+   * The headers a call carries beside the transport's own: the run its `runId` names, and
+   * the mark of a read the client makes on its own (`automaticRead`), which the server reads
+   * over HTTP alone. `postWithMeta` and the MCP session both use it, so a call is labelled
+   * with its run alike over either transport.
    */
-  callHeaders(opts: Pick<CallOptions, "runId"> = {}): Record<string, string> {
+  callHeaders(opts: Pick<CallOptions, "runId" | "automaticRead"> = {}): Record<string, string> {
+    const headers: Record<string, string> = {};
     const run = runLabel(opts.runId);
-    return run ? { "X-Loom-Run-Id": run } : {};
+    if (run) headers["X-Loom-Run-Id"] = run;
+    if (opts.automaticRead) headers[READ_HEADER] = AUTOMATIC_READ;
+    return headers;
   }
 
   /**

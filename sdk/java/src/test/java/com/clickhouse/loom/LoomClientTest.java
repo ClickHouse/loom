@@ -41,6 +41,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 /** Against a local fake server: what each call sends, what it reads back, and the errors. */
 class LoomClientTest {
   private static final ObjectMapper JSON = new ObjectMapper();
+  private static final String READ_HEADER = "X-Loom-Read";
 
   /** One recorded request. */
   record Seen(String method, String path, Map<String, List<String>> headers, JsonNode body) {
@@ -1061,5 +1062,39 @@ class LoomClientTest {
       assertNull(last().header(RUN_HEADER), "id <" + id + ">");
     }
     assertEquals(ids.size(), seen.size());
+  }
+
+  @Test
+  void anAutomaticReadSendsTheClientsPerItemSettingAndTheMark() {
+    answer(200, "{\"results\":[]}");
+    // The client's setting replaces a value the input names.
+    client(null).automaticRead("memory.search", Map.of("query", "q", "include_per_item", true));
+    assertEquals("automatic", last().header(READ_HEADER));
+    assertEquals("own", last().body().get("include_per_item").asText());
+    assertEquals("*", last().body().get("agent").asText());
+    assertEquals("q", last().body().get("query").asText());
+    Map<AutomaticPerItem, String> wire =
+        Map.of(AutomaticPerItem.NONE, "false", AutomaticPerItem.ADMITTED, "true");
+    wire.forEach(
+        (setting, sent) -> {
+          LoomClient c = onAddress(url()).automaticPerItem(setting).build();
+          // A derived client keeps the setting.
+          c.withRun("run-1").automaticRead("knowledge.search", Map.of("query", "q"));
+          assertEquals(sent, last().body().get("include_per_item").toString(), setting.name());
+          assertEquals("automatic", last().header(READ_HEADER), setting.name());
+        });
+  }
+
+  @Test
+  void aCallThatIsNoAutomaticReadSendsNeitherTheSettingNorTheMark() {
+    answer(200, "{\"results\":[]}");
+    LoomClient c = onAddress(url()).automaticPerItem(AutomaticPerItem.ADMITTED).build();
+    c.call("memory.search", Map.of("query", "q"));
+    assertNull(last().header(READ_HEADER));
+    assertTrue(last().body().path("include_per_item").isMissingNode());
+    c.search("q", 5);
+    assertNull(last().header(READ_HEADER));
+    assertTrue(last().body().path("include_per_item").isMissingNode());
+    assertThrows(NullPointerException.class, () -> onAddress(url()).automaticPerItem(null));
   }
 }

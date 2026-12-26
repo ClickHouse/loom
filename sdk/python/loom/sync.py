@@ -36,6 +36,7 @@ from loom.agent import Agent
 from loom.audience import DEFAULT_MEMBERSHIP_CACHE_S, AudienceCoverage, AudienceScope
 from loom.credentials import StoredLogin
 from loom.machine import MachineLogin
+from loom.per_item import DEFAULT_AUTOMATIC_PER_ITEM, AutomaticPerItem
 from loom.retry import RetryPolicy
 from loom.run import _ACTIVE_RUN, RunClient, RunScope
 from loom.session_protection import SessionProtection
@@ -292,6 +293,7 @@ class SyncAgent:
         audience: str | None = None,
         membership_cache_s: float = DEFAULT_MEMBERSHIP_CACHE_S,
         require_write_labels: bool = False,
+        automatic_per_item: AutomaticPerItem = DEFAULT_AUTOMATIC_PER_ITEM,
     ) -> None:
         self._closed = False
         self._close_lock = threading.Lock()
@@ -327,6 +329,7 @@ class SyncAgent:
                     audience=audience,
                     membership_cache_s=membership_cache_s,
                     require_write_labels=require_write_labels,
+                    automatic_per_item=automatic_per_item,
                 )
 
             self._agent: Agent = self._submit(_build()).result(_CLOSE_TIMEOUT_S)
@@ -402,6 +405,7 @@ class SyncAgent:
     # Agent's own signatures and docstrings, blocking.
     call = _blocking(Agent.call)
     call_with_meta = _blocking(Agent.call_with_meta)
+    automatic_read = _blocking(Agent.automatic_read)
     mentor = _blocking(Agent.mentor)
     guide = _blocking(Agent.guide)
     probe = _blocking(Agent.probe)

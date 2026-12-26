@@ -848,24 +848,11 @@ _SEARCH_FALSY_IS_A_VALUE = frozenset(
 
 
 def _search_payload(
-    *,
-    org: str,
-    namespace: str,
-    query: str,
-    scope: str,
-    top_k: int,
-    search_mode: str,
-    alpha: float,
-    auto_touch: bool,
-    agent_id: str | None = None,
-    tag_boost: float = 0.3,
-    category_boost: float = 0.3,
-    **knobs: Any,
+    *, org: str, namespace: str, agent_id: str | None = None, **fields: Any
 ) -> dict[str, Any]:
-    """The `/v1/memory.search` body for `MemoryClient.search`: the wire
-    defaults always, each optional knob only when set (None is unset), so the
-    server's own default governs any unset field. Knobs ride in the order given."""
-    payload: dict[str, Any] = {
+    """The `/v1/memory.search` body for `MemoryClient.search`: the identity, then
+    `_search_fields(**fields)`."""
+    return {
         "org": org,
         "namespace": namespace,
         # Membership is the read boundary: omitting agent_id reads across
@@ -873,6 +860,47 @@ def _search_payload(
         # an explicit agent_id only to narrow to that one author's rows.
         # (Writes still bind the constructor agent — authorship.)
         "agent": agent_id or "*",
+        **_search_fields(**fields),
+    }
+
+
+def recall_body(query: str, *, top_k: int, auto_touch: bool = True, **knobs: Any) -> dict[str, Any]:
+    """The `memory.search` body of a framework adapter's recall, sent through
+    `Agent.automatic_read`, which fills in the identity: what `MemoryClient.search(query,
+    top_k=top_k, auto_touch=auto_touch, **knobs)` sends, its wire defaults included, so
+    neither a namespace's retrieval defaults nor the server's choice of mode changes the
+    recall. It also asks for the stored clip with no ranking terms (`bodies="full"`,
+    `explain=False`), whatever the namespace's search defaults, and from a server a release
+    behind too."""
+    return _search_fields(
+        query=query,
+        scope="private",
+        top_k=top_k,
+        search_mode="rrf",
+        alpha=0.5,
+        auto_touch=auto_touch,
+        bodies="full",
+        explain=False,
+        **knobs,
+    )
+
+
+def _search_fields(
+    *,
+    query: str,
+    scope: str,
+    top_k: int,
+    search_mode: str,
+    alpha: float,
+    auto_touch: bool,
+    tag_boost: float = 0.3,
+    category_boost: float = 0.3,
+    **knobs: Any,
+) -> dict[str, Any]:
+    """The `memory.search` fields past the identity: the wire defaults always, each
+    optional knob only when set (None is unset), so the server's own default governs
+    any unset field. Knobs ride in the order given."""
+    payload: dict[str, Any] = {
         "query": query,
         "scope": scope,
         "top_k": top_k,
@@ -997,7 +1025,9 @@ def _parse_search_hit(r: dict[str, Any]) -> MemorySearchHit:
     )
 
 
-def _search_result(result: dict[str, Any]) -> MemorySearchResult:
+def search_result(result: dict[str, Any]) -> MemorySearchResult:
+    """The `MemorySearchResult` of a `memory.search` answer, as `MemoryClient.search`
+    returns it and a framework adapter's recall reads it."""
     return MemorySearchResult(
         [_parse_search_hit(r) for r in result.get("results", [])],
         taken_up_results=tuple(
@@ -3296,7 +3326,7 @@ class MemoryClient:
         # loom.ops.MemorySearchInput for the names.
         payload.update(extra)
         result = await self._agent.transport.post("/v1/memory.search", payload)
-        return _search_result(result)
+        return search_result(result)
 
     async def read_traces(
         self,

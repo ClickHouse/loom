@@ -22,9 +22,10 @@ except ImportError:
         "loom.integrations.haystack needs haystack-ai: pip install 'clickhouse-loom[haystack]'"
     ) from None
 
-from loom import SyncAgent
+from loom import SyncAgent, per_item
 from loom.errors import LoomError
 from loom.integrations._session_protection import _CallbackProtection
+from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
 
 
@@ -55,6 +56,8 @@ class LoomDocumentStore:
     later callbacks. An existing automatic scope guards each request; explicit
     store calls retain response observation without becoming automatic. Protection
     state stays with the application and is not serialized with the connection.
+    ``automatic_per_item`` is the clients' setting of the same name, which
+    ``LoomRetriever``'s reads send (``loom.per_item``); it is serialized.
     """
 
     def __init__(
@@ -66,9 +69,13 @@ class LoomDocumentStore:
         base_url: str | None = None,
         api_key: Secret | None = None,
         store: str = "default",
+        automatic_per_item: per_item.AutomaticPerItem = per_item.DEFAULT_AUTOMATIC_PER_ITEM,
     ) -> None:
         if not org or not namespace or not agent or not store:
             raise ValueError("org, namespace, agent and store must not be empty")
+        setting = per_item.as_setting(automatic_per_item)
+        if setting is None:
+            raise ValueError("automatic_per_item must be True, False or 'own'")
         if base_url is not None:
             url = urlsplit(base_url)
             if (
@@ -88,6 +95,7 @@ class LoomDocumentStore:
         self.base_url = base_url
         self.api_key = api_key or Secret.from_env_var("LOOM_API_KEY")
         self.store = store
+        self.automatic_per_item: per_item.AutomaticPerItem = setting
         self._prefix = "haystack://" + _digest(store) + "/"
         self._tag = "haystack:" + _digest(store)
         self._protection = _CallbackProtection(None)
@@ -103,11 +111,17 @@ class LoomDocumentStore:
             base_url=self.base_url,
             api_key=token,
             consumer="haystack",
+            automatic_per_item=self.automatic_per_item,
         )
 
     def _call(self, op: str, **fields: Any) -> dict[str, Any]:
         with _callback_scope(self._protection), self._client() as client:
             return client.call(op, fields)
+
+    def _read(self, op: str, **fields: Any) -> dict[str, Any]:
+        """`op` as a read the client makes on its own (`Agent.automatic_read`)."""
+        with _callback_scope(self._protection), self._client() as client:
+            return client.automatic_read(op, fields)
 
     def _download(self, source_uri: str) -> bytes:
         with _callback_scope(self._protection), self._client() as client:
@@ -118,7 +132,10 @@ class LoomDocumentStore:
         return self._prefix + _digest(document_id)
 
     def _get(self, source_uri: str) -> Document | None:
-        result = self._call("knowledge.get", source_uri=source_uri)
+        return self._document(source_uri, self._call("knowledge.get", source_uri=source_uri))
+
+    def _document(self, source_uri: str, result: dict[str, Any]) -> Document | None:
+        """The stored document a `knowledge.get` answer of `source_uri` found."""
         if not result.get("found"):
             return None
         if (result.get("metadata") or {}).get("haystack_document") != 1:
@@ -200,6 +217,7 @@ class LoomDocumentStore:
             base_url=self.base_url,
             api_key=self.api_key.to_dict(),
             store=self.store,
+            automatic_per_item=self.automatic_per_item,
         )
         return result
 
@@ -222,6 +240,12 @@ class LoomRetriever:
     download. In the application's automatic scope, protection stops later
     requests and withholds an incomplete result. Explicit retrieval keeps its
     response observers without changing ownership.
+
+    The search and each get are reads the client makes on its own
+    (``Agent.automatic_read``), also when a pipeline hands the retriever to an agent
+    as a tool: per-item documents come back as the store's ``automatic_per_item``
+    says, and a search that left out some the caller may read warns once per process
+    (``loom.LoomPerItemWarning``).
     """
 
     def __init__(
@@ -243,7 +267,7 @@ class LoomRetriever:
             raise ValueError("top_k must be from 1 to 100")
         store = self.document_store
         with _callback_scope(store._protection), _callback_scope(self._protection):
-            hits = store._call(
+            hits = store._read(
                 "knowledge.search",
                 query=query,
                 tags=[store._tag],
@@ -252,12 +276,13 @@ class LoomRetriever:
                 search_mode=self.search_mode,
                 top_k=100,
             )
+            warn_left_out(self, hits)
             found: dict[str, Document] = {}
             for hit in hits.get("results", []):
                 uri = hit["source_uri"]
                 if uri in found or not uri.startswith(store._prefix):
                     continue
-                document = store._get(uri)
+                document = store._document(uri, store._read("knowledge.get", source_uri=uri))
                 if document is not None:
                     found[uri] = replace(document, score=hit.get("score", hit.get("similarity")))
                     if len(found) == limit:

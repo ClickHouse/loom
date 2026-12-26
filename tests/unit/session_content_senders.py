@@ -28,6 +28,8 @@ _SEND = frozenset(
         "httpFetch",
         "fetch",
         "post_op",
+        "automatic_read",
+        "automaticRead",
     }
 )
 # A send whose op name is not its first argument: the position of that argument.

@@ -6,7 +6,11 @@
 ``dspy.retrievers.Embeddings``: a program calls it in ``forward`` and gets a
 ``dspy.Prediction`` whose ``passages`` are the texts, with ``sources``, ``scores``
 and ``metadata`` alongside so the program can cite what it used. ``as_tool()``
-hands the same search to ``dspy.ReAct``.
+hands the same search to ``dspy.ReAct``. Every search is a read the client makes
+on its own (``Agent.automatic_read``), also through the tool: per-item content comes
+back as the client's ``automatic_per_item`` says (``loom.per_item``), and a
+knowledge search that left out per-item documents the caller may read warns once
+per process (``loom.LoomPerItemWarning``).
 
 Usage::
 
@@ -44,6 +48,9 @@ except ImportError as e:  # the framework is an optional extra
 
 from loom.integrations._session_protection import _CallbackProtection
 from loom.integrations._stale_signal import stale_signal
+from loom.knowledge import search_body, search_hits
+from loom.memory import recall_body, search_result
+from loom.per_item import warn_left_out
 from loom.session_protection import automatic_roots
 from loom.sync import SyncAgent
 
@@ -55,7 +62,7 @@ def _check_k(k: object) -> int:
 
 
 class _LoomRetriever(ABC):
-    client_name: ClassVar[str]  # the agent's client the search runs on
+    op: ClassVar[str]  # the search the retriever posts
     tool_name: ClassVar[str]
     tool_desc: ClassVar[str]
 
@@ -74,14 +81,20 @@ class _LoomRetriever(ABC):
         return self._protection.observing(self._bound())
 
     @abstractmethod
-    def _call_kwargs(self, k: int) -> dict[str, Any]: ...
+    def _body(self, query: str, k: int) -> dict[str, Any]: ...
+
+    def _identity(self) -> dict[str, Any]:
+        """The identity the search is sent under, beside the agent's own."""
+        return {}
 
     @abstractmethod
-    def _rows(self, result: Any, k: int) -> list[tuple[str, str, float, dict[str, Any]]]:
-        """(passage, source, score, metadata) per hit, best first."""
+    def _rows(
+        self, sent: dict[str, Any], answer: dict[str, Any], k: int
+    ) -> list[tuple[str, str, float, dict[str, Any]]]:
+        """(passage, source, score, metadata) per hit of the answer to `sent`, best first."""
 
-    def _prediction(self, result: Any, k: int) -> dspy.Prediction:
-        rows = self._rows(result, k)
+    def _prediction(self, sent: dict[str, Any], answer: dict[str, Any], k: int) -> dspy.Prediction:
+        rows = self._rows(sent, answer, k)
         return dspy.Prediction(
             passages=[row[0] for row in rows],
             sources=[row[1] for row in rows],
@@ -90,8 +103,9 @@ class _LoomRetriever(ABC):
         )
 
     def _sync_search(self, query: str, k: int) -> dspy.Prediction:
-        client = getattr(self.agent, self.client_name)
-        return self._prediction(client.search(query, **self._call_kwargs(k)), k)
+        body = self._body(query, k)
+        answer = self.agent.automatic_read(self.op, body, **self._identity())
+        return self._prediction(body, answer, k)
 
     def __call__(self, query: str, k: int | None = None) -> dspy.Prediction:
         """Search Loom; ``k`` overrides the retriever's own for this call."""
@@ -112,13 +126,16 @@ class _LoomRetriever(ABC):
             if isinstance(self.agent, SyncAgent):
                 # A SyncAgent blocks; its own loop thread serves the call.
                 return await asyncio.to_thread(self._sync_search, query, n)
-            client = getattr(self.agent, self.client_name)
-            return self._prediction(await client.search(query, **self._call_kwargs(n)), n)
+            body = self._body(query, n)
+            answer = await self.agent.automatic_read(self.op, body, **self._identity())
+            return self._prediction(body, answer, n)
 
     def as_tool(self, name: str | None = None) -> dspy.Tool:
         """The search as a ``dspy.Tool`` for ``dspy.ReAct``: it returns one
         ``[source] passage`` line per hit, so the model sees where each came from.
-        Sync with a ``SyncAgent``, async (``acall``) with an ``Agent``."""
+        Sync with a ``SyncAgent``, async (``acall``) with an ``Agent``. The tool's
+        search is still a read the client makes on its own, as every search of the
+        retriever is."""
 
         def lines(found: dspy.Prediction) -> list[str]:
             return [f"[{s}] {p}" for p, s in zip(found.passages, found.sources, strict=True)]
@@ -145,10 +162,12 @@ class LoomKnowledgeRetriever(_LoomRetriever):
     A passage is the chunk text; its source is ``<namespace>/<source_uri>#<chunk_idx>``,
     its score the similarity, and its metadata carries ``source_uri``, ``chunk_idx``,
     ``similarity``, ``section``, ``namespace``, ``tags`` and, when the hit carries them,
-    ``code_state``, ``stale_note`` and ``use_guidance``.
+    ``code_state``, ``stale_note`` and ``use_guidance``. ``search_kwargs`` are further
+    keyword arguments of ``KnowledgeClient.search``; ``fields`` and a ``format`` other than
+    ``objects`` raise ValueError before a search is sent.
     """
 
-    client_name = "knowledge"
+    op = "knowledge.search"
     tool_name = "loom_search_documents"
     tool_desc = (
         "Search the team's documents in Loom. Returns matching passages, "
@@ -172,7 +191,7 @@ class LoomKnowledgeRetriever(_LoomRetriever):
         self.namespace_scope = namespace_scope
         self.search_kwargs = dict(search_kwargs or {})
 
-    def _call_kwargs(self, k: int) -> dict[str, Any]:
+    def _body(self, query: str, k: int) -> dict[str, Any]:
         kwargs: dict[str, Any] = {**self.search_kwargs, "top_k": k}
         if self.search_tags:
             kwargs["tags"] = list(self.search_tags)
@@ -180,11 +199,14 @@ class LoomKnowledgeRetriever(_LoomRetriever):
             kwargs["uri_prefix"] = list(self.uri_prefix)
         # Always sent: the server's own default is `all_mine`.
         kwargs["namespace_scope"] = self.namespace_scope
-        return kwargs
+        return search_body(query, **kwargs)
 
-    def _rows(self, result: Any, k: int) -> list[tuple[str, str, float, dict[str, Any]]]:
+    def _rows(
+        self, sent: dict[str, Any], answer: dict[str, Any], k: int
+    ) -> list[tuple[str, str, float, dict[str, Any]]]:
+        warn_left_out(self, answer)
         rows = []
-        for hit in list(result)[:k]:
+        for hit in search_hits(sent, answer)[:k]:
             # A hit names its namespace only on a fan-out; otherwise it is the agent's.
             namespace = hit.namespace or self.agent.namespace
             score = round(float(hit.similarity), 4)
@@ -213,7 +235,7 @@ class LoomMemoryRetriever(_LoomRetriever):
     ``honour_abstain`` is false.
     """
 
-    client_name = "memory"
+    op = "memory.search"
     tool_name = "loom_search_memories"
     tool_desc = (
         "Search what Loom remembers (facts, preferences, past decisions). Returns "
@@ -241,18 +263,23 @@ class LoomMemoryRetriever(_LoomRetriever):
         self.agent_id = agent_id
         self.honour_abstain = honour_abstain
 
-    def _call_kwargs(self, k: int) -> dict[str, Any]:
-        # Pinned: the stored clip with no ranking terms, whatever the namespace's
-        # search defaults, and from a server a release behind too.
-        kwargs: dict[str, Any] = {"top_k": k, "bodies": "full", "explain": False}
-        if self.search_tags:
-            kwargs["tags"] = list(self.search_tags)
-        for field in ("memory_type", "user_id", "session_id", "run_id", "agent_id"):
-            if getattr(self, field):
-                kwargs[field] = getattr(self, field)
-        return kwargs
+    def _body(self, query: str, k: int) -> dict[str, Any]:
+        return recall_body(
+            query, top_k=k, tags=self.search_tags, memory_type=self.memory_type or None
+        )
 
-    def _rows(self, result: Any, k: int) -> list[tuple[str, str, float, dict[str, Any]]]:
+    def _identity(self) -> dict[str, Any]:
+        return {
+            "user_id": self.user_id,
+            "session_id": self.session_id,
+            "run_id": self.run_id,
+            "agent_id": self.agent_id,
+        }
+
+    def _rows(
+        self, sent: dict[str, Any], answer: dict[str, Any], k: int
+    ) -> list[tuple[str, str, float, dict[str, Any]]]:
+        result = search_result(answer)
         hits = list(result)
         if self.honour_abstain:
             if result.abstain:

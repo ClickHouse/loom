@@ -78,6 +78,16 @@ digits and underscores. Any other name is refused with an `IllegalArgumentExcept
 nothing is sent; the message repeats the name only when it is 1 to 64 characters of
 printable ASCII.
 
+`automaticRead(op, input)` is `call` for a read the client makes on its own rather than
+one a person asked for, such as a recall before each turn: the body carries
+`include_per_item` set to the client's `Builder.automaticPerItem` and the request
+`X-Loom-Read: automatic`. `AutomaticPerItem.OWN`, the default, serves no document read
+through its own access list and only the per-item rows the caller wrote; `NONE` serves
+none; `ADMITTED` serves every one the caller's per-item check admits, within each
+collection's `recall_per_item` limit
+([which reads serve per-item
+content](../../docs/architecture/access-lists.md#which-reads-serve-per-item-content)).
+
 Each method has an overload taking a `Map` of the op's other input fields (`tags`,
 `memory_type`, `user_id`, `session_id`, …), named as the operations reference
 ([memory](../../docs/reference/operations/memory.md),

@@ -139,6 +139,8 @@ public final class LoomClient {
   private final boolean declareProtection;
   /** Marks every call as one the application sends on its own. */
   private final boolean automatic;
+  /** What {@link #automaticRead} sends as {@code include_per_item}. */
+  private final AutomaticPerItem automaticPerItem;
 
   private LoomClient(LoomClient parent, String runLabel, boolean automatic) {
     this.baseUrl = parent.baseUrl;
@@ -152,6 +154,7 @@ public final class LoomClient {
     this.protection = parent.protection;
     this.declareProtection = parent.declareProtection;
     this.automatic = automatic;
+    this.automaticPerItem = parent.automaticPerItem;
   }
 
   private LoomClient(Builder b) {
@@ -173,6 +176,7 @@ public final class LoomClient {
     this.protection = b.protectionStore != null ? new SessionProtection(b.protectionStore) : null;
     this.declareProtection = b.declareProtection && this.protection != null;
     this.automatic = false;
+    this.automaticPerItem = b.automaticPerItem;
   }
 
   @Override
@@ -354,6 +358,22 @@ public final class LoomClient {
   }
 
   /**
+   * {@link #call} for a read the client makes on its own rather than one a person asked for: a
+   * framework's recall callback or retriever. The body carries {@code include_per_item} set to
+   * the client's {@link Builder#automaticPerItem} (a value in {@code input} is replaced) and the
+   * request carries {@code X-Loom-Read: automatic}, so the server holds the read to what an
+   * automatic read may serve.
+   *
+   * @throws IllegalArgumentException when {@code op} is no op name, as {@link #call} says
+   */
+  public JsonNode automaticRead(String op, Map<String, ?> input) {
+    Objects.requireNonNull(op, "op");
+    ObjectNode body = body(op, Objects.requireNonNull(input, "input"));
+    body.set("include_per_item", automaticPerItem.wire());
+    return call(op, body, true);
+  }
+
+  /**
    * Semantic search over every agent's memories in the namespace, or one agent's when {@code
    * extra} names an {@code agent}; at most {@code topK} hits.
    */
@@ -514,6 +534,11 @@ public final class LoomClient {
   }
 
   private JsonNode call(String op, ObjectNode body) {
+    return call(op, body, false);
+  }
+
+  /** {@code automaticRead} marks the request as a read the client makes on its own. */
+  private JsonNode call(String op, ObjectNode body, boolean automaticRead) {
     requireAutomaticAllowed();
     if (!OP_NAME.matcher(op).matches()) {
       throw opNameRefused(op);
@@ -536,6 +561,9 @@ public final class LoomClient {
     }
     if (declareProtection) {
       req.header("X-Loom-Session-Protection", "v1");
+    }
+    if (automaticRead) {
+      req.header("X-Loom-Read", "automatic");
     }
     int status;
     HttpHeaders headers;
@@ -782,6 +810,7 @@ public final class LoomClient {
     private HttpClient httpClient;
     private SessionProtectionStore protectionStore;
     private boolean declareProtection;
+    private AutomaticPerItem automaticPerItem = AutomaticPerItem.OWN;
 
     private Builder() {}
 
@@ -868,6 +897,15 @@ public final class LoomClient {
      */
     public Builder declareSessionProtection(boolean declare) {
       this.declareProtection = declare;
+      return this;
+    }
+
+    /**
+     * What a read the client makes on its own ({@link LoomClient#automaticRead}) asks of per-item
+     * content (default {@link AutomaticPerItem#OWN}).
+     */
+    public Builder automaticPerItem(AutomaticPerItem setting) {
+      this.automaticPerItem = Objects.requireNonNull(setting, "automaticPerItem");
       return this;
     }
 
