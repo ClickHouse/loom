@@ -2020,7 +2020,7 @@ then drops each partition, as for a document namespace set to `brute_force`.
 columns, its label columns, its hidden flag, its retention stamps and its vector, which
 the migrator stores under the `Quantized` codec at the declared width
 ([vector storage](#vector-storage)). It is where the `documents` class's vectors are
-read, and from migration 411 on where they are stored: `chunks` keeps the vectors of an
+read, and from migration 441 on where they are stored: `chunks` keeps the vectors of an
 access mirror's and a derived shadow's chunks alone. A namespace whose method is `ivf`
 is read through its clusters
 ([clusters of the coded copy](#clusters-of-the-coded-copy)). The codec refuses a vector
@@ -2057,10 +2057,10 @@ that went on would leave a live chunk out of the copy. A chunk statement that fa
 after its copy statement leaves copy rows with no live chunk, as it leaves index rows.
 
 **The vector is stored in the copy.** Every chunk write takes its copy rows, with no
-gate: migration 411 applies only once every namespace's copy is complete
+gate: migration 441 applies only once every namespace's copy is complete
 (`prechecks.copy_backfill_complete`), and the build before it, which serves beside it
 during a rolling upgrade, writes and erases the copy too. Once every live replica of
-every deployment runs migration 411 (`chunk_writes.vectors_dropped`, read through
+every deployment runs migration 441 (`chunk_writes.vectors_dropped`, read through
 `machines.fleet_at_cached` at every write), a chunk row of a
 namespace whose vector is in the copy (`vector_copy.drops_vector`: every namespace but
 an access mirror and a derived shadow) stores an empty `embedding` beside its
@@ -2072,7 +2072,7 @@ still coded, the empty array is padded to the coded width once a probe or a refu
 insert read it (`placeholders.PAD_WHEN_CODED`), and
 `scripts/ops/vector_codec_rebuild.py --plain` rebuilds the column plain.
 
-**The clear pass.** The rows written before migration 411 keep their vectors until the
+**The clear pass.** The rows written before migration 441 keep their vectors until the
 `chunk_vector_clear` worker empties them, once every live replica runs the migration and
 while `chunks.embedding` is plain: a pass reads the partitions that still hold such a
 vector from the arrays' sizes alone (`chunk_vector_clear.PENDING`), and sends the
@@ -2105,7 +2105,7 @@ copy. Last, after the views are bound again, the live chunk rows of the new mode
 namespaces whose vectors are in the copy are counted (`vector_copy_state.recount`), eight
 state writes at a time and for at most `provider_rebuild_backend.RECOUNT_SECONDS`, since
 writers stay drained until the rebuild ends; the daily count writes any row it left. A
-page of the `chunks` rebuild, once every live replica runs migration 411, stages its
+page of the `chunks` rebuild, once every live replica runs migration 441, stages its
 chunks without the vectors its copy rows hold, as a live write stores them, so the
 published `chunks` holds no second copy of them. A rollback to a build without the table empties it and deletes the same
 four slots' rows
@@ -2114,7 +2114,7 @@ four slots' rows
 ### Reads of a chunk's vector
 
 The reads that take a chunk's vector take it from the copy, for every namespace but a
-derived shadow: from migration 411 on, every namespace's copy is complete.
+derived shadow: from migration 441 on, every namespace's copy is complete.
 
 | Read                                      | From the copy                                                                                                                                                                                                                                                                                                                          |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

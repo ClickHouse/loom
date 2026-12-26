@@ -518,7 +518,7 @@ Then it writes from each build and reads from the other, and checks:
   (both skipped where N-1 has no analysis plane);
 - while N-1, which reads `loom.chunks.embedding`, serves, a document N adds stores
   each chunk's vector in `loom.chunks` as well as in its copy row, and once N-1 stops
-  one N adds stores it in the copy row alone (rule 781; skipped where N-1 carries the
+  one N adds stores it in the copy row alone (rule 879; skipped where N-1 carries the
   rule's migration);
 - with every process on `LOOM_BACKGROUND_WORKERS=auto`, exactly one process
   runs the workers, and it is N+1: its tree carries one no-op migration more,
@@ -9959,7 +9959,7 @@ class Scenario:
     def chunk_vectors_wait_for_the_fleet(self) -> None:
         """While N-1 serves, a document N adds stores each chunk's vector in
         `loom.chunks` as well as in its copy row in `loom.chunk_ivf`: N-1 reads the
-        chunks' vectors (rule 781). Once N-1 stops, a document N adds stores none there
+        chunks' vectors (rule 879). Once N-1 stops, a document N adds stores none there
         beside each chunk's width, its copy row holding it, and N-1 starts again. N, having
         seen every replica at the migration, then stores no such vector while N-1 serves:
         the check runs after every other that writes a document through N, and

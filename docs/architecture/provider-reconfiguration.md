@@ -58,7 +58,7 @@ participant to acknowledge the same configuration ID after requests, worker
 passes, registered finite child tasks and buffered writes have drained. A newborn
 loads either the pending closed gate or the committed replacement before serving. A
 process acknowledges no transition, and runs none of its steps, while a live replica of
-any deployment runs a build before migration 411 (`machines.fleet_at_cached`): such a
+any deployment runs a build before migration 441 (`machines.fleet_at_cached`): such a
 build publishes the coded copy of document vectors empty, and this one reads every
 namespace's vectors from it. A transition saved during that rollout waits for its end.
 
@@ -254,7 +254,7 @@ drained writers:
   set from the page itself, every other column the chunk's own from the `chunks`
   snapshot but those that place the row in a cluster and the partition key, which takes
   the live table's default (`provider_copy_twin.write_copy_page`). A chunk with no vector
-  and a derived shadow's chunk take none. Once every live replica runs migration 411
+  and a derived shadow's chunk take none. Once every live replica runs migration 441
   (`chunk_writes.vectors_dropped`), the page stages its chunks without the vectors its
   copy rows hold, each width kept, as a live write stores them
   (`vector_copy.drops_vector`), so each chunk is staged once; an access mirror's and a

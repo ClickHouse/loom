@@ -23,13 +23,13 @@ from server.core import label_scope, naming
 from server.core.vectors.index.ivf import Assigned
 
 # The migration from which the copy holds the one full-precision vector of a chunk whose
-# namespace drops it (`drops_vector`) (schemas/migrations/411_chunk_vectors_in_copy.sql):
+# namespace drops it (`drops_vector`) (schemas/migrations/441_chunk_vectors_in_copy.sql):
 # its runner refuses the file while a namespace's copy is not complete, so from then on
 # every chunk of such a namespace that carries a vector has its copy row. A write stores
 # no vector in `loom.chunks` for it, and the clear pass empties the older rows, only once
 # every live replica of every deployment runs it: an older build reads the chunks'
 # vectors. Tied to the file by tests/unit/test_vector_copy_rows.py.
-VECTORS_IN_COPY_MIGRATION: Final = 411
+VECTORS_IN_COPY_MIGRATION: Final = 441
 # The count of the migration ledger's rows of that file: 1 once the runner applied it,
 # so every copy is complete.
 VECTORS_IN_COPY_RECORDED: Final = (

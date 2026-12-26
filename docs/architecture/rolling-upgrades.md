@@ -16072,7 +16072,7 @@ in ClickHouse as before.
      table, and a `ready` row kept over the emptied table would have N, once upgraded to
      again, read the namespace from a copy that lacks its rows. With them gone, N
      copies every namespace again and trains its clusters again. A build that runs
-     migration 411 writes every copy row with no gate (rule 781).
+     migration 441 writes every copy row with no gate (rule 879).
 
 695. **A build reads a speaker scope's namespaces as its parser does, and a later build
      that changes a scope below the parts the list checks bumps its version** (no
@@ -16921,8 +16921,8 @@ in ClickHouse as before.
      `ready` rows still hold when N serves again. A rollback below migration 361
      empties the copy and deletes those rows with its `generation` rows (rule 694),
      so the upgrade that follows copies every namespace again; one below 363 empties
-     the trained centroids (rule 698). A build that runs migration 411 has no back-fill
-     and finds every copy complete (rule 781).
+     the trained centroids (rule 698). A build that runs migration 441 has no back-fill
+     and finds every copy complete (rule 879).
 
 723. **Search filters by links** (no migration; wire change; `search_pages.store_page`).
      N's `search.query` and `knowledge.search` take `linked_to` and `not_linked`. N-1
@@ -21362,22 +21362,22 @@ in ClickHouse as before.
      build may stop storing the vector in `loom.chunks` only behind a migration of its
      own that `machines.fleet_at` says every live replica runs: a build that reads
      `chunks.embedding`, N-1 here, would otherwise rank an empty vector or reuse it in a
-     write. Rule 781 is that migration.
+     write. Rule 879 is that migration.
 
-781. **A document chunk's vector is stored in `loom.chunk_ivf` alone once every replica
-     reads it there** (`411_chunk_vectors_in_copy.sql`, no statement;
+879. **A document chunk's vector is stored in `loom.chunk_ivf` alone once every replica
+     reads it there** (`441_chunk_vectors_in_copy.sql`, no statement;
      `vector_copy.VECTORS_IN_COPY_MIGRATION`): the runner applies the migration only
      once every namespace that holds chunk vectors has a `ready` copy of their model
      (`prechecks.copy_backfill_complete`, which reads the `copy/documents` rows N-1's
      back-fill writes, in Postgres under the Postgres authority), and otherwise refuses,
      naming the first ones, while N-1 serves on. N reads the vectors of every namespace
      but a derived shadow from the copy, whatever its row says, as N-1 reads every
-     `ready` one (rule 780), and writes every copy row with no gate: N-1 writes and
+     `ready` one (rule 878), and writes every copy row with no gate: N-1 writes and
      erases the copy too. N stores a chunk of a namespace whose vector is in the copy
      (`vector_copy.drops_vector`: every namespace but an access mirror and a derived
      shadow) with an empty `embedding` beside its width only while
      `machines.fleet_at_cached` says every live replica of every deployment runs
-     migration 411 (`chunk_writes.vectors_dropped`, asked at every write, so an N-1
+     migration 441 (`chunk_writes.vectors_dropped`, asked at every write, so an N-1
      replica that starts again closes it), and the `chunk_vector_clear` worker
      empties the vectors older rows hold only behind the same gate
      (`machines.fleet_at`): a build before it, N-1 or one before that, reads
@@ -21387,10 +21387,10 @@ in ClickHouse as before.
      chunks N sends past the gate reads the vectors from the copy rows of the chunks it
      copies (`vector_copy.keyed_copy_sql`), which N-1 wrote too. An embedding rebuild
      N-1 publishes leaves the copy empty, and N reads every namespace's vectors there,
-     so the upgrade keeps N-1 from running one past migration 411: the runner refuses
+     so the upgrade keeps N-1 from running one past migration 441: the runner refuses
      every migration while a model change is pending (`boot.migrations_fence`), and N
      neither acknowledges a model change nor runs its steps until
-     `machines.fleet_at_cached` says every live replica runs migration 411
+     `machines.fleet_at_cached` says every live replica runs migration 441
      (`provider_coordinator.coordinate_once`), so N-1's coordinator, whose barrier waits
      for every participant, runs none once an N process enrolled, which it does before
      it migrates (`provider_barrier.enroll_before_migrations`). A change N-1 began after

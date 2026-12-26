@@ -631,7 +631,7 @@ mirrors' and derived shadows' chunks alone, every other document chunk's vector 
 keeps it coded, and a coded column cannot store an empty array: each chunk write keeps a
 placeholder as wide as a vector there, and the `chunk_vector_clear` worker empties
 nothing. Rebuild the column plain in a maintenance window, after the upgrade that
-applied migration 411:
+applied migration 441:
 
 ```bash
 uv run python -P -m scripts.ops.vector_codec_rebuild --table chunks --columns embedding --plain --dry-run

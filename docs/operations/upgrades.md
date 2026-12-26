@@ -1261,7 +1261,7 @@ shadow's chunks alone. Every other document chunk's vector is in its coded copy,
 `loom.chunk_ivf`, where searches, the lexical leg's distances, the near-duplicate check
 and the index and cluster builds read it.
 
-- **Before the upgrade.** Migration 411 (`411_chunk_vectors_in_copy.sql`) refuses while
+- **Before the upgrade.** Migration 441 (`441_chunk_vectors_in_copy.sql`) refuses while
   a namespace that holds chunk vectors has no complete copy, and names the first ones.
   The previous release's `knowledge_vector_index` worker fills them in the background,
   the most searched first. Run `loom doctor` on the previous release until its

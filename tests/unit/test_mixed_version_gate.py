@@ -5640,7 +5640,7 @@ def test_a_link_check_answers_on_n_and_404_or_the_same_on_the_base_build(
     assert len(scenario.failures) == failures
 
 
-_VECTORS_IN_COPY = "411_chunk_vectors_in_copy.sql"
+_VECTORS_IN_COPY = "441_chunk_vectors_in_copy.sql"
 
 
 @pytest.mark.parametrize(
