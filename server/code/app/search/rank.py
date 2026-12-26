@@ -21,7 +21,7 @@ from server.code.app.search.priors import (
     _noise_path,
     _prose_penalty,
     _user_tiebreak,
-    asks_for_tests,
+    preview_caller_boost_allowed,
 )
 from server.code.app.search.rerank import _rerank_plan, _rerank_stage
 from server.code.app.search.state import _SearchState
@@ -205,7 +205,7 @@ async def _rank_units(
         and fusion_signals
         and prior_cap
         and not st.definition_rows
-        and not asks_for_tests(query)
+        and preview_caller_boost_allowed(query, kind_table)
     ):
         fan_in_explain = await _preview_prior(
             repo, org, ns, ranked, symbol_ids_of, top_k, prior_cap

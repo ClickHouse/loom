@@ -985,9 +985,9 @@ strongest hit in each file before it considers caller counts. A hit can
 gain rank from its callers only if both lexical and vector search put it
 in their first `top_k` results. The boost uses the largest count among
 those eligible hits. Loom skips the lookup when only the first result
-could gain rank. Test questions and searches with named definitions skip
-the boost. Explicit `sort_by: "fan_in"` and `min_fan_in` still use counts
-across the candidate pool.
+could gain rank. Test questions, searches with named definitions and
+long reports that rank functions first skip the boost. Explicit
+`sort_by: "fan_in"` and `min_fan_in` still use counts across the candidate pool.
 
 When every file in a preview of two or more files has the same verified
 revision, the compact MCP reply gives the shared read hint once in

@@ -21,6 +21,8 @@ def preview(monkeypatch):
         paths=("src/a.py", "src/b.py"),
         *,
         vector=(0, 1),
+        kinds=(),
+        popular=1,
         query="message dispatch",
         bodies="preview",
         rerank="none",
@@ -33,13 +35,13 @@ def preview(monkeypatch):
                 symbol_ids=[f"s{i}"],
                 path=path,
                 scope=f"mod::process{i}",
-                kind="function",
+                kind=kinds[i] if kinds else "function",
                 start_line=10 * i + 1,
                 end_line=10 * i + 2,
             )
             for i, path in enumerate(paths)
         ]
-        stats = AsyncMock(return_value={"s1": {"fan_in_nontest": 1000}})
+        stats = AsyncMock(return_value={f"s{popular}": {"fan_in_nontest": 1000}})
         repo = SimpleNamespace(
             code_corpus_stats=AsyncMock(return_value=({}, 100, 50.0)),
             lexical_search_chunks=AsyncMock(
@@ -147,3 +149,26 @@ async def test_full_rank_and_explicit_caller_requests_keep_their_counts(
     result, stats = await preview(("src/a.py", "src/a.py"), **options)
     stats.assert_awaited_once_with("o", "n", ["s0", "s1"])
     assert result.units[0].unit_id == "c1"
+
+
+@pytest.mark.parametrize("override", [None, "functions_first"])
+async def test_caller_count_cannot_undo_functions_first_on_a_report(preview, monkeypatch, override):
+    monkeypatch.setattr(settings, "code_search_query_max_tokens", 5)
+    monkeypatch.setattr(
+        settings, "code_search_kind_prior", "flat" if override else "functions_first"
+    )
+    result, stats = await preview(
+        kinds=("class_skeleton", "function"),
+        popular=0,
+        query="The query cache returns stale results after a column changes its type",
+        kind_prior=override,
+    )
+    assert "kind_prior=functions_first:moved" in result.score_explanation
+    assert [u.unit_id for u in result.units] == ["c1", "c0"]
+    stats.assert_not_awaited()
+
+
+async def test_short_question_uses_the_regular_prior_under_functions_first(preview):
+    result, stats = await preview(kind_prior="functions_first")
+    assert result.units[0].unit_id == "c1"
+    stats.assert_awaited_once_with("o", "n", ["s0", "s1"])
