@@ -641,7 +641,8 @@ answers, a page's and `removed`'s, only when the claim's `proven` names
 `removal_evidence`, and retires a copy a complete listing leaves unnamed only when it
 names `complete_enumeration` ([the engine's turn](#the-engines-turn)). Until then a
 tombstoned item is skipped and a tombstoned fetch costs its document, and neither
-retires anything.
+retires anything. A turn that qualifies the spec itself acts on a word only when its own
+report proves it too, so a word that qualification fails retires nothing in that turn.
 
 Until `complete_enumeration` is proven its absence check runs as for a reader that sets
 `absence_retires` false: the last commit of a listing read whole says `absence_checked`
@@ -1349,8 +1350,8 @@ A reader that sets `absence_retires` false, a `column` table's, reports no `abse
 either, whatever its listing named. A reader that says `removal_needs_proof`, a version 2
 mapping's, reports `gone` only when the claim's `proven` names `removal_evidence`, and
 `absent` only when it names `complete_enumeration`: the words the conformance harness
-proved for the spec. A server that names no `proven` proves nothing, and the turn
-retires nothing on such a reader's word.
+proved for the spec, less any the turn's own qualification failed. A server that names
+no `proven` proves nothing, and the turn retires nothing on such a reader's word.
 
 What is counted and what ends the turn. A row for a `put` answer holds for a `put_batch`
 entry answered the same way, or answered `failed` with that refusal's code:

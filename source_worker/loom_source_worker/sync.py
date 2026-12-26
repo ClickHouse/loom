@@ -100,11 +100,11 @@ its cursor are, and the last commit reports the limit.
 
 A reader that says `removal_needs_proof` (`sync_types.RemovalNeedsProof`) proves a
 removal only once the conformance harness proved it for the spec, as the claim's
-`proven` names: the turn acts on its `gone` answers only under `removal_evidence`, and
-retires the copies a complete listing leaves unnamed only under
-`complete_enumeration`, as for a reader whose absence retires nothing otherwise. A
-server that names neither proves nothing, and the turn retires nothing on such a
-reader's word.
+`proven` names and, in a turn that qualifies the spec, its own report proves too: the
+turn acts on its `gone` answers only under `removal_evidence`, and retires the copies a
+complete listing leaves unnamed only under `complete_enumeration`, as for a reader whose
+absence retires nothing otherwise. A server that names neither proves nothing, and the
+turn retires nothing on such a reader's word.
 
 A reader whose upstream reports another API version than its mapping was reviewed
 against ends the turn `api_version_changed`, with the version reported as
@@ -335,15 +335,6 @@ UPSTREAM_DISABLED = "upstream_disabled"
 REMOVAL_EVIDENCE: Final[Word] = "removal_evidence"
 COMPLETE_ENUMERATION: Final[Word] = "complete_enumeration"
 
-# A failed document is counted under a reason, which a commit's `failed_reasons` names:
-# its fetch's code of ONE_DOCUMENT or TRANSIENT, FOLLOW_UP_FAILED, INVALID_TEXT or a
-# refusal of _ONE_PUT in lower case (FAILED_REASONS). The server takes a closed set of
-# reasons and refuses a commit that names another, so a reason added later is sent only
-# to a server that lists a `server_features` word for it, as UPSTREAM_DISABLED is for its
-# error. A file whose upload the server lost before the put that names it, and one
-# passed for a put no extractor answered (`_Turn._give_up`), count `failed` under no
-# reason: the set names none for either.
-
 # The codes of a fetch whose failure the next pass may not meet: the upstream fails or a
 # call passed its deadline. Each costs its document, as a code of ONE_DOCUMENT does.
 TRANSIENT: frozenset[ReaderCode] = frozenset({"upstream_unavailable", "timeout"})
@@ -467,9 +458,15 @@ _TURN_ERRORS = frozenset(
 # recorded. The document is counted failed under the code in lower case, the turn goes
 # on, and it is sent again when a listing names it: the next full listing at the latest.
 _ONE_PUT = frozenset({"CHECKS_REQUIRED", "SOURCE_ADDRESS_TAKEN", "VALIDATION_FAILED"})
-# Every reason a turn counts a failed document under (`_Turn._fail`): a code of a fetch
-# that costs its document and is no count of its own, a follow-up's failure, a text that
-# is not UTF-8 and a refusal of a put of that document alone.
+# Every reason a turn counts a failed document under (`_Turn._fail`), which a commit's
+# `failed_reasons` names: a code of a fetch that costs its document and is no count of its
+# own, a follow-up's failure, a text that is not UTF-8 and a refusal of a put of that
+# document alone. The server takes a closed set of reasons and refuses a commit that names
+# another, so a reason added later is sent only to a server that lists a
+# `server_features` word for it, as UPSTREAM_DISABLED is for its error. A file whose
+# upload the server lost before the put that names it, and one passed for a put no
+# extractor answered (`_Turn._give_up`), count `failed` under no reason: the set names
+# none for either.
 FAILED_REASONS: Final[frozenset[str]] = frozenset(
     {
         *(ONE_DOCUMENT | TRANSIENT) - _HELD_BACK - {"profile_refused"},
@@ -792,16 +789,20 @@ def _canary(source: Mapping[str, Any]) -> dict[str, str] | None:
     return {key: str(value) for key, value in fields.items()}
 
 
+def _proven_words(report: Mapping[str, Any]) -> frozenset[str]:
+    """The words a report the harness made proves."""
+    results = report.get("results")
+    if not isinstance(results, list):
+        return frozenset()
+    return frozenset(
+        r["word"] for r in results if isinstance(r, dict) and r.get("outcome") == "proven"
+    )
+
+
 def _proves_permissions(report: Mapping[str, Any]) -> bool:
     """Whether a report the harness made passes `document_permissions`, which only the
     server's read of the access probe confirms."""
-    results = report.get("results")
-    return isinstance(results, list) and any(
-        isinstance(r, dict)
-        and r.get("word") == "document_permissions"
-        and r.get("outcome") == "proven"
-        for r in results
-    )
+    return "document_permissions" in _proven_words(report)
 
 
 def _features(claimed: dict[str, Any]) -> frozenset[str]:
@@ -1076,7 +1077,8 @@ class _Turn(_Paced):
         self._hold_left = hold_left if type(hold_left) is int and hold_left > 0 else 0
         self._cursor_held = False
         # The capability words proven for the spec; a server that names none, or the
-        # generic op tool that leaves an empty list out, proves none.
+        # generic op tool that leaves an empty list out, proves none. The turn's own
+        # qualification keeps only the words its report proves (`_qualify_spec`).
         proven = source.get("proven")
         self._proven = frozenset(
             one for one in (proven if isinstance(proven, list) else []) if isinstance(one, str)
@@ -1269,10 +1271,10 @@ class _Turn(_Paced):
         self._counts["failed"] += 1
         self._failed_reasons[reason] += 1
 
-    def _removes(self, word: Word) -> bool:
-        """Whether the turn retires a copy on what the bound reader reports of a removal,
-        which `word` proves: a reader that needs no proof, or the claim names `word`
-        proven."""
+    def _proves(self, word: Word) -> bool:
+        """Whether what the bound reader reports of a removal, which `word` proves, is
+        evidence the turn retires a copy on: a reader that needs no proof, or `word` is
+        proven (`_proven`)."""
         return not self._needs_proof or word in self._proven
 
     def _report(
@@ -1373,11 +1375,9 @@ class _Turn(_Paced):
             self._profiled = reader
         self._fields_digest = self._profiled.fields_digest if self._profiled else ""
         self._needs_proof = isinstance(reader, RemovalNeedsProof) and reader.removal_needs_proof
-        self._absence_retires = reader.absence_retires and self._removes(COMPLETE_ENUMERATION)
+        self._gate_absence(reader)
         if isinstance(reader, FollowsMoves) and reader.follows_moves():
             self._mover = reader
-        if self._absence_retires and isinstance(reader, ConfirmsAbsence):
-            self._confirms = reader
         self._paced = reader if isinstance(reader, Paced) else None
         if self._declares:
             self._contract = self._backend.declared_contract(self._binding)
@@ -1394,6 +1394,7 @@ class _Turn(_Paced):
             self._last_batch_s = 0.0
         if self._qualify:
             await self._qualify_spec()
+            self._gate_absence(reader)
         if isinstance(reader, CallsPerStep):
             # Each call of a step after its first waits for the share too. Set after the
             # qualification, whose live readers wait through its own steps.
@@ -1404,6 +1405,16 @@ class _Turn(_Paced):
         if self._mail:
             self._mailbox_evidence = await self._mailboxes(reader)
         return await self._sync(reader)
+
+    def _gate_absence(self, reader: SourceReader) -> None:
+        """Whether the turn retires a copy `reader`'s listing does not name
+        (`_absence_retires`), and the reader that confirms such an absence first
+        (`_confirms`): set once the reader is bound, and again after the turn's own
+        qualification, which may leave `complete_enumeration` unproven."""
+        self._absence_retires = reader.absence_retires and self._proves(COMPLETE_ENUMERATION)
+        self._confirms = (
+            reader if self._absence_retires and isinstance(reader, ConfirmsAbsence) else None
+        )
 
     async def _mailboxes(self, reader: SourceReader) -> list[dict[str, Any]] | None:
         """The evidence of a mail source's mailboxes, as the reader reports it. A reader
@@ -1450,6 +1461,9 @@ class _Turn(_Paced):
                 return
             result = harness.failed(subject, "harness_error", stage="live", now=_utc_now)
         self._qualification = result.wire()
+        # The report is of the spec the turn binds and newer than the claim's: a word it
+        # does not prove proves no removal in this turn either.
+        self._proven &= _proven_words(self._qualification)
         if self._links:
             self._link_check = result.link_pattern_check()
         if self._canary is not None and _proves_permissions(self._qualification):
@@ -1707,7 +1721,7 @@ class _Turn(_Paced):
         complete = more = False
         # A removal the reader reports before the harness proved its removals is no
         # evidence.
-        gone_counts = self._removes(REMOVAL_EVIDENCE)
+        gone_is_evidence = self._proves(REMOVAL_EVIDENCE)
         pages = reader.list_since(
             self._checkpoint or None, full=self._full, deadline=self._deadline
         )
@@ -1722,7 +1736,7 @@ class _Turn(_Paced):
                     except StopAsyncIteration:
                         break
                     page = self._kept(listed)
-                    if not gone_counts:
+                    if not gone_is_evidence:
                         page = dataclasses.replace(page, gone=[])
                     self._counts["listed"] += len(page.items)
                     if listed.total_estimate is not None:
@@ -2085,7 +2099,7 @@ class _Turn(_Paced):
                 return "", moved
             # A follow-up's failure says nothing of the document itself.
             own = not e.follow_up
-            if held and own and e.code in _ASKS_REMOVED and self._removes(REMOVAL_EVIDENCE):
+            if held and own and e.code in _ASKS_REMOVED and self._proves(REMOVAL_EVIDENCE):
                 # A fetch that found nothing fails as any unreadable answer does; only
                 # the reader's own removal check says the document is gone. A reader
                 # that steps for each of its calls steps for the check's first itself.

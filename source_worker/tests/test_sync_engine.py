@@ -200,6 +200,9 @@ class _Server:
         # checkpoint gives all of them back.
         self.proven: list[str] | None = None
         self.hold_left: int | None = None
+        # The turn's `qualify`: None leaves it out, as a claim that asks for no
+        # qualification does.
+        self.qualify: dict[str, Any] | None = None
         # The turn's `item_floor`: None leaves it out, as a build before it does. A put
         # before it stores nothing unless the source holds a copy at its id, or at the
         # listed id it names as `moved_from`.
@@ -334,6 +337,8 @@ class _Server:
             source["proven"] = list(self.proven)
         if self.hold_left is not None:
             source["cursor_hold_left"] = self.hold_left
+        if self.qualify is not None:
+            source["qualify"] = self.qualify
         if self.item_floor is not None:
             source["item_floor"] = self.item_floor
         answer = {

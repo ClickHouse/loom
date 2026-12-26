@@ -93,15 +93,19 @@ class _ReportsGone:
 @pytest.mark.parametrize(
     ("gone", "words", "expected"),
     [
-        # A deleted document, from a spec that does not claim to prove a removal.
-        (["doc-0004"], ["list_changes"], ("failed", "resume_gone")),
         # A document the upstream still holds, whatever the spec claims.
         (["doc-0001"], ["list_changes", "removal_evidence"], ("failed", "resume_gone")),
-        # A deleted document, from a spec that claims to prove a removal.
+        # One inserted while the listing was between its pages.
+        (["doc-0005"], ["list_changes"], ("failed", "resume_gone")),
+        # A deleted document, whatever the spec claims of its removals: whether the turn
+        # acts on it is what `removal_evidence` proves.
+        (["doc-0004"], ["list_changes"], ("proven", "")),
         (["doc-0004"], ["list_changes", "removal_evidence"], ("proven", "")),
+        # A document removed before the recording, as a tombstone the listing names.
+        (["doc-0099"], ["list_changes"], ("proven", "")),
     ],
 )
-async def test_a_document_the_resumed_listing_reports_gone_fails_it_unless_deleted_and_claimed(
+async def test_a_document_the_resumed_listing_reports_gone_fails_it_only_while_held(
     gone: list[str], words: list[str], expected: tuple[str, str]
 ) -> None:
     claimed = subject(PAIRS / "list_changes-concurrent" / "meets", words=words)
@@ -122,6 +126,26 @@ async def test_a_reader_that_raises_on_an_expired_cursor_fails_the_step(tmp_path
     answer.write_text(answer.read_text().replace("Cursor expired", "Cursor unknown"))
     result = await qualified(subject(pair, fixtures=copied))
     assert outcome(result, "listing") == ("failed", "expired_cursor")
+
+
+@pytest.mark.parametrize(
+    ("gone", "expected"),
+    [
+        (["doc-0002"], ("failed", "expired_cursor")),
+        # A document removed before the recording, as a tombstone the listing names.
+        (["doc-0099"], ("proven", "")),
+    ],
+)
+async def test_a_listing_started_over_fails_the_step_only_on_a_recorded_id_reported_gone(
+    gone: list[str], expected: tuple[str, str]
+) -> None:
+    claimed = subject(PAIRS / "listing-expired" / "meets")
+
+    async def make_reader(upstream: Recorded | None, faults: Faults) -> SourceReader:
+        return _ReportsGone(await claimed.make_reader(upstream, faults), gone)
+
+    result = await qualified(dataclasses.replace(claimed, make_reader=make_reader))
+    assert outcome(result, "listing") == expected
 
 
 @pytest.fixture
