@@ -11,6 +11,7 @@ import dataclasses
 import hashlib
 import itertools
 import json
+import re
 from types import SimpleNamespace
 from typing import Any
 
@@ -749,21 +750,39 @@ def test_each_arm_reads_only_the_types_entities_and_only_under_a_type(
     assert "etype" not in params
 
 
-def test_the_key_match_component_reads_the_entities_its_filter_tests() -> None:
-    """Fails when the component's inner read leaves out the column the type term reads,
-    which ClickHouse refuses as an unknown identifier."""
-    import re
+def _selected_names(select_list: str) -> set[str]:
+    """The name each top-level item of `select_list` gives its column: its alias, or the
+    bare column. A `--` comment names nothing."""
+    body = re.sub(r"--[^\n]*", "", select_list)
+    items, depth, start = [], 0, 0
+    for i, c in enumerate(body):
+        depth += {"(": 1, "[": 1, ")": -1, "]": -1}.get(c, 0)
+        if c == "," and depth == 0:
+            items.append(body[start:i])
+            start = i + 1
+    return {item.split()[-1] for item in [*items, body[start:]] if item.strip()}
 
+
+@pytest.mark.parametrize("hiding", [False, True], ids=["plain", "hiding"])
+def test_the_key_match_component_reads_the_entities_its_filter_tests(hiding: bool) -> None:
+    """Fails when the component's inner read, filled as the search fills it, leaves out a
+    column its outer filter reads (the type term's `entities`, or the label columns of a
+    scope that leaves rows out), which ClickHouse refuses as an unknown identifier."""
+    from server.core import label_scope
     from server.core.label_scope import LabelScope
     from server.memory.app.search.sql import _key_match_where, key_match_component_sql
 
+    label = LabelScope(targets=(HOME,), unheld={HOME: ("r#1:public",)} if hiding else {})
     params: dict[str, Any] = {}
-    where = _key_match_where(_arm_input(), params, LabelScope(targets=(HOME,)), ETYPE)
-    sql = key_match_component_sql(" AND ".join(where), "namespace = {ns:String}")
-    inner = sql.split("FROM (", 1)[1].split(") AS e", 1)[0]
-    # The column, then the place the caller fills with the namespace condition's label columns.
-    assert re.search(r"^\s*entities/\*label_columns\*/,$", inner, re.M)
-    assert "hasAny(e.entities, {etype:Array(String)})" in sql.split(") AS e", 1)[1]
+    where = _key_match_where(_arm_input(), params, label, ETYPE)
+    statement = key_match_component_sql(" AND ".join(where), "namespace = {ns:String}")
+    sql = label_scope.fill(statement, label, params)
+    inner, outer = sql.split("FROM (", 1)[1].split(") AS e", 1)
+    selected = _selected_names(inner.split("SELECT", 1)[1].split("FROM loom.", 1)[0])
+    read = set(re.findall(r"\be\.(\w+)", outer))
+    assert "hasAny(e.entities, {etype:Array(String)})" in outer
+    assert "entities" in read and ("reach_removed" in read) is hiding
+    assert read <= selected, read - selected
 
 
 async def test_a_pools_entities_at_the_bound_list_cap_are_read_in_slices() -> None:
