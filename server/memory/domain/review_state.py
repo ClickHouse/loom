@@ -78,6 +78,9 @@ PERSON_ACTIONS = ("confirm", "correct")
 # The action of a caller's own standing review as reads serve it (`caller_review`): their
 # mark on a rejected decision, else their confirm or correct; '' when none stands.
 CallerReview = Literal["", "confirm", "correct", "reject"]
+# A decision's standing review by a person, whoever made it: confirmed or corrected at its
+# current content, marked wrong, or neither yet.
+ReviewOutcome = Literal["correct", "wrong", "pending"]
 CALLER_REVIEWS: tuple[CallerReview, ...] = ("confirm", "correct", "reject")
 _STANDING_ACTIONS = (*PERSON_ACTIONS, "process_checked")
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -697,6 +700,7 @@ __all__ = [
     "ConfirmedBy",
     "MarkedWrong",
     "Projection",
+    "ReviewOutcome",
     "ReviewRecord",
     "RowFacts",
     "adopted",

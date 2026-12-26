@@ -309,7 +309,7 @@ def _file_preview(**changes):
 @pytest.mark.parametrize(
     ("target", "query", "indexes"),
     [
-        ("Which file implements message dispatch?", "message dispatch", [0]),
+        ("Which file implements message dispatch?", "Which file implements message dispatch?", [0]),
         ("What source files define `put`?", "put", [0, 2]),
     ],
 )
@@ -440,3 +440,108 @@ async def test_file_candidates_never_displace_evidence_or_outlive_it():
             assert json.loads(text)["client_truncation"]["insufficient"] is True
     assert len(calls) == 3
     await agent.close()
+
+
+def _tool_preview(data, query):
+    wire = {"data": data, "scope": {"namespace": "code-repo"}}
+    return json.loads(fit_code_result(wire, 8000, preview_query=query))
+
+
+def test_file_preview_shows_a_verified_module_function_before_a_method():
+    data = _file_preview()
+    method, other, function = data["results"]
+    method.update(symbol="pkg.msg::Message::put", body="2\t    def put(self):\n")
+    function.update(symbol="pkg.store::put", body="2\tasync def put(value):\n")
+    reply = _tool_preview(data, "put")
+    assert reply["data"] == {**data, "results": [function, method, other]}
+    assert reply["candidate_result_indexes"] == [0, 1]
+    assert data["results"] == [method, other, function]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"partial": True},
+        {"retrieval_risk": "high"},
+        {"note": "Incomplete evidence"},
+        {"degraded": {"code_index": "partial"}},
+        {"as_of": {"status": "stale", "commit": "a" * 40}},
+    ],
+)
+def test_file_preview_keeps_uncertain_declarations_in_server_order(change):
+    data = _file_preview(**change)
+    data["results"][0]["body"] = "2\t    def put(self):\n"
+    assert _tool_preview(data, "put")["data"] == data
+
+
+def test_file_preview_requires_a_single_matching_declaration_on_the_same_commit():
+    data = _file_preview()
+    a, _, b = data["results"]
+    assert _tool_preview(data, "put")["data"] == data
+    a["body"] = "2\t    def put(self):\n"
+    for body in ("2\tdef put_more():\n", "2\t# def put():\n", "2\t def put():\n"):
+        b["body"] = body
+        assert _tool_preview(data, "put")["data"] == data
+    b.update(body="2\tdef put():\n", next="code.read expected_commit=" + "c" * 40)
+    assert _tool_preview(data, "put")["data"] == data
+
+
+def test_anonymous_file_preview_prefers_one_corroborated_location():
+    data = _file_preview()
+    a, b, c = data["results"]
+    for row in data["results"]:
+        row.update(kind="other", symbol="", body="2\t\n", via="vector")
+    c.update(via="both")
+    reply = _tool_preview(data, "Reader")
+    assert reply["data"]["results"] == [c, a, b]
+    assert "candidate_result_indexes" not in reply
+    b["via"] = "both"
+    assert _tool_preview(data, "Reader")["data"] == data
+    b["via"] = "vector"
+    a["symbol"] = "pkg::Reader"
+    assert _tool_preview(data, "Reader")["data"] == data
+
+
+@pytest.mark.parametrize("kind", ["class", "class_skeleton"])
+def test_file_preview_matches_a_module_class_before_a_property_or_subclass(kind):
+    data = _file_preview()
+    prop, child, cls = data["results"]
+    prop.update(symbol="pkg.store::Store::reader", body="2\t    @property\n")
+    child.update(kind=kind, symbol="pkg::FileReader", body="2\tclass FileReader(Reader):\n")
+    cls.update(kind=kind, symbol="pkg::Reader", body="2\tclass Reader:\n")
+    assert _tool_preview(data, "Reader")["data"]["results"] == [cls, prop, child]
+    assert _tool_preview(data, "reader")["data"] == data
+    cls.update(body="2\tclass ReaderMixin:\n")
+    assert _tool_preview(data, "Reader")["data"] == data
+
+
+def test_anonymous_preview_with_source_keeps_its_rank():
+    data = _file_preview()
+    a, b, c = data["results"]
+    for row in data["results"]:
+        row.update(kind="other", symbol="", body="2\t\n", via="vector")
+    a["body"] = "2\t\n3\tclass Reader:\n"
+    c["via"] = "both"
+    assert _tool_preview(data, "Reader")["data"]["results"] == [a, b, c]
+
+
+def test_module_declaration_suppresses_a_conflicting_filename_hint():
+    data = _file_preview()
+    prop, other, cls = data["results"]
+    prop.update(path="src/reader.py", symbol="pkg::Store::reader", body="2\t    @property\n")
+    cls.update(kind="class", symbol="pkg::Reader", body="2\tclass Reader:\n")
+    reply = _tool_preview(data, "Reader")
+    assert reply["data"]["results"] == [cls, prop, other]
+    assert "candidate_result_indexes" not in reply
+
+
+async def test_files_requests_declarations_only_when_enabled():
+    agent, calls = harness({"files": [{"path": "file.py", "declarations": []}]})
+    try:
+        await agent.code.files(glob="**")
+        reply = await agent.code.files(glob="**", include_declarations=True)
+        assert "include_declarations" not in calls[0][1]
+        assert calls[1] == ("/v1/code.files", {**calls[0][1], "include_declarations": True})
+        assert reply["files"][0]["declarations"] == []
+    finally:
+        await agent.close()

@@ -331,7 +331,9 @@ a discussion `discussion` (`chat` or `meeting`) and its `topic`, such as a chann
 its store names one, both empty otherwise; and for a `live` citation the call it
 verified against: `operation`, `operationTitle`, `parameterDigest`, `fetchedAt` and
 `rowCount` ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
-server)), and its `support` (`AssistantSupport`:
+server), and `decision`, a `CitationDecision` for a citation of a decision
+([decision citations](../architecture/assistant.md#decision-citations); null for any
+other citation and from an older server)), and its `support` (`AssistantSupport`:
 [support](../architecture/assistant.md#support); a value the SDK does not know, or none
 from an older server, reads as `"unchecked"`), and its `steps`: what it did, one
 `AssistantStep` (`op`, `ok`, `origin`, `durationMs`, `phase`, `label`, and for a SQL
@@ -383,7 +385,10 @@ the charts it declared over the rows of its own queries (`AssistantChart`: `titl
 spec whose inline values are the rows it plots), read from its `loom.chart` events, and
 `chartsDropped` those it left out (`ChartDropped`: `title` and `reason`;
 [charts](../architecture/assistant.md#charts); `[]` from an older server);
-`charts: false`, sent in the `loom` object, offers the answer no chart. The live
+`charts: false`, sent in the `loom` object, offers the answer no chart. `screenWithheld`
+says why the [outbound screen](../features/memory/conflicts-and-refusal.md#outbound-screen)
+withheld an answer written for an audience wider than its asker, `block` or `unavailable`,
+with no text, citation or chart; `''` when it did not, and from an older server. The live
 `loom.step` events, `loom.text_done` and any other `loom.*` event, such as one a newer
 server sends, are skipped, and `loom.done` is read into `completion`. A refusal throws
 its typed error before any text; an `error` event after the answer began throws the same

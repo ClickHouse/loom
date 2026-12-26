@@ -72,7 +72,7 @@ def refuse_combinations(input: MemorySearchInput) -> None:
         return
     if input.scope != "private":
         raise ValidationError(
-            "entity_type filters private memories; this search reads shared ones. "
+            "entity_type filters the namespace's own memories; this search reads shared ones. "
             "Leave entity_type out.",
             reason="entity_type_scope",
         )
