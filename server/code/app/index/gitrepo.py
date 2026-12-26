@@ -1961,10 +1961,11 @@ class LocalBlobBatch:
         """A replaced mirror can have the same path as the one Git opened."""
         return (
             git_dir == self.git_dir
-            and self.proc is not None
-            and self.proc.returncode is None
             and self._directory is not None
             and os.path.samestat(self._directory, await asyncio.to_thread(os.stat, git_dir))
+            # Git can exit while the directory check runs.
+            and self.proc is not None
+            and self.proc.returncode is None
         )
 
     async def discard(self) -> None:

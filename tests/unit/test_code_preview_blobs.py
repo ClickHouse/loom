@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -278,3 +279,25 @@ async def test_preview_does_not_retry_a_denied_early_start(mirror, monkeypatch):
         with pytest.raises(PermissionError):
             await _fill(mirror, ["src/a.py"], reader=reader)
     spawn.assert_awaited_once()
+
+
+async def test_preview_opens_a_fresh_reader_if_git_exits_during_the_mirror_check(
+    mirror, monkeypatch
+):
+    async with read.prepare_preview("org", "ns", enabled=True) as reader:
+        assert reader is not None
+        batch = await reader
+        child = batch.proc
+        to_thread = asyncio.to_thread
+
+        async def stop_before_stat(fn, *args, **kwargs):
+            if fn is os.stat and args == (batch.git_dir,):
+                child.stdin.close()
+                await child.wait()
+            return await to_thread(fn, *args, **kwargs)
+
+        monkeypatch.setattr(asyncio, "to_thread", stop_before_stat)
+        spent, lines = await _fill(mirror, ["src/a.py"], reader=reader)
+    assert lines == ["def original():\r\n"] and spent == len(_FIRST)
+    assert len(mirror.children) == 2
+    assert all(proc.returncode == 0 for _, _, proc in mirror.children)
