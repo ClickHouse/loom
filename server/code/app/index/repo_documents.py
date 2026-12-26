@@ -110,13 +110,12 @@ from datetime import UTC, datetime
 from itertools import batched
 from typing import Any
 
-from server.auth import machines
 from server.code.app.index import gitrepo
 from server.code.app.index.denylist import denylist_for, load_denylist
 from server.code.app.index.pass_budget import CodeIngestResult, PassBudget
 from server.code.domain.index import repo_documents as docs
 from server.code.domain.index.repos import repo_members
-from server.core import org_quota
+from server.core import instances, org_quota
 from server.core.ch import get_client
 from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
 from server.core.pg_lease import PublicationPending
@@ -164,7 +163,7 @@ async def _documents_bound() -> int | None:
     selection would retire every document past it."""
     bound = settings.knowledge_source_max_documents
     if bound > DOCUMENTS_BEFORE_GATE:
-        upgraded = await machines.fleet_state(get_client(), MAX_DOCUMENTS_MIGRATION)
+        upgraded = await instances.fleet_state(get_client(), MAX_DOCUMENTS_MIGRATION)
         if upgraded is None:
             return None
         if not upgraded:

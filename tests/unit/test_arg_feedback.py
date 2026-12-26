@@ -1320,6 +1320,58 @@ def test_an_unknown_argument_is_named_as_a_quoted_name(key: str, written: str) -
     assert refused["did_you_mean"] == {key: "value"}
 
 
+_RECORD_CALL: dict[str, Any] = {
+    "org": "o",
+    "namespace": "n",
+    "agent": "a",
+    "category": "deploy",
+    "scenario": "Roll back the image?",
+    "reasoning": "The fix is untested.",
+    "outcome": "rollback",
+}
+
+
+@pytest.mark.parametrize("key", ["decision_maker_basis", "owner_basis", "due_basis"])
+def test_a_discarded_argument_is_served_and_named_with_no_guess(key: str) -> None:
+    """Fails when a write declaring a key in `discarded_args` refuses a call carrying it
+    as a close match of a field, or stops naming it in `ignored_args`, or guesses a field
+    for it in `did_you_mean`; a close match of a field beside it is still guessed."""
+    op = OPERATIONS_BY_NAME["decision.record"]
+    assert key in op.discarded_args
+    block = arg_check.ignored_block(op, {**_RECORD_CALL, key: "stated"})
+    assert block == {"ignored_args": [key]}
+    assert arg_check.refusal(op, block) is None
+    typo = arg_check.ignored_block(op, {**_RECORD_CALL, key: "stated", "ownr": "Ana"})
+    assert typo["did_you_mean"] == {"ownr": "owner"}
+    assert arg_check.refusal(op, typo) is not None
+
+
+def test_a_key_another_op_discards_still_refuses_as_a_close_match() -> None:
+    """Fails when a key one op discards is served unread by a write that does not declare
+    it: `memory.set` reads `value_basis` as a misspelled `value` and refuses the call."""
+    op = OPERATIONS_BY_NAME["memory.set"]
+    assert "value_basis" not in op.discarded_args
+    refused = arg_check.refusal(op, arg_check.ignored_block(op, {**_SET_CALL, "value_basis": 1}))
+    assert refused is not None
+    assert refused["did_you_mean"] == {"value_basis": "value"}
+
+
+def test_the_feedback_guesses_no_field_for_a_discarded_argument() -> None:
+    """Fails when a refused call's feedback guesses a field for a key its op discards, or
+    its example call moves that key's value into the field: `owner_basis` is named as
+    unknown with no guess, and the example corrects `outcom` alone."""
+    op = OPERATIONS_BY_NAME["decision.record"]
+    arguments = {**_RECORD_CALL, "owner_basis": "stated", "outcom": "rollback"}
+    del arguments["outcome"]
+    with pytest.raises(Exception) as ei:
+        op.input_model.model_validate(arguments)
+    message, data = feedback(op, arguments, validation_errors(ei.value))
+    assert data["unknown"] == {"outcom": "outcome", "owner_basis": None}
+    assert "did you mean 'owner'" not in message
+    assert data["example"]["outcome"] == "rollback"
+    assert not {"owner", "owner_basis"} & data["example"].keys()
+
+
 def test_an_unknown_argument_too_long_to_quote_is_not_shown() -> None:
     """Fails when the refusal of a write holds an unknown key whose quoted form is past
     the bound on a listed name, or when `ignored_args` stops holding the key as sent."""
@@ -1378,15 +1430,15 @@ def test_an_empty_top_level_list_stays_a_list() -> None:
     assert lean_result({"note": "", "meta": {}}, {}) == {}
 
 
-def test_a_set_with_the_removed_await_verdict_is_served_and_names_it() -> None:
+@pytest.mark.parametrize("name", ["memory.set", "memory.pin"])
+def test_a_write_with_the_removed_await_verdict_is_served_and_names_it(name: str) -> None:
     """`await_verdict` waited for the per-write judge, which is gone: a client that still
-    sends it is served, never refused, and told the argument was ignored."""
-    from server.memory.api.models_crud import MemorySetInput
-
-    op = OPERATIONS_BY_NAME["memory.set"]
+    sends it to `memory.set` or `memory.pin` (which takes set's input) is served, never
+    refused, and told the argument was ignored."""
+    op = OPERATIONS_BY_NAME[name]
     args = {"org": "o", "namespace": "n", "agent": "a", "memory_key": "k", "value": "v"}
     args["await_verdict"] = True
     assert arg_check.named_argument_error(op, args) is None
-    MemorySetInput.model_validate(args)
+    op.input_model.model_validate(args)
     body = arg_check.response_body(op, args, {"version": 1})
     assert body["ignored_args"] == ["await_verdict"] and "did_you_mean" not in body

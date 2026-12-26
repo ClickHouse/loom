@@ -85,14 +85,16 @@ _CONTAINERS = frozenset(
 )
 
 
-def _nodes(value: Any) -> Iterator[dict[str, Any]]:
+def result_nodes(value: Any) -> Iterator[dict[str, Any]]:
+    """Every dict of a structured result, the result itself first, walking only its
+    containers (`_CONTAINERS`), depth first."""
     if isinstance(value, dict):
         yield value
         for key in _CONTAINERS & value.keys():
-            yield from _nodes(value[key])
+            yield from result_nodes(value[key])
     elif isinstance(value, list):
         for item in value:
-            yield from _nodes(item)
+            yield from result_nodes(item)
 
 
 def _cited_version(citation: Citation) -> str:
@@ -102,6 +104,11 @@ def _cited_version(citation: Citation) -> str:
 
 # The section of a `search.query` result whose hits a citation of each kind names.
 _SEARCH_SECTION = {"memory": "memory", "doc": "knowledge"}
+# The reads whose results `_matching_node` walks (`result_nodes`) for a memory citation's version.
+_MEMORY_WALKED = frozenset({"memory.search", "memory.get", "memory.list", "memory.inspect"})
+# Those and the reads it finds the version in directly: a `search.query` section's hit and
+# a `memory.history` row.
+_MEMORY_READS = _MEMORY_WALKED | {"search.query", "memory.history"}
 
 
 def _memory_node(citation: Citation, node: dict[str, Any], key: object = None) -> bool:
@@ -168,13 +175,8 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
             ),
             None,
         )
-    for node in _nodes(result):
-        if citation.kind == "memory" and op in (
-            "memory.search",
-            "memory.get",
-            "memory.list",
-            "memory.inspect",
-        ):
+    for node in result_nodes(result):
+        if citation.kind == "memory" and op in _MEMORY_WALKED:
             key = None
             if op == "memory.get" and node is result and result.get("found"):
                 key = result.get("canonical_key") or receipt.arguments.get("memory_key")
@@ -222,20 +224,58 @@ def _matching_node(citation: Citation, receipt: Receipt) -> dict[str, Any] | Non
     return None
 
 
+def cited_nodes(text: str, receipts: Sequence[Receipt]) -> list[dict[str, Any]]:
+    """The item each citation of `text` names, in citation order: a statement's result
+    from the call it binds to (`_sql_match`), else the node of the first receipt that
+    verifies it (`_matching_node`). A help citation, or one no receipt verifies, names
+    none, and a match that cannot be read (a line number that is not one) is skipped."""
+    out: list[dict[str, Any]] = []
+    for citation in parse(text):
+        if citation.kind == "help":
+            continue
+        if citation.kind == "sql":
+            bound, _ = _sql_match(citation, receipts)
+            if bound is not None:
+                out.append(bound.result)
+            continue
+        for receipt in receipts:
+            try:
+                node = _matching_node(citation, receipt)
+            except (ValueError, TypeError):
+                continue
+            if node is not None:
+                out.append(node)
+                break
+    return out
+
+
 def _matched(citation: Citation, receipts: list[Receipt]) -> tuple[dict[str, Any] | None, str]:
     """The display fields of the item `citation` names (`display_fields`), from the
     receipt it binds to: a statement's own call (`_sql_match`), else the first receipt
-    that holds the item. None and the reason when no receipt does."""
+    that holds the item. A memory citation's decision is read off every receipt that
+    holds its version, since a later read can serve its quote more fully. None and the
+    reason when no receipt holds the item."""
     if citation.kind == "sql":
         bound, reason = _sql_match(citation, receipts)
         if bound is None:
             return None, reason
         return display_fields(bound.op, bound.result, bound.result, _applied(bound.arguments)), ""
-    for receipt in receipts:
-        node = _matching_node(citation, receipt)
-        if node is not None:
-            return display_fields(receipt.op, node, receipt.result, receipt.arguments), ""
-    return None, _UNREAD
+    if citation.kind != "memory":
+        for receipt in receipts:
+            node = _matching_node(citation, receipt)
+            if node is not None:
+                return display_fields(receipt.op, node, receipt.result, receipt.arguments), ""
+        return None, _UNREAD
+    matches = [
+        (receipt, node)
+        for receipt in receipts
+        if receipt.op in _MEMORY_READS and (node := _matching_node(citation, receipt)) is not None
+    ]
+    if not matches:
+        return None, _UNREAD
+    receipt, node = matches[0]
+    reads = [node for _, node in matches]
+    return display_fields(receipt.op, node, receipt.result, receipt.arguments, reads), ""
 
 
 def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
@@ -250,7 +290,7 @@ def _applied(arguments: dict[str, Any]) -> dict[str, Any]:
     return {**arguments, "doc_sets": {name: spec.model_dump() for name, spec in sets.items()}}
 
 
-def _sql_match(citation: Citation, receipts: list[Receipt]) -> tuple[Receipt | None, str]:
+def _sql_match(citation: Citation, receipts: Sequence[Receipt]) -> tuple[Receipt | None, str]:
     """The one query receipt (`query_statement`) a sql citation binds to, or None and why
     not.
 

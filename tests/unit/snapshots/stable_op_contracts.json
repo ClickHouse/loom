@@ -380,6 +380,122 @@
       "string"
      ]
     },
+    "citations[].decision": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "citations[].decision.decision_maker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "citations[].decision.line": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.offset_ms": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "citations[].decision.origin": {
+     "enum": [
+      "meeting",
+      "chat",
+      "document",
+      "recorded"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.owner_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "citations[].decision.recording_file": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "citations[].decision.said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.source_title": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.speaker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.version": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "citations[].discussion": {
      "enum": [
       "",
@@ -1717,6 +1833,18 @@
      "required": true,
      "type": [
       "object"
+     ]
+    },
+    "answer_report": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "drafts_opened": {
+     "required": false,
+     "type": [
+      "integer"
      ]
     },
     "label": {
@@ -6265,7 +6393,7 @@
    }
   },
   "knowledge.bulk_add": {
-   "contract": 1,
+   "contract": 2,
    "input": {
     "$": {
      "required": true,
@@ -6843,12 +6971,6 @@
      "type": [
       "boolean",
       "null"
-     ]
-    },
-    "outcomes[].label_unchecked_reason": {
-     "required": false,
-     "type": [
-      "string"
      ]
     },
     "outcomes[].link_warnings": {
@@ -26294,6 +26416,32 @@
       "string"
      ]
     },
+    "calls[].composite": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "calls[].composite.digest": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].composite.name": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].composite.receipt": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
     "calls[].constants": {
      "required": false,
      "type": [
@@ -26304,6 +26452,669 @@
     "calls[].constants{}": {
      "required": true,
      "type": []
+    },
+    "calls[].coverage": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "calls[].coverage.as_of": {
+     "format": "date-time",
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.clock": {
+     "enum": [
+      "record",
+      "world",
+      "both"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.complete": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "calls[].coverage.connect_to_read": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "calls[].coverage.connect_to_read[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].coverage.connect_to_read[].link": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.connect_to_read[].name": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.connect_to_read[].namespace": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.delegation": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.facet_counts_scope": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.gaps": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "calls[].coverage.gaps[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].coverage.gaps[].count": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].coverage.gaps[].kind": {
+     "enum": [
+      "memory",
+      "shared",
+      "documents",
+      "skills",
+      "guides",
+      "receipts",
+      "graph",
+      "conversations",
+      "code",
+      "tracker"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.gaps[].reason": {
+     "enum": [
+      "before_retained_history",
+      "retention_window",
+      "not_recorded",
+      "pending",
+      "cut",
+      "date_not_stated",
+      "below_precision",
+      "todays"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.kinds": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "calls[].coverage.kinds[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].coverage.kinds[].kind": {
+     "enum": [
+      "memory",
+      "shared",
+      "documents",
+      "skills",
+      "guides",
+      "receipts",
+      "graph",
+      "conversations",
+      "code",
+      "tracker"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.kinds[].level": {
+     "enum": [
+      "exact",
+      "identified",
+      "today_only",
+      "none"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.kinds[].reason": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.kinds[].retained_from": {
+     "format": "date-time",
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.known_as_of": {
+     "format": "date-time",
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.legs": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "calls[].coverage.legs[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].coverage.legs[].held_back": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "calls[].coverage.legs[].held_back.count": {
+     "minimum": 1,
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].coverage.legs[].held_back.reason": {
+     "enum": [
+      "home_fact_leads",
+      "tracker_verdict_leads",
+      "loom_output",
+      "below_precision_floor"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.legs[].hits": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].coverage.legs[].leg": {
+     "maxLength": 80,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.legs[].lexical": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.legs[].literal": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.legs[].ms": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].coverage.legs[].namespaces": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "calls[].coverage.legs[].namespaces[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.legs[].namespaces_more": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].coverage.legs[].reason": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.legs[].rerank": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "calls[].coverage.legs[].rerank.endpoint": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.legs[].rerank.reason": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.legs[].rerank.state": {
+     "enum": [
+      "applied",
+      "skipped"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.legs[].rerank.words": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.legs[].retry_after_s": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "null",
+      "number"
+     ]
+    },
+    "calls[].coverage.legs[].state": {
+     "enum": [
+      "searched",
+      "partial",
+      "cut_off",
+      "rate_limited",
+      "unavailable",
+      "skipped",
+      "refused",
+      "not_found"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.legs[].tier": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.legs[].vector": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "calls[].coverage.legs[].vector[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].coverage.legs[].vector[].method": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.legs[].vector[].namespace": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.legs[].vector[].skipped": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.namespace": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.precision": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "calls[].coverage.precision.documents_s": {
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].coverage.precision.record_clock": {
+     "const": "server_stamp_ns",
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.precision.settle_s": {
+     "required": true,
+     "type": [
+      "number"
+     ]
+    },
+    "calls[].coverage.precision.settled": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "calls[].coverage.precision.tolerance_s": {
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].coverage.recheck_unavailable": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "calls[].coverage.recheck_unavailable[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.rechecked": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].coverage.record_defaulted": {
+     "required": false,
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "calls[].coverage.retention_days": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].coverage.source_notes_more": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].coverage.source_withheld": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "calls[].coverage.source_withheld[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].coverage.source_withheld[].link": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.source_withheld[].name": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.source_withheld[].namespace": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.sources": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "calls[].coverage.sources[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].coverage.sources[].kind": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.sources[].lag_bound_s": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].coverage.sources[].last_synced_at": {
+     "format": "date-time",
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.sources[].mode": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].coverage.sources[].name": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.sources[].state": {
+     "enum": [
+      "current",
+      "behind",
+      "not_syncing",
+      "paused",
+      "unknown"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.sources_current": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].coverage.sources_more": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].coverage.summary": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.todays": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "calls[].coverage.todays[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].coverage.trimmed": {
+     "required": false,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].coverage.trimmed{}": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].coverage.valid_basis": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "calls[].coverage.valid_basis.anchor": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].coverage.valid_basis.first_write": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].coverage.valid_basis.stated": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].coverage.withheld": {
+     "required": false,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].coverage.withheld{}": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
     },
     "calls[].cut": {
      "required": false,
@@ -26524,6 +27335,822 @@
      "type": [
       "null",
       "string"
+     ]
+    },
+    "calls[].params": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "calls[].params{}": {
+     "required": true,
+     "type": []
+    },
+    "calls[].parts": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "calls[].parts[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].parts[].applied": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "calls[].parts[].applied[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].parts[].applied[].field": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].applied[].left_out": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].parts[].applied[].reason": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].applied[].requested": {
+     "required": true,
+     "type": []
+    },
+    "calls[].parts[].applied[].served": {
+     "required": true,
+     "type": []
+    },
+    "calls[].parts[].applied[].setting": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].parts[].coverage.as_of": {
+     "format": "date-time",
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.clock": {
+     "enum": [
+      "record",
+      "world",
+      "both"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.complete": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "calls[].parts[].coverage.connect_to_read": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "calls[].parts[].coverage.connect_to_read[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].parts[].coverage.connect_to_read[].link": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.connect_to_read[].name": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.connect_to_read[].namespace": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.delegation": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.facet_counts_scope": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.gaps": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "calls[].parts[].coverage.gaps[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].parts[].coverage.gaps[].count": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.gaps[].kind": {
+     "enum": [
+      "memory",
+      "shared",
+      "documents",
+      "skills",
+      "guides",
+      "receipts",
+      "graph",
+      "conversations",
+      "code",
+      "tracker"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.gaps[].reason": {
+     "enum": [
+      "before_retained_history",
+      "retention_window",
+      "not_recorded",
+      "pending",
+      "cut",
+      "date_not_stated",
+      "below_precision",
+      "todays"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.kinds": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.kinds[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].parts[].coverage.kinds[].kind": {
+     "enum": [
+      "memory",
+      "shared",
+      "documents",
+      "skills",
+      "guides",
+      "receipts",
+      "graph",
+      "conversations",
+      "code",
+      "tracker"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.kinds[].level": {
+     "enum": [
+      "exact",
+      "identified",
+      "today_only",
+      "none"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.kinds[].reason": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.kinds[].retained_from": {
+     "format": "date-time",
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.known_as_of": {
+     "format": "date-time",
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "calls[].parts[].coverage.legs[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].held_back": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].held_back.count": {
+     "minimum": 1,
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].held_back.reason": {
+     "enum": [
+      "home_fact_leads",
+      "tracker_verdict_leads",
+      "loom_output",
+      "below_precision_floor"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].hits": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].leg": {
+     "maxLength": 80,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].lexical": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].literal": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].ms": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].namespaces": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].namespaces[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].namespaces_more": {
+     "minimum": 1,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].reason": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].rerank": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].rerank.endpoint": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].rerank.reason": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].rerank.state": {
+     "enum": [
+      "applied",
+      "skipped"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].rerank.words": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].retry_after_s": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "null",
+      "number"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].state": {
+     "enum": [
+      "searched",
+      "partial",
+      "cut_off",
+      "rate_limited",
+      "unavailable",
+      "skipped",
+      "refused",
+      "not_found"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].tier": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].vector": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].vector[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].vector[].method": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].vector[].namespace": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.legs[].vector[].skipped": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.namespace": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.precision": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "calls[].parts[].coverage.precision.documents_s": {
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].parts[].coverage.precision.record_clock": {
+     "const": "server_stamp_ns",
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.precision.settle_s": {
+     "required": true,
+     "type": [
+      "number"
+     ]
+    },
+    "calls[].parts[].coverage.precision.settled": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "calls[].parts[].coverage.precision.tolerance_s": {
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].parts[].coverage.recheck_unavailable": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "calls[].parts[].coverage.recheck_unavailable[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.rechecked": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.record_defaulted": {
+     "required": false,
+     "type": [
+      "boolean",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.retention_days": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.source_notes_more": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.source_withheld": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "calls[].parts[].coverage.source_withheld[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].parts[].coverage.source_withheld[].link": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.source_withheld[].name": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.source_withheld[].namespace": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.sources": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "calls[].parts[].coverage.sources[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].parts[].coverage.sources[].kind": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.sources[].lag_bound_s": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.sources[].last_synced_at": {
+     "format": "date-time",
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.sources[].mode": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.sources[].name": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.sources[].state": {
+     "enum": [
+      "current",
+      "behind",
+      "not_syncing",
+      "paused",
+      "unknown"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.sources_current": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.sources_more": {
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.summary": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.todays": {
+     "required": false,
+     "type": [
+      "array",
+      "null"
+     ]
+    },
+    "calls[].parts[].coverage.todays[]": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].coverage.trimmed": {
+     "required": false,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].parts[].coverage.trimmed{}": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].parts[].coverage.valid_basis": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "calls[].parts[].coverage.valid_basis.anchor": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].parts[].coverage.valid_basis.first_write": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].parts[].coverage.valid_basis.stated": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].parts[].coverage.withheld": {
+     "required": false,
+     "type": [
+      "object"
+     ]
+    },
+    "calls[].parts[].coverage.withheld{}": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].parts[].elapsed_ms": {
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "calls[].parts[].id": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].kind": {
+     "enum": [
+      "search",
+      "fetch",
+      "query",
+      "live"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].reason": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].receipt": {
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "calls[].parts[].result": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "calls[].parts[].result{}": {
+     "required": true,
+     "type": []
+    },
+    "calls[].parts[].rewrite": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "calls[].parts[].rewrite{}": {
+     "required": true,
+     "type": []
+    },
+    "calls[].parts[].status": {
+     "enum": [
+      "ok",
+      "partial",
+      "cut_off",
+      "rate_limited",
+      "refused",
+      "unavailable",
+      "not_found",
+      "skipped"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "calls[].parts[].truncated": {
+     "required": false,
+     "type": [
+      "boolean"
      ]
     },
     "calls[].provisional": {
@@ -27551,7 +29178,7 @@
    }
   },
   "memory.bulk_set": {
-   "contract": 1,
+   "contract": 2,
    "input": {
     "$": {
      "required": true,
@@ -28369,12 +29996,6 @@
       "null"
      ]
     },
-    "written[].label_unchecked_reason": {
-     "required": false,
-     "type": [
-      "string"
-     ]
-    },
     "written[].memory_id": {
      "required": false,
      "type": [
@@ -28521,7 +30142,7 @@
    }
   },
   "memory.set": {
-   "contract": 1,
+   "contract": 2,
    "input": {
     "$": {
      "required": true,
@@ -29164,12 +30785,6 @@
       "null"
      ]
     },
-    "label_unchecked_reason": {
-     "required": false,
-     "type": [
-      "string"
-     ]
-    },
     "memory_id": {
      "required": false,
      "type": [
@@ -29544,6 +31159,16 @@
      "required": false,
      "type": [
       "boolean"
+     ]
+    },
+    "entity_type": {
+     "default": null,
+     "maxLength": 200,
+     "minLength": 1,
+     "required": false,
+     "type": [
+      "null",
+      "string"
      ]
     },
     "exclude": {
@@ -35634,7 +37259,7 @@
    }
   },
   "working_memory.set": {
-   "contract": 1,
+   "contract": 2,
    "input": {
     "$": {
      "required": true,
@@ -35783,12 +37408,6 @@
      "type": [
       "boolean",
       "null"
-     ]
-    },
-    "label_unchecked_reason": {
-     "required": false,
-     "type": [
-      "string"
      ]
     },
     "value_length": {
@@ -36126,6 +37745,122 @@
       "modified",
       ""
      ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "citations[].decision.decision_maker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "citations[].decision.line": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.offset_ms": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "citations[].decision.origin": {
+     "enum": [
+      "meeting",
+      "chat",
+      "document",
+      "recorded"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.owner_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "citations[].decision.recording_file": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "citations[].decision.said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.source_title": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.speaker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.version": {
      "required": false,
      "type": [
       "string"
@@ -38077,6 +39812,122 @@
       "modified",
       ""
      ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision": {
+     "required": false,
+     "type": [
+      "null",
+      "object"
+     ]
+    },
+    "citations[].decision.decision_maker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.decision_maker_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "citations[].decision.line": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.offset_ms": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "citations[].decision.origin": {
+     "enum": [
+      "meeting",
+      "chat",
+      "document",
+      "recorded"
+     ],
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.owner_basis": {
+     "enum": [
+      "stated",
+      "field",
+      "asserted",
+      "reviewed",
+      "self"
+     ],
+     "required": false,
+     "type": [
+      "null",
+      "string"
+     ]
+    },
+    "citations[].decision.owner_resolved": {
+     "required": false,
+     "type": [
+      "boolean"
+     ]
+    },
+    "citations[].decision.recording_file": {
+     "minimum": 0,
+     "required": false,
+     "type": [
+      "integer"
+     ]
+    },
+    "citations[].decision.said_at": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.source_title": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.speaker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.version": {
      "required": false,
      "type": [
       "string"

@@ -61,6 +61,37 @@ The application fixes the organization and code namespace. The model may send on
 and budgets, are rejected before a request. Authorization errors propagate without
 retrying a different scope. Memory tools still address the Agent's memory namespace.
 
+## Find files with the Python code tool
+
+The Python code tool requests one file preview for a question such as
+“Which files implement message dispatch?” or “Which file defines Reader?”
+Use `search` with a single name or a two-word topic.
+
+```python
+result = await tools.execute(
+    "loom_code_lookup",
+    {"kind": "search", "target": "Which files implement message dispatch?"},
+)
+```
+
+The tool searches the full question for a two-word topic. For a single name,
+it searches the name alone. Both searches turn off reranking and model legs.
+It asks for eight ranked hits and returns up to three files with up to three
+verified opening lines each. A file without verified source keeps its location.
+Check the revision hint before reading a larger range.
+
+The optional `candidate_result_indexes` lists zero-based positions in
+`data.results` that the [shortlist](#select-implementation-files-in-a-python-host)
+suggests checking first. Other files may matter. A fresh, low-risk preview can
+show a sole shortlisted implementation ahead of tests or a verified Python
+module declaration ahead of a method or property with a similar name. When no result names a symbol
+and every opening is blank, the one file found by both text and vector search
+can lead vector-only hits.
+The other files keep their order. Scores, warnings and trace stay intact.
+The tool omits the suggestions when the full reply and indexes
+would exceed the character limit. Longer requests and questions about behavior
+use ordinary search.
+
 ## Select implementation files in a Python host
 
 When the next step needs a file name, the host can check the index before it
@@ -94,8 +125,11 @@ A search suggestion needs a fresh, low-risk preview, a common revision and
 both lexical and vector support for each proposed file. The leading source
 file can match a word by its file name, plural or prefix. A competing
 file or directory name can rule that out. Several names in the question
-can point to distinct owners in the index. An empty tuple leaves the
-choice open. A suggestion can omit relevant files, especially for a
+can point to distinct owners in the index. When a bare name matches
+several functions or methods, the shortlist keeps their files in rank
+order. A question naming one declaration can also get a suggestion when
+that declaration is the only preview result. Both cases leave `path` unset.
+An empty tuple leaves the choice open. A suggestion can omit relevant files, especially for a
 question that spans modules. Use the full evidence for a change or an
 explanation. Existing search calls keep their own behavior.
 

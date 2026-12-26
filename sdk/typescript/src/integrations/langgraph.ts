@@ -9,7 +9,8 @@
  *   `lg/users/alice/prefs`, tagged `lg:users` and `lg:users/alice` (one tag per
  *   prefix) plus the adapter's own tags.
  * - A JSON object is stored as the memory value; any other value is wrapped as
- *   `{ value }`.
+ *   `{ value }`. A put refused because the agent's run read nothing in Loom and
+ *   it declares nothing goes once more with `labels: []`, as from outside Loom.
  *
  * - `search` with a `query` ranks the bound agent's rows (`score` is the hit's
  *   `similarity`) and then reads their values in one `memory.bulk_get`; without
@@ -48,6 +49,7 @@ import {
 import type { Agent, Body } from "../agent.js";
 import { boundProtection, requireAutomaticAllowed, responseRoots, SessionCapture } from "../session-protection.js";
 import type { CallOptions } from "../transport.js";
+import { writeFromOutside } from "./outside.js";
 
 /** A `PutOperation` with the TTL, in minutes, that `BaseStore.put()` cannot carry. */
 export interface LoomPutOperation extends PutOperation {
@@ -351,7 +353,7 @@ export class LoomStore extends BaseStore {
     } else if (step.kind === "delete") {
       await this.agent.call("memory.delete", { memory_key: step.memoryKey }, {}, scope);
     } else if (step.kind === "set") {
-      await this.agent.call("memory.set", step.body, {}, scope);
+      await writeFromOutside(step.body, (body) => this.agent.call("memory.set", body, {}, scope));
     } else if (step.kind === "search") {
       result = await this.runSearch(step, scope);
     } else {

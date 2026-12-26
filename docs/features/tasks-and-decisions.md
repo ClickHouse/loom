@@ -362,8 +362,8 @@ extracted rows that are not frozen ([the frozen rule](../architecture/decision-l
 extract it again, which reads every row's stage afresh.
 
 - **Checks**: the blacklist reads every stored field in full; the sensitivity and the attribute labels read the stored
-  category, scenario, outcome, reasoning, alternatives and realized outcome (not `decision_maker` or `run_id`, which
-  the row never holds).
+  category, scenario, outcome, reasoning, alternatives and realized outcome (not the people fields or `run_id`,
+  which the row never holds).
 - **Files**: `files` sets the row's files as on `memory.set`; unset, they are detected from the stored fields, never
   from the realized outcome. `memory.for_file` serves the decision before an edit of a file it names, as it is,
   `(pinned)` when pinned and `(source changed)` once tagged `source-changed`
@@ -616,6 +616,61 @@ program did. A reader reads a stored value it does not know as `''`.
 
 A namespace whose `decision` schema was registered before these fields existed gains them, as optional fields of the
 same schema, on its next `decision.record` or `decision.outcome`.
+
+### Who decided, who owns it
+
+`decision.record` takes three people fields: `decision_maker`, who decided, a person or an agent; `owner`, who carries
+the decision out; and `due`, the date the owner committed to. The record stores each with a basis, how the field is
+known, which the server sets:
+
+| Basis      | Stored when                                                                                                                                                                        |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `self`     | The decision maker is the writer: the call sent none, so the calling `agent` stands in, or it names the agent or the caller, as `question.answer` does for the person who answers. |
+| `reviewed` | A person sent the field from their own signed-in session.                                                                                                                          |
+| `stated`   | A turn the call names in `evidence` states the field, or a mined conversation's quote does.                                                                                        |
+| `field`    | A mined issue thread's head names its one assignee, and no quote names an owner: a lead a person confirms.                                                                         |
+| `asserted` | Any other field sent: an agent or a program sent it, and no evidence states it.                                                                                                    |
+
+An owner or a due date not sent is not stored and has no basis. The answer serves the fields as stored, each with its
+basis, in `people`, and every decision row of `decision.precedents`, `memory.chain`'s `seed_decision`, `run.get` and
+`decision.review_queue` carries them; a queue row of a decision whose sensitivity is high leaves them out, its
+`decision_maker` `""`, as it blanks the outcome. `memory.get` and `memory.get_by_id` of a decision serve them too, read
+from its record; when that read fails they are left out and `degraded` holds `decision_trust: people_unread`. A field
+not stored is left out, except `decision_maker`, which is `""` when no one is known: a decision the extractor recorded
+names no decision maker unless a quote of its conversation says who decided
+([a conversation's decisions](knowledge.md#a-conversations-decisions)).
+
+- **Linked people**: a `decision_maker` or `owner` that is an email a Loom account holds verified, or a person's address
+  (`entity:<kind>/<key>`) whose record you can read, links the person: the record stores the value with the person's
+  keys, and the decision's memory row carries a people tag per key. Any other text is stored as a name and is not
+  linked, so typing a name never links a decision to a person. `people.unlinked` in the answer names the people fields
+  stored as a name alone. Each read that serves the people fields also serves `decision_maker_address` and
+  `owner_address`: the linked person's address as your own access resolves it, left out when the field is a name, no
+  record you can read holds the person, or the lookup failed. When a lookup fails, `degraded` holds
+  `decision_people: person_unread`.
+- **Evidence**: each `evidence` entry names a stored meeting or chat document by `source_uri`, in the call's namespace
+  or another readable `namespace` (`@me` for your personal collection), and one `turn` (from 1) or one `offset_ms` in
+  its recording. The server reads the turn and its neighbours, or the turns within 30 seconds of the offset, at most
+  6,000 characters of them, the turn named or said at the offset first. It asks the model which words state each sent
+  field; a field is `stated` only when those words are found in the turns, run to 12 characters or more with a word
+  beyond the value and the speakers' names, and name its value: every word of the name, or the due date itself. Each
+  document is read as `knowledge.get` serves it: the namespace's own document only where your labels let you read it,
+  else, for a document the namespace holds only in a mirror of one of its sources, only a copy your access list admits
+  now. An entry in a namespace the caller cannot read, one that names a mirror, a derived copy or a code store itself, a
+  document your labels or your list do not let you read, or a document that is gone or holds no turns states nothing and
+  is not named back. Each document whose turns were read is recorded among the run's reads. The decision's fields pass
+  the blacklist before the model is sent them. A person in their own session needs none: their fields are `reviewed`.
+- **Evidence that cannot be checked**: when the turns cannot be read, whether you may read a namespace or a mirrored
+  copy cannot be checked, or the model fails, times out or answers nothing readable, the fields are stored `asserted`,
+  the answer's `degraded` holds `decision_evidence: unread` and `next` says to send `evidence` again. When the org's
+  model calls are switched off, `next` says so instead.
+- **Bases are the server's**: a body that sends `decision_maker_basis`, `owner_basis` or `due_basis` is served, the
+  key is named in `ignored_args`, and nothing of it is stored.
+- **During an upgrade**: a server of an earlier release stores none of `owner`, `due` and `evidence` and names them in
+  `ignored_args`, and the SDKs raise their not-applied error for them. While a live server runs a build that would
+  drop the people fields from a record or leave them out of a person's erasure, this release refuses a call that sends
+  any of the three with 503 `OVERLOADED`, reason `rollout_incomplete`, retry in 30 seconds, and writes nothing; a call
+  that sends none stores no basis, and its decision maker reads as `self` when it is the calling agent.
 
 ### Where a decision came from
 
@@ -1954,7 +2009,12 @@ the namespace they name, and `code.draft_doc` by the rules of the namespace it w
 repository's trunk), each once the handler has admitted the caller there; a caller the handler does not admit gets the
 handler's own answer, and no rule is read. `assistant.feedback.submit` is judged in its handler by the rules of the
 answer's home namespace, once the handler has admitted the caller to label the run and found they read that namespace
-as a viewer, before the label is stored. A `knowledge.get` of several documents (`items`) is judged by the rules of
+as a viewer, before the label is stored. A person's `wrong` is also judged, as a write, by the rules of each namespace
+it files a review draft in, the home namespace included, once the labeler passed the viewer check there and before a
+cited item there is read; no draft is filed there when a rule denies it or the rules cannot be evaluated, and the
+stored label stands. `assistant.feedback.close` is judged by the rules of the answer's home
+namespace, once the handler has admitted the caller there as an admin and before it closes the label. A
+`knowledge.get` of several documents (`items`) is judged by the rules of
 the namespace it names and by those of each other namespace an item is read in that the caller reads, before any item
 is read, so a denying rule of any of them refuses the whole call; an item in a namespace the caller cannot read answers
 as a missing document, and no rule is read for it. A `knowledge.get` of an entity address is also judged by the rules
@@ -2039,8 +2099,8 @@ their order, that match no operation a call to which is judged. `["*"]` gives no
 A rule's own `mode` (`inherit`, `shadow`, `enforce`) overrides the deployment's, except when the deployment is `off`.
 Moving a rule to enforce is the owner's step, taken after reading `policy.decisions`.
 
-In `enforce`, a rule that cannot be evaluated denies a write-shaped call (writer role or above) and allows a read,
-reporting the error. The gate never applies to `policy.*` or `ops.*`, so an operator can always fix a rule. A change
+In `enforce`, a rule that cannot be evaluated denies a write-shaped call (writer role or above) and the review draft
+of an answer's label, and allows a read, reporting the error. The gate never applies to `policy.*` or `ops.*`, so an operator can always fix a rule. A change
 that widens what agents may do also writes a `policy.widened` audit row.
 
 | Operation          | Role   | Does                                                                   |

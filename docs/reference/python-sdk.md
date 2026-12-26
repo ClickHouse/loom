@@ -473,7 +473,10 @@ usage, and the `citations` the server checked, each an `AssistantCitation` with
 `verified`, `reason` and `ref`, and for a verified one the display fields of the item it
 matched, such as `title`, `link`, `date` and `snippet`
 ([citation fields](../architecture/assistant.md#citation-fields); empty from an older
-server); `.verified` holds the verified ones), and its `support`
+server); a citation of a decision also carries `decision`, the server's dict
+([decision citations](../architecture/assistant.md#decision-citations); None for any
+other citation and from an older server); `.verified` holds the verified ones), and its
+`support`
 ([support](../architecture/assistant.md#support): `supported`, `unsupported`, `unchecked`
 or `none`; a value the SDK does not know, or none from an older server, reads as
 `unchecked`), and `steps`: what it did, one `AssistantStep` (`op`, `ok`, `origin`,
@@ -569,8 +572,10 @@ run the caller cannot read, of another org, past retention or with no record rai
 404 `RESOURCE_NOT_FOUND` of a missing run. A note longer than
 `completion.feedback_note_chars` (the server's `answer_feedback_note_chars`, 2,000 by
 default) raises the 422 with `reason` `note_too_long` and the `limit`; it is never cut. It
-returns the server's output: `run_id`, `label`, `labeler_kind` (`person` or `automation`)
-and `recorded_at`.
+returns the server's output: `run_id`, `label`, `labeler_kind` (`person` or `automation`),
+`recorded_at`, `drafts_opened` (the review drafts a person's `wrong` filed or found on
+the cited items) and `answer_report` (whether the label waits for the namespace's admins).
+An older server sends neither of the last two.
 
 ### Audience labels
 
@@ -615,8 +620,11 @@ What an agent framework holds between turns:
   and valid JSON result budgeting.
   `loom_remember` also accepts `files`, `tags` and `source_resource_id`. These
   preserve a finding's supporting references; inspect the server receipt before
-  claiming a code link was resolved. `only=["loom_recall", "loom_update"]`
-  opts into correction of an existing key. This optional tool requires an explicit
+  claiming a code link was resolved. `loom_remember` and `loom_note` take `labels`
+  (`[]` for the user's own words), which a bot's write needs when its run read nothing
+  ([declaring what a write came from](../guides/headless-bots.md#declaring-what-a-write-came-from));
+  a refused write raises `ValidationError` with reason `derivation_required`.
+  `only=["loom_recall", "loom_update"]` opts into correction of an existing key. This optional tool requires an explicit
   named `user_id`; `None`, an empty name and `"-"` refuse before a request because
   they mean all users to the key-update operation. Names with surrounding whitespace
   also refuse rather than resolve under a different identity. A correction keeps

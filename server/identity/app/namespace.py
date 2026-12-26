@@ -35,7 +35,9 @@ from server.auth.sharing import PERSONAL_ALIAS, is_collection, is_personal
 from server.core import (
     governance_journal,
     grant_cache,
+    instances,
     pg,
+    pg_grants,
     pg_namespace_types,
     pg_registry,
     request_work,
@@ -85,6 +87,7 @@ from server.identity.app import (
     answer_defaults,
     attribution_settings,
     capture_switches,
+    decision_categories,
     facet_grouping,
     label_settings,
     namespace_classification,
@@ -432,6 +435,9 @@ def registry_row(
         answer_defaults.FIELD: _set_or_stored(
             answer_defaults.sent(input), existing, answer_defaults.FIELD, []
         ),
+        # An omitted list keeps the stored one (`decision_categories.patch_of`).
+        **decision_categories.stored(existing),
+        **decision_categories.patch_of(input),
         # Changed only by a confirmed opt-out change (`attribution_settings`), which the
         # handler sets on this row; every other write carries the stored list.
         "attribution_opt_out": str((existing or {}).get("attribution_opt_out") or "[]"),
@@ -765,7 +771,7 @@ async def require_admin_of_existing(
     `owner_may_complete=False` refuses the auto-registered owner who holds no admin. A
     restore passes it, since it writes grants (completing the registration grants
     nothing); so does a change of the attribution opt-out list, which only an admin
-    reads."""
+    reads, of a label setting or of the decision categories."""
     from server.auth.context import current_auth
 
     auth = current_auth()
@@ -1217,8 +1223,8 @@ async def _admit_registration_update(
 ) -> None:
     """Check access and ownership before planning a change to an existing namespace."""
     # Only an admin reads the attribution opt-out list (`namespace.get`), so only
-    # an admin changes it, label settings or the rule for writer proposals.
-    # An owner completing registration may have no grant.
+    # an admin changes it, label settings, the rule for writer proposals or the decision
+    # categories. An owner completing registration may have no grant.
     await require_admin_of_existing(
         existing,
         input.org,
@@ -1227,7 +1233,8 @@ async def _admit_registration_update(
         visibility=input.visibility,
         owner_may_complete=not attribution_settings.changes(input)
         and not label_settings.sent(input)
-        and input.writer_proposals is None,
+        and input.writer_proposals is None
+        and not decision_categories.patch_of(input),
     )
     # The check admitted the caller on this namespace: its history rules judge the
     # update before a row is written, and the call's ledger row is filed there. A
@@ -1305,6 +1312,7 @@ async def handle_namespace_register(
         refuse_curator_mode(row)
         await namespace_lifecycle.admit(input.namespace, namespace_lifecycle.patch_of(input), ch)
         await answer_defaults.admit(row[answer_defaults.FIELD], existing, ch)
+        await decision_categories.admit(decision_categories.patch_of(input), ch)
         for switch in capture_switches.SWITCHES:
             await switch.admit(input, existing, ch)
         # Each rule this call changes: its stored value before, and the person who did it.
@@ -1736,6 +1744,7 @@ _GET_COLUMNS = (
     "attribution_opt_out",
     "facet_person_grouping",
     "assistant_default_namespaces",
+    "decision_categories",
     "created_at",
     "updated_at",
 )
@@ -1781,6 +1790,7 @@ async def _registry_row(org: str, namespace: str) -> dict[str, Any] | None:
                attribution_opt_out,
                facet_person_grouping,
                assistant_default_namespaces,
+               decision_categories,
                created_at, updated_at,
                (SELECT any(retention_days) FROM loom.org_retention FINAL
                 WHERE org = {org:String}) AS org_retention_days
@@ -1881,8 +1891,8 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         memory_protection=review_policy.served(row.get("memory_protection")),
         clean_up_auto=clean_up_auto_of(row.get("clean_up_auto")),
         writer_proposals_exempt=admin and reviewers.own_call(),
-        writer_proposals_ready=await machines.fleet_at_cached(WRITER_PROPOSALS_MIGRATION),
-        memory_protection_ready=await machines.fleet_at_cached(
+        writer_proposals_ready=await instances.fleet_at_cached(WRITER_PROPOSALS_MIGRATION),
+        memory_protection_ready=await instances.fleet_at_cached(
             protection.MEMORY_PROTECTION_MIGRATION
         ),
         protected_counts=(
@@ -1901,6 +1911,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         archived_on=row.get("archived_on"),
         preferred_namespaces=preferred,
         archived_down_rank_factor=float32_shown(row.get("archived_down_rank_factor")),
+        decision_categories=list(row.get("decision_categories") or []),
         assistant_default_namespaces=defaults,
         # A deployment bound every reader of the namespace may see; it names no member.
         assistant_max_namespaces=int(settings.assistant_max_namespaces),
@@ -2249,6 +2260,11 @@ async def delete_namespace(
 
 
 _Standing = Literal["none", "pending", "member"]
+# `_my_standing`'s rows on the grants' head (`pg_grants.person_grants`).
+_PG_STANDING = f"""
+    SELECT namespace, role, status
+    FROM {pg_grants.person_grants("namespace, role, status", UNENDED_GRANT)} AS g
+"""
 
 
 async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str]]:
@@ -2258,12 +2274,7 @@ async def _my_standing(org: str, subject: str) -> dict[str, tuple[_Standing, str
     `member` with the highest role for an active grant, `pending` for a request alone."""
     subjects = lowered(await subject_aliases(org, subject))
     if pg.enabled():
-        rows = await pg.fetch_rows(
-            "SELECT namespace, role, status FROM loom.namespace_grants"
-            f" WHERE org = $1 AND lower(subject) = ANY($2) AND {UNENDED_GRANT}",
-            org,
-            subjects,
-        )
+        rows = await pg.fetch_rows(_PG_STANDING, org, subjects)
     else:
         rows = await get_client().query_all(
             """

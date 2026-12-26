@@ -40,6 +40,11 @@ CHUNK_STAGING = "loom.chunk_vectors_staging"
 MEMORY_STAGING = "loom.memory_vectors_staging"
 # The staging table of each index table.
 STAGING_OF = {CHUNK_TABLE: CHUNK_STAGING, MEMORY_TABLE: MEMORY_STAGING}
+# The tables that hold vector copies of a document's chunks, in the order a read of what
+# they store takes them: a build's swap copies its staging rows into the index table and
+# then drops its own, so rows a swap moves between the two reads are where the second
+# finds them.
+CHUNK_COPIES = (CHUNK_STAGING, CHUNK_TABLE)
 
 
 # Every namespace of the org that holds a row of the user.

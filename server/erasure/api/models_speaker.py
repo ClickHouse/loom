@@ -155,7 +155,7 @@ def _stored_upstream_ids(values: list[str]) -> list[str]:
     """The values, each `<kind>:<id>` of a kind a preview searches, a user id written as its
     kind's maps store it (`speaker_match.item_id`): the preview keys the person by that
     form and answers it in `matched_ids`. A user id no map can store would match no one,
-    and is refused."""
+    and is refused, as is a code-host login with a `:`, which no login holds."""
     out: list[str] = []
     for value in values:
         kind, sep, ident = value.partition(":")
@@ -165,7 +165,7 @@ def _stored_upstream_ids(values: list[str]) -> list[str]:
                 "identifiers.upstream_ids: each is KIND:ID, KIND one of "
                 f"{', '.join(UPSTREAM_KINDS)}; give a chat member id as slack_user_ids"
             )
-        if not keys_items(kind, ident):
+        if not keys_items(kind, ident) and ":" not in ident:
             out.append(value)
         elif stored := item_id(kind, ident):
             out.append(f"{kind}:{stored}")

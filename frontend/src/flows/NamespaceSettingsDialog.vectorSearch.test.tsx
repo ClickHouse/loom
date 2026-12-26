@@ -357,8 +357,8 @@ describe("NamespaceSettingsDialog document vector search", () => {
   });
 
   // Fails when a namespace that follows a graph default cannot ask for its graph, which
-  // no build begins until a set names it, or when such a namespace is read again and
-  // again although nothing moves it.
+  // no build begins until a set names it, when its state reads as queued for a build, or
+  // when such a namespace is read again and again although nothing moves it.
   it("a pick of the default's own method is a change, and a default is not read again", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const detail =
@@ -374,7 +374,7 @@ describe("NamespaceSettingsDialog document vector search", () => {
       }),
     );
     expect(screen.getByLabelText(CONTROL)).toHaveTextContent(GRAPH);
-    expect(state().textContent).toBe(`Queued. ${detail}`);
+    expect(state().textContent).toBe(detail);
     await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
     expect(sent("knowledge.vector_search_status")).toHaveLength(1);
     await pick(GRAPH);

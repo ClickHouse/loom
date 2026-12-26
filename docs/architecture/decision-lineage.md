@@ -1049,6 +1049,74 @@ agent, for the decision maker only). A read (`decision_people.read_people`) serv
 decision maker equal to the extractor (`loom-decisions`) as no one, one equal to the
 writing agent with no stored basis as `self`, and a ref it cannot parse as the name alone.
 
+`decision.record` stores the decision maker it is sent (the calling agent when none), the
+owner and the due date, each with the basis `decision_people.record_basis` gives: `self`
+for a decision maker that is the calling agent, the writing principal or one the server
+proved (`question.answer`'s answerer, an in-session answer's person), `reviewed` for a
+field a person sends from their own session, `stated` for one the call's evidence states,
+else `asserted`. It stores a decision maker or owner the call sent with the person keys
+of the person the value names verifiably (`decision_people_resolve.identify_sent`): an
+email an account holds verified (`person_identity.identify_principal`), or a person
+address whose record the caller reads (`person_identity.keys_of_address`), at most 16
+keys each. Any other value, an email no account holds verified included, is stored as a
+name with no keys, so a caller cannot link a decision to a person by typing a name, and a
+failed lookup stores the name too and notes `decision_people: person_unread`. The row's
+people tags are those keys. `memory.get` and `memory.get_by_id` serve a decision's people
+fields from its active record, one read per namespace of the page
+(`decision_trust.trust_fields`), as the decision rows serve them. Each read serves a
+keyed person's address as the reader's own reach resolves it
+(`person_identity.addresses`, through `decision_people_resolve.served_addresses`), in one
+lookup for the page that makes no read when no person of the page holds keys; a failed
+lookup serves no address and notes `decision_people: person_unread`. The answer of
+`decision.record` also names, in `people.unlinked`, the persons stored as a name alone.
+
+The evidence check (`server/memory/app/decision_evidence.py`) runs before the call reads
+the decision or writes anything, once the decision's fields pass the blacklist. It reads
+each reference's document as `knowledge.get` serves it: the namespace's own head the
+request's label scope admits, under the namespace or its derived shadow
+(`source_claims.served_documents`), else the copy in one of its mirrors the caller's
+access list admits now (`source_documents.admitted_copies`). It reads the turn map and
+the text at the revision found, as the review queue does (`discussion_reads`), and a
+copy's as `source_documents.get` reads its text: as private work
+(`server.core.diagnostics.private_work`), with sequential consistency, so the replica
+answers the revision the admission read. Of each document it reads the turn and its
+neighbours or the turns within 30 seconds of an offset, at most 6,000 characters of them,
+the named turn or those said across the offset kept first, and makes one model call
+(stage `decision_evidence`) bounded at 10 seconds that quotes the words stating each
+field, as private work once the request planned a mirror read, as `knowledge.synthesize`
+calls a model. Each document whose turns were read is noted as the request's read, with
+its revision and label columns and a mirrored copy as a served item
+(`read_receipts.note_document`), so the run's record holds them beside the call's own
+namespace. A quote counts only when it is found in the window, holds at least 12
+characters and a word beyond the value and the turns' speaker labels, and names the
+field's value. A namespace whose read check cannot run, like a mirror's admission that
+cannot be checked, leaves the evidence unread, so a reference the caller can read is
+never dropped unsaid.
+
+The row writer of every decision write (`_write_decision`, behind `decision.record`,
+`decision.outcome` and a `decision.review` correction) drops every tag under the two
+people prefixes that its caller passes, in any case, adds the people tags of the record
+it writes, and writes them as the row's owner of those prefixes
+(`record_kinds.state_writer`), so they replace the stored row's. Once every live server
+runs the revision migration (`decision_gates.revision_ready`), it stamps the record's
+`revision`: the key's ordinal plus one, read from the record history
+(`records.held_decision_record_history`) with sequential consistency before the row
+write, which adds no record, so a read that fails writes nothing. A build before it
+writes a record with no revision, or with the revision of the record it replaces, so no
+key holds a stamp beside such a build. Nothing serializes two writes at one key, since
+`decision.record` takes no lease per key: two that read the same ordinal both stamp it
+plus one, so two records share a revision and the key's revision rises by one for both.
+Its readers stay right: the second write still moves the newest record version, which the
+key's state fingerprint holds, and a document's decision mark is decided by the claims
+and outcome digests (`decision_marks.classify`), not by the revision.
+
+The extractor calls `handle_decision_record` with an internal `people` keyword, never a
+wire field: it stores the people its quotes passed as given, with no evidence check or
+basis rule, so a mined decision maker is the one a quote names or none, never the mining
+agent, and no people field is stored before `decision_gates.people_ready` holds
+([a conversation's decisions](../features/knowledge.md#a-conversations-decisions) gives
+the attribution rules).
+
 Two reads serve every consumer, each as a decision statement (`ch.decision_reads`):
 
 - `decision_versions_read.versions` answers, for each writer holding an active record of

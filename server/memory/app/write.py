@@ -112,11 +112,12 @@ from server.memory.domain.memory_types import (  # noqa: E402
     is_searchable_type,
 )
 
-# Terminal failure shapes of `memory.set`, keyed by the `code` in the HTTPException detail.
-# Mapped once at the handler boundary rather than counted at each raise site, so no refusal
-# branch goes uncounted (a namespace whose writes are all refused must not look identical to
-# one receiving no traffic). A new refusal branch is picked up here for free; only an
-# unmapped code needs a line added.
+# Terminal failure shapes of `memory.set`, keyed by the `code` of the refusal's detail: an
+# HTTPException's `detail` or a LoomServerError's `to_detail()`. Mapped once at the handler
+# boundary rather than counted at each raise site, so no refusal branch goes uncounted (a
+# namespace whose writes are all refused must not look identical to one receiving no
+# traffic). A code not mapped here counts by its status: `rejected` for a 4xx, `error`
+# otherwise.
 _WRITE_OUTCOME_BY_ERROR_CODE: dict[str, str] = {
     "PINNED_CONFLICT": "rejected",
     "BLACKLISTED": "blacklisted",
@@ -125,7 +126,7 @@ _WRITE_OUTCOME_BY_ERROR_CODE: dict[str, str] = {
 }
 
 
-# Anything not in that map is not a refusal — see handle_memory_set.
+# A failure that is no refusal: a 5xx, or an exception that carries no detail.
 _WRITE_OUTCOME_UNMAPPED = "error"
 
 
@@ -237,7 +238,7 @@ async def _guard_existing_row(
         except protection.MemoryProtectedError as e:
             if not input.dry_run:
                 raise
-            blocker = str(e.extra["memory_id"])
+            blocker: str = e.extra["memory_id"]
             return False, _pinned_dry_run_output(
                 input, blocker, retyped_from, e.message, e.to_detail()
             )
@@ -328,7 +329,7 @@ async def _write_label(input: MemorySetInput, op: str) -> LabelSet:
     set and removal entries of the label its row stores are stored right before the row
     (`_store_label_state`). A label that holds a person's entry makes the row that
     person's (`user_id`)."""
-    ctx = labels.WriteContext.current(input.org, input.namespace, op)
+    ctx = labels.WriteContext.current(input.org, input.namespace, op, dry_run=input.dry_run)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
     label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
     await labels.file_under_person(ctx, label, input)

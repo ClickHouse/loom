@@ -30772,7 +30772,7 @@
         "search": {
          "prog": "loom docs search",
          "usage": null,
-         "description": "`loom docs search`: the passages of the stored documents that answer a query, best\nfirst, with the stored session.\n\n  loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]\n      [--until DATE] [--date modified|created] [--folder PREFIX ...] [--source NAME ...]\n      [--exact TEXT [--whole]] [--order relevance|recent]\n      [--machine-authored demote|include|exclude] [--cursor C] [--rerank NAME]\n      [--reply-chars N] [--page HANDLE] [--explain] [--namespace NS[,NS ...]] [--org O]\n      [--server URL] [--profile P] [--json] [name=value ...]\n\n  loom docs search 'token validation'\n  loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01\n  loom docs search 'rollback' --folder runbooks/ --exact ERR_42\n  loom docs search '' --exact x-ab-12 --whole --order recent\n  loom docs search 'release notes' --source wiki --source drive --date created --since 2026-12-01\n  loom docs search 'release notes' --order recent\n  loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>\n  loom docs search 'token validation' --rerank none\n  loom docs search 'token validation' --namespace docs,docs-internal\n  loom docs search 'token validation' --top-k 20 --reply-chars 4000\n  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>\n  loom docs search 'refund policy' --machine-authored exclude\n  loom docs search 'token validation' brute_force=true --explain\n  loom docs search 'token validation' snippet_chars=300 fields=title fields=content format=table\n\nA hit is a block of lines. The first is the document's address, its date (the source's\ndate, else the time Loom wrote it) and its title, joined by tabs. The second, when the\nhit has any of them, is the section, the revision and the lines, pages, rows or key the\npassage sits at, when the item was created at its source, the source the copy was synced\nfrom with its kind and when it was last confirmed current, the source's grade when an\nadmin graded it, and the source's link. A passage of a meeting or chat adds a line of who\nspeaks in it, where its first cited turn starts in the recording and when, in UTC. Then,\nindented, the first lines of the passage. `--explain` adds a line of the hit's scores. An\naddress of another namespace is `knowledge:<namespace>/<source_uri>`, which `loom docs\ncat` reads.\n\nAfter the hits, `ranked by:` names what ranked them: a namespace's vector index or the\nexact scan (brute force) with why an indexed namespace was scanned, what ranked the\nwords, and the reranker, or the server's sentence for a reranker it skipped (`Rerank\nskipped: timed out.`), when the fused order was served instead. `--rerank` names the\nreranker (a builtin or an endpoint an admin configured; `none` turns the default off).\n`brute_force=true` ranks by the exact scan where a namespace has an index. A page\nordered by date ends with `more: --cursor <cursor>` when another follows.\nAn answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with\nthat `--page` prints the passages it left out, in their order, each read again under your\naccess now. When the answer is not complete (a source behind, a part of the search that\ncould not run), or the search asked for a record time, what it did not cover and its\nsummary are printed on standard error, also with `--json`.\n`--machine-authored` places the passages bots and agents wrote: `demote` (the server's\ndefault) after the rest, `include` where they rank, `exclude` not at all.\n`snippet_chars=N` cuts each passage around the match, `fields=<name>` keeps those fields\nof each hit, and `format=table` has the server send the hits as a table, which prints as\nthe hits it holds; `--json` prints the answer as it came.\n\nEvery other field of the operation is a `name=value` token after the query, such as\n`match=all`, `search_mode=lexical`, `formats=sql formats=toml` or\n`known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag\nsets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its\nfirst second, `--until` to its last; `--date created` compares them with when each item\nwas created at its source, leaving out a document whose source does not say. `--order\nrecent` lists by words alone in any mode, and the server names that in its answer. By\ndefault the search also reads your other namespaces: `namespace_scope=this` keeps to\n`--namespace` and, for a collection, the collections inside it. A comma-separated\n`--namespace docs,docs-internal` searches those namespaces alone: the search acts in the\nfirst and sends the others as `namespaces` (`--namespace docs,` sends `docs`), so a\n`namespaces=` token beside it is refused. Beside one `--namespace`, `namespaces=<ns>`\nnames the others to read. `loom docs grep` matches a pattern line by line and ranks\nnothing.\n\nExit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:\na usage error, a field given twice, a refusal of the server, a server out of reach, or a\nfield the server does not support, in which case nothing is printed.\n",
+         "description": "`loom docs search`: the passages of the stored documents that answer a query, best\nfirst, with the stored session.\n\n  loom docs search QUERY [--top-k N] [--tag T ... | --all-tags T ...] [--since DATE]\n      [--until DATE] [--date modified|created] [--folder PREFIX ...] [--source NAME ...]\n      [--exact TEXT [--whole]] [--order relevance|recent]\n      [--machine-authored demote|include|exclude] [--cursor C] [--rerank NAME]\n      [--reply-chars N] [--page HANDLE] [--explain] [--namespace NS[,NS ...]] [--org O]\n      [--server URL] [--profile P] [--json] [name=value ...]\n\n  loom docs search 'token validation'\n  loom docs search 'token validation' --all-tags adr --all-tags security --since 2026-12-01\n  loom docs search 'rollback' --folder runbooks/ --exact ERR_42\n  loom docs search '' --exact x-ab-12 --whole --order recent\n  loom docs search 'release notes' --source wiki --source drive --date created --since 2026-12-01\n  loom docs search 'release notes' --order recent\n  loom docs search 'release notes' --order recent --cursor <the cursor the page before printed>\n  loom docs search 'token validation' --rerank none\n  loom docs search 'token validation' --namespace docs,docs-internal\n  loom docs search 'token validation' --top-k 20 --reply-chars 4000\n  loom docs search 'token validation' --reply-chars 4000 --page <the page the answer printed>\n  loom docs search 'refund policy' --machine-authored exclude\n  loom docs search 'token validation' brute_force=true --explain\n  loom docs search 'token validation' snippet_chars=300 fields=title fields=content format=table\n\nA hit is a block of lines. The first is the document's address, its date (the source's\ndate, else the time Loom wrote it) and its title, joined by tabs. The second, when the\nhit has any of them, is the section, the revision and the lines, pages, rows or key the\npassage sits at, when the item was created at its source, the source the copy was synced\nfrom with its kind and when it was last confirmed current, the source's grade when an\nadmin graded it, and the source's link. A passage of a meeting or chat adds a line of who\nspeaks in it, where its first cited turn starts in the recording and when, in UTC. Then,\nindented, the first lines of the passage. `--explain` adds a line of the hit's scores. An\naddress of another namespace is `knowledge:<namespace>/<source_uri>`, which `loom docs\ncat` reads.\n\nAfter the hits, `ranked by:` names what ranked them: a namespace's vector index or a\nscan (brute force) with why a namespace was scanned rather than read by its method, what\nranked the words, and the reranker, or the server's sentence for a reranker it skipped\n(`Rerank skipped: timed out.`), when the fused order was served instead. `--rerank`\nnames the reranker (a builtin or an endpoint an admin configured; `none` turns the\ndefault off). `brute_force=true` ranks every namespace by the exact scan, whatever its\nmethod. A page ordered by date ends with `more: --cursor <cursor>` when another follows.\nAn answer cut to `--reply-chars` ends with `more: --page <handle>`: the same search with\nthat `--page` prints the passages it left out, in their order, each read again under your\naccess now. When the answer is not complete (a source behind, a part of the search that\ncould not run), or the search asked for a record time, what it did not cover and its\nsummary are printed on standard error, also with `--json`.\n`--machine-authored` places the passages bots and agents wrote: `demote` (the server's\ndefault) after the rest, `include` where they rank, `exclude` not at all.\n`snippet_chars=N` cuts each passage around the match, `fields=<name>` keeps those fields\nof each hit, and `format=table` has the server send the hits as a table, which prints as\nthe hits it holds; `--json` prints the answer as it came.\n\nEvery other field of the operation is a `name=value` token after the query, such as\n`match=all`, `search_mode=lexical`, `formats=sql formats=toml` or\n`known_as_of=<time>`; `loom call knowledge.search --help` lists them. A field a flag\nsets is given once, by the flag. A day (`YYYY-MM-DD`) is read in UTC: `--since` from its\nfirst second, `--until` to its last; `--date created` compares them with when each item\nwas created at its source, leaving out a document whose source does not say. `--order\nrecent` lists by words alone in any mode, and the server names that in its answer. By\ndefault the search also reads your other namespaces: `namespace_scope=this` keeps to\n`--namespace` and, for a collection, the collections inside it. A comma-separated\n`--namespace docs,docs-internal` searches those namespaces alone: the search acts in the\nfirst and sends the others as `namespaces` (`--namespace docs,` sends `docs`), so a\n`namespaces=` token beside it is refused. Beside one `--namespace`, `namespaces=<ns>`\nnames the others to read. `loom docs grep` matches a pattern line by line and ranks\nnothing.\n\nExit 0 when a passage was printed, 1 when none matched, 2 when the search could not run:\na usage error, a field given twice, a refusal of the server, a server out of reach, or a\nfield the server does not support, in which case nothing is printed.\n",
          "epilog": null,
          "formatter_class": "argparse:RawDescriptionHelpFormatter",
          "add_help": true,
@@ -38516,7 +38516,7 @@
           },
           {
            "title": "aliases: other names of the term",
-           "description": null,
+           "description": "Of an entity type, delivery, extraction and filters accept them. Of a relation, upstream spellings stored under it.",
            "dests": [
             "alias",
             "add_alias",
@@ -55537,7 +55537,7 @@
             "list": {
              "prog": "loom knowledge source list",
              "usage": null,
-             "description": null,
+             "description": "List the namespace's sources, items and sync state (knowledge.source.list).",
              "epilog": null,
              "formatter_class": "argparse:HelpFormatter",
              "add_help": true,
@@ -55561,6 +55561,7 @@
                 "server_url",
                 "token",
                 "profile",
+                "json",
                 "progress",
                 "unread"
                ]
@@ -55570,6 +55571,7 @@
               {
                "required": false,
                "dests": [
+                "json",
                 "progress",
                 "unread"
                ]
@@ -55667,6 +55669,21 @@
                "required": false,
                "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
                "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the answer as JSON, as the command does without --progress or --unread",
+               "metavar": null
               },
               {
                "option_strings": [
@@ -63266,7 +63283,7 @@
            "choices_help": [
             {
              "dest": "list",
-             "help": "List the namespace's sources, items and sync state.",
+             "help": "List the namespace's sources, items and sync state (knowledge.source.list).",
              "metavar": "list"
             },
             {
@@ -75759,6 +75776,252 @@
       }
      ]
     },
+    "contracts": {
+     "prog": "loom contracts",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": true,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": [
+        "subcommand"
+       ]
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": [
+        "help"
+       ]
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": [
+      {
+       "option_strings": [
+        "-h",
+        "--help"
+       ],
+       "dest": "help",
+       "action": "_HelpAction",
+       "default": "==SUPPRESS==",
+       "const": null,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "show this help message and exit",
+       "metavar": null
+      },
+      {
+       "option_strings": [],
+       "dest": "subcommand",
+       "action": "_SubParsersAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": "A...",
+       "type": null,
+       "required": true,
+       "help": null,
+       "metavar": null,
+       "subcommands": {
+        "check": {
+         "prog": "loom contracts check",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.contracts:_cmd_check"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "census"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--census"
+           ],
+           "dest": "census",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": true,
+           "help": "The census, a YAML file",
+           "metavar": "FILE"
+          }
+         ]
+        },
+        "report": {
+         "prog": "loom contracts report",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.contracts:_cmd_report"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "census",
+            "days",
+            "principal",
+            "json"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--census"
+           ],
+           "dest": "census",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "pathlib:Path",
+           "required": true,
+           "help": "The census, a YAML file",
+           "metavar": "FILE"
+          },
+          {
+           "option_strings": [
+            "--days"
+           ],
+           "dest": "days",
+           "action": "_StoreAction",
+           "default": 14,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": "server.cli.contracts:_days",
+           "required": false,
+           "help": "How far back the ledger is read, 1 to 90 days",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--principal"
+           ],
+           "dest": "principal",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "Report this bot alone",
+           "metavar": "NAME"
+          },
+          {
+           "option_strings": [
+            "--json"
+           ],
+           "dest": "json",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "One JSON document on stdout",
+           "metavar": null
+          }
+         ]
+        }
+       },
+       "aliases_of": {
+        "check": "loom contracts check",
+        "report": "loom contracts report"
+       },
+       "choices_help": [
+        {
+         "dest": "check",
+         "help": "Check a census file against this build's operations, with no connection. Exits 1 with a line per finding, such as an experimental op called at run time with no disposition.",
+         "metavar": "check"
+        },
+        {
+         "dest": "report",
+         "help": "List each op every census bot called in its org, from the ledger, with its maturity, disposition and verdict. Exits 1 when a migrated bot's calls have a finding, and 2 when a bot is not registered in the org the census names or the bot registry or the ledger cannot be read.",
+         "metavar": "report"
+        }
+       ]
+      }
+     ]
+    },
     "identity": {
      "prog": "loom identity",
      "usage": null,
@@ -85286,6 +85549,7 @@
     "revoke-token": "loom revoke-token",
     "sso": "loom sso",
     "bot": "loom bot",
+    "contracts": "loom contracts",
     "identity": "loom identity",
     "doctor": "loom doctor",
     "report": "loom report",
@@ -85774,6 +86038,11 @@
      "dest": "bot",
      "help": "Bots and CI jobs that sign in with a key or their CI's identity.",
      "metavar": "bot"
+    },
+    {
+     "dest": "contracts",
+     "help": "Hold a census of bots' operations against the stable contracts.",
+     "metavar": "contracts"
     },
     {
      "dest": "identity",

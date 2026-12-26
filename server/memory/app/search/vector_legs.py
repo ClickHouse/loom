@@ -100,6 +100,9 @@ def _search_query_for(ctx: SearchContext, ns: str) -> Any:
         recency_pool_weight=_recency_pool_weight(input),
         chunk_max_share=0.0 if rows_only else getattr(input, "chunk_max_share", None),
         overlay=ctx.overlays.get(ns),
+        # A pass whose hits join its parent's answer (the quality recipe's retry) leaves
+        # the report to the parent's own fact statements.
+        reports_vector_leg=not getattr(input, "_merged_into_parent", False),
     )
 
 

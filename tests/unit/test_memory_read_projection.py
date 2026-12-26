@@ -30,7 +30,11 @@ from server.memory.api.models_crud import (
 )
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
-from server.memory.api.models_trust import DECISION_ROW_EXTRAS, DECISION_TRUST_FIELDS
+from server.memory.api.models_trust import (
+    DECISION_ROW_EXTRAS,
+    DECISION_TRUST_FIELDS,
+    PEOPLE_SERVED,
+)
 from server.memory.domain.event_refs import EventRef
 from server.memory.domain.record_kinds import PRIVATE_TO
 from server.memory.store.rows import MemoryRow
@@ -86,6 +90,7 @@ _NOT_ON_A_PLAIN_READ = {
     *PAST_TIME_ITEM_FIELDS,
     *DECISION_TRUST_FIELDS,
     *DECISION_ROW_EXTRAS,
+    *PEOPLE_SERVED,  # only on a decision
     *_REVIEW_FIELDS,
     "use_guidance",
     "kind_state",
@@ -536,6 +541,19 @@ async def test_handle_memory_bulk_get_projects_every_entry(monkeypatch) -> None:
         "a": {"found": True, "unchanged": False, "source_class": "asserted", "value": {"v": "a"}},
         "b": {"found": True, "unchanged": False, "source_class": "asserted", "value": {"v": "b"}},
     }
+
+
+@pytest.mark.asyncio
+async def test_a_bulk_read_refuses_a_whitelist_naming_a_people_field() -> None:
+    """Fails when memory.bulk_get takes a decision's people field in `fields`: it serves
+    none, so the name would answer nothing where an unknown name answers a 422."""
+    from server.memory.app import query as Q
+
+    sent = MemoryBulkGetInput(org="o", namespace="n", agent="a", memory_keys=["a"], fields=[])
+    for name in PEOPLE_SERVED:
+        with pytest.raises(ValidationError) as ei:
+            await Q.handle_memory_bulk_get(sent.model_copy(update={"fields": ["value", name]}))
+        assert ei.value.extra["unknown_fields"] == [name]
 
 
 class _CH:

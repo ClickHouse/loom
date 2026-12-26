@@ -47,6 +47,10 @@ BASES: Final[tuple[Basis, ...]] = ("stated", "field", "asserted", "reviewed", "s
 # build, the record keys and the people tags above. A writer of any of them waits for
 # every live replica to run it (tests/unit/test_decision_lineage_migration_constant.py).
 DECISION_LINEAGE_MIGRATION: Final = 298
+# The migration after which every live replica stamps each decision record it writes with
+# the key's revision; a record carries one only once every live replica runs it
+# (tests/unit/test_decision_gates.py).
+DECISION_REVISION_MIGRATION: Final = 449
 # The tag on a decision read back from a merged pull request's description.
 PR_SOURCE_TAG: Final = "source-kind:pr_description"
 # A decision's stage: chosen, or put forward and not yet chosen or built.

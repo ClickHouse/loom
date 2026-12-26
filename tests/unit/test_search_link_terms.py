@@ -8,17 +8,19 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import uuid
+from datetime import datetime
 from typing import Any
 
 import pytest
 
 from server.core import ch_params
-from server.core.errors import ValidationError
+from server.core.errors import CursorFiltersChangedError, DateRangeEmptyError, ValidationError
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app import knowledge_search
 from server.knowledge.app.knowledge_search import SearchScope
 from server.knowledge.app.link_filters import LinkFilterTerms
 from server.knowledge.app.search import HybridSearchQuery, _common_where, filtered, hybrid_search
+from server.knowledge.domain import search_cursor
 from server.settings import settings
 from tests.unit.clickhouse_local import CLICKHOUSE, COPIED_CHUNKS, LocalCH, ddl
 
@@ -143,6 +145,8 @@ def test_a_filter_sent_and_not_compiled_keeps_no_document() -> None:
     assert knowledge_search._link_docs(sent.model_copy())["unlinked_docs"] == (
         ("ns", "issues/1.md"),
     )
+    # A deep copy of the input shares the compiled terms, which never change.
+    assert sent.model_copy(deep=True)._links is sent._links
 
 
 def test_a_cursor_holds_to_the_link_filters_it_was_cut_for() -> None:
@@ -251,6 +255,52 @@ async def test_a_search_compiles_its_link_filters_once(monkeypatch: pytest.Monke
     assert compiled == [["ns", "team"]] * 2
 
 
+# A cursor a search by date issued for other filters: a position, and the digest of a
+# request this test's search is not.
+_STALE_CURSOR = search_cursor.encode(
+    (datetime(2026, 1, 5), "ns", "issues/1.md", 1), "digest-of-other-filters"
+)
+
+
+@pytest.mark.parametrize(
+    ("fields", "refusal"),
+    [
+        # Ordered by date, so `search_cursor.decode` refuses it, not `check_order`.
+        ({"cursor": _STALE_CURSOR, "order": "recent"}, CursorFiltersChangedError),
+        ({"since": "2026-02-01T00:00:00Z", "until": "2026-01-01T00:00:00Z"}, DateRangeEmptyError),
+    ],
+    ids=["cursor", "dates"],
+)
+async def test_a_refused_search_compiles_no_link_filter(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], refusal: type[ValidationError]
+) -> None:
+    """Fails when a link-filtered search resolves its scope or reads links before the
+    refusals that come before any read: a cursor a search by date made for other filters,
+    `until` earlier than `since`."""
+    from server.knowledge.app import link_filters
+
+    reads: list[str] = []
+
+    async def compile_link_filters(*_: Any, **__: Any) -> LinkFilterTerms:
+        reads.append("links")
+        return LinkFilterTerms()
+
+    async def resolve_scope(input: KnowledgeSearchInput, **_: Any) -> SearchScope:
+        reads.append("scope")
+        return SearchScope(("ns",), ())
+
+    monkeypatch.setattr(link_filters, "compile_link_filters", compile_link_filters)
+    monkeypatch.setattr(knowledge_search, "resolve_scope", resolve_scope)
+    monkeypatch.setattr(knowledge_search, "_scoped_for_caller", lambda input: input)
+    sent = KnowledgeSearchInput(
+        **{"org": "o", "namespace": "ns", "query": "deploy window", **fields},
+        not_linked={"relations": ["fixes"], "direction": "in"},
+    )
+    with pytest.raises(refusal):
+        await knowledge_search._ordinary_search(sent)
+    assert reads == []
+
+
 async def test_a_search_compiles_onto_its_input_for_the_glossarys_pass(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -290,22 +340,15 @@ async def test_a_search_compiles_onto_its_input_for_the_glossarys_pass(
         assert knowledge_search._link_docs(each)["unlinked_docs"] == (("ns", "issues/2.md"),)
 
 
-async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_refs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def _parked(monkeypatch: pytest.MonkeyPatch) -> list[HybridSearchQuery]:
+    """A parked page's reads over namespace `ns`: every chunk its refs name, at its
+    version, readable; the statement scope of each read, returned."""
     from datetime import UTC, datetime
     from types import SimpleNamespace
 
-    from server.knowledge.app import link_filters, parked_reads
+    from server.knowledge.app import parked_reads
 
-    compiled: list[list[tuple[str, str]]] = []
-    scopes: list[tuple[Any, Any]] = []
-
-    async def compile_link_filters(
-        input: KnowledgeSearchInput, namespaces: list[str], selection: Any, *, among: Any
-    ) -> LinkFilterTerms:
-        compiled.append(sorted(among))
-        return LinkFilterTerms(None, (("ns", "issues/2.md"),))
+    scopes: list[HybridSearchQuery] = []
 
     async def resolve_scope(input: KnowledgeSearchInput, **_: Any) -> SearchScope:
         return SearchScope(("ns",), ())
@@ -314,7 +357,7 @@ async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_r
         return set(namespaces)
 
     async def where(q: HybridSearchQuery, ch: Any) -> Any:
-        scopes.append((q.linked_docs, q.unlinked_docs))
+        scopes.append(q)
         return ["1"], {}
 
     async def chunks_at(keys: Any, fields: Any, where: Any, params: Any, *, ch: Any) -> Any:
@@ -336,8 +379,8 @@ async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_r
     async def dressed(input: Any, hits: list[Any], **kw: Any) -> list[Any]:
         return hits
 
-    monkeypatch.setattr(link_filters, "compile_link_filters", compile_link_filters)
     monkeypatch.setattr(knowledge_search, "resolve_scope", resolve_scope)
+    monkeypatch.setattr(parked_reads, "resolve_scope", resolve_scope)
     monkeypatch.setattr(knowledge_search, "_scoped_for_caller", lambda input: input)
     monkeypatch.setattr(parked_reads, "readable_subset", readable)
     monkeypatch.setattr(parked_reads.search, "_where", where)
@@ -345,6 +388,24 @@ async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_r
     monkeypatch.setattr(parked_reads, "dressed_hits", dressed)
     monkeypatch.setattr(parked_reads, "get_client", lambda: object())
     monkeypatch.setattr(parked_reads, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    return scopes
+
+
+async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_refs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.knowledge.app import link_filters, parked_reads
+
+    compiled: list[list[tuple[str, str]]] = []
+
+    async def compile_link_filters(
+        input: KnowledgeSearchInput, namespaces: list[str], selection: Any, *, among: Any
+    ) -> LinkFilterTerms:
+        compiled.append(sorted(among))
+        return LinkFilterTerms(None, (("ns", "issues/2.md"),))
+
+    monkeypatch.setattr(link_filters, "compile_link_filters", compile_link_filters)
+    queries = _parked(monkeypatch)
     # A page rebuilds its search from the call's arguments: no compiled filters on it.
     asked = KnowledgeSearchInput.model_validate(
         _input(not_linked={"relations": ["fixes"], "direction": "in"}).model_dump()
@@ -354,7 +415,7 @@ async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_r
     served, failed, _ = await parked_reads.serve_parked_chunks(asked, refs)
     assert [(hit.namespace, hit.source_uri) for _, hit in served] == [("ns", "issues/1.md")]
     assert failed == 0
-    assert scopes == [(None, (("ns", "issues/2.md"),))]
+    assert [(q.linked_docs, q.unlinked_docs) for q in queries] == [(None, (("ns", "issues/2.md"),))]
     # `not_linked` reads the links of the page's own documents alone, and the page's
     # input stays uncompiled for the next window, which serves other refs.
     assert compiled == [[("ns", "issues/1.md")]] and asked._links is None
@@ -366,3 +427,70 @@ async def test_a_page_of_a_filtered_search_compiles_its_filters_and_serves_its_r
     monkeypatch.setattr(parked_reads, "readable_subset", none_readable)
     served, failed, _ = await parked_reads.serve_parked_chunks(asked, refs)
     assert (served, failed, len(compiled)) == ([], 1, 1)
+
+
+@pytest.mark.parametrize("model", ["search.query", "knowledge.search"])
+def test_a_build_without_the_filters_names_them_ignored(model: str) -> None:
+    """A build that predates the filters serves them as any field it does not know: named
+    in `ignored_args`, which the SDKs raise as not applied, and searched unfiltered."""
+    from pydantic import create_model
+
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.arg_check import ignored_block
+
+    op = OPERATIONS_BY_NAME[model]
+    filters = {"linked_to", "not_linked"}
+    fields: dict[str, Any] = {
+        name: (f.annotation, f)
+        for name, f in op.input_model.model_fields.items()
+        if name not in filters
+    }
+    before = create_model("Before", **fields)  # type: ignore[call-overload]
+    args = {
+        "org": "o",
+        "namespace": "ns",
+        "query": "q",
+        "linked_to": {"address": "issues/1.md"},
+        "not_linked": {"relations": ["fixes"], "direction": "in"},
+    }
+
+    assert ignored_block(dataclasses.replace(op, input_model=before), args)["ignored_args"] == [
+        "linked_to",
+        "not_linked",
+    ]
+    assert ignored_block(op, args) == {}
+
+
+async def test_a_page_of_a_faceted_search_reads_its_refs_under_its_facet_conditions(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a parked page reads its chunks without the search's facet conditions:
+    an item whose facet values no longer pass would be served on it rather than counted
+    changed since the first page. The page resolves the conditions alone, not the fields
+    the first page counted, and leaves its input uncompiled for the next window."""
+    from server.knowledge.app import facet_reads, parked_reads
+    from server.knowledge.domain.docset import FacetPredicate
+
+    condition = FacetPredicate("component", ("billing",))
+    resolved: list[tuple[Any, Any]] = []
+
+    async def resolve(
+        org: str, namespaces: Any, facets: Any, fields: Any, values: Any, **_: Any
+    ) -> Any:
+        resolved.append((facets, fields))
+        return facet_reads.FacetAsk(filters=(condition,))
+
+    monkeypatch.setattr(facet_reads, "resolve", resolve)
+    queries = _parked(monkeypatch)
+    asked = KnowledgeSearchInput.model_validate(
+        _input(facets={"component": "billing"}, facet_counts=["component"]).model_dump()
+    )
+    refs: list[Any] = [(0, {"ns": "ns", "uri": "issues/1.md", "chunk": 0, "doc_version": 1})]
+
+    served, failed, _ = await parked_reads.serve_parked_chunks(asked, refs)
+    assert [(hit.namespace, hit.source_uri) for _, hit in served] == [("ns", "issues/1.md")]
+    assert failed == 0 and len(resolved) == 1
+    (facets, fields), (q,) = resolved[0], queries
+    assert list(facets) == ["component"] and fields is None
+    assert q.docset is not None and q.docset.facets == (condition,)
+    assert asked._facets is None

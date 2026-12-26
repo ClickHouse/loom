@@ -18,13 +18,23 @@ from server.identity.api.models import NamespaceRegisterInput
 from server.identity.app import namespace as h
 from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
 from server.memory import store
-from server.memory.app import provenance
+from server.memory.api.models_crud import MemoryAmendInput
+from server.memory.app import amend, labels, provenance
 from server.memory.domain import review_policy as rp
+from server.memory.domain import suite_gate as suite_gate_domain
 from server.memory.domain.admission import admit
+from server.memory.domain.labels import Pair
 from server.memory.domain.proposal_review import reviewed_changes
 from server.memory.domain.provenance import EXTRACTION_WORKER_ACTOR, pipeline_actor
 from server.memory.domain.suite_gate import SuiteAnswer
-from server.memory.store import pg_memory, pg_publish, protection_gate, review_gate
+from server.memory.store import (
+    early_admission,
+    pg_memory,
+    pg_publish,
+    protection_gate,
+    review_gate,
+    suite_gate,
+)
 from server.memory.store.rows import identity_key
 from tests.unit.test_memory_verify import _row, _token
 from tests.unit.test_namespace_register_preserve import _CH, _existing
@@ -154,6 +164,97 @@ def test_a_labelled_row_answers_to_the_rule_of_its_target() -> None:
     unlabelled = _next(apart, namespace="ns")
     assert not rp.compared(unlabelled, ON)
     assert _refused([unlabelled], _heads(apart), BOT, ON)
+
+
+async def test_a_labelled_text_a_hidden_version_holds_is_refused_as_any_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a labelled row under the rule passes for repeating a version its request is
+    not served, which its commit would let through: the answer would tell that text."""
+    apart = _row(namespace="ns~derived", input_namespaces=["elsewhere"])
+    row = _next(apart, input_namespaces=["another"])
+    assert not _refused([row], _heads(apart), BOT, ON), "the commit compares with that head"
+
+    async def rules_for(*_a: Any, **_k: Any) -> review_gate.CommitRules:
+        return review_gate.CommitRules(ON, frozenset())
+
+    monkeypatch.setattr(review_gate, "rules_for", rules_for)
+
+    async def heads(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return _heads(apart)
+
+    monkeypatch.setattr(early_admission, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
+    with pytest.raises(AuthInsufficientError):
+        await early_admission.refuse_hidden_text(row, Pair(None, (apart,), (apart,)))
+    await early_admission.refuse_hidden_text(row, Pair(apart, (), (apart,)))
+
+
+@pytest.mark.suite_gate
+@pytest.mark.parametrize("rule", ["review", "suite"])
+@pytest.mark.parametrize(
+    ("status", "held"), [("active", "in five days"), ("duplicate", "in ten days")]
+)
+async def test_a_correction_to_a_hidden_versions_text_is_answered_as_any_other(
+    monkeypatch: pytest.MonkeyPatch, rule: str, status: str, held: str
+) -> None:
+    """Fails when `memory.amend` of a labelled memory answers a text otherwise where the target
+    holds it, in a version its caller is not served, than where the target holds another: over
+    a head that serves another text, or one that serves nothing and holds that text. The
+    commit admits the correction and the head's copy together, and a required suite judges the
+    copy alone."""
+    sent = "in ten days"
+    head = _row(namespace="ns~derived", value=held, status=status, valid_at=NOW)
+    rules = ON if rule == "review" else OFF
+
+    async def answer(value: Any) -> Any:
+        return value
+
+    async def rules_for(*_a: Any, **_k: Any) -> review_gate.CommitRules:
+        return review_gate.CommitRules(rules, frozenset())
+
+    async def suites(rows: Any, _ch: Any) -> SuiteAnswer:
+        asked = suite_gate_domain.pairs(rows)
+        missing = suite_gate_domain.Check("refunds", 1, "missing", passed=0, failed=0)
+        return SuiteAnswer(frozenset(asked), dict.fromkeys(asked, missing), False)
+
+    monkeypatch.setattr(review_gate, "rules_for", rules_for)
+    monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
+    monkeypatch.setattr(suite_gate, "read", suites)
+    monkeypatch.setattr(amend, "get_client", object)
+    monkeypatch.setattr(
+        amend, "live_rows_for_key", lambda *_a: answer([{"memory_id": head.memory_id}])
+    )
+    monkeypatch.setattr(amend, "refuse_blacklisted", lambda *_a: answer(None))
+    monkeypatch.setattr(amend, "update_sensitivity", lambda *_a: answer(("low", [])))
+    monkeypatch.setattr(amend, "_mirror_start", lambda *_a, **_k: answer(None))
+    monkeypatch.setattr(store, "get_by_id", lambda *_a, **_k: answer(head))
+
+    async def said(hidden: Any) -> tuple[Any, ...]:
+        heads = _heads(head, hidden)
+
+        async def commit(rows: Any, *_a: Any, **_k: Any) -> None:
+            suite = await suites(rows, None)
+            admit(rows, heads, writer=BOT, rules=rules, protection=frozenset(), suite=suite)
+
+        pair = Pair(head, (hidden,), (head, hidden))
+        monkeypatch.setattr(labels, "key_pair", lambda *_a, **_k: answer(pair))
+        monkeypatch.setattr(
+            early_admission, "memory_rows_by_identity_keys", lambda *_a, **_k: answer(heads)
+        )
+        monkeypatch.setattr(store, "insert_versions_over_heads", commit)
+        span = {"valid_from": NOW - timedelta(days=9), "valid_to": NOW - timedelta(days=5)}
+        body = MemoryAmendInput(
+            org="o", namespace="ns", memory_key=head.memory_key, value=sent, **span
+        )
+        try:
+            return (200, (await amend.handle_memory_amend(body)).amended)
+        except AuthInsufficientError as e:
+            return (e.status_code, e.code, e.message, e.extra)
+
+    told = await said(_row(value=sent))
+    assert told == await said(_row(value="in a month"))
+    assert told[0] == (403 if rule == "review" else 200), told
 
 
 def test_an_unwired_writer_seam_is_not_a_person() -> None:

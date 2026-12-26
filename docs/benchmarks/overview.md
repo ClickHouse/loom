@@ -140,7 +140,8 @@ The server's defaults are the ones these benches chose. Changing the `LOOM_LLM_M
   ([why](./methodology.md#fake-providers-make-scores-meaningless)). A ranking regression
   can merge unseen unless someone runs the gates on a real deployment.
 - **Few measurements are committed.** [Results](./results.md) lists each committed
-  measurement with its artifact under `bench/results/`, the instrument it ran under and a
+  measurement with its artifact (under `bench/results/`, or a generated page such as
+  [link extraction quality](./link-quality.md)), the instrument it ran under and a
   reproduction command. A number for your data and providers has to be produced on your
   own deployment.
 - **Most harnesses need data the repository does not hold.** Third-party corpora are

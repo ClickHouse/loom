@@ -6,7 +6,7 @@ import {
   type INodeType,
   type INodeTypeDescription,
 } from "n8n-workflow";
-import { client, identityProperties } from "../client";
+import { client, identityProperties, remember } from "../client";
 
 export class Loom implements INodeType {
   description: INodeTypeDescription = {
@@ -86,8 +86,8 @@ export class Loom implements INodeType {
         const operation = String(this.getNodeParameter("operation", i));
         let result: object;
         if (operation === "remember") {
-          result = await agent.call(
-            "memory.set",
+          result = await remember(
+            agent,
             {
               memory_key: String(this.getNodeParameter("memoryKey", i)),
               value: String(this.getNodeParameter("value", i)),
