@@ -87,13 +87,13 @@ def worn(counts: Mapping[str, int], state: IndexState) -> bool:
 ChunkKey = tuple[str, str, int, int]
 
 
-def nearest_unretired(
-    candidates: Iterable[Mapping[str, Any]], keep: int
-) -> tuple[dict[ChunkKey, Mapping[str, Any]], bool]:
+def nearest_unretired[R: Mapping[str, Any]](
+    candidates: Iterable[R], keep: int
+) -> tuple[dict[ChunkKey, R], bool]:
     """Of a candidate read's rows, nearest first: the first `keep` keys whose version
     is not flagged retired (a row with no flag is live), each once with its first row,
     and whether more such keys followed them."""
-    nearest: dict[ChunkKey, Mapping[str, Any]] = {}
+    nearest: dict[ChunkKey, R] = {}
     more = False
     for row in candidates:
         if row.get("retired"):

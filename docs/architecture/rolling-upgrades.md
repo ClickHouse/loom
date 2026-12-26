@@ -21504,7 +21504,9 @@ in ClickHouse as before.
      under the Postgres authority and the clear on a plain column, and
      `tests/integration/test_provider_copy_twin_live_ch.py` the rebuild's copy twin and
      its chunks without the copied vectors; the mixed-version gate checks that N stores
-     the vector in both tables while N-1 serves and in the copy alone once it stops.
+     the vector in both tables while N-1 serves and in the copy alone once it stops, and
+     that a build with the migration reads a new namespace whose `method` row says `ivf`
+     through its clusters (`vector_methods_across`).
 
 882. **An assistant answer's record and its labels** (`loom.answer_feedback`, migration
      `442_answer_feedback.sql`; `feedback_store.ANSWER_FEEDBACK_MIGRATION`): N-1's erasure
@@ -21923,6 +21925,29 @@ in ClickHouse as before.
      file, and `tests/unit/test_decision_ops.py` checks that a write before it stamps
      nothing; the mixed-version gate does not check this rule.
 
+901. **A worker turn's uploads in batches** (`knowledge.source.worker.put_batch`;
+     `put_batch` in the `server_features` of every `knowledge.source.worker.claim`
+     answer; no migration). The op is new: N-1 answers it 404 as an op it does not
+     serve, and its claim answer lists no `put_batch`. A worker of N sends batches only
+     after a claim answer that lists the word, so it sends none on a turn N-1 claimed.
+     A batch of a turn N claimed that an N-1 replica answers 404 sends the rest of that
+     turn by `knowledge.source.worker.put`, which both builds serve, none past the
+     turn's deadline, and the next turn goes on from its checkpoint and sends batches
+     again. A batch spends one token of the namespace's `source.worker.write` bucket and
+     each put one, so a turn sent by put while both builds serve uploads fewer
+     documents. A worker of N-1 reads no `put_batch` and sends the puts it sent before.
+     A batch stores the rows a put of the same entries stores, in the same tables, so
+     either build reads and replaces a copy the other wrote; after a rollback every
+     turn goes by put. A worker binary is upgraded before its settings file names
+     `batch_entries` or sets `documents_per_turn` above 1,000
+     ([upgrades](../operations/upgrades.md#source-worker-settings)).
+     `tests/unit/test_source_worker_put_batch.py` checks N's side and compares a batch's
+     copy with a put's column by column, `source_worker/tests/test_sync_batches.py`
+     checks that a worker sends puts to a server whose claim answer does not list
+     `put_batch`, and after a 404 none past the turn's deadline, and the mixed-version
+     gate (`put_batch_across`) that N-1 answers a batch 404 and stores its document by
+     put, and that N then stores the document's next revision in a batch.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
@@ -22209,20 +22234,23 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a worker turn this build claimed lists `put_batch`; a base build that does not serve
   the op answers a batch 404, the answer on which the worker sends the rest of its turn
   by put, none past the turn's deadline, and stores the batch's document by put; this
-  build then stores the document's next revision in a batch (`put_batch_across`;
-  skipped where the base build lists `put_batch` or serves no worker turn);
+  build then stores the document's next revision in a batch (`put_batch_across`, rule
+  901; skipped where the base build lists `put_batch` or serves no worker turn);
 - a worker turn the base build claimed, whose claim answer does not list
   `api_version_hold`, ends `mapping_changed` with no `observed_api_version`; the base
   build answers that last commit ok, and this build shows the source blocked as
   `mapping_changed` with no hold (`api_version_hold_across`, rule 849; skipped where the
   base build lists `api_version_hold` or serves no worker turn);
-- a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, as a
-  later release writes them, is searched by each build as a search that asks for brute
-  force is; each build answers its status, this build with a block for every vector
-  class and the documents namespace-wide scope configured `ivf`; and a `brute_force`
-  set through this build writes the class's scan over the `ivf` row
-  (`vector_methods_across`, rules 480 and 735; the base build's checks skipped where it
-  has no vector search method);
+- a namespace whose `method` row says `ivf`, beside an `ivf` row of a code slot, is
+  searched by each build through its clusters, with the rows a search that asks for
+  brute force returns. A base build before migration 441 scans it instead: before
+  migration 363 it serves no `ivf`, and from 363 it reads the clusters only once an
+  index worker pass has made the copy `ready`, and the gate runs no workers then. Each
+  build answers its status, this build with a block for every vector class and the
+  documents namespace-wide scope configured `ivf`. A `brute_force` set through this
+  build writes the class's scan over the `ivf` row, and the base build searches by that
+  scan once its cached method state ages out (`vector_methods_across`, rules 480, 735
+  and 881; the base build's checks skipped where it has no vector search method);
 - in a namespace whose `decision` schema the base build registered, this build's
   `decision.record` and `decision.outcome` leave one schema of the name that holds the
   provenance fields, and the base build records a decision into it after them. N serves
