@@ -392,7 +392,8 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 4. **Bind the caller** (`_bind_caller_identity`). Mint the request id, set the query tag,
    and fill omitted namespace and agent from the token and the caller's saved default.
    Explicit arguments win. `code.*` ops default to the deployment's code namespace. The
-   reads in `_MCP_CROSS_AGENT_READS` default `agent` to `*`.
+   reads in `_MCP_CROSS_AGENT_READS` default `agent` to `*`. `WRONG_CELL`, an org refusal,
+   a validation error or a refused subject met here is an `isError` result.
 5. **Private note** (`_address_private`). A `memory.set` or `memory.pin` with
    `private: true` is addressed to the person's own namespace
    ([private notes](security.md#private-notes)): `PRIVATE_UNAVAILABLE` is an `isError`
