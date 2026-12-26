@@ -200,6 +200,13 @@ def test_an_unknown_access_proves_no_copy_rung() -> None:
             access=OTHER,
         )
     assert refused.value.ceiling == Rung("live")
+    # The capability ceiling bounds the choice whatever ceiling the caller passes.
+    for choice in (Rung("cache", ttl_s=60), Rung("rolling", days=7), Rung("index")):
+        with pytest.raises(modes.RungAboveCeiling) as refused:
+            modes.check_choice(
+                choice, Rung("index"), caps, DATA_SET, team_namespace=False, access=OTHER
+            )
+        assert refused.value.ceiling == Rung("live")
     modes.check_choice(
         Rung("live"), Rung("live"), caps, DATA_SET, team_namespace=False, access=OTHER
     )
@@ -397,6 +404,29 @@ def test_a_provable_choice_within_the_ceiling_passes() -> None:
     _check(Rung("rolling", days=30), Rung("rolling", days=30), proven)
     _check(Rung("rolling", days=7), Rung("rolling", days=30), proven)
     _check(Rung("rolling", days=7), Rung("rolling"), proven)
+
+
+CHOICES = [rung for rung in ADMIN if rung is not None]
+
+
+def test_a_kept_choice_is_provable_and_computes_as_itself_under_any_ceiling() -> None:
+    """Every subset of the eight words, on a team credential or not, over every access,
+    each rung chosen under an `index` ceiling: fails when a choice the check keeps is not
+    provable or computes as another rung, as a copy rung over an unknown access would."""
+    wrong = []
+    for (proven, caps), team, access, choice in product(CAPS, (False, True), ACCESSES, CHOICES):
+        try:
+            modes.check_choice(
+                choice, Rung("index"), caps, DATA_SET, team_namespace=team, access=access
+            )
+        except (modes.RungUnproven, modes.RungAboveCeiling):
+            continue
+        got = modes.mode(
+            caps, DATA_SET, Terms("allowed"), choice, team_namespace=team, access=access
+        )
+        if got.computed != choice or not _serves(choice.name, proven, team=team, access=access):
+            wrong.append((sorted(proven), team, access, choice))
+    assert not wrong, wrong[:5]
 
 
 # Quality tiers

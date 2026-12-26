@@ -368,11 +368,13 @@ def test_a_report_whose_run_kept_its_time_ends_the_run_of_those_that_did_not() -
 # The person listing proof
 
 
-def _listing(outcome: str, reason: str = "", *, flag: bool | None = None, **over: Any) -> Any:
+def _listing(
+    outcome: str, reason: str = "", *, flag: bool | None = None, **over: Any
+) -> KnowledgeSourceWorkerQualification:
     """A live report whose `person_listing` result is `outcome` with `reason`, and `flag`
     as its `enumeration_complete`, stored for DIGEST."""
     raw = _report(**(_LIVE | {PERSON_LISTING: (outcome, reason)}), **over).model_dump(mode="json")
-    raw["results"][-1]["enumeration_complete"] = flag
+    raw["results"][WORDS.index(PERSON_LISTING)]["enumeration_complete"] = flag
     return KnowledgeSourceWorkerQualification.model_validate(raw)
 
 

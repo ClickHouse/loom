@@ -121,7 +121,8 @@ class Mode:
     terms_ceiling: Rung
     admin_choice: Rung | None
     # The unproven words of the cheapest way one rung above the capability ceiling;
-    # () at `index`.
+    # () at `index`, or when the rung above has no set (a copy rung over an unknown
+    # `access`).
     missing: tuple[Word, ...]
 
 
@@ -215,20 +216,23 @@ def check_choice(
     access: str,
 ) -> None:
     """ModeNotBuilt for `delegated`; RungUnproven naming the cheapest alternative's
-    unproven words; RungAboveCeiling when the choice is above `ceiling` (the lower of the
-    capability and terms ceilings) in the order `mode_for` uses: on the ceiling's rung, a
-    longer rolling window or cache TTL than the ceiling's, or none, is above it. A copy
-    rung over an `access` this build does not know names nothing missing, and is above a
-    ceiling that is at most `live`. A kept choice is therefore always provable and
-    computes as itself."""
+    unproven words; RungAboveCeiling, naming the lower of the two, when the choice is
+    above `ceiling` (the terms ceiling, or the lower of it and the capability ceiling) or
+    above the capability ceiling of `caps` whatever `ceiling` says, in the order
+    `mode_for` uses: on the ceiling's rung, a longer rolling window or cache TTL than the
+    ceiling's, or none, is above it. A copy rung over an `access` this build does not know
+    names nothing missing and is above the capability ceiling, which is at most `live`. A
+    kept choice is therefore always provable and computes as itself."""
     if choice.name not in _RANK:  # a reserved rung on no step of the ladder
         raise ModeNotBuilt(f"{choice.name} is not built")
     held = _held(caps, data_set)
     missing = _missing(choice.name, held, team_namespace=team_namespace, access=access)
     if missing:
         raise RungUnproven(choice.name, missing)
-    if _key(choice) > _key(ceiling):
-        raise RungAboveCeiling(choice, ceiling)
+    capability = capability_ceiling(caps, data_set, team_namespace=team_namespace, access=access)
+    bound = min(ceiling, capability, key=_key)
+    if _key(choice) > _key(bound):
+        raise RungAboveCeiling(choice, bound)
 
 
 QualityTier = Literal[

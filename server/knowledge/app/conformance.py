@@ -264,13 +264,21 @@ def capabilities_for(
     if not is_worker_source(src):
         caps = _native(src.kind, digest)
     else:
-        raw = detail.get(REPORT_KEY)
-        report = parse_report(raw)
-        if report is None:
-            caps = capabilities_from((), None, digest, unreadable=raw is not None)
-        else:
-            caps = report_capabilities(report, digest)
+        caps, _ = _worker_capabilities(detail, digest)
     return caps if admin else _shown(caps)
+
+
+def _worker_capabilities(detail: Mapping[str, Any], digest: str) -> tuple[Capabilities, str]:
+    """A worker source's words from the report its sync state holds, and '' or why no
+    report was read: `no_report` when it holds none, `unreadable` when it holds one this
+    build cannot parse. The one read of the report, for the card and for the proof of
+    `person_listing` alike."""
+    raw = detail.get(REPORT_KEY)
+    report = parse_report(raw)
+    if report is None:
+        unread = "no_report" if raw is None else "unreadable"
+        return capabilities_from((), None, digest, unreadable=raw is not None), unread
+    return report_capabilities(report, digest), ""
 
 
 def kind_person_listing(kind: str) -> PersonListingProof:
@@ -287,16 +295,13 @@ def person_listing_proof(src: KnowledgeSource, detail: Mapping[str, Any]) -> Per
     """Whether `src` proves `person_listing`, with the reason and probe for an admin's
     refusal. A native source answers for its kind (`kind_person_listing`), so a failed
     verdict, which leaves the word undeclared, still names its probe; a worker source
-    answers from the report its sync state holds, read as its card reads it, with
-    `no_report` when it holds none and `unreadable` when it holds one this build cannot
+    answers from the words its card reads (`_worker_capabilities`), with `no_report` when
+    its sync state holds no report and `unreadable` when it holds one this build cannot
     parse, since only a report says which words the spec declares."""
     if not is_worker_source(src):
         return kind_person_listing(src.kind)
-    raw = detail.get(REPORT_KEY)
-    report = parse_report(raw)
-    if report is None:
-        return person_listing_from(False, "no_report" if raw is None else "unreadable", None)
-    return person_listing_of(report_capabilities(report, spec_digest(src)))
+    caps, unread = _worker_capabilities(detail, spec_digest(src))
+    return person_listing_from(False, unread, None) if unread else person_listing_of(caps)
 
 
 def report_capabilities(report: QualificationReport, digest: str) -> Capabilities:

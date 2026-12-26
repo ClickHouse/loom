@@ -232,9 +232,10 @@ and refused (`ModeNotBuilt`); a rung none of whose sets holds is refused naming 
 missing words of its cheapest set (`RungUnproven`); and a choice above the lower of the
 capability and terms ceilings is refused (`RungAboveCeiling`), by the same order as the
 computed mode: `rolling(60)` under a `rolling(30)` ceiling is refused, and so is a
-`rolling` choice with no window. A copy rung over an unknown `access` misses no word and
-is refused as above a ceiling that is at most `live`. A kept choice is therefore always
-provable and computes as itself.
+`rolling` choice with no window. The check computes the capability ceiling from the
+source's words, whatever ceiling its caller passes, so a copy rung over an unknown
+`access`, which misses no word, is refused as above a ceiling that is at most `live`. A
+kept choice is therefore always provable and computes as itself.
 
 ### Quality tiers
 
