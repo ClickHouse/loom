@@ -33,6 +33,7 @@ from server.core.vectors.index import state as index_state
 from server.knowledge.app import bm25 as knowledge_bm25
 from server.knowledge.app import lexical_leg, search_legs
 from server.knowledge.app.search import HybridSearchQuery
+from server.knowledge.domain.vector_index import CANDIDATE_SPARE_KEYS
 from server.knowledge.store import chunks as chunks_repo
 from tests.integration import _copy_vectors, _postings, lexical_reference
 from tests.integration._resources import past_rate_limit, unique_org
@@ -63,6 +64,8 @@ CHUNKS = 20_000
 FUSED_CHUNKS = 4_000
 # What the statement of a read at exact keys of loom.chunks selects after the key.
 _KEYED_READ = "doc_version, JSONExtractUInt(chunk_metadata, 'revision') AS revision"
+# What the statement of a read of distances at exact keys of the copy names them by.
+_KEYED_DISTANCES = "(namespace, source_uri, chunk_idx, doc_version) IN"
 
 
 def _forget() -> None:
@@ -179,7 +182,8 @@ async def test_the_real_text_replay_gives_the_text_statement_s_pages(
     the postings the view wrote, asked for their own headings and for one and two words
     of them. Fails when a page ranked from postings differs from the page one statement
     over the chunks' text orders by `(BM25 DESC, distance ASC)`, in a row, its order, a
-    score, a distance or a hit column."""
+    score, a distance or a hit column. Of the chunks of one text and context that the
+    group statement ordered at a cut, the page holds any (`lexical_reference.page`)."""
     org, model = unique_org("postings-real"), "fake-ngram-fixture"
     set_query_tag("test.lexical_postings.real")
     rows, headings = _real_rows(org, model)
@@ -205,7 +209,8 @@ async def test_the_real_text_replay_gives_the_text_statement_s_pages(
         for top_k in (5, 20):
             q = await _query(ch, org, model, tokens, vector=vector, top_k=top_k)
             page = await lexical_leg.rank(q, ch=ch)
-            assert page.hits == await lexical_reference.page(q, ch=ch), (tokens, top_k)
+            expected = await lexical_reference.page(q, ch=ch, beside=page)
+            assert page.hits == expected, (tokens, top_k)
             pages += 1
     assert pages >= 120 and ranked_by == [("postings", 1)] * pages
 
@@ -327,24 +332,30 @@ async def _fused(
     pooled_rows: bool,
 ) -> tuple[list[Any], int, dict[str, list[dict[str, Any]]]]:
     """One hybrid search of the legs: its page, how many hits of the page were ranked
-    without their row, and the reads it made at exact keys of loom.chunks by what each
-    names: `rows` (the stored text), `distances` (the vector and no stored text) and
-    `held` (neither)."""
-    set_query_tag(tag)
+    without their row, and the reads it made at exact keys by what each names: `pool`
+    (the stored text, read by a leg for hits of its own), `rows` (the stored text, read
+    once the legs returned), `distances` (a vector and no stored text, of loom.chunks
+    or of the copy) and `held` (neither)."""
+    set_query_tag(f"{tag}.legs")
     legs = await search_legs.collect(
         q, "hybrid", fusion=search_legs.read_fusion(1.0), pooled_rows=pooled_rows
     )
+    set_query_tag(tag)
     ranked = await legs.ranked()
     page, _ = await legs.read(ranked)
     set_query_tag("")
-    keyed: dict[str, list[dict[str, Any]]] = {"rows": [], "distances": [], "held": []}
-    for s in await _tagged(ch, tag):
-        # A read at exact keys returns each row's revision beside its key.
-        if "loom.chunks" not in s["tables"] or _KEYED_READ not in s["query"]:
-            continue
-        columns = _columns(s, "loom.chunks")
-        kind = "rows" if "content" in columns else "distances" if "embedding" in columns else "held"
-        keyed[kind].append(s)
+    keyed: dict[str, list[dict[str, Any]]] = {"pool": [], "rows": [], "distances": [], "held": []}
+    sent = {"pool": await _tagged(ch, f"{tag}.legs"), "rows": await _tagged(ch, tag)}
+    for text, statements in sent.items():
+        for s in statements:
+            if "loom.chunk_ivf" in s["tables"] and _KEYED_DISTANCES in s["query"]:
+                keyed["distances"].append(s)
+            # A read at exact keys of loom.chunks returns each row's revision beside its key.
+            if "loom.chunks" not in s["tables"] or _KEYED_READ not in s["query"]:
+                continue
+            columns = _columns(s, "loom.chunks")
+            vector = "distances" if "embedding" in columns else "held"
+            keyed[text if "content" in columns else vector].append(s)
     return page, sum(hit.unread for hit in ranked), keyed
 
 
@@ -381,16 +392,21 @@ async def test_a_hybrid_search_reads_at_most_one_block_per_page_hit_and_tie(
     page, unread, late = await _fused(ch, q, f"{tag}.late", pooled_rows=False)
     assert ranked_by == [("postings", 1), ("postings", 1)]
     assert page == expected and len(page) == top_k
-    # The stored text: of every pooled key for the leg that reads its pool, and of the
-    # page's hits no other leg returned for the read after fusion.
-    assert _returned(pooled["rows"]) >= wide
+    # The stored text. The semantic leg reads it for the candidates it ranked from the
+    # copy, and the lexical leg for every pooled key where it reads its pool. Once the
+    # legs returned it is read only for the page's hits no leg returned a row for.
+    semantic = wide + CANDIDATE_SPARE_KEYS
+    assert 0 < _returned(late["pool"]) <= semantic
+    assert _returned(pooled["pool"]) >= _returned(late["pool"]) + wide
+    assert _returned(pooled["rows"]) == 0
     assert 0 < _returned(late["rows"]) == unread <= top_k
     # A vector without text: only of keys that share a score, inside the leg's ranked
     # window or at the fused cut.
-    assert _returned(late["distances"]) <= 2 * wide + wide
+    assert 0 < _returned(late["distances"]) <= 2 * wide + wide
+    text = {"content", "context", "content_lc", "context_lc"}
     for s in late["distances"]:
-        assert not {"content", "context", "content_lc", "context_lc"} & _columns(s, "loom.chunks")
-    for s in [*late["rows"], *late["distances"], *late["held"]]:
+        assert not text & (_columns(s, "loom.chunks") | _columns(s, "loom.chunk_ivf"))
+    for s in [*late["pool"], *late["rows"], *late["distances"], *late["held"]]:
         assert 0 < int(s["marks"]) <= 2 * int(s["result_rows"]) * int(s["parts"]), s
 
     def cost(statements: list[dict[str, Any]]) -> str:

@@ -2,11 +2,21 @@
 scores every candidate, reads its hit columns and its vector, and orders by
 `(BM25 DESC, distance ASC)`. The leg ranks first and reads rows second
 (`server.knowledge.app.lexical_leg`); the parity tests hold its pages to this
-statement's. The server sends no statement of this shape."""
+statement's. The server sends no statement of this shape.
+
+The hit columns are the ones the leg's row read names (`source_candidates.HIT_FIELDS`).
+A hit holds None for a label column its statement did not select and the stored value
+for one it did, so a column list kept here apart from the leg's would make every hit
+differ from the leg's when that read names one more column.
+
+The vector is the chunk row's own, which the rows a test writes keep beside their copy
+rows (`_copy_vectors.copy_written`). A chunk a write stored holds none once every replica
+runs `vector_copy.VECTORS_IN_COPY_MIGRATION`: its copy row in `loom.chunk_ivf` holds it,
+and `from_copy` reads the distance there."""
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core import bm25
 from server.knowledge.app.search import (
@@ -16,7 +26,10 @@ from server.knowledge.app.search import (
     _provenance,
     _structure,
 )
-from server.knowledge.store import lexical
+from server.knowledge.store import lexical, source_candidates
+
+if TYPE_CHECKING:
+    from server.knowledge.app.lexical_leg import LexicalPage
 
 # The leg's candidate test: a query token counted among the words the score counts.
 CANDIDATE = lexical.CANDIDATE
@@ -28,10 +41,32 @@ TEXT_INDEX_CANDIDATE = (
 )
 
 
+# The candidates joined to their keys' copy rows, each key with its nearest one's distance:
+# where a chunk a write stored keeps its vector. A candidate with no copy row is no row of
+# the statement, so a page the leg fills with one differs.
+_COPY_ROWS = """
+        INNER JOIN (
+            SELECT
+                namespace AS copy_namespace,
+                source_uri AS copy_uri,
+                chunk_idx AS copy_idx,
+                doc_version AS copy_version,
+                min(cosineDistance(embedding, {q:Array(Float32)})) AS copy_distance
+            FROM loom.chunk_ivf
+            WHERE org = {org:String} AND namespace IN {nss:Array(String)}
+                AND embedding_model = {model:String}
+            GROUP BY namespace, source_uri, chunk_idx, doc_version
+        ) AS copy_rows
+            ON copy_namespace = namespace AND copy_uri = source_uri
+            AND copy_idx = chunk_idx AND copy_version = doc_version"""
+
+
 async def statement(
-    q: HybridSearchQuery, *, limit: int, candidate: str = CANDIDATE
+    q: HybridSearchQuery, *, limit: int, candidate: str = CANDIDATE, from_copy: bool = False
 ) -> tuple[str, Any]:
-    """The single ranked statement over `q`'s filters and its first `limit` rows."""
+    """The single ranked statement over `q`'s filters and its first `limit` rows. With
+    `from_copy` a candidate's distance is its copy rows' (`_COPY_ROWS`), not its own
+    vector's."""
     where, params = await _common_where(q)
     params["toks"] = q.tokens
     params["idfs"] = [float(x) for x in q.idfs]
@@ -45,6 +80,7 @@ async def statement(
         dl="length(words)",
         avgdl="{avgdl:Float32}",
     )
+    distance = "copy_distance" if from_copy else "cosineDistance(embedding, {q:Array(Float32)})"
     sql = f"""
         WITH arrayConcat(splitByNonAlpha(context_lc), splitByNonAlpha(content_lc)) AS words
         SELECT
@@ -52,18 +88,10 @@ async def statement(
             source_uri,
             chunk_idx,
             doc_version,
-            content,
-            context,
-            tags,
-            chunk_metadata,
-            toString(hidden_reason) AS hidden_reason,
-            ingested_at,
-            agent,
-            session_id,
-            toString(source_class) AS source_class,
-            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
+            {source_candidates.HIT_FIELDS},
+            {distance} AS distance,
             {bm25_expr} AS lexical
-        FROM loom.chunks
+        FROM loom.chunks{_COPY_ROWS if from_copy else ""}
         WHERE {" AND ".join(where)}
         ORDER BY lexical DESC, distance ASC
         LIMIT {{top_k:UInt32}}
@@ -73,10 +101,15 @@ async def statement(
 
 
 async def hits(
-    q: HybridSearchQuery, *, ch: Any, limit: int, candidate: str = CANDIDATE
+    q: HybridSearchQuery,
+    *,
+    ch: Any,
+    limit: int,
+    candidate: str = CANDIDATE,
+    from_copy: bool = False,
 ) -> list[ChunkHit]:
     """The statement's first `limit` rows as hits, in the order it returned them."""
-    sql, params = await statement(q, limit=limit, candidate=candidate)
+    sql, params = await statement(q, limit=limit, candidate=candidate, from_copy=from_copy)
     rows = await ch.query_all(sql, params=params)
     return [
         ChunkHit(
@@ -110,17 +143,53 @@ def page_order(hit: ChunkHit) -> tuple[float, float, str, str, int, int]:
     )
 
 
-async def page(q: HybridSearchQuery, *, ch: Any) -> list[ChunkHit]:
+def _tied(hit: ChunkHit) -> tuple[float, float]:
+    """What two hits share when no order but their keys' tells them apart."""
+    return (hit.lexical_score, hit.distance)
+
+
+async def page(
+    q: HybridSearchQuery,
+    *,
+    ch: Any,
+    from_copy: bool = False,
+    beside: LexicalPage | None = None,
+) -> list[ChunkHit]:
     """The page of `q.top_k` hits by `(BM25 DESC, distance ASC, key)`. The statement
     orders two rows of one score and one distance arbitrarily, so it is asked for more
     rows than the page and the key order is applied here; the read is wide enough when
-    its last row does not tie with the page's last in both."""
+    its last row does not tie with the page's last in both.
+
+    `beside` is the leg's page for `q`, for text that holds chunks of one text and
+    context under several keys: they tie in score and in distance. Where one statement
+    ordered the tie group at the leg's cut (`beside.shortlisted`), it ordered by the
+    bare distance, so of such chunks, more than the places left, it returned some and
+    the key order names others. Their places here are then held by the hits of `beside`
+    that are among them (`_filled`)."""
     limit = 4 * int(q.top_k) + 64
-    ranked = sorted(await hits(q, ch=ch, limit=limit), key=page_order)
+    ranked = sorted(await hits(q, ch=ch, limit=limit, from_copy=from_copy), key=page_order)
     top = ranked[: q.top_k]
     if len(ranked) == limit and top:
         last, cut = ranked[-1], top[-1]
-        assert (last.lexical_score, last.distance) != (cut.lexical_score, cut.distance), (
+        assert _tied(last) != _tied(cut), (
             "the reference read ends inside a full tie at the page's cut"
         )
-    return top
+    if beside is None or not beside.shortlisted or not top:
+        return top
+    return _filled(top, ranked, beside.hits)
+
+
+def _filled(top: list[ChunkHit], ranked: list[ChunkHit], served: list[ChunkHit]) -> list[ChunkHit]:
+    """`top`, the first rows of `ranked`, with the places of the rows that tie with its
+    last in score and distance held by the hits of `served` among all such rows of
+    `ranked`, and by the first of the others by key for a place `served` leaves; `top`
+    itself when it holds them all. A page that holds another row in those places, a row
+    of the tie with another column, or fewer of its rows than the places so differs."""
+    cut = _tied(top[-1])
+    tie = [hit for hit in ranked if _tied(hit) == cut]
+    places = sum(_tied(hit) == cut for hit in top)
+    if len(tie) == places:
+        return top
+    held = [hit for hit in served if hit in tie][:places]
+    held += [hit for hit in tie if hit not in held][: places - len(held)]
+    return [*top[: len(top) - places], *sorted(held, key=page_order)]
