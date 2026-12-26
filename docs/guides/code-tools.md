@@ -267,7 +267,10 @@ Name the class and method when you know them. For a description in
 plain language, the helper looks for clues such as a hyphenated label
 in a string literal or a phrase supported by both code and a docstring.
 Within a named class, an exact method name takes priority over those
-clues. The helper also ranks methods by names, words and hit locations.
+clues. For example, `parse` in `Handler` names a method and its class.
+The helper reads `Game-Region` as one label. Name `Game` separately to
+refer to that class.
+The helper also ranks methods by names, words and hit locations.
 If space permits, it can add one helper that the first selected method
 appears to call.
 

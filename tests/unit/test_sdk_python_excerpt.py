@@ -397,6 +397,54 @@ class Client:
     assert {line.method for line in result.lines} == {"Handler.metadata", partner}
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Check the parse method in Handler for Game-Region",
+        "Fix `parse` in Handler for Game-Region",
+        "Use parse in Handler for Game-Region",
+        "Fix parse for Game-Region",
+        "Check `parse` with Game-Region",
+        'Check "parse" for Game-Region',
+    ],
+)
+def test_a_lowercase_method_keeps_priority_over_labels(query: str) -> None:
+    source = """class Handler:
+    def region(self):
+        return self.value
+    def parse(self):
+        return self.value
+    def metadata(self):
+        return headers["game-region"]
+    def other(self):
+        return headers["game-region"]
+"""
+    result = python_edit_excerpt(query, [("a.py", 2)], {"a.py": source})
+    assert {line.method for line in result.lines} == {"Handler.parse", "Handler.metadata"}
+
+
+@pytest.mark.parametrize("label", ["Game-Region", "Remote-Game-Region", "Region-Game"])
+def test_a_label_component_is_an_owner_only_when_named_separately(label: str) -> None:
+    source = f"""class Handler:
+    def region(self):
+        return self.value
+    def game(self):
+        return self.value
+class Game:
+    def send(self):
+        return headers["{label.lower()}"]
+    def decode(self):
+        return headers["{label.lower()}"]
+"""
+    for target, expected in (
+        ("Handler", {"Handler.region", "Handler.game"}),
+        ("Game", {"Game.send", "Game.decode"}),
+    ):
+        query = f"How does {target} process {label}?"
+        result = python_edit_excerpt(query, [("a.py", 2)], {"a.py": source})
+        assert {line.method for line in result.lines} == expected
+
+
 def test_a_literal_on_a_homonym_cannot_replace_a_qualified_method() -> None:
     source = """class Client:
     def GET(self):

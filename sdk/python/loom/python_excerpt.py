@@ -103,9 +103,13 @@ def _question(query: str) -> _Question:
     if type(query) is not str or len(query) > 4096 or not query.strip():
         raise ValueError("Expected a nonempty question of at most 4096 characters")
     query = query.replace("::", ".")
-    names = set(re.findall(rf"\b{_NAME}\b", query))
-    qualified = set(re.findall(rf"(?=\b({_NAME})\.({_NAME})\b)", query))
-    explicit = set(re.findall(rf"\b({_NAME})\s*\(", query))
+    # A hyphenated label supplies topical words, but its components alone
+    # cannot name a Python class or method.
+    standalone = re.sub(r"\b\w+(?:-\w+)+\b", "-", query)
+    names = set(re.findall(rf"\b{_NAME}\b", standalone))
+    qualified = set(re.findall(rf"(?=\b({_NAME})\.({_NAME})\b)", standalone))
+    explicit = set(re.findall(rf"\b({_NAME})\s*\(", standalone))
+    marked = {name for _, name in re.findall(rf"([\"'`])({_NAME})\1", standalone)}
     prose = not qualified and not explicit and all("_" not in name for name in names)
     counts = Counter(re.findall(r"(?<!\S)[a-z]+(?=\s|[.,!?]|$)", query.lower()))
     labels = {
@@ -123,7 +127,7 @@ def _question(query: str) -> _Question:
         names=names,
         qualified=qualified,
         explicit=explicit,
-        specific={name for name in names if "_" in name or name.isupper()},
+        specific=marked | {name for name in names if "_" in name or name.isupper()},
         phrases=_phrases(query) if prose else set(),
         labels=labels,
         calls=calls,
@@ -248,7 +252,7 @@ def _mentioned(method: _Method, query: _Question) -> bool:
     repeated = (
         action in query.actions
         and action in query.words
-        and bool(_tokens(method.owner) & query.words)
+        and any(method.owner.lower() == name.lower() for name in query.names)
     )
     doc = ast.get_docstring(method.fn, clean=False)
     corroborated = bool(doc and query.phrases and _phrases(doc) & query.phrases)
@@ -362,21 +366,33 @@ def _methods(
     return methods
 
 
-def _select(ranked: list[_Method], query: _Question) -> list[_Method]:
-    if not ranked:
-        return []
+def _seeds(ranked: list[_Method], query: _Question) -> list[_Method]:
     qualified = [m for m in ranked if m.qualified]
-    selected = (qualified or ranked)[:2]
-    if not qualified and (clues := [m for m in ranked if _mentioned(m, query)]):
-        # Within a named class, an exact method name outranks a label and
-        # a label outranks a shared topic. Ignore labels on other classes.
-        if local := [m for m in clues if m.type_query]:
-            members = [m for m in ranked if m.type_query]
-            exact = [m for m in members if m.fn.name in query.specific]
-            selected = list(dict.fromkeys(exact + local + members[:2]))[:2]
-        else:
-            named = [m for m in selected if m.type_query or m.fn.name in query.specific]
-            selected = list(dict.fromkeys(named + clues))[:2]
+    if qualified:
+        return qualified[:2]
+    clues = [m for m in ranked if _mentioned(m, query)]
+    if not clues:
+        return ranked[:2]
+
+    local = [m for m in clues if m.type_query]
+    scope = [m for m in ranked if m.type_query] if local else ranked
+    exact = [m for m in scope if m.fn.name in query.names]
+    marked = [m for m in exact if m.fn.name in query.specific]
+    if local:
+        order = marked + exact + local + scope[:2]
+    else:
+        # Keep a bare verb if it already identifies one of the leading
+        # matches unambiguously. It can name methods on unrelated classes.
+        owners = [m for m in ranked[:2] if m.type_query]
+        unambiguous = exact if len(exact) == 1 and exact[0] in ranked[:2] else []
+        order = marked + owners + unambiguous + clues
+    return list(dict.fromkeys(order))[:2]
+
+
+def _select(ranked: list[_Method], query: _Question) -> list[_Method]:
+    selected = _seeds(ranked, query)
+    if not selected:
+        return []
     first = selected[0]
     for method in ranked:
         if (
