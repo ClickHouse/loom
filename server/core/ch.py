@@ -155,7 +155,6 @@ def step_tag(step: str) -> str:
 
 
 def query_step_tag(step: str) -> AbstractContextManager[None]:
-    """`query_tag(step_tag(step))`, for the block only."""
     return query_tag(step_tag(step))
 
 

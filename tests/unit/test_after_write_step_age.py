@@ -8,7 +8,7 @@ import asyncio
 
 import pytest
 
-from server.core import background
+from server.core import background, diagnostics
 from server.core.ch import current_query_tag, query_tag
 from server.memory.app import after_write
 from server.observability import metrics_gauges
@@ -71,6 +71,19 @@ async def test_a_detached_task_reports_no_age(monkeypatch) -> None:
     await task
 
 
+@pytest.mark.asyncio
+async def test_a_step_queued_under_private_work_reports_no_age(monkeypatch) -> None:
+    """Private work's statements carry no tag and its steps leave no trace row: its steps
+    are not counted either."""
+    monkeypatch.setattr(metrics_gauges, "_steps_running", {})
+    release = asyncio.Event()
+    with diagnostics.private_work():
+        task = after_write.schedule(release.wait(), name="memory.ask.cited_used")
+    assert task is not None and _ages() == {}
+    release.set()
+    await task
+
+
 def test_a_step_of_a_closed_loop_is_dropped_when_the_next_is_scheduled(monkeypatch) -> None:
     """A task left on a loop that closed never ends: the next `schedule` forgets it, and its
     age goes with it."""
@@ -119,8 +132,9 @@ async def test_a_steps_statements_carry_its_name_after_its_requests_tag() -> Non
 
 @pytest.mark.asyncio
 async def test_a_long_callers_tag_keeps_the_steps_whole_name() -> None:
-    """The longest op name and a kept 64-character request id, with a step's tag after them
-    and another step's name, keep each whole: the runbook matches the name as a word."""
+    """A tag of the longest op name, a kept 64-character request id and a step's name keeps
+    every word when another step is queued under it: the runbook matches a step's name as a
+    word."""
     tags: list[str] = []
 
     async def tagged() -> None:

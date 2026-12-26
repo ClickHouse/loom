@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any
 
+from server.core.diagnostics import public_only
 from server.observability.metrics import _short_label
 from server.settings import settings as _settings
 
@@ -2447,8 +2448,10 @@ def set_repair_walk_started(worker: str, started: float) -> None:
         pass
 
 
+@public_only
 def note_step_queued(task: object, step: str) -> None:
-    """Publish that `after_write.schedule` just queued the step `task`. Never raises."""
+    """Publish that `after_write.schedule` just queued the step `task`, unless private work
+    queued it. Never raises."""
     try:
         with _worker_failure_lock:
             _steps_running[task] = (_short_label(step), time.monotonic())
