@@ -213,7 +213,7 @@ def test_an_aggregate_question_counts_with_sql_charts_the_rows_and_cites_the_sta
         tools_answer=tools_answer,
         reads=_catalogue,
         ticket=ticket,
-        live=True,
+        progress=True,
     )
     assert answer.state is not None and answer.state.corpus
     assert answer.state.planned == ["search.query", "insights.catalog"]

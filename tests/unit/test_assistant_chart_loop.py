@@ -96,7 +96,7 @@ def test_an_unknown_receipt_is_refused_with_its_reason_and_left_out(
         Turn(calls=[(CHART_TOOL, {**CHART, "receipt": UNKNOWN})]),
         TEXT,
     ]
-    answer, events, played = _run(monkeypatch, turns, live=True)
+    answer, events, played = _run(monkeypatch, turns, progress=True)
     error = _shown(played, "call-2-0")["error"]
     assert (error["code"], error["reason"]) == ("VALIDATION_FAILED", "unknown_receipt")
     assert error["message"] == charts.REFUSALS["unknown_receipt"]
@@ -142,7 +142,7 @@ def test_streamed_charts_follow_the_text_and_come_before_the_citations(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     turns = [Turn(calls=[(QUERY, {"sql": SQL})]), Turn(calls=[(CHART_TOOL, CHART)]), TEXT]
-    answer, events, _ = _run(monkeypatch, turns, live=True)
+    answer, events, _ = _run(monkeypatch, turns, progress=True)
     order = [o for o in _objects(events) if o not in ("loom.step", "loom.tool", "chunk")]
     assert order[-5:] == ["loom.text_done", "loom.chart", "loom.citations", "loom.done", "[DONE]"]
     (sent,) = _of(events, "loom.chart")
@@ -291,7 +291,6 @@ def test_a_chart_of_a_live_call_plots_that_call_s_rows_and_the_ledger_counts_it(
         AnswerSet(NAMESPACE, (NAMESPACE,)),
         work=work,
         reader_digest="reader",
-        live_operations=OFFERED,
     )
     with caplog.at_level(logging.DEBUG):
         answer, events = run_answer(
@@ -299,8 +298,9 @@ def test_a_chart_of_a_live_call_plots_that_call_s_rows_and_the_ledger_counts_it(
             "Which values?",
             agent_model=played,
             tools_answer=answered,
+            reads=OFFERED,
             ticket=ticket,
-            live=True,
+            progress=True,
         )
     (chart,) = answer.charts
     assert chart.receipt == digest
@@ -342,7 +342,7 @@ def test_a_chart_of_a_complete_reduction_plots_its_groups(monkeypatch: pytest.Mo
         "Which states?",
         turns=[Turn(calls=[(LIVE, calls)]), Turn(calls=[(CHART_TOOL, bar)]), "Nine closed."],
         tools_answer=answered,
-        live_operations=OFFERED,
+        reads=OFFERED,
     )
     (chart,) = answer.charts
     assert chart.receipt == digest and chart.points == 2
@@ -403,7 +403,7 @@ def test_a_failed_check_sends_no_chart(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(runtime.citations, "unknown_names", unreadable)
     turns = [Turn(calls=[(QUERY, {"sql": SQL})]), Turn(calls=[(CHART_TOOL, CHART)]), TEXT]
-    answer, events, _ = _run(monkeypatch, turns, live=True)
+    answer, events, _ = _run(monkeypatch, turns, progress=True)
     assert events[-1]["error"]["reason"] == "model_failed"
     assert not _of(events, "loom.chart") and answer.charts == []
 
@@ -498,7 +498,7 @@ def test_a_refused_declaration_sent_on_after_the_wrap_up_cannot_end_the_answer(
     ]
     # The host's own search, the query and the declaration take the calls past the
     # wrap-up share of four.
-    answer, events, played = _run(monkeypatch, turns, live=True, assistant_max_tool_calls=4)
+    answer, events, played = _run(monkeypatch, turns, progress=True, assistant_max_tool_calls=4)
     assert [e["trigger"] for e in _of(events, "loom.wrap_up")] == ["tool_calls"]
     assert all(_shown(played, f"call-3-{i}") == {"repeat_of": "call-2-0"} for i in range(4))
     assert "".join(answer.text) == TEXT
@@ -551,12 +551,12 @@ def test_a_chart_of_a_later_page_of_a_cut_facet_count_is_refused(
 
 
 @pytest.mark.parametrize("beside", [True, False])
-def test_a_declaration_after_a_live_request_spent_the_last_calls_never_ends_the_answer(
+def test_a_declaration_past_the_budget_after_a_live_request_never_ends_the_answer(
     monkeypatch: pytest.MonkeyPatch, beside: bool
 ) -> None:
-    """A live request may spend every tool call the answer has left. A declaration after
-    it, in the same turn or once the answer wraps up, is refused unrun and uncounted, and
-    the answer ends with its text."""
+    """A live request may spend the tool calls the wrap-up share leaves, and a declaration
+    the last one. A declaration past the budget, in the same turn or once the answer wraps
+    up, is refused unrun and uncounted, and the answer ends with its text."""
     calls = [_live_call(f"c{n}", f"T-{n}", [{"label": "open", "value": n}]) for n in (1, 2, 3)]
 
     def answered(name: str, _args: dict[str, Any]) -> dict[str, Any]:
@@ -564,27 +564,28 @@ def test_a_declaration_after_a_live_request_spent_the_last_calls_never_ends_the_
 
     request = {"calls": [{"op": STATUS, "params": {"ticket": c["id"]}} for c in calls]}
     bar = {"receipt": calls[0]["receipt"]["digest"], "mark": "bar", "x": "label", "y": "value"}
-    declared = (CHART_TOOL, {**bar, "title": "Open"})
+    declared = [(CHART_TOOL, {**bar, "title": "Open"}), (CHART_TOOL, {**bar, "title": "Again"})]
     turns = (
-        [Turn(calls=[(LIVE, request), declared])]
+        [Turn(calls=[(LIVE, request), *declared])]
         if beside
-        else [Turn(calls=[(LIVE, request)]), Turn(calls=[declared])]
+        else [Turn(calls=[(LIVE, request)]), Turn(calls=declared)]
     )
     played = ScriptedModel([*turns, "Three open."])
-    # The host's own search and the three calls of the live request.
+    # The host's own search and the three calls of the live request reach the wrap-up
+    # share of five calls; the first declaration takes the last call.
     answer, events = run_answer(
         monkeypatch,
         "How many open?",
         agent_model=played,
         tools_answer=answered,
-        live_operations=OFFERED,
-        assistant_max_tool_calls=4,
+        reads=OFFERED,
+        assistant_max_tool_calls=5,
     )
-    refused = _shown(played, "call-1-1" if beside else "call-2-0")
+    refused = _shown(played, "call-1-2" if beside else "call-2-1")
     assert refused["error"]["code"] == "TOOL_BUDGET"
     assert "".join(answer.text) == "Three open."
-    assert (answer.charts, answer.charts_dropped) == ([], [])
-    assert answer.state is not None and answer.state.calls_used == 4
+    assert [c.title for c in answer.charts] == ["Open"] and answer.charts_dropped == []
+    assert answer.state is not None and answer.state.calls_used == 5
     assert [e["trigger"] for e in _of(events, "loom.wrap_up")] == ["tool_calls"]
     (done,) = _of(events, "loom.done")
     assert done["completion"]["outcome"] == "ok_partial"
