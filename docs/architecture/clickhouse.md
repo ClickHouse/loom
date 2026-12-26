@@ -2107,7 +2107,7 @@ rows would, clamped to `LOOM_VECTOR_INDEX_CANDIDATE_CEILING`, and a statement of
 rows than half the ceiling, which a read of half key rows could not fill, is scanned
 (`page_size`: a pool above 125 at the defaults). Writes send key rows once every live
 process runs migration 450 (`instances.fleet_at_cached`,
-[rolling upgrades](rolling-upgrades.md)). The index's migration is no earlier (it is 454,
+[rolling upgrades](rolling-upgrades.md)). The index's migration is no earlier (it is 458,
 from which each scope builds apart): no build begins while a process below it is live,
 so a build's walk always copies both legs. The
 recall check samples both legs, at least ten rows of each the staging table holds,

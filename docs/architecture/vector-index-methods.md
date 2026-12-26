@@ -87,7 +87,7 @@ of the other classes ([the class graph tables](clickhouse.md#the-class-graph-tab
 The namespace-wide scope of a class keeps the bare names the builds write (`method`,
 `build`, `reset`, `purge`, `purge_due`, `size`). Memory keeps bare `method`, `reset`,
 `purge` and `purge_due` rows, which each scope reads as [memory scopes](#memory-scopes)
-says; a bare memory `build` row is only one a build below migration 454 wrote. Every
+says; a bare memory `build` row is only one a build below migration 458 wrote. Every
 other scope is `<kind>/<class>/<scope>`, and a kind a class holds once is
 `<kind>/<class>`, such as the org's `upgrade/documents` row under the namespace `''`
 ([below](#the-upgrade)). A scope can hold `/` (a branch name), so a name is looked up
@@ -138,13 +138,13 @@ A scope builds again from an empty partition after the newer of its own
 `reset`, which an audit, an erasure or a restore writes for both scopes. The
 namespace's `purge` and `purge_due` rows apply to both scopes.
 
-A build below migration 454 builds a namespace's graph whole, under the namespace-wide
-`build` row, which a scope's build does not read. So 454 is the memory index's migration
+A build below migration 458 builds a namespace's graph whole, under the namespace-wide
+`build` row, which a scope's build does not read. So 458 is the memory index's migration
 and its staging gate (`SCOPE_BUILD_MIGRATION`): while a process below it is live, no
 scope's build begins or moves on, and no scope is turned off or swept, since a scope's
 build would take the older build's partitions for leftovers of its own and drop them; a
 memory set that queues a graph waits for it too ([rolling upgrades rule
-906](rolling-upgrades.md#the-rules)). Meanwhile a write copies the rows of an `hnsw`
+922](rolling-upgrades.md#the-rules)). Meanwhile a write copies the rows of an `hnsw`
 scope with no `build` row of its own into the graph the older build serves for it, by
 the namespace-wide `build` row, and the budget counts that graph and that build. Once
 none is live, each scope whose method is `hnsw` builds its own graph from an empty
