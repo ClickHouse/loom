@@ -1817,7 +1817,7 @@ def test_a_postgres_reconcile_prints_the_heads_it_moved_and_dropped(
     asyncio.run(cli_restore._documents_ahead(_now(), _CH(), steps, apply=apply))
     said = (
         "  document heads behind ClickHouse's row: 2 moved onto it, 1 deleted, as "
-        "ClickHouse no longer holds a row of their source\n"
+        "ClickHouse holds no row of their source\n"
         if apply
         else "  document heads behind ClickHouse's row, to move onto it: 2\n"
     )

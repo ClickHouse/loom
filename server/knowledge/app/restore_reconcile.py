@@ -267,11 +267,10 @@ async def settle_past_horizon(past: Sequence[Uncovered], ch: Any, *, page: int =
     for (org, namespace), heads in sorted(scopes.items()):
         gone = {h.source_uri: h.version for h in heads if h.deleted}
         live = {h.source_uri: h.version for h in heads if not h.deleted}
-        for uris in batched(sorted(gone), page):
-            held += await pg_documents.hold_tombstones(org, namespace, {u: gone[u] for u in uris})
-        for uris in batched(sorted(live), page):
-            read = {u: live[u] for u in uris}
-            moved, deleted = await documents.follow_newest(org, namespace, read, ch)
+        for chunk in batched(sorted(gone.items()), page):
+            held += await pg_documents.hold_tombstones(org, namespace, dict(chunk))
+        for chunk in batched(sorted(live.items()), page):
+            moved, deleted = await documents.follow_newest(org, namespace, dict(chunk), ch)
             followed += len(moved)
             dropped += len(deleted)
     return Settled(held, followed, dropped)
@@ -288,18 +287,14 @@ class Ahead(NamedTuple):
 
 async def documents_ahead(after: datetime, ch: Any, *, apply: bool, page: int = 2000) -> Ahead:
     """After a Postgres restore, the heads ClickHouse holds a newer row of: one scan of the
-    rows written at or after `after`, whose versions are their commit's time in
-    nanoseconds, then their sources' heads, a page of a namespace's sources at a time.
-    With `apply` each such head follows ClickHouse's newest row of its source, read whole
-    (`documents.follow_newest`), owed or not: a restored delivery of its older version
-    still publishes, which changes no read, and keeps no copy, since the head is no longer
-    at that version. Where an erasure deleted the newer row after the scan, the newest is
-    an older one, and where ClickHouse holds no row of the source, a head that owes no
-    delivery is dropped. How many it found, or with `apply` moved and dropped. A head the
-    step leaves, such as an owed one whose source ClickHouse no longer holds, is in no
-    count, so the two may sum to fewer than the dry run's. The dry run leaves out the
-    heads of purged documents (`purged_heads`), which an applied run deletes before this
-    step (`delete_purged_heads`)."""
+    rows written at or after `after`, whose versions are their commit's time in nanoseconds,
+    then their sources' heads, a page of a namespace's sources at a time. With `apply` each
+    such head is moved or dropped by `documents.follow_newest`, owed or not: a restored
+    delivery of its older version still publishes, which changes no read, and keeps no copy,
+    since the head is no longer at that version. How many it found, or with `apply` moved
+    and dropped; a head the step leaves is in no count, so the two may sum to fewer than the
+    dry run's. The dry run leaves out the heads of purged documents (`purged_heads`), which
+    an applied run deletes before this step (`delete_purged_heads`)."""
     rows = await ch.query_all(
         "SELECT org, namespace, source_uri, max(version) AS v FROM loom.documents "
         "WHERE version >= {since:UInt64} GROUP BY org, namespace, source_uri "

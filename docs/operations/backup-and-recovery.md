@@ -2176,12 +2176,11 @@ with its writer (`to write again: ...`): ingest the file again, or sync its sour
 After a Postgres restore, `loom reconcile --restored postgres` moves each head ClickHouse
 holds a newer row of onto that row, whether or not a delivery is still owed for it: one scan
 finds the rows written since the point (`documents_ahead`), and the heads of their sources
-are read a page of sources at a time. Each head moves onto ClickHouse's newest row of its
-source as the step reads it, an older one where an erasure deleted the newer row after the
-scan, and a head that owes no delivery is dropped where ClickHouse holds no row of its
-source. The run counts the moved and dropped heads apart. A head it leaves, such as an owed
-one whose source ClickHouse no longer holds, is in neither count, so the two can sum to
-fewer than the dry run's number.
+are read a page of sources at a time. A head moves onto ClickHouse's newest row of its
+source when the step reads it, which is an older row if an erasure deleted the newer one
+after the scan. Where ClickHouse holds no row of the source, a head that owes no delivery is
+dropped and an owed one is left. The run counts the moved and dropped heads apart; a head it
+leaves is in neither count, so the two can sum to fewer than the dry run's number.
 
 **The horizon.** Set `LOOM_CH_BACKUP_INTERVAL_MINUTES` to how often a ClickHouse backup
 starts. The journal keeps a revision for the horizon after its commit, or after its
