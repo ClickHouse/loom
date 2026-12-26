@@ -43,7 +43,10 @@ from typing import Any
 import httpx
 import pytest
 
-from server.assistant.api.models import AssistantFeedbackSubmitInput
+from server.assistant.api.models import (
+    AssistantFeedbackCloseInput,
+    AssistantFeedbackSubmitInput,
+)
 from server.core import pg
 from server.erasure.api.models_speaker import ErasureSpeakerPreviewInput, SpeakerIdentifiersInput
 from server.identity.api.models import NamespaceSnapshotOutput
@@ -277,6 +280,8 @@ _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # and takes one of its five labels, so its model accepts the body and the answer is the
     # gate's.
     AssistantFeedbackSubmitInput: {"run_id": "assistant-" + "0" * 32, "label": "wrong"},
+    # assistant.feedback.close names the same kind of run id and the label's labeler.
+    AssistantFeedbackCloseInput: {"run_id": "assistant-" + "0" * 32, "labeler": "canary"},
     # governance.declassify selects its rows one way and names what it drops: the rows
     # written in no run and one namespace, so its model accepts the body and the answer is
     # the gate's.
