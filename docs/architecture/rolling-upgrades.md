@@ -22357,8 +22357,21 @@ in ClickHouse as before.
      computed. `tests/unit/test_stored_advice.py`, `tests/unit/test_namespace_health.py` and
      `tests/unit/test_mentor.py` check N's side; the mixed-version gate does not check this
      rule.
+917. **Under the Postgres authority a head is hashed and checked as the text it serves**
+     (no migration, no stored format change): nothing is gated, and both builds serve a
+     head's text. A head's JSON column can hold the object as ClickHouse renders it: in a
+     row restored from a snapshot made there, or reinstated by `namespace.rollback` from
+     the history there. N's commit checks read the text, and N-1's read the column until it
+     stops, so the two can judge a write over such a head differently. A refusal record N
+     writes holds the digest of the text and of each rendering, which both builds check a
+     row by. One N-1 writes for such a head holds the digests of its renderings, and N
+     applies it as it was recorded. Both builds store the same row, with the hashes it
+     carried, for a restore and for a `namespace.rollback`. A rollback of the deployment
+     needs no step. `tests/unit/test_served_row_value.py` and
+     `tests/integration/test_pg_authority.py` check N; the mixed-version gate does not check
+     this rule.
 
-917. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
+918. **An update that sets, ends or reopens a memory's validity** (`valid_at`, `valid_to`
      and `clear_valid_to` on `memory.update` and `memory.update_by_id`; no migration;
      nothing new stored: the columns exist). N writes the new version with the span the
      call asks for. N-1 names the three fields in `ignored_args` and writes the same new

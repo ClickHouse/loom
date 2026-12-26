@@ -177,6 +177,16 @@ writer stored, a whole float as `1.0`, a null member. A row whose text was writt
 build that copies the served value holds the object as ClickHouse renders it, and keeps
 that text until `memory.set` stores the key's value again.
 
+Under the Postgres authority `memory.get` serves and hashes a head's text, whatever its JSON
+column holds. A row restored from a snapshot made on ClickHouse, or reinstated by
+`namespace.rollback` from ClickHouse's history, holds the object in that column as ClickHouse
+renders it (a whole float as an integer, no null member). `memory.set` counts a value as said
+again when its hash is the one stored with the row: that of the text, except in a row
+[verified on ClickHouse](../features/memory/history-and-provenance.md#snapshots-namespacesnapshot-and-namespacerestore).
+A read at a past time comes from ClickHouse's copy and serves an object as the
+JSON type renders its text. A number `memory.aggregate` reads and the SQL views come from
+that copy's JSON column.
+
 The full column list is in the [schema reference](../reference/schema.md). A searchable
 memory also has a row in `loom.memory_embeddings`: vectors for the value and the key,
 lowercased, stemmed and lemmatised copies of the excerpt for lexical matching, and the

@@ -2366,6 +2366,9 @@ type FieldError = wire.FieldError
 // FieldRule is a model used by Loom operations.
 type FieldRule = wire.FieldRule
 
+// FigureOut is a model used by Loom operations.
+type FigureOut = wire.FigureOut
+
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
 
@@ -5519,6 +5522,9 @@ type OrgUpdateInput = wire.OrgUpdateInput
 // OrgUpdateOutput is the response from org.update.
 type OrgUpdateOutput = wire.OrgUpdateOutput
 
+// OriginFigures is a model used by Loom operations.
+type OriginFigures = wire.OriginFigures
+
 // OriginProgress is a model used by Loom operations.
 type OriginProgress = wire.OriginProgress
 
@@ -6766,6 +6772,9 @@ type SourceDecisions = wire.SourceDecisions
 
 // SourceExtractor is a model used by Loom operations.
 type SourceExtractor = wire.SourceExtractor
+
+// SourceFigures is a model used by Loom operations.
+type SourceFigures = wire.SourceFigures
 
 // SourceJobs is a model used by Loom operations.
 type SourceJobs = wire.SourceJobs

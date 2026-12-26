@@ -290,6 +290,297 @@ def test_window_follows_query_terms_then_the_nearest_hit() -> None:
     assert [line.number for line in anchor.lines] == [1, *range(25, 56)]
 
 
+@pytest.mark.parametrize(
+    ("query", "target"),
+    [
+        ("When is the region cached for Game-Region data?", 'return fields["game-region"]'),
+        ("When is the region cached for hex-encoded data?", "return hexencode(value)"),
+        (
+            "When is the region cached for local games with alternate codes?",
+            '"""Read local games."""\n    return self.alternate_code',
+        ),
+    ],
+)
+def test_a_phrase_in_the_implementation_can_outweigh_the_hit(query: str, target: str) -> None:
+    source = f"""def region():
+    return default
+def cached_region():
+    return cache
+def load():
+    {target}
+"""
+    result = python_edit_excerpt(query, [("a.py", 1)], {"a.py": source})
+    assert "load" in {line.method for line in result.lines}
+    assert "local games" not in result.context
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '"""Read local games."""\n    # alternate_code\n    return default',
+        '"""Read local games."""\n    return "alternate_code"',
+        '"""Read local games."""\n    def nested():\n        return alternate_code\n    return default',
+        '"""Read local games."""\n    return default',
+        "return alternate_code",
+    ],
+)
+def test_a_phrase_needs_support_from_code_and_docs(body: str) -> None:
+    source = f"""def region():
+    return default
+def cached_region():
+    return cache
+def load():
+    {body}
+"""
+    question = "When is the region cached for local games with alternate codes?"
+    result = python_edit_excerpt(question, [("a.py", 1)], {"a.py": source})
+    assert "load" not in {line.method for line in result.lines}
+
+
+def test_an_explicit_name_keeps_priority_over_an_unrelated_literal() -> None:
+    source = """def first():
+    return data
+def second():
+    return "game-region"
+def third():
+    return "game-region"
+"""
+    result = python_edit_excerpt("Check first() for Game-Region", [("a.py", 3)], {"a.py": source})
+    assert "first" in {line.method for line in result.lines}
+
+
+@pytest.mark.parametrize(
+    ("target", "methods"),
+    [
+        ("GET", {"Handler.GET", "metadata"}),
+        ("GET()", {"Handler.GET", "metadata"}),
+        ("Handler", {"Handler.GET", "Handler.POST"}),
+        ("API", {"metadata"}),
+    ],
+)
+def test_a_literal_preserves_a_named_declaration_or_owner(target: str, methods: set[str]) -> None:
+    source = """class Handler:
+    def GET(self):
+        return self.region
+    def POST(self):
+        return self.region
+def metadata():
+    return headers["game-region"]
+"""
+    query = f"How does {target} process the Game-Region?"
+    result = python_edit_excerpt(query, [("a.py", 2)], {"a.py": source})
+    assert {line.method for line in result.lines} == methods
+
+
+@pytest.mark.parametrize(
+    ("phrase", "partner"),
+    [
+        ("How does Handler process Game-Region?", "Handler.region"),
+        ("How does GET in Handler process Game-Region?", "Handler.GET"),
+    ],
+)
+def test_a_label_selects_a_method_within_a_named_owner(phrase: str, partner: str) -> None:
+    source = """class Handler:
+    def region(self):
+        return self.value
+    def game(self):
+        return self.value
+    def metadata(self):
+        return headers["game-region"]
+    def GET(self):
+        return self.value
+class Client:
+    def game_region(self):
+        return headers["game-region"]
+"""
+    result = python_edit_excerpt(phrase, [("a.py", 2)], {"a.py": source})
+    assert {line.method for line in result.lines} == {"Handler.metadata", partner}
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "Check the parse method in Handler for Game-Region",
+        "Fix `parse` in Handler for Game-Region",
+        "Use parse in Handler for Game-Region",
+        "Fix parse for Game-Region",
+        "Check `parse` with Game-Region",
+        'Check "parse" for Game-Region',
+    ],
+)
+def test_a_lowercase_method_keeps_priority_over_labels(query: str) -> None:
+    source = """class Handler:
+    def region(self):
+        return self.value
+    def parse(self):
+        return self.value
+    def metadata(self):
+        return headers["game-region"]
+    def other(self):
+        return headers["game-region"]
+"""
+    result = python_edit_excerpt(query, [("a.py", 2)], {"a.py": source})
+    assert {line.method for line in result.lines} == {"Handler.parse", "Handler.metadata"}
+
+
+@pytest.mark.parametrize("label", ["Game-Region", "Remote-Game-Region", "Region-Game"])
+def test_a_label_component_is_an_owner_only_when_named_separately(label: str) -> None:
+    source = f"""class Handler:
+    def region(self):
+        return self.value
+    def game(self):
+        return self.value
+class Game:
+    def send(self):
+        return headers["{label.lower()}"]
+    def decode(self):
+        return headers["{label.lower()}"]
+"""
+    for target, expected in (
+        ("Handler", {"Handler.region", "Handler.game"}),
+        ("Game", {"Game.send", "Game.decode"}),
+    ):
+        query = f"How does {target} process {label}?"
+        result = python_edit_excerpt(query, [("a.py", 2)], {"a.py": source})
+        assert {line.method for line in result.lines} == expected
+
+
+@pytest.mark.parametrize(
+    ("expression", "method"),
+    [
+        ("1-discount()", "discount"),
+        ("base-discount()", "discount"),
+        ("value - discount()", "discount"),
+        ("1-Savings.rate()", "Savings.rate"),
+        ("price-Savings.rate()", "Savings.rate"),
+        ("1-Savings.rate", "Savings.rate"),
+    ],
+)
+def test_subtraction_preserves_an_explicit_reference(expression: str, method: str) -> None:
+    source = """def discount():
+    return 0.3
+def read():
+    return fields["unit-price"]
+def save():
+    return fields["unit-price"]
+class Savings:
+    def rate(self):
+        return self.value
+class Bill:
+    def rate(self):
+        return fields["unit-price"]
+"""
+    query = f"Why does {expression} give the wrong Unit-Price?"
+    result = python_edit_excerpt(query, [("a.py", 1)], {"a.py": source})
+    assert method in {line.method for line in result.lines}
+    if method == "Savings.rate":
+        assert {line.method for line in result.lines} == {method}
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["1-discount()", "discount()-Savings.rate()", "`discount` and Savings.rate()"],
+)
+def test_an_explicit_function_survives_competing_names_and_calls(expression: str) -> None:
+    source = """def discount():
+    return 0.3
+def calculate_wrong_unit_price():
+    return fields["unit-price"]
+def wrong_unit_price():
+    return fields["unit-price"]
+class Savings:
+    def rate(self):
+        return self.value
+"""
+    query = f"Why does {expression} calculate the wrong Unit-Price?"
+    result = python_edit_excerpt(query, [("a.py", 5)], {"a.py": source})
+    methods = {line.method for line in result.lines}
+    assert "discount" in methods
+    if "Savings" in expression:
+        assert methods == {"discount", "Savings.rate"}
+
+
+@pytest.mark.parametrize("name", ["`parse`", "'parse'", '"parse"'])
+def test_quoted_function_stays_with_the_label_on_its_result(name: str) -> None:
+    source = """def parse(data):
+    return Handler(data).metadata()
+class Handler:
+    def __init__(self, data):
+        self.data = data
+    def metadata(self):
+        return self.data["game-region"]
+"""
+    query = f"Why does {name} miss Game-Region on a Handler?"
+    result = python_edit_excerpt(query, [("a.py", 1)], {"a.py": source})
+    assert {line.method for line in result.lines} == {
+        "parse",
+        "Handler.metadata",
+        "Handler.__init__",
+    }
+
+
+def test_a_quoted_homonym_on_the_named_type_keeps_priority() -> None:
+    source = """def parse(data):
+    return data
+class Handler:
+    def parse(self):
+        return self.data
+    def metadata(self):
+        return self.data["game-region"]
+"""
+    query = "Why does `parse` miss Game-Region on a Handler?"
+    result = python_edit_excerpt(query, [("a.py", 1)], {"a.py": source})
+    assert {line.method for line in result.lines} == {"Handler.parse", "Handler.metadata"}
+
+
+def test_a_literal_on_a_homonym_cannot_replace_a_qualified_method() -> None:
+    source = """class Client:
+    def GET(self):
+        return self.headers["game-region"]
+class Handler:
+    def GET(self):
+        return self.region
+"""
+    query = "How does Handler.GET process the Game-Region?"
+    result = python_edit_excerpt(query, [("a.py", 2)], {"a.py": source})
+    assert {line.method for line in result.lines} == {"Handler.GET"}
+
+
+def test_repeated_method_name_needs_the_owner() -> None:
+    source = """class Window:
+    def save(self):
+        return self.parent
+    def open(self):
+        return self.parent
+class Dialog:
+    def open(self):
+        return self.window.open()
+class Panel:
+    def open(self):
+        return self.window.open()
+"""
+    question = "After saving a panel window, open it twice. Does open reuse the parent?"
+    result = python_edit_excerpt(question, [("a.py", 2)], {"a.py": source})
+    assert "Panel.open" in {line.method for line in result.lines}
+    assert "Window.open" not in {line.method for line in result.lines}
+    assert "Dialog.open" not in {line.method for line in result.lines}
+
+
+def test_a_window_keeps_evidence_before_the_strongest_line() -> None:
+    source = (
+        "def parse():\n    left = width[0]\n    right = width[1]\n"
+        + "    step()\n" * 22
+        + "    check_range_bounds()\n"
+        + "    step()\n" * 50
+    )
+    question = "Check range bounds after reading width"
+    result = python_edit_excerpt(question, [("a.py", 1)], {"a.py": source})
+    assert len(result.lines) == 32
+    assert "left = width[0]" in result.context
+    assert "right = width[1]" in result.context
+    assert "check_range_bounds()" in result.context
+
+
 def test_long_and_control_lines_are_omitted_without_splitting_or_rewriting_source() -> None:
     source = "def label():\n    a = 'a\x1bb'\n    b = '" + ("b" * 221) + "'\n    return a + b  "
     excerpt = python_edit_excerpt("label", [("a.py", 1)], {"a.py": source})
