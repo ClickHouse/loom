@@ -1402,7 +1402,11 @@ none of them read would count 0; neither does a failed count, and the last one a
 too, so only a person takes them over HTTP (`document_rules.require_person`): an agent's
 token, and any call over MCP, is refused with 403 `person_only` and
 `refused_action: "link_audit"` before any read. `status` answers counts, the interval and
-the serving state, no item text, so any namespace admin's token reads it over HTTP.
+the serving state, no item text, so any namespace admin's token reads it over HTTP. A
+`sample` is refused with 403 `field_class_not_granted`, after that check and before any
+read, where a [field class](sharing.md#field-classes) of the source's namespace is hidden
+from the request, as it masks no title and no span; a titled end stored in another
+namespace where one is hidden is named with its title `masked`.
 `sample` and `label` wait for the link writers' gate (`links_open`, 503
 `rollout_incomplete` before it) and take only the version the profile runs now (409
 `extractor_version_not_current` for an earlier one). `label` takes only a sample whose
