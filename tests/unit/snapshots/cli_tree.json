@@ -78049,6 +78049,83 @@
           }
          ]
         },
+        "retire": {
+         "prog": "loom cell retire",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {
+          "func": "server.cli.cell_retire:cmd_retire"
+         },
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": []
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help",
+            "cell",
+            "router"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--cell"
+           ],
+           "dest": "cell",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": true,
+           "help": "The cell to retire (its LOOM_CELL)",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--router"
+           ],
+           "dest": "router",
+           "action": "_StoreAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": null,
+           "type": null,
+           "required": false,
+           "help": "The router's URL (default: LOOM_CELL_ROUTER_URL)",
+           "metavar": null
+          }
+         ]
+        },
         "prepare": {
          "prog": "loom cell prepare",
          "usage": null,
@@ -78762,6 +78839,7 @@
         "remove": "loom cell remove",
         "place": "loom cell place",
         "move": "loom cell move",
+        "retire": "loom cell retire",
         "prepare": "loom cell prepare",
         "attach": "loom cell attach",
         "restore": "loom cell restore",
@@ -78812,6 +78890,11 @@
          "dest": "move",
          "help": "Move an org's rows from another cell into this one.",
          "metavar": "move"
+        },
+        {
+         "dest": "retire",
+         "help": "Take an emptied later cell out of service (run with its configuration).",
+         "metavar": "retire"
         },
         {
          "dest": "prepare",

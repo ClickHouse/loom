@@ -216,7 +216,11 @@ async def test_a_lift_drops_the_constraints_before_c1_serves_the_org_again(
 
 class _Router:
     """The router for a run whose org a suspension stops: active before the drain, the
-    flip refused after the last pass."""
+    flip refused after the last pass. `configured` lists the org in C1's configuration from
+    that read of C1's row on (0 for never)."""
+
+    def __init__(self, configured: int = 0) -> None:
+        self.configured, self.reads = configured, 0
 
     async def unfinished(self, org: str) -> dict[str, Any]:
         return {"move_id": MOVE.move_id, "from_cell": "eu-1", "to_cell": "eu-2"}
@@ -226,12 +230,15 @@ class _Router:
             raise cell_move.Refused("org 'x' is suspended: only an active org flips")
         return {"org_row": {"state": "active"}}
 
+    async def cell(self, name: str) -> dict[str, Any]:
+        self.reads += 1
+        listed = 0 < self.configured <= self.reads
+        fp = {"v": 1, "fields": {"configured_orgs": ["x"] if listed else []}}
+        return {"is_first": False, "current_fp": fp, "next_fp": None}
 
-@pytest.mark.asyncio
-async def test_a_suspension_before_the_flip_lifts_the_run_and_writes_no_registry_row(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    done: list[str] = []
+
+def _stepped(monkeypatch: pytest.MonkeyPatch, done: list[str], router: _Router) -> Any:
+    """A run whose every step but the router's records its name in `done`."""
 
     def _step(name: str, answer: Any = None) -> Any:
         async def _done(*args: Any, **kwargs: Any) -> Any:
@@ -241,7 +248,7 @@ async def test_a_suspension_before_the_flip_lifts_the_run_and_writes_no_registry
         return _done
 
     run = _run()
-    run.directory = router = _Router()  # type: ignore[assignment]
+    run.directory = router  # type: ignore[assignment]
     run.cells = type(  # type: ignore[assignment]
         "Cells",
         (),
@@ -262,10 +269,39 @@ async def test_a_suspension_before_the_flip_lifts_the_run_and_writes_no_registry
         monkeypatch.setattr(apply, name, _step(name))
     for name in ("last_pass", "lift", "write_registry"):
         monkeypatch.setattr(apply, name, _step(name))
+    return run
 
+
+@pytest.mark.asyncio
+async def test_a_suspension_before_the_flip_lifts_the_run_and_writes_no_registry_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    done: list[str] = []
+    router = _Router()
+    run = _stepped(monkeypatch, done, router)
     with pytest.raises(cell_move.Lifted, match="suspended"):
         await apply.apply(run.cells, router, "x", run.limits)  # type: ignore[arg-type]
     assert done[-2:] == ["last_pass", "lift"] and "write_registry" not in done
+
+
+@pytest.mark.asyncio
+async def test_a_configured_org_of_the_source_stops_the_drain_and_lifts_at_the_seal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """While C1's configuration names the org, the drain does not start; named again after
+    the drain (a pending update), the run lifts before the seal."""
+    done: list[str] = []
+    router = _Router(configured=1)
+    run = _stepped(monkeypatch, done, router)
+    with pytest.raises(cell_move.Refused, match="`loom cell update --cell eu-1 --config`"):
+        await apply.apply(run.cells, router, "x", run.limits)  # type: ignore[arg-type]
+    assert "drain" not in done
+    done.clear()
+    router = _Router(configured=2)
+    run = _stepped(monkeypatch, done, router)
+    with pytest.raises(cell_move.Lifted, match="`loom cell update --cell eu-1 --config`"):
+        await apply.apply(run.cells, router, "x", run.limits)  # type: ignore[arg-type]
+    assert "drain" in done and "seal" not in done and done[-1] == "lift"
 
 
 def test_the_write_pause_stops_at_the_switch() -> None:

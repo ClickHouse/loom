@@ -7,7 +7,8 @@ the flip: `flipping` only while the org is active, then the placement moved once
 source's count given back and the org in the cells' feed, or an abort while flipping.
 After the flip: backups recorded only an hour past it, removal under a `remove` owner, the
 end that frees the cells, a restore that stops the move until `recover` takes it, and the
-placement and arrival reads a restore settles rows by.
+placement and arrival reads a restore settles rows by. A configured org flips only once
+its later cell's configuration drops it, and a cell retires once every org left it.
 
 Needs LOOM_ROUTER_PG_DSN: a database of its own, never a cell's."""
 
@@ -23,7 +24,7 @@ from typing import Any
 
 import pytest
 
-from server.router import directory, moves
+from server.router import directory, moves, routing
 from server.settings import settings
 
 
@@ -392,5 +393,143 @@ async def test_a_restore_stops_the_move_until_recover_takes_it(dsn: str) -> None
         assert not waited.stopped()
         with pytest.raises(moves.MoveRefused, match="no restore stopped"):
             await moves.take_over(move.move_id, recoverer.owner, _owner("recover"))
+    finally:
+        await conn.close()
+
+
+async def _configures(conn: Any, cell: str, *orgs: str, pending: bool = False) -> None:
+    """The cell's current fingerprint names `orgs` as configured (its pending one with
+    `pending`, the current naming none)."""
+    import json
+
+    named = json.dumps({"v": 1, "fields": {"configured_orgs": list(orgs)}})
+    none = json.dumps({"v": 1, "fields": {"configured_orgs": []}})
+    await conn.execute(
+        "UPDATE loom_router.cells SET current_fp = $2::jsonb, next_fp = $3::jsonb WHERE cell = $1",
+        cell,
+        none if pending else named,
+        named if pending else None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_configured_org_flips_only_once_its_later_cell_drops_it(dsn: str) -> None:
+    """The first cell keeps its configured orgs: a move of one never opens. A later cell's
+    opens, and its flip is refused while the cell's current or pending configuration names
+    it; a configuration that names it again while it moves out is refused."""
+    import asyncpg
+
+    first, a, b = (f"it-{uuid.uuid4().hex[:8]}" for _ in range(3))
+    conn = await asyncpg.connect(dsn)
+    try:
+        for name in (first, a, b):
+            await _cell(conn, name)
+        await conn.execute("UPDATE loom_router.cells SET is_first = true WHERE cell = $1", first)
+        await _org(conn, "k", first)
+        await _configures(conn, first, "k")
+        with pytest.raises(moves.MoveRefused, match="configured org of the first cell"):
+            await moves.open_move("k", first, b, _owner())
+
+        await _org(conn, "x", a)
+        await _configures(conn, a, "x")
+        owner = _owner()
+        move = await moves.open_move("x", a, b, owner)
+        for pending in (False, True):
+            await _configures(conn, a, "x", pending=pending)
+            with pytest.raises(moves.MoveRefused, match=f"`loom cell update --cell {a} --config`"):
+                await moves.flipping(move.move_id, owner.owner)
+        await _configures(conn, a)
+        assert (await moves.flipping(move.move_id, owner.owner))["move"]["state"] == "flipping"
+        # While the move is unfinished the source's configuration cannot name the org again.
+        async with directory.session() as session, session.transaction():
+            with pytest.raises(directory.OperatorRefused, match="is moving out of cell"):
+                await directory._refuse_moving_out(session, a, {"x"})
+            await directory._refuse_moving_out(session, b, {"x"})  # the target's may
+    finally:
+        await conn.close()
+
+
+async def _observed(name: str) -> directory.Control:
+    found = await directory.attach_read(name)
+    values = {
+        key: getattr(found.row, key) if hasattr(found.row, key) else getattr(found, key)
+        for key in directory.CONTROL_FIELDS
+    }
+    return directory.Control(values, found.row.mutation_generation)
+
+
+@pytest.mark.asyncio
+async def test_a_cell_retires_once_every_org_left_it(dsn: str) -> None:
+    """A serving later cell retires once closed, with no org counted on it, no unfinished
+    move, no placement but deleted orgs' and no configured org, each refusal naming what
+    clears it. The deleted org's placement stays, so its name stays retired; the router
+    routes nothing to the cell, and it takes part in no move again."""
+    from datetime import timedelta
+
+    import asyncpg
+
+    first, a, b = (f"it-{uuid.uuid4().hex[:8]}" for _ in range(3))
+    conn = await asyncpg.connect(dsn)
+
+    async def refused(cell: str, why: str) -> None:
+        with pytest.raises(directory.OperatorRefused, match=why):
+            await directory.retire(cell, expected=await _observed(cell))
+
+    try:
+        for name in (first, a, b):
+            await _cell(conn, name)
+        await conn.execute("UPDATE loom_router.cells SET is_first = true WHERE cell = $1", first)
+        await refused(first, "first cell")
+        # An org deleted on the cell: its placement stays and the count gives it back.
+        await _org(conn, "gone", a)
+        await conn.execute("UPDATE loom_router.org_directory SET state = 'deleted'")
+        await conn.execute("UPDATE loom_router.cells SET placed = 0 WHERE cell = $1", a)
+        # An org that moves out.
+        await _org(conn, "x", a)
+        await refused(a, f"`loom cell limit --cell {a} --closed`")
+        await conn.execute("UPDATE loom_router.cells SET closed = true WHERE cell = $1", a)
+        await refused(a, "counts 1 org")
+        run = _owner()
+        move = await moves.open_move("x", a, b, run)
+        await moves.flipping(move.move_id, run.owner)
+        await moves.flipped(move.move_id, run.owner)
+        await refused(a, f"move {move.move_id} names cell")
+        flipped_at = await _backdate(conn, move.move_id, 2)
+        late = flipped_at + timedelta(minutes=61)
+        await moves.backed_up(move.move_id, moves.Backups(late, "b1", late))
+        remover = _owner("remove")
+        await moves.take_over(move.move_id, run.owner, remover)
+        await moves.removing(move.move_id, remover.owner)
+        await moves.done(move.move_id, remover.owner)
+        # A placement the count misses, of an org not deleted.
+        await conn.execute("INSERT INTO loom_router.placements (org, cell) VALUES ('kept', $1)", a)
+        await refused(a, "org 'kept' is placed on cell .* and not deleted")
+        await conn.execute(
+            "INSERT INTO loom_router.org_directory (org, state, display_name, origin, version) "
+            "VALUES ('kept', 'deleted', 'kept', 'admin', 1)"
+        )
+        await _configures(conn, a, "gone", pending=True)
+        await refused(a, f"names org\\(s\\) gone: run `loom cell update --cell {a} --config`")
+        await _configures(conn, a)
+
+        retired = await directory.retire(a, expected=await _observed(a))
+        assert retired.state == "retired"
+        await refused(a, "retired already")
+        audit = await conn.fetchval(
+            "SELECT detail->>'state' FROM loom_router.audit WHERE action = 'retire'"
+        )
+        assert audit == "retired"
+        held = await conn.fetch(
+            "SELECT org FROM loom_router.placements WHERE cell = $1 ORDER BY org", a
+        )
+        assert [r["org"] for r in held] == ["gone", "kept"]
+        async with directory.session() as session:
+            with pytest.raises(directory.OperatorRefused, match="'gone' was deleted"):
+                await directory._refuse_retired(session, {"gone"})
+        table = routing.build(*await directory.routing(), shared_host="", passthrough="")
+        assert a not in table.by_cell and b in table.by_cell
+        await _org(conn, "y", b)
+        with pytest.raises(moves.MoveRefused, match="retired"):
+            await moves.open_move("y", b, a, _owner())
     finally:
         await conn.close()

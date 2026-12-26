@@ -136,6 +136,7 @@ GUARDED_WRITERS = {
         ("attach_serving.change_locked", "UPDATE", "loom_router.cells"): 1,
         ("remove.change_locked", "DELETE FROM", "loom_router.hosts"): 1,
         ("remove.change_locked", "DELETE FROM", "loom_router.cells"): 1,
+        ("retire.change", "UPDATE", "loom_router.cells"): 1,
     },
 }
 
@@ -1087,6 +1088,11 @@ def function(path: str, name: str) -> ast.AST:
             "server/router/directory.py",
             "rotate_credential",
             ['_operator_change(cell_name, "credential", change, expected)'],
+        ),
+        (
+            "server/router/directory.py",
+            "retire",
+            ['_operator_change(cell_name, "retire", change, expected)'],
         ),
         (
             "server/router/directory.py",

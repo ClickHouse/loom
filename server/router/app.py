@@ -48,6 +48,8 @@
   configuration after store proof, with the claimed generation and exact observed pair;
 - `DELETE /cells/v1/operator/cells/<cell>`: `loom cell remove` removes the row of a cell
   that is `attaching` with no placement;
+- `POST /cells/v1/operator/cells/<cell>/retire`: `loom cell retire` takes an emptied later
+  cell out of service;
 - `/cells/v1/operator/moves/...`: `loom cell move` opens, reads, takes over, flips, aborts
   and releases an org's move between cells (`server/router/move_routes.py`);
 - `GET /livez` and `GET /readyz` (the directory answers, read at most once a second).
@@ -1290,6 +1292,29 @@ class Router:
             self._forget_routing()
         return response
 
+    async def retire(self, request: Request) -> JSONResponse:
+        """`POST /cells/v1/operator/cells/<cell>/retire` (`loom cell retire`): an emptied
+        later cell leaves service (`directory.retire`). The router cannot read the cell's
+        stores: `loom cell retire` checks them first, and a direct call skips that check."""
+        body = await self._operator_body(request, ATTACH_BEGIN_MAX_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
+        expected = _control(body)
+        if isinstance(expected, JSONResponse):
+            return expected
+        if body:
+            return _refused(400, "a retirement contains only expected")
+        name = request.path_params["cell"]
+        response = await _answered(
+            lambda: directory.retire(name, expected=expected),
+            lambda row: {"cell": row.cell, "state": row.state},
+        )
+        # A 503 is included: the retirement may have committed (BACKEND_UNAVAILABLE).
+        if response.status_code in (200, 503):
+            self.forget_credentials()
+            self._forget_routing()
+        return response
+
     async def _stores_check(
         self, found: directory.Attaching, nonces: dict[str, str | None]
     ) -> JSONResponse | None:
@@ -2037,6 +2062,7 @@ def build_app(router: Router | None = None) -> Starlette:
                 methods=["POST"],
             ),
             Route("/cells/v1/operator/cells/{cell}", router.remove, methods=["DELETE"]),
+            Route("/cells/v1/operator/cells/{cell}/retire", router.retire, methods=["POST"]),
             Route(
                 "/cells/v1/operator/cells/{cell}/attach/begin",
                 router.attach_begin,

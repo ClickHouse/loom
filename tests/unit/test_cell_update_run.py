@@ -365,6 +365,23 @@ async def test_a_later_attaching_cell_refuses_other_configured_orgs_before_scim_
         await run.start(SimpleNamespace(conn=object()))
 
 
+@pytest.mark.parametrize("orgs", [("acme",), ("acme", "beta", "gamma")])
+def test_a_serving_later_cell_changes_its_configured_orgs_before_the_publish(coordinator, orgs):
+    """The pre-publish check reads the directory row's state: a serving later cell may drop
+    a configured org or add one (the directory admits an added org only where its placement
+    names the cell), while an attaching one keeps the set it registered."""
+    run, _events = coordinator
+    held = value(orgs=("acme", "beta"))
+    run.row = row(held) | {"is_first": False, "state": "serving"}
+    run.state = replace(run.state, is_first=False, current=held, pending=None)
+    run.args.config, run.target = Path("target"), value("new", orgs=orgs)
+    action, _recorded, _current, _pending, _target, desired, nxt = run.selection()
+    assert (action, desired, nxt) == ("config", held, run.target)
+    run.row = run.row | {"state": "attaching"}
+    with pytest.raises(cell_control.Refused, match="configured orgs are fixed at registration"):
+        run.selection()
+
+
 def suffixed(suffix: str) -> dict:
     taken = value()
     return {**taken, "fields": {**taken["fields"], "org_host_suffix": suffix}}

@@ -1,6 +1,8 @@
 """`loom cell move apply`: the flip of an org's move from the cell that holds it (C1) to
 this cell (C2), after `precopy` has copied it (docs/architecture/cells.md, "Moving an
-org"). C1 keeps its copy; `remove` deletes it later.
+org"). C1 keeps its copy; `remove` deletes it later. While C1's directory row names the
+org as a configured org of its current or next configuration, the drain, the seal and the
+flip refuse: a later C1 drops it with `loom cell update` first.
 
 1. **Drain.** C1's row `held -> draining`, then a wait for every transaction that may have
    read `held`; a baseline pass copies every unit again, and the drain loop copies the
@@ -843,6 +845,8 @@ async def to_the_flip(run: Run, seq_before: int) -> dict[str, Any]:
         raise move.Refused(f"org {org!r} is {found['org_row']['state']}: only an active org moves")
     if reason := await _readers_refusal(cells.source_pg, seq_before):
         raise move.Refused(reason)
+    if needs := await move.configured_step(run.directory, cells, org):
+        raise move.Refused(needs)
     last = await drain(run)
     predicted = last + LEDGER_CLOCK_MARGIN_S
     if predicted > run.limits.max_window:
@@ -865,6 +869,8 @@ async def to_the_flip(run: Run, seq_before: int) -> dict[str, Any]:
     await final_check(run)
     try:
         await move.check_versions(cells)
+        if needs := await move.configured_step(run.directory, cells, org):
+            raise move.Refused(needs)
     except move.Refused as e:
         raise Lifted(str(e)) from None
     await seal(run)

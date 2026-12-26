@@ -1684,11 +1684,12 @@ read-only scope, lists any tenancy row the directory does not place.
   a changed one in the directory transaction that writes `next`, through the placement API's
   gate for an org the directory does not place yet (closed cells and `placements_max`
   included), refusing, naming it, when another cell holds it, and then writes its tenancy
-  row in the cell; on a later cell, `loom cell update` refuses a configured-org change. In
-  `enforced`, a worker writes for an org only once the cell holds it (the tenancy check with
-  no principal), so a later cell indexes, imports and sweeps nothing under its configured
-  orgs until its attach holds them; in `recording`, workers run as before, and step 2's
-  snapshot and step 4's second read find every org they write under.
+  row in the cell; on a later cell it refuses a configured-org change while the cell is
+  attaching, and once it serves, an org placed nowhere or on another cell. In `enforced`, a
+  worker writes for an org only once the cell holds it (the tenancy check with no
+  principal), so a later cell indexes, imports and sweeps nothing under its configured orgs
+  until its attach holds them; in `recording`, workers run as before, and step 2's snapshot
+  and step 4's second read find every org they write under.
 - **Rows are never deleted.** A tenancy row and a placement name an org, not its memory:
   both are classified for erasure as holding no memory content, as a namespace's claim
   is, and stay after any erasure, so an org name never comes free for another cell; a
@@ -1875,9 +1876,10 @@ between cells](../operations/cell-move.md).
 - **Inserts.** A waited batch that a move's constraint refuses with `VIOLATED_CONSTRAINT` is
   sent again one org at a time, so the other orgs' rows land and the error names the orgs
   whose rows were refused.
-- **A retired cell.** The router reads a cell state `retired`: such a cell's host and
-  issuers leave the routing table, `loom cell each` and the fingerprint reservations skip
-  it, and its name is never registered again.
+- **A retired cell.** `loom cell retire` writes a cell state `retired` ([retiring a
+  cell](#retiring-a-cell)): such a cell's host and issuers leave the routing table,
+  `loom cell each` and the fingerprint reservations skip it, and its name is never
+  registered again.
 
 The ClickHouse migration `435_org_move_readers.sql` (`org_move.READER_MIGRATION`) marks the
 build that reads these states: a step of a move that writes one waits until every live
@@ -1919,7 +1921,18 @@ verification, or what an operator settles before `apply` goes on, named.
   and the same ClickHouse version; no live process of either cell runs a build before
   `org_move.READER_MIGRATION`; C1 holds the org `held` and C2 holds it nowhere but as a
   move's copy; the org has no rows in a table that stops a move or whose copy rule this
-  build lacks; and C2 has every table and column of C1 that a move copies.
+  build lacks; C2 has every table and column of C1 that a move copies; the org is not a
+  configured org of the first cell, which keeps them; and C2 trusts each end-user issuer C1
+  trusts for the org, the same `LOOM_JWT_END_USER_ISSUERS_JSON` entry with patterns that
+  match it, since from the flip the router sends its tokens to C2 by their `org` claim.
+- **A later cell's configured org.** `plan` and `precopy` accept an org C1's configuration
+  names and print the step it needs: the drain, the seal and `flipping` refuse while C1's
+  current or pending fingerprint lists it, so `loom cell update` drops it from C1 before
+  `apply`, and C2's names it after the flip. A serving later cell's update may drop a
+  configured org, whose placement and `held` row stay, and add one placed on it; it refuses
+  one placed nowhere, on another cell, or moving out of it. An attaching later cell's
+  configured orgs stay as registered. While a change of them is pending, a prepare rerun
+  refuses, naming the update to finish or revert.
 - **`precopy`** opens the move, or takes it over from an earlier run and ends the replaced
   owner's Postgres sessions on both cells, marks C1's row with the move and C2's row
   `incoming` (each under the registry's writer lock with a fresh `change_seq`), and copies.
@@ -2080,6 +2093,21 @@ C1 keeps its `moved` row (a call there answers 409 `WRONG_CELL` naming C2), its 
 and governance outbox, ClickHouse's erasure ledgers and its `usage_meter` rows to their TTL.
 Every step is one a re-run finds done or does again.
 
+### Retiring a cell
+
+`loom cell retire --cell C` (`server/cli/cell_retire.py`, run with C's own configuration)
+takes a later cell out of service once every org it held has moved away or been deleted. At
+C it refuses a `loom.tenancy` row in any state but `held` or `moved`, a `held` org the
+directory places elsewhere (a row `loom cell restore` settles), a row left of a moved org in
+the tables its removal empties or of a deleted org in the tables its deletion empties, and
+an object under such an org's prefix in C's document bucket. Then, under C's control claim,
+the router writes C `retired` (`POST /cells/v1/operator/cells/{cell}/retire`, audited). It
+refuses the first cell, a cell that is not serving or not closed, one that counts a placed
+org, one an unfinished move names, one holding the placement of an org not deleted, and one
+whose current or pending fingerprint names a configured org. A deleted org's placement stays
+on the retired cell, so its name stays retired. C's Postgres service and bucket can then go;
+its ClickHouse keeps the moved orgs' audit rows to their retention.
+
 ### Restoring a cell a move names
 
 `loom cell restore` brings back a cell's tenancy rows, move records and constraints as of
@@ -2089,14 +2117,14 @@ its backup (`server/cli/cell_restore_moves.py`).
   (`recovery`), seals the org's row at the cell under the move and that owner, and records
   the row as it came back and the restored points (`--postgres-point`, `--clickhouse-point`)
   on the move. From then the router refuses every owner but a `recover`'s, so `apply`,
-  `abort`, `backed-up` and `remove` stop, and the restore names `loom cell move recover
-  --org X`. `recover` (`server/cli/cell_move_recover.py`) ends a move that was `open` as
-  `abort` does, C1 staying the authority. For a `flipping` or `flipped` move C2 becomes or
-  stays the authority: it holds the copy when its restored row came back `held` under the
-  move and its ClickHouse point lies an hour or more past T; otherwise `recover` copies the
-  org from C1 again, whole, since C1 has taken no write of it since its seal. Once removal
-  has started C1's copy is not whole, and `recover` stops naming the backup to restore C2
-  from instead.
+  `abort`, `backed-up` and `remove` stop, and the restore names
+  `loom cell move recover --org X`. `recover` (`server/cli/cell_move_recover.py`) ends a
+  move that was `open` as `abort` does, C1 staying the authority. For a `flipping` or
+  `flipped` move C2 becomes or stays the authority: it holds the copy when its restored row
+  came back `held` under the move and its ClickHouse point lies an hour or more past T;
+  otherwise `recover` copies the org from C1 again, whole, since C1 has taken no write of it
+  since its seal. Once removal has started C1's copy is not whole, and `recover` stops
+  naming the backup to restore C2 from instead.
 - **No move names the cell.** Every move it took part in has ended, so each org's row
   follows its placement: `held` with no move columns where the org is placed on the cell,
   and `moved` to the cell it is placed on elsewhere, with removal's deletes and ledger

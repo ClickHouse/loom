@@ -214,6 +214,41 @@ def test_org_change_refusal_compares_each_values_own_set() -> None:
     assert org_change_refusal([_value(), _value(configured_orgs=["a"])])
 
 
+def test_a_serving_later_cell_may_change_its_configured_orgs() -> None:
+    """Only an attaching later cell keeps the set it registered; a serving one may drop an
+    org or add one, which the directory admits only where its placement names the cell."""
+    from server.router.fingerprints import org_change_refusal
+
+    ab, a = _value(configured_orgs=["a", "b"]), _value(configured_orgs=["a"])
+    assert "fixed at registration" in org_change_refusal([ab, a])
+    assert org_change_refusal([ab, a], serving=True) == ""
+    assert org_change_refusal([a, ab], serving=True) == ""
+
+
+def test_a_pending_change_of_configured_orgs_names_the_update_to_finish() -> None:
+    """A prepare rerun of a later cell whose update is pending carries two configured-org
+    sets, which no registration body carries: the refusal names the pending update instead
+    of an unreadable pair, and a pair of one set passes."""
+    from server.router.fingerprints import later_pair_refusal, pending_org_change
+
+    ab, a = _value(configured_orgs=["a", "b"]), _value(configured_orgs=["a"])
+    assert "finish or revert the pending `loom cell update`" in pending_org_change(ab, a)
+    assert later_pair_refusal({"current_fp": ab, "next_fp": a})  # still unregistrable
+    assert pending_org_change(ab, None) == ""
+    assert pending_org_change(a, _value(configured_orgs=["a"], scim=True)) == ""
+    assert pending_org_change(ab, {"v": 99, "fields": {}}) == ""  # unreadable: not this rule
+
+
+def test_automation_provisions_a_serving_cell_while_its_update_drops_an_org() -> None:
+    """Only a prepare rerun reads the pending pair: `loom cell automation` provisions a
+    serving cell whatever its pending configuration."""
+    from server.router.cell_admin import provisioning_refusal
+
+    ab, a = _value(configured_orgs=["a", "b"]), _value(configured_orgs=["a"])
+    row = {"mode": "enforced", "state": "serving", "is_first": False}
+    assert provisioning_refusal(row | {"current_fp": ab, "next_fp": a}) == ""
+
+
 def test_an_unchanged_configuration_matches_a_value_with_no_org_host_suffix() -> None:
     """The field was added under the same version: a value an older build stored matches
     a process with org hosts off, and not one that takes them."""

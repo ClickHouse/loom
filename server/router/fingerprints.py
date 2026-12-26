@@ -130,15 +130,34 @@ def later_pair_refusal(reg: Mapping[str, Any]) -> str:
     return registration_pair_refusal(reg, current, pending)
 
 
-def org_change_refusal(values: Sequence[dict[str, Any] | None]) -> str:
-    """A later cell keeps the configured-org set it registered: every value it holds or
-    is sent, each on its own, names the same orgs."""
+def org_change_refusal(values: Sequence[dict[str, Any] | None], *, serving: bool = False) -> str:
+    """A later cell keeps the configured-org set it registered while it is attaching: every
+    value it holds or is sent, each on its own, names the same orgs. A serving later cell
+    may drop a configured org or add one; the directory then admits an added org only where
+    its placement names the cell (`directory.update_configuration`)."""
+    if serving:
+        return ""
     sets = {
         frozenset(value["fields"].get("configured_orgs", []))
         for value in values
         if value is not None
     }
-    return "a later cell's configured orgs are fixed at registration" if len(sets) > 1 else ""
+    if len(sets) > 1:
+        return "an attaching later cell's configured orgs are fixed at registration"
+    return ""
+
+
+def pending_org_change(current: dict[str, Any] | None, pending: dict[str, Any] | None) -> str:
+    """Why a later cell's held pair cannot be registered again: a pending `loom cell
+    update` changes its configured orgs, so the pair names two sets ('' when it does not)."""
+    if current is None or pending is None or not readable(current) or not readable(pending):
+        return ""
+    if org_change_refusal([current, pending]):
+        return (
+            "a pending `loom cell update` changes the cell's configured orgs: finish or "
+            "revert the pending `loom cell update` first"
+        )
+    return ""
 
 
 def _pair_refusal(a: dict[str, Any], b: dict[str, Any]) -> str:

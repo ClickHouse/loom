@@ -170,6 +170,32 @@ async def _audit(conn: Any, action: str, detail: dict[str, Any]) -> None:
     )
 
 
+# Whether cell $1's current or next fingerprint names org $2 as configured, read under a
+# share lock of the cell's row, which `loom cell update` takes for update.
+_CONFIGURED = (
+    "SELECT is_first, EXISTS (SELECT 1 FROM unnest(ARRAY[current_fp, next_fp]) AS fp "
+    "WHERE fp->'fields'->'configured_orgs' @> jsonb_build_array($2::text)) AS listed "
+    "FROM loom_router.cells WHERE cell = $1 FOR SHARE"
+)
+
+
+async def configured_refusal(conn: Any, cell: str, org: str, *, opening: bool = False) -> str:
+    """Why `org` cannot leave `cell` while its configuration names it: a first cell keeps
+    its configured orgs; a later cell drops the org with `loom cell update` before the flip
+    (a move of it opens), since its later updates refuse an org placed in another cell."""
+    row = await conn.fetchrow(_CONFIGURED, cell, org)
+    if row is None or not row["listed"]:
+        return ""
+    if row["is_first"]:
+        return f"org {quoted_name(org)} is a configured org of the first cell, which keeps it"
+    if opening:
+        return ""
+    return (
+        f"cell {cell!r}'s configuration names org {quoted_name(org)}: run `loom cell update "
+        f"--cell {cell} --config` without it, then `--finish`"
+    )
+
+
 async def _locked_cells(conn: Any, names: list[str]) -> dict[str, Any]:
     """Both cells' rows, locked in name order as every holder of two takes them."""
     rows = await conn.fetch(
@@ -227,6 +253,8 @@ async def open_move(org: str, from_cell: str, to_cell: str, owner: Owner) -> Mov
             raise MoveRefused(reason)
         rows = await _locked_cells(conn, [from_cell, to_cell])
         if reason := _cells_refusal(rows, from_cell, to_cell):
+            raise MoveRefused(reason)
+        if reason := await configured_refusal(conn, from_cell, org, opening=True):
             raise MoveRefused(reason)
         busy = await conn.fetch(
             "SELECT cell, move_id FROM loom_router.move_cells WHERE cell = ANY($1::text[]) "
@@ -417,6 +445,11 @@ async def flipping(move_id: str, owner: str) -> dict[str, Any]:
                 raise MoveRefused(
                     f"org {quoted_name(row['org'])} is {state}: only an active org flips"
                 )
+            # An update of the source that commits first is read here; one that commits
+            # after it names the org again only to be refused, since the move is unfinished
+            # (`directory._refuse_moving_out`).
+            if reason := await configured_refusal(conn, row["from_cell"], row["org"]):
+                raise MoveRefused(reason)
             row = await conn.fetchrow(
                 "UPDATE loom_router.moves SET state = 'flipping', state_at = now() "
                 f"WHERE move_id = $1 RETURNING {_COLUMNS}",
