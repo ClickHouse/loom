@@ -311,6 +311,20 @@ async def test_a_held_lease_is_busy_and_the_body_errors_are_its_own(
     assert "other-job" not in ch.keys  # released
 
 
+@pytest.mark.parametrize("own", [True, False])
+async def test_a_review_reports_the_lost_lease_for_its_own_key(
+    monkeypatch: pytest.MonkeyPatch, own: bool
+) -> None:
+    ch = FakeKeeper()
+    locks = _locks(ch, monkeypatch)
+    name = kl.lock_name(*_IDENT)
+    with pytest.raises(BackendUnavailableError if own else kl.LeaseLost):
+        async with locks.hold(*_IDENT, for_review=True):
+            assert name in ch.keys
+            raise kl.LeaseLost(name if own else "another-key")
+    assert name not in ch.keys and len(locks) == 0
+
+
 async def test_a_hold_cancelled_after_its_insert_landed_releases_the_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

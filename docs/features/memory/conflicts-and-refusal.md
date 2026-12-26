@@ -55,7 +55,18 @@ text does. Each write is judged:
   regular plurals and tenses count as the word), no differing values and the same
   negations on both sides ("doesn't", "does not" and "never" count as the same
   negation), is a **duplicate**; a value update or a negation falls through to the conflict check.
-  So does a text that replaces one span of the other, however short, and keeps the rest:
+  A note can quote a value it replaces. For example, "The limit changed from 12 to 40"
+  agrees with "The limit is 40" and disagrees with "The limit is 12". The duplicate check
+  compares the current values in common changes of this form. It keeps both endpoints of
+  a range such as "from 12 to 40 bytes". In "The limit is 40. It was 12." the second
+  sentence supplies the previous number. In "The report is ready. It was rejected."
+  the second sentence supplies a separate fact. Both sentences count.
+  A journey such as "The flight went from London to Paris" keeps its origin
+  and destination. The change in "The alarm moved from 09:00 to 10:00"
+  agrees with "The alarm is at 10:00". When the current statements match
+  exactly but the similarity falls below the duplicate threshold, both
+  memories can stay active without a conflict.
+  A change to one span of the text also goes to the conflict check. Examples include
   "dark_mode is enabled" / "dark_mode is disabled", "Option A is approved" / "Option B is
   approved", "theme: dark" / "theme: solarized light", `skill:repo-edits` /
   `skill:repo-sync`. The rest is at least two words and half of the shorter text, rounded
@@ -165,7 +176,17 @@ No verdict on the write calls an LLM. The [conflict resolver](#the-conflict-reso
 judges flagged and nearby pairs afterwards.
 
 A pair on the namespace's allowlist is not flagged while both rows hold the text it was
-allowed for ([what an exception binds](#what-an-exception-binds)).
+allowed for ([what an exception binds](#what-an-exception-binds)). Before the resolver
+flags or retires a row, it checks **Allow both** again on the two current values.
+A reviewer choosing **Allow both** holds the target lock through the write of
+the exception. A resolver on another server must wait for that decision.
+A review changes the versions of the rows it settles, even when it keeps the same
+text. The resolver checks both versions before it can retire a row. A comparison
+that started before the review cannot undo the decision to keep both.
+
+Two sessions can use the same key. **Allow both** settles those rows without
+saving a key pair as an exception. If either version changes during a comparison,
+the resolver discards that verdict. A later comparison can review the key again.
 
 **Thresholds.** The conflict threshold comes from, in order: the memory type's
 `dedup_threshold`, the namespace's `conflict_threshold`, the embedder calibration (with
@@ -856,12 +877,54 @@ but a `definition` that has a live peer of its type at cosine 0.60 or more, or w
   is flagged;
 - a contradiction at 0.95 or more, and an update between 0.95 and 0.98, flag both rows
   for review;
-- a compatible pair (elaboration, restatement, related, unrelated) at 0.90 or more has its
-  flag cleared;
-- anything less sure changes nothing, and so does an update or a contradiction between
-  two sessions of the anonymous user `-` (an agent's sessions are separate tasks).
+- a compatible pair (elaboration, restatement, related, unrelated) at 0.90 or more loses its
+  flag unless the rows still give different values for the same attribute. For example,
+  two paths for the same endpoint can look unrelated to the judge. Loom keeps the pair
+  in **Conflicts** for a person to check. The audit records the verdict with
+  `action: nothing` and `reason: different_values`.
+- A less certain judgement leaves the pair alone. So does an update or a contradiction
+  between two sessions of the anonymous user `-` (an agent's sessions are separate tasks).
 
 The judge sees when each note's statement holds and which session it comes from.
+A count and a duration can both apply. For example, a service can retry 12 times and
+wait 30 seconds between attempts. When each note names one of these properties with
+an explicit value and unit, a model verdict alone cannot flag the pair or retire
+either note. The audit records `different_measures`. The same protection applies when removing
+an earlier value from a change leaves identical statements. The audit then records
+`same_current_value`. An existing flag stays for a person to review.
+
+A retry limit for billing and a retry limit for shipping can both be correct.
+The service can follow the value or appear in a sentence such as “This applies to billing.”
+When the rules name different services this way, the resolver records
+`different_targets` if the judge suggests replacing one or flagging the pair.
+Neither suggestion changes the notes. A confident verdict that the notes are
+unrelated can clear the flag. Check each scope before choosing **Allow both**.
+
+A minimum and a maximum can define one range. When both notes use the same property
+and unit, a minimum of −5 degrees and a maximum of 5 degrees can coexist. If the
+judge suggests replacing one with the other, the audit records `compatible_bounds`.
+A minimum of 6 degrees and a maximum of 5 degrees need a person to check the limits.
+The audit records `inverted_bounds`. A confident comparison can send this pair to
+**Conflicts** even if the judge says the notes are unrelated. Neither bound can
+replace the other in bulk.
+
+The same reading at latitude −45 and latitude 45 applies to two places. A sign
+in the reading itself, such as −5 and 5 degrees at the same station, can still
+indicate a conflict. Check which number the sign belongs to before choosing a value.
+
+An explicit handoff can also need review when the judge calls the two notes unrelated.
+For example, one note names Taylor as lead. Another names Dana and says that Dana took
+over from Taylor. If the statements describe the same property, name the previous
+value and meet the confidence threshold for a flag, the pair can appear in
+**Conflicts** with `reason: different_values`. A person decides which dates apply.
+The same check applies if the judge recognizes an update or contradiction but
+misses the shared subject or property. “The meeting is now at 10:00 instead of
+09:00 on Tuesday” can flag a note that still says 09:00 on Tuesday.
+
+A second case is a pair that differs in one value, such as a report marked approved
+in one note and rejected in the other. A confident contradiction about the same
+subject can flag the pair even when the judge missed the shared property. Neither
+check can retire a note or suggest one for bulk acceptance.
 
 A write made with a captured credential (a service-account token issued with
 `capture_origin` `claude-code` or `codex`) is stamped with that origin and the content hash

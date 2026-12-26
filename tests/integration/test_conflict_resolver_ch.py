@@ -639,6 +639,231 @@ async def _pair(
     await _place(ch, org, "s2", new, _vec((axis, 0.8), (axis + 1, 0.6)), owed=True)
 
 
+async def test_one_owed_session_flags_every_peer_sharing_its_key(ch, wired, monkeypatch) -> None:
+    from server.memory.app import after_write, conflicts
+    from server.memory.app.conflict_resolver import _head
+    from server.memory.domain.conflicts import ConflictResult
+    from server.memory.workers.conflict_resolver import run_pass
+
+    org, _ = wired
+    key = "office_session"
+    _policy(monkeypatch, "manual_review")
+    monkeypatch.setitem(_SCRIPT, key, ("contradiction", 1.0))
+
+    async def clear(**kw: Any) -> ConflictResult:
+        return ConflictResult(verdict="clear", peers=[])
+
+    monkeypatch.setattr(conflicts, "check_on_commit", clear)
+    first = await _set(org, "s1", key, "The office is in Paris")
+    other = await _set(org, "s2", key, "The office is in Lyon")
+    target = await _set(org, "s3", key, "The office is in Rome")
+    await after_write.drain()
+    await _place(ch, org, "s1", key, _vec((211, 0.8), (212, 0.6)), owed=False)
+    await _place(ch, org, "s2", key, _vec((211, 0.8), (213, 0.6)), owed=False)
+    await _place(ch, org, "s3", key, _vec((211, 1.0)), owed=True)
+    counts = await run_pass()
+    assert counts["judged"] == 1 and counts["flagged"] == 2, counts
+    assert counts["skipped_changed"] == 0
+    for mid, linked in ((target, {first, other}), (first, {target}), (other, {target})):
+        current = await _head(org, NS, mid)
+        assert current.status == "conflicted" and set(map(str, current.conflict_with)) == linked
+
+
+@pytest.mark.parametrize("verdict", ["contradiction", "update"])
+async def test_an_allow_during_judgement_keeps_the_same_key_in_two_sessions(
+    ch, wired, monkeypatch, verdict: str
+) -> None:
+    from server.memory.api.models_conflicts import ConflictsListInput, ConflictsResolveInput
+    from server.memory.app import conflict_resolver as resolver
+    from server.memory.app.conflicts_ops import handle_conflicts_list, handle_conflicts_resolve
+    from server.memory.workers.conflict_resolver import run_pass
+
+    org, _ = wired
+    key = "office_session"
+    _policy(monkeypatch, "manual_review")
+    monkeypatch.setitem(_SCRIPT, key, ("contradiction", 1.0))
+    await _pair(ch, org, key, key, 211)
+    assert (await run_pass())["flagged"] == 1
+    listing = ConflictsListInput(org=org, namespace=NS, fresh=True)
+    a, b = (await handle_conflicts_list(listing)).rows
+    assert a.memory_key == b.memory_key == key
+    judge = resolver.judge
+
+    async def allow(*args: Any, **kwargs: Any) -> Any:
+        verdicts = await judge(*args, **kwargs)
+        answer = await handle_conflicts_resolve(
+            ConflictsResolveInput(
+                org=org,
+                namespace=NS,
+                decision="allow",
+                memory_id=a.memory_id,
+                peer_id=b.memory_id,
+                reason="Each session has its own office",
+            )
+        )
+        assert answer.resolved
+        return verdicts
+
+    _policy(monkeypatch, "newest_wins")
+    monkeypatch.setattr(resolver, "judge", allow)
+    monkeypatch.setitem(_SCRIPT, key, (verdict, 1.0))
+    await _place(ch, org, "s2", key, _vec((211, 0.8), (212, 0.6)), owed=True)
+    outcome = await run_pass()
+    assert outcome["judged"] == outcome["skipped_changed"] == 1, outcome
+    assert outcome["retired"] == outcome["flagged"] == 0
+    for record in (a, b):
+        current = await resolver._head(org, NS, record.memory_id)
+        assert current.status == "active" and not current.superseded_by
+    assert not (await handle_conflicts_list(listing)).rows
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("minimum", "verdict", "reason"),
+    [
+        ("6", "unrelated", "inverted_bounds"),
+        ("6", "update", "inverted_bounds"),
+        ("-5", "update", "compatible_bounds"),
+    ],
+)
+async def test_opposite_bounds_leave_a_reviewable_pair_only_if_inverted(
+    ch, wired, monkeypatch, reverse: bool, minimum: str, verdict: str, reason: str
+) -> None:
+    from server.memory.api.models_conflicts import ConflictsListInput
+    from server.memory.app.conflicts_ops import handle_conflicts_list
+    from server.memory.workers.conflict_resolver import run_pass
+
+    org, _ = wired
+    monkeypatch.setitem(_SCRIPT, "other_limit", (verdict, 1.0))
+    low = f"The minimum storage temperature is {minimum} degrees."
+    high = "The maximum storage temperature is 5 degrees."
+    await _pair(
+        ch,
+        org,
+        "first_limit",
+        "other_limit",
+        200,
+        values=(high, low) if reverse else (low, high),
+    )
+    out = await run_pass()
+    assert out["retired"] == 0
+    (event,) = await _audit(ch, org, "memory.conflict_resolver")
+    (pair,) = event["pairs"]
+    assert pair["reason"] == reason
+    rows = await _rows(ch, org)
+    queue = await handle_conflicts_list(ConflictsListInput(org=org, namespace=NS, fresh=True))
+    if minimum == "6":
+        assert pair["action"] == "flag"
+        assert {r.memory_id for r in queue.rows} == {r["id"] for r in rows.values()}
+    else:
+        assert pair["action"] == "nothing"
+        assert not queue.rows and {r["status"] for r in rows.values()} == {"active"}
+
+
+@pytest.mark.parametrize("step", ["judge", "both", "one_sided", "comparing"])
+@pytest.mark.parametrize("reverse", [False, True])
+async def test_a_handoff_stays_reviewable_until_allow_both(
+    ch, wired, monkeypatch, reverse: bool, step: str
+) -> None:
+    from server.memory.api.models_conflicts import ConflictsListInput, ConflictsResolveInput
+    from server.memory.app import conflict_resolver as resolver
+    from server.memory.app.conflicts_ops import handle_conflicts_list, handle_conflicts_resolve
+    from server.memory.workers.conflict_resolver import run_pass
+
+    org, _ = wired
+    _policy(monkeypatch, "manual_review")
+    monkeypatch.setitem(_SCRIPT, "lead_next", ("unrelated", 1.0))
+    before = "The current lead of the reporting team is Taylor."
+    after = "The current lead of the reporting team is now Dana, who took over from Taylor."
+    await _pair(
+        ch,
+        org,
+        "lead_original",
+        "lead_next",
+        200,
+        values=(after, before) if reverse else (before, after),
+    )
+    out = await run_pass()
+    rows = await _rows(ch, org)
+    assert out["flagged"] == 1 and {r["status"] for r in rows.values()} == {"conflicted"}
+    (e,) = await _audit(ch, org, "memory.conflict_resolver")
+    assert e["pairs"][0]["reason"] == "different_values"
+
+    # Let a reviewer settle the pair while a second comparison is in flight.
+    if step == "one_sided":
+        # Allow can also settle all the target's peers when only the target
+        # still names the pair. The peer already active keeps its version.
+        original = await resolver._head(org, NS, rows["lead_original"]["id"])
+        assert await resolver._unlink(org, original, rows["lead_next"]["id"])
+
+    from server.memory.app import conflicts_ops
+    from server.memory.store import key_write_lock
+
+    current = await resolver._head(org, NS, rows["lead_next"]["id"])
+    earlier = await resolver._head(org, NS, rows["lead_original"]["id"])
+    request = ConflictsResolveInput(
+        org=org,
+        namespace=NS,
+        memory_id=rows["lead_next"]["id"],
+        peer_id="" if step == "one_sided" else rows["lead_original"]["id"],
+        decision="allow",
+        reason="Each note covers its own shift",
+    )
+    other = key_write_lock.KeyWriteLocks(wait_s=0.25)
+    if step == "comparing":
+        # The resolver has read the heads. A reviewer on another server
+        # must wait until the decision on those versions has landed.
+        async with resolver._pair_locks(org, NS, current, earlier):
+            with monkeypatch.context() as m:
+                m.setattr(key_write_lock, "key_write_locks", other)
+                with pytest.raises(key_write_lock.KeyBusy):
+                    await handle_conflicts_resolve(request)
+
+    allow = conflicts_ops._allow_pairs
+    attempts = 0
+
+    async def before_insert(*args: Any, **kwargs: Any) -> None:
+        nonlocal attempts
+        # Both notes are already active. Another process must not act
+        # on that state before it can also see the exception.
+        if step in {"both", "one_sided"}:
+            assert {r["status"] for r in (await _rows(ch, org)).values()} == {"active"}
+            with monkeypatch.context() as m:
+                m.setattr(key_write_lock, "key_write_locks", other)
+                with pytest.raises(key_write_lock.KeyBusy):
+                    async with resolver._pair_locks(org, NS, current, earlier):
+                        pass
+            attempts += 1
+        await allow(*args, **kwargs)
+
+    monkeypatch.setattr(conflicts_ops, "_allow_pairs", before_insert)
+    checked = resolver.judge
+    reviews = 0
+
+    async def review_during_judgement(*args: Any, **kwargs: Any) -> Any:
+        nonlocal reviews
+        result = await checked(*args, **kwargs)
+        decision = await handle_conflicts_resolve(request)
+        assert decision.resolved
+        reviews += 1
+        return result
+
+    monkeypatch.setattr(resolver, "judge", review_during_judgement)
+    _policy(monkeypatch, "newest_wins")
+    monkeypatch.setitem(_SCRIPT, "lead_next", ("update", 1.0))
+    await _place(ch, org, "s2", "lead_next", _vec((200, 0.8), (201, 0.6)), owed=True)
+    assert (await _marks(ch, org))["lead_next"] == 1
+    later = await run_pass()
+    assert reviews == later["judged"] == 1, later
+    assert attempts == int(step in {"both", "one_sided"})
+    assert later["skipped_no_action"] == 1
+    assert later["retired"] == later["flagged"] == 0
+    active = await _rows(ch, org)
+    assert {r["status"] for r in active.values()} == {"active"}
+    queue = await handle_conflicts_list(ConflictsListInput(org=org, namespace=NS, fresh=True))
+    assert queue.rows == []
+
+
 async def test_bulk_accept_applies_a_reviewed_decision_once(ch: Any, wired) -> None:
     import server.memory.store as memory_repo
     from server.identity.domain.read_scope import WHOLE_NAMESPACE

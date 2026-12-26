@@ -108,6 +108,19 @@ async def test_bulk_settlement_refuses_a_head_relabelled_after_review(monkeypatc
     assert protected == {relabelled}
 
 
+@pytest.fixture(autouse=True)
+def exceptions(monkeypatch: pytest.MonkeyPatch) -> dict[str, tuple[str, str]]:
+    from server.memory.store import conflicts
+
+    saved: dict[str, tuple[str, str]] = {}
+
+    async def pair(org: str, namespace: str, first: str, second: str) -> tuple[str, str] | None:
+        return saved.get(second) if first == "k1" else None
+
+    monkeypatch.setattr(conflicts, "allowed_pair", pair)
+    return saved
+
+
 def _row(memory_id: str, peer: str, sha: str, key: str) -> SimpleNamespace:
     return SimpleNamespace(
         memory_id=memory_id,
@@ -116,6 +129,7 @@ def _row(memory_id: str, peer: str, sha: str, key: str) -> SimpleNamespace:
         user_id="u",
         session_id="s",
         memory_key=key,
+        value_text=f'"Office {key}"',
         content_sha256=sha,
         status="conflicted",
         conflict_with=[peer],
@@ -163,7 +177,8 @@ async def test_each_item_settles_on_its_own_at_the_reviewed_revisions(
         )
 
     @asynccontextmanager
-    async def no_lease(*_key: str) -> AsyncIterator[None]:
+    async def no_lease(*_key: str, for_review: bool) -> AsyncIterator[None]:
+        assert for_review
         yield
 
     called: list[tuple[ConflictsResolveInput, dict[str, str] | None]] = []
@@ -220,8 +235,28 @@ async def test_each_item_settles_on_its_own_at_the_reviewed_revisions(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("held", ["loser_newer", "same_day", "outranked"])
-async def test_a_pair_the_resolver_would_not_retire_is_refused(monkeypatch, held: str) -> None:
+@pytest.mark.parametrize(
+    "held",
+    [
+        "loser_newer",
+        "same_day",
+        "outranked",
+        "allow",
+        "agreed",
+        "units",
+        "restated",
+        "range",
+        "inverted",
+        "location",
+        "coordinates",
+        "current_units",
+        "sites",
+        "current_bounds",
+    ],
+)
+async def test_a_pair_the_resolver_would_not_retire_is_refused(
+    monkeypatch, held: str, exceptions
+) -> None:
     import server.memory.store as memory_repo
     from server.memory.app import conflict_resolver as resolver
     from server.memory.app import conflicts_ops
@@ -230,6 +265,42 @@ async def test_a_pair_the_resolver_would_not_retire_is_refused(monkeypatch, held
     day = 86_400 * 10**9
     winner, loser = _row("winner", "loser", "a" * 64, "k1"), _row("loser", "winner", "b" * 64, "k2")
     when = {"loser_newer": (day, 3 * day), "same_day": (day + 1, day)}.get(held, (3 * day, day))
+    if held == "allow":
+        exceptions["k2"] = ("", "")
+    if held == "agreed":
+        winner.value_text = '"The owner changed from Riley to Morgan."'
+        loser.value_text = '"The owner is Morgan."'
+    if held == "restated":
+        winner.value_text = '"The retry limit is 40, up from 12."'
+        loser.value_text = '"The retry limit is 40."'
+    if held == "range":
+        winner.value_text = '"The maximum storage temperature is 5 degrees."'
+        loser.value_text = '"The minimum storage temperature is -5 degrees."'
+    if held == "inverted":
+        winner.value_text = '"The maximum storage temperature is 5 degrees."'
+        loser.value_text = '"The minimum storage temperature changed from 2 to 6 degrees."'
+    if held == "location":
+        winner.value_text = '"The temperature at latitude -45 changed from 10 to 15 degrees."'
+        loser.value_text = '"The temperature at latitude 45 is 15 degrees."'
+    if held == "coordinates":
+        winner.value_text = '{"latitude": -45, "temperature": 15}'
+        loser.value_text = '{"latitude": 45, "temperature": 15}'
+    if held == "current_units":
+        winner.value_text = (
+            '"The maximum retry count for the sync service is 12 attempts, up from 10."'
+        )
+        loser.value_text = (
+            '"The maximum retry delay for the sync service is 30 seconds, up from 20."'
+        )
+    if held == "sites":
+        winner.value_text = '"The temperature at latitude -45 is 15 degrees."'
+        loser.value_text = '"The temperature at latitude 45 is now 15 degrees."'
+    if held == "current_bounds":
+        winner.value_text = '"The minimum storage temperature is 6 degrees."'
+        loser.value_text = '"The maximum storage temperature is now 5 degrees."'
+    if held == "units":
+        winner.value_text = '"The maximum retry count for batch import is 12 attempts."'
+        loser.value_text = '"The wait between retries for batch import is 30 seconds."'
     if held == "same_day":
         # Both writers dated the fact to one day: no order between them.
         winner.valid_at = loser.valid_at = "2026-01-02"
@@ -241,7 +312,8 @@ async def test_a_pair_the_resolver_would_not_retire_is_refused(monkeypatch, held
         return resolver.AssertionOrder({"winner": (when[0], 0), "loser": (when[1], 0)}, [])
 
     @asynccontextmanager
-    async def no_lease(*_key: str) -> AsyncIterator[None]:
+    async def no_lease(*_key: str, for_review: bool) -> AsyncIterator[None]:
+        assert for_review
         yield
 
     async def resolve(*args, **kwargs):
@@ -258,9 +330,12 @@ async def test_a_pair_the_resolver_would_not_retire_is_refused(monkeypatch, held
             org="org", namespace="ns", items=[_item("winner", "loser", "a" * 64, "b" * 64)]
         )
     )
-    assert [(r.status, r.reason) for r in out.results] == [
-        ("failed", "The resolver leaves this pair to a person's decision")
-    ]
+    reason = (
+        "Undo or Allow both protects this pair"
+        if held == "allow"
+        else "The resolver leaves this pair to a person's decision"
+    )
+    assert [(r.status, r.reason) for r in out.results] == [("failed", reason)]
 
 
 @pytest.mark.asyncio
@@ -280,7 +355,8 @@ async def test_a_pair_over_a_persons_pin_is_counted_as_protected(monkeypatch) ->
         return frozenset({(org, namespace)})
 
     @asynccontextmanager
-    async def no_lease(*_key: str) -> AsyncIterator[None]:
+    async def no_lease(*_key: str, for_review: bool) -> AsyncIterator[None]:
+        assert for_review
         yield
 
     monkeypatch.setattr(memory_repo, "get_by_id", get_by_id)
@@ -348,7 +424,8 @@ async def test_an_item_whose_review_rule_read_failed_says_so_and_the_other_items
         )
 
     @asynccontextmanager
-    async def no_lease(*_key: str) -> AsyncIterator[None]:
+    async def no_lease(*_key: str, for_review: bool) -> AsyncIterator[None]:
+        assert for_review
         yield
 
     settled: list[list[str]] = []

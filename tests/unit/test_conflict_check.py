@@ -134,6 +134,1165 @@ async def test_a_kind_peer_at_0_95_gives_a_clear_verdict(env: NS, kind: str) -> 
     assert env.ch.sql == []
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The client reads files from 10 to 50 bytes.",
+        "Rates range from 1 to 2 every year.",
+        "The allowance changed from 15. Up to 20 requests can wait.",
+        "Our flight went from London to Paris.",
+        "The train moved from Seoul to Busan.",
+        "The report was rejected. Now send it.",
+        "The report was approved. It is now ready.",
+        "The reports were accepted. They are now ready.",
+        "The request was approved. Now it is public.",
+        "The report was approved, but is now ready.",
+        "The gate was open. It is now locked for inspection.",
+        "The transfer was $50. It is now 6 pm.",
+        "The queue was enabled. It is now open to everyone.",
+        "The report was rejected, now send it.",
+        "The responses were accepted. Now we can ship.",
+    ],
+)
+def test_intervals_and_separate_sentences_keep_both_endpoints(text: str) -> None:
+    from server.memory.domain.conflicts import current_claims
+
+    assert current_claims(text, text) == (text, text)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("Do not retry.", "Retry instead of not retrying."),
+        ("The retry limit is 12", "The retry limit changed from 12 to 40"),
+        (
+            "The request limit is 12 per hour.",
+            "The request limit is now 40 per hour instead of 12.",
+        ),
+        ("The team lead is Riley.", "The team lead is now Morgan, previously Riley."),
+        (
+            "The primary region is North America.",
+            "The primary region changed from North America to Asia Pacific.",
+        ),
+        ("The batch limit is 12.", "The batch limit was 12, now 40."),
+        ("The batch limit is 12.", "The batch limit changed on March 1 from 12 to 40."),
+        ("The timeout for GET is 100 ms.", "The timeout for GET is 200 ms, up from 100 ms."),
+        ("The queue capacity is 50.", "The queue capacity is 100. It was 50."),
+        ("The timeout is 30 seconds.", "The retry count changed from 5 to 30."),
+        ("Read access is enabled.", "Read access went from enabled to disabled."),
+        (
+            "The email is old@example.test.",
+            "The email changed from old@example.test to new@example.test.",
+        ),
+        (
+            "The URL is https://example.test/original.",
+            "The URL changed from https://example.test/original to https://example.test/current.",
+        ),
+        ("The release is 1.5.1.", "The release was updated from 1.5.1 to 1.5.2."),
+        ("The release is v1.5.1.", "The release was updated from v1.5.1 to v1.5.2."),
+        ("The alarm is set for 4 pm.", "The alarm is now set for 6 pm. It was 4 pm."),
+        (
+            "The primary is North America.",
+            "The primary was North America. Now it is South America.",
+        ),
+        ("My team is in Rome.", "My team moved from Paris to Rome and back."),
+        ("The train is in Busan.", "The train went from Seoul to Busan then back."),
+        ("The limit is 30 requests.", "The timeout changed from 20 to 30 seconds."),
+        ("The rate is 40.", "The rate changed from 12 to 40, then back to 12."),
+        ("The flag is enabled.", "The flag used to be enabled. It is now disabled."),
+        ("The gate is off.", "The gate was off, but is now on."),
+        ("The target is 30.", "We changed the target from 30 to 40."),
+        ("The release owner is Sam.", "We switched the release owner from Sam to Pat."),
+        (
+            "The current lead of the Sol reporting team is Taylor.",
+            "The current lead of the Sol reporting team is now Dana, who took over from Taylor.",
+        ),
+        ("The lead is Riley", "The lead changed from Riley to Morgan"),
+        ("The indicator is red", "The indicator has been changed from red to green"),
+        ("Our office is Paris.", "Our office is now Rome. It moved from Paris."),
+        ("The address is New York", "The address changed from New York to Hong Kong"),
+        ("The retry limit is 12", "The retry limit was raised from 12 to 40"),
+        ("The batch limit is 1,000", "The batch limit went from 1000 to 2,500"),
+        ("The target is 2%", "The target increased from 2% to 4%"),
+        ("The plan costs $40", "The plan changed from $40 to $50"),
+        ("The timeout is 20 seconds", "The timeout changed from 20 seconds to 40 seconds"),
+        ("The alarm is at 09:00", "The alarm moved from 09:00 to 10:00"),
+        (
+            "The meeting is March 12, 2025 at 09:00.",
+            "The meeting changed from March 12, 2025 to March 18, 2025 at 09:00.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+        ),
+        (
+            "The meeting is at 09:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+        ),
+        (
+            "The meeting is at 09:00 on 12 March 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on 12 March 2025.",
+        ),
+        ("The retry limit changed from 12 to 40", "The retry limit changed from 40 to 12"),
+        ("Our flight went from London to Paris.", "Our flight went from Berlin to Paris."),
+        ("The train moved from Seoul to Busan.", "The train moved from Daegu to Busan."),
+        ("The report was rejected. Now send it.", "The report was approved. Now send it."),
+        ("The report was approved. It is now ready.", "The report was rejected. It is now ready."),
+        (
+            "The reports were accepted. They are now ready.",
+            "The reports were declined. They are now ready.",
+        ),
+        (
+            "The request was approved. Now it is public.",
+            "The request was denied. Now it is public.",
+        ),
+        (
+            "The report was approved, but is now ready.",
+            "The report was rejected, but is now ready.",
+        ),
+        (
+            "The gate was open. It is now locked for inspection.",
+            "The gate was closed. It is now locked for inspection.",
+        ),
+        ("The transfer was $50. It is now 6 pm.", "The transfer was $80. It is now 6 pm."),
+        (
+            "The queue was enabled. It is now open to everyone.",
+            "The queue was disabled. It is now open to everyone.",
+        ),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 is -5 degrees.",
+        ),
+        (
+            "The temperature at station 5 is −5 degrees.",
+            "The temperature at station 5 is 5 degrees.",
+        ),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 changed from 5 to -5 degrees.",
+        ),
+        (
+            "The temperature at station 5 is -5 degrees.",
+            "The temperature at station 5 changed from −5 to 5 degrees.",
+        ),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 changed from 5 to −5 degrees.",
+        ),
+        ("The report was rejected, now send it.", "The report was approved, now send it."),
+        ("The server was online. Now open a ticket.", "The server was offline. Now open a ticket."),
+        (
+            "The batch limit was 40. Now 7 jobs are pending.",
+            "The batch limit was 20. Now 7 jobs are pending.",
+        ),
+        (
+            "The queue was enabled, now open the panel.",
+            "The queue was disabled, now open the panel.",
+        ),
+        (
+            "The status was off. Now on-call staff can read it.",
+            "The status was on. Now on-call staff can read it.",
+        ),
+        (
+            "The outage went from 09:00 to 10:00.",
+            "The outage went from 08:00 to 10:00.",
+        ),
+        ("The check went from 9 am to 2 pm.", "The check went from 7 am to 2 pm."),
+        (
+            "The train arrived in Paris. It moved from Rome.",
+            "The train arrived in Paris. It moved from Madrid.",
+        ),
+        (
+            "The invoice for order 123 arrived. It was $40.",
+            "The invoice for order 123 arrived. It was $60.",
+        ),
+        (
+            "The price is $123. It was 40%.",
+            "The price is $123. It was 60%.",
+        ),
+        (
+            "The retry limit changed from 12 to 40, but then reverted.",
+            "The retry limit changed from 18 to 40, but then reverted.",
+        ),
+        (
+            "The retry limit changed from 12 to 40, then rolled back.",
+            "The retry limit changed from 18 to 40, then rolled back.",
+        ),
+        (
+            "The limit changed from 20 to 40. The next review is due on March 12.",
+            "The limit changed from 20 to 40. The next review is due on March 18.",
+        ),
+        (
+            "The meeting changed from noon to 09:00 on March 12.",
+            "The meeting changed from noon to 09:00 on March 18.",
+        ),
+        (
+            "The deadline changed from Monday to midnight on March 12.",
+            "The deadline changed from Monday to midnight on March 18.",
+        ),
+        (
+            "The alarm changed from 8 am to 9 am on 2025-04-12.",
+            "The alarm changed from 8 am to 9 am on 2025-04-18.",
+        ),
+        (
+            "The train is now in transit. It moved from Rome.",
+            "The train is now in transit. It moved from London.",
+        ),
+        (
+            "The train is now in Berlin. It moved from Rome.",
+            "The train is now in Berlin. It moved from London.",
+        ),
+        ("The driver went from 9 to 7 Card Street.", "The driver went from 3 to 7 Card Street."),
+        (
+            "The rate changed from 12 to 40, then back.",
+            "The rate changed from 17 to 40, then back.",
+        ),
+        (
+            "The responses were accepted. Now we can ship.",
+            "The responses were refused. Now we can ship.",
+        ),
+    ],
+)
+def test_a_change_is_not_a_restatement_of_its_previous_value(old: str, new: str) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    assert not same_content_words(old, new)
+    assert not same_content_words(new, old)
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("Start the worker.", "Start the worker instead of stopping it."),
+        (
+            "The meeting is March 18, 2025 at 09:00.",
+            "The meeting changed from March 12, 2025 to March 18, 2025 at 09:00.",
+        ),
+        ("The retry limit is 40", "The retry limit changed from 12 to 40"),
+        ("The contact is Lee.", "The contact is Lee (formerly Sam)."),
+        (
+            "The primary region is Asia Pacific.",
+            "The primary region changed from North America to Asia Pacific.",
+        ),
+        ("The target is 20%.", "The target was increased from 10% to 20%."),
+        ("The threshold changed from 12 to 40.", "The threshold changed from 16 to 40."),
+        (
+            "The queue uses 8 retries.",
+            "The queue uses 8 retries. It changed from 5 retries to 8 retries.",
+        ),
+        ("The gate is open.", "The gate was closed, now open."),
+        (
+            "The meeting is at 10:00 on 2025-04-12.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+        ),
+        (
+            "The meeting is at 10:00 on March 12.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+        ),
+        (
+            "The meeting is at 10:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+        ),
+        (
+            "The meeting is at 10:00 on 12 March 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on 12 March 2025.",
+        ),
+        (
+            "The retry limit is 40 for billing.",
+            "The retry limit is 40 instead of 12 for billing.",
+        ),
+        ("The timeout is 200 ms.", "The timeout is 200 ms, up from 100 ms."),
+        ("The timer is 40 seconds.", "The timer was 20 seconds. It is now 40 seconds."),
+        (
+            "The temperature at station 5 is -5 degrees.",
+            "The temperature at station 5 changed from 5 to −5 degrees.",
+        ),
+        ("The flag is enabled.", "The flag was disabled. Now it is enabled."),
+        ("The release owner is Kim.", "The release owner was Sam. It is now Kim."),
+        ("The site is online.", "The site was offline. It is now online."),
+        ("The gate is open.", "The gate was closed. Now open."),
+        ("The gate is open.", "The gate was closed. Now open again."),
+        ("The threshold is 11.5%.", "The threshold was 4%, now 11.5%."),
+        ("Read access is disabled.", "Read access went from enabled to disabled."),
+        ("The team is remote.", "The team was onsite, but is now remote."),
+        (
+            "The primary is South America.",
+            "The primary was North America. Now it is South America.",
+        ),
+        ("The support team is online at 9.", "The support team is online at 9 instead of 10."),
+        ("The lead is Morgan", "The lead changed from Riley to Morgan"),
+        ("Our office is Rome.", "Our office is now Rome. It moved from Paris."),
+        ("The price is $123.", "The price is $123. It was $60."),
+        ("The target is 40%.", "The target is 40%. It was 30%."),
+        ("The alarm is set for 6 pm.", "The alarm is set for 6 pm. It was 4 pm."),
+        ("The retry limit is 40", "The retry limit is 40 after 12 seconds"),
+        ("The retry limit is 12", "The retry limit is 12 for files from 12 to 40 bytes"),
+        ("The retry limit is 40.", "The retry limit changed from 12 to 40 on March 12."),
+        ("The temperature is -5 degrees.", "The temperature changed from 5 to −5 degrees."),
+        ("The release owner is Pat.", "We switched the release owner from Sam to Pat."),
+        ("The limit is 1,000", "The limit changed from 900 to 1000"),
+    ],
+)
+def test_an_old_value_can_still_describe_the_same_fact(old: str, new: str) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    assert same_content_words(old, new)
+    assert same_content_words(new, old)
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("distance", [0.01, 0.065, 0.16])
+@pytest.mark.parametrize("minus", ["-", "−"])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The temperature at latitude {}45 is 15 degrees.",
+        "The temperature at latitude {}45 is 12 degrees. The sensor is active.",
+        "Latitude: {}45, Temperature: 15",
+        "Latitude is {}45, temperature is 15.",
+        "The temperature is 15 degrees where latitude is {}45.",
+        "Longitude was {}45 and the temperature was -15 degrees.",
+        "The pressure reads 1010 where the latitude is now {}45.",
+        "Temperature = -15, Longitude = {}45",
+        "The temperature is 15 degrees at longitude {}45.",
+        "The station ID is {}5, and the temperature is 14 degrees.",
+        "Temperature: 14, station number: {}5",
+        "The sensor identifier is {}5 and the pressure reads 1010.",
+        "The reading at probe {}45 is 15 degrees.",
+        "The temperature at station {}45 is -15 degrees.",
+    ],
+)
+async def test_a_signed_location_can_distinguish_two_identical_readings(
+    env: NS, reverse: bool, distance: float, text: str, minus: str
+) -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions
+
+    a, b = text.format(minus), text.format("")
+    old, new = (b, a) if reverse else (a, b)
+    keys = ["records/first", "records/next"]
+    assert not intra_batch_supersessions([old, new], keys)
+    assert not intra_batch_supersessions([json.dumps(old), json.dumps(new)], keys)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), distance)]
+    result = await _check(json.dumps(new), resolved_policy="newest_wins")
+    assert result.verdict == "clear"
+    assert not result.review and not result.peers
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The temperature at latitude 45 is {}15 degrees.",
+        "The temperature at latitude 45 is {}15 degrees. The sensor is active.",
+        "The sensor is at latitude {}45.",
+        "The latitude is {}45 degrees.",
+        "The temperature is at most {}15 degrees.",
+        "The probe reads {}15 degrees and the target is 15 degrees.",
+        "The sensor reads {}15 degrees where the latitude is 45.",
+        "The station reads {}15 and the baseline is 14.",
+    ],
+)
+async def test_a_signed_value_at_the_same_location_can_still_conflict(env: NS, text: str) -> None:
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(text.format("-")), 0.065)]
+    result = await _check(json.dumps(text.format("")), resolved_policy="manual_review")
+    assert result.verdict == "conflict"
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        (
+            "The temperature at latitude -45 is 15 degrees.",
+            "The temperature at latitude 45 is now 15 degrees.",
+        ),
+        (
+            "The temperature at latitude −45 is 15 degrees.",
+            "The temperature at latitude 45 is 16 degrees.",
+        ),
+        (
+            "The temperature at latitude -21.25 is -15 degrees.",
+            "The temperature at latitude 21.25 is -16 degrees.",
+        ),
+        (
+            "The temperature at station -45 changed from 9 to 10 degrees.",
+            "The temperature at station 45 is 11 degrees.",
+        ),
+        ("Latitude: -45, temperature: 10", "Latitude: 45, temperature: 9"),
+        (
+            "The temperature reads 12 where longitude is 30.",
+            "The temperature reads 14 where longitude is 32.",
+        ),
+        ('{"latitude": -45, "temperature": 15}', '{"latitude": 45, "temperature": 14}'),
+        (
+            '{"latitude": -45, "longitude": 5, "temperature": 15}',
+            '{"temperature": 14, "longitude": -5, "latitude": -45}',
+        ),
+        (
+            "The maximum retry count for the sync service is 12 attempts, up from 10.",
+            "The maximum retry delay for the sync service is 30 seconds, up from 20.",
+        ),
+        (
+            "The maximum retry count for the sync service changed from 10 to 12 attempts.",
+            "The maximum retry delay for the sync service is now 30 seconds.",
+        ),
+        (
+            "The minimum storage temperature is now 2 degrees.",
+            "The maximum storage temperature is 5 degrees.",
+        ),
+        (
+            "The temperature at latitude -45 changed from 10 to 15 degrees.",
+            "The temperature at latitude 45 is 15 degrees.",
+        ),
+        (
+            "The minimum storage temperature changed from 2 to 4 degrees.",
+            "The maximum storage temperature is 5 degrees.",
+        ),
+    ],
+)
+async def test_a_stated_change_at_another_location_or_the_other_bound_can_coexist(
+    env: NS, reverse: bool, a: str, b: str
+) -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions
+
+    old, new = (b, a) if reverse else (a, b)
+    assert not intra_batch_supersessions([json.dumps(old), json.dumps(new)], ["one", "two"])
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), 0.065)]
+    result = await _check(json.dumps(new), resolved_policy="newest_wins")
+    assert result.verdict == "clear"
+    assert not result.review and not result.peers
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("distance", [0.01, 0.065, 0.16])
+@pytest.mark.parametrize(("low", "high"), [("-5", "5"), ("−5", "6"), ("0", "0"), ("2.5", "10")])
+async def test_the_ends_of_a_valid_range_can_coexist(
+    env: NS, reverse: bool, distance: float, low: str, high: str
+) -> None:
+    a = f"The minimum storage temperature is {low} degrees."
+    b = f"The maximum storage temperature is {high} degrees."
+    old, new = (b, a) if reverse else (a, b)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), distance)]
+    result = await _check(json.dumps(new), resolved_policy="newest_wins")
+    assert result.verdict == "clear"
+    assert not result.review and not result.peers
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "The maximum storage temperature is 4 degrees.",
+        "The minimum storage temperature is 4 degrees.",
+        "The maximum storage temperature is 9 kelvin.",
+        "The maximum storage temperature is 9 degrees. The floor is 8.",
+    ],
+)
+async def test_an_inverted_or_ambiguous_range_still_reaches_review(env: NS, other: str) -> None:
+    a = "The minimum storage temperature is 5 degrees."
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(a), 0.065)]
+    result = await _check(json.dumps(other), resolved_policy="manual_review")
+    assert result.verdict == "conflict"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("distance", [0.01, 0.14, 0.30])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-18.",
+        ),
+        (
+            "The retry limit is 40 instead of 12 for billing.",
+            "The retry limit is 40 instead of 12 for shipping.",
+        ),
+        (
+            "The retry limit changed from 12 for billing to 40.",
+            "The retry limit changed from 12 for shipping to 40.",
+        ),
+        (
+            "The meeting changed from 09:00 on Friday to 10:00.",
+            "The meeting changed from 09:00 on Tuesday to 10:00.",
+        ),
+        (
+            "The retry limit changed from 12 yesterday to 40.",
+            "The retry limit changed from 12 today to 40.",
+        ),
+        (
+            "The release owner changed from Sam in London to Pat.",
+            "The release owner changed from Sam in Paris to Pat.",
+        ),
+        (
+            "The release owner changed from Sam IN London to Pat.",
+            "The release owner changed from Sam IN Paris to Pat.",
+        ),
+        (
+            "The release owner was Sam For Billing, is now Pat.",
+            "The release owner was Sam For Shipping, is now Pat.",
+        ),
+        (
+            "The office is now in Rome. It moved from Paris In June.",
+            "The office is now in Rome. It moved from Paris In July.",
+        ),
+        (
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+            "The meeting is now at 10:00 instead of 09:00 on March 18.",
+        ),
+        (
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2026.",
+        ),
+        (
+            "The alarm is at 10:00 instead of 09:00 tomorrow.",
+            "The alarm is at 10:00 instead of 09:00 today.",
+        ),
+        (
+            "The retry limit is 40, up from 12 in Asia.",
+            "The retry limit is 40, up from 12 in Europe.",
+        ),
+        (
+            "The timeout is 12, down from 20 for uploads.",
+            "The timeout is 12, down from 20 for downloads.",
+        ),
+        (
+            "The office is now in Rome. It moved from Paris in June.",
+            "The office is now in Rome. It moved from Paris in July.",
+        ),
+        (
+            "The guide is enabled instead of disabled for writer.",
+            "The guide is enabled instead of disabled for reader.",
+        ),
+        (
+            "Use the backup instead of the primary overnight.",
+            "Use the backup instead of the primary today.",
+        ),
+    ],
+)
+async def test_a_qualifier_after_an_old_value_stays_in_the_comparison(
+    env: NS,
+    reverse: bool,
+    distance: float,
+    first: str,
+    second: str,
+) -> None:
+    from server.memory.domain.conflicts import restates_current, same_content_words
+
+    old, new = (second, first) if reverse else (first, second)
+    rows = [_row(_P1, "records/first", json.dumps(old), distance)]
+    result = await _check(json.dumps(new), resolved_policy="manual_review", candidate_rows=rows)
+    assert result.review
+    if distance == 0.01:
+        assert result.verdict == "conflict"
+    assert not result.duplicate_of_id
+    assert not same_content_words(old, new)
+    assert not restates_current(old, new)
+
+
+async def test_a_weak_match_against_the_prior_limit_still_owes_a_judgement(env: NS) -> None:
+    peers = [_row(_P1, "records/first", json.dumps("The retry limit is 12."), 0.19)]
+    result = await _check(
+        json.dumps("The retry limit changed from 12 to 40 on March 12."),
+        resolved_policy="manual_review",
+        candidate_rows=peers,
+    )
+    assert result.verdict == "clear"
+    assert result.review and not result.peers
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("policy", ["manual_review", "newest_wins"])
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("The gate is open.", "The gate was closed, now open."),
+        (
+            "The meeting is at 10:00 on 2025-04-12.",
+            "The meeting is now at 10:00 instead of 09:00 on 2025-04-12.",
+        ),
+        (
+            "The meeting is at 10:00 on March 12.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12.",
+        ),
+        (
+            "The meeting is at 10:00 on March 12, 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on March 12, 2025.",
+        ),
+        (
+            "The meeting is at 10:00 on 12 March 2025.",
+            "The meeting is now at 10:00 instead of 09:00 on 12 March 2025.",
+        ),
+        (
+            "The retry limit is 40 for billing.",
+            "The retry limit is 40 instead of 12 for billing.",
+        ),
+        ("The timeout is 200 ms.", "The timeout is 200 ms, up from 100 ms."),
+        ("The timer is 40 seconds.", "The timer was 20 seconds. It is now 40 seconds."),
+        (
+            "The temperature at station 5 is -5 degrees.",
+            "The temperature at station 5 changed from 5 to −5 degrees.",
+        ),
+        ("The flag is enabled.", "The flag was disabled. Now it is enabled."),
+        ("The release owner is Kim.", "The release owner was Sam. It is now Kim."),
+        ("The site is online.", "The site was offline. It is now online."),
+        ("The gate is open.", "The gate was closed. Now open."),
+        ("The gate is open.", "The gate was closed. Now open again."),
+        ("The threshold is 11.5%.", "The threshold was 4%, now 11.5%."),
+        ("The alarm is at 10:00.", "The alarm moved from 09:00 to 10:00."),
+        ("The lead is Dana.", "The lead is now Dana, who took over from Taylor."),
+        ("The retry limit is 40.", "The retry limit changed from 12 to 40."),
+        ("The retry limit is 40.", "The retry limit changed from 12 to 40 on March 12."),
+    ],
+)
+@pytest.mark.parametrize("distance", [0.065, 0.19])
+async def test_a_current_restatement_below_the_duplicate_threshold_is_no_dispute(
+    env: NS, reverse: bool, policy: str, a: str, b: str, distance: float
+) -> None:
+    old, new = (b, a) if reverse else (a, b)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(old), distance)]
+    result = await _check(
+        json.dumps(new),
+        resolved_policy=policy,
+        candidate_rows=env.rows if distance > 0.15 else None,
+    )
+    assert result.verdict == "clear"
+    assert not result.review and not result.peers
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("a", "b"),
+    [
+        ("The retry limit changed from 12 to 40.", "The retry limit changed from 16 to 40."),
+        ("The lead is now Dana, previously Taylor.", "The lead is now Dana, previously Chris."),
+        (
+            "The altitude went from 1000 ft to 1700 ft.",
+            "The altitude went from 1100 ft to 1700 ft.",
+        ),
+        ("The route length went from 4 km to 8 km.", "The route length went from 5 km to 8 km."),
+        (
+            "The stopping distance moved from 2 km to 5 km.",
+            "The stopping distance moved from 3 km to 5 km.",
+        ),
+        ("The gate is now open, previously closed.", "The gate is open."),
+        ("The project lead is now Dana, formerly Lee.", "The project lead is Dana."),
+        (
+            "The altitude rose from 1200 ft to 1700 ft.",
+            "The altitude rose from 1500 ft to 1700 ft.",
+        ),
+        ("The speed dropped from 1200 to 900.", "The speed dropped from 1500 to 900."),
+        ("The temperature fell from 40 to 25.", "The temperature fell from 31 to 25."),
+        ("The rent rose from 1000 to 1700.", "The rent rose from 1200 to 1700."),
+        ("The delay is now 500 ms, previously 200 ms.", "The delay is 500 ms."),
+        ("The retry limit went from 2 to 8.", "The retry limit went from 6 to 8."),
+        ("The daily quota went from 800 to 1100.", "The daily quota went from 900 to 1100."),
+        ("The budget went from 800 to 1100.", "The budget went from 900 to 1100."),
+        ("The population went from 1200 to 1500.", "The population went from 1300 to 1500."),
+        ("The population went from 1999 to 2024.", "The population went from 2001 to 2024."),
+        ("The sales total went from 1000 to 1700.", "The sales total went from 1100 to 1700."),
+        (
+            "The revenue went from 1000 USD to 2000 USD.",
+            "The revenue went from 1100 USD to 2000 USD.",
+        ),
+        ("The altitude went from 800 ft to 1100 ft.", "The altitude went from 900 ft to 1100 ft."),
+        ("The batch size went from 1200 to 1600.", "The batch size went from 1300 to 1600."),
+        ("The cost went from 830 USD to 1230 USD.", "The cost went from 930 USD to 1230 USD."),
+        ("The latency went from 800 ms to 1100 ms.", "The latency went from 900 ms to 1100 ms."),
+    ],
+)
+async def test_newest_wins_does_not_retire_a_change_that_agrees_on_the_present(
+    env: NS, reverse: bool, a: str, b: str
+) -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions
+
+    old, new = (b, a) if reverse else (a, b)
+    for distance, verdict in [(0.065, "clear"), (0.02, "duplicate")]:
+        env.rows[:] = [_row(_P1, "records/first", json.dumps(old), distance)]
+        result = await _check(
+            json.dumps(new), memory_key="records/next", resolved_policy="newest_wins"
+        )
+        assert result.verdict == verdict
+        assert not result.refined_peers and not result.review
+    assert not intra_batch_supersessions([old, new], ["records/first", "records/next"])
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("distance", [0.06, 0.02])
+async def test_only_the_restatement_leaves_the_disputed_pairs(
+    env: NS, reverse: bool, distance: float
+) -> None:
+    second_id = "22222222-2222-2222-2222-222222222222"
+    env.rows[:] = [
+        _row(_P1, "first", "The alarm is at 10:00.", distance),
+        _row(second_id, "second", "The alarm is at 09:00.", 0.07),
+    ]
+    if reverse:
+        env.rows.reverse()
+    result = await _check("The alarm moved from 09:00 to 10:00.", resolved_policy="manual_review")
+    assert result.verdict == "conflict"
+    assert [p.memory_id for p in result.peers] == [second_id]
+
+
+@pytest.mark.parametrize("object_name", ["server", "node", "station", "cluster"])
+def test_the_target_of_an_update_is_not_its_date(object_name: str) -> None:
+    from server.memory.domain.conflicts import current_claims, same_content_words
+
+    a, b = (f"The maximum retry count changed on {object_name} {n} from 12 to 40." for n in (1, 2))
+    assert current_claims(a, b) == (a, b)
+    assert not same_content_words(a, b)
+
+
+@pytest.mark.parametrize(("value", "previous"), [("1", False), ("12", True), ("7", False)])
+def test_a_date_alone_cannot_name_the_old_limit(value: str, previous: bool) -> None:
+    from server.memory.domain.conflicts import current_claims, quotes_old_value
+
+    change = "The retry limit changed on March 1 from 12 to 40."
+    other = f"The retry limit is {value}."
+    current, claim = current_claims(change, other)
+    assert quotes_old_value(change, current, claim) is previous
+
+
+@pytest.mark.parametrize("raw", ["-5", "−5"])
+def test_a_minus_sign_changes_a_value_but_a_date_is_not_a_negative_number(raw: str) -> None:
+    from server.memory.domain.conflicts import canonical, value_tokens
+
+    assert canonical(raw) != canonical("5")
+    assert value_tokens(raw) == {"-5"}
+    assert value_tokens("2025-04-12") == {"2025", "04", "12"}
+    assert canonical("FAQ-5") == canonical("FAQ5")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("distance", [0.02, 0.065])
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (
+            "The meeting changed from noon to 09:00 on March 12.",
+            "The meeting changed from noon to 09:00 on March 18.",
+        ),
+        (
+            "The deadline changed from Monday to midnight on March 12.",
+            "The deadline changed from Monday to midnight on March 18.",
+        ),
+        (
+            "The alarm changed from 8 am to 9 am on 2025-04-12.",
+            "The alarm changed from 8 am to 9 am on 2025-04-18.",
+        ),
+        (
+            "The trip went from 8 December to 26 December.",
+            "The trip went from 9 December to 26 December.",
+        ),
+        ("The outage went from 8 Sep to 30 Sep.", "The outage went from 9 Sep to 30 Sep."),
+        ("The road closure went from 5 km to 8 km.", "The road closure went from 4 km to 8 km."),
+        (
+            "The mountain trail rose from 1200 ft to 1700 ft.",
+            "The mountain trail rose from 1500 ft to 1700 ft.",
+        ),
+        ("The road dropped from 1200 ft to 900 ft.", "The road dropped from 1500 ft to 900 ft."),
+        ("The river fell from 1500 m to 700 m.", "The river fell from 1300 m to 700 m."),
+        ("The path rose from 8 to 16 metres.", "The path rose from 11 to 16 metres."),
+        ("Repairs moved from 4 mi to 10 mi.", "Repairs moved from 6 mi to 10 mi."),
+        (
+            "The alert went from 12 seconds to 30 seconds.",
+            "The alert went from 18 seconds to 30 seconds.",
+        ),
+        ("The outage went from 210 ms to 450 ms.", "The outage went from 250 ms to 450 ms."),
+        (
+            "The retry limit changed from 12 to 40, then returned to its original value.",
+            "The retry limit changed from 18 to 40, then returned to its original value.",
+        ),
+        (
+            "The cap changed from 12 to 40 before returning to its old value.",
+            "The cap changed from 18 to 40 before returning to its old value.",
+        ),
+        (
+            "The retry limit changed from 12 to 40 but was reset to its prior value.",
+            "The retry limit changed from 18 to 40 but was reset to its prior value.",
+        ),
+        ("The report is ready, previously approved.", "The report is ready, previously rejected."),
+        ("The report is ready, formerly approved.", "The report is ready, formerly rejected."),
+        ("The gate is open, previously accepted.", "The gate is open, previously refused."),
+        (
+            "The order number is 25, previously 15 days.",
+            "The order number is 25, previously 20 days.",
+        ),
+        (
+            "The policy is now public, previously allowed.",
+            "The policy is now public, previously blocked.",
+        ),
+        (
+            "The train moved from 14 Street to 34 Street.",
+            "The train moved from 23 Street to 34 Street.",
+        ),
+        ("The workshop went from 1000 to 1700.", "The workshop went from 1100 to 1700."),
+        (
+            "The outage went from 1000 HKT to 1200 HKT.",
+            "The outage went from 1100 HKT to 1200 HKT.",
+        ),
+        ("The project went from 1999 to 2024.", "The project went from 2000 to 2024."),
+        ("The conference went from 1300 to 1600.", "The conference went from 1430 to 1600."),
+        ("Maintenance went from 1300 to 1600.", "Maintenance went from 1330 to 1600."),
+        ("The handover went from 2100 to 600.", "The handover went from 2200 to 600."),
+        (
+            "The exhibition went from 1100 BRT to 1440 BRT.",
+            "The exhibition went from 1200 BRT to 1440 BRT.",
+        ),
+        ("The exhibition went from 1897 to 1901.", "The exhibition went from 1898 to 1901."),
+        ("The reign went from 1567 to 1582.", "The reign went from 1568 to 1582."),
+        (
+            "The train went from 14 Street to 34 Street.",
+            "The train went from 23 Street to 34 Street.",
+        ),
+        (
+            "The traveler went from 125 Street to 181 Street.",
+            "The traveler went from 145 Street to 181 Street.",
+        ),
+        ("The driver went from 35 Road to 50 Road.", "The driver went from 45 Road to 50 Road."),
+        (
+            "The maintenance window went from 0800 UTC to 1100 UTC.",
+            "The maintenance window went from 0900 UTC to 1100 UTC.",
+        ),
+        ("The shift went from 2100 GMT to 0600 GMT.", "The shift went from 2200 GMT to 0600 GMT."),
+        ("The event went from 8 CET to 10 CET.", "The event went from 9 CET to 10 CET."),
+        (
+            "The maintenance window went from 0800 to 1100.",
+            "The maintenance window went from 0900 to 1100.",
+        ),
+        ("The outage went from 830 to 2400.", "The outage went from 930 to 2400."),
+        (
+            "The outage went from 0830 hours to 2300 hours.",
+            "The outage went from 0930 hours to 2300 hours.",
+        ),
+        ("The trip went from 8 April to 22 April.", "The trip went from 9 April to 22 April."),
+        ("The shift went from 830 PDT to 1730 PDT.", "The shift went from 930 PDT to 1730 PDT."),
+        ("The tour went from 8 Sept to 26 Sept.", "The tour went from 9 Sept to 26 Sept."),
+        (
+            "The backup window went from 0830Z to 1100Z.",
+            "The backup window went from 0930Z to 1100Z.",
+        ),
+    ],
+)
+async def test_independent_details_are_neither_a_restatement_nor_a_duplicate(
+    env: NS, reverse: bool, distance: float, first: str, second: str
+) -> None:
+    before, after = (second, first) if reverse else (first, second)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(before), distance)]
+    result = await _check(
+        json.dumps(after), memory_key="records/next", resolved_policy="manual_review"
+    )
+    assert result.verdict == "conflict"
+    assert not result.duplicate_of_id
+
+
+@pytest.mark.parametrize("station", ["5", "−5"])
+def test_the_station_number_is_not_the_old_temperature(station: str) -> None:
+    from server.memory.domain.conflicts import current_claims, quotes_old_value
+
+    other = f"The temperature at station {station} is 5 degrees."
+    for value in ("5", "15", "-5"):
+        change = f"The temperature at station {station} changed from {value} to -5 degrees."
+        a, b = current_claims(other, change)
+        assert quotes_old_value(change, b, a) == (value == "5")
+
+
+def test_an_alarm_change_must_quote_the_whole_time() -> None:
+    from server.memory.domain.conflicts import current_claims, quotes_old_value
+
+    other = "The alarm is at 09:59."
+    change = "The alarm moved from 10:59 to 09:42."
+    a, b = current_claims(other, change)
+    assert not quotes_old_value(change, b, a)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [
+        ("The temperature is -5 degrees.", "The temperature changed from -5 to 5 degrees."),
+        ("The temperature is 5 degrees.", "The temperature changed from 5 to −5 degrees."),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 changed from 5 to -5 degrees.",
+        ),
+        (
+            "The temperature at station 5 is -5 degrees.",
+            "The temperature at station 5 changed from −5 to 5 degrees.",
+        ),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 changed from 5 to −5 degrees.",
+        ),
+        ("The temperature is −0.5 degrees.", "The temperature changed from -0.5 to 0.5 degrees."),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40 on March 12."),
+        (
+            "The retry limit for server 12 is 12.",
+            "The retry limit for server 12 changed from 12 to 40.",
+        ),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 changed from 5 to 15 degrees.",
+        ),
+        (
+            "The maintainer for project Robin is Robin.",
+            "The maintainer for project Robin changed from Robin to Pat.",
+        ),
+        (
+            "The retry limit is 12.",
+            "The retry limit changed from 12 to 40. Another service has a limit of 12.",
+        ),
+        (
+            "The lead is Sam.",
+            "The lead changed from Sam to Kim. Another team works with Sam.",
+        ),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40 on 2025-04-12."),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40 on March 12, 2025."),
+        ("The retry limit is 12.", "The retry limit changed from 12 to 40 on 12 March 2025."),
+        ("The retry limit is 12.", "The retry limit is 40. Another service has a limit of 12."),
+        (
+            "The retry limit is 12.",
+            "The retry limit was 12. It is now 40. Another service has a limit of 12.",
+        ),
+        ("The lead is Sam.", "The lead is Kim. Another team works with Sam."),
+        ("The release owner is Sam.", "We switched the release owner from Sam to Pat."),
+        (
+            "The maintenance window went from 8 to 10 pm.",
+            "The maintenance window went from 9 to 10 pm.",
+        ),
+        ("The outage went from 8 to 10:30.", "The outage went from 9 to 10:30."),
+        ("The meeting went from 8 to 10.", "The meeting went from 9 to 10."),
+        ("The shift went from 22 to 6.", "The shift went from 23 to 6."),
+        ("The outage went from 8 to 9.", "The outage went from 7 to 9."),
+        (
+            "The retry limit changed from 12 to 40 and was changed back.",
+            "The retry limit changed from 24 to 40 and was changed back.",
+        ),
+        (
+            "The retry limit changed from 12 to 40 but is back to its original value.",
+            "The retry limit changed from 24 to 40 but is back to its original value.",
+        ),
+        (
+            "The retry limit never changed from 12 to 40.",
+            "The retry limit never changed from 24 to 40.",
+        ),
+        (
+            "The limit has not been changed from 12 to 40.",
+            "The limit has not been changed from 24 to 40.",
+        ),
+        (
+            "The lead was never switched from Kim to Lee.",
+            "The lead was never switched from Sam to Lee.",
+        ),
+        ("The lead hasn't changed from Kim to Lee.", "The lead hasn't changed from Sam to Lee."),
+        (
+            "The train is now on time. It moved from Rome.",
+            "The train is now on time. It moved from Berlin.",
+        ),
+        (
+            "The service is now back online. It moved from Paris.",
+            "The service is now back online. It moved from Madrid.",
+        ),
+        ("The temperature is -5 degrees.", "The temperature is 5 degrees."),
+        (
+            "The current office of the Atlas design team is now Rome. It moved from Paris.",
+            "The current office of the Atlas design team is Paris.",
+        ),
+        (
+            "The current lead of the Sol reporting team is Taylor.",
+            "The current lead of the Sol reporting team is now Dana, who took over from Taylor.",
+        ),
+        (
+            "The request limit is 12 per hour.",
+            "The request limit is now 40 per hour instead of 12.",
+        ),
+        ("The batch limit is 12.", "The batch limit was 12, now 40."),
+        ("The batch limit is 12.", "The batch limit changed on March 1 from 12 to 40."),
+        ("The timeout for GET is 100 ms.", "The timeout for GET is 200 ms, up from 100 ms."),
+        ("The queue capacity is 50.", "The queue capacity is 100. It was 50."),
+        ("The alarm is set for 4 pm.", "The alarm is now set for 6 pm. It was 4 pm."),
+        (
+            "The primary is North America.",
+            "The primary was North America. Now it is South America.",
+        ),
+        ("The office is in Montréal.", "The office is now in Zurich. It moved from Montréal."),
+        ("The report is ready. It was approved.", "The report is ready. It was rejected."),
+        (
+            "The request is queued. It was approved by Jo.",
+            "The request is queued. It was denied by Jo.",
+        ),
+        (
+            "The release is ready. It was delayed twice.",
+            "The release is ready. It was delayed once.",
+        ),
+        ("The migration is done. It was dry run 2.", "The migration is done. It was dry run 3."),
+        ("Our flight went from London to Paris.", "Our flight went from Berlin to Paris."),
+        ("The train moved from Seoul to Busan.", "The train moved from Daegu to Busan."),
+        ("The report was rejected. Now send it.", "The report was approved. Now send it."),
+        ("The report was approved. It is now ready.", "The report was rejected. It is now ready."),
+        (
+            "The reports were accepted. They are now ready.",
+            "The reports were declined. They are now ready.",
+        ),
+        (
+            "The request was approved. Now it is public.",
+            "The request was denied. Now it is public.",
+        ),
+        (
+            "The report was approved, but is now ready.",
+            "The report was rejected, but is now ready.",
+        ),
+        (
+            "The gate was open. It is now locked for inspection.",
+            "The gate was closed. It is now locked for inspection.",
+        ),
+        ("The transfer was $50. It is now 6 pm.", "The transfer was $80. It is now 6 pm."),
+        (
+            "The queue was enabled. It is now open to everyone.",
+            "The queue was disabled. It is now open to everyone.",
+        ),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 is -5 degrees.",
+        ),
+        (
+            "The temperature at station 5 is −5 degrees.",
+            "The temperature at station 5 is 5 degrees.",
+        ),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 changed from 5 to -5 degrees.",
+        ),
+        (
+            "The temperature at station 5 is -5 degrees.",
+            "The temperature at station 5 changed from −5 to 5 degrees.",
+        ),
+        (
+            "The temperature at station 5 is 5 degrees.",
+            "The temperature at station 5 changed from 5 to −5 degrees.",
+        ),
+        ("The report was rejected, now send it.", "The report was approved, now send it."),
+        ("The server was online. Now open a ticket.", "The server was offline. Now open a ticket."),
+        (
+            "The batch limit was 40. Now 7 jobs are pending.",
+            "The batch limit was 20. Now 7 jobs are pending.",
+        ),
+        (
+            "The queue was enabled, now open the panel.",
+            "The queue was disabled, now open the panel.",
+        ),
+        (
+            "The status was off. Now on-call staff can read it.",
+            "The status was on. Now on-call staff can read it.",
+        ),
+        (
+            "The outage went from 09:00 to 10:00.",
+            "The outage went from 08:00 to 10:00.",
+        ),
+        ("The check went from 9 am to 2 pm.", "The check went from 7 am to 2 pm."),
+        (
+            "The train arrived in Paris. It moved from Rome.",
+            "The train arrived in Paris. It moved from Madrid.",
+        ),
+        (
+            "The invoice for order 123 arrived. It was $40.",
+            "The invoice for order 123 arrived. It was $60.",
+        ),
+        (
+            "The price is $123. It was 40%.",
+            "The price is $123. It was 60%.",
+        ),
+        (
+            "The retry limit changed from 12 to 40, but then reverted.",
+            "The retry limit changed from 18 to 40, but then reverted.",
+        ),
+        (
+            "The retry limit changed from 12 to 40, then rolled back.",
+            "The retry limit changed from 18 to 40, then rolled back.",
+        ),
+        (
+            "The limit changed from 20 to 40. The next review is due on March 12.",
+            "The limit changed from 20 to 40. The next review is due on March 18.",
+        ),
+        (
+            "The meeting changed from noon to 09:00 on March 12.",
+            "The meeting changed from noon to 09:00 on March 18.",
+        ),
+        (
+            "The deadline changed from Monday to midnight on March 12.",
+            "The deadline changed from Monday to midnight on March 18.",
+        ),
+        (
+            "The alarm changed from 8 am to 9 am on 2025-04-12.",
+            "The alarm changed from 8 am to 9 am on 2025-04-18.",
+        ),
+        (
+            "The train is now in transit. It moved from Rome.",
+            "The train is now in transit. It moved from London.",
+        ),
+        (
+            "The train is now in Berlin. It moved from Rome.",
+            "The train is now in Berlin. It moved from London.",
+        ),
+        ("The driver went from 9 to 7 Card Street.", "The driver went from 3 to 7 Card Street."),
+        (
+            "The rate changed from 12 to 40, then back.",
+            "The rate changed from 17 to 40, then back.",
+        ),
+        (
+            "The responses were accepted. Now we can ship.",
+            "The responses were refused. Now we can ship.",
+        ),
+    ],
+)
+async def test_a_stored_change_keeps_the_current_value_in_either_write_order(
+    env: NS,
+    reverse: bool,
+    old: str,
+    new: str,
+) -> None:
+    before, after = (old, new) if not reverse else (new, old)
+    env.rows[:] = [_row(_P1, "records/first", json.dumps(before), 0.02)]
+    res = await _check(json.dumps(after), memory_key="records/next")
+    assert res.verdict == "conflict"
+    assert not res.duplicate_of_id
+
+
+@pytest.mark.parametrize(
+    ("statement", "warning"),
+    [
+        ("The backup is complete.", "It was never restored."),
+        ("The service handles uploads.", "It was not tested."),
+        ("The service is running.", "It was stopped yesterday."),
+    ],
+)
+def test_a_negative_qualification_is_not_just_an_earlier_value(
+    statement: str, warning: str
+) -> None:
+    from server.memory.domain.conflicts import same_content_words
+
+    more = json.dumps(f"{statement} {warning}")
+    assert not same_content_words(json.dumps(statement), more)
+    assert not same_content_words(more, json.dumps(statement))
+
+
+@pytest.mark.asyncio
+async def test_a_write_that_quotes_the_limit_it_replaces_stays_in_review(env: NS) -> None:
+    env.rows[:] = [
+        _row(
+            _P1,
+            "sync/old",
+            "The maximum retry count for the sync service is 12 attempts per batch.",
+            0.02,
+        )
+    ]
+    res = await _check(
+        "The maximum retry count for the sync service changed from 12 to 40 attempts per batch. The new limit is 40 attempts.",
+        memory_key="sync/new",
+    )
+    assert res.verdict == "conflict"
+    assert not res.duplicate_of_id
+
+
 @pytest.mark.asyncio
 async def test_a_one_word_update_is_a_conflict_not_a_duplicate(env: NS) -> None:
     env.rows[:] = [
@@ -242,6 +1401,52 @@ _UPDATES = [
     ),
     ("fact-1", "Alice is allergic to peanuts", "fact-2", "Alice is allergic to shellfish"),
 ]
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (
+            "The retry limit is 40 instead of 12 for the billing service.",
+            "The retry limit is 40 instead of 12 for the shipping service.",
+        ),
+        (
+            "The retry limit changed from 12 for the billing service to 40.",
+            "The retry limit changed from 12 for the shipping service to 40.",
+        ),
+        (
+            "The retry limit is 40 attempts, up from 12 attempts for billing.",
+            "The retry limit is 40 attempts, up from 12 attempts for shipping.",
+        ),
+        (
+            "The release owner changed from Sam to Pat in London.",
+            "The release owner changed from Sam to Pat in Berlin.",
+        ),
+        (
+            "The retry limit is 40. This applies to billing.",
+            "The retry limit is 40. This applies to shipping.",
+        ),
+        ("The retry limit is 12 for billing.", "The retry limit is 40 for shipping."),
+        (
+            "The retry limit changed from 12 for billing to 40.",
+            "The retry limit changed from 12 for shipping to 40.",
+        ),
+        (
+            "The meeting is now at 10:00 instead of 09:00 on March 4.",
+            "The meeting is now at 10:00 instead of 09:00 on March 6.",
+        ),
+    ],
+)
+async def test_newest_wins_cannot_replace_the_qualifier_of_a_measurement(
+    env: NS, reverse: bool, old: str, new: str
+) -> None:
+    values = [json.dumps(v) for v in ((new, old) if reverse else (old, new))]
+    keys = ["records/first", "records/second"]
+    env.rows[:] = [_row(_P1, keys[0], values[0], 0.02)]
+    result = await _check(values[1], memory_key=keys[1], resolved_policy="newest_wins")
+    assert result.verdict == "conflict" and result.review and not result.refined_peers
+    assert not conflict_rules.intra_batch_supersessions(values, keys)
 
 
 @pytest.mark.asyncio

@@ -481,6 +481,20 @@ async def test_resolve_allow_allowlists_the_pair_of_an_accepted_settlement_only(
         assert nothing["affected_versions"] == {}
         assert await a.conflicts.allowlist_list() == []
 
+        # The API and this resolver use separate processes. A busy review
+        # must leave the pair open for the reviewer to retry.
+        from loom.errors import PreconditionFailed
+
+        from server.memory.app import conflict_resolver as resolver
+
+        current, earlier = [await resolver._head(ORG, ns, row["memory_id"]) for row in before]
+        async with resolver._pair_locks(ORG, ns, current, earlier):
+            with pytest.raises(PreconditionFailed) as busy:
+                await a.conflicts.resolve(flagged["memory_id"], "allow", reason="both rules stand")
+            assert busy.value.status == 409
+            assert await a.conflicts.allowlist_list() == []
+            assert len((await a.conflicts.list())["rows"]) == 2
+
         settled = await a.conflicts.resolve(
             flagged["memory_id"], "allow", reason="both rules stand", resolved_by="itest"
         )

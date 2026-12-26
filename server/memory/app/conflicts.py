@@ -63,10 +63,13 @@ from server.memory.domain.conflicts import (
     WriteConfig,
     _as_datetime,
     canonical,
+    compatible_bounds,
     merge_or_run_duplicate,
     pair_exempts,
     query_max_distance,
+    restates_current,
     same_content_words,
+    separate_facts_reason,
     substitution_result,
     updates_value,
 )
@@ -861,7 +864,13 @@ async def _verdict_on(
     # resolver's mark read only the peers a write can dispute: no idea, nor the same words
     # in another repository.
     disputed = [
-        p for p in all_peers if not p.undecided and (p.canonical != new_canonical or covers(p))
+        p
+        for p in all_peers
+        if not p.undecided
+        and (p.canonical != new_canonical or covers(p))
+        and not compatible_bounds(new_value, p.value)
+        and not separate_facts_reason(new_value, p.value)
+        and not restates_current(new_value, p.value)
     ]
     foreign_pins = [p for p in foreign if p.pinned and p.similarity >= threshold]
     if not peers and not foreign_pins:
@@ -923,9 +932,10 @@ async def _verdict_on(
     # same statement shape with a different fill is an update to a
     # single-valued attribute, and the policy says the newer statement wins.
     # Deterministic.
+    competing = [p for p in disputed if p.similarity >= threshold and not same_fact(p)]
     substituted = await _substitution_verdict(
         peers,
-        near=[p for p in disputed if p.similarity >= threshold and not same_fact(p)],
+        near=competing,
         new_value=new_value,
         new_key=memory_key,
         new_valid_at=new_valid_at,
@@ -942,6 +952,9 @@ async def _verdict_on(
         (p for p in peers if covers(p) and (undecided or not p.undecided) and same_fact(p)), None
     )
     if dup_peer is not None:
+        # Restating one peer does not settle a disagreement with another.
+        if competing:
+            return _disputed_verdict(competing, threshold)
         return ConflictResult(
             verdict="duplicate",
             peers=peers,
@@ -1077,6 +1090,7 @@ async def apply_refines(
     ch: Any = None,
     record_into: dict[str, list[dict[str, Any]]] | None = None,
     expected_sha256: str = "",
+    expected_version: int | None = None,
     skip_peer: Callable[[Any], bool] | None = None,
     reason: str = "",
     follows: list[Follow] | None = None,
@@ -1132,6 +1146,9 @@ async def apply_refines(
     # a peer active that this then retires, so B's conflict_with can name a superseded row
     # (review queue only).
     if expected_sha256 and (new_row is None or not takes_verdict(new_row, expected_sha256)):
+        return 0
+    # A review can change the status or flags without changing the text.
+    if expected_version is not None and (new_row is None or new_row.version != expected_version):
         return 0
     # A peer that retired this row since its check stays: two close writes that each refine
     # the other would otherwise leave neither served.

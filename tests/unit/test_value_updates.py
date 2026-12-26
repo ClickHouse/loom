@@ -64,6 +64,226 @@ def _peer(mid: str, key: str, value: str, valid_at: str | None) -> dict[str, Any
     }
 
 
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("backfill", [True, False])
+def test_a_different_prior_limit_on_another_day_does_not_replace_the_same_current_limit(
+    stored: bool, backfill: bool
+) -> None:
+    new = "The retry limit changed from 12 to 40."
+    same = "The retry limit changed from 16 to 40."
+    different = "The retry limit changed from 24 to 32."
+    if stored:
+        new, same, different = (f'"{text}"' for text in (new, same, different))
+    date = "2023-05-22" if backfill else "2023-05-30"
+    peers = [
+        _peer("p1", "first", same, "2023-05-23"),
+        _peer("p2", "second", different, "2023-05-23"),
+    ]
+    links = vu.decide_links("n1", "next", new, date, peers)
+    assert [(link.older_id, link.newer_id) for link in links] == [
+        ("n1", "p2") if backfill else ("p2", "n1")
+    ]
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("limit", [12, 40])
+@pytest.mark.parametrize(
+    "unit", ["attempts per batch", "on Monday", "requests per client each hour"]
+)
+def test_distinct_services_do_not_supersede_in_a_batch_or_across_days(
+    reverse: bool, limit: int, unit: str
+) -> None:
+    from server.memory.domain.conflicts import intra_batch_supersessions
+
+    a = f"The retry limit is 12 {unit}. This applies to billing."
+    b = f"The retry limit is {limit} {unit}. This applies to shipping."
+    if reverse:
+        a, b = b, a
+    assert not intra_batch_supersessions([a, b], ["first", "next"])
+    peers = [_peer("p1", "first", a, "2023-05-23")]
+    assert not vu.decide_links("n1", "next", b, "2023-05-30", peers)
+
+
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("backfill", [True, False])
+@pytest.mark.parametrize("qualifier", [". This applies to {}.", " for {}.", " for the {} service."])
+def test_matching_values_across_days_keeps_each_services_history(
+    stored: bool,
+    backfill: bool,
+    qualifier: str,
+) -> None:
+    earlier = "The retry limit changed from 20 to 12" + qualifier.format("billing")
+    same = "The retry limit changed from 16 to 40" + qualifier.format("billing")
+    other = "The retry limit changed from 16 to 40" + qualifier.format("shipping")
+    if stored:
+        earlier, same, other = (f'"{text}"' for text in (earlier, same, other))
+    peers = [
+        _peer("p1", "first", same, "2023-05-23"),
+        _peer("p2", "second", other, "2023-05-23"),
+    ]
+    date = "2023-05-22" if backfill else "2023-05-30"
+    links = vu.decide_links("n1", "next", earlier, date, peers)
+    assert [(link.older_id, link.newer_id) for link in links] == [
+        ("n1", "p1") if backfill else ("p1", "n1")
+    ]
+
+
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("reverse", [True, False])
+def test_the_retry_count_and_delay_can_both_apply(stored: bool, reverse: bool) -> None:
+    count = "The maximum retry count for the sync service is 12 attempts."
+    delay = "The maximum retry delay for the sync service is 30 seconds."
+    older, newer = (delay, count) if reverse else (count, delay)
+    if stored:
+        older, newer = f'"{older}"', f'"{newer}"'
+    assert not vu.is_value_update(older, newer)
+    assert not vu.decide_links(
+        "n1", "next", newer, "2023-05-30", [_peer("p1", "first", older, "2023-05-23")]
+    )
+    assert vu.is_value_update(older, older.replace("12", "15").replace("30", "60"))
+
+
+@pytest.mark.parametrize("stored", [True, False])
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("minus", ["-", "−"])
+def test_a_temperature_change_has_to_name_the_same_bound(
+    stored: bool, reverse: bool, minus: str
+) -> None:
+    low = f"The minimum storage temperature is {minus}5 degrees."
+    upper = "The maximum storage temperature is 5 degrees."
+    same = "The minimum storage temperature is 5 degrees."
+    if stored:
+        low, upper, same = (f'"{t}"' for t in (low, upper, same))
+    for other, links in [(upper, False), (same, True)]:
+        before, after = (other, low) if reverse else (low, other)
+        peer = _peer("one", "before", before, "2023-05-23") | {"cos": 0.97}
+        assert vu.is_value_update(before, after) is links
+        assert bool(vu.decide_links("two", "after", after, "2023-05-24", [peer])) is links
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("minus", ["-", "−"])
+@pytest.mark.parametrize(
+    ("text", "links"),
+    [
+        ("The station ID is {}5, and the temperature is 14 degrees.", False),
+        ("Temperature: 14, station number: {}5", False),
+        ("The sensor identifier is {}5 and the pressure reads 1010.", False),
+        ("The record ID is {}5, and the temperature is 14 degrees.", False),
+        ("The station ID is {}5.", False),
+        ("The temperature is {}14 degrees at station ID 5.", True),
+        ("The temperature at latitude {}45 is 15 degrees.", False),
+        ("Latitude: {}45, Temperature: 15", False),
+        ("Latitude is {}45, temperature is 15.", False),
+        ("The temperature is 15 degrees where latitude is {}45.", False),
+        ("Longitude was {}45 and the temperature was -15 degrees.", False),
+        ("The pressure reads 1010 where the latitude is now {}45.", False),
+        ("Temperature = -15, Longitude = {}45", False),
+        ("Latitude: -45, Temperature: {}15", True),
+        ("Temperature = {}15, Longitude = 45", True),
+        ("The temperature is 15 degrees at latitude {}45.", False),
+        ("The sensor at {}45 degrees is enabled.", False),
+        ("The temperature at latitude -45 is {}15 degrees.", True),
+        ("The latitude is {}45 degrees.", True),
+        ("Latitude is -45, temperature is {}15.", True),
+        ("The temperature is {}15 degrees where latitude is -45.", True),
+        ("The temperature at station 5 is {}5 degrees.", True),
+        ("The temperature is {}0.5 degrees.", True),
+        ("The probe reads {}15 degrees and the target is 15 degrees.", True),
+        ("The sensor reads {}15 degrees where the latitude is 45.", True),
+        ("The station reads {}15 and the baseline is 14.", True),
+    ],
+)
+def test_a_sign_changes_a_reading_only_on_the_same_subject(
+    reverse: bool, minus: str, text: str, links: bool
+) -> None:
+    left, right = text.format(minus), text.format("")
+    before, after = (right, left) if reverse else (left, right)
+    peer = _peer("one", "before", f'"{before}"', "2023-05-23") | {"cos": 0.9}
+    assert vu.is_value_update(before, after) is links
+    assert bool(vu.decide_links("two", "after", f'"{after}"', "2023-05-24", [peer])) is links
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        (
+            "The temperature at latitude -45 is 15 degrees.",
+            "The temperature at latitude 45 is now 15 degrees.",
+        ),
+        (
+            "The temperature at latitude −45 is 15 degrees.",
+            "The temperature at latitude 45 is 16 degrees.",
+        ),
+        (
+            "The temperature at latitude -21.25 is -15 degrees.",
+            "The temperature at latitude 21.25 is -16 degrees.",
+        ),
+        (
+            "The temperature at station -45 changed from 9 to 10 degrees.",
+            "The temperature at station 45 is 11 degrees.",
+        ),
+        ("Latitude: -45, temperature: 10", "Latitude: 45, temperature: 9"),
+        (
+            "The temperature reads 12 where longitude is 30.",
+            "The temperature reads 14 where longitude is 32.",
+        ),
+        ('{"latitude": -45, "temperature": 15}', '{"latitude": 45, "temperature": 14}'),
+        (
+            '{"latitude": -45, "longitude": 5, "temperature": 15}',
+            '{"temperature": 14, "longitude": -5, "latitude": -45}',
+        ),
+        (
+            "The maximum retry count for the sync service is 12 attempts, up from 10.",
+            "The maximum retry delay for the sync service is 30 seconds, up from 20.",
+        ),
+        (
+            "The maximum retry count for the sync service changed from 10 to 12 attempts.",
+            "The maximum retry delay for the sync service is now 30 seconds.",
+        ),
+        (
+            "The minimum storage temperature is now 2 degrees.",
+            "The maximum storage temperature is 5 degrees.",
+        ),
+        (
+            "The minimum storage temperature is 6 degrees.",
+            "The maximum storage temperature is now 5 degrees.",
+        ),
+        ('{"latitude": -45, "temperature": 15}', '{"latitude": 45, "temperature": 15}'),
+        ('{"sensor":{"longitude":-30},"reading":8}', '{"sensor":{"longitude":30},"reading":8}'),
+        ('{"site": -45, "height": 15}', '{"site": 45, "height": 15}'),
+        (
+            "The temperature at latitude -45 changed from 10 to 15 degrees.",
+            "The temperature at latitude 45 is 15 degrees.",
+        ),
+        (
+            "The minimum storage temperature changed from 2 to 6 degrees.",
+            "The maximum storage temperature is 5 degrees.",
+        ),
+        (
+            "The minimum storage temperature is 2 degrees.",
+            "The maximum storage temperature changed from 7 to 5 degrees.",
+        ),
+    ],
+)
+def test_a_record_at_a_different_location_or_bound_is_not_an_update(
+    reverse: bool, left: str, right: str
+) -> None:
+    before, after = (right, left) if reverse else (left, right)
+    peer = _peer("one", "before", before, "2023-05-23") | {"cos": 0.93}
+    assert not vu.is_value_update(before, after)
+    assert not vu.decide_links("two", "after", after, "2023-05-24", [peer])
+
+
+@pytest.mark.parametrize("high", ["−6", "6"])
+def test_a_new_upper_bound_does_not_replace_the_lower_one(high: str) -> None:
+    low = "The minimum storage temperature is −5 degrees."
+    upper = f"The maximum storage temperature is {high} degrees."
+    assert not vu.is_value_update(low, upper)
+    assert not vu.is_value_update(upper, low)
+
+
 def test_decide_links_marks_the_older_side() -> None:
     peers = [_peer("p1", "user_running_personal_best", OLD, "2023-05-23")]
     links = vu.decide_links("n1", "user_5k_personal_best_time", NEW, "2023-05-30", peers)
