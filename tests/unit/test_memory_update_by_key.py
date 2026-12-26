@@ -8,6 +8,7 @@ takes the update_by_id write path, none answers not_found, several answer
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -19,10 +20,12 @@ from server.core import pg_lease
 from server.core.errors import ValidationError
 from server.core.hashing import served_content_sha256
 from server.memory.api.models_crud import (
+    MemoryAmendInput,
     MemoryUpdateByIdInput,
     MemoryUpdateInput,
     MemoryValiditySpan,
 )
+from server.memory.app import amend
 from server.memory.app import handlers as mem_handlers
 from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
@@ -31,6 +34,7 @@ from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.embed_text import _build_embed_text
 from server.memory.domain.excerpt import build_excerpt
 from server.memory.domain.past_time import decide
+from server.memory.domain.redaction_lineage import REDACTED_VALUE
 from server.memory.store import MemoryRow
 from tests.unit.memory_store import one_holder
 
@@ -852,9 +856,10 @@ def test_the_precondition_takes_the_stored_hash_and_the_served_one() -> None:
     """Fails when an update conditional on the stored hash, which a committed replay
     answers, is refused: a null member of the stored value makes it differ from the
     served hash."""
-    stored = update_mod._content_sha256({"topic": "tide tables", "note": None})
+    text = {"topic": "tide tables", "note": None}
+    stored = update_mod._content_sha256(text)
     served = served_content_sha256({"topic": "tide tables"})
-    held = _row(value={"topic": "tide tables"}, content_sha256=stored)
+    held = _row(value={"topic": "tide tables"}, value_text=json.dumps(text), content_sha256=stored)
     assert stored != served
     for sent in (stored, served):
         update_mod.check_update_precondition(_update(if_match_sha256=sent), held)
@@ -862,6 +867,49 @@ def test_the_precondition_takes_the_stored_hash_and_the_served_one() -> None:
         update_mod.check_update_precondition(_update(if_match_sha256="0" * 64), held)
     assert refused.value.status_code == 409
     assert refused.value.detail["current_sha256"] == served
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["redacted", "copy_of_it"])
+@pytest.mark.parametrize("op", ["memory.update", "memory.update_by_id", "memory.amend"])
+@pytest.mark.asyncio
+async def test_the_hash_of_a_redacted_text_is_refused(
+    wired, monkeypatch: pytest.MonkeyPatch, op: str, marked: bool
+) -> None:
+    """Fails when a caller that read a text before its redaction writes over the redacted
+    head on that text's hash, which the row keeps in `content_sha256`. A copy of the row
+    keeps the hash too, without the redaction's mark."""
+    removed = update_mod._content_sha256(_VALUE)
+    served = served_content_sha256("[REDACTED]")
+    head = _row(
+        value="[REDACTED]",
+        value_text=REDACTED_VALUE,
+        content_sha256=removed,
+        redacted_at=_NOW if marked else None,
+    )
+    ch = wired([_cand(_ID_A)], head)
+    monkeypatch.setattr(amend, "get_client", lambda: ch)
+
+    async def call(sha: str) -> Any:
+        if op == "memory.amend":
+            return await amend.handle_memory_amend(
+                MemoryAmendInput(
+                    org="test",
+                    namespace="personal",
+                    memory_key="deploy_day",
+                    value=_VALUE,
+                    valid_from=_NOW - timedelta(days=9),
+                    valid_to=_NOW - timedelta(days=5),
+                    if_match_sha256=sha,
+                )
+            )
+        return await _revise(op == "memory.update_by_id", value=_VALUE, if_match_sha256=sha)
+
+    with pytest.raises(HTTPException) as refused:
+        await call(removed)
+    assert refused.value.status_code == 409 and ch.inserts == []
+    assert refused.value.detail["code"] == "PRECONDITION_FAILED"
+    assert refused.value.detail["current_sha256"] == served
+    update_mod.check_update_precondition(_update(if_match_sha256=served), head)
 
 
 # The span a revision writes: memory.update (by key) and memory.update_by_id (by id) alike.

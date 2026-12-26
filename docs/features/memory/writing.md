@@ -391,6 +391,8 @@ also reaches `memory.pin` and `profile.set` through their `memory.set` write pat
 `memory.update`, `memory.update_by_id` and `memory.move` require a content hash.
 `memory.update`, `memory.update_by_id` and `memory.amend` also accept the hash of the text as
 stored, which a committed replay of an update without a `value` answers.
+The hash of a text that a redaction removed answers 409, on the redacted row and on a copy
+of it.
 
 ```python
 from loom import Agent
