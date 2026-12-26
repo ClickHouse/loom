@@ -1,4 +1,4 @@
-"""The steps a process runs after an answer (`after_write.schedule`) as
+"""The steps `after_write.schedule` queues, most after a request's answer, as
 `LoomAfterWriteStepBehind` and its runbook read them: each step's oldest unfinished task,
 from its queueing, and the step's name on its statements."""
 
@@ -8,6 +8,7 @@ import asyncio
 
 import pytest
 
+from server.core import background
 from server.core.ch import current_query_tag, query_tag
 from server.memory.app import after_write
 from server.observability import metrics_gauges
@@ -72,14 +73,19 @@ def test_a_step_of_a_closed_loop_is_dropped_when_the_next_is_scheduled(monkeypat
     """A task left on a loop that closed never ends: the next `schedule` forgets it, and its
     age goes with it."""
     monkeypatch.setattr(metrics_gauges, "_steps_running", {})
+    # The left task never ends, so the process's registry of deferred tasks would keep it
+    # and every later drain would report work on another loop.
+    monkeypatch.setattr(background, "_registered_tasks", set())
     closed = asyncio.new_event_loop()
 
-    async def leave_one() -> None:
-        after_write.schedule(asyncio.Event().wait(), name="loom-set-verdict")
+    async def leave_one() -> asyncio.Task[None] | None:
+        return after_write.schedule(asyncio.Event().wait(), name="loom-set-verdict")
 
-    closed.run_until_complete(leave_one())
+    left = closed.run_until_complete(leave_one())
     closed.close()
-    assert list(_ages()) == ["loom-set-verdict"]
+    assert left is not None and list(_ages()) == ["loom-set-verdict"]
+    # asyncio logs a pending task when it is collected, which would be inside a later test.
+    left._log_destroy_pending = False
 
     async def schedule_next() -> None:
         task = after_write.schedule(asyncio.sleep(0), name="loom-set-entities")
@@ -93,8 +99,8 @@ def test_a_step_of_a_closed_loop_is_dropped_when_the_next_is_scheduled(monkeypat
 
 @pytest.mark.asyncio
 async def test_a_steps_statements_carry_its_name_after_its_requests_tag() -> None:
-    """The runbook finds a stalled step's statements by its name after their caller's tag
-    in `log_comment`; a detached task starts with none."""
+    """The runbook finds a stalled step's statements by its name after their caller's tag in
+    `log_comment`; a detached task starts with none."""
     tags: dict[str, str] = {}
 
     async def tagged(task: str) -> None:

@@ -37,9 +37,9 @@ _worker_partial_failures: dict[str, int] = {}
 # When each worker's repair walk over loom.memory began (Unix seconds), set at every step
 # (`server/memory/workers/repair_walk.py`); a stalled walk shows as a growing age.
 _repair_walk_started: dict[str, float] = {}
-# The steps a request runs after its answer on this process (`after_write.schedule`, not
-# detached) that have not ended, each by its task with its step's name and when it was
-# queued (monotonic seconds); a step that falls behind shows as a growing age.
+# The steps `after_write.schedule` queued on this process (not detached), most after a
+# request's answer, that have not ended, each by its task with its step's name and when it
+# was queued (monotonic seconds); a step that falls behind shows as a growing age.
 _steps_running: dict[object, tuple[str, float]] = {}
 # The age of the oldest privacy removal not yet purged and when it was read (Unix
 # seconds), set at each pass of `knowledge_document_purge`
@@ -1507,8 +1507,8 @@ def _register_worker_gauges(meter: Any) -> None:
         name="loom.after_write.oldest_step_seconds",
         callbacks=[_oldest_steps],
         description="Age of this process's oldest unfinished step of each kind that "
-        "after_write.schedule runs beside its caller (not detached), mostly a request after "
-        "its answer, from its queueing; no point for a step with none running.",
+        "after_write.schedule queued (not detached), most after a request's answer, from its "
+        "queueing; no point for a step with none running.",
         unit="s",
     )
 
@@ -2448,7 +2448,8 @@ def set_repair_walk_started(worker: str, started: float) -> None:
 
 
 def note_step_queued(task: object, step: str) -> None:
-    """Publish that `task`, a step run after an answer, was queued now. Never raises."""
+    """Publish that `task`, a step `after_write.schedule` queued, was queued now. Never
+    raises."""
     try:
         with _worker_failure_lock:
             _steps_running[task] = (_short_label(step), time.monotonic())
