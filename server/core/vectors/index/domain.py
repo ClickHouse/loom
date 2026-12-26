@@ -830,6 +830,19 @@ def kept_graph(state: IndexState) -> dict[str, Any]:
     return kept
 
 
+def same_move(read: IndexState, now: IndexState) -> bool:
+    """Whether `now`, the namespace's state read again, still has the `build` row of the
+    move `read` held (`IndexState.move`): the same value, target, method serving
+    meanwhile and start. A set since, or a turn of another process that moved the row
+    on, wrote another row, which a writer of the move leaves."""
+    move = read.move()
+    return (
+        move is not None
+        and (now.build, now.move()) == (read.build, move)
+        and now.detail.get(STARTED_AT) == read.detail.get(STARTED_AT)
+    )
+
+
 def _ms(value: Any) -> int | None:
     return None if value is None else int(value)
 

@@ -68,7 +68,6 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Final, Literal, TypeGuard, get_args
 
-from server.core.ch import own_write_reads
 from server.core.repo_base import _CHClient, _default_client
 from server.core.schema.vector_codec_ddl import CODED_TABLES
 from server.core.vectors import codes_state
@@ -370,7 +369,7 @@ def method_from(
                 serving = scan
     elif method == "ivf" and source == "default":
         # Searches route by no cluster and no build reads the class default: the scan
-        # serves, and a move away from it moves from that scan.
+        # serves (`serves_once_ready`), and a move away from it moves from that scan.
         serving = scan
         phase, reason = _QUEUED
     elif method == "ivf":
@@ -431,6 +430,13 @@ def served(word: str, cls: VectorClass) -> Method:
     (`_configured`), or the class's scan for one this build does not serve."""
     method = _configured(word, cls)[0]
     return method if method in SERVED[cls] else class_scan(cls)
+
+
+def serves_once_ready(method: str, value: str, cls: VectorClass) -> str:
+    """What `method` serves once ready under a `method` row that holds `value`, as
+    `method_from` reads it: the class's scan for an `ivf` that is the class default (no
+    row, or the word `default`), whose searches route by no cluster; else `method`."""
+    return class_scan(cls) if method == vi.IVF and value in ("", vi.DEFAULT) else method
 
 
 def generation_value(generation: int, token: str) -> str:
@@ -531,14 +537,21 @@ class Switch:
         return self.value != self.stored or self.current.source == "upgrade"
 
     @property
+    def serves(self) -> str:
+        """What the method set serves once ready (`serves_once_ready`)."""
+        return serves_once_ready(self.method, self.value, self.cls)
+
+    @property
     def moves(self) -> bool:
         """Whether the queued build is a move to a scan or to clusters whose check the
         index build runs before searches take it, the method serving now serving until
-        then (`domain.move_of`)."""
+        then (`domain.move_of`): what serves once it is ready (`serves`) is not what
+        serves now. Clearing an override that serves the scan while the class default
+        is `ivf` moves nothing: that default serves the same scan."""
         return (
             self.builds
             and self.method in vi.MOVE_TARGETS
-            and self.current.serving != self.method
+            and self.current.serving != self.serves
             and moves_checked(self.cls, self.scope)
         )
 
@@ -574,8 +587,7 @@ async def plan(
     change = Switch(cls, scope, effective, current, stored, value)
     if not (change.moves and current.serving == vi.HNSW):
         return change
-    with own_write_reads():
-        held = await state.build_state(spec, org, ns)
+    held = await state.fresh_build_state(spec, org, ns)
     return replace(change, kept=vi.kept_graph(held))
 
 
@@ -609,6 +621,10 @@ async def _write(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor
         stamp: tuple[str, ...] = (vi.QUEUED_AT,)
         if change.moves:
             body, stamp = vi.move_row(change.method, change.current.serving, change.kept)
+        elif change.serves != change.method:
+            # A cleared override's `ivf` serves the class's scan and moves nothing: the
+            # row names `ivf` serving, which `domain.move_of` reads as no move.
+            body = {"method": change.method, "serving": change.method}
         detail = json.dumps(body)
         # A fill statement may still commit: the drop that begins the build waits it out.
         keep = (vi.FILL_STARTED_AT,)

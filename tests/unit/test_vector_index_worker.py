@@ -3530,8 +3530,9 @@ async def test_a_set_made_while_a_pass_ends_a_move_stands(
 ) -> None:
     """A set that lands while a pass ends a move, between its state read and its write,
     is not written over: the pass drops the partitions no search reads, and the set's
-    move, to another method after a passed move or the same one again after a failed
-    move, is left `queued` for the next pass to check."""
+    move to another method, after a passed or a failed move, is left `queued` for the
+    next pass to check. After the failed move the scan serves, so the set moves from
+    it."""
     ch.add(1, 2)
     if ended == vi.READY:
         _moved(ch, vi.EXACT, vi.READY, age_s=3600)
@@ -3543,7 +3544,7 @@ async def test_a_set_made_while_a_pass_ends_a_move_stands(
         failed.update({"recall": 0.5, vi.SERVING: vi.BRUTE_FORCE})
         ch._row(SCOPE)["build_detail"] = json.dumps(failed)
         ch.times[SCOPE][vi.GRAPH_UNSERVED_AT] = 3_600_000
-        target, serving = vi.CODES_FIRST, vi.BRUTE_FORCE
+        target, serving = vi.EXACT, methods.class_scan("documents")
     wait = index_state.fill_wait_seconds
     landed = False
 

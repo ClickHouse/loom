@@ -231,66 +231,70 @@ The graph of the documents whole-namespace scope lives in that scope's partition
 
 ## Moves to a scan or to clusters
 
-A set of the documents whole-namespace scope to `exact`, `codes_first` or `ivf` from
-another method that serves is a move (`domain.move_of`): its `queued` `build` row names
-the target under `method` and what serves meanwhile under `serving`, the scan for a
-scope that follows a class default of `ivf`. A move away from a graph that serves keeps
-the graph's figures, its warm replicas and when it was last verified in that row
-(`domain.kept_graph`), but only for a graph of the namespace's current reset that a pass
-vouched for in the last ten minutes, with no erasure's drop to come; otherwise the scan
-serves meanwhile. `method_for` serves `serving` while the row is `queued`, `verifying`
-or `failed` (reason `moving`, or `failed`), a graph only while the row keeps its
-figures, and the target once it is `ready`. Every other class and scope moves at once. A
-scoped `build` row is read by no build, and the memory index build, which reads memory's
-namespace-wide `build` row, checks no move: it turns a method that asks for no graph
-`off`, whatever that row names (`methods.moves_checked`).
+A set of the documents whole-namespace scope to `exact`, `codes_first` or `ivf` is a
+move (`domain.move_of`) when what the target serves once ready is not what serves now
+(`methods.Switch.moves`): its `queued` `build` row names the target under `method` and
+what serves meanwhile under `serving`, the scan for a scope that follows a class default
+of `ivf`. A cleared override whose class default is `ivf` serves the class's scan once
+ready (`methods.serves_once_ready`), so clearing an override that serves that scan moves
+nothing: its `queued` row names `ivf` under both, which holds no move, and the index
+build turns it `off`. A move away from a graph that serves keeps the graph's figures,
+its warm replicas and when it was last verified in that row (`domain.kept_graph`), but
+only for a graph of the namespace's current reset that a pass vouched for in the last
+ten minutes, with no erasure's drop to come; otherwise the scan serves meanwhile.
+`method_for` serves `serving` while the row is `queued`, `verifying` or `failed` (reason
+`moving`, or `failed`), a graph only while the row keeps its figures, and the target
+once it is `ready`. Every other class and scope moves at once. A scoped `build` row is
+read by no build, and the memory index build, which reads memory's namespace-wide
+`build` row, checks no move: it turns a method that asks for no graph `off`, whatever
+that row names (`methods.moves_checked`).
 
 The document index worker checks the move each pass, before the `ivf` builds
 (`server/knowledge/app/vector_method_move.py`). The check reads the row again, checks
 nothing while an erasure's drop is to come or once the `method` row configures another
 method, and measures recall@10 against the exact neighbours of a sample of the coded
 copy, as the `ivf` build's check samples them, through the read the target's searches
-take: `exact` is 1; `codes_first` reads the copy page a search reads at the default
-page of ten (`vector_index_read.copy_page`: 20 candidates, codes first at the
-deployment's multiplier); `ivf` under a `method` row that names it reads 160 candidates
-through the clusters of the generation the `generation` row names, at that generation's
-probes and multiplier, or with none the whole copy as one cluster, as the `ivf` build's
-check does. A cleared override whose class default is `ivf` routes by no cluster: its
-searches take the class's scan, so its check reads that scan's copy page, as for
-`codes_first`, or at full precision where the scan is `exact`. At the floor
-(`RECALL_FLOOR_METHOD`) it
-writes the row `ready` with the target serving and audits `vector_index.method_serving`;
-below it, `failed` with `recall_check_failed`, counted under the coded copy's table and
-audited `vector_index.build_failed`. The budget is checked between two exact scans and
-between two reads of the sample: a check it cut is written `verifying` with its sample,
-the exact neighbours and the reads so far, and goes on from them in the next pass. The
-check reads the row again before it writes, and writes nothing over a row that is no
-longer the move it checked (another target, a later start, or another method serving),
-so a set made while it read the copy stands.
+take: `exact` is 1; `codes_first` reads the copy page a search reads at the default page
+of ten (`vector_index_read.copy_page`: 20 candidates, codes first at the deployment's
+multiplier); `ivf` under a `method` row that names it reads 160 candidates through the
+clusters of the generation the `generation` row names, at that generation's probes and
+multiplier, or with none the whole copy as one cluster, as the `ivf` build's check does.
+A cleared override whose class default is `ivf` routes by no cluster: its searches take
+the class's scan, so its check reads that scan's copy page, as for `codes_first`, or at
+full precision where the scan is `exact`. At the floor (`RECALL_FLOOR_METHOD`) it writes
+the row `ready` with what the target serves, the class's scan for a cleared override's
+`ivf`, and audits `vector_index.method_serving` naming it; below it, `failed` with
+`recall_check_failed`, counted under the coded copy's table and audited
+`vector_index.build_failed`. The budget is checked between two exact scans and between
+two reads of the sample: a check it cut is written `verifying` with its sample, the
+exact neighbours and the reads so far, and goes on from them in the next pass. The check
+reads the row again before it writes, and writes nothing over a row that is no longer
+the move it checked (`domain.same_move`: another value, target, start, or method
+serving), so a set made while it read the copy stands.
 
 While a move keeps a graph serving, the writers keep writing its rows
 (`domain.indexed_namespaces`), the budget counts it (`budget.loads_graph`), and the
 graph's turn vouches for it as for a build (`build.advance`) until an audit period after
 the move began; a graph of another reset, model or width, a process below the migration
 live since the move began or since a pass last vouched for the graph (the stamp the row
-kept, which may predate the move), or every index turned off stops it serving at once. Once a
-move is `ready` the index build drops the namespace's partitions of `chunk_vectors` and
-writes the row `off` once every writer and search has read it (`build.end_move`); an
-`ivf` build begins only from no `build` row, `off` or its own. A failed move's
-partitions are dropped once its graph stopped serving, and its row stays `failed`,
-stamped `dropped_at`. No `ivf` namespace then holds index rows, and an erasure's reset
-after a write that raced it drops the namespace's partitions at once
-(`domain.drop_to_come` is false for `ivf` once a move's partitions are dropped). Each
-of those writes reads the row again first and leaves a row written since the pass read
-it: a set made meanwhile, a retry of a failed move included, stands and is checked in a
-later pass. Setting `hnsw` again during a move queues a graph build with a reset, as
-any set of `hnsw` does: the build begins from an empty partition and the scan serves
-until it is ready, the graph the move kept serving read no more. A set that reverts a
-move so costs a full graph build on scan latency. That is the reset's price: the move's
-graph turn writes its row without reading it again, up to a pass's budget after it read
-the state, and a row it writes over the set's names an older reset, so no search reads
-the graph through it and the build begins over it. Keeping the graph would mean telling
-that row apart from the set's own in the build, the move's check and `end_move`.
+kept, which may predate the move), or every index turned off stops it serving at once.
+Once a move is `ready` the index build drops the namespace's partitions of
+`chunk_vectors` and writes the row `off` once every writer and search has read it
+(`build.end_move`); an `ivf` build begins only from no `build` row, `off` or its own. A
+failed move's partitions are dropped once its graph stopped serving, and its row stays
+`failed`, stamped `dropped_at`. No `ivf` namespace then holds index rows, and an
+erasure's reset after a write that raced it drops the namespace's partitions at once
+(`domain.drop_to_come` is false for `ivf` once a move's partitions are dropped). Each of
+those writes reads the row again first and leaves a row written since the pass read it
+(`domain.same_move`): a set made meanwhile stands, and a move it writes is checked in a
+later pass. Setting `hnsw` again during a move queues a graph build with a reset, as any
+set of `hnsw` does: the build begins from an empty partition and the scan serves until
+it is ready, the graph the move kept serving read no more. A set that reverts a move so
+costs a full graph build on scan latency. That is the reset's price: the move's graph
+turn writes its row without reading it again, up to a pass's budget after it read the
+state, and a row it writes over the set's names an older reset, so no search reads the
+graph through it and the build begins over it. Keeping the graph would mean telling that
+row apart from the set's own in the build, the move's check and `end_move`.
 
 While a move away from `ivf` keeps the clusters serving, until its check passes or, once
 it failed, until the next set, the writers keep filing rows into them
