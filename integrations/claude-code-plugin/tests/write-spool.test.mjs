@@ -987,13 +987,15 @@ test("a deadline or an off-record switch during the refusal of a cited run stops
       });
       const out = await replayWrites({ tmp, post: s.post, deadlineMs: 1000, isOff: () => off });
       assert.equal(s.calls.length, 1, stop);
-      assert.equal(out.kept, 1, stop);
+      // Past the deadline the line waits; off the record it leaves the disk in this pass.
+      const waits = stop === "deadline";
+      assert.deepEqual([out.kept, out.off_record], waits ? [1, 0] : [0, 1], stop);
       assert.deepEqual(
         lines(tmp).map((l) => l.body),
-        [w.body],
+        waits ? [w.body] : [],
         stop,
       );
-      fs.rmSync(spoolFile(tmp));
+      fs.rmSync(spoolFile(tmp), { force: true });
     }
   }));
 

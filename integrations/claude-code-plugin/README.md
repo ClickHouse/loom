@@ -599,9 +599,9 @@ inside those processes, and for Codex and a hand-wired client, which start
 each script themselves.
 
 An `observe.record` or `cost.record_turns` request that gets no answer (the
-connection is refused or unreachable, the bound passes first, or a proxy in front
-of a stopped server answers 502, 503 or 504 with no Loom error), or a 5xx the
-server marks retryable, is kept for a replay: the hook appends it to an
+connection is refused or unreachable, the bound passes first, the hook process
+exits first, or a proxy in front of a stopped server answers 502, 503 or 504
+with no Loom error), or a 5xx the server marks retryable, is kept for a replay: the hook appends it to an
 owner-only spool file in the temporary directory,
 `loom-write-spool-<hash>.writes.jsonl`, one for each server and token. A line
 holds the body as sent, redacted before it left the hook, and the headers except

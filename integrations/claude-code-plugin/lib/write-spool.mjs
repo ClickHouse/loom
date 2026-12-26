@@ -489,7 +489,8 @@ function verdict(res) {
 }
 
 /** Whether a replay holds the session's lines back: off the record, or a
- *  record it cannot read, or no session to check (fail closed). */
+ *  record it cannot read, or an empty id (fail closed). The "-" of a write whose
+ *  host named no session has no record, so it is posted, as the live hook does. */
 function sessionOff(id) {
   try {
     return !id || sessionView(id).off;
@@ -632,7 +633,11 @@ export async function replayWrites({
         break; // a post that throws did not deliver
       }
       const v = verdict(res);
-      if (v === "keep") break;
+      if (v === "keep") {
+        if (isOff(line.session_id) === false) break;
+        tally(e, "off_record"); // switched off during the post: the line leaves the disk now
+        continue;
+      }
       if (v === "sent") sum.sent += 1;
       else tally(e, v);
     }
