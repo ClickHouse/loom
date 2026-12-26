@@ -14,7 +14,7 @@ from server.operations.reply_shape import ReplyShape
 
 insights_query = Operation(
     name="insights.query",
-    maturity="experimental",
+    contract=1,
     input_model=InsightsQueryInput,
     output_model=InsightsQueryOutput,
     handler=handle_insights_query,
@@ -26,7 +26,7 @@ insights_query = Operation(
 
 insights_catalog = Operation(
     name="insights.catalog",
-    maturity="experimental",
+    contract=1,
     input_model=InsightsCatalogInput,
     output_model=InsightsCatalogOutput,
     handler=handle_insights_catalog,

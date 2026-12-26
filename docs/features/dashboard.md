@@ -956,7 +956,7 @@ when the server did not take a field of the call. A namespace that follows the c
 default picks the default's own method like any other: no build begins until it is set.
 A method the server refuses now is disabled, and its sentence is under the control.
 Below it the block says the scope's phase with its progress (read again every ten
-seconds while a method the namespace set is being built or its coded copy back-fills)
+seconds while a method the namespace set is being built)
 and the server's sentence, and for a ready graph the recall checked on the namespace's
 own chunks and its size on disk and in memory. Under a ready graph one line adds the
 embedding model and its dimensions, when the index was built and last verified, its

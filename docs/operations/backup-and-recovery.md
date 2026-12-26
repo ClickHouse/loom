@@ -69,7 +69,8 @@ of every replica, through the cluster the
 
 ### Patch parts
 
-The retention restamp writes a retention change onto older rows as a lightweight `UPDATE`
+On a ClickHouse older than 26.12 the retention restamp writes a retention change onto older
+rows as a lightweight `UPDATE`
 ([retention stamps](../architecture/clickhouse.md#retention-stamps)), which leaves a patch
 part beside the parts it changes. `BACKUP`, and the tools built on `ALTER TABLE … FREEZE`
 such as `clickhouse-backup`, copy no patch part
@@ -89,7 +90,8 @@ statement. Nor does it write one into a partition with a part that an unfinished
 other than a fold, such as an erasure's, has still to do: a fold runs on a part only after
 every older mutation of that part, so the patch would stay unfolded until the mutation
 ends. The pass leaves that statement for a later one and sends the next.
-A ClickHouse-only deployment runs no restamp and writes none. The
+A ClickHouse-only deployment runs no restamp and writes none. A restamp on ClickHouse 26.12
+and later writes none either: it rewrites the parts it changes. The
 [portable dump](#the-portable-dump) reads every table through `SELECT`, which applies the
 patch parts, and needs no fold.
 
@@ -1004,6 +1006,10 @@ says; then:
    Postgres restore, with `--apply`, deletes it where it deletes the head.
    The reconcile of a ClickHouse restore neither holds nor sends a delivery parked with
    that text.
+   After a Postgres restore, until the reconcile ended, such a head that still owes
+   ClickHouse its row is not served by a read of its namespace's own document while
+   ClickHouse holds no row of its address: the document reads as missing, and a write or
+   a delete of its source is refused (409, or `conflict` with `expected_revision`).
    A record holds the version of the head its removal read: a document written at the
    address above that version is not the purged document's, so its head is kept, its
    delivery is sent, and the reconcile of a ClickHouse restore publishes it, or, past the

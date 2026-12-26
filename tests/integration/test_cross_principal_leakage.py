@@ -13095,11 +13095,10 @@ def test_a_clustered_namespace_answers_no_other_principal(
 def test_a_namespace_read_through_its_copy_answers_no_other_principal(
     control_plane_url, mint_test_token, ch_client
 ) -> None:
-    """Fails when a namespace whose coded copy is complete, so a search scores its
-    vectors in the copy, tells another principal anything: its reader sees the copy ready
-    and finds the canary alone by a search that read the copy (its statements in
-    `system.query_log` name `loom.chunk_ivf`, once the server's cached state shows the
-    copy ready), while another org's namespace of the same name holds a row in the copy
+    """Fails when a namespace whose search scores its vectors in the coded copy tells
+    another principal anything: its reader sees the copy ready, once counted, and finds
+    the canary alone by a search that read the copy (its statements in `system.query_log`
+    name `loom.chunk_ivf`), while another org's namespace of the same name holds a row in the copy
     too; a caller with no role on it gets the answer a namespace that does not exist
     gives, from the search and the status alike, with no word of the copy; and the caller
     of the other org gets its own row alone, by a search that read its own copy. The
@@ -13129,7 +13128,7 @@ def test_a_namespace_read_through_its_copy_answers_no_other_principal(
         )
         assert put.status_code == 200, put.text[:300]
         model = put.json()["embedding_model"]
-        _in_process.run(lambda: _vector_index.copy_until_ready(where["org"], ns, model=model))
+        _in_process.run(lambda: _vector_index.copy_counted(where["org"], ns, model=model))
 
     # Both orgs' rows are in `loom.chunk_ivf` before either search reads it.
     added(owner, at, text)

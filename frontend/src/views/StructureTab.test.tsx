@@ -790,7 +790,19 @@ describe("StructureTab", () => {
 
   // Fails if today's records, answered by a server that did not read the time, are shown
   // as the records of the time in the address.
-  it("shows no record when the answer for a time carries no coverage", async () => {
+  it.each([
+    ["no coverage", undefined],
+    ["today's coverage", { complete: true, summary: "Searched memory." }],
+  ])("shows no record when the answer for a time carries %s", async (_, coverage) => {
+    // Every records answer carries a block; a read of today's has no `clock`.
+    if (coverage) {
+      const row = { record_id: "r1", memory_key: "inv-1", record: { number: "A-1" }, status: "active" };
+      vi.mocked(api.queryRecords).mockResolvedValueOnce({
+        truncated: false,
+        rows: [{ ...row, valid_at: null, valid_to: null }],
+        coverage,
+      });
+    }
     signIn("viewer");
     window.history.replaceState(null, "", "/?known_as_of=" + THEN);
     render(<StructureTab />);

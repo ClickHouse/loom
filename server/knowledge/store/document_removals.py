@@ -644,9 +644,10 @@ async def purges(
     record of a row with none, `below` the version of the head the removal read
     (`removed_version`, 0 for a record that holds none), and when the newest such record
     entered the state, by which every version the address held below the purge's floor
-    was gone. What a reconcile after a restore reads for a page of Postgres heads, and a
-    publication for a page of claimed deliveries. A decision statement, as a record it
-    misses leaves the head of a purged document in place, or sends a delivery of one. One
+    was gone. What a reconcile after a restore reads for a page of Postgres heads, a
+    publication for a page of claimed deliveries, and `documents._newest` for the heads
+    still owed it would serve. A decision statement, as a record it misses leaves the
+    head of a purged document in place, sends a delivery of one, or serves one. One
     statement for each list of addresses a parameter carries; a list that answers more
     than `PURGED_MAX` rows raises."""
     with own_write_reads(), decision_reads():

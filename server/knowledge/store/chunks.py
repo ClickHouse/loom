@@ -24,6 +24,8 @@ from server.core.ch import late_send, start_guard, write_limit_s
 from server.core.ch_writes import mirrored_insert_settings
 from server.core.hashing import sha256_document_text
 from server.core.repo_base import _CHClient, _default_client
+from server.core.vectors import codes_state
+from server.core.vectors.placeholders import EMPTY_VECTOR_SQL
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk, embed_input_digest, embedding_text
@@ -680,6 +682,29 @@ def revision_params(
     return params
 
 
+def _no_vector_sql() -> str | None:
+    """What a chunk copy writes in place of a vector its copy rows hold
+    (`vector_copy.drops_vector`): an empty array in a plain column, the zeros of its width
+    in a coded one, which refuses an empty array. None while the column is not probed, or
+    its coded width is unknown: the copy then keeps the vector, as a copy before the
+    clear pass empties it."""
+    coded = codes_state.is_coded("loom.chunks", "embedding")
+    if coded is False:
+        return EMPTY_VECTOR_SQL
+    width = codes_state.stored_width("loom.chunks", "embedding")
+    if coded and width:
+        return f"CAST(arrayWithConstant({int(width)}, toBFloat16(0)) AS Array(BFloat16))"
+    return None
+
+
+def _dropped(drop_vector: bool) -> str:
+    """The `REPLACE` item of a chunk copy that stores no vector (`drop_vector`), with its
+    leading comma; '' for one that copies it. The inner query's `SELECT *` then reads no
+    stored vector: ClickHouse reads only the columns the outer query takes."""
+    empty = _no_vector_sql() if drop_vector else None
+    return f", {empty} AS embedding" if empty else ""
+
+
 async def copy_revision(
     org: str,
     namespace: str,
@@ -692,13 +717,16 @@ async def copy_revision(
     to_revision: int,
     stamp: tuple[int, int, int],
     flags: ChunkFlags | None = None,
+    drop_vector: bool = False,
     ch: _CHClient | None = None,
 ) -> bool:
     """Copy the live chunks of the source's `revision`, of any version up to
     `upto_version` (a metadata edit writes a new row version and leaves the chunks at
     theirs), into `to_namespace` at `to_version` and `to_revision`, every column and
     vector with them, inside ClickHouse: a moved document's chunks, or a revision's
-    chunks re-flagged in place with `flags`. Whether every one landed."""
+    chunks re-flagged in place with `flags`. With `drop_vector` the copies store no
+    vector (`_no_vector_sql`): their copy rows, written first, hold it. Whether every
+    one landed."""
     ch = ch or _default_client()
     params = revision_params(
         org,
@@ -724,7 +752,7 @@ async def copy_revision(
         f" {{to_v:UInt64}} AS doc_version, {_WITH_REVISION_SQL} AS chunk_metadata,"
         " now() AS created_at, {rd:UInt16} AS retention_days,"
         " {ord:UInt16} AS org_retention_days, {wd:UInt16} AS warm_days"
-        f"{_FLAGGED_SQL if flags is not None else ''})"
+        f"{_FLAGGED_SQL if flags is not None else ''}{_dropped(drop_vector)})"
         " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"
         f" AND source_uri = {{uri:String}} AND {REVISION_PICK})",
         params=params,
@@ -815,13 +843,15 @@ async def copy_revisions(
     moves: Sequence[RevisionMove],
     *,
     stamp: tuple[int, int, int],
+    drop_vector: bool = False,
     ch: _CHClient | None = None,
 ) -> bool:
     """Copy the live chunks of each move's revision to its `to_version` with its `tags`,
     in the namespace, every other column and vector with them, inside ClickHouse: one
     statement for every list of moves one set of parameters carries. A tag rewrite of
     many documents, with nothing embedded. `stamp` is the namespace's retention stamps,
-    as `copy_revision` takes them. Whether every chunk landed."""
+    and `drop_vector` stores no vector, as `copy_revision` takes them. Whether every
+    chunk landed."""
     ch = ch or _default_client()
     landed = True
     for part in moves_parts(moves):
@@ -836,7 +866,7 @@ async def copy_revisions(
             f" {_moved('tags', 'Array(String)')} AS tags,"
             f" {_with_revision_sql(_moved('revs'))} AS chunk_metadata, now() AS created_at,"
             " {rd:UInt16} AS retention_days, {ord:UInt16} AS org_retention_days,"
-            " {wd:UInt16} AS warm_days)"
+            f" {{wd:UInt16}} AS warm_days{_dropped(drop_vector)})"
             " FROM (SELECT * FROM loom.chunks WHERE org = {org:String}"
             f" AND namespace = {{ns:String}} AND {MOVED_SQL})",
             params=params,

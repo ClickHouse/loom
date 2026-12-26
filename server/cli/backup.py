@@ -1107,7 +1107,7 @@ async def _take_backup_definitions(
     none did. Their definitions alone are restored into copies. A table the source kept
     without the block-number columns, which the restore's migrate created with them, is
     exchanged for its copy, and the restored deployment rewrites its parts on a restamp as
-    the source did (`retention_state.lightweight_tables`). Every other table takes its
+    the source did (`retention_state.restamp_patches`). Every other table takes its
     copy's TTL. The copies are dropped."""
     from server.core.schema.block_columns import LACKING_SQL
     from server.storage import retention_overrides

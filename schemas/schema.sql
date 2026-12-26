@@ -751,7 +751,7 @@ CREATE TABLE IF NOT EXISTS loom.chunks
     `doc_superseded_at` Nullable(DateTime),
     `embedding_model` LowCardinality(String),
     `embedding_dim` UInt16 DEFAULT 0,
-    `embedding` Array(BFloat16) CODEC(Quantized('rabitq', 3072, 0)),
+    `embedding` Array(BFloat16) CODEC(NONE),
     `created_at` DateTime DEFAULT now(),
     `embed_attempts` UInt16 DEFAULT 0,
     `embed_last_error` String DEFAULT '',

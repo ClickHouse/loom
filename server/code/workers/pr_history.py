@@ -560,10 +560,11 @@ async def _git_description(git_dir: str, row: Mapping[str, Any]) -> str | None:
         "--end-of-options",
         sha,
     )
-    for c in git_history.parse_list(listing):
-        change = git_history.merged_change(c.subject, c.body)
-        return change.body if change is not None else None
-    return None
+    commits = git_history.parse_list(listing)
+    if not commits:
+        return None
+    change = git_history.merged_change(commits[0].subject, commits[0].body)
+    return change.body if change is not None else None
 
 
 def no_source_note(cfg: Any) -> str:
