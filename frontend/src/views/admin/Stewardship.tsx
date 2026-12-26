@@ -251,7 +251,8 @@ export function StewardshipPanel() {
   const [problemsOnly, setProblemsOnly] = useState(false);
   // The states listed; none lists every state.
   const [states, setStates] = useState<string[]>([]);
-  const [list, setList] = useState<StewardshipList | null>(null);
+  const narrowed = mine || problemsOnly || states.length > 0;
+  const [list, setList] = useState<(StewardshipList & { narrowed: boolean }) | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reload, setReload] = useState(0);
   // The read asked for and the one the rows answer: a filter change keeps the rows, busy.
@@ -276,7 +277,7 @@ export function StewardshipPanel() {
           if (!live()) return;
           const active = document.activeElement;
           beforeRefresh.current = box.current?.contains(active) ? active : null;
-          setList(r);
+          setList({ ...r, narrowed });
         })
         .catch((e: unknown) => live() && setError(e))
         .finally(() => live() && setAnswered(asked));
@@ -388,7 +389,6 @@ export function StewardshipPanel() {
     if (sure)
       await change(item, { steward: "", review_every_days: 0 }, `Stopped tracking reviews for ${item.target_key}`);
   };
-  const narrowed = mine || problemsOnly || states.length > 0;
   const filtered = narrowed || owner !== null;
   const refreshing = answered !== asked;
   const groups = { known: reviewGroups(available), complete: !narrowed && !list.truncated && !refreshing };
@@ -399,7 +399,8 @@ export function StewardshipPanel() {
   const toggleState = (state: string) =>
     setStates((on) => (on.includes(state) ? on.filter((s) => s !== state) : [...on, state]));
   const fallback = list.fallback_steward ?? "";
-  const empty = !refreshing && !filtered && items.length === 0;
+  // Keep the empty list actions during a refresh. A filtered answer cannot establish that the whole list is empty.
+  const empty = !list.narrowed && !filtered && items.length === 0;
   const showSavedItem = (target: ItemTarget, changed: boolean) => {
     // A filter or a link to a different item could hide the first review.
     setOwner(null);

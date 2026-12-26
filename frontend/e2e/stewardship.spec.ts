@@ -722,6 +722,46 @@ test("saving an existing schedule reveals the item without writing and Cancel ke
 });
 
 for (const width of [375, 1280]) {
+  test(`changing the backup keeps the empty review list usable at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 850 });
+    await installApi(page);
+    let release!: () => void;
+    const pending = new Promise<void>((done) => {
+      release = done;
+    });
+    let backup = "lead@example.com";
+    await page.route("**/v1/stewardship.list", async (route) => {
+      if (backup === "ana@example.com") await pending;
+      return route.fulfill({
+        json: { ...LIST, fallback_steward: backup, items: [], counts: { total: 0, by_state: {}, by_problem: {} } },
+      });
+    });
+    const item = { target_kind: "namespace", target_key: "", steward: backup, review_every_days: 0 };
+    await page.route("**/v1/stewardship.get", (route) => route.fulfill({ json: { found: true, item } }));
+    await page.route("**/v1/stewardship.assign", (route) => {
+      expect(route.request().postDataJSON()).toMatchObject({ steward: "ana@example.com" });
+      backup = "ana@example.com";
+      return route.fulfill({ json: { changed: true, item: { ...item, steward: backup } } });
+    });
+    await page.goto("/admin/review_queue?tab=stewardship");
+    await page.getByRole("button", { name: "Change", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Backup owner" });
+    const field = dialog.getByRole("combobox", { name: "Review owner" });
+    await expect(field).toHaveValue(backup);
+    await field.fill("ana@example.com");
+    await field.press("Tab");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText("Updating reviews…")).toBeAttached();
+    const add = page.getByRole("button", { name: "Add for review" });
+    await add.focus();
+    await expect(add).toBeFocused();
+    release();
+    await expect(page.getByText("Backup owner: ana@example.com", { exact: true })).toBeVisible();
+    await expect(add).toBeFocused();
+    await expect(page.getByRole("button", { name: "Filter by review owner" })).toHaveCount(0);
+  });
+
   for (const filtered of [true, false]) {
     test(`ending the last review keeps focus (owner filter ${filtered}) at ${width}px`, async ({ page }) => {
       await page.setViewportSize({ width, height: 850 });
