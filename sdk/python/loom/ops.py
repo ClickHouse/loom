@@ -8834,7 +8834,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # field only a server that applied it sends ('': only `ignored_args` tells). A field
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
-    "assistant.ask": {"namespaces": "namespaces_read", "audience": "audience"},
+    "assistant.ask": {"live": "live", "namespaces": "namespaces_read", "audience": "audience"},
     "audit.list": {
         "document": "",
         "document_day": "",
@@ -10256,6 +10256,7 @@ class AssistantAskInput(TypedDict, total=False):
     history_budget_chars: NotRequired[Optional[int]]
     effort: NotRequired[Literal["", "low", "medium", "high"]]
     namespaces: NotRequired[Optional[list[str]]]
+    live: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -10277,6 +10278,7 @@ class AssistantAskBody(TypedDict, total=False):
     history_budget_chars: NotRequired[Optional[int]]
     effort: NotRequired[Literal["", "low", "medium", "high"]]
     namespaces: NotRequired[Optional[list[str]]]
+    live: NotRequired[Optional[bool]]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -10297,12 +10299,13 @@ class AssistantAskOutput(TypedDict, total=False):
     completion: NotRequired[Optional["AssistantCompletion"]]
     namespaces_read: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
+    live: NotRequired[Optional[bool]]
 
 
 class AssistantCitation(TypedDict, total=False):
     "One citation an answer wrote, as Loom checked it when the answer ended."
 
-    kind: Required[Literal["memory", "doc", "help", "code", "sql"]]
+    kind: Required[Literal["memory", "doc", "help", "code", "sql", "live"]]
     text: Required[str]
     verified: NotRequired[bool]
     reason: NotRequired[str]
@@ -10326,6 +10329,11 @@ class AssistantCitation(TypedDict, total=False):
     snippet: NotRequired[str]
     sql_digest: NotRequired[str]
     doc_sets: NotRequired[list["CitationDocSet"]]
+    operation: NotRequired[str]
+    operation_title: NotRequired[str]
+    parameter_digest: NotRequired[str]
+    fetched_at: NotRequired[Optional[str]]
+    row_count: NotRequired[Optional[int]]
 
 
 class CitationDocSet(TypedDict, total=False):

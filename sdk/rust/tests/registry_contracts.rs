@@ -12202,6 +12202,11 @@ fn assistant_ask() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "assistant.ask:namespaces_unread_count"
     );
+    assert_eq!(
+        encoded["live"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "assistant.ask:live"
+    );
 }
 #[test]
 fn decision_record() {

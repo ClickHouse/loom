@@ -534,6 +534,19 @@ with no code of its own. The mapped engine lists `obo` and holds no key
 the person, under the grant each call sends the worker, so a mapped registration shows no
 public key and its legs send no per-hop grant.
 
+## Assistant answers
+
+An assistant answer calls `live.query` as any caller does, under its answer token: viewer
+on each namespace of its set, so each leg's reach is the asker's within that set. It
+offers the operations of its set's serving sources that every reader may run, read from
+the cached registrations and, in one statement, their approved operations. The answer
+checks each request before it sends it (named operations of the set only, calls or a page
+read of a stored result and never both, each call one tool call of its budget, at most
+`live_query_max_calls` calls a request) and sends `deadline_ms` so a request never waits
+into the time kept for the answer's closing turn.
+It cites a call by the start of the call's `receipt.digest`
+([assistant design](assistant.md#live-operations)).
+
 ## Private work
 
 Work that reads a mirrored or connected source, or a person's own account, runs as

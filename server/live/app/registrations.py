@@ -46,6 +46,7 @@ from server.live.domain.checks import CheckResult
 from server.live.domain.model import (
     LegFailure,
     Limits,
+    Operation,
     Registration,
     ServingState,
     SourceRow,
@@ -205,6 +206,17 @@ async def active_spec(reg: Registration) -> Spec | None:
     found = await specs.read(*key)
     _SPECS.put(key, found, started=started)
     return found
+
+
+async def active_operations(
+    org: str, found: Sequence[SourceRow]
+) -> dict[tuple[str, str], tuple[Operation, ...]]:
+    """The operations of each registration's approved spec, by (namespace, name), in
+    operation order, read in one statement; none for a registration with none approved.
+    A store error raises."""
+    keys = [(r.namespace, r.source_name, r.active_spec) for r in found]
+    active = await specs.active_operations(org, keys)
+    return {key: tuple(a.operation for a in ops) for key, ops in active.items()}
 
 
 def serving_state(

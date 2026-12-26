@@ -46,6 +46,7 @@ ENDING = [
         ("ANSWER_ALREADY_STARTED", "running"),
         ("OVERLOADED", ""),
         ("OVERLOADED", "answer_slots"),
+        ("OVERLOADED", "rollout_incomplete"),
     }
 ]
 WORKING = "Working on your question…"

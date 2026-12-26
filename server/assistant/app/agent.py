@@ -19,7 +19,7 @@ from server.assistant.api.models import NO_OPTIONS, AskOptions
 from server.assistant.app import catalogue, prompt_cache, service
 from server.assistant.app.catalogue import CatalogueRead
 from server.assistant.app.search_results import documents
-from server.assistant.app.tools import CallRecord, Prepared, Receipt, Tools
+from server.assistant.app.tools import LIVE_OP, CallRecord, Prepared, Receipt, Tools
 from server.assistant.domain import budgets, context, corpus, corpus_context, fitting, instructions
 from server.assistant.domain.steps import Step, step_of
 from server.assistant.domain.timings import untimed
@@ -28,6 +28,7 @@ from server.core import cut_deadline, shielded
 from server.core.ch import set_query_tag
 from server.core.datetimes import utc_now
 from server.core.errors import AssistantUpstreamError
+from server.live.domain.model import Operation
 from server.llm import agent as models
 from server.llm import endpoint_posture
 from server.memory.domain import prompt_fence
@@ -807,6 +808,7 @@ async def run(
     options: AskOptions = NO_OPTIONS,
     members: tuple[str, ...] = (),
     narrowed: bool = False,
+    live_operations: Mapping[str, Operation] | None = None,
 ) -> AsyncGenerator[dict[str, Any]]:
     """The answer's host context, then its model turns and the tools they ask for, over
     `members`, the answer's set with `namespace` first (that namespace alone when empty).
@@ -821,6 +823,9 @@ async def run(
     bound to a `narrowed` audience neither plans nor offers a read that audience's gate
     refuses (`Tools`). `reader_digest` names who
     the answer reads as, which keys the catalogue this process keeps (`catalogue.read`).
+    An answer with `live_operations`, by address, is offered `live.query` too, its
+    description listing them, whose requests never wait into the closing turn before the
+    answer's end (`Tools.prepare`).
     `options` are the request's: a length hint ends the question, after the cached
     prefix, and the current time ends it after that; its effort, else the deployment's,
     is asked of every model turn on a route that takes one, as is the deployment's
@@ -861,7 +866,15 @@ async def run(
         settings.assistant_provider_compaction and definition.provider in models.CLEARING_PROVIDERS
     )
     tools = Tools(
-        org, namespace, token, state.run_id, members, narrowed=narrowed, repeat_results=clearing
+        org,
+        namespace,
+        token,
+        state.run_id,
+        members,
+        narrowed=narrowed,
+        repeat_results=clearing,
+        ends=state.ends,
+        live_operations=live_operations,
     )
     state.receipts, state.calls = tools.receipts, tools.calls
     # Its tool results may hold any namespace of its set's text: each turn is judged by
@@ -880,8 +893,9 @@ async def run(
     )
     messages = _messages(system, earlier, history[-1]["content"], asker, options, utc_now())
     # Built once and sent unchanged on every turn: the same tools in the same order.
-    # Fixed here, before any tool result exists: nothing a result says adds a tool.
-    descriptors = tools.descriptors(roster)
+    # Fixed here, before any tool result exists: nothing a result says adds a tool. The
+    # live operations are the set's, never the question's, as the roster is.
+    descriptors = tools.descriptors(roster | {LIVE_OP} if tools.live_operations else roster)
     offered = {t["function"]["name"] for t in descriptors}
     digest = prompt_cache.prefix_digest(
         f"{definition.provider}:{definition.model}", descriptors, system

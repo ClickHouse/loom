@@ -1894,6 +1894,10 @@ def _positive(value: Any) -> bool:
 _PRESENT: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     # A presence verdict other than `present` is no find.
     ("code.symbol", "presence"): lambda row: row.get("verdict") == "present",
+    # A live call is a find when it answered rows; a refused or empty one is not.
+    ("live.query", "calls"): lambda row: (
+        row.get("status") in ("ok", "partial") and _positive(row.get("row_count"))
+    ),
 }
 # `out_hits` reads these: the rows of an op's list that are a find only when they say so,
 # by (op, path); every other row of a counted list is one.

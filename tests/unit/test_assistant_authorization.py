@@ -55,6 +55,11 @@ def world(monkeypatch):
         # Requested namespaces the delegation leaves out, and the claims it minted.
         undelegable=set(),
         minted=None,
+        # The set's live registrations, each set their read was asked for, and the
+        # approved spec every registration reads.
+        live_sources=[],
+        live_reads=[],
+        live_spec=None,
     )
 
     async def authorized(auth, role, org, ns):
@@ -74,6 +79,14 @@ def world(monkeypatch):
         w.source_queries += 1
         w.mirror_reads.append(list(namespaces))
         return bool(w.mirror_sources)
+
+    async def live_rows(org, namespaces):
+        w.live_reads.append(list(namespaces))
+        return w.live_sources
+
+    async def live_operations(org, found):
+        ops = tuple(w.live_spec.operations.values()) if w.live_spec else ()
+        return {(r.namespace, r.source_name): ops for r in found}
 
     @dataclass(frozen=True)
     class Delegated:
@@ -132,6 +145,8 @@ def world(monkeypatch):
     monkeypatch.setattr(runtime, "switched_off", switched)
     monkeypatch.setattr(runtime, "operation_over_share", share)
     monkeypatch.setattr(runtime.source_access, "has_active_mirrored_sources", mirrored)
+    monkeypatch.setattr(runtime.registrations, "rows", live_rows)
+    monkeypatch.setattr(runtime.registrations, "active_operations", live_operations)
     monkeypatch.setattr(runtime, "delegate", delegate)
     monkeypatch.setattr(runtime, "_running", {})
     monkeypatch.setattr(tools.Tools, "_request", request)

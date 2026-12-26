@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated, Any, Final, Literal, Self
 
 from pydantic import BaseModel, Field, model_validator
@@ -136,6 +137,13 @@ class AskOptions(BaseModel):
             "collection); omitted or [] reads the home namespace only."
         ),
     )
+    live: bool | None = Field(
+        default=None,
+        description=(
+            "Live data in this answer: false offers no live operation; null or true offers "
+            "the named live operations of the namespaces it reads, when they hold any."
+        ),
+    )
 
 
 # The options of a request that sets none; shared, so never mutated.
@@ -231,17 +239,18 @@ class CitationDocSet(BaseModel):
 class AssistantCitation(BaseModel):
     """One citation an answer wrote, as Loom checked it when the answer ended."""
 
-    kind: Literal["memory", "doc", "help", "code", "sql"]
+    kind: Literal["memory", "doc", "help", "code", "sql", "live"]
     # The citation as the answer wrote it.
     text: str
     # True when the answer's own tool calls read the memory key or ran the statement, or
     # the document or this build's documentation page holds the section, or a code
-    # result returned the cited path and line span.
+    # result returned the cited path and line span, or one live call of the answer
+    # answered (`ok` or `partial`) under the cited receipt digest.
     verified: bool = False
     # Why it is not verified ('' when it is).
     reason: str = ""
-    # The memory key, document source, documentation page or code path it names ('' for
-    # sql).
+    # The memory key, document source, documentation page or code path it names, the
+    # operation of a verified live citation ('' for sql).
     ref: Annotated[str, CONTENT] = ""
     # For a verified help citation, the section's anchor on its rendered page; '' for the
     # whole page and for every other kind.
@@ -274,13 +283,20 @@ class AssistantCitation(BaseModel):
         default="", description="How far readers may rely on the item's source, as graded."
     )
     complete: bool = Field(
-        default=False, description="True when the read covered the cited item completely."
+        default=False,
+        description=(
+            "True when the read covered the cited item completely; for live, when the call "
+            "answered ok with every row, not truncated."
+        ),
     )
     origin: Annotated[dict[str, Any] | None, CONTENT] = Field(
         default=None, description="Where the cited passage sits in its item (its locator)."
     )
     namespace: str = Field(default="", description="The namespace the read found the item in.")
-    source: str = Field(default="", description="The name of the source that wrote the item.")
+    source: str = Field(
+        default="",
+        description="The name of the source that wrote the item, or the live source a call ran on.",
+    )
     source_kind: str = Field(default="", description="The kind of that source, such as wiki.")
     tags: Annotated[list[str], CONTENT] = Field(
         default_factory=list,
@@ -308,6 +324,27 @@ class AssistantCitation(BaseModel):
             "For sql: the document sets an insights.query statement read, in name order; "
             "empty for a knowledge.query read."
         ),
+    )
+    # Live citations only ('' or null otherwise), from the call the citation verified
+    # against: what the rows answered, never the rows.
+    operation: str = Field(
+        default="",
+        description="For live: the operation, as <namespace>/<live source>/<operation>.",
+    )
+    operation_title: str = Field(
+        default="",
+        description=(
+            "For live: the operation's title, when the answer offered the operation; '' otherwise."
+        ),
+    )
+    parameter_digest: str = Field(
+        default="", description="For live: the digest of the operation and its bound parameters."
+    )
+    fetched_at: datetime | None = Field(
+        default=None, description="For live: when the live source read the rows."
+    )
+    row_count: int | None = Field(
+        default=None, ge=0, description="For live: how many rows the call's reply carried."
     )
 
 
@@ -355,8 +392,9 @@ class AssistantCompletion(BaseModel):
     tool_calls: int = Field(
         ge=0,
         description=(
-            "The tool calls its tool budget counted: host context and calls refused as the "
-            "model can correct; not repeats or calls refused after the wrap-up."
+            "The tool calls its tool budget counted: host context, each call of a live "
+            "request and calls refused as the model can correct; not repeats or calls "
+            "refused after the wrap-up."
         ),
     )
     run_id: str = Field(description="The answer's id: its tool calls' run_id on the ledger.")
@@ -473,3 +511,5 @@ class AssistantAskOutput(AudienceEcho):
     # The requested namespaces left out: unknown, unreadable, outside the audience or not
     # delegable, counted together and never named.
     namespaces_unread_count: int | None = Field(default=None, ge=0)
+    # The `live` option this answer applied; null when the request left it unset.
+    live: bool | None = None

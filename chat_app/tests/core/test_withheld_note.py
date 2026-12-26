@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 from fake_loom import FakeLoom
 from loom_chat_app.adapters.base import Target
-from loom_chat_app.adapters.testing import MemoryPlatform
+from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.store.base import Store
 
@@ -22,7 +22,8 @@ from core.turns import both_passes, in_channel, mention, placed, put, turn
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
 THREAD = Target("channel-1", "m1")
-DM = Target.dm("member-1")
+# The asker's direct conversation, as the progress message posted there first recorded it.
+DM = Target(dm_conversation("member-1"), "")
 SKIPPED = {"leg": "live:payroll", "state": "skipped", "reason": "audience"}
 # A source fed by a namespace the audience cut, searched only in part.
 PARTIAL = {"leg": "knowledge", "state": "partial", "reason": "audience", "hits": 3}

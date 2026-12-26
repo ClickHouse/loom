@@ -20,7 +20,7 @@ import itertools
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any, TypeGuard
 
@@ -70,6 +70,7 @@ from server.auth.jwt import AuthInfo, mint_token, new_jti
 from server.auth.session_protection import protected_for
 from server.core import request_tail, request_work, shielded, tenant_slots
 from server.core.ch import set_query_tag
+from server.core.datetimes import utc_now
 from server.core.diagnostics import private_work
 from server.core.errors import (
     AssistantSelfCallError,
@@ -89,6 +90,8 @@ from server.core.read_envelope import Coverage
 from server.identity.domain.read_scope import token_read_narrowed
 from server.knowledge.app import source_access
 from server.knowledge.app.readable import readable_subset
+from server.live.app import registrations
+from server.live.domain.model import Operation
 from server.llm.customer import ModelCallsDisabled, switched_off
 from server.memory.app import run_reads
 from server.observability import metrics
@@ -154,6 +157,10 @@ class Ticket:
     reader_digest: str = field(kw_only=True)
     # The request's reach, its audience included; None outside a bound request.
     answer_reach: reach.Reach | None = field(default=None, kw_only=True)
+    # The approved operations the answer offers, by address (`_live_operations`): none
+    # under `live: false`. The answer offers `live.query` when it has any, and its live
+    # citations take their titles.
+    live_operations: Mapping[str, Operation] = field(default_factory=dict, kw_only=True)
 
     @property
     def members(self) -> tuple[str, ...]:
@@ -221,11 +228,14 @@ class Answer:
     # The audience it was read for, as sent once stripped and lower-cased
     # (`Audience.echo`); None for the caller alone.
     audience: str | None = None
+    # The `live` option it applied, as the request sent it; None when it sent none.
+    live: bool | None = None
 
 
 def read_echo(answer: Answer) -> dict[str, Any]:
     """What a chat answer echoes of what it read: its set, home first, and how many named
-    namespaces it left out; the audience (`Answer.audience`), only when one was sent."""
+    namespaces it left out; the audience (`Answer.audience`) and the `live` option, each
+    only when one was sent."""
     answer_set = answer.answer_set
     echo: dict[str, Any] = {
         "namespaces_read": list(answer_set.namespaces),
@@ -233,6 +243,8 @@ def read_echo(answer: Answer) -> dict[str, Any]:
     }
     if answer.audience is not None:
         echo["audience"] = answer.audience
+    if answer.live is not None:
+        echo["live"] = answer.live
     return echo
 
 
@@ -608,12 +620,14 @@ async def open_answer(
     turn_key: str | None = None,
     declared: Sequence[str] | None = None,
     answer_reach: reach.Reach | None = None,
+    live: bool | None = None,
 ) -> Ticket:
     """After `authorize` and the caller's rate-limit buckets: the claim of the request's
     `turn_key` (`turn_keys.claim`), the audience's fleet gate, the answer set over
     `declared` under the request's bound reach `answer_reach`, the org's vector-scan
     admission, the cost refusals, the answer's slot, its token and its asker line, run
-    before anything streams, so a refused request is an HTTP error and pays for no line.
+    before anything streams, so a refused request is an HTTP error and pays for no line;
+    then the live operations it offers (`_live_operations`, none under `live: false`).
     A duplicate is refused first, before anything is spent. The stream gives the slot
     back (a keyed whole answer's response, once its turn key ended); so does
     `Ticket.release` on a refusal after this, and `Ticket.end_turn` releases the key."""
@@ -631,6 +645,7 @@ async def open_answer(
             turn=turn,
             declared=declared,
             answer_reach=answer_reach,
+            live=live,
         )
     except BaseException:
         await turn_keys.settle(turn, completed=False, run_id=run_id)
@@ -647,6 +662,7 @@ async def _admitted(
     turn: turn_keys.TurnClaim,
     declared: Sequence[str] | None,
     answer_reach: reach.Reach | None,
+    live: bool | None,
 ) -> Ticket:
     """`open_answer` once its turn key is claimed."""
     answer_set_app.admit_audience(answer_reach)
@@ -676,6 +692,7 @@ async def _admitted(
                 answer_reach=answer_reach,
             )
             asker = await asker_line(auth, org, namespace)
+            operations = {} if live is False else await _live_operations(org, answer_set.namespaces)
         except BaseException:
             _give_back(org, namespace, slot)
             raise
@@ -699,7 +716,43 @@ async def _admitted(
         turn=turn,
         reader_digest=principal_of(auth),
         answer_reach=answer_reach,
+        live_operations=operations,
     )
+
+
+async def _live_operations(org: str, namespaces: Sequence[str]) -> dict[str, Operation]:
+    """The approved operations an answer over `namespaces` offers, by address
+    (<namespace>/<live source>/<operation>): of each live source that serves now
+    (`serving_state`), those every reader of its namespace may run (an empty audience),
+    so none is one the answer's token may not run. They come in the set's order, the home
+    namespace first, so the operations `live.query`'s description lists before its bound
+    are the home namespace's; then by source name and in operation order. Read from the
+    cached registrations, then every serving one's operations in one statement. A failed
+    read offers none: the answer goes on without them."""
+    set_query_tag("assistant.live.offer")
+    place = {namespace: i for i, namespace in enumerate(namespaces)}
+    try:
+        now = utc_now()
+        serving = sorted(
+            (
+                row
+                for row in await registrations.rows(org, namespaces)
+                if not row.deleted
+                and row.active_spec
+                and registrations.serving_state(row, now)[0] == "ready"
+            ),
+            key=lambda row: (place[row.namespace], row.source_name),
+        )
+        approved = await registrations.active_operations(org, serving)
+    except Exception as e:  # noqa: BLE001 — an unread live source never refuses an answer
+        log.warning("reading the answer set's live operations failed: %s", e)
+        return {}
+    return {
+        f"{row.namespace}/{row.source_name}/{op.id}": op
+        for row in serving
+        for op in approved.get((row.namespace, row.source_name), ())
+        if not op.audience
+    }
 
 
 async def _mirror_admission(org: str, namespaces: Sequence[str]) -> bool:
@@ -777,7 +830,7 @@ async def stream(
     """Provisional native output, then checked citations, the completion and the terminal
     marker; a refusal in the checks ends the stream with its error instead, and no
     completion. `options` are the request's (`AskOptions`)."""
-    answer.mirrored = ticket.mirrored
+    answer.mirrored, answer.live = ticket.mirrored, options.live
     answer.audience = ticket.answer_reach.audience.echo() if ticket.answer_reach else None
     if ticket.mirrored:
         yield b'data: {"mirrored":true}\n\n'
@@ -835,6 +888,7 @@ async def _stream(
         options=options,
         members=ticket.members,
         narrowed=_narrowed(ticket.answer_reach),
+        live_operations=ticket.live_operations,
     )
     progress = _Progress(ticket, answer)
     try:
@@ -986,7 +1040,9 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     text = "".join(answer.text)
     receipts = answer.state.receipts if answer.state else []
     spans = answer.state.spans if answer.state else []
-    answer.citations = evidence.verify(text, receipts, spans, run_id=answer.run_id)
+    answer.citations = evidence.verify(
+        text, receipts, spans, run_id=answer.run_id, live_operations=ticket.live_operations
+    )
     await citation_rows.fill(ticket.org, ticket.members, answer.citations)
     answer.unknown_names = await citations.unknown_names(text, receipts)
     answer.support = evidence.support(
@@ -999,7 +1055,7 @@ async def _checked(ticket: Ticket, answer: Answer) -> bytes:
     return _event(
         "loom.citations",
         answer.run_id,
-        citations=[c.model_dump() for c in answer.citations],
+        citations=[c.model_dump(mode="json") for c in answer.citations],
         support=answer.support,
         unknown_names=answer.unknown_names,
         searched=answer.searched,
@@ -1073,6 +1129,7 @@ async def ask(
         turn_key=options.turn_key,
         declared=options.namespaces,
         answer_reach=answer_reach,
+        live=options.live,
     )
     answer = Answer(ticket.answer_set, mirrored=ticket.mirrored, request_id=request_id)
     with request_tail.publication_group() as publication:

@@ -15,7 +15,7 @@ import pytest
 from conftest import Backend
 from fake_loom import FakeLoom
 from loom_chat_app.adapters.base import ConversationInfo, PlatformError, Target
-from loom_chat_app.adapters.testing import MemoryPlatform
+from loom_chat_app.adapters.testing import MemoryPlatform, dm_conversation
 from loom_chat_app.lifecycle import Runner
 from loom_chat_app.renderer import ir
 from loom_chat_app.store.base import Store
@@ -25,7 +25,8 @@ from core.turns import QUESTION, TTL, both_passes, in_channel, mention, put, tur
 pytestmark = pytest.mark.parametrize("backend", ["embedded"], indirect=True)
 
 THREAD = Target("channel-1", "m1")
-DM = Target.dm("member-1")
+# The asker's direct conversation, as the progress message posted there first recorded it.
+DM = Target(dm_conversation("member-1"), "")
 MISCONFIGURED: dict[str, Any] = {
     "code": "AUTH_INSUFFICIENT",
     "message": "the caller cannot read the namespace",
@@ -85,12 +86,13 @@ async def test_a_lost_lease_before_the_answer_posts_nothing_anywhere(
     admitting = await store.pick_stored(runner.holder, TTL)
     assert admitting is not None
     await runner.run_turn(admitting)
+    admitted = list(platform.posts)  # the progress message, in the direct conversation
     answering = await store.pick(runner.holder, TTL)
     assert answering is not None
     await backend.lapse_leases()
     assert await store.fence(tid, "replica-b", TTL)  # another replica now holds it
     await runner.run_turn(answering)
-    assert platform.posts == []
+    assert [p.posted for p in platform.posts] == [p.posted for p in admitted]
     assert (await turn(store, tid)).lease_holder == "replica-b"
 
 

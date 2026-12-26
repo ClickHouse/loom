@@ -37,8 +37,8 @@ _ENTRY_LABEL_FIELDS: dict[str, str] = {
 
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server a release behind answers over the home namespace alone, names `namespaces`
-    # in `ignored_args` and answers no `namespaces_read`.
-    "assistant.ask": {"namespaces": "namespaces_read"},
+    # and `live` in `ignored_args`, and answers neither `namespaces_read` nor `live`.
+    "assistant.ask": {"live": "live", "namespaces": "namespaces_read"},
     # A server a release behind answers every row of the namespace, unfiltered, as though
     # each were about the document or the term, and with `mirror_purges` the namespace's
     # rows alone, as though its mirrors held no purge; it names the fields in

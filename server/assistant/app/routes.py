@@ -480,6 +480,7 @@ async def _opened(
             turn_key=options.turn_key,
             declared=options.namespaces,
             answer_reach=answer_reach,
+            live=options.live,
         )
 
 
@@ -651,7 +652,7 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
                     "finish_reason": "stop",
                 }
             ],
-            "citations": [c.model_dump() for c in answer.citations],
+            "citations": [c.model_dump(mode="json") for c in answer.citations],
             "support": answer.support,
             "unknown_names": answer.unknown_names,
             **runtime.read_echo(answer),
