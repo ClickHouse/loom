@@ -2226,8 +2226,9 @@ class OverloadedError(LoomServerError):
     a `namespace.restore` whose snapshot's grants list one before every live replica
     serves field classes, a `grants.create` to `public` (its dry run too) while a live
     replica does not read public grants, a live source's add, rotate or remove while a
-    live replica lacks the live source tables, a person erasure (`erasure.request`, scope
-    `speaker`) whose preview record holds a derived document, memory or shadow row, and a
+    live replica lacks the live source tables, a `decision.record` that sends `owner`,
+    `due` or `evidence`, a person erasure (`erasure.request`, scope `speaker`) whose
+    preview record holds a derived document, memory or shadow row, and a
     group consent (`delegation.admin_consent.set`) or a member's opt-out of one
     (`delegation.revoke`); a live source's add, rotate or remove while another change of
     the namespace's live sources holds their claim (`retry_after_s` 1; nothing was

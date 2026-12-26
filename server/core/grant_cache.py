@@ -919,7 +919,8 @@ def _pg_read_sql() -> str:
     held spellings list, joined by commas. `released_aliases <> '{}'` is the predicate of
     the index that holds the released spellings' keys; `$4` is the public principal, whose
     tied row ranks 0 for any other subject. The helpers are imported here: their modules
-    import this one."""
+    import this one. Each person index that holds `org` is probed with the org and one
+    spelling (`pg_grants.person_grants`, docs/architecture/storage-layout.md)."""
     from server.core import pg_grants
     from server.core.pg_registry import equals, folded, index_key, index_keys
 
@@ -929,16 +930,33 @@ def _pg_read_sql() -> str:
     as_contact = folded("replace(n.contact_email, U&'\\212A', 'k')")
 
     held = f"{LIVE_GRANT} AND lower(subject) = ANY(t.held) AND (lower(subject) <> $4 OR $2 = $4)"
-    return f"""WITH ties AS (
-    SELECT {owner} AS owner, {contact} AS contact, n.released_aliases,
-        n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,
-        n.active AND {pg_grants.VERIFIED_EMAIL} AS holds
-    FROM loom.namespaces AS n
-    WHERE $3 AND n.org = $1
-        AND ((n.contact_email <> '' AND ({equals(owner, "$2")} OR {equals(contact, "$2")}))
-            OR (n.released_aliases <> '{{}}'
-                AND {index_keys("n.released_aliases")} @> ARRAY[{index_key("$2::text")}]
-                AND n.released_aliases @> ARRAY[$2::text]))
+    grants = pg_grants.person_grants(
+        "namespace, subject, role, status, revoked_at, expires_at, field_classes",
+        spellings="t.held || t.capping",
+    )
+    # `ties`' columns, computed in each part: over the parts' union, the planner may check
+    # `holds` by reading every link once rather than each row's link by its key. The parts
+    # hold no row twice, so none is checked twice.
+    tie = (
+        f"{owner} AS owner, {contact} AS contact, n.released_aliases,"
+        f" n.contact_email <> '' AND $2 IN ({owner}, {contact}) AS own,"
+        f" n.active AND {pg_grants.VERIFIED_EMAIL} AS holds"
+    )
+    return f"""WITH released AS MATERIALIZED (
+    SELECT n.org, {tie} FROM loom.namespaces AS n
+    WHERE $3 AND n.released_aliases <> '{{}}'
+        AND {index_keys("n.released_aliases")} @> ARRAY[{index_key("$2::text")}]
+        AND n.released_aliases @> ARRAY[$2::text]
+), ties AS (
+    SELECT {tie} FROM loom.namespaces AS n
+    WHERE $3 AND n.org = $1 AND n.contact_email <> '' AND {equals(owner, "$2")}
+    UNION ALL
+    SELECT {tie} FROM loom.namespaces AS n
+    WHERE $3 AND n.org = $1 AND n.contact_email <> '' AND {equals(contact, "$2")}
+        AND {owner} <> $2
+    UNION ALL
+    SELECT owner, contact, released_aliases, own, holds FROM released
+    WHERE org = $1 AND NOT own
 ), proved AS (
     SELECT a.person, a.address FROM loom.person_aliases AS a
     WHERE a.org = $1 AND a.state = 'verified'
@@ -978,8 +996,7 @@ FROM tied AS t, LATERAL (
             coalesce(string_agg(array_to_string(field_classes, ','), ',')
                 FILTER (WHERE {held} AND cardinality(field_classes) > 0), '') AS classes,
             min(expires_at) FILTER (WHERE {held}) AS ends
-        FROM loom.namespace_grants
-        WHERE org = $1 AND lower(subject) = ANY(t.held || t.capping)
+        FROM {grants} AS x
         GROUP BY namespace
     ) AS r
 ) AS g"""

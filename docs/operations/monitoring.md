@@ -209,8 +209,8 @@ otherwise ([required receipts](../architecture/read-receipts.md#required-receipt
 `chunk_vectors_in_copy.sql`, from which every document chunk's vector but an access
 mirror's and a derived shadow's is stored in its coded copy alone. Before that
 migration it counts the namespaces holding document vectors of the serving model whose
-copy is ready, `N of M namespaces ready`: `WARN` while any is not, since the migration
-refuses until every one is, and `PASS` once every one is
+copy is ready, `N of M namespaces ready`, `PASS` either way: the migration's runner
+copies what the others lack before it applies the migration
 ([document vectors stored in the coded copy](upgrades.md#document-vectors-stored-in-the-coded-copy)).
 `last_restore` reads the last restore `loom reconcile --apply` recorded for each store:
 `WARN` while one missed its recovery target and no governance backup completed after it,

@@ -399,7 +399,7 @@ export function Sidebar() {
   const wholeNamespace = !readScope;
 
   // How many of the viewer's runs need them, across the namespaces they read.
-  useRunsBadge();
+  useRunsBadge(wholeNamespace && whoami ? identity : null, myNamespaces);
   const runsNeedYou = useStore((s) => s.runsNeedYou);
   const rail = railGroups(review, badges, runsNeedYou);
   const policiesOn = useStore((s) => s.policiesOn);
@@ -444,7 +444,7 @@ export function Sidebar() {
     if (!identity || !pollsBadges) return;
     let cancelled = false;
     const fetch_ = async () => {
-      const tasks: Promise<void>[] = [];
+      const tasks: Promise<unknown>[] = [];
       const next: AdminBadges = { overCap: false, newAgents: 0 };
       // What the badges show now, which a count not read on this tick keeps.
       const before = useStore.getState().adminBadges;
@@ -462,12 +462,9 @@ export function Sidebar() {
       const fifth = fresh || onFifth;
       if (memoryHere && wholeNamespace && settlesAny && fifth) {
         tasks.push(
-          readReviewCounts(identity).then(
-            () => {
-              counted = true;
-            },
-            () => {},
-          ),
+          readReviewCounts(identity).then(() => {
+            counted = true;
+          }),
         );
       }
       // The labelled outputs waiting for the caller's review, for a caller whose whoami says
@@ -488,13 +485,9 @@ export function Sidebar() {
       const drawer = roleHere === "admin" && memoryHere;
       if (drawer && canCall("cost.budget_status", roleHere, whoami)) {
         tasks.push(
-          sharedBudgetStatus(identity)
-            .then((s) => {
-              next.overCap = !!s.over_cap;
-            })
-            .catch(() => {
-              /* hide */
-            }),
+          sharedBudgetStatus(identity).then((s) => {
+            next.overCap = !!s.over_cap;
+          }),
         );
       }
       // The deployment's policy mode, which lists Policies in the drawer, read apart from
@@ -518,13 +511,9 @@ export function Sidebar() {
       if (drawer && wholeNamespace && canCall("agents.connected", roleHere, whoami) && onFifth) {
         tasks.push(
           // namespace in the body: a scoped token is refused without one
-          countNewAgents(identity)
-            .then((count) => {
-              next.newAgents = count;
-            })
-            .catch(() => {
-              /* hide */
-            }),
+          countNewAgents(identity).then((count) => {
+            next.newAgents = count;
+          }),
         );
       } else {
         next.newAgents = before?.newAgents ?? 0;
@@ -532,12 +521,7 @@ export function Sidebar() {
       // Whether the namespace holds a watched edge (`knownUpstreamEdges`), which spares the
       // counts of what rests on a memory where it holds none, on the agents badge's ticks.
       if (memoryHere && wholeNamespace && canCall("memory.health", roleHere, whoami) && onFifth) {
-        tasks.push(
-          sharedUpstreamProbe(identity).then(
-            () => {},
-            () => {},
-          ),
-        );
+        tasks.push(sharedUpstreamProbe(identity));
       }
       agentsTick.current += 1;
       // One answer once every read settles: a failed read hides its badge.
