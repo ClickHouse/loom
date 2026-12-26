@@ -133,6 +133,19 @@ event-stream client needs a plain URL rather than a JSON body.
 
 See [Task inbox](../features/tasks-and-decisions.md) for the watch stream.
 
+`POST /v1/assistant/chat/completions` is a [stable route](./operations.md#stable-contracts)
+at contract 1. Its contract pins the body keys it reads (`messages`, `stream` and the
+`loom` options), the whole answer, and the `{"mirrored": true}` head frame and the
+`loom.step`, `loom.text_done`, `loom.chart`, `loom.citations` and `loom.done` events of a
+streamed one.
+Only `user` and `assistant` messages are read: any other role (`system`, `developer`,
+`tool`) is accepted and its message dropped. A message's `content` is text or a list of
+parts, whose `text` parts are read. Any other key of a chat-completions body is accepted
+and not read, and the traffic-class hint (`traffic_class`, `tags`, `consumer`) is read as
+on every op, outside the contract. `mirrored`, `audience`, `live` and `ignored_args` are
+sent only when set. A client skips a `loom.*` event it does not know, so a new event is
+an additive change ([assistant surfaces](../architecture/assistant.md#surfaces)).
+
 `GET /v1/knowledge.download` and `POST /v1/knowledge.upload` answer
 `403 AUTH_INSUFFICIENT` for a `namespace` longer than 128 characters or an `org` longer
 than 2,048 UTF-8 bytes, with a message that gives the size sent and the bound.
@@ -570,7 +583,9 @@ the key instead of dropping it silently (`server/transport/arg_check.py`):
   refuses a near-miss key with `422 UNKNOWN_ARGUMENT` and writes nothing: the
   write it would have made is not the one asked for. Its message writes the key
   as the `did you mean` clause above does, and `ignored_args` and `did_you_mean`
-  hold the key as sent.
+  hold the key as sent. A key the op declares it accepts and never reads, such
+  as a removed field (`memory.set` and `memory.pin` take `await_verdict`), is
+  served instead, named in `ignored_args` and guessed at no field.
 - `memory.update` and `memory.update_by_id` refuse `pinned` with
   `422 UNKNOWN_ARGUMENT`. No other changes in the request take effect.
   To pin a fact, read it first. `memory.pin` writes a full version. Send the row

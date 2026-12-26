@@ -399,8 +399,8 @@ def test_a_mismatched_header_is_refused_whole_and_recorded(repo: _Repo) -> None:
     refused = _refused("INDEXER_MISMATCH", header=theirs)
     assert refused.message == (
         "index shipment refused: the indexer's format_version is 1 and this deployment's "
-        "is 2; ship from an indexer whose format version this deployment reads and whose "
-        "entry matches this one (code.paths_status shows this entry's shape)"
+        f"is {fmt.FORMAT_VERSION}; ship from an indexer whose format version this deployment "
+        "reads and whose entry matches this one (code.paths_status shows this entry's shape)"
     )
     assert not repo.stored()
     # the one refusal that writes a row: the entry's ingest tier says why the index stopped
@@ -832,7 +832,7 @@ def test_status_with_no_batch_id_shows_the_entry_and_its_newest_batch(repo: _Rep
     assert out.extractor_stamp == "" and out.settings == {}
     assert (out.stage_stamps, out.language_stamps) == ({}, {})
 
-    repo.state[(ORG, NS, "extractor_stamp")] = ("e" * 16, "")
+    repo.state[(ORG, NS, "extractor_stamp")] = ("e" * 16, json.dumps({"shipment": True}))
     shipped = {**fmt.row_settings(), "code_chunk_max_chars": "7"}
     recorded = json.dumps(shipped, sort_keys=True, separators=(",", ":"))
     repo.state[(ORG, NS, "index_shipment_settings")] = (recorded, "")
@@ -851,7 +851,7 @@ def test_status_with_no_batch_id_shows_the_entry_and_its_newest_batch(repo: _Rep
         2,
     )
     assert out.extractor_stamp == "e" * 16 and out.settings == shipped
-    # no complete snapshot recorded maps, so no delta applies and no stage row is listed
+    # the maps the snapshot recorded are listed (none here), never the stage rows
     assert (out.stage_stamps, out.language_stamps) == ({}, {})
     assert _status(batch_id=first).batch_id == first
 
@@ -901,6 +901,7 @@ def test_status_returns_stamp_maps_only_while_a_delta_at_them_applies(repo: _Rep
     asyncio.run(paths_apply._record_stamps(run, {}))
     out = _status(batch_id="")
     assert (out.stage_stamps, out.language_stamps) == ({"chunk": "o" * 16}, {})
+    assert out.settings == fmt.row_settings()
     assert refusal(delta_at(out)) == ""
 
     current, stages, families = extractor_stamp(), stage_stamps(), language_stamps()
@@ -909,11 +910,11 @@ def test_status_returns_stamp_maps_only_while_a_delta_at_them_applies(repo: _Rep
     asyncio.run(healed)
     out = _status(batch_id="")
     assert out.extractor_stamp == current
-    assert (out.stage_stamps, out.language_stamps) == ({}, {})
+    assert (out.stage_stamps, out.language_stamps, out.settings) == ({}, {}, {})
     assert refusal(delta_at(out))
-    # an indexer at this build's stamps, which the healed rows are at, is refused too: the
-    # recorded maps are not at them
-    assert refusal(kit.header(cfg, base_sha=kit.BASE, settings=out.settings))
+    # an indexer at this build's stamps and settings, which the healed rows are at, is
+    # refused too: the recorded maps are not at them
+    assert refusal(kit.header(cfg, base_sha=kit.BASE))
 
 
 def test_the_stored_rows_carry_the_calls_org_and_namespace(repo: _Repo) -> None:

@@ -1983,3 +1983,37 @@ def test_a_closed_sql_surface_is_a_warning_that_names_its_cause_where_shown(
         f"The SQL surface's views admit no row: {cause}",
     )
     assert shown.fix.startswith("Act on the cause above, then run `loom migrate`")
+
+
+def test_an_unready_answer_judge_is_a_warning_naming_what_clears_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every reason the judge gives is a warning in words with a fix; the calibration
+    fixes lead with the docs section that says how to calibrate, which exists."""
+    from pathlib import Path
+
+    from server.assistant.app import answer_judge
+    from server.observability import problems as problems_mod
+
+    s = _settings(monkeypatch)
+    assert "answer_judge_unready" not in _codes(collect_problems(s, HealthState(env={})))
+    assert set(problems_mod._JUDGE_WHY) == set(problems_mod._JUDGE_FIX) == set(answer_judge.UNREADY)
+    found = _by_code(
+        collect_problems(s, HealthState(env={}, answer_judge_unready="no_calibration")),
+        "answer_judge_unready",
+    )
+    assert (found.severity, found.source) == ("warn", "runtime")
+    assert (
+        found.message == "The online answer judge judges nothing: it has no calibration snapshot."
+    )
+    assert "--mode online-judge" in found.fix and "answer_judge_calibration" in found.fix
+    no_key = problems_mod._JUDGE_FIX["no_key"]
+    assert "API key" in no_key and "answer_judge_model" in no_key
+    doc = (Path(__file__).resolve().parents[2] / "docs/architecture/assistant.md").read_text()
+    headings = set(re.findall(r"^#+ (.+)$", doc, re.MULTILINE))
+    assert {"Online answer judge", "Calibrate the judge"} <= headings
+    for reason in ("no_calibration", "calibration_mismatch", "calibration_failing"):
+        fix = problems_mod._JUDGE_FIX[reason]
+        assert fix.startswith("Follow docs/architecture/assistant.md#calibrate-the-judge")
+    for fix in problems_mod._JUDGE_FIX.values():
+        assert fix[0].isupper() and fix.endswith("."), fix

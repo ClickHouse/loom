@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Mapping
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import ClassVar, Final, Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from loom_chat_app.renderer import ir
 from loom_chat_app.renderer.split import Limits
@@ -24,6 +26,11 @@ ConversationKind = Literal["direct", "group_direct", "public", "private"]
 SessionState = Literal["processing", "idle"]
 # The most messages `Adapter.thread` reads of one thread, its oldest first.
 THREAD_MAX: Final = 2000
+# The events that start no turn and are never stored: a person opened the app's Home, or
+# started a new conversation with the app in the platform's agent view.
+HOME_EVENTS: Final = frozenset({"home_opened", "conversation_started"})
+# The most suggested prompts a conversation shows.
+PROMPTS_MAX: Final = 4
 
 
 @dataclass(frozen=True)
@@ -86,9 +93,34 @@ class FoundPost:
     seq: str = ""  # "k/n" on a part of an answer posted as several messages
 
 
+class Prompt(BaseModel):
+    """A suggested prompt of a new conversation: the title its button shows, and the
+    message a click sends. The config's `ui.suggested_prompts` holds these."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    title: str = Field(min_length=1, max_length=40)
+    message: str = Field(min_length=1, max_length=300)
+
+
 @dataclass(frozen=True)
 class PlatformEvent:
-    kind: Literal["mention", "direct", "follow_up", "edit", "deleted", "action", "stop", "other"]
+    # A person opening the app's Home (kind "home_opened") is `requester`, with no
+    # conversation; a new conversation in the agent view ("conversation_started") names
+    # its conversation, its thread in `thread_key`, and who started it in `requester`.
+    kind: Literal[
+        "mention",
+        "direct",
+        "follow_up",
+        "edit",
+        "deleted",
+        "action",
+        "stop",
+        "dialog_submit",
+        "home_opened",
+        "conversation_started",
+        "other",
+    ]
     platform: str
     workspace: str
     conversation: str
@@ -109,6 +141,13 @@ class PlatformEvent:
     # button is on. A platform stop (kind "stop") names its thread in `thread_key`.
     action: str = ""
     value: str = ""
+    # What a click hands `Adapter.open_dialog` to open a dialog for the clicker, briefly.
+    trigger: str = ""
+    # A dialog sent (kind "dialog_submit"): its entry in `action`, what its fields hold
+    # by name, a field left empty left out, and the `private` its dialog carried.
+    # `requester` is who sent it.
+    values: Mapping[str, str] = field(default_factory=dict)
+    private: str = ""
     # An edit (kind "edit"), which an adapter delivers only from a direct conversation
     # with the app: whether it added a mention of the app the message lacked. `key` and
     # `posted_at` are the edited message's own.
@@ -276,7 +315,20 @@ class Adapter(Protocol):
         """Show an inventory payload in place of a post's, keeping its metadata."""
 
     async def delete(self, posted: Posted) -> None:
-        """Delete a post of the app."""
+        """Delete a post of the app, or a file it uploaded (`kind` "file")."""
+
+    async def upload(self, png: bytes, *, title: str, alt: str) -> Posted:
+        """Upload a PNG image the app drew, shared with no conversation, so it posts no
+        message of its own: an `ir.Image` names it by the key `Posted` holds, with
+        `conversation` "" and `kind` "file"."""
+
+    async def open_dialog(self, trigger: str, dialog: ir.Dialog) -> None:
+        """Open an inventory dialog for the person whose click handed over `trigger`;
+        sending it comes back as a `dialog_submit` event."""
+
+    async def is_workspace_admin(self, user_id: str) -> bool:
+        """Whether the user administers or owns the workspace, read afresh at each call;
+        `PlatformError` when the lookup fails."""
 
     async def mark(self, ref: MessageRef, mark: str) -> None:
         """Mark the message with the platform mark `mark`, such as a reaction; a mark
@@ -299,3 +351,10 @@ class Adapter(Protocol):
         whose metadata names this turn and the part "answer", in posting order; [] when
         there are none, and for a `Target.dm`, whose conversation nothing names. A
         progress message, a note or a pointer never counts."""
+
+    async def publish_home(self, user_id: str, view: ir.Rendered) -> None:
+        """Show an inventory payload of place `home` as the person's Home of the app. A
+        view is no message: it carries no metadata, and replaces the Home shown before."""
+
+    async def set_prompts(self, ref: ThreadRef, prompts: Sequence[Prompt]) -> None:
+        """Offer `prompts`, at most `PROMPTS_MAX`, in the new conversation's thread."""

@@ -1431,6 +1431,20 @@ describe("derived rows", () => {
     expect(more).toContain("Up to 4 derived records built from this person's items are erased with every version.");
   });
 
+  it("bounds the derived records an erasure removes when it leaves a mirror line", () => {
+    const code = "acl-0123456789abcdef0123abcd";
+    const preview = derived();
+    preview.namespaces[0].mirrors = [{ code, sources: ["Team Drive"], count: null }];
+    const choices = { keepTitles: [], includeNamingDecisions: false, retitleLater: false, leaveMirrors: [] };
+    expect(confirmSummary(preview, choices)).toContain(
+      "1 derived record built from this person's items is erased with every version.",
+    );
+    // A row resting on the copies behind the line left is kept, and no row names its line.
+    expect(confirmSummary(preview, { ...choices, leaveMirrors: [code] })).toContain(
+      "Up to 1 derived record built from this person's items is erased with every version.",
+    );
+  });
+
   const OUTSIDE = "An org-wide admin's confirmation erases these.";
 
   function leftOutside(): SpeakerPreview {
@@ -1966,10 +1980,9 @@ describe("rows found by search", () => {
     expect(JSON.parse(body.scope_value).added_left_out).toEqual(["wiki/notes/a.md"]);
   });
 
-  // Fails when a row the preview's selection covers offers a leave-out, which would leave
-  // nothing out, or a carried one on it, listed or past the rows listed, is counted as a
-  // row left out.
-  it("offers no leave-out on a covered row and counts none", async () => {
+  // Fails when a covered row offers a leave-out, when one carried onto a listed covered
+  // row is counted, or when one of a row not listed yet is not.
+  it("offers no leave-out on a covered row and counts every other one", async () => {
     const covered = added({
       key: "notes/b.md",
       label: "covered_by_selection",
@@ -1990,7 +2003,7 @@ describe("rows found by search", () => {
     expect(screen.getByText(COVERED_LINE)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(
-      screen.getByText("3 rows added from the identifier search are changed as each label says, less 1 row left out."),
+      screen.getByText("3 rows added from the identifier search are changed as each label says, less 2 rows left out."),
     ).toBeInTheDocument();
   });
 

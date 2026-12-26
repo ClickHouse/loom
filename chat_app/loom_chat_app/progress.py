@@ -383,10 +383,12 @@ class Progress:
             except PlatformError as e:
                 logs.warning("status_failed", turn_id=turn.turn_id, error=e.code)
 
-    def end(self, turn_id: str) -> None:
-        """Forget what this process holds of the turn, at the end of a pass: its run, and
-        its signals, a label not yet sent being dropped; the record in the store stays."""
-        self.runs.pop(turn_id, None)
+    def end(self, turn_id: str, *, keep_run: bool = False) -> None:
+        """Forget what this process holds of the turn, at the end of a pass: its run,
+        unless `keep_run`, and its signals, a label not yet sent being dropped; the record
+        in the store stays."""
+        if not keep_run:
+            self.runs.pop(turn_id, None)
         self._status.pop(turn_id, None)
         shown = self._shown.pop(turn_id, None)
         if shown is not None and shown.sender is not None:
@@ -397,12 +399,14 @@ class Progress:
         found = await self._store.turn(turn_id)
         return _opened(found) if found is not None else {}
 
-    async def settle(self, turn: Turn, end: EndMark) -> bool:
+    async def settle(self, turn: Turn, end: EndMark, *, keep_run: bool = False) -> bool:
         """Clear the signals of the turn the pass ended, forgetting what this process holds
         of it; True when nothing stays open. The open signals are read from the store,
         since the pass holds the turn as read before it placed them, and a refused clear
-        is tried `SETTLE_INLINE_RETRIES` more times."""
-        self.end(turn.turn_id)
+        is tried `SETTLE_INLINE_RETRIES` more times. A pass that clears them once its
+        answer shows, before the posts that follow it, keeps its run (`keep_run`), so a
+        Stop until the pass ends still finds the answer posting."""
+        self.end(turn.turn_id, keep_run=keep_run)
         opened = await self._open(turn.turn_id)
         return await self._settle(turn, end, opened, retries=SETTLE_INLINE_RETRIES)
 

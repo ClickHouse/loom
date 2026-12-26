@@ -57,6 +57,17 @@ async def row(store: Store, t: NewTurn) -> Turn:
     return found
 
 
+async def waited(backend: Backend, seconds: int) -> None:
+    """Every open turn has waited `seconds` more for a slot."""
+    backend.clock.advance(seconds)
+    if backend.kind == "postgres":
+        await backend.pg(
+            "UPDATE chat_turns SET queued_since = queued_since - make_interval(secs => $1) "
+            "WHERE state IN ('stored', 'admitted')",
+            float(seconds),
+        )
+
+
 async def test_put_stores_a_turn_once(store: Store) -> None:
     q = new("m1")
     assert await store.put(q)
@@ -137,6 +148,20 @@ async def test_add_posted_keeps_one_item_per_key_up_to_the_bound(store: Store) -
         await store.add_posted(q.turn_id, posted_item("channel-1", f"post-{n}", "message", "note"))
     posted = (await row(store, q)).marks["posted"]
     assert len(posted) == POSTED_MAX and posted[0] == item
+
+
+async def test_clear_posted_forgets_only_the_posts_it_names(store: Store) -> None:
+    q = new("m1")
+    assert await store.put(q)
+    answer = posted_item("channel-1", "post-1", "message", "answer")
+    chart = posted_item("", "file-2", "file", "chart")
+    await store.add_posted(q.turn_id, answer)
+    await store.add_posted(q.turn_id, chart)
+    # The chart was recorded after the delete read the record: it stays for the next read.
+    await store.clear_posted(q.turn_id, ["post-1"])
+    assert (await row(store, q)).marks["posted"] == [chart]
+    await store.clear_posted(q.turn_id, ["file-2", "post-9"])
+    assert (await row(store, q)).marks["posted"] == []
 
 
 async def test_set_request_id_keeps_the_first_id_so_every_setter_agrees(store: Store) -> None:
@@ -346,6 +371,25 @@ async def test_counts_and_due_report_the_turns_by_state_and_those_due(
     assert dict((await store.counts()).by_state) == {"admitted": 1, "stored": 1}
     due = await store.due()
     assert due.turns == 2 and due.oldest_s >= 9
+
+
+async def test_the_slot_wait_leaves_out_a_turn_held_back_and_a_retry_not_yet_due(
+    store: Store, backend: Backend
+) -> None:
+    q1, q2, q3 = new("m1"), new("m2", seconds=1), new("m3", "member-2", seconds=2)
+    await admitted(store, q1, q2)
+    assert await store.pick("a", TTL) is not None  # Q1, which holds Q2 back
+    await waited(backend, 20)
+    assert await store.slot_wait() == 0.0
+    # A retry waits for its next attempt first.
+    to = await store.requeue(
+        q1.turn_id, "a", to="admitted", counted=True, delay_s=5, reason="busy", max_attempts=5
+    )
+    assert to == "admitted"
+    assert await store.slot_wait() == 0.0
+    await admitted(store, q3)
+    await waited(backend, 10)
+    assert 10 <= await store.slot_wait() < 15
 
 
 async def test_the_embedded_store_refuses_a_sqlite_without_strict_tables(

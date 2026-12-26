@@ -5,8 +5,9 @@ blocks come from its Markdown (`renderer.markdown`) and the composer
 (`renderer.compose`). An adapter renders the document into an unsealed `Payload`, and
 only the inventory seals that into a `Rendered`. Building a `Rendered`,
 `dataclasses.replace` on one included, needs the seal, and every adapter posting method
-takes a `Rendered`, so nothing but an inventory entry can be posted. This module imports
-nothing from the package, so the inventory imports the seal from it without a cycle.
+takes a `Rendered`, so nothing but an inventory entry can be posted; a `Dialog` is
+sealed the same way. This module imports nothing from the package, so the inventory
+imports the seal from it without a cycle.
 """
 
 from __future__ import annotations
@@ -16,8 +17,8 @@ from dataclasses import KW_ONLY, InitVar, dataclass
 from typing import Any, Final, Literal
 
 # Who sees a post: the conversation, the asker alone, the asker's direct conversation
-# with the app, or the app's owner.
-Place = Literal["thread", "private", "dm", "owner"]
+# with the app, or the app's owner; or a person's Home of the app, a view and no post.
+Place = Literal["thread", "private", "dm", "owner", "home"]
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,27 @@ class Context:
 
 
 @dataclass(frozen=True)
+class Image:
+    """An image the platform holds as an uploaded file: `file` names it, `title` shows
+    with it and `alt` describes it to a screen reader."""
+
+    file: str
+    alt: str
+    title: str
+
+
+@dataclass(frozen=True)
+class Confirm:
+    """What the platform asks before it sends a click: its title and text, and the words
+    of the buttons that send it and that do not."""
+
+    title: str
+    text: str
+    ok: str
+    cancel: str
+
+
+@dataclass(frozen=True)
 class Button:
     """A button whose click comes back as an action event: `action` is its neutral name,
     such as "stop", and `value` what the event carries."""
@@ -104,6 +126,8 @@ class Button:
     text: str
     value: str
     style: str = ""  # "danger" for one that ends something
+    label: str = ""  # its name in words when `text` is a symbol; "" reads `text`
+    confirm: Confirm | None = None
 
 
 @dataclass(frozen=True)
@@ -123,7 +147,17 @@ class Section:
 
 
 Block = (
-    Paragraph | Heading | ListBlock | Quote | CodeBlock | Table | Rule | Context | Actions | Section
+    Paragraph
+    | Heading
+    | ListBlock
+    | Quote
+    | CodeBlock
+    | Table
+    | Rule
+    | Context
+    | Image
+    | Actions
+    | Section
 )
 
 # The sections of an answer's header and of its sources, which a later read of the
@@ -213,6 +247,8 @@ def _plain(block: Block) -> Iterator[str]:
             yield table_text(header, rows)
         case Rule():
             yield "---"
+        case Image(_, _, title):
+            yield title
         case Section(_, blocks):
             if text := plain_blocks(blocks):
                 yield text
@@ -223,7 +259,7 @@ def _plain(block: Block) -> Iterator[str]:
 def plain_blocks(blocks: Sequence[Block]) -> str:
     """The complete plain text of `blocks`: lists with `- ` or their numbers, quotes with
     `> `, code fenced with backticks, tables as aligned columns, links as `label (url)`,
-    and buttons left out."""
+    an image as its title, and buttons left out."""
     return "\n\n".join(text for block in blocks for text in _plain(block))
 
 
@@ -262,3 +298,28 @@ class Rendered:
     def __post_init__(self, _sealed: object) -> None:
         if _sealed is not _SEAL:
             raise TypeError("post only inventory payloads")
+
+
+@dataclass(frozen=True)
+class Dialog:
+    """A form a click opens for the clicker alone, from an inventory entry the inventory
+    sealed: its title and submit words, the context lines above its fields, a choice of
+    one option or none (`choices`, each a value and its words), and a note of at most
+    `note_chars` characters, none at 0. `private` is what its submit carries back: ids
+    only, never text a person wrote."""
+
+    entry: str
+    title: str
+    submit: str
+    blocks: tuple[Block, ...]
+    choice_label: str
+    choices: tuple[tuple[str, str], ...]
+    note_label: str
+    note_chars: int
+    private: str
+    _: KW_ONLY
+    _sealed: InitVar[object]
+
+    def __post_init__(self, _sealed: object) -> None:
+        if _sealed is not _SEAL:
+            raise TypeError("open only inventory dialogs")

@@ -430,13 +430,26 @@ describe("the object a page shows is in its URL", () => {
     expect(window.location.pathname + window.location.search).toBe("/runs?namespace=other");
   });
 
-  // Fails when the Audit log does not own the keys: boot would drop the filters a reload or
-  // a copied link names, and the page would open on seven days of every actor.
-  it("the Audit log owns ?period=, ?actor=, ?event= and ?term=: boot keeps them, and no other view carries them", () => {
-    setLocation("/admin/activity?period=30&actor=alice&event=memory.set&term=entity_type%2Fcustomer&run=r");
+  // Fails when Memories does not own the key or a switch keeps it: a reload would drop the
+  // Entity type a link names, and the next namespace's search would send this one's type.
+  it("Memories owns ?entity_type=: boot keeps it, no other view carries it, and a namespace switch drops it", () => {
+    setLocation("/memories?entity_type=account&run=r");
+    useStore.getState().bootView("memories");
+    expect(window.location.pathname + window.location.search).toBe("/memories?namespace=team&entity_type=account");
+    expect(navigationHref("runs")).toBe("/runs?namespace=team");
+    useStore.getState().setIdentity({ ...identity, namespace: "other" });
+    expect(window.location.pathname + window.location.search).toBe("/memories?namespace=other");
+  });
+
+  // Fails when the Audit log does not own the keys: boot would drop the tab and the filters
+  // a reload or a copied link names, and the page would open on seven days of every actor.
+  it("the Audit log owns ?tab=, its filters and ?run_id=: boot keeps them, and no other view carries them", () => {
+    setLocation(
+      "/admin/activity?tab=reads&period=30&actor=alice&event=memory.set&term=entity_type%2Fcustomer&run_id=r1&run=r",
+    );
     useStore.getState().bootView("admin:activity");
     expect(window.location.pathname + window.location.search).toBe(
-      "/admin/activity?namespace=team&period=30&actor=alice&event=memory.set&term=entity_type%2Fcustomer",
+      "/admin/activity?namespace=team&tab=reads&period=30&actor=alice&event=memory.set&term=entity_type%2Fcustomer&run_id=r1",
     );
     expect(navigationHref("runs")).toBe("/runs?namespace=team");
   });

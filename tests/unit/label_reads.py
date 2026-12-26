@@ -8,17 +8,19 @@ module's or one it imports), or through a module-level string it uses that does,
 module-level tuple, list or dict of such strings' names (`STATEMENTS = (_ONE, _TWO)`, a
 dict by its values). A string imported from another module counts for the tables it names
 itself, never for those of the names it holds, so an imported tuple of statement names
-reads nothing. A function also reads the tables of each statement builder it calls (a
-function `analyse` is told builds a statement around the condition its caller hands it),
-so a caller that hands a builder the plain namespace term is a read without the
-condition. A function is guarded when it calls a `label_scope` condition (`where`,
-`where_pg`, `terms`, `fill`, `filled`, `namespaces_sql`, `pg_namespaces`, `admits`,
-`admits_row`, `kept_rows`), asks for a labelled org scope (`resolve_org_scope` or
-`every_namespace_scope` with `labelled=True`), calls a guarded function that reads no
-labelled table itself (a condition builder, in its module or imported), or is nested in a
-guarded function. A function that applies `admits` to rows it is handed (`ROW_FILTERS`)
-builds no condition: a call to it guards no read of its caller. A function that takes the
-plain filter (`label_scope.every_row`), or builds a `LabelScope` by hand, is marked too.
+reads nothing. A module-level constant built of calls that each name a table
+(`table="loom.documents"`) reads each one, as the statements its functions build from it
+do. A function also reads the tables of each statement builder it calls (a function
+`analyse` is told builds a statement around the condition its caller hands it), so a
+caller that hands a builder the plain namespace term is a read without the condition. A
+function is guarded when it calls a `label_scope` condition (`where`, `where_pg`, `terms`,
+`fill`, `filled`, `namespaces_sql`, `pg_namespaces`, `admits`, `admits_row`, `kept_rows`),
+asks for a labelled org scope (`resolve_org_scope` or `every_namespace_scope` with
+`labelled=True`), calls a guarded function that reads no labelled table itself (a
+condition builder, in its module or imported), or is nested in a guarded function. A
+function that applies `admits` to rows it is handed (`ROW_FILTERS`) builds no condition: a
+call to it guards no read of its caller. A function that takes the plain filter
+(`label_scope.every_row`), or builds a `LabelScope` by hand, is marked too.
 """
 
 from __future__ import annotations
@@ -157,6 +159,16 @@ def _strings(node: ast.AST) -> Iterator[str]:
                 yield text
 
 
+def _named_tables(node: ast.AST) -> Iterator[str]:
+    """`FROM loom.<t>` for each `table="loom.<t>"` argument of a call under `node`."""
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call):
+            for k in child.keywords:
+                value = k.value.value if isinstance(k.value, ast.Constant) else None
+                if k.arg == "table" and isinstance(value, str) and _NAMED.match(value):
+                    yield f"FROM {value}"
+
+
 def _docstring(node: ast.AST) -> ast.AST | None:
     body = getattr(node, "body", None)
     if (
@@ -183,7 +195,7 @@ def parse(name: str, path: str, source: str) -> Module:
             value = stmt.value
             text = _text(value) if value is not None else None
             if text is None and value is not None:
-                text = _listed(value) or " ".join(_strings(value)) or None
+                text = _listed(value) or " ".join([*_strings(value), *_named_tables(value)]) or None
             for target in targets:
                 if isinstance(target, ast.Name) and text is not None:
                     module.constants[target.id] = text

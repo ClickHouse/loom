@@ -1748,7 +1748,7 @@ Report a shipped index: a batch's parts and how far it is applied, and, asked wi
 | `extractor_stamp` | `str` | The extractor stamp the entry's rows were recorded at; '' when none is. |
 | `stage_stamps` | `dict[str, str]` | The stamp per ingest stage a delta's header must carry, as the last complete snapshot recorded them; {} while no delta applies. |
 | `language_stamps` | `dict[str, str]` | The stamp per language family a delta's header must carry, as the last complete snapshot recorded them; {} while no delta applies, as for `stage_stamps`. |
-| `settings` | `dict[str, str]` | The row-shaping settings the entry's rows were built with (a header's `settings`), as its last complete snapshot recorded them; {} when none are. |
+| `settings` | `dict[str, str]` | The row-shaping settings the entry's rows were built with (a header's `settings`), as its last complete snapshot recorded them; {} while no delta applies, as for `stage_stamps`. |
 
 ## `code.pr_check`
 
@@ -2463,7 +2463,7 @@ Report the progress of a SCIP upload batch: parts received and apply status.
 
 ## `code.search`
 
-Find implementations by question, behavior or identifier using `query`.
+Find implementations with `query`.
 
 `POST /v1/code.search` · MCP `loom_code_search` · role `viewer` · read · stable
 

@@ -1147,6 +1147,16 @@ The links are read where the code is:
   `namespace_version`, so a client that polls with `known_version` reads `private_entries`,
   `private_total` and `private_namespace` on every answer. When the notes could not be read
   in time, or the reply has no room for them, `degraded` names `private_notes_unread`.
+- A `memory.list` with `deleted_only` marks with `restore_refused` the deleted entries
+  whose whole text a deletion or an erasure refused, for a caller who holds the role
+  `memory.restore` needs on the namespace;
+  [Automatic clean-up](../features/memory/retention-and-erasure.md#automatic-clean-up) says
+  which entries are looked up and which reads get no mark. The role read and the lookup
+  start only when the pool of the store that holds them has a free slot, and are cut at
+  most 200 ms after they start; under the Postgres memory authority the list then waits for
+  the cut read's connection, one second at most. When the caller's role or the policy
+  cannot be read, or not in that time, no entry carries a mark and `degraded` names
+  `restore_refusals_unread`.
 - A link compares a memory with the repository as indexed. What a coding session wrote
   of code as it was before a change the session then made (the cause of a bug it fixed,
   its fix record) is marked for a second comparison, which only the caller can make: a

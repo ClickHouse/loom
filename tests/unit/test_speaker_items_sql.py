@@ -1,13 +1,16 @@
-"""The preview record's key read (`speaker_items.preview_keys`) and its read of the
-person's copies (`preview_holds_copies`), run as real SQL on clickhouse-local: the keys a
-record holds as a kind in any namespace, with states left out none recorded in one of
-them, with a flag left out none whose value sets it, and with a flag only those whose
-value sets it; and whether a record holds a copy under one of the mirrors asked.
+"""The preview record's key read (`speaker_items.preview_keys`), its rollout gate's reads
+(`preview_holds`, `preview_holds_copies`) and a page of its rows (`items_page`), run as
+real SQL on clickhouse-local: the keys a record holds as a kind in any namespace, with
+states left out none recorded in one of them, with a flag left out none whose value sets
+it, and with a flag only those whose value sets it; whether a record holds a row whose
+value is of a kind asked, with a flag only one whose value sets it, and whether it holds
+a copy under one of the mirrors asked; and a page of the namespaces asked alone.
 
 A defect these fail on: a key of another kind or another record answered, a key recorded
-in a state left out, with the flag left out or without the flag asked answered, or a copy
-of another record or another mirror, or a row of another kind in the copies' state,
-found."""
+in a state left out, with the flag left out or without the flag asked answered, a row
+without the flag asked or of another namespace held, or a copy of another record or
+another mirror, or a row of another kind in the copies' state, found, or a page that
+reads a namespace not asked."""
 
 from __future__ import annotations
 
@@ -129,3 +132,51 @@ async def test_a_record_holds_a_copy_by_its_state_on_a_document_row_of_a_mirror(
     assert await holds(OTHER, [other, mirror])
     assert not await holds(OTHER, [other])  # a copy behind a line the request leaves
     assert not await holds(OTHER, [])
+
+
+async def test_a_record_holds_a_row_of_a_kind_asked_with_a_flag_set(tmp_path: Path) -> None:
+    derived = speaker_items.PREVIEW_DERIVED
+    ch = _record(
+        tmp_path,
+        _row(PREVIEW, derived, "eng", "plain", "listed"),
+        _row(PREVIEW, derived, "eng", "unset", "listed", per_item=False),
+        _row(PREVIEW, derived, "ops", "hidden", "per_item", per_item=True),
+        _row(OTHER, derived, "support", "elsewhere", "listed", per_item=True),
+    )
+
+    async def holds(nss: list[str], kinds: tuple[str, ...] = ("document",), flag: str = "") -> bool:
+        return await speaker_items.preview_holds(
+            ORG, PREVIEW, derived, nss, kinds, flag=flag, ch=ch
+        )
+
+    assert await holds(["eng"])
+    assert not await holds(["eng"], flag="per_item")  # unset, or set false
+    assert await holds(["eng", "ops"], flag="per_item")
+    assert not await holds(["ops"], ("memory",), flag="per_item")  # a value of another kind
+    assert not await holds(["support"], flag="per_item")  # another record's
+
+
+async def test_a_page_of_items_reads_the_namespaces_asked_alone(tmp_path: Path) -> None:
+    doc = speaker_items.PREVIEW_DOC
+    mirror = "acl-0123456789abcdef01234567"
+    ch = _record(
+        tmp_path,
+        _row(PREVIEW, doc, mirror, "drive://acme/copy", speaker_items.MIRROR_STATE),
+        _row(PREVIEW, doc, "eng", "a", "listed"),
+        _row(PREVIEW, doc, "eng", "b", "listed"),
+        _row(PREVIEW, doc, "legal", "x", "listed"),
+        _row(PREVIEW, doc, "ops", "c", "listed"),
+        _row(OTHER, doc, "eng", "z", "listed"),
+    )
+
+    async def page(
+        after: tuple[str, str] | None, limit: int, nss: tuple[str, ...] = ()
+    ) -> list[tuple[str, str]]:
+        rows = await speaker_items.items_page(
+            ORG, PREVIEW, doc, after, limit, namespaces=nss, ch=ch
+        )
+        return [(ns, key) for _k, ns, key, _v in rows]
+
+    assert await page(None, 10, ("eng", "ops")) == [("eng", "a"), ("eng", "b"), ("ops", "c")]
+    assert await page(("eng", "a"), 2, ("ops", "eng")) == [("eng", "b"), ("ops", "c")]
+    assert [ns for ns, _key in await page(None, 10)] == [mirror, "eng", "eng", "legal", "ops"]

@@ -29,7 +29,7 @@ from server.observability import cost_accumulator
 from server.observability.event_args import request_work_columns
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.settings import settings
-from tests.unit._assistant_script import ScriptedModel, Turn, run_answer
+from tests.unit._assistant_script import ScriptedModel, Turn, run_answer, unlabelled
 from tests.unit.clock_fake import ManualClock, idle_time
 from tests.unit.test_assistant_authorization import HEADERS, ROUTE
 from tests.unit.test_assistant_authorization import client as client  # the fixture
@@ -79,7 +79,7 @@ def answering(monkeypatch: pytest.MonkeyPatch) -> None:
         return "https://bedrock.invalid/model/m/converse-stream", body, {}
 
     monkeypatch.setattr(runtime, "_afford", affordable)
-    monkeypatch.setattr(tools.Tools, "_request", no_results)
+    monkeypatch.setattr(tools.Tools, "_request", unlabelled(no_results))
     monkeypatch.setattr(agent_http.customer, "require", customer)
     monkeypatch.setattr(agent_http.gateway, "bearer", bearer)
     monkeypatch.setattr(agent_http, "provider_key", lambda _: "fixture-key")

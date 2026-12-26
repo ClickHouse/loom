@@ -7,8 +7,9 @@ and an org admin. A `grants.resolve` audit row keeps the addresses a call asked 
 as hashes keyed by the root secret and bound to the namespace (`resolve_spelling_hmac`), a
 removal's row its requester's address bound to the namespace, an alias's rows its person
 and address and an SSO connection's row an address, each bound to the org, a suite's audit
-row its cases' text only as a keyed hash, and a crawl's proof its people only as keyed
-hashes. Were those values in the digest, a reader of the export would test a guessed value
+row its cases' text only as a keyed hash, a crawl's proof its people only as keyed
+hashes, and a public grant's dry-run record and audit row its preview hash only keyed
+(`public_previews.keyed`). Were those values in the digest, a reader of the export would test a guessed value
 against every call offline, and so with the id `person.alias_confirm` names, an unkeyed
 hash of the alias's address (`alias_rows.alias_id`). So the input marks each such field
 `LEDGER_HIDDEN`, and the map and its digest are built without it and without every argument
@@ -71,6 +72,12 @@ _HIDDEN: list[tuple[str, str, dict[str, Any], tuple[Any, Any]]] = [
         ),
     ),
     ("grants.resolve", "subjects", _SCOPE, (_GUESS, ["bob@example.com", "eve@example.com"])),
+    (
+        "grants.create",
+        "preview_sha256",
+        {**_SCOPE, "subject": "public", "role": "viewer"},
+        ("a" * 64, "b" * 64),
+    ),
     ("person.alias_add", "address", {"person": _PERSONS[0], "org": "acme"}, _ADDRESSES),
     ("person.alias_remove", "address", {"person": _PERSONS[0], "org": "acme"}, _ADDRESSES),
     ("person.alias_add", "person", {"address": _ADDRESSES[0], "org": "acme"}, _PERSONS),
@@ -247,6 +254,7 @@ _KEYED_CALLERS: dict[str, list[tuple[str, str]] | str] = {
         ("knowledge.source.add", "crawl_options"),
         ("knowledge.source.update", "crawl_options"),
     ],
+    "server.identity.store.public_previews:keyed": [("grants.create", "preview_sha256")],
     "server.auth.scim:_flag_collateral": "the subject a SCIM deprovisioning revoked, which "
     "the server resolved; a SCIM route writes no ledger row",
     "server.auth.scim:_audit": "the subjects of a SCIM user row, which the server resolved; "
@@ -373,7 +381,15 @@ def test_an_argument_the_input_does_not_declare_is_left_out(
     argument the op does not declare, where a value of that field sent under another name
     lands, or loses a key the transports read."""
     plain = stored(op_name, own)
-    for key in ("emails", "subject", "case_text", "requested_by"):
+    declared = OPERATIONS_BY_NAME[op_name].input_model.model_fields
+    # `grants.create` declares `subject`, which its row keeps.
+    undeclared = [
+        key
+        for key in ("emails", "subject", "case_text", "requested_by", "previewSha256")
+        if key not in declared
+    ]
+    assert len(undeclared) >= 4
+    for key in undeclared:
         assert stored(op_name, {**own, key: _GUESS}) == plain
     with_consumer = stored(op_name, {**own, "consumer": "sdk"})
     assert with_consumer["consumer"] == "sdk"

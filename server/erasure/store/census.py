@@ -1912,6 +1912,17 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.principal_groups": _PRINCIPALS,
     "loom.read_receipts": "speaker.receipts",
     "loom.read_receipts_private": "speaker.receipts",
+    # The person an item was read as (`reader_person`) is the token's subject, which the
+    # row's `actor` holds (a signed-in person, or the person a delegation or a strict
+    # trusted caller reads as), or that subject's login handle under a person audience,
+    # or the creator a personal token reads as, a Loom user; the person it was read for
+    # (`delegator`) is the token's subject. A user erasure matches every spelling of its
+    # user, so it finds the row by either. Postgres' `run_read_items` holds the same two.
+    "loom.run_reads": (
+        "none: the reader `actor` names, or a personal token's creator, both in `subjects`, "
+        "by which a user erasure deletes the row; a person erasure takes a reader's identity "
+        "only from the receipts, the op ledger and its spend rollups (`speaker.receipts`)"
+    ),
     "loom.scim_users": _PRINCIPALS,
     "loom.session_brief_revisions": _PRINCIPALS,
     "loom.session_briefs": _PRINCIPALS,

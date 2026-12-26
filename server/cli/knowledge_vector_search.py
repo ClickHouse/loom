@@ -3,14 +3,15 @@ vector class and scope, over a running server's `knowledge.vector_search_status`
 `knowledge.vector_search_set` ops, as the token's principal.
 
 `status` prints one block per class that holds a scope, each scope on one line with its
-sentence, warnings, clusters and figures, then the other classes' defaults and the
-org's use of the memory budget. `set` sends a dry run first and prints what the change
-costs; only `--apply` sends the change, and only when the server took every field the
-dry run sent: a server that ignores `vector_class` or `scope` would set the documents
-method in place of the scope asked for. Behind one load balancer the apply can still
-reach such a server after another answered the dry run, so an apply whose answer
-ignored either field says where the server applied the method instead and exits 1.
-With `--json` either command prints the op's answer.
+sentence, warnings, clusters, figures and a line per ClickHouse replica of a graph a
+search may read, then the other classes' defaults and the org's use of the memory
+budget. `set` sends a dry run first and prints what the change costs; only `--apply`
+sends the change, and only when the server took every field the dry run sent: a server
+that ignores `vector_class` or `scope` would set the documents method in place of the
+scope asked for. Behind one load balancer the apply can still reach such a server after
+another answered the dry run, so an apply whose answer ignored either field says where
+the server applied the method instead and exits 1. With `--json` either command prints
+the op's answer.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import json
 import sys
 from typing import Any, Final
 
-from server.cli._client import not_applied_line, print_notes, unapplied
+from server.cli._client import print_notes, refuse_unapplied, unapplied
 from server.cli.knowledge_source import _call, _common
 from server.core.vectors.index.classes import VECTOR_CLASSES
 from server.knowledge.domain.vector_search_option import duration_text, size
@@ -167,6 +168,16 @@ def ivf_line(scope: dict[str, Any]) -> list[str]:
     return ["ivf: " + ", ".join(parts)]
 
 
+def _replica_line(replica: dict[str, Any]) -> str:
+    """One replica of a graph's scope: the graph serves searches only once every replica
+    holds it."""
+    if not replica["warm"]:
+        return f"Replica {replica['replica']}: cold, searches read the scan."
+    took = replica.get("warmup_seconds")
+    loaded = f", loaded in {took:,.1f} s after a restart" if took is not None else ""
+    return f"Replica {replica['replica']}: warm since {replica['warmed_at']}{loaded}."
+
+
 def copy_line(block: dict[str, Any]) -> str:
     """The line of a class's coded copy, with the status's own progress figure:
     `Vector copy: backfilling 42% (1,234,567 of 2,939,445 rows) since <time>`."""
@@ -192,7 +203,8 @@ def _class_block(block: dict[str, Any]) -> list[str]:
         lines.append("  " + scope_line(scope))
         notes = [scope["detail"]] if scope.get("detail") else []
         notes += [w["text"] for w in scope.get("warnings") or []]
-        lines += ["    " + line for line in notes + ivf_line(scope) + _figures(scope)]
+        replicas = [_replica_line(r) for r in scope.get("replicas") or []]
+        lines += ["    " + line for line in notes + ivf_line(scope) + _figures(scope) + replicas]
     return lines
 
 
@@ -335,13 +347,8 @@ def _cmd_set(args: argparse.Namespace) -> int:
         shown = scope_line(scope) if scope else _scope_label(args.vector_class, args.scope)
         _print([*_dry_run_text(args, body, dry), "", f"{verb}: {shown}"])
         print_notes(applied)
-    if not missed:
-        return 0
     cls = "documents" if "vector_class" in missed else args.vector_class
-    # A script reads standard output alone, and reads it whole before this line.
-    sys.stdout.flush()
-    print(not_applied_line(missed, _SET_ELSEWHERE.format(cls=cls)), file=sys.stderr)
-    return 1
+    return refuse_unapplied(applied, sent, then=_SET_ELSEWHERE.format(cls=cls)) or 0
 
 
 def _dry_run_text(args: argparse.Namespace, body: dict[str, Any], dry: dict[str, Any]) -> list[str]:

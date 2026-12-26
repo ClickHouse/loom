@@ -217,8 +217,9 @@ async def _guard_existing_row(
     peer gets, applied also to the same key the peer search excludes. A restatement that
     keeps its row's scope answers to the pin there. Where only people change protected
     memories, an agent's new pin, and a new text or scope under a pin it has, stands beside
-    none either (423, `pin_guard.pin_refusal`). A dry run answers the refusal as a verdict
-    instead of raising. `existing` is the version the request is served
+    none either (423, `pin_guard.pin_refusal`), and an entry a bulk write writes alone is
+    answered as one of its batch is, by the protection before the pin. A dry run answers the
+    refusal as a verdict instead of raising. `existing` is the version the request is served
     (`_set_fetch_existing`): a version it is not served meets no guard.
     """
     assert_own_row(existing, op="memory.set")  # a code-namespace member's rows
@@ -230,6 +231,16 @@ async def _guard_existing_row(
             _lock.assert_unlocked(existing, "value", op="memory.set")
         if input.clear_expiry or input.ttl_seconds is not None:
             _lock.assert_unlocked(existing, "expire", op="memory.set")
+    if not restated and input._audited_as != MEMORY_SET:
+        try:
+            await protection_gate.refuse_early([existing], "text")
+        except protection.MemoryProtectedError as e:
+            if not input.dry_run:
+                raise
+            blocker: str = e.extra["memory_id"]
+            return False, _pinned_dry_run_output(
+                input, blocker, retyped_from, e.message, e.to_detail()
+            )
     own_pin = bool(getattr(existing, "pinned", False))
     if restated and (
         (kept := _kept_tags(input, existing)) != input.tags or (holder is not None and holder.own)
@@ -317,11 +328,10 @@ async def _write_label(input: MemorySetInput, op: str) -> LabelSet:
     set and removal entries of the label its row stores are stored right before the row
     (`_store_label_state`). A label that holds a person's entry makes the row that
     person's (`user_id`)."""
-    ctx = labels.WriteContext.current(input.org, input.namespace, op)
+    ctx = labels.WriteContext.current(input.org, input.namespace, op, dry_run=input.dry_run)
     refs = [labels.parse_ref(r) for r in input.derived_from or ()]
     label = await labels.label_for_write(ctx, labels.Declared.of(input, refs))
-    if person := await labels.person_user(ctx, label, input.user_id):
-        input.user_id = person
+    await labels.file_under_person(ctx, label, input)
     return label
 
 

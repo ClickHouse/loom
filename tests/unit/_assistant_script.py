@@ -11,7 +11,14 @@ import asyncio
 import contextlib
 import itertools
 import json
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
@@ -25,7 +32,7 @@ from starlette.routing import Route
 from server.assistant.api.models import NO_OPTIONS, AskOptions, AssistantMessage
 from server.assistant.app import routes, runtime, tools
 from server.assistant.domain.answer_set import AnswerSet
-from server.auth import reach
+from server.auth import audience_label, reach
 from server.core.errors import LoomServerError
 from server.llm import agent as model
 from server.llm import agent_http
@@ -33,8 +40,34 @@ from server.llm.billing import Usage
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock, idle_time
 
-# What a tool call answers: its structured result, or the response the transport sends.
-ToolAnswer = Callable[[str, dict[str, Any]], "dict[str, Any] | Response"]
+
+@dataclass(frozen=True)
+class Labelled:
+    """A tool's structured `result` with the label the MCP transport sends beside it, its
+    `_meta.ifc` (`server.core.ifc.result_label`). `refined`: the namespaces whose
+    `labelled` label the read refined for the answer's audience, noted as such a read
+    notes them (`audience_label.note_refined_labelled`)."""
+
+    result: dict[str, Any]
+    ifc: dict[str, Any]
+    refined: frozenset[str] = frozenset()
+
+
+def unlabelled(
+    request: Callable[..., Awaitable[tools.Reply]],
+) -> Callable[..., Awaitable[tools.LabelledReply]]:
+    """A stand-in for `tools.Tools._request` that answers what `request` replies with
+    no result label, as an op that labels no item answers."""
+
+    async def answered(self: tools.Tools, *args: Any) -> tools.LabelledReply:
+        return await request(self, *args), None
+
+    return answered
+
+
+# What a tool call answers: its structured result, labelled or not, or the response the
+# transport sends.
+ToolAnswer = Callable[[str, dict[str, Any]], "dict[str, Any] | Labelled | Response"]
 # The org and namespace every answer `run_answer` streams is asked in.
 ORG, NAMESPACE = "acme", "acme-handbook"
 # What a read the host makes for itself (`tools.Tools.read_op`) answers, by its op and
@@ -123,7 +156,11 @@ def _mcp(answer: ToolAnswer, reads: ReadAnswer | None = None) -> Starlette:
         got = answer(params["name"], params["arguments"])
         if isinstance(got, Response):
             return got
-        result = {"content": [], "structuredContent": got}
+        if isinstance(got, Labelled):
+            audience_label.note_refined_labelled(got.refined)
+            result = {"content": [], "structuredContent": got.result, "_meta": {"ifc": got.ifc}}
+        else:
+            result = {"content": [], "structuredContent": got}
         return JSONResponse({"jsonrpc": "2.0", "id": body["id"], "result": result})
 
     async def read(request: Request) -> Response:

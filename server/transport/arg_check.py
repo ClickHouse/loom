@@ -47,13 +47,12 @@ import difflib
 import re
 from contextvars import ContextVar
 from typing import Any, Final
-from urllib.parse import quote
 
 from pydantic import BaseModel, TypeAdapter
 
 from server.core.errors import ValidationError
 from server.core.hashing import valid_unicode
-from server.core.listed_names import NAME_NOT_SHOWN, names_fit, quoted_name
+from server.core.listed_names import NAME_NOT_SHOWN, header_names, names_fit, quoted_name
 from server.core.naming import sent_name_refusal
 from server.core.nesting import ANSWER_CUT, ANSWER_WRAP, MAX_NESTING, cut_copy, nests_past
 from server.operations.arguments import IDENTITY_KEYS, known_fields, unread_keys
@@ -217,12 +216,13 @@ def names_an_org(model: type[BaseModel], args: dict[str, Any]) -> bool:
 
 
 def ignored_block(op: Any, args: Any) -> dict[str, Any]:
-    """``{ignored_args, did_you_mean?}`` for a response, or ``{}``."""
+    """``{ignored_args, did_you_mean?}`` for a response, or ``{}``. A key the op discards
+    (`Operation.discarded_args`) is named in `ignored_args` and guessed at no field."""
     keys = unknown_args(op.input_model, args)
     if not keys:
         return {}
     block: dict[str, Any] = {"ignored_args": keys}
-    guesses = did_you_mean(op.input_model, keys)
+    guesses = did_you_mean(op.input_model, [k for k in keys if k not in op.discarded_args])
     if guesses:
         block["did_you_mean"] = guesses
     return block
@@ -503,4 +503,4 @@ def header_value(op: Any, args: Any, result: Any) -> str:
         else getattr(result, "ignored_args", None)
     )
     names = _merged([*unmapped_person.ignored(), *(own or [])], unknown_args(op.input_model, args))
-    return ",".join(quote(name, safe="") for name in dict.fromkeys(names))
+    return header_names(names)

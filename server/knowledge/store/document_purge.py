@@ -307,7 +307,7 @@ _KEEPS_CLOSING: Final[Mapping[str, str]] = MappingProxyType(
             " AND NOT (startsWith(source_uri, {closing_owner:String}) AND version > if("
             "source_name = {closing_source:String},"
             " transform(source_uri, {closing_uris:Array(String)},"
-            " {closing_changes:Array(UInt64)}, toUInt64(0)),"
+            " {closing_change_tops:Array(UInt64)}, toUInt64(0)),"
             " transform(source_uri, {closing_uris:Array(String)},"
             " {closing_tops:Array(UInt64)}, toUInt64(0))))"
         ),
@@ -546,7 +546,7 @@ def _whole_only(
                 params |= {
                     "closing_uris": list(closing),
                     "closing_tops": [n.version for n in closing.values()],
-                    "closing_changes": [0 if n.change else n.version for n in closing.values()],
+                    "closing_change_tops": [0 if n.change else n.version for n in closing.values()],
                 }
             yield table, col, where, params
         else:
@@ -1299,8 +1299,8 @@ async def revision_residue(
 ) -> dict[str, int]:
     """The rows of `plan`'s revisions still stored, per table: what `purge_revisions`
     left. Read with sequential consistency; under the Postgres authority the deliveries
-    and published copies count too. The vector copies leave at a rebuild and are not
-    counted."""
+    and published copies count too. The vector index rows (`loom.chunk_vectors`) leave at
+    a rebuild and are not counted."""
     if not plan.pairs:
         return {}
     client = ch or _default_client()

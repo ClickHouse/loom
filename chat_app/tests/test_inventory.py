@@ -109,10 +109,18 @@ def test_an_entry_fills_its_vars_into_its_nodes(monkeypatch: pytest.MonkeyPatch)
     ("text", "fault"),
     [
         (ENTRY + ENTRY, "the id greeting appears twice"),
-        (ENTRY.replace("text:", "image:"), "0.template.0.image.[key]"),
-        (ENTRY.replace("text:", "markdown:"), "0.template.0.markdown.[key]"),
+        (ENTRY.replace("text:", "image:"), "an image item names its image, alt and title"),
+        (ENTRY.replace("text:", "title:"), "an image item names its image, alt and title"),
+        (
+            ENTRY.replace('- text: "Hello {name}."', '- {text: "Hello {name}.", context: "x"}'),
+            "each template item is one node, or an image with alt and title",
+        ),
+        (ENTRY.replace("text:", "markdown:"), "a markdown node fills only the operator's text"),
         (ENTRY.replace("visibility: thread", "visibility: thread\n  composed: true"), "composed"),
-        (ENTRY.replace('  template:\n    - text: "Hello {name}."\n', ""), "has a template"),
+        (
+            ENTRY.replace('  template:\n    - text: "Hello {name}."\n', ""),
+            "has a template or buttons",
+        ),
         (ENTRY.replace('{name: "Ada"}', "{}"), "the example names exactly the template's vars"),
         (ENTRY.replace('"Ada"}', '"Ada", unused: "x"}'), "exactly the template's vars"),
         (ENTRY.replace("{name}", "{name!r}"), "{name} is not a plain var"),
@@ -126,6 +134,8 @@ def test_an_entry_fills_its_vars_into_its_nodes(monkeypatch: pytest.MonkeyPatch)
         (BUTTON.replace('value: "{stop}"', 'value: "{stop}", colour: red'), "0.buttons.0.colour"),
         (BUTTON.replace('value: "{stop}"', 'value: "x"'), "exactly the template's vars"),
         (BUTTON + '  words: {queued: "Queued {label}"}\n', "words fill no var"),
+        (BUTTON.replace("style: danger", "style: danger, confirm: {title: x}"), "confirm.text"),
+        (BUTTON.replace("style: danger", 'label: "{name}"'), "exactly the template's vars"),
         ("- [", "not valid YAML"),
     ],
 )
@@ -278,3 +288,198 @@ def test_every_adapter_previews_the_composed_answer_as_its_messages(platform: An
     # test_renderer holds the preview to the messages a live answer posts.
     [part] = inventory.preview(platform.name, "answer")["parts"]
     assert "Release calendar" in json.dumps(part)
+
+
+def test_a_lines_node_is_a_block_a_line_and_a_markdown_node_parses_the_operator_s_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = inventory.parse(
+        """
+- id: listed
+  trigger: a test
+  visibility: home
+  template:
+    - markdown: "{welcome}"
+    - lines: "{sources}"
+  example: {welcome: "Hi", sources: "a"}
+"""
+    )
+    monkeypatch.setattr(inventory, "load", lambda: entries)
+    vars = {
+        "welcome": "Ask **me**. See [the guide](https://example.com).",
+        "sources": "• *a*\n\n• b",
+    }
+    doc = inventory.document("listed", vars)
+    assert doc.place == "home"
+    welcome, *lines = doc.nodes
+    # The operator's own text keeps its emphasis and its link.
+    assert welcome == ir.Paragraph(
+        (
+            ir.Text("Ask "),
+            ir.Text("me", bold=True),
+            ir.Text(". See "),
+            ir.Link("the guide", "https://example.com"),
+            ir.Text("."),
+        )
+    )
+    # A line of what Loom or a person wrote is shown as written, never parsed.
+    assert lines == [ir.Paragraph((ir.Text("• *a*"),)), ir.Paragraph((ir.Text("• b"),))]
+
+
+def test_a_home_entry_renders_as_a_home_view_on_the_first_platform() -> None:
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    slack = SlackAdapter(WebApi("b", "a", client=client))
+    for entry in ("home", "home_limited"):
+        shown = inventory.preview(slack.name, entry)
+        assert shown["type"] == "home"
+        assert set(shown) == {"type", "blocks"}
+    assert "type" not in inventory.preview(slack.name, "command_help")
+
+
+@pytest.mark.parametrize(
+    ("entry", "vars", "text"),
+    [
+        ("command_words", {"words": "help, status"}, "Commands: help, status."),
+        ("command_sources_none", {"help": ""}, "You have no sources to search here yet."),
+        ("status_answer_set", {"namespaces": "handbook"}, "I answer from: handbook."),
+        (
+            "status_answer_set_unread",
+            {},
+            "I answer from the sources set up for this workspace.",
+        ),
+        ("sources_more_nolink", {"n": "3"}, "And 3 more."),
+        (
+            "sources_waiting_channel",
+            {"name": "design", "age": "3 days"},
+            "• #design, waiting 3 days",
+        ),
+        ("sources_waiting_channel_undated", {"name": "design"}, "• #design, waiting"),
+        ("sources_waiting_days", {"n": "3"}, "3 days"),
+        (
+            "welcome_default",
+            {},
+            "Ask me about your organisation's sources. I answer with dated citations.",
+        ),
+    ],
+)
+def test_the_command_lines_read_as_written(entry: str, vars: dict[str, str], text: str) -> None:
+    assert inventory.text(entry, vars) == text
+
+
+IMAGE = """
+- id: drawn
+  trigger: a test
+  visibility: thread
+  template:
+    - text: "{intro}"
+    - {image: "{file}", alt: "{alt}", title: "{title}"}
+    - table: "{rows}"
+  buttons:
+    - text: "🗑"
+      label: "Delete"
+      action: delete
+      value: "{delete}"
+      style: danger
+      confirm:
+        {title: "Delete {title}?", text: "It goes for everyone.", ok: "Delete", cancel: "Keep"}
+  example:
+    {intro: "", file: "F1", alt: "Bar chart", title: "Counts", rows: "a\\tb\\n1\\t2", delete: "d"}
+"""
+
+
+def test_an_image_a_table_and_a_button_s_label_and_confirmation_fill_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    entries = inventory.parse(IMAGE)
+    monkeypatch.setattr(inventory, "load", lambda: entries)
+    example = dict(entries["drawn"].example)
+    confirm = ir.Confirm("Delete Counts?", "It goes for everyone.", "Delete", "Keep")
+    button = ir.Button("delete", "🗑", "d", "danger", "Delete", confirm)
+    assert inventory.document("drawn", example).nodes == (
+        ir.Image("F1", "Bar chart", "Counts"),
+        ir.Table(("a", "b"), (("1", "2"),)),
+        ir.Actions((button,)),
+    )
+    # An image whose file fills in empty is left out, like an empty text.
+    shown = inventory.document("drawn", example | {"file": "", "delete": ""})
+    assert shown.nodes == (ir.Table(("a", "b"), (("1", "2"),)),)
+    assert ir.plain_blocks((ir.Image("F1", "Bar chart", "Counts"),)) == "Counts"
+    with pytest.raises(InventoryError, match="is not a row of buttons"):
+        inventory.actions("drawn", example)
+
+
+def test_a_table_var_keeps_each_cell_on_its_row() -> None:
+    table = ir.Table(("month", "count"), (("2026-01", "12"), ("a\tb\nc", "7")))
+    assert inventory.table_var(table) == "month\tcount\n2026-01\t12\na b c\t7"
+
+
+def test_a_dialog_takes_its_words_and_is_sealed() -> None:
+    dialog = inventory.dialog(
+        "feedback_dialog",
+        {"owner": "Maintained by ada@example.com.", "help": ""},
+        choices=("wrong", "partly_correct"),
+        note_chars=500,
+        private='{"t":"t1"}',
+    )
+    assert (dialog.title, dialog.submit, dialog.choice_label, dialog.note_label) == (
+        "Feedback",
+        "Send",
+        "What was wrong?",
+        "What should it have said? (optional)",
+    )
+    assert dialog.choices == (("wrong", "Wrong"), ("partly_correct", "Partly correct"))
+    assert dialog.blocks == (ir.Context((ir.Text("Maintained by ada@example.com."),)),)
+    assert (dialog.note_chars, dialog.private) == (500, '{"t":"t1"}')
+    with pytest.raises(TypeError, match="open only inventory dialogs"):
+        ir.Dialog("feedback_dialog", "t", "s", (), "c", (), "n", 0, "", _sealed=object())
+
+
+@pytest.mark.parametrize(
+    ("entry", "vars", "text"),
+    [
+        ("chart_more_rows", {"n": "4"}, "…and 4 more rows."),
+        (
+            "chart_dropped",
+            {"reason": "its values were not numbers"},
+            "A chart was left out: its values were not numbers.",
+        ),
+        (
+            "feedback_refused",
+            {"help": " For help: #help."},
+            "I can't record feedback from your account. For help: #help.",
+        ),
+        ("feedback_thanks", {}, "Thanks; your feedback was recorded."),
+        ("feedback_failed", {}, "I couldn't record your feedback; try again in a minute."),
+        (
+            "feedback_note_too_long",
+            {"limit": "200"},
+            "I couldn't record your feedback: the note is longer than the 200 characters "
+            "allowed now. Shorten it and choose 👎 again.",
+        ),
+        ("delete_refused", {}, "Only the asker or a workspace admin can delete this answer."),
+        ("delete_failed", {}, "I couldn't delete this answer; try again in a minute."),
+    ],
+)
+def test_the_chart_feedback_and_delete_notes_read_as_written(
+    entry: str, vars: dict[str, str], text: str
+) -> None:
+    assert inventory.render(MemoryPlatform(), entry, vars).text == text
+
+
+def test_the_answer_s_buttons_name_their_symbols_and_confirm_the_delete() -> None:
+    row = inventory.actions("answer_actions", {"up": "u", "down": "d", "delete": "x"})
+    up, down, delete = row.buttons
+    assert [(b.action, b.text, b.label) for b in row.buttons] == [
+        ("fb_up", "👍", "Helpful"),
+        ("fb_down", "👎", "Not helpful"),
+        ("delete", "Delete", ""),
+    ]
+    assert (up.confirm, down.confirm) == (None, None)
+    assert delete.style == "danger" and delete.confirm == ir.Confirm(
+        "Delete this answer?",
+        "This deletes the answer and its charts for everyone in this conversation.",
+        "Delete",
+        "Cancel",
+    )
+    only_delete = inventory.actions("answer_actions", {"up": "", "down": "", "delete": "x"})
+    assert [b.action for b in only_delete.buttons] == ["delete"]

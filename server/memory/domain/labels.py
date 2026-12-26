@@ -33,7 +33,7 @@ attribute a write.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from types import MappingProxyType
@@ -322,9 +322,9 @@ class LabelSet:
     ('<ns>#<inc>:<rule>') of what the removal rules dropped, the writer rule and kind
     (`NOT_COMPUTED` for a label no write computed), the declaration it rests on
     (`external` for content from outside Loom, `implicit` for an ingest write whose runs
-    recorded no read, `complete` for one built from its declarations alone), whether it
-    was computed (`checked`; false with `unchecked_reason` when the write is stored without
-    one), and the run and items it cites (`memory:<ns>/<key>`, `knowledge:<ns>/<uri>`).
+    recorded no read, `complete` for one built from its declarations alone), whether a
+    write computed it (`checked`; false for a stored label that a server-internal write
+    keeps), and the run and items it cites (`memory:<ns>/<key>`, `knowledge:<ns>/<uri>`).
     The write's audit row keeps those, the namespaces only the bot's token run read, left
     out because its run recorded reads (`token_run_excluded`), those its runs read that a
     declared-complete label leaves out (`excluded_reads`), and the bot a public client's
@@ -336,7 +336,6 @@ class LabelSet:
     writer_kind: WriterKind | Literal[""]
     declaration: Declaration = ""
     checked: bool = True
-    unchecked_reason: str = ""
     derived_from_run: str = ""
     derived_from: tuple[str, ...] = ()
     token_run_excluded: tuple[str, ...] = ()
@@ -756,3 +755,20 @@ def remap_entries(entries: Iterable[str], holders: Mapping[str, str]) -> tuple[s
         moved = holders.get(f"{namespace}#{incarnation}")
         out.add(f"{moved}:{rule}" if moved and rule else moved or entry)
     return tuple(sorted(out))
+
+
+# The kinds of row a declassification rewrites, one per labelled table it holds a writer
+# for: a memory row, a working-memory block and a document.
+ItemKind = Literal["memory", "working_memory", "document"]
+# The longest title a declassification's or a labelled list's answer carries.
+TITLE_MAX: Final = 200  # not a setting: the answer's bound, which the statements cut titles to
+
+
+def declassified(entries: Sequence[str], removed: Sequence[str], drop: Collection[str]) -> RowLabel:
+    """A row's label with the namespaces of `drop` (`<namespace>#<incarnation>` entries)
+    taken out: each label entry `drop` holds, and each removal whose holder
+    (`<namespace>#<incarnation>` of `<namespace>#<incarnation>:<rule>`) it holds. A person
+    entry is never dropped, and an entry of another incarnation stays."""
+    kept = {e for e in entries if is_person_entry(e) or e not in drop}
+    left = {r for r in removed if r.rpartition(":")[0] not in drop}
+    return tuple(sorted(kept)), tuple(sorted(left))

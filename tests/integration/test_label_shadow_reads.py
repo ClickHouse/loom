@@ -143,7 +143,7 @@ def _summary(w: World, value: str = VALUE) -> tuple[str, str]:
     """Bot x reads `r1` under a run and writes `summary` (`value`) into `c` under it: the
     row is stored apart, labelled `[r1]`. Returns the bot's token and the run."""
     x = w.token(w.r1, w.c, w.d, subject=f"sa:x-{uuid.uuid4().hex[:6]}")
-    w.set(x, w.r1, "incident")
+    w.set(x, w.r1, "incident", labels=[])
     run = w.begin(x, "x")
     assert w.get(x, w.r1, "incident", run)["found"] is True
     out = w.set(x, w.c, "summary", run, value=value)
@@ -255,7 +255,7 @@ def test_a_parked_memory_page_serves_a_labelled_row_only_to_a_reader_of_its_labe
     _summary(w)
     plain = w.token(w.c)
     for name in ("alpha", "bravo", "charlie"):
-        w.set(plain, w.c, f"plain-{name}", value=f"{PAGED}: {name}")
+        w.set(plain, w.c, f"plain-{name}", value=f"{PAGED}: {name}", labels=[])
     reader = w.token(w.c, w.r1, w.d, subject=f"sa:a-{uuid.uuid4().hex[:6]}")
     other = w.token(w.c, role="viewer")
     body: dict[str, Any] = {"namespace": w.c, "query": PAGED, "min_similarity": 0}
@@ -354,8 +354,8 @@ def test_a_row_of_two_restricted_namespaces_needs_both(world: World) -> None:
     x = w.token(w.r1, w.r2, w.c)
     # Each setup row by a token of its own: a bot's write outside a run is labelled from its
     # token's run, which holds every reply it was served.
-    w.set(w.token(w.r1), w.r1, "one")
-    w.set(w.token(w.r2), w.r2, "two")
+    w.set(w.token(w.r1), w.r1, "one", labels=[])
+    w.set(w.token(w.r2), w.r2, "two", labels=[])
     run = w.begin(x, "x")
     w.get(x, w.r1, "one", run)
     w.get(x, w.r2, "two", run)
@@ -378,8 +378,8 @@ def test_a_locked_key_of_the_target_takes_no_labelled_write(world: World, ch_cli
     x = w.token(w.r1, w.c, subject=f"sa:x-{uuid.uuid4().hex[:6]}")
     # Each setup row by a token of its own: a bot's write outside a run is labelled from its
     # token's run, which holds every reply it was served.
-    w.set(w.token(w.r1), w.r1, "incident")
-    w.set(w.token(w.c), w.c, "held")
+    w.set(w.token(w.r1), w.r1, "incident", labels=[])
+    w.set(w.token(w.c), w.c, "held", labels=[])
     lock = {"namespace": w.c, "agent": "x", "memory_key": "held", "reason": "kept as written"}
     assert w.ok(x, "memory.lock", lock)["locked"] is True
     run = w.begin(x, "x")
@@ -452,8 +452,8 @@ def test_a_parked_page_withholds_a_labelled_ref_its_reader_lost(world: World) ->
     w = world
     x = w.token(w.r1, w.r2, w.c)
     # Each setup row by a token of its own, as in the case above.
-    w.set(w.token(w.r1), w.r1, "one")
-    w.set(w.token(w.r2), w.r2, "two")
+    w.set(w.token(w.r1), w.r1, "one", labels=[])
+    w.set(w.token(w.r2), w.r2, "two", labels=[])
     run = w.begin(x, "x")
     w.get(x, w.r1, "one", run)
     w.get(x, w.r2, "two", run)

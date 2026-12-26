@@ -1,11 +1,12 @@
 """A second in-memory platform, unlike the first in every way the core must not rely on:
 its own message keys, a 500-character text limit, a body of its own shape, post
-metadata kept beside the posts rather than on them, error codes of its own and no session
-status anywhere. The core suite runs on both.
+metadata kept beside the posts rather than on them, error codes of its own, file ids of
+its own and no session status anywhere. The core suite runs on both.
 
 Tests drive it as they drive the first: `messages`, `thread_of`, `people`,
-`person_error`, `conversations`, `members_of`, `now`, `posts`, `updates`, `deleted`,
-`marks`, `statuses`, `calls`, `fail` and `acks`. Its links name a message its own way.
+`person_error`, `conversations`, `members_of`, `members_error`, `now`, `posts`,
+`updates`, `deleted`, `marks`, `statuses`, `homes`, `prompts`, `calls`, `fail`, `acks`,
+`files`, `dialogs`, `admins` and `admin_error`. Its links name a message its own way.
 Importing the module registers it under its name.
 """
 
@@ -15,7 +16,7 @@ import asyncio
 import dataclasses
 import itertools
 import re
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import ClassVar
@@ -31,13 +32,20 @@ from loom_chat_app.adapters.base import (
     PlatformError,
     PlatformEvent,
     Posted,
+    Prompt,
     SessionState,
     Target,
     ThreadMessage,
     ThreadRef,
 )
-from loom_chat_app.adapters.testing import DIRECT, MemoryPost, member, target_conversation
-from loom_chat_app.adapters.testing.memory import in_thread, kept_post, since
+from loom_chat_app.adapters.testing import (
+    DIRECT,
+    MemoryFile,
+    MemoryPost,
+    member,
+    target_conversation,
+)
+from loom_chat_app.adapters.testing.memory import drop_file, in_thread, kept_post, since
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.renderer import ir
 from loom_chat_app.renderer.split import Limits
@@ -59,14 +67,19 @@ LIMITS = Limits(
 
 
 def render(doc: ir.Document) -> ir.Payload:
-    """The document's plain text as one paragraph, cut at the platform's limit, and each
-    button as an action under it."""
+    """The document's plain text as one paragraph, cut at the platform's limit, each image
+    as an attachment, and each button as an action under it, with the confirmation of
+    those that ask for one."""
     text = ir.plain(doc)
     kept = text[:TEXT_MAX]
     body: dict[str, object] = {"content": kept, "format": "plain"}
+    if images := [{"file": n.file, "alt": n.alt} for n in doc.nodes if isinstance(n, ir.Image)]:
+        body["attachments"] = images
     buttons = [b for n in doc.nodes if isinstance(n, ir.Actions) for b in n.buttons]
     if actions := {b.action: b.value for b in buttons}:
         body["actions"] = actions
+    if confirm := {b.action: b.confirm for b in buttons if b.confirm is not None}:
+        body["confirm"] = {a: dataclasses.asdict(c) for a, c in confirm.items()}
     return ir.Payload(body, kept, len(text) - len(kept))
 
 
@@ -88,11 +101,18 @@ class SecondPlatform:
     person_error: PlatformError | None = None
     conversations: dict[str, ConversationInfo] = field(default_factory=dict)
     members_of: dict[str, list[str]] = field(default_factory=dict)
+    members_error: PlatformError | None = None
     posts: list[MemoryPost] = field(default_factory=list)  # what the test reads
     updates: list[MemoryPost] = field(default_factory=list)
     deleted: list[Posted] = field(default_factory=list)
+    files: list[MemoryFile] = field(default_factory=list)
+    dialogs: list[tuple[str, ir.Dialog]] = field(default_factory=list)
+    admins: set[str] = field(default_factory=set)
+    admin_error: PlatformError | None = None
     marks: list[tuple[MessageRef, str]] = field(default_factory=list)
     statuses: list[tuple[ThreadRef, SessionState, str]] = field(default_factory=list)
+    homes: list[tuple[str, ir.Rendered]] = field(default_factory=list)
+    prompts: list[tuple[ThreadRef, tuple[Prompt, ...]]] = field(default_factory=list)
     calls: list[str] = field(default_factory=list)
     fail: dict[str, list[PlatformError]] = field(default_factory=dict)
     acks: list[PlatformEvent] = field(default_factory=list)
@@ -143,6 +163,8 @@ class SecondPlatform:
         return self.conversations.get(ref.conversation, DIRECT)
 
     async def members(self, ref: ConversationRef) -> list[str]:
+        if self.members_error is not None:
+            raise self.members_error
         return list(self.members_of.get(ref.conversation, ()))
 
     async def everyone(self) -> list[Person]:
@@ -198,10 +220,33 @@ class SecondPlatform:
 
     async def delete(self, posted: Posted) -> None:
         self._call("delete")
-        del self.posts[self._shown(posted)]
-        self._metadata.pop(posted.key, None)
-        self.messages.pop(MessageRef(posted.conversation, posted.key), None)
+        if posted.kind == "file":
+            try:
+                self.files = drop_file(self.files, posted)
+            except PlatformError:
+                raise PlatformError("absent", retryable=False) from None
+        else:
+            del self.posts[self._shown(posted)]
+            self._metadata.pop(posted.key, None)
+            self.messages.pop(MessageRef(posted.conversation, posted.key), None)
         self.deleted.append(posted)
+
+    async def upload(self, png: bytes, *, title: str, alt: str) -> Posted:
+        self._call("upload")
+        posted = Posted("", f"blob-{next(self._ids)}", "file")
+        self.files.append(MemoryFile(posted, png, title, alt))
+        return posted
+
+    async def open_dialog(self, trigger: str, dialog: ir.Dialog) -> None:
+        inventory.check_dialog(dialog)
+        self._call("open_dialog")
+        self.dialogs.append((trigger, dialog))
+
+    async def is_workspace_admin(self, user_id: str) -> bool:
+        self._call("is_workspace_admin")
+        if self.admin_error is not None:
+            raise self.admin_error
+        return user_id in self.admins
 
     async def mark(self, ref: MessageRef, mark: str) -> None:
         self._call("mark")
@@ -222,6 +267,17 @@ class SecondPlatform:
     ) -> None:
         self._call("set_status")
         self.statuses.append((ref, state, title))
+
+    async def publish_home(self, user_id: str, view: ir.Rendered) -> None:
+        inventory.check_payload(view)
+        if view.place != "home":
+            raise ValueError("a Home view is an entry rendered for home")
+        self._call("publish_home")
+        self.homes.append((user_id, view))
+
+    async def set_prompts(self, ref: ThreadRef, prompts: Sequence[Prompt]) -> None:
+        self._call("set_prompts")
+        self.prompts.append((ref, tuple(prompts)))
 
     async def find_post(self, target: Target, turn_id: str) -> list[FoundPost]:
         if not target.conversation:

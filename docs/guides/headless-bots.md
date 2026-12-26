@@ -819,14 +819,13 @@ bot's writes from them. For a bot:
 
 ### Declaring what a write came from
 
-A bot's write carries what its run read. When the run read nothing, or the content came
-from elsewhere, the write says so:
+A bot's write carries what its run read. A bot write whose run read nothing declares what
+it came from, and so does one whose content came from elsewhere. One that declares nothing
+after reading nothing is refused 422 `derivation_required` and stores nothing, on every op
+that labels what it stores, stable or not; a bulk entry is refused on its own result. A
+stored write answers `label_checked: true`.
 
-- `labels: []` for content from outside Loom: a web page, a ticket, a build log. A bot's
-  `memory.pin`, `knowledge.upsert`, `working_memory.append` or `working_memory.replace`,
-  or a `memory.import` entry, that declares nothing after reading nothing is refused 422
-  `derivation_required`; a `memory.set` or `working_memory.set`, or an entry of
-  `memory.bulk_set` or `knowledge.bulk_add`, is stored with `label_checked: false`.
+- `labels: []` for content from outside Loom: a web page, a ticket, a build log.
 - `labels: ["<namespace>", ...]` for content from namespaces the run did not record.
 - `derived_from_run: "<run id>"` for a write built from another run's reads, such as a
   read-only companion bot's. A run of that bot is refused 422 `derivation_unknown` when
@@ -836,7 +835,8 @@ from elsewhere, the write says so:
   its source documents in its own `derived_from`).
 
 The Python SDK's `agent.memory.set`, `agent.memory.pin` and `agent.knowledge.upsert` take
-`labels` and `derived_from_run`; every field is on `agent.client`.
+`labels` and `derived_from_run`; every field is on `agent.client`. The SDKs' `loom_remember`
+and `loom_note` model tools take `labels`.
 
 A write whose label names a namespace is stored apart from the target's other rows and
 served only to a reader of every namespace it names; its answer lists them in
@@ -878,6 +878,15 @@ label field. An entry whose label names a namespace is stored as a single write,
 keys at once, so a call of `memory.bulk_set` or `knowledge.bulk_add` writes the first 200
 of them and refuses each one past them `labelled_entries_over_limit` on its own result:
 send those again in another call.
+
+What a bot declares is reviewed by a person. A labelled row waits in the Review queue's
+**Labelled outputs** tab for a holder of each namespace's declassify role, who
+declassifies it after a dry run (`governance.declassify`, or `loom compliance declassify`).
+A write declared complete with `derived_from_complete: true` is listed to the target's
+admins under **Declared complete**, and a `labels: []` write under **External content**,
+by writer and day; with `declassify_review` set on the target, each run's Declared
+complete writes wait there until someone marks them reviewed. A bot's token can call
+neither operation: a declassify role is a person's.
 
 ### Ingest writes and derived sources
 

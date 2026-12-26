@@ -22,7 +22,9 @@ from loom_chat_app.adapters.slack.calls import METHODS, Method
 EVENTS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
     {
         "agent_session_stopped": frozenset(),
+        "app_home_opened": frozenset(),
         "app_mention": frozenset({"app_mentions:read"}),
+        "assistant_thread_started": frozenset({"assistant:write"}),
         "message.im": frozenset({"im:history"}),
     }
 )
@@ -81,7 +83,7 @@ def scope_problems(
         problems.append(f"manifest events differ: {sorted(subscribed)} != {sorted(events)}")
     if "apps.connections.open" in called and settings.get("socket_mode_enabled") is not True:
         problems.append("socket mode off while apps.connections.open is called")
-    # The app's buttons, the Stop button included, come back as interactions.
+    # The app's buttons and dialogs, the Stop button included, come back as interactions.
     if (settings.get("interactivity") or {}).get("is_enabled") is not True:
         problems.append("interactivity off while the app posts buttons")
     return problems

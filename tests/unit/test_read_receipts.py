@@ -94,6 +94,10 @@ RECEIPTED_BEFORE = {
     "memory.list",
     "skill.get",
     "knowledge.links.audit",
+    # Reads every release that serves them receipts: a release a migration behind answers
+    # them as unknown ops.
+    "governance.declassify",
+    "governance.labelled_list",
 }
 # The reads receipted from the coverage migration on (`RECEIPT_COVERAGE_MIGRATION`), which
 # an older release serves with no receipt.
@@ -1163,6 +1167,8 @@ def test_the_receipted_ops_without_a_user_or_session_field_are_the_ones_the_page
         "decision.pr_block",
         "memory.inspect",
         "run.get",
+        "governance.declassify",
+        "governance.labelled_list",
         *_CODE_READS,
     }
     assert {name for name in unnamed if not lacks(name, "agent")} == {"search.query", *_CODE_READS}
@@ -2775,6 +2781,10 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
     from server.memory.api.models_brief import MemoryBriefInput, MemoryBriefOutput
     from server.memory.api.models_context import ContextPackInput, ContextPackOutput
     from server.memory.api.models_crud import MemoryListInput, MemoryListOutput
+    from server.memory.api.models_declassify import (
+        GovernanceDeclassifyInput,
+        GovernanceLabelledListInput,
+    )
     from server.memory.api.models_for_file import MemoryForFileInput, MemoryForFileOutput
     from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput
     from server.memory.api.models_loom_search import SearchInput, SearchOutput
@@ -2963,6 +2973,19 @@ def _answers() -> dict[str, tuple[Any, Any, Callable[[], None], list[tuple[Any, 
             [_receipt(LIST_ENTRY, "n", "k", 7)],
         ),
         "skill.get": (lookup, object(), note_skill, [_receipt(SKILL, "n", "deploy-notes", 2, SHA)]),
+        # A dry run and a list note each row whose title they serve, and only those.
+        "governance.declassify": (
+            GovernanceDeclassifyInput(org="o", namespace="n", run="r", drop_namespaces=["legal"]),
+            object(),
+            note_both,
+            row + document,
+        ),
+        "governance.labelled_list": (
+            GovernanceLabelledListInput(org="o", namespace="n", view="rows"),
+            object(),
+            note_both,
+            row + document,
+        ),
         # Each version the page lists, at its version: the history read notes no hash.
         "memory.history": (
             MemoryHistoryInput(**ident, memory_key="k"),
@@ -3314,9 +3337,11 @@ def test_an_mcp_sessions_run_labels_every_receipted_op() -> None:
     from server.transport.mcp_runs import _LABELLED_READS, stamps_run, takes_run
 
     ops = OPERATIONS_BY_NAME
-    # MCP keeps the extractor audit off, so no session calls it.
-    assert is_hidden("knowledge.links.audit")
-    served = RECEIPTED - {"knowledge.links.audit"}
+    # MCP keeps the extractor audit and a person's labelled output review off, so no
+    # session calls them.
+    hidden = {"knowledge.links.audit", "governance.declassify", "governance.labelled_list"}
+    assert all(is_hidden(name) for name in hidden)
+    served = RECEIPTED - hidden
     assert {name for name in served if not takes_run(ops[name])} == set()
     assert {name for name in served if stamps_run(ops[name])} == _WRITES
     assert {name for name in served if not ops[name].read_only} == _WRITES
@@ -3366,6 +3391,8 @@ def _serve(monkeypatch: pytest.MonkeyPatch, name: str) -> list[tuple[Any, ...]]:
             "knowledge.get",
             "skill.get",
             "knowledge.links.audit",
+            "governance.declassify",
+            "governance.labelled_list",
         }
         if name not in lookups:
             rr.note_memory("n", "not_served", version=2, sha256=OTHER_SHA)

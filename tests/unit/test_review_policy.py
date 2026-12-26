@@ -21,10 +21,17 @@ from server.memory import store
 from server.memory.app import provenance
 from server.memory.domain import review_policy as rp
 from server.memory.domain.admission import admit
+from server.memory.domain.labels import Pair
 from server.memory.domain.proposal_review import reviewed_changes
 from server.memory.domain.provenance import EXTRACTION_WORKER_ACTOR, pipeline_actor
 from server.memory.domain.suite_gate import SuiteAnswer
-from server.memory.store import pg_memory, pg_publish, protection_gate, review_gate
+from server.memory.store import (
+    early_admission,
+    pg_memory,
+    pg_publish,
+    protection_gate,
+    review_gate,
+)
 from server.memory.store.rows import identity_key
 from tests.unit.test_memory_verify import _row, _token
 from tests.unit.test_namespace_register_preserve import _CH, _existing
@@ -138,6 +145,46 @@ def test_new_served_content_from_a_non_person_is_refused_without_a_permit(writer
     # The permit is for that exact row: another value under it is refused.
     with reviewed_changes([head], [revised]):
         assert _refused([_next(head, value="other")], _heads(head), writer, ON)
+
+
+def test_a_labelled_row_answers_to_the_rule_of_its_target() -> None:
+    """Fails when a row stored in the derived shadow is judged by the shadow's own rule, which
+    nobody can set, or when one that says what the target serves is refused. The reverse is
+    new content: the target's readers may not read the shadow's text."""
+    head, apart = _row(), _row(namespace="ns~derived")
+    labelled = _next(head, namespace="ns~derived", input_namespaces=["elsewhere"])
+    assert rp.compared(labelled, ON) and not rp.compared(labelled, OFF)
+    assert not _refused([labelled], _heads(head), BOT, ON)
+    assert _refused([labelled], {}, BOT, ON)
+    assert _refused([{**labelled, "value": '"new"'}], _heads(head), BOT, ON)
+    assert not _refused([_next(apart, pinned=True)], _heads(apart), BOT, ON)
+    unlabelled = _next(apart, namespace="ns")
+    assert not rp.compared(unlabelled, ON)
+    assert _refused([unlabelled], _heads(apart), BOT, ON)
+
+
+async def test_a_labelled_text_a_hidden_version_holds_is_refused_as_any_other(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a labelled row under the rule passes for repeating a version its request is
+    not served, which its commit would let through: the answer would tell that text."""
+    apart = _row(namespace="ns~derived", input_namespaces=["elsewhere"])
+    row = _next(apart, input_namespaces=["another"])
+    assert not _refused([row], _heads(apart), BOT, ON), "the commit compares with that head"
+
+    async def rules_for(*_a: Any, **_k: Any) -> review_gate.CommitRules:
+        return review_gate.CommitRules(ON, frozenset())
+
+    monkeypatch.setattr(review_gate, "rules_for", rules_for)
+
+    async def heads(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return _heads(apart)
+
+    monkeypatch.setattr(early_admission, "memory_rows_by_identity_keys", heads)
+    monkeypatch.setattr(review_gate, "_writer", lambda: BOT)
+    with pytest.raises(AuthInsufficientError):
+        await early_admission.refuse_hidden_text(row, Pair(None, (apart,), (apart,)))
+    await early_admission.refuse_hidden_text(row, Pair(apart, (), (apart,)))
 
 
 def test_an_unwired_writer_seam_is_not_a_person() -> None:

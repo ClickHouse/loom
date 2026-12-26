@@ -250,8 +250,8 @@ UNTRUSTED_ANY_CLASS_FIELDS: Final = frozenset({"via_path", "entity_via", "facet_
 # and the names and identity attributes of the entity record a fetch serves
 # (`EntityOut.names`, `.attributes` under `entity_record`, a key no other answer holds,
 # where an ontology entry's `entity` spec lists field names a register takes back), which
-# its catalogue read from an upstream or a writer stated, the answer keeping no class of
-# the record.
+# its catalogue or identity stream read from an upstream, whatever class the answer
+# names.
 # Not every `display_name`: a person's or a source's is Loom's.
 UNTRUSTED_ANY_CLASS_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "identity": frozenset({"display_name", "members_used"}),
@@ -304,7 +304,15 @@ UNTRUSTED_EXACT_FIELDS: Final = frozenset(
 # (`SpeakerQuotingDecision`, `SpeakerNamingDecision`) serve less of it, under entries of
 # their own.
 _DECISION_TEXT: Final = frozenset(
-    {"scenario", "reasoning", "outcome", "alternatives", "realized_outcome", "decision_maker"}
+    {
+        "scenario",
+        "reasoning",
+        "outcome",
+        "alternatives",
+        "realized_outcome",
+        "decision_maker",
+        "owner",
+    }
 )
 # The fields fenced only on a record held under one key: the display name and email of a
 # meeting's or chat's participant, which its upstream or the uploader sets, an email being
@@ -356,6 +364,9 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
         {
             "scenario",
             "outcome",
+            # and the people a review queue's row names (`QueueRow`)
+            "decision_maker",
+            "owner",
             "excerpt",
             "group",
             "source_ref",
@@ -394,8 +405,18 @@ UNTRUSTED_FIELDS_UNDER: Final[Mapping[str, frozenset[str]]] = {
     "lost": frozenset({"name"}),
     # an answer built from many records, which names the strictest class of them
     # (`MemoryAskOutput`, `MemoryBriefOutput`): its answer, the notes of its consistency and
-    # premise checks and the entity names it followed, held by no key
-    "": frozenset({"answer", "consistency_note", "premise_note", "entity_followed"}),
+    # premise checks and the entity names it followed, held by no key; and a copied
+    # decision's maker and owner a read of its row serves (`DecisionPeopleOptional`)
+    "": frozenset(
+        {
+            "answer",
+            "consistency_note",
+            "premise_note",
+            "entity_followed",
+            "decision_maker",
+            "owner",
+        }
+    ),
     # a merge's summary, written by a model over its members' text
     # (`MemoryConsolidateResult`)
     "consolidated": frozenset({"canonical_value"}),

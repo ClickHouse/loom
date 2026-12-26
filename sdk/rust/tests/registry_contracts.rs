@@ -53,11 +53,6 @@ fn memory_set() {
         "memory.set:label_checked"
     );
     assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "memory.set:label_unchecked_reason"
-    );
-    assert_eq!(
         encoded["input_namespaces"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.set:input_namespaces"
@@ -190,11 +185,6 @@ fn memory_pin() {
         encoded["label_checked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.pin:label_checked"
-    );
-    assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "memory.pin:label_unchecked_reason"
     );
     assert_eq!(
         encoded["input_namespaces"],
@@ -1305,6 +1295,11 @@ fn memory_search() {
         encoded["fallback_elapsed_ms"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.search:fallback_elapsed_ms"
+    );
+    assert_eq!(
+        encoded["type_check"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.search:type_check"
     );
     assert_eq!(
         encoded["retrieval_plan"],
@@ -2699,6 +2694,46 @@ fn memory_get_by_id() {
         "memory.get_by_id:kind_state"
     );
     assert_eq!(
+        encoded["decision_maker"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:decision_maker"
+    );
+    assert_eq!(
+        encoded["decision_maker_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:decision_maker_basis"
+    );
+    assert_eq!(
+        encoded["decision_maker_address"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:decision_maker_address"
+    );
+    assert_eq!(
+        encoded["owner"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:owner"
+    );
+    assert_eq!(
+        encoded["owner_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:owner_basis"
+    );
+    assert_eq!(
+        encoded["owner_address"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:owner_address"
+    );
+    assert_eq!(
+        encoded["due"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:due"
+    );
+    assert_eq!(
+        encoded["due_basis"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:due_basis"
+    );
+    assert_eq!(
         encoded["origin"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "memory.get_by_id:origin"
@@ -2887,6 +2922,11 @@ fn memory_get_by_id() {
         encoded["source_class"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.get_by_id:source_class"
+    );
+    assert_eq!(
+        encoded["label"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.get_by_id:label"
     );
     assert_eq!(
         encoded["lock_mode"],
@@ -4671,6 +4711,101 @@ fn memory_stack() {
     );
 }
 #[test]
+fn governance_declassify() {
+    let value: clickhouse_loom::GovernanceDeclassifyInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::GovernanceDeclassifyOutput =
+        serde_json::from_str("{\"dry_run\":false,\"count\":1,\"preview_sha256\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "governance.declassify:audience"
+    );
+    assert_eq!(
+        encoded["titles"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.declassify:titles"
+    );
+    assert_eq!(
+        encoded["titles_truncated"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "governance.declassify:titles_truncated"
+    );
+    assert_eq!(
+        encoded["unreadable"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.declassify:unreadable"
+    );
+    assert_eq!(
+        encoded["dropped_namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.declassify:dropped_namespaces"
+    );
+    assert_eq!(
+        encoded["declassified"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "governance.declassify:declassified"
+    );
+    assert_eq!(
+        encoded["moved_to_target"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "governance.declassify:moved_to_target"
+    );
+}
+#[test]
+fn governance_labelled_list() {
+    let value: clickhouse_loom::GovernanceLabelledListInput = serde_json::from_str(
+        "{\"org\":\"sample\",\"namespace\":\"sample\",\"view\":\"namespaces\"}",
+    )
+    .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::GovernanceLabelledListOutput =
+        serde_json::from_str("{\"view\":\"namespaces\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["audience"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "governance.labelled_list:audience"
+    );
+    assert_eq!(
+        encoded["namespaces"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.labelled_list:namespaces"
+    );
+    assert_eq!(
+        encoded["rows"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.labelled_list:rows"
+    );
+    assert_eq!(
+        encoded["counts"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.labelled_list:counts"
+    );
+    assert_eq!(
+        encoded["declared"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.labelled_list:declared"
+    );
+    assert_eq!(
+        encoded["external"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "governance.labelled_list:external"
+    );
+    assert_eq!(
+        encoded["next_cursor"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "governance.labelled_list:next_cursor"
+    );
+}
+#[test]
 fn memory_brief() {
     let value: clickhouse_loom::MemoryBriefInput = serde_json::from_str(
         "{\"org\":\"sample\",\"namespace\":\"sample\",\"agent\":\"sample\",\"query\":\"sample\"}",
@@ -5096,11 +5231,6 @@ fn knowledge_upsert() {
         encoded["label_checked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.upsert:label_checked"
-    );
-    assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "knowledge.upsert:label_unchecked_reason"
     );
     assert_eq!(
         encoded["input_namespaces"],
@@ -5664,6 +5794,11 @@ fn knowledge_get() {
         encoded["evidence_class"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:evidence_class"
+    );
+    assert_eq!(
+        encoded["label"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:label"
     );
     assert_eq!(
         encoded["format"],
@@ -8640,9 +8775,9 @@ fn knowledge_links_audit() {
         "knowledge.links.audit:upper_bound"
     );
     assert_eq!(
-        encoded["labels_to_pass"],
+        encoded["labels_to_promote"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
-        "knowledge.links.audit:labels_to_pass"
+        "knowledge.links.audit:labels_to_promote"
     );
     assert_eq!(
         encoded["samples"],
@@ -11849,6 +11984,11 @@ fn erasure_suppressions_remove() {
         serde_json::from_str("{\"removed\":false,\"returns\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["address"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "erasure.suppressions_remove:address"
+    );
 }
 #[test]
 fn cost_summary() {
@@ -12453,10 +12593,16 @@ fn decision_record() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "decision.record:resting_documents_total"
     );
+    assert_eq!(encoded["people"], serde_json::from_str::<serde_json::Value>("{\"decision_maker\":\"\",\"decision_maker_basis\":null,\"decision_maker_address\":null,\"owner\":\"\",\"owner_basis\":null,\"owner_address\":null,\"due\":null,\"due_basis\":null,\"unlinked\":[]}").unwrap(), "decision.record:people");
     assert_eq!(
         encoded["ignored_args"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "decision.record:ignored_args"
+    );
+    assert_eq!(
+        encoded["degraded"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "decision.record:degraded"
     );
     assert_eq!(
         encoded["next"],
@@ -16633,11 +16779,6 @@ fn working_memory_set() {
         "working_memory.set:label_checked"
     );
     assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "working_memory.set:label_unchecked_reason"
-    );
-    assert_eq!(
         encoded["input_namespaces"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "working_memory.set:input_namespaces"
@@ -16663,11 +16804,6 @@ fn working_memory_append() {
         encoded["label_checked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "working_memory.append:label_checked"
-    );
-    assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "working_memory.append:label_unchecked_reason"
     );
     assert_eq!(
         encoded["input_namespaces"],
@@ -16698,11 +16834,6 @@ fn working_memory_replace() {
         encoded["label_checked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "working_memory.replace:label_checked"
-    );
-    assert_eq!(
-        encoded["label_unchecked_reason"],
-        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
-        "working_memory.replace:label_unchecked_reason"
     );
     assert_eq!(
         encoded["input_namespaces"],

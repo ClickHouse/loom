@@ -54,14 +54,14 @@ async function main() {
     /* unreadable or garbage: nothing to deliver */
   }
   // Every request is bounded by requestTimeoutMs. The posts run in parallel,
-  // then the appends one at a time, each awaiting its embedding, so a Stop's
-  // fifty can take many bounds. None starts after four bounds and the last
-  // ends by the fifth: five bounds, plus slack. No host waits on this process,
-  // and the first failed append ends the batch, so a dead server still costs
-  // one bound. Appends left unsent keep the cursor where it was for a later
-  // Stop, and a session's last batch has none. A save's job has one post,
-  // answered within a bound, and then polls for SAVE_POLL_MS from that answer,
-  // so the exit waits for those and the last poll's request.
+  // then the appends one at a time, in transcript order, so a Stop's fifty
+  // can take many bounds. None starts after four bounds and the last ends by
+  // the fifth: five bounds, plus slack. No host waits on this process, and
+  // the first failed append ends the batch, so a dead server still costs one
+  // bound. Appends left unsent keep the cursor where it was for a later Stop,
+  // and a session's last batch has none. A save's job has one post, answered
+  // within a bound, and then polls for SAVE_POLL_MS from that answer, so the
+  // exit waits for those and the last poll's request.
   const bound = requestTimeoutMs();
   const appendsStartBy = start + 4 * bound;
   scheduleExit(0, job?.report ? reportExitMs(bound) : 5 * bound + 5000);

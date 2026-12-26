@@ -91,6 +91,7 @@ CONTEXT_HIDDEN: Mapping[str, frozenset[str]] = {
             "explain",
             "live_deadline_ms",
             "reviewed_only",
+            "entity_type",
             "include_scoped",
             "include_superseded",
             "include_turns",

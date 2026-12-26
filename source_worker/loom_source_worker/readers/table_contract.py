@@ -21,12 +21,12 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import Final, Literal
+from typing import Final
 
 from pydantic import ValidationError
 
 from .._syntax import ProfileRefused, folded_revision, utf8_size
-from ..sync_types import SyncAccess
+from ..sync_types import SyncAccess, Withheld
 
 # The access columns of a per-document table, as a profile maps them.
 ACCESS_COLUMNS: Final = ("acl_emails", "acl_groups", "acl_domains", "acl_anyone", "acl_checked_at")
@@ -43,9 +43,6 @@ OBJECT_COLUMNS: Final = (
 # The media type of each body format a row may name.
 _MEDIA_TYPES: Final = {"text": "text/plain", "markdown": "text/markdown", "html": "text/markdown"}
 _EPOCH: Final = datetime(1970, 1, 1, tzinfo=UTC)
-
-# Why a row's document is sent to nobody, as the reader's code for it.
-Withheld = Literal["access_missing", "acl_stale"]
 
 
 def refusal_in(error: ValidationError) -> ProfileRefused | None:
@@ -163,7 +160,6 @@ def row_mime(body_format: str) -> str | None:
 __all__ = [
     "ACCESS_COLUMNS",
     "OBJECT_COLUMNS",
-    "Withheld",
     "access_of",
     "answered_ms",
     "declared_refusal",

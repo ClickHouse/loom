@@ -35,6 +35,7 @@ Two design rules, both load-bearing:
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from itertools import product
 from typing import Any, Final, Literal, get_args
@@ -209,6 +210,8 @@ _answer_record_failures: Any = None
 _answer_support: Any = None
 _answer_feedback: Any = None
 _assistant_charts_dropped: Any = None
+_assistant_sink_withheld: Any = None
+_answer_judgments: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
@@ -1090,10 +1093,11 @@ def _init_ontology_instruments(meter: Any) -> None:
         explicit_bucket_boundaries_advisory=_LEASE_WAIT_BOUNDS,
     )
     # Checked per served row against an anchor's neighbourhood, or bound as the type's
-    # entities on an unanchored facts.list.
+    # entities on an unanchored facts.list or a search's namespace; a search's namespace
+    # checked on its ranked hits alone, and a search's type check past its row cap.
     _type_filter_reads = meter.create_counter(
         name="loom.ontology.type_filter_reads",
-        description="facts reads filtered by entity type, by how the filter was applied",
+        description="reads filtered by entity type, by how the filter was applied",
         unit="1",
     )
 
@@ -1370,11 +1374,14 @@ def _init_run_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
-    # Bots' writes stored without a label because they declared no derivation and their
-    # runs read nothing (`label_unchecked_reason`), by op.
+    # Bots' writes refused 422 `derivation_required` because they declared no derivation
+    # and their runs read nothing, by op and outcome (`refused`); a dry run counts none.
     _write_derivation_missing = meter.create_counter(
         name="loom.write.derivation_missing",
-        description="Bot writes stored without a label for want of a declared derivation, by op",
+        description=(
+            "Bot writes refused for want of a declared derivation after reading nothing, "
+            "by op and outcome"
+        ),
         unit="1",
     )
     # Writes stored as content from outside Loom (`labels: []`, or a declaration that adds
@@ -2036,6 +2043,7 @@ def _init_assistant_instruments(meter: Any) -> None:
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
     global _assistant_wrap_ups, _assistant_recoverable, _answer_record_failures
     global _answer_support, _answer_feedback, _assistant_charts_dropped
+    global _assistant_sink_withheld, _answer_judgments
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -2136,6 +2144,27 @@ def _init_assistant_instruments(meter: Any) -> None:
         ),
         unit="1",
     )
+    # Items of tool results withheld from an answer that goes beyond its asker, by the
+    # item's label, and results not read for its audience: a rise of one names what the
+    # audience's reads keep serving.
+    _assistant_sink_withheld = meter.create_counter(
+        name="loom.assistant.sink_withheld",
+        description=(
+            "Items of native assistant tool results withheld from an answer for an audience,"
+            " by audience label (restricted, group and user for a label that names one,"
+            " other for one this build does not know); no_echo counts a content result not"
+            " read for the audience, once"
+        ),
+        unit="1",
+    )
+    _answer_judgments = meter.create_counter(
+        name="loom.answer_judge.judgments",
+        description=(
+            "Finished assistant answers the online judge graded or left ungraded, by outcome"
+            " and the reason it left one"
+        ),
+        unit="{answer}",
+    )
 
 
 # `authorized_party`: a token that misses one of its end-user issuer's required claims.
@@ -2187,16 +2216,11 @@ PROCESS_REFUSAL_CODES = (
 def auth_refusal_reason(error: BaseException | None) -> str:
     """The bounded reason for a refused bearer: `missing` when there was
     none, else the `reason` its TokenError was raised with (a `LoomServerError`'s
-    `detail.reason`). A wait under a reason of its own (a provisioning check that cannot
-    run yet) is `unavailable`, the server's state as every other wait is."""
+    `detail.reason`), or `invalid` for one outside `AUTH_REFUSAL_REASONS`."""
     if error is None:
         return "missing"
     reason = getattr(error, "reason", None) or (getattr(error, "extra", None) or {}).get("reason")
-    if reason in AUTH_REFUSAL_REASONS:
-        return str(reason)
-    from server.auth.jwt import AuthUnavailable
-
-    return "unavailable" if isinstance(error, AuthUnavailable) else "invalid"
+    return str(reason) if reason in AUTH_REFUSAL_REASONS else "invalid"
 
 
 @public_only
@@ -2312,6 +2336,20 @@ def record_assistant_chart_dropped(reason: str) -> None:
 
 
 @public_only
+def record_assistant_sink_withheld(labels: Sequence[str]) -> None:
+    """One tick of `loom.assistant.sink_withheld` per entry of `labels`, by the entry: a
+    withheld item's bounded label (`sink.metric_label`), or `no_echo` for a whole result.
+    Never raises."""
+    if _assistant_sink_withheld is None:
+        return
+    try:
+        for label, n in Counter(labels).items():
+            _assistant_sink_withheld.add(n, attributes={"label": label})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
 def record_assistant_first_step(ms: int) -> None:
     """One reading of `loom.assistant.first_step_ms`. Never raises."""
     if _assistant_first_step is None:
@@ -2336,8 +2374,25 @@ def record_answer_record_failure() -> None:
 # The answer counters' closed attribute values; any other value counts as the fallback its
 # recorder names.
 _SUPPORT_GRADES = frozenset({"supported", "unsupported", "unchecked", "none"})
-_FEEDBACK_LABELS = frozenset({"correct", "partly_correct", "wrong", "unsure", "retracted"})
-_LABELER_KINDS = frozenset({"person", "automation"})
+_FEEDBACK_LABELS = frozenset(
+    {"correct", "partly_correct", "wrong", "unsure", "retracted", "unknown"}
+)
+_LABELER_KINDS = frozenset({"person", "automation", "judge"})
+# Why the online judge left an answer ungraded (`answer_judge.SkipReason`).
+_JUDGE_SKIPS = frozenset(
+    {
+        "rate",
+        "unready",
+        "no_consent",
+        "gated",
+        "cap",
+        "gone",
+        "too_large",
+        "held",
+        "queue_full",
+        "error",
+    }
+)
 
 
 @public_only
@@ -2372,6 +2427,25 @@ def record_answer_feedback(*, label: str, labeler_kind: str) -> None:
             attributes={
                 "label": label if label in _FEEDBACK_LABELS else "other",
                 "labeler_kind": labeler_kind if labeler_kind in _LABELER_KINDS else "other",
+            },
+        )
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_answer_judgment(*, outcome: str, reason: str) -> None:
+    """One tick of `loom.answer_judge.judgments`: `judged` with no reason, or `skipped`
+    with why (`error` for a reason outside the closed set). Never raises."""
+    if _answer_judgments is None:
+        return
+    try:
+        judged = outcome == "judged"
+        _answer_judgments.add(
+            1,
+            attributes={
+                "outcome": "judged" if judged else "skipped",
+                "reason": "" if judged else (reason if reason in _JUDGE_SKIPS else "error"),
             },
         )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
@@ -4174,9 +4248,11 @@ def record_oriented_read() -> None:
 
 @public_only
 def record_type_filter(*, kind: str) -> None:
-    """Count one facts read with an entity-type filter, by `kind`: `anchored`, checked per
-    served row, or `set`, an unanchored `facts.list` that binds the type's entities
-    (`server.memory.app.facts`)."""
+    """Count one read with an entity-type filter, by `kind`: a facts read `anchored`,
+    checked per served row, or `set`, an unanchored `facts.list` that binds the type's
+    entities (`server.memory.app.facts`); a namespace a search reads, `set` when its legs
+    bind the type's entities or `ranked` when its ranked hits alone are checked, and a
+    search's type check past its row cap, `capped` (`server.memory.app.search.type_check`)."""
     if _type_filter_reads is None:
         return
     try:
@@ -4340,11 +4416,12 @@ def count_run_reads_label_fallback(kind: str) -> None:
 
 @public_only
 def count_write_derivation_missing(op: str) -> None:
-    """Count one bot write stored without a label for want of a declared derivation."""
+    """Count one bot write refused for want of a declared derivation after reading
+    nothing."""
     if _write_derivation_missing is None:
         return
     try:
-        _write_derivation_missing.add(1, attributes={"op": op})
+        _write_derivation_missing.add(1, attributes={"op": op, "outcome": "refused"})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

@@ -543,7 +543,7 @@
   "tests/integration/test_user_cost_budgets.py": 5.38,
   "tests/integration/test_vector_codec_rebuild_live_ch.py": 13.64,
   "tests/integration/test_vector_index_build.py": 17.17,
-  "tests/integration/test_vector_index_read.py": 3.29,
+  "tests/integration/test_vector_index_read.py": 160.0,
   "tests/integration/test_vector_index_writes.py": 5.65,
   "tests/integration/test_vector_retire_race.py": 129.42,
   "tests/integration/test_vector_reuse_live_ch.py": 1361.51,

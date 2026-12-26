@@ -1,12 +1,15 @@
 """A namespace admin's confirmation of a held catalogue partition (`live.catalogue.confirm`):
 the dry run answers the preview and writes nothing; the confirmation needs the preview's
 hash, writes its audit row before the state, lowers the baseline and asks for a refresh;
-a partition no longer held and a preview whose counts changed refuse with 409; a source
-or catalogue the caller's namespace does not hold answers as missing; and the op is an
-admin's write that MCP does not serve."""
+a partition no longer held and a preview whose counts changed refuse with 409; a call
+that finds the state lease busy, or a state row a later build wrote, answers a retryable
+503 and confirms nothing, and one whose audit row is not written a 503 that is not; a
+source or catalogue the caller's namespace does not hold answers as missing; and the op
+is an admin's write that MCP does not serve."""
 
 from __future__ import annotations
 
+import functools
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -16,19 +19,25 @@ import pytest
 
 from server.core.errors import (
     BackendUnavailableError,
+    LoomServerError,
     NotFoundError,
     OverloadedError,
     PreconditionFailedError,
+    classified,
+    handler_failure_detail,
 )
 from server.knowledge.app import entity_catalog as app
 from server.knowledge.domain import entity_catalog as ec
 from server.knowledge.domain.entity_catalog import CatalogState, HeldPartition, PartitionState
+from server.knowledge.store.entity_catalog_state import read_state as stored_state
+from server.knowledge.store.source_governance import STATE_TABLE
 from server.live.api import ops_catalogues
 from server.live.api.models_catalogues import LiveCatalogueConfirmInput
 from server.live.app import catalogues
 from server.operations.base import Role
 from server.operations.toolsets import _MCP_HIDDEN_OPS
 from server.transport import mcp_op
+from tests.unit.ch_fake import RecordingCH
 
 KEY = ("acme", "eng", "directory:accounts")
 AT = "2026-12-17T12:00:00.000Z"
@@ -47,7 +56,9 @@ class World:
         async def read_state(org: str, ns: str, key: str, **_: Any) -> CatalogState | None:
             return self.rows.get((org, ns, key))
 
-        async def write_state(org: str, ns: str, key: str, state: CatalogState, **_: Any) -> None:
+        async def write_catalog_state(
+            org: str, ns: str, key: str, state: CatalogState, **_: Any
+        ) -> None:
             self.order.append("state")
             self.rows[(org, ns, key)] = state
 
@@ -63,7 +74,7 @@ class World:
             return "a1"
 
         monkeypatch.setattr(app.store, "read_state", read_state)
-        monkeypatch.setattr(app.store, "write_state", write_state)
+        monkeypatch.setattr(app.store, "write_catalog_state", write_catalog_state)
         monkeypatch.setattr(app.leases, "holding", holding)
         monkeypatch.setattr(app.audit, "emit_strict", emit_strict)
 
@@ -93,6 +104,15 @@ class World:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> World:
     return World(monkeypatch)
+
+
+def _answer(e: LoomServerError) -> dict[str, Any]:
+    """The body HTTP, the one transport that serves the op, builds from the error `e` of
+    its handler: the route marks the detail (`handler_failure_detail`) and the exception
+    handler classes it (`classified`)."""
+    op = ops_catalogues.live_catalogue_confirm
+    status = e.status_code
+    return classified(handler_failure_detail(e.to_detail(), status, op.idempotent), status)
 
 
 async def test_a_dry_run_answers_the_preview_and_writes_nothing(world: World) -> None:
@@ -184,16 +204,12 @@ async def test_an_unwritten_audit_row_confirms_nothing(world: World) -> None:
     world.hold()
     preview = (await world.confirm()).plan.preview_sha256
     world.audit_fails = True
-    with pytest.raises(BackendUnavailableError):
+    with pytest.raises(BackendUnavailableError) as refused:
         await world.confirm(preview=preview)
     assert world.order == [] and world.rows[KEY].held
-
-
-async def test_a_refresh_writing_the_state_answers_a_retry(world: World) -> None:
-    world.hold()
-    world.free = False
-    with pytest.raises(OverloadedError):
-        await world.confirm()
+    # An insert that raised may still have written the audit row, so the answer names no
+    # `retryable` and the class of an op that is not idempotent stands.
+    assert _answer(refused.value)["retryable"] is False
 
 
 async def test_a_one_partition_catalogue_is_confirmed_by_its_empty_partition(world: World) -> None:
@@ -257,6 +273,54 @@ async def test_a_source_or_catalogue_the_namespace_does_not_hold_is_missing(
     with pytest.raises(NotFoundError):
         await catalogues.handle_live_catalogue_confirm(_input(partition="eu"))
     assert world.order == []
+
+
+@pytest.mark.parametrize("preview", ["", "a" * 64])
+async def test_a_busy_state_lease_answers_retryable_before_any_state_read_or_write(
+    world: World, monkeypatch: pytest.MonkeyPatch, preview: str
+) -> None:
+    """Fails when the busy answer to a dry run or a confirmation is not `retryable` after
+    5 s in the HTTP body, though the op is not idempotent, or when a call that did not
+    get the state lease reads the state, or writes it or an audit row."""
+    read: list[str] = []
+
+    async def read_state(org: str, ns: str, key: str, **_: Any) -> None:
+        read.append(key)
+
+    monkeypatch.setattr(app.store, "read_state", read_state)
+    world.hold()
+    world.free = False
+    _registration(monkeypatch, found=True, declares=["accounts"])
+    with pytest.raises(OverloadedError) as busy:
+        await catalogues.handle_live_catalogue_confirm(
+            _input(partition="eu", preview_sha256=preview)
+        )
+    body = _answer(busy.value)
+    assert (body["code"], body["retryable"], body["retry_after_s"]) == ("OVERLOADED", True, 5)
+    assert read == [] and world.order == [] and world.audited == []
+
+
+@pytest.mark.parametrize("preview", ["", "a" * 64])
+async def test_a_state_row_a_later_build_wrote_answers_retryable_and_confirms_nothing(
+    world: World, monkeypatch: pytest.MonkeyPatch, preview: str
+) -> None:
+    """Fails when the store's refusal of a state row this build cannot read is not
+    `retryable` after 30 s in the HTTP body, or when the call writes an audit row or the
+    state after the read that decides them."""
+    ch = RecordingCH().on(f"FROM {STATE_TABLE} FINAL", [{"detail": '{"failures": "many"}'}])
+    monkeypatch.setattr(app.store, "read_state", functools.partial(stored_state, ch=ch))
+    _registration(monkeypatch, found=True, declares=["accounts"])
+    with pytest.raises(OverloadedError) as unread:
+        await catalogues.handle_live_catalogue_confirm(
+            _input(partition="eu", preview_sha256=preview)
+        )
+    body = _answer(unread.value)
+    assert (body["reason"], body["retryable"], body["retry_after_s"]) == (
+        "state_unreadable",
+        True,
+        30,
+    )
+    assert len(ch.calls) == 1 and world.order == [] and world.audited == []
 
 
 def test_an_input_hash_is_a_whole_sha256_or_nothing() -> None:
