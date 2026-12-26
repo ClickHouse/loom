@@ -1720,13 +1720,9 @@ async def test_a_namespace_the_watch_has_not_evaluated_has_no_threshold(
     assert noted == (held == "unread")
 
 
-@pytest.mark.parametrize("admin", [True, False])
-async def test_the_status_carries_the_watchs_report_of_the_namespace(
-    world: World, admin: bool
-) -> None:
-    """The documents class's whole-namespace scope carries it, for a viewer too; no other
+async def test_the_status_carries_the_watchs_report_of_the_namespace(world: World) -> None:
+    """The documents class's whole-namespace scope carries it for an admin; no other
     scope does."""
-    world.admin = admin
     world.present = frozenset({"documents", "memory"})
     at = datetime.now(UTC).replace(microsecond=0)
     world.threshold = _report_slots(at)
@@ -1742,3 +1738,13 @@ async def test_the_status_carries_the_watchs_report_of_the_namespace(
     assert (held.filtered_share, held.rate_source, held.evaluated_at) == (0.1, "ledger", at)
     assert held.flags == ["method_threshold_passed"]
     assert _scope(answer, "memory").threshold is None
+
+
+async def test_a_viewer_reads_no_threshold_and_no_slot_of_the_watch(world: World) -> None:
+    """The report's share of the deployment's scan CPU and its graph refusals are an
+    admin's: a viewer's status reads none of the watch's slots, so none goes unread."""
+    world.admin = False
+    world.threshold = RuntimeError("not read for a viewer")
+    degradations.begin()
+    assert _scope(await _status()).threshold is None
+    assert "knowledge: threshold_unread" not in degradations.current()

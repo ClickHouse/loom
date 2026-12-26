@@ -92398,8 +92398,6 @@ pub enum VectorSearchReportEntryPendingBuild {
     Building,
     #[serde(rename = "held")]
     Held,
-    #[serde(rename = "failed")]
-    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92411,12 +92409,6 @@ pub enum VectorSearchReportEntryGraphRefused {
     FleetUpgrading,
     #[serde(rename = "clickhouse_release")]
     ClickhouseRelease,
-    #[serde(rename = "not_settable")]
-    NotSettable,
-    #[serde(rename = "below_minimum")]
-    BelowMinimum,
-    #[serde(rename = "chunk_retention")]
-    ChunkRetention,
     #[serde(rename = "memory_budget")]
     MemoryBudget,
 }
@@ -92869,8 +92861,6 @@ pub enum ScopeThresholdPendingBuild {
     Building,
     #[serde(rename = "held")]
     Held,
-    #[serde(rename = "failed")]
-    Failed,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92882,12 +92872,6 @@ pub enum ScopeThresholdGraphRefused {
     FleetUpgrading,
     #[serde(rename = "clickhouse_release")]
     ClickhouseRelease,
-    #[serde(rename = "not_settable")]
-    NotSettable,
-    #[serde(rename = "below_minimum")]
-    BelowMinimum,
-    #[serde(rename = "chunk_retention")]
-    ChunkRetention,
     #[serde(rename = "memory_budget")]
     MemoryBudget,
 }

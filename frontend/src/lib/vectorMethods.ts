@@ -24,20 +24,12 @@ export const NO_RECOMMENDATION = {
   queued: "No method to change: the graph set for this scope waits to be built, and searches scan until it is ready.",
   building: "No method to change: the graph set for this scope is building, and searches scan until it is ready.",
   held: "No method to change: the build of the graph set for this scope is held, and searches scan until it is ready.",
-  failed:
-    "No method to change: the build of the graph set for this scope failed, and searches scan until it is built again.",
   indexes_off:
     "No method to change: a graph would bring this scope below its threshold, but vector indexes are turned off for this deployment while vector_index_memory_budget_bytes is 0.",
   fleet_upgrading:
     "No method to change now: a graph would bring this scope below its threshold, but graphs are refused until every server runs this release.",
   clickhouse_release:
     "No method to change now: a graph would bring this scope below its threshold, but graphs are refused while a ClickHouse replica is below Loom's floor or its version cannot be read.",
-  not_settable:
-    "No method to change: a graph would bring this scope below its threshold, but no operation sets a memory scope's method. A memory graph is built only for a namespace whose memory method row says hnsw.",
-  below_minimum:
-    "No method to change now: a graph would bring this scope below its threshold, but one is refused while the namespace has fewer live chunks than the graph minimum.",
-  chunk_retention:
-    "No method to change: a graph would bring this scope below its threshold, but one is refused under a chunk retention, since the index table has no expiry.",
   memory_budget:
     "No method to change now: a graph would bring this scope below its threshold, but it would pass the vector index memory budget or the organization's share of it.",
   other: "No method this release serves would bring this scope below its threshold.",

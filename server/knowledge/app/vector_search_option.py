@@ -52,13 +52,16 @@ phase `queued`, reason `default_not_built`, and no build time, verification, rec
 clusters. A whole-namespace scope the upgrade kept on its scan (source `upgrade`,
 `vector_index_upgrade`) that holds the graph minimum's chunks warns `kept_by_upgrade`
 while its class default is a graph or clusters. The class also carries its coded copy
-(`vector_copy`), and the scope what the vector method threshold watch last found of it
-(`threshold`, from the watch's slots), null while the watch has not judged it and, with
-`degraded` naming `threshold_unread`, when its slots cannot be read.
+(`vector_copy`).
 
 A namespace admin's status carries the org's use of the memory budget (`org_budget`)
-and each scope's refusals. A viewer's (`rules.redact`) holds the sizes of the documents
-class's whole-namespace scope alone, and reads each agent scope as `agent#<n>`.
+and each scope's refusals, and on the documents class's whole-namespace scope what the
+vector method threshold watch last found of it (`threshold`, from the watch's slots):
+null while the watch has not judged it and, with `degraded` naming `threshold_unread`,
+when its slots cannot be read. Its share of the deployment's scan CPU and its graph
+refusals are an admin's to read, as the report is an org admin's. A viewer's
+(`rules.redact`) holds the sizes of the documents class's whole-namespace scope alone,
+and reads each agent scope as `agent#<n>`.
 """
 
 from __future__ import annotations
@@ -516,9 +519,10 @@ async def _scope(
     *,
     docs: _Documents | None,
     refused: dict[str, str],
+    admin: bool,
 ) -> ScopeStatus:
     """One scope's status. The documents whole-namespace scope (`docs` given) also
-    reads what its index holds."""
+    reads what its index holds, and for an admin what the threshold watch found of it."""
     state = await methods.method_for(org, namespace, cls, scope, spec=state_spec(cls))
     fields: dict[str, Any] = {"reason": state.reason or ""}
     facts: dict[str, Any] = {}
@@ -543,7 +547,8 @@ async def _scope(
         if state.configured == vi.HNSW:
             fields.update(await _graph(org, namespace, docs, state))
         facts = fields.pop("detail_facts", {})
-        fields["threshold"] = await _threshold(org, namespace)
+        if admin:
+            fields["threshold"] = await _threshold(org, namespace)
     serving = fields.pop("serving", state.serving)
     phase = fields.pop("phase", state.phase)
     reason = fields["reason"]
@@ -647,7 +652,13 @@ async def _class(
         whole = docs if not scope else None
         out.scopes.append(
             await _scope(
-                org, namespace, cls, scope, docs=whole, refused=refused if not scope else {}
+                org,
+                namespace,
+                cls,
+                scope,
+                docs=whole,
+                refused=refused if not scope else {},
+                admin=admin,
             )
         )
     if not admin:

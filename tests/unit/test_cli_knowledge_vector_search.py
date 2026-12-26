@@ -843,16 +843,16 @@ def test_a_scope_waiting_on_the_graph_it_set_names_its_build_phase() -> None:
 
 
 def test_a_scope_whose_graph_is_refused_names_the_refusal() -> None:
-    sentence = cli.no_recommendation("", None, "below_minimum")
-    assert "fewer live chunks than the graph minimum" in sentence
-    held = THRESHOLD | {"graph_refused": "below_minimum", "recommended": []}
+    sentence = cli.no_recommendation("", None, "memory_budget")
+    assert "vector index memory budget" in sentence
+    held = THRESHOLD | {"graph_refused": "memory_budget", "recommended": []}
     (line,) = cli.threshold_line(_scope(configured="hnsw", threshold=held))
     assert line.endswith(f"CPU per search. {sentence}")
     refused = ENTRY | {
         "vector_class": "documents",
         "scope": "",
         "configured": "hnsw",
-        "graph_refused": "below_minimum",
+        "graph_refused": "memory_budget",
         "recommended": [],
         "cost": None,
     }

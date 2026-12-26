@@ -550,20 +550,18 @@ is told that scan, since most of its reads scan already. A namespace whose `hnsw
 class default serves the scan, since no graph is built until `hnsw` is set, so its entry
 can recommend `hnsw`. Once `hnsw` is set, a set of it changes nothing until its build
 fails, so while its graph waits, builds or is held (`pending_build`) the entry names
-that phase in place of a recommendation. A memory scope whose own memory `method` row
-says `hnsw` names its build's phase the same way, `failed` included, since no operation
-sets a memory scope's method to start its build again. No entry recommends `hnsw` where
-`knowledge.vector_search_set` refuses it, or for a scope it cannot set; the entry names
-the refusal in `graph_refused` instead: `indexes_off` (every vector index turned off by a
-`LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` of 0), `fleet_upgrading` (a process below the
-index's migration), `clickhouse_release` (a ClickHouse release below Loom's floor, or one
-that cannot be read), `not_settable` (a memory scope: no operation sets its method, and a
-memory graph is built only for a namespace whose memory `method` row says `hnsw`),
-`below_minimum` (fewer live chunks of the serving model than
-`LOOM_KNOWLEDGE_VECTOR_INDEX_MIN_CHUNKS`), `chunk_retention` (a chunk retention of the
-deployment, the namespace or its org) or `memory_budget` (a graph of the namespace's live
-chunks past the vector index memory budget or the org's share of it, beside the graphs
-already held, as the set weighs it). Whether a graph would help weighs its own modelled
+that phase in place of a recommendation, and a failed build is recommended `hnsw` again,
+since a set starts it again. A memory scope is recommended the graph a set of the memory
+class builds, one graph of both the `private` and the `shared` scope, and names its
+build's phase the same way. No entry recommends `hnsw` where `knowledge.vector_search_set`
+refuses it; the entry names the refusal in `graph_refused` instead: `indexes_off` (every
+vector index turned off by a `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` of 0),
+`fleet_upgrading` (a process below the migration the set waits for),
+`clickhouse_release` (a ClickHouse release below Loom's floor, or one that cannot be
+read) or `memory_budget` (the graph past the vector index memory budget or the org's
+share of it, beside the graphs already held, as the set weighs it: a namespace's
+documents by their live chunks not past their expiry, its memory by the rows its build
+copies). Whether a graph would help weighs its own modelled
 bytes against the org's share of the budget, and with every index turned off its rebuild
 time alone. A mirror's method is fixed, so its entry recommends nothing, and the `chunks`
 memory scope has no graph, so its entry never recommends `hnsw`. The list is ranked by
@@ -578,8 +576,8 @@ Where to read it:
 - `loom doctor --capacity --check`, which fails while a scope reads `over`, while the
   watch's state cannot be read, or when the watch has not completed a pass in 15 minutes,
   and warns while one is past its report share;
-- `knowledge.vector_search_status`, whose `threshold_state`, `binding`, `share`,
-  `recommended` and the fields beside them give the namespace's documents report;
+- `knowledge.vector_search_status`, whose documents whole-namespace scope carries its
+  entry in `threshold` for an admin of the namespace;
 - the incidents `vector_method_threshold` and `vector_method_not_helping`
   ([`ops.incidents`](../reference/operations/ops.md#opsincidents)) and the alerts
   [`LoomVectorMethodThreshold`](../operations/alerts.md#loomvectormethodthreshold) and

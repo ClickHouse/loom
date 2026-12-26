@@ -20,7 +20,6 @@ from server.core.vectors.index import methods, pg_state, thresholds
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.domain import REPORT_KINDS, HeldBytes, ReportSlot
 from server.core.vectors.index.state import SlotValues
-from server.identity.app.retention_stamp import Stamp
 from server.knowledge.api.models_vector_search import VectorSearchReportInput
 from server.knowledge.app import vector_search_report as report_app
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
@@ -28,6 +27,7 @@ from server.knowledge.domain.vector_method_report import EXPIRED_S
 from server.knowledge.domain.vector_search_option import NO_RECOMMENDATION, no_recommendation
 from server.knowledge.store import vector_method_watch as store
 from server.knowledge.workers import vector_method_watch as watch
+from server.memory.domain.vector_index import state_spec
 from server.settings import settings
 
 MIRROR = "acl-0123456789abcdef01234567"
@@ -50,13 +50,19 @@ class World:
         # The oldest replica's version; None when it cannot be read.
         self.clickhouse: str | None = "26.9.1.1"
         self.fleet = True
-        # Each (org, namespace)'s own retention days, and its org's.
-        self.retention: dict[tuple[str, str], tuple[int, int]] = {}
-        # Each (org, namespace)'s live chunks of the serving model, the namespaces read and
-        # the query settings each count was sent with.
+        # The migrations the fleet was asked to run.
+        self.fleet_asked: list[int] = []
+        # The days after which each (org, namespace)'s index rows expire (0: never).
+        self.ttl_days: dict[tuple[str, str], int] = {}
+        # Each (org, namespace)'s live chunks of the serving model, the namespaces read,
+        # the query settings and the expiry days each count was sent with.
         self.live: dict[tuple[str, str], int] = {}
         self.live_read: list[tuple[str, str]] = []
         self.live_settings: list[Any] = []
+        self.live_days: list[int] = []
+        # The rows each namespace's memory graph build copies, and the namespaces read.
+        self.memory_rows: dict[tuple[str, str], int] = {}
+        self.memory_read: list[tuple[str, str]] = []
         # The graph bytes already held, of the deployment, the org and the namespace, and
         # the (org, namespace)s whose graph the budget weighed.
         self.graph_bytes = HeldBytes(0, 0, 0)
@@ -121,17 +127,24 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         return w.clickhouse
 
     async def fleet(ch: Any, migration: int) -> bool:
+        w.fleet_asked.append(migration)
         return w.fleet
 
-    async def stamps(keys: set[tuple[str, str]], **_: Any) -> dict[tuple[str, str], Stamp]:
-        return {k: Stamp(*w.retention.get(k, (0, 0)), warm_days=0, read_at=0.0) for k in keys}
+    async def ttl_days(table: str, keys: Any) -> dict[tuple[str, str], int]:
+        assert table == DOCUMENT_INDEX.index_table
+        return {k: w.ttl_days.get(k, 0) for k in keys}
 
     async def live_chunks(
-        org: str, namespace: str, *, model: str, settings: Any = None, **_: Any
+        org: str, namespace: str, *, model: str, days: int = 0, settings: Any = None, **_: Any
     ) -> int:
         w.live_read.append((org, namespace))
         w.live_settings.append(settings)
+        w.live_days.append(days)
         return w.live.get((org, namespace), 10_000_000)
+
+    async def memory_graph_rows(org: str, namespace: str) -> int:
+        w.memory_read.append((org, namespace))
+        return w.memory_rows.get((org, namespace), 2_000_000)
 
     async def graph_bytes_held(spec: Any, org: str, namespace: str, **_: Any) -> HeldBytes:
         if spec == DOCUMENT_INDEX:
@@ -155,8 +168,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
     monkeypatch.setattr(store, "write_slots", write)
     monkeypatch.setattr(watch.preflight, "oldest_replica_version", clickhouse)
     monkeypatch.setattr(watch, "fleet_at", fleet)
-    monkeypatch.setattr(watch.retention_stamp, "stamps", stamps)
+    monkeypatch.setattr(watch.retention_stamp, "index_ttl_days", ttl_days)
     monkeypatch.setattr(watch.chunk_index, "live_chunks", live_chunks)
+    monkeypatch.setattr(watch.memory_vector_index_build, "graph_rows", memory_graph_rows)
     monkeypatch.setattr(index_state, "graph_bytes_held", graph_bytes_held)
     monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 64 * 1024**3)
     thresholds.record_levels(None)
@@ -308,10 +322,6 @@ def test_a_namespace_waiting_on_the_graph_it_set_is_not_told_to_set_it_again(
         ("clickhouse_floor", "clickhouse_release"),
         ("clickhouse_unread", "clickhouse_release"),
         ("fleet", "fleet_upgrading"),
-        ("below_minimum", "below_minimum"),
-        ("chunk_retention", "chunk_retention"),
-        ("namespace_retention", "chunk_retention"),
-        ("org_retention", "chunk_retention"),
         ("memory_budget", "memory_budget"),
     ],
 )
@@ -319,10 +329,10 @@ def test_a_graph_the_set_would_refuse_is_withheld_and_its_refusal_named(
     world: World, monkeypatch: pytest.MonkeyPatch, refusal: str, named: str
 ) -> None:
     """`knowledge.vector_search_set` refuses `hnsw` with every index off, below Loom's
-    ClickHouse floor or with the version unread, while a process is below the index's
-    migration, below the graph minimum of live chunks, under a chunk retention and past
-    the memory budget beside the graphs already held: a namespace on the default graph
-    past its threshold is told nothing it would refuse, and its entry names why."""
+    ClickHouse floor or with the version unread, while a process is below the migration
+    the set waits for, and past the memory budget beside the graphs already held: a
+    namespace's documents on the default graph, and its memory, past their threshold are
+    told nothing the set would refuse, and their entries name why."""
     match refusal:
         case "indexes_off":
             monkeypatch.setattr(settings, "vector_index_memory_budget_bytes", 0)
@@ -332,70 +342,87 @@ def test_a_graph_the_set_would_refuse_is_withheld_and_its_refusal_named(
             world.clickhouse = None
         case "fleet":
             world.fleet = False
-        case "below_minimum":
-            # Its physical rows hold old versions and another model's: past the minimum.
-            world.live = {("acme", "big"): 150_000}
-        case "chunk_retention":
-            monkeypatch.setattr(settings, "retention_chunks_days", 30)
-        case "namespace_retention":
-            world.retention = {("acme", "big"): (30, 0)}
-        case "org_retention":
-            world.retention = {("acme", "big"): (0, 90)}
         case "memory_budget":
             # The other namespaces' graphs already fill the budget.
             world.graph_bytes = HeldBytes(64 * 1024**3, 0, 0)
     monkeypatch.setattr(settings, "vector_method_default_documents", "hnsw")
+    world.sizes = [
+        store.Sized("documents", "acme", "big", "", 2_000_000, graphed=True),
+        store.Sized("memory", "acme", "big", "shared", 984_400, graphed=True),
+    ]
+    run(world)
+    for slot in ("threshold/documents/", "threshold/memory/shared"):
+        row = written(world)["big", slot]
+        assert row.value == "report" and row.detail["recommended"] == []
+        assert row.detail["graph_refused"] == named and row.detail["cost"] is None
+    world.slots = world.slot_rows()
+    entries = asyncio.run(report_app.rows("acme", None))
+    assert {e.graph_refused for e in entries} == {named}
+    if refusal == "fleet":
+        assert set(world.fleet_asked) == {
+            max(methods.METHOD_SLOTS_MIGRATION, state_spec(c).migration)
+            for c in ("documents", "memory")
+        }
+
+
+def test_a_namespace_below_the_graph_minimum_or_under_a_retention_is_told_a_graph(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The set takes a graph of a namespace with fewer live chunks than the graph minimum
+    (its dry run warns) and of one whose chunks expire (the index rows expire with them):
+    the graph is weighed by the live chunks not past their expiry, and told."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", "hnsw")
+    world.ttl_days = {("acme", "big"): 30}
+    # Its physical rows hold old versions and another model's: far fewer are live.
+    world.live = {("acme", "big"): 150_000}
     world.sizes = [store.Sized("documents", "acme", "big", "", 2_000_000, graphed=True)]
     run(world)
     row = written(world)["big", "threshold/documents/"]
-    assert row.value == "report" and row.detail["recommended"] == []
-    assert row.detail["graph_refused"] == named and row.detail["cost"] is None
-    world.slots = world.slot_rows()
-    (entry,) = asyncio.run(report_app.rows("acme", None))
-    assert entry.graph_refused == named
+    assert (row.detail["recommended"], row.detail["graph_refused"]) == (["hnsw"], None)
+    assert world.live_days == [30] and world.budget_read == [("acme", "big")]
 
 
-def test_the_live_chunks_and_the_budget_are_read_only_for_a_namespace_told_a_graph(
+def test_the_graph_rows_and_the_budget_are_read_only_for_a_namespace_told_a_graph(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The graph minimum is judged on the live chunks the set counts, by the set's own
-    count under the size reads' bounds, and the budget on a graph of them, read only where
-    the pass would tell `hnsw`; once the refusal clears, the next pass weighs the graph
-    against the budget and tells it again."""
+    """A graph is weighed as the set weighs it, and only where the pass would tell
+    `hnsw`: a namespace's documents by their live chunks, counted by the set's own reader
+    under the size reads' bounds, and its memory graph, which one build fills for both
+    memory scopes, by the rows that build copies. Once the budget has room, the next pass
+    tells each graph again."""
     monkeypatch.setattr(settings, "vector_method_default_documents", "hnsw")
     world.sizes = [
         store.Sized("documents", "acme", "big", "", 2_000_000, graphed=True),
         store.Sized("documents", "acme", "small", "", 10_000, graphed=True),
         store.Sized("memory", "acme", "big", "shared", 984_400, graphed=True),
+        store.Sized("memory", "acme", "small", "shared", 10_000, graphed=True),
     ]
-    world.live = {("acme", "big"): 150_000}
+    world.graph_bytes = HeldBytes(64 * 1024**3, 0, 0)
     run(world)
-    assert world.live_read == [("acme", "big")] and world.budget_read == []
+    assert world.live_read == [("acme", "big")] and world.memory_read == [("acme", "big")]
     assert world.live_settings == [store.SIZE_SETTINGS]
-    assert written(world)["big", "threshold/documents/"].detail["graph_refused"] == "below_minimum"
-    # The memory scope is no namespace's documents: no live count or budget is read for it.
-    memory = written(world)["big", "threshold/memory/shared"].detail
-    assert (memory["recommended"], memory["graph_refused"]) == ([], "not_settable")
+    assert world.budget_read == [("acme", "big"), ("acme", "big")]
+    for slot in ("threshold/documents/", "threshold/memory/shared"):
+        detail = written(world)["big", slot].detail
+        assert (detail["recommended"], detail["graph_refused"]) == ([], "memory_budget")
     world.slots, world.written = world.slot_rows(), []
-    world.live = {}
-    assert run(world)["written"] == 1
-    assert world.budget_read == [("acme", "big")]
-    row = written(world)["big", "threshold/documents/"]
-    assert (row.detail["recommended"], row.detail["graph_refused"]) == (["hnsw"], None)
+    world.graph_bytes = HeldBytes(0, 0, 0)
+    assert run(world)["written"] == 2
+    for slot in ("threshold/documents/", "threshold/memory/shared"):
+        detail = written(world)["big", slot].detail
+        assert (detail["recommended"], detail["graph_refused"]) == (["hnsw"], None)
+        assert detail["cost"]["memory_bytes"] > 0
 
 
-def test_a_memory_scope_is_not_told_a_graph_no_operation_sets(world: World) -> None:
-    """No operation sets a memory scope's method: past its threshold, a graph that would
-    help is withheld, and every surface says how a memory graph is built instead."""
+def test_a_memory_scope_is_told_the_graph_a_set_of_its_class_builds(world: World) -> None:
+    """A set of `hnsw` for the memory class builds one graph of both memory scopes: past
+    its threshold a memory scope is told it, with the graph's estimate, and a refusal of
+    every graph of the class is named in its place."""
     world.sizes = [store.Sized("memory", "acme", "support", "shared", 984_400, graphed=True)]
     run(world)
     row = written(world)["support", "threshold/memory/shared"]
-    assert row.value == "report" and row.detail["recommended"] == []
-    assert row.detail["graph_refused"] == "not_settable" and row.detail["cost"] is None
-    world.slots = world.slot_rows()
-    (entry,) = asyncio.run(report_app.rows("acme", None))
-    assert entry.graph_refused == "not_settable"
-    # A refusal of every graph of the class is named first.
+    assert row.value == "report" and row.detail["recommended"] == ["hnsw"]
+    assert row.detail["graph_refused"] is None and row.detail["cost"]["build_seconds"] > 0
     world.slots, world.written, world.fleet = [], [], False
     run(world)
     assert written(world)["support", "threshold/memory/shared"].detail["graph_refused"] == (
@@ -403,21 +430,26 @@ def test_a_memory_scope_is_not_told_a_graph_no_operation_sets(world: World) -> N
     )
 
 
-def test_a_memory_scope_whose_graph_failed_to_build_names_the_failed_build(world: World) -> None:
-    """A memory scope whose own `method` row says `hnsw` and whose build failed scans past
-    its threshold. No operation sets its method, so no set starts the build again: its
-    entry names the failed build, not a row it already holds."""
-    built = {("support", "method"): "hnsw", ("support", "build"): "failed"}
-    world.values[True] = SlotValues(built)
+def test_a_memory_scope_names_the_graph_its_class_set_until_it_serves(world: World) -> None:
+    """A memory scope whose namespace's memory `method` row says `hnsw` names its build's
+    phase while the graph is held; a failed build is told `hnsw`, since a set starts it
+    again."""
+    held = {("support", "method"): "hnsw", ("support", "build"): "held"}
+    world.values[True] = SlotValues(held)
     world.sizes = [store.Sized("memory", "acme", "support", "shared", 984_400, graphed=True)]
     run(world)
     row = written(world)["support", "threshold/memory/shared"]
     assert row.value == "report" and row.detail["recommended"] == []
-    assert (row.detail["pending_build"], row.detail["graph_refused"]) == ("failed", None)
+    assert (row.detail["pending_build"], row.detail["graph_refused"]) == ("held", None)
     world.slots = world.slot_rows()
     (entry,) = asyncio.run(report_app.rows("acme", None))
     why = no_recommendation(entry.scope, entry.pending_build, entry.graph_refused)
-    assert why == NO_RECOMMENDATION["failed"]
+    assert why == NO_RECOMMENDATION["held"]
+    world.written = []
+    world.values[True] = SlotValues({("support", "method"): "hnsw", ("support", "build"): "failed"})
+    assert run(world)["written"] == 1
+    row = written(world)["support", "threshold/memory/shared"]
+    assert (row.detail["recommended"], row.detail["pending_build"]) == (["hnsw"], None)
 
 
 def test_the_live_chunk_count_runs_under_the_settings_it_is_sent() -> None:
@@ -730,7 +762,7 @@ def test_reported_scopes_are_incidents_for_a_caller_that_reads_the_org_whole(
     found = {i.subject: i for i in asyncio.run(incidents._vector_methods("acme"))}
     assert found["support/memory/shared"].severity == "error"
     assert found["support/memory/shared"].kind == "vector_method_threshold"
-    assert found["support/memory/shared"].detail.endswith(NO_RECOMMENDATION["not_settable"])
+    assert found["support/memory/shared"].detail.endswith("; recommended: hnsw")
     mirror = found["handbook/documents/mirror"]
     assert mirror.severity == "warn" and "acl-" not in mirror.subject
     assert mirror.detail.endswith("mirrored sources keep compressed scan in this release.")

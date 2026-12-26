@@ -22,9 +22,10 @@ with no memory `method` row by the memory default, and `hnsw` there by the scan;
 `exact` memory default also turns the codes-first read of a memory search's main fact
 leg off. No search reads the other classes' defaults.
 
-The documents class's whole-namespace scope also carries what the threshold watch last
-found of it (`threshold`): its share of its method's threshold, whether its graph helps
-its searches, and the methods that would bring it back under the report share.
+The documents class's whole-namespace scope also carries, for an admin of the
+namespace, what the threshold watch last found of it (`threshold`): its share of its
+method's threshold, whether its graph helps its searches, and the methods that would
+bring it back under the report share.
 `knowledge.vector_search_report` lists every scope past the report share, or whose graph
 is not helping, ranked by its share of the deployment's scan CPU.
 """
@@ -226,10 +227,8 @@ class ScopeThreshold(BaseModel):
     # Why a graph that would bring the scope back under the report share is withheld,
     # so `recommended` leaves `hnsw` out: `indexes_off` (every vector index turned off),
     # `fleet_upgrading` (a server below this release), `clickhouse_release` (a ClickHouse
-    # replica below Loom's floor, or its version unread), `not_settable` (no operation
-    # sets the scope's method, as for a memory scope), `below_minimum` (fewer live chunks
-    # than the graph minimum), `chunk_retention` or `memory_budget` (past the vector
-    # index memory budget or the org's share of it).
+    # replica below Loom's floor, or its version unread) or `memory_budget` (past the
+    # vector index memory budget or the org's share of it).
     graph_refused: GraphRefusal | None = None
     # The share of the bound `binding` names: 1.0 is at it.
     share: float
@@ -333,10 +332,10 @@ class ScopeStatus(BaseModel):
     # size: a deployment state, or clusters over a graph still in place. Admin only.
     refused: dict[str, str] = Field(default_factory=dict)
     warnings: list[ScopeWarning] = Field(default_factory=list, max_length=16)
-    # What the threshold watch last found of the documents class's whole-namespace scope;
-    # null on every other scope, while the watch has never listed it (it has not
-    # evaluated it, or has found it clear each time), and again once the watch no longer
-    # evaluates it.
+    # What the threshold watch last found of the documents class's whole-namespace scope,
+    # for an admin of the namespace; null for a viewer, on every other scope, while the
+    # watch has never listed it (it has not evaluated it, or has found it clear each
+    # time), and again once the watch no longer evaluates it.
     threshold: ScopeThreshold | None = None
 
 
@@ -424,17 +423,14 @@ class VectorSearchReportEntry(BaseModel):
     configured: Method
     serving: Method
     # The phase of the graph the scope's own `method` row set, while it serves nothing
-    # yet: `queued`, `building` or `held`, and `failed` for a memory scope, since no
-    # operation sets its method to start the build again. A set of `hnsw` changes nothing
-    # then, so it is not recommended.
+    # yet: `queued`, `building` or `held`. A set of `hnsw` changes nothing then, so it is
+    # not recommended; a failed build is told `hnsw`, which starts it again.
     pending_build: PendingBuild | None = None
     # Why a graph that would bring the scope back under the report share is withheld,
     # so `recommended` leaves `hnsw` out: `indexes_off` (every vector index turned off),
     # `fleet_upgrading` (a server below this release), `clickhouse_release` (a ClickHouse
-    # replica below Loom's floor, or its version unread), `not_settable` (no operation
-    # sets the scope's method, as for a memory scope), `below_minimum` (fewer live chunks
-    # than the graph minimum), `chunk_retention` or `memory_budget` (past the vector
-    # index memory budget or the org's share of it).
+    # replica below Loom's floor, or its version unread) or `memory_budget` (past the
+    # vector index memory budget or the org's share of it).
     graph_refused: GraphRefusal | None = None
     # `clear`, `report` or `over`.
     threshold_state: ReportState

@@ -1948,22 +1948,13 @@ export type VectorBinding =
   | "below_minimum";
 export type VectorReportFlag = "method_threshold_passed" | "method_not_helping";
 /** The phase of a graph a scope's own `method` row set while it serves nothing yet: a set
- *  of `hnsw` changes nothing then, so it is not recommended. `failed` is named only for a
- *  memory scope: no operation sets its method to start the build again. */
-export type VectorPendingBuild = "queued" | "building" | "held" | "failed";
+ *  of `hnsw` changes nothing then, so it is not recommended. A failed build is told `hnsw`,
+ *  which starts it again. */
+export type VectorPendingBuild = "queued" | "building" | "held";
 /** Why a graph that would help a scope is withheld, as `knowledge.vector_search_set`
  *  refuses `hnsw`: every vector index turned off, a server below this release, a ClickHouse
- *  replica below the floor or unread, fewer live chunks than the graph minimum, a chunk
- *  retention or the memory budget; or no operation sets the scope's method (a memory
- *  scope). */
-export type VectorGraphRefusal =
-  | "indexes_off"
-  | "fleet_upgrading"
-  | "clickhouse_release"
-  | "not_settable"
-  | "below_minimum"
-  | "chunk_retention"
-  | "memory_budget";
+ *  replica below the floor or unread, or the memory budget. */
+export type VectorGraphRefusal = "indexes_off" | "fleet_upgrading" | "clickhouse_release" | "memory_budget";
 
 /** What the threshold watch last found of a scope. */
 export interface VectorScopeThreshold {

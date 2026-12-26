@@ -18255,8 +18255,8 @@ export interface VectorSearchReportEntry {
   scope_kind: "namespace" | "memory" | "derived" | "mirror";
   configured: "exact" | "codes_first" | "hnsw" | "ivf";
   serving: "exact" | "codes_first" | "hnsw" | "ivf";
-  pending_build?: "queued" | "building" | "held" | "failed" | null;
-  graph_refused?: "indexes_off" | "fleet_upgrading" | "clickhouse_release" | "not_settable" | "below_minimum" | "chunk_retention" | "memory_budget" | null;
+  pending_build?: "queued" | "building" | "held" | null;
+  graph_refused?: "indexes_off" | "fleet_upgrading" | "clickhouse_release" | "memory_budget" | null;
   threshold_state: "clear" | "report" | "over";
   not_helping: boolean;
   share: number;
@@ -18372,8 +18372,8 @@ export interface ScopeWarning {
 export interface ScopeThreshold {
   threshold_state: "clear" | "report" | "over";
   evaluated_method: "exact" | "codes_first" | "hnsw" | "ivf";
-  pending_build?: "queued" | "building" | "held" | "failed" | null;
-  graph_refused?: "indexes_off" | "fleet_upgrading" | "clickhouse_release" | "not_settable" | "below_minimum" | "chunk_retention" | "memory_budget" | null;
+  pending_build?: "queued" | "building" | "held" | null;
+  graph_refused?: "indexes_off" | "fleet_upgrading" | "clickhouse_release" | "memory_budget" | null;
   share: number;
   binding?: "vector_rows" | "conflict_scan" | "graph_memory" | "graph_parts" | "graph_rebuild" | "filtered_share" | "below_minimum" | null;
   recommended?: Array<"exact" | "codes_first" | "hnsw" | "ivf">;

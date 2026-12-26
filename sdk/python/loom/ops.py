@@ -33284,19 +33284,9 @@ class VectorSearchReportEntry(TypedDict, total=False):
     scope_kind: Required[Literal["namespace", "memory", "derived", "mirror"]]
     configured: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
     serving: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
-    pending_build: NotRequired[Optional[Literal["queued", "building", "held", "failed"]]]
+    pending_build: NotRequired[Optional[Literal["queued", "building", "held"]]]
     graph_refused: NotRequired[
-        Optional[
-            Literal[
-                "indexes_off",
-                "fleet_upgrading",
-                "clickhouse_release",
-                "not_settable",
-                "below_minimum",
-                "chunk_retention",
-                "memory_budget",
-            ]
-        ]
+        Optional[Literal["indexes_off", "fleet_upgrading", "clickhouse_release", "memory_budget"]]
     ]
     threshold_state: Required[Literal["clear", "report", "over"]]
     not_helping: Required[bool]
@@ -33487,19 +33477,9 @@ class ScopeThreshold(TypedDict, total=False):
 
     threshold_state: Required[Literal["clear", "report", "over"]]
     evaluated_method: Required[Literal["exact", "codes_first", "hnsw", "ivf"]]
-    pending_build: NotRequired[Optional[Literal["queued", "building", "held", "failed"]]]
+    pending_build: NotRequired[Optional[Literal["queued", "building", "held"]]]
     graph_refused: NotRequired[
-        Optional[
-            Literal[
-                "indexes_off",
-                "fleet_upgrading",
-                "clickhouse_release",
-                "not_settable",
-                "below_minimum",
-                "chunk_retention",
-                "memory_budget",
-            ]
-        ]
+        Optional[Literal["indexes_off", "fleet_upgrading", "clickhouse_release", "memory_budget"]]
     ]
     share: Required[float]
     binding: NotRequired[

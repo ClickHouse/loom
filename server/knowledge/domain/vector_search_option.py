@@ -263,10 +263,6 @@ NO_RECOMMENDATION: Final[dict[str, str]] = {
         "No method to change: the build of the graph set for this scope is held, and "
         "searches scan until it is ready."
     ),
-    "failed": (
-        "No method to change: the build of the graph set for this scope failed, and "
-        "searches scan until it is built again."
-    ),
     "indexes_off": (
         "No method to change: a graph would bring this scope below its threshold, but "
         "vector indexes are turned off for this deployment while "
@@ -280,19 +276,6 @@ NO_RECOMMENDATION: Final[dict[str, str]] = {
         "No method to change now: a graph would bring this scope below its threshold, but "
         "graphs are refused while a ClickHouse replica is below Loom's floor or its "
         "version cannot be read."
-    ),
-    "not_settable": (
-        "No method to change: a graph would bring this scope below its threshold, but no "
-        "operation sets a memory scope's method. A memory graph is built only for a "
-        "namespace whose memory method row says hnsw."
-    ),
-    "below_minimum": (
-        "No method to change now: a graph would bring this scope below its threshold, but "
-        "one is refused while the namespace has fewer live chunks than the graph minimum."
-    ),
-    "chunk_retention": (
-        "No method to change: a graph would bring this scope below its threshold, but one "
-        "is refused under a chunk retention, since the index table has no expiry."
     ),
     "memory_budget": (
         "No method to change now: a graph would bring this scope below its threshold, but "
@@ -605,9 +588,8 @@ VIEWER_FIELDS: Final = frozenset(
     }
 )
 # The sizes a viewer reads besides on documents' whole-namespace scope alone: the
-# namespace's own document vectors, which its readers already count, whether each
-# replica holds its graph, by the replica's place (`ReplicaWarmth.replica`), and what the
-# threshold watch last found of the scope.
+# namespace's own document vectors, which its readers already count, and whether each
+# replica holds its graph, by the replica's place (`ReplicaWarmth.replica`).
 WHOLE_DOCUMENTS_FIELDS: Final = frozenset(
     {
         "rows",
@@ -619,7 +601,6 @@ WHOLE_DOCUMENTS_FIELDS: Final = frozenset(
         "clusters",
         "ivf",
         "replicas",
-        "threshold",
     }
 )
 # The `ivf` block's fields a viewer never reads, at the value it reads in their place.

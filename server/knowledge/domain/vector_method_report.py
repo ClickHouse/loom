@@ -33,10 +33,10 @@ document namespace configured `hnsw` below the minimum serves the scan, as it sh
 
 The methods recommended are the class's scan (`codes_first` where its base column carries
 a codec, else `exact`) and `hnsw`. A graph that would help but that the deployment
-refuses now, or that no operation can set for the scope, is withheld, and the judgement
-names the refusal (`GraphRefusal`). Whether a new graph would help weighs its own modelled
-bytes against the org's share of the memory budget; the budget's refusal, which also
-counts the graphs already held, is the watch's to name.
+refuses now is withheld, and the judgement names the refusal (`GraphRefusal`). Whether a
+new graph would help weighs its own modelled bytes against the org's share of the memory
+budget; the budget's refusal, which also counts the graphs already held, is the watch's
+to name.
 
 Pure: no I/O.
 """
@@ -64,24 +64,14 @@ Binding = Literal[
 Flag = Literal["method_threshold_passed", "method_not_helping"]
 RateSource = Literal["ledger", "default"]
 # The phase of a graph the scope's own `method` row set while it serves nothing yet: a set
-# of `hnsw` changes nothing then. `failed` is named only for a scope no operation sets: a
-# set of a namespace's documents starts a failed build again, so it is told `hnsw`.
-PendingBuild = Literal["queued", "building", "held", "failed"]
+# of `hnsw` changes nothing then. A failed build is none: a set starts it again, so the
+# scope is told `hnsw`.
+PendingBuild = Literal["queued", "building", "held"]
 # Why a graph is refused for a scope now, on the facts `knowledge.vector_search_set`
-# refuses `hnsw` on: every index turned off, a live process below the class's index
-# migration, the oldest ClickHouse replica below Loom's floor or its version unread, fewer
-# live chunks of the serving model than the graph minimum, a chunk retention, or the
-# memory budget or the org's share of it; or because no operation sets the scope's method
-# (only a namespace's documents take one).
-GraphRefusal = Literal[
-    "indexes_off",
-    "fleet_upgrading",
-    "clickhouse_release",
-    "not_settable",
-    "below_minimum",
-    "chunk_retention",
-    "memory_budget",
-]
+# refuses `hnsw` on: every index turned off, a live process below the migration the set
+# waits for, the oldest ClickHouse replica below Loom's floor or its version unread, or
+# the memory budget or the org's share of it.
+GraphRefusal = Literal["indexes_off", "fleet_upgrading", "clickhouse_release", "memory_budget"]
 ScopeKind = Literal["namespace", "memory", "derived", "mirror"]
 # The words of a scope's threshold and not-helping slots.
 CLEAR: Final = "clear"
@@ -128,7 +118,7 @@ class ScopeFacts:
     # or a method change runs.
     graph_built: bool
     # The phase of the graph the scope's own `method` row set, while it serves nothing
-    # yet; None otherwise, and on a failed build of a scope a set starts again.
+    # yet; None otherwise, and on a failed build, which a set starts again.
     pending_build: PendingBuild | None = None
     # Vector legs over the scope in the window, and those that were filtered, key-range
     # or version-resolved.

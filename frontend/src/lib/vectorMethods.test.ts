@@ -36,14 +36,13 @@ describe("vector threshold report words", () => {
     expect(noRecommendationText("", null)).toBe(NO_RECOMMENDATION.other);
     expect(noRecommendationText("", "building")).toBe(NO_RECOMMENDATION.building);
     expect(noRecommendationText("", "held")).toBe(NO_RECOMMENDATION.held);
-    expect(noRecommendationText("shared", "failed")).toBe(NO_RECOMMENDATION.failed);
+    expect(noRecommendationText("shared", "queued")).toBe(NO_RECOMMENDATION.queued);
   });
 
   it("say why a graph that would help is refused", () => {
-    expect(noRecommendationText("", null, "below_minimum")).toBe(NO_RECOMMENDATION.below_minimum);
     expect(noRecommendationText("shared", null, "fleet_upgrading")).toBe(NO_RECOMMENDATION.fleet_upgrading);
     expect(noRecommendationText("mirror", null, "clickhouse_release")).toBe(NO_RECOMMENDATION.mirror);
-    expect(noRecommendationText("shared", null, "not_settable")).toBe(NO_RECOMMENDATION.not_settable);
+    expect(noRecommendationText("shared", null, "memory_budget")).toBe(NO_RECOMMENDATION.memory_budget);
     expect(noRecommendationText("", null, "memory_budget")).toBe(NO_RECOMMENDATION.memory_budget);
     expect(noRecommendationText("", null, "indexes_off")).toBe(NO_RECOMMENDATION.indexes_off);
   });
