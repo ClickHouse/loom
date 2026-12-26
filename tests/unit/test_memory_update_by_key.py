@@ -899,17 +899,32 @@ async def test_an_update_without_a_value_drops_the_hash_of_a_redacted_text(
     assert version["content_sha256"] == out.content_sha256 == served_content_sha256("[REDACTED]")
 
 
+_NULL_MEMBER = '{"rate": 5, "note": null}'
+
+
+@pytest.mark.parametrize("by_id", [False, True], ids=["by_key", "by_id"])
+@pytest.mark.parametrize(
+    ("served", "text", "held"),
+    [
+        ("Tea at four", "Tea at four", served_content_sha256("Tea at four")),
+        ({"rate": 5}, _NULL_MEMBER, update_mod._content_sha256({"rate": 5, "note": None})),
+        ({"rate": 5}, _NULL_MEMBER, served_content_sha256({"rate": 5})),
+    ],
+    ids=["bare_text", "as_set", "as_verified"],
+)
 @pytest.mark.asyncio
-async def test_an_update_without_a_value_keeps_the_hash_of_a_bare_text(wired) -> None:
-    """Fails when a row whose stored text is a string without its JSON quotes changes hash
-    on an update that keeps its text."""
-    ch = wired(
-        [_cand(_ID_A)], _row(value_text=_VALUE, content_sha256=served_content_sha256(_VALUE))
-    )
-    await _revise(False, valid_to=_NOW)
+async def test_an_update_without_a_value_keeps_the_hash_of_its_text(
+    wired, by_id: bool, served: Any, text: str, held: str
+) -> None:
+    """Fails when an update that keeps the text changes the row's hash, which reads as an
+    edit of the text: a set stores the hash of the text, a verification that of the served
+    value. The next precondition takes the hash it leaves."""
+    row = _row(value=served, value_text=text, content_sha256=held)
+    ch = wired([_cand(_ID_A)], row)
+    await _revise(by_id, valid_to=_NOW)
     [version] = [r for table, rows in ch.inserts if table == "loom.memory" for r in rows]
-    assert version["value"] == _VALUE
-    assert version["content_sha256"] == served_content_sha256(_VALUE)
+    assert (version["value"], version["content_sha256"]) == (text, held)
+    update_mod.check_update_precondition(_update(if_match_sha256=held), row)
 
 
 @pytest.mark.parametrize("marked", [True, False], ids=["redacted", "copy_of_it"])

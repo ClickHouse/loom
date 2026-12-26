@@ -22474,9 +22474,9 @@ in ClickHouse as before.
      (`loom_memory_update`, `loom_op`) passes through no SDK, so its caller reads
      `ignored_args`, and `span` on a replay. A call that sends none of the fields writes
      the same span on both builds. Without a `value`, N keeps the row's stored `value`
-     and `value_json` and stores the hash of that text, and N-1 stores the value as served and its hash,
-     which has no null member and no empty object member, so the two rows read the same
-     and can hold another text. N also takes the hash of the stored text in
+     and `value_json`, and its `content_sha256` unless a redaction left it the hash of
+     another text; N-1 stores the value as served and its hash, which has no null member
+     and no empty object member, so the two rows read the same and can hold another text. N also takes the hash of the stored text in
      `if_match_sha256`, which a committed replay of such an update answers; N-1 compares the
      served hash alone and refuses the other with 409 `PRECONDITION_FAILED`, whose
      `current_sha256` the caller can retry with (empty for a `high` row). Neither build

@@ -782,12 +782,15 @@ def _revised_fields(input: Any, existing: MemoryRow) -> tuple[Any, str, str, lis
     if input.value is None:
         if serves_unread_text(existing):
             raise nested_value_refusal()
-        # The stored text and its hash, not the parsed value's: the served value has lost
-        # what the JSON column does not render, such as a null member. Hashed from the text,
-        # as in `check_update_precondition`: a redacted row's column holds another text's.
+        # The stored text, not the parsed value: that has lost what the JSON column does not
+        # render, such as a null member. The row keeps its hash, of the text or, once
+        # verified, of the served value; a redacted row's is of another text.
         new_value = existing.value
         serialized_value = stored_value_text(existing)
-        new_sha = _text_sha256(serialized_value)
+        new_sha = row_content_sha256(existing)
+        text_sha = _text_sha256(serialized_value)
+        if new_sha not in (served_content_sha256(new_value), text_sha):
+            new_sha = text_sha
     else:
         new_value = input.value
         serialized_value = json.dumps(new_value)
