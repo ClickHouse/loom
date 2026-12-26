@@ -1410,7 +1410,7 @@ class TableReader:
             else:
                 at, key = cursor.up
                 start = (at, key) if key else (max(0, at - LOOKBACK_MS), "")
-                read = await self._page(start, walk=False, skip=named, deadline=deadline)
+                read = await self._page(start, walk=False, deadline=deadline)
                 items = self._resumable(read, cursor, walk=False)
                 if cursor.down is not None:
                     # The walk this listing goes on with reads them again.

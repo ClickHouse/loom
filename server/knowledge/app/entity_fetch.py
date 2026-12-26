@@ -55,13 +55,15 @@ async def fetch_entity(
 ) -> KnowledgeGetOutput:
     """The answer of a read of the entity address `input.source_uri`, projected to
     `keep`: the record in `entity_record` where `keep` holds it (`_entity_out`), labelled
-    by its namespace, with `fresh` what its live call reads now (`_live`), run beside the
-    walk, and with `graph` the links `input.links` names, else the items that mention the
-    record (`_mentions`), each in what the reply budget leaves beside the rest
-    (`_fit_fresh`, `_graph`). A field of a document's read is refused before anything is
-    read (422 `entity_option`). An `item` of a call of several answers its record alone:
-    the call refused the item's own fields before reading any, its other fields are meant
-    for its documents, and its one graph holds the links."""
+    by its namespace and by the class its writer stored, with `fresh` what its live call
+    reads now (`_live`), and with `graph` the links `input.links` names, else the items
+    that mention the record (`_mentions`), each in what the reply budget leaves beside
+    the rest (`_fit_fresh`, `_graph`). The record's reads and the live call run beside
+    the walk, which needs neither until the answer is measured. A field of a document's
+    read is refused before anything is read (422 `entity_option`). An `item` of a call of
+    several answers its record alone: the call refused the item's own fields before
+    reading any, its other fields are meant for its documents, and its one graph holds
+    the links."""
     if not item:
         refuse_document_fields(input)
     served = await _served(input)
@@ -72,13 +74,17 @@ async def fetch_entity(
         return out
     r = served.record
     request_work.note_served(r.namespace)
-    out = KnowledgeGetOutput(found=True, source_uri=r.address, namespace=r.namespace)
-    if keep is None or "entity_record" in keep:
-        out.entity_record = await _entity_out(input.org, served)
-    await item_labels.label_answer(input.org, out, r.namespace)
+    # Labelled by its writer's class (`imported` for a catalogue's), as a document is.
+    out = KnowledgeGetOutput(
+        found=True, source_uri=r.address, namespace=r.namespace, source_class=r.source_class or None
+    )
     out._projection = keep  # before the fresh rows and the graph are measured
-    # The live call starts before the walk, which it does not wait on, so it has the whole
-    # fresh deadline; the walk runs in the request's own context, where it notes its shape.
+    # The record's reads and the live call start before the walk, which waits on neither,
+    # so the live call has the whole fresh deadline; the walk runs in the request's own
+    # context, where it notes its shape.
+    record = asyncio.create_task(
+        _record_answer(input.org, out, served, keep), name="knowledge.get.entity_record"
+    )
     live = (
         asyncio.create_task(_live(input, served), name="knowledge.get.entity_live")
         if input.fresh
@@ -86,10 +92,12 @@ async def fetch_entity(
     )
     try:
         walk = None if item else await _mentions(input, served, out)
+        await record
     except BaseException:
-        if live is not None:
-            live.cancel()
-            await asyncio.gather(live, return_exceptions=True)
+        started = [t for t in (record, live) if t is not None]
+        for task in started:
+            task.cancel()
+        await asyncio.gather(*started, return_exceptions=True)
         raise
     if live is not None:
         _fit_fresh(input, out, await live, walk)
@@ -97,6 +105,16 @@ async def fetch_entity(
         await _graph(input, out, walk)
     metrics.record_entity_fetch("found")
     return out
+
+
+async def _record_answer(
+    org: str, out: KnowledgeGetOutput, served: Served, keep: frozenset[str] | None
+) -> None:
+    """`out.entity_record`, where `keep` holds it (`_entity_out`), and the audience label
+    of the record's namespace."""
+    if keep is None or "entity_record" in keep:
+        out.entity_record = await _entity_out(org, served)
+    await item_labels.label_answer(org, out, served.record.namespace)
 
 
 async def gated_records(

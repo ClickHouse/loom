@@ -216,7 +216,7 @@ def test_the_generation_records_a_page_an_excluded_creator_made_under_its_item(
     async def insert(found: list[dict[str, Any]]) -> None:
         rows.extend(found)
 
-    monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(source_unread.instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(source_unread.store, "insert", insert)
     theirs, under = oid(3), oid(4)
     world.add_page(theirs, under_page(ROOT), creator=PERSON)

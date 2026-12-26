@@ -3,12 +3,12 @@ columns, keys and index, so `REPLACE PARTITION` moves a checked partition in, an
 build's statements for them run on clickhouse-local against schemas/schema.sql.
 
 A defect these fail on: a column, type, order, sort key, partition key or index of a
-graph table that its staging table lacks; a fleet gate that names another migration
-than the one that creates the staging tables; a staging merge that builds a graph; a
-read of the graphs' mutation that lists another partition's or an older build's, that
-still lists one that was killed, or that reads a partition's parts as holding their
-graphs while one lacks its own, or before the mutations; and a swap that leaves rows
-out of the graph table.
+graph table that its staging table lacks; a fleet gate that names a migration that
+neither creates nor changes its staging table, or one before the index's own; a staging
+merge that builds a graph; a read of the graphs' mutation that lists another partition's
+or an older build's, that still lists one that was killed, or that reads a partition's
+parts as holding their graphs while one lacks its own, or before the mutations; and a
+swap that leaves rows out of the graph table.
 """
 
 from __future__ import annotations
@@ -63,10 +63,15 @@ def test_each_staging_table_repeats_its_graph_tables_columns_keys_and_index(
 
 
 @pytest.mark.parametrize("spec", SPECS, ids=lambda spec: spec.index_name)
-def test_the_fleet_gate_is_the_migration_that_creates_the_staging_table(spec: IndexSpec) -> None:
+def test_the_fleet_gate_is_the_migration_that_creates_or_changes_the_staging_table(
+    spec: IndexSpec,
+) -> None:
+    """No earlier than the index's own gate, which `instances.read_below_both` refuses."""
     (path,) = (ROOT / "schemas" / "migrations").glob(f"{spec.staging_migration}_*.sql")
-    assert f"CREATE TABLE IF NOT EXISTS {spec.staging_table}\n" in path.read_text()
-    assert spec.staging_migration > spec.migration
+    text = path.read_text()
+    created = f"CREATE TABLE IF NOT EXISTS {spec.staging_table}\n" in text
+    assert created or f"ALTER TABLE {spec.staging_table} ADD COLUMN" in text
+    assert spec.staging_migration >= spec.migration
 
 
 class _Local:

@@ -11067,6 +11067,25 @@ impl crate::Client {
         self.call("knowledge.suites.results", &request, options)
             .await
     }
+    /// Call `knowledge.suites.decision_sample`.
+    pub async fn knowledge_suites_decision_sample(
+        &self,
+        request: crate::DecisionSampleInput,
+    ) -> Result<crate::DecisionSampleOutput, crate::Error> {
+        self.knowledge_suites_decision_sample_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.suites.decision_sample` with per-request options and metadata.
+    pub async fn knowledge_suites_decision_sample_with_options(
+        &self,
+        request: crate::DecisionSampleInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::DecisionSampleOutput>, crate::CallFailure> {
+        self.call("knowledge.suites.decision_sample", &request, options)
+            .await
+    }
     /// Call `knowledge.vector_search_status`.
     pub async fn knowledge_vector_search_status(
         &self,

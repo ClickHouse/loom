@@ -57,12 +57,13 @@ from dataclasses import dataclass, field, replace
 from itertools import groupby
 from typing import Any, cast
 
-from server.auth import authz, machines
+from server.auth import authz
 from server.auth import context as auth_context
 from server.auth.fail_closed import note_answered_unverified, noting_failures
 from server.auth.jwt import AuthInfo
 from server.auth.org_view import OrgWideView, admits_org_wide, org_wide_view_read
 from server.code.app import person_rows
+from server.core import instances
 from server.core.background import bounded_gather
 from server.core.ch import decision_reads
 from server.core.datetimes import naive_utc_now
@@ -1475,7 +1476,8 @@ async def _page(
             person_keys=ctx.person_keys,
         )
         _keep_decisions(ctx, block, found)
-    await block.finder.page(facts.runs, facts.labels)
+    # `_take` keeps runs, maybe none, for every document it lists.
+    await block.finder.page(facts.runs, facts.runs.keys())
     await ctx.record.add(facts.rows)
 
 
@@ -2045,7 +2047,7 @@ async def _mirrored(
     copy this search does not match goes with its line all the same (`_copies_found`), and
     a document linked to a mirror whose copies it cut is hidden
     (`speaker_derived.finish_blocks`)."""
-    if not lines or not await machines.fleet_at_cached(PERSON_PER_ITEM_MIGRATION):
+    if not lines or not await instances.fleet_at_cached(PERSON_PER_ITEM_MIGRATION):
         return
     org, keys = ctx.input.org, person.speaker_keys()
     matched: list[tuple[str, str]] = []

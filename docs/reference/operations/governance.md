@@ -51,6 +51,10 @@ The labelled outputs a caller reviews: the label namespaces whose declassify rol
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `audience` | `str \| None` | `None` | Who will read the answer: group:&lt;id>, everyone, public or user:&lt;person>; serves only what both you and they may read |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
+| `reply_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the positions of the answer earlier pages served, the characters of its lead or text field, then its items. |
+| `reply_item_offset` | `int \| None` | `None` | Sent by a `cut.next`, never set by a caller: the characters of a cut item earlier pages served. |
+| `reply_set` | `str \| None` | `None` | Sent by a `cut.next`, never set by a caller: the digest of what the first page read, 32 hex characters, so a later page that reads something else says so in `set_changed`. |
 | `org` | `str` | required | The org. |
 | `namespace` | `str` | required | rows, removal_lapsed: the label namespace; namespaces: the page's namespace; the others: the target. |
 | `view` | `Literal['namespaces', 'rows', 'removal_lapsed', 'target_counts', 'declared_complete', 'external_content']` | required | What to list. |

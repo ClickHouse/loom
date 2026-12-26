@@ -2,12 +2,19 @@ import { describe, expect, it } from "vitest";
 import { Agent } from "../agent.js";
 import { LoomMemoryStore } from "./strands.js";
 
-function harness(searchReply: unknown = { results: [] }) {
+// `refusal`: what each memory.set that sends no `labels` is refused with.
+function harness(searchReply: unknown = { results: [] }, refusal?: Record<string, unknown>) {
   const calls: Array<{ op: string; body: Record<string, unknown> }> = [];
   const fetch = async (url: string, init: RequestInit) => {
     const op = url.split("/v1/")[1];
-    calls.push({ op, body: JSON.parse(init.body as string) });
-    return new Response(JSON.stringify(op === "memory.search" ? searchReply : { version: 1 }), { status: 200 });
+    const body = JSON.parse(init.body as string);
+    calls.push({ op, body });
+    if (refusal && op === "memory.set" && !("labels" in body)) {
+      return new Response(JSON.stringify({ detail: refusal }), { status: 422 });
+    }
+    // A server that labels writes answers whether it applied the labels a write sends.
+    const stored = { version: 1, ...("labels" in body ? { label_checked: true } : {}) };
+    return new Response(JSON.stringify(op === "memory.search" ? searchReply : stored), { status: 200 });
   };
   return { agent: new Agent("o", "n", "bot", { baseUrl: "http://x", fetch, logLevel: "off" }), calls };
 }
@@ -38,6 +45,20 @@ describe("LoomMemoryStore (Strands adapter)", () => {
       user_id: "u1",
       tags: ["customer", "kind:preference", "source:chat"],
       wait_for_verdict: true,
+    });
+  });
+
+  it("declares an added fact as from outside Loom once the agent's run is refused for reading nothing", async () => {
+    const refusal = { code: "VALIDATION_FAILED", reason: "derivation_required", namespaces: [] };
+    const { agent, calls } = harness(undefined, refusal);
+    await new LoomMemoryStore(agent, { scope: { userId: "u1" } }).add("Prefers an aisle seat");
+    expect(calls.map((c) => c.op)).toEqual(["memory.set", "memory.set"]);
+    expect(calls[0].body).not.toHaveProperty("labels");
+    expect(calls[1].body).toMatchObject({
+      memory_key: "strands/d28cd022544d2a0d2666",
+      value: "Prefers an aisle seat",
+      user_id: "u1",
+      labels: [],
     });
   });
 

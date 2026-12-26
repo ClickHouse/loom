@@ -12,7 +12,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from server.memory.domain.proposal_review import row_field, row_identity, served_sha256
+from server.core.naming import is_shadow
+from server.memory.domain.proposal_review import (
+    other_name,
+    row_field,
+    row_identity,
+    served_sha256,
+)
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 
 # (org, namespace, memory_key, content hash): one content of one key.
@@ -170,13 +176,26 @@ def hold(pair: Pair, check: Check, *, high: bool, identity: tuple[str, ...]) -> 
     )
 
 
+def compared(row: Any, answer: SuiteAnswer) -> bool:
+    """Whether `held` compares `row` with its target's head too: a row of a derived shadow
+    the answer does not pass, whose text the target may serve already."""
+    if not (is_shadow(str(row_field(row, "namespace"))) and served(row)):
+        return False
+    try:
+        return verdict(_pair(row), answer) is not None
+    except Unanswered:
+        return True
+
+
 def held(
     rows: Sequence[Any], current: Mapping[Any, Any], answer: SuiteAnswer
 ) -> tuple[list[Held], bool]:
     """The rows of `rows` a required suite holds, in batch order, and whether a
     candidate's pair is missing from the answer. `current` holds the heads read for the
-    rows' identity keys. A row that serves what its key serves now is never a candidate,
-    whatever the answer holds: a pin, a tag or a lock writes no new content."""
+    rows' identity keys and for the target's keys of `compared` ones. A row that serves what
+    its key serves now is never a candidate, whatever the answer holds: a pin, a tag or a
+    lock writes no new content, and neither does a row of a derived shadow that says what
+    the target serves."""
     heads = {row_identity(head): head for head in current.values() if head is not None}
     out: list[Held] = []
     unanswered = False
@@ -184,8 +203,9 @@ def held(
         if not served(row):
             continue
         pair = _pair(row)
-        head = heads.get(row_identity(row))
-        if served(head) and served_hash(head) == pair[3]:
+        key = row_identity(row)
+        beside = [heads.get(key), heads.get(other_name(key)) if is_shadow(key[1]) else None]
+        if any(served(head) and served_hash(head) == pair[3] for head in beside):
             continue
         try:
             check = verdict(pair, answer)
@@ -198,7 +218,7 @@ def held(
                     pair,
                     check,
                     high=str(row_field(row, "sensitivity") or "") == "high",
-                    identity=row_identity(row),
+                    identity=key,
                 )
             )
     return out, unanswered

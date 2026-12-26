@@ -109,6 +109,13 @@ Go SDKs skip a `loom.*` event they do not know.
 route in [`tests/unit/snapshots/assistant_contract.json`](../../tests/unit/snapshots/assistant_contract.json):
 the op's input and output schemas, the request fields and headers the route reads, the
 event order, the error fields, one stream per outcome and the outcomes table.
+`assistant.ask`, `assistant.feedback.submit` and the chat route are
+[stable at contract 1](../reference/operations.md#stable-contracts): the route's body, its
+whole answer, the `{"mirrored": true}` head frame and its `loom.step`, `loom.text_done`,
+`loom.chart`, `loom.citations` and `loom.done` events are pinned
+(`server/assistant/api/models_chat.py`), and the route builds its whole answer and the
+head frame through those models. A unit test holds the two snapshots to the same
+`assistant.ask`, and each example stream's events to the pinned event models.
 
 ```mermaid
 flowchart LR
@@ -2052,7 +2059,9 @@ it. Each answer gives:
   `labels` and `labeler_kind` filter on that label, so an answer a person marked
   `correct` is not listed under `wrong` because automation said so;
 - every labeler's latest label, newest first, with the labeler, its kind, when it was
-  stored, the judge fingerprint in force then and whether it is closed;
+  stored, the judge fingerprint in force then and whether it is closed. A judge's label
+  carries its answer's record time instead of the time it was graded, since the erasure
+  census counts it by that time, so it sorts as old as the answer;
 - the memories and documents it cited, each version once in citation order, but only in
   namespaces the caller reads now; the others are counted in `cited_hidden` and never
   named;
@@ -2078,6 +2087,146 @@ namespace, so the gate refuses both before the handler runs, as it refuses the
 the body, the `X-Loom-Audience` header or the token's claim, gets 403
 `audience_unsupported`; a token whose read scope is below the whole namespace gets 403.
 MCP does not serve the operation: an admin reads answer labels outside the chat.
+
+## Online answer judge
+
+The online answer judge grades a sample of finished, recorded answers with a model of
+another family than the assistant's, and stores its verdict as one more label of the run.
+It is off by default (`answer_judge_sample_rate` 0) and grades nothing until it is ready
+([Calibrate the judge](#calibrate-the-judge)).
+
+**Sampling.** An answer is sampled when the first 8 bytes of the SHA-256 of its run id,
+as a share of 2^64, fall below `answer_judge_sample_rate`, so a run is in or out of the
+sample on every replica. Only an answer whose record was stored is offered: a mirrored
+answer, an answer that failed and an answer with `feedback_recorded` false are never
+judged. A sampled answer waits after delivery on a bounded queue of 200 in the memory of
+the process that served it ([queues drained in the server process](../reference/workers.md#queues-drained-in-the-server-process)),
+holding its question, its text and its evidence there only: they reach no log or stored
+row, and a model-call span records them only under capture consent `all`, as for any
+content stage. The evidence is the excerpt of each item a citation of the answer names, in
+citation order, then of every other item the answer's tool calls returned, in call order;
+an item with no text takes no slot. A full queue drops the answer, and shutdown drops the
+backlog; both are counted.
+
+**Checks.** The worker grades an answer only after these pass, in this order, and uses
+none of its text before the consent check:
+
+1. the sample rate, read again, so a rate set to 0 skips what is queued;
+2. capture consent `all` on every namespace whose text the judge's calls carry, the most
+   restrictive level among them: each namespace the answer read, and each namespace, of
+   its org or another, whose text its tool calls returned, such as a code namespace; text
+   of no single namespace, such as a mirror's documents, reads `off`, as does a level
+   that cannot be read;
+3. readiness, below;
+4. every live replica runs migration 442, whose erasure deletes the judge's rows;
+5. spend left: after this process's pending cost events are flushed, the judge's spend in
+   the answer's home namespace today stays under `answer_judge_cap_share` (default 0.05)
+   of the namespace's daily model cost cap; a spend that cannot be read counts as over,
+   and a namespace with no daily cap leaves the judge bounded by the sample rate alone;
+6. the answer's record still holds this answer, the same text hash.
+
+**Grading.** Each criterion is one blind call: `supported` (the evidence backs the
+answer), `answers_question` and `conclusion_first`. Each call sends that criterion's
+system text and the same user message, built from the judge's user template alone: the
+question (cut to 8,000 characters), the answer, and at most 10 excerpts of at most 600
+characters each. The message never names the asker, the answering model or what the
+answer's own checks found. A reply's `verdict` is `yes`, `no` or `unknown`; any other
+reply reads `unknown`. An answer whose estimated input passes
+`answer_judge_max_input_tokens` costs no call. The calls go to `answer_judge_model` alone,
+through its own client with no fallback model, at the `answer_judge` output budget, as
+JSON. They are the org's calls for the asker, and their cost is booked as
+`worker.answer_judge` in the home namespace, failed calls included. Each call is judged
+by every namespace whose text it carries, as the answer's own turns are, so a restricted
+one holds a call to a plain-HTTP or keyless endpoint that is neither loopback nor listed
+in `model_endpoint_insecure_allowed` before anything is sent. A provider error, an org
+whose model calls are held or a held call writes nothing.
+
+**Scoring.** The scoring table labels the verdicts by its first matching rule: `unknown`
+when `supported` or `answers_question` is `unknown`, `wrong` when `supported` is `no`,
+`partly_correct` when `answers_question` is `no`, else `correct`. `conclusion_first` is
+reported and never changes the label.
+
+**The row.** The answer's record is read again after the calls, and an answer erased
+while they ran writes nothing. Otherwise the judge writes one `judge` row: labeler
+`judge:<fingerprint>`, `labeler_kind` `judge`, the label, each criterion's verdict and the
+fingerprint, with the record's `answered_at`, `ts`, retention, asker and namespaces read,
+actor `process:answer-judge` and source class `derived`. It replaces the same judge's
+earlier row of the run and expires with the record. Since it names the asker and the
+namespaces the answer read and shares the record's `ts`, a user erasure of the asker and a
+namespace erasure delete it with the answer, and the erasure census counts it exactly when
+it counts the record. Among an answer's labels the judge's counts last
+([Listing answer labels](#listing-answer-labels)). The judge opens no report draft,
+credits no citation and changes nothing else.
+
+**Readiness.** The judge is ready when server-side LLM jobs run (`LOOM_LLM_PROVIDER` is
+not `none`, even though the assistant still answers on its own provider),
+`answer_judge_model` is set, its provider's API key is set (without it the client is the
+offline stand-in), its family differs from the assistant model's, and
+`answer_judge_calibration` holds a trust snapshot for the judge fingerprint in force that
+passes the trust thresholds. A family is read from the model's bare name, after a route
+prefix such as `bedrock:` and any region or vendor prefix: `anthropic` for a name starting
+with `claude`, `openai` for one starting with `gpt`, `o1`, `o3`, `o4` or `chatgpt`, and
+otherwise the provider the model runs on. Two families served under one provider count as
+different only when one of the bare names starts so: two other models on `bedrock` read as
+one family. While the sample rate is above 0 and the judge is not ready, Health shows
+`answer_judge_unready` with the reason and its fix. The `answer_judge` block of
+`/v1/health` gives whether the judge is on and ready, the reason, the fingerprint in
+force, the sample rate and this process's queue and counts. `loom.answer_judge.judgments`
+counts answers by `outcome` and the `reason` one was skipped.
+
+### Calibrate the judge
+
+A judge fingerprint names the judge model, its prompt, rubric and scoring files, its
+user template and its two budgets; a change to any of them is another judge, which needs
+its own calibration. Calibration runs `bench/judge_calibration.py` from a source checkout
+of the Loom release the deployment runs (a chart or image install does not ship
+`bench/`), after `uv sync`, with network access to the deployment's `/v1` and to the judge
+model's provider:
+
+1. Set `answer_judge_model` to a model of another family whose provider key is set,
+   leaving the sample rate at 0, and read `answer_judge.fingerprint` from `/v1/health`.
+2. Keep a labelled set outside Loom, which stores no question, answer or evidence text.
+   The answers file is JSON lines, one object per answer with five keys:
+   - `answer_id`: the answer's run id (`run_id` on `assistant.ask`, `id` on the chat
+     stream, `run_id` in `assistant.feedback.list`), or any id of at most 128 letters,
+     digits, `.`, `_`, `:` or `-` for an answer from elsewhere;
+   - `cohort`: a name that groups answers, such as the namespace or the kind of question;
+   - `question` and `answer`: the texts as the person saw them, copied from the
+     conversation;
+   - `evidence`: a list of excerpts, first the text of each cited item at the cited
+     version in citation order (`assistant.feedback.list` with `run_id` names each cited
+     item and its version; `knowledge.get` with `revision` and `memory.history` read it),
+     then other text the answer's tool calls returned; at most 10 items of at most 600
+     characters, and the run names a line that passes them.
+
+   People's labels on the same `answer_id`s come from a labels file, or from Loom with
+   `--labels-from loom` when the ids are run ids.
+
+3. Judge the set, then measure the judge against people's labels. The first run is dry:
+   it prints the fingerprint, which must match the one Health shows (pass
+   `--max-input-tokens` and `--max-output-tokens` when the deployment changed the
+   judge's budgets), and the most the run can cost.
+
+   ```bash
+   .venv/bin/python bench/judge_calibration.py --mode online-judge --answers answers.jsonl \
+       --judge-model <model>
+   .venv/bin/python bench/judge_calibration.py --mode online-judge --answers answers.jsonl \
+       --judge-model <model> --paid --max-spend-usd 20 --out judgments.jsonl
+   .venv/bin/python bench/judge_calibration.py --mode snapshot --judgments judgments.jsonl \
+       --labels labels.jsonl --out snapshot.json
+   ```
+
+4. Store the snapshot, then turn the judge on:
+
+   ```bash
+   loom settings set answer_judge_calibration "$(cat snapshot.json)"
+   loom settings set answer_judge_sample_rate 0.1
+   ```
+
+A snapshot that fails its thresholds is written all the same and leaves the judge
+unready (`calibration_failing`); one for another fingerprint leaves it unready as
+`calibration_mismatch`. [Judge calibration](../benchmarks/methodology.md#judge-calibration)
+describes the mode and the snapshot.
 
 ## Quality trail
 
@@ -2121,9 +2270,10 @@ Live answer state consists of request-owned tasks, bounded messages and receipts
 is discarded when the request ends. A disconnected request is not resumable. No live
 cancellable state is put in an analytical table. Existing request and cost ledgers,
 audit and exposure records keep their current storage and erasure rules. The one table
-the assistant writes is `loom.answer_feedback`, an answer's record and its labels, which
-holds no text of a question or an answer ([Answer feedback](#answer-feedback)); there is
-no identity database.
+the assistant writes is `loom.answer_feedback`, an answer's record, its labels and the
+online judge's rows, which holds no text of a question or an answer
+([Answer feedback](#answer-feedback), [Online answer judge](#online-answer-judge)); there
+is no identity database.
 
 A provider that caches the answer loop's prompt prefix ([Prompt caching](#prompt-caching))
 holds the instructions, the tool descriptors and, for the turns of one answer, its
@@ -2465,6 +2615,12 @@ chat route `loom.charts`. An SDK from before charts skips `loom.chart` as any `l
 event it does not know. An answer runs on one replica, so its declarations only name the
 results it read there.
 
+The online answer judge writes under the same gate as the record: no judge row until
+every live replica runs migration 442. A build without the judge grades nothing and reads
+a judge row as the online judge's label of the run, which the table held from its first
+version. Each replica samples, checks and books its own answers, and the spend check
+reads the judge's booked spend across the deployment.
+
 From version 11 on, the settings of each statement that writes the analyst's main profile
 start with `INHERIT` of the operator's profile. A build at version 10 never writes over it,
 so during the roll the inherited profile stays in force, and that build's `insights.query`
@@ -2482,6 +2638,8 @@ statements run on the serving compute until it is replaced, since it does not re
   searched, its coverage and its ledger facts.
 - `server/assistant/app/answer_record.py`, `feedback.py`: an answer's record and its
   labels.
+- `server/assistant/app/answer_judge.py`: the online answer judge's definition, its
+  grading path and its queue.
 - `server/assistant/app/search_results.py`: document reads as provider search results.
 - `server/assistant/domain/timings.py`: a tool result without the time its read took.
 - `server/assistant/app/prompt_cache.py`: the cached prefix's digest and the gate that
@@ -2496,8 +2654,10 @@ statements run on the serving compute until it is replaced, since it does not re
 
 Each tool authorizes the asker's subject and fixed scope. A result cannot grant access.
 Each answer has one run, finite work and one model usage capture per sent turn. Required
-private delivery and source checks precede completion. No background model job or
-resume queue is created. No operator data is deleted as part of runtime replacement.
+private delivery and source checks precede completion. The one background model job is
+the sampled online answer judge, whose queue lives in process memory, holds no answer
+past shutdown and is never resumed. No operator data is deleted as part of runtime
+replacement.
 
 ## Related
 

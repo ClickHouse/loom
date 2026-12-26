@@ -110,12 +110,15 @@ built from it is right.
   known truth, or the LongMemEval judge's with `--harness longmemeval`, for
   `--judge-calibration`. `--mode snapshot` measures one judge fingerprint
   against people's labels and writes the trust snapshot `--trust-snapshot`
-  reads.
-- **`claim_verifier.py`** — judges answers claim by claim: a blind verifier
-  decides each claim with `loom_search`, `loom_fetch` and `loom_query` alone,
-  and each decision stands only on an excerpt of a result it read. `run`
-  (paid) writes the judgments, `gate` compares two arms, `toolset` prints the
-  digest a judge spec pins
+  reads. `--mode thresholds` chooses the claim verifier's abstention
+  thresholds on labelled answers at a recorded risk level.
+- **`claim_verifier.py`** — judges answers claim by claim: a grounding checker,
+  when the spec names one, verifies the claims it supports first, and a blind
+  verifier decides the rest with `loom_search`, `loom_fetch` and `loom_query`
+  alone, each decision standing only on an excerpt of a result it read. Below
+  its threshold the verifier passes a claim to a second model family, which
+  may leave it undecided. `run` (paid) writes the judgments, `gate` compares
+  two arms, `toolset` prints the digest a judge spec pins
   ([methodology](../docs/benchmarks/methodology.md#claim-verifier)).
 - **`memoryagentbench.py`** — MemoryAgentBench: accurate retrieval,
   test-time learning, long-range understanding and conflict resolution under
@@ -451,6 +454,12 @@ External harnesses with loom plugged in live in their own folders:
   outside the decision rule. `--check` regenerates the report byte for byte and fails on
   any difference. Synthetic records in `fixtures/goal_report/`
   ([method](../docs/benchmarks/methodology.md#the-measured-goal-report)).
+- **`link_quality.py`** — the link extraction path, run with a labelled fixture's own
+  reference rules against its labelled links, with no model and no server: precision and
+  recall per extractor with Wilson 95% intervals, written to
+  `docs/benchmarks/link-quality.md` (`--write-doc`), which a unit test keeps current
+  (`--check-doc`). Synthetic set in `fixtures/link_quality/`
+  ([method](../docs/benchmarks/methodology.md#link-extraction-quality)).
 
 ## Workload
 
@@ -819,8 +828,9 @@ already-loaded namespace; they do not seed.
 
 ## Datasets
 
-`datasets/synthetic_memory_qa.json` and the fixtures in `bench/fixtures/` are
-committed: synthetic data, or questions and labels drawn from public repositories.
+`datasets/synthetic_memory_qa.json`, the decision stratum in `datasets/decision_strata/`
+and the fixtures in `bench/fixtures/` are committed: synthetic data, or questions and
+labels drawn from public repositories.
 Third-party corpora go in the gitignored `bench/datasets/`; where each comes from and its
 licence are in [docs/benchmarks/running.md](../docs/benchmarks/running.md#datasets). The
 non-commercial ones (LoCoMo, PerLTQA) are for research runs only.
@@ -843,10 +853,12 @@ nothing about real retrieval. See [docs/benchmarks/running.md](../docs/benchmark
 `decision_strata.py` scores decision mining per origin (meeting, chat, email, issue,
 document) against gold decisions matched by quote position, with no judge: decision
 precision and recall, decision-maker, owner and due attribution, and lineage across the
-items that state one decision, each with its Wilson interval. `check` runs free on
-`fixtures/decision_strata/` (`make bench-decision-strata-check`); `run` uploads the meeting
-and document items, and is dry unless `--paid --max-spend-usd`; `gate --write` commits the
-result and writes the origins that passed into `server/core/decision_origins.py`
+items that state one decision, each with its Wilson interval. `check` runs free on the
+public stratum in `datasets/decision_strata/` (`make bench-decision-strata-check`), whose
+README holds its invented organisation and how a person verifies its gold;
+`fixtures/decision_strata/` is the small example set the unit tests run. `run` uploads the
+meeting and document items, and is dry unless `--paid --max-spend-usd`; `gate --write`
+commits the result and writes the origins that passed into `server/core/decision_origins.py`
 ([method](../docs/benchmarks/methodology.md#decision-strata),
 [commands](../docs/benchmarks/running.md#decision-strata)).
 

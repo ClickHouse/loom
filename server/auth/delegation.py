@@ -32,7 +32,7 @@ from server.core.errors import cut_text
 from server.core.grant_sql import GRANT_RANK_SQL, LIVE_GRANT
 from server.core.listed_names import quoted_name, quoted_scope
 from server.core.logging_config import log_value
-from server.core.pg_registry import equals_any, folded
+from server.core.pg_registry import each_spelling, equals, folded
 from server.core.ttl_cache import TtlCache
 from server.observability.metrics import record_auth_refusal
 from server.operations.base import Role, grant_rank, rank_role
@@ -646,19 +646,24 @@ async def _clickhouse_account(org: str, subjects: list[str]) -> dict[str, Any] |
     return row
 
 
-# `_clickhouse_account` on the Postgres heads.
+# `_clickhouse_account` on the Postgres heads, summed over one probe of each person index
+# per spelling (`each_spelling`).
 _PG_ACCOUNT = f"""
-SELECT o.owned, o.owned_live, g.granted, g.best_rank
-FROM (
+SELECT coalesce(sum(o.owned), 0)::bigint AS owned,
+       coalesce(sum(o.owned_live), 0)::bigint AS owned_live,
+       coalesce(sum(g.granted), 0)::bigint AS granted,
+       coalesce(max(g.best_rank), 0) AS best_rank
+FROM {each_spelling("$2::text[]")} AS s
+CROSS JOIN LATERAL (
     SELECT count(*) AS owned, count(*) FILTER (WHERE active) AS owned_live
     FROM loom.namespaces
-    WHERE org = $1 AND {equals_any(folded("owner_email"), "$2::text[]")}
+    WHERE org = $1 AND {equals(folded("owner_email"), "s.spelling")}
 ) AS o
-CROSS JOIN (
+CROSS JOIN LATERAL (
     SELECT count(*) FILTER (WHERE status = 'active') AS granted,
            coalesce(max({pg_grants.RANK}) FILTER (WHERE {LIVE_GRANT}), 0) AS best_rank
     FROM loom.namespace_grants
-    WHERE org = $1 AND lower(subject) = ANY($2::text[])
+    WHERE org = $1 AND lower(subject) = s.spelling
 ) AS g
 """
 

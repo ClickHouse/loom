@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 import pytest_asyncio
 
+from server.core import instances
 from tests.integration import _in_process
 from tests.integration._mirrored_copy import document
 from tests.integration._resources import unique_org
@@ -41,7 +42,7 @@ async def router(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     os.environ.get("LOOM_CH_HOST") or pytest.skip("LOOM_CH_HOST not set")
     import httpx
 
-    from server.auth import machines, revocation
+    from server.auth import revocation
     from server.auth.context import set_current_auth
     from server.settings import settings
     from server.transport import http as http_transport
@@ -54,7 +55,7 @@ async def router(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     async def every_replica_current(ch: Any, migration: int) -> bool | None:
         return True  # this process sends no heartbeat
 
-    monkeypatch.setattr(machines, "fleet_state", every_replica_current)
+    monkeypatch.setattr(instances, "fleet_state", every_replica_current)
     async with _in_process.stores():
         await revocation.refresh()
         app = HTTPApplication()

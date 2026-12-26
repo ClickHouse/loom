@@ -364,6 +364,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # A person draws and labels extractor samples; an agent must not grade the links
         # it reads, and over HTTP sample and label refuse its token too.
         "knowledge.links.audit",
+        # A measurement sample of mined decisions grades the miner an agent reads through:
+        # its owner draws and reads it outside the chat.
+        "knowledge.suites.decision_sample",
     }
 )
 

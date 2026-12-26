@@ -487,6 +487,6 @@ async def test_the_gate_reads_the_fleet_through_its_cache_at_every_write(
         asked.append(migration)
         return answers.pop(0)
 
-    monkeypatch.setattr(chunk_writes.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(chunk_writes.instances, "fleet_at_cached", fleet_at_cached)
     assert [await _REAL_VECTORS_DROPPED() for _ in range(3)] == [False, True, False]
     assert asked == [vector_copy.VECTORS_IN_COPY_MIGRATION] * 3

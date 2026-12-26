@@ -185,6 +185,7 @@ PURGED_TABLES: Final = (
     "loom.chunk_vectors_staging",
     "loom.document_parses",
     "loom.discussion_turns",
+    "loom.decision_strata",
     "loom.knowledge_held_items",
     "loom.document_anchors",
     "loom.dataset_rows",
@@ -243,6 +244,13 @@ _REV_FLOOR: Final = _FLOOR % "revs"
 REV: Final = "revision < " + _REV_FLOOR
 VER: Final = "doc_version < " + _FLOOR % "vers"
 PVER: Final = "version < " + _FLOOR % "pvers"
+# A deployment decision stratum's rows name their item where it is stored
+# (`item_namespace`); `namespace` is the task's. Below the floor, so a purge below a live
+# revision also drops what was sampled and labelled at a removed one.
+STRATA_BELOW: Final = (
+    "org = {org:String} AND item_namespace = {ns:String} AND source_uri IN {uris:Array(String)}"
+    f" AND {REV}"
+)
 _SYNC: Final = " SETTINGS lightweight_deletes_sync = 2"
 # The items per-item labels carry (docs/architecture/labels.md, "Per-item entries"): one
 # row per (item set, item), keyed by the item's mirror and address.
@@ -307,7 +315,7 @@ _KEEPS_CLOSING: Final[Mapping[str, str]] = MappingProxyType(
             " AND NOT (startsWith(source_uri, {closing_owner:String}) AND version > if("
             "source_name = {closing_source:String},"
             " transform(source_uri, {closing_uris:Array(String)},"
-            " {closing_changes:Array(UInt64)}, toUInt64(0)),"
+            " {closing_change_tops:Array(UInt64)}, toUInt64(0)),"
             " transform(source_uri, {closing_uris:Array(String)},"
             " {closing_tops:Array(UInt64)}, toUInt64(0))))"
         ),
@@ -404,6 +412,7 @@ _MUTATED: Final = (
     "chunk_supersessions",
     "document_parses",
     "discussion_turns",
+    "decision_strata",
     "knowledge_held_items",
     "document_anchors",
     "datasets",
@@ -546,7 +555,7 @@ def _whole_only(
                 params |= {
                     "closing_uris": list(closing),
                     "closing_tops": [n.version for n in closing.values()],
-                    "closing_changes": [0 if n.change else n.version for n in closing.values()],
+                    "closing_change_tops": [0 if n.change else n.version for n in closing.values()],
                 }
             yield table, col, where, params
         else:
@@ -850,17 +859,18 @@ async def _purge_slice(
     if floors := {u: f for u, f in zip(plan.uris, plan.revs, strict=True) if u not in whole and f}:
         await held_items.carry_decisions(org, namespace, floors, ch=ch)
         sent += 1
-    # 5: section paths hold transcript words; 5b: speakers and participants; 5c: held
-    # values, sealed, and their previews; 6: anchors
-    for table, floor, below in (
-        ("loom.document_parses", "revs", REV),
-        ("loom.discussion_turns", "revs", REV),
-        ("loom.knowledge_held_items", "revs", REV),
-        ("loom.document_anchors", "pvers", PVER),
+    # 5: section paths hold transcript words; 5b: speakers and participants, then the
+    # decision sample rows pinned to a removed revision, keyed by where the item is
+    # stored; 5c: held values, sealed, and their previews; 6: anchors
+    for table, floor, where in (
+        ("loom.document_parses", "revs", f"{_SCOPE} AND {REV}"),
+        ("loom.discussion_turns", "revs", f"{_SCOPE} AND {REV}"),
+        ("loom.decision_strata", "revs", STRATA_BELOW),
+        ("loom.knowledge_held_items", "revs", f"{_SCOPE} AND {REV}"),
+        ("loom.document_anchors", "pvers", f"{_SCOPE} AND {PVER}"),
     ):
         await ch.execute(
-            f"DELETE FROM {table} WHERE {_SCOPE} AND {below}{_SYNC}",
-            plan.bind(org, namespace, floor),
+            f"DELETE FROM {table} WHERE {where}{_SYNC}", plan.bind(org, namespace, floor)
         )
         sent += 1
     # 7: cell values are content; a dataset keeps its id across versions
@@ -1056,6 +1066,14 @@ async def residue_by_uri(
             ]
             counted.append(
                 (AUDIT_TABLE, "owner_uri", _AUDIT_BELOW, plan.bind(org, namespace, "revs"))
+            )
+            counted.append(
+                (
+                    "loom.decision_strata",
+                    "source_uri",
+                    STRATA_BELOW,
+                    plan.bind(org, namespace, "revs"),
+                )
             )
             if plan.whole:
                 closing = await _closing_records(org, namespace, plan.whole, client)
@@ -1299,8 +1317,8 @@ async def revision_residue(
 ) -> dict[str, int]:
     """The rows of `plan`'s revisions still stored, per table: what `purge_revisions`
     left. Read with sequential consistency; under the Postgres authority the deliveries
-    and published copies count too. The vector copies leave at a rebuild and are not
-    counted."""
+    and published copies count too. The vector index rows (`loom.chunk_vectors`) leave at
+    a rebuild and are not counted."""
     if not plan.pairs:
         return {}
     client = ch or _default_client()

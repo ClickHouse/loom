@@ -27,8 +27,8 @@ from typing import Any
 import pydantic
 import pytest
 
-from server.auth import authz, machines, service_accounts
-from server.core import grant_cache, leases, ratelimit, shielded
+from server.auth import authz, service_accounts
+from server.core import grant_cache, instances, leases, ratelimit, shielded
 from server.core.errors import (
     HoldsUnreadableError,
     LegalHoldError,
@@ -319,7 +319,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
 
     monkeypatch.setattr(service_accounts, "inheriting_creator", no_creator)
     # Under `fleet_at` and its cached form alike.
-    monkeypatch.setattr(machines, "fleet_state", fleet_state)
+    monkeypatch.setattr(instances, "fleet_state", fleet_state)
     monkeypatch.setattr(ratelimit, "get_limiter", lambda: fake.limiter)
     monkeypatch.setattr(turns, "store", fake)
     monkeypatch.setattr(source_ops, "store", fake)
@@ -2532,7 +2532,7 @@ def test_no_other_op_writes_as_the_sync_actor(world: _World, library: _Library) 
                 declared = {"labels": []} if "labels" in op.input_model.model_fields else {}
                 await op.handler(op.input_model(**body, **declared, source_uri=f"doc-{name}"))
             bulk = OPERATIONS_BY_NAME["knowledge.bulk_add"]
-            entry = {"source_uri": "doc-bulk", "content": TEXT}
+            entry = {"source_uri": "doc-bulk", "content": TEXT, "labels": []}
             await bulk.handler(bulk.input_model(org=ORG, namespace=HOME, entries=[entry]))
 
     asyncio.run(write())

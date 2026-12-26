@@ -34,10 +34,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from server.auth import machines
 from server.clients import gdrive, recording, upstream_draw
 from server.clients._vendor import RateLimited, VendorError
-from server.core import upstream_budget
+from server.core import instances, upstream_budget
 from server.core.datetimes import utc_now
 from server.core.document_formats import routed_format_of
 from server.knowledge.api.models_sources import KnowledgeSourceTranscription
@@ -220,7 +219,7 @@ async def _route(src: KnowledgeSource) -> tuple[Route, str]:
     route's capabilities could not be read; `unpriced` for a remote route with no price
     set, else `remote` or `local`. A remote route among the formats' routes decides the
     cost."""
-    fleet = await machines.fleet_state_cached(media.SOURCE_MEDIA_MIGRATION)
+    fleet = await instances.fleet_state_cached(media.SOURCE_MEDIA_MIGRATION)
     if fleet is None:
         return "unread", ""
     if not fleet:

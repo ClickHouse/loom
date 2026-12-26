@@ -75,7 +75,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             raise RuntimeError("down")
         return {i: state["created"][i] for i in ids if i in state["created"]}
 
-    monkeypatch.setattr(source_unread.machines, "fleet_at_cached", fleet_at_cached)
+    monkeypatch.setattr(source_unread.instances, "fleet_at_cached", fleet_at_cached)
     monkeypatch.setattr(source_unread.speaker_entries, "created_at_of", created_at_of)
     state["ch"] = RecordingCH().install(monkeypatch)
     return state

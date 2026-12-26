@@ -28,6 +28,7 @@ from google.adk.sessions import InMemorySessionService, Session
 from google.adk.tools import load_memory, preload_memory
 from google.genai import types
 from loom import Agent, SyncAgent
+from loom.errors import from_response
 from loom.integrations.google_adk import LoomMemoryService, _entry_id, _loom_session
 from loom.knowledge import SearchHit
 from loom.memory import MemorySearchHit, MemorySearchResult
@@ -355,6 +356,31 @@ def test_events_without_a_session_are_refused() -> None:
             _service(fake).add_events_to_memory(app_name="travel", user_id="u", events=[event])
         )
     assert fake.calls == []
+
+
+# A bot's write refused for declaring nothing when its run read nothing.
+UNDECLARED = {"code": "VALIDATION_FAILED", "reason": "derivation_required", "namespaces": []}
+
+
+class _RefusingMemory(_FakeMemory):
+    """Refuses each set that declares no `labels` with `UNDECLARED`."""
+
+    async def set(self, key: str, value: str, **kw: Any) -> dict[str, Any]:
+        if "labels" not in kw:
+            self.calls.append(("refused", (key, value), kw))
+            raise from_response({"detail": UNDECLARED}, 422)
+        return await super().set(key, value, **kw)
+
+
+def test_add_memory_refused_for_declaring_nothing_goes_once_more_declaring_outside_content() -> (
+    None
+):
+    fake = _RefusingMemory()
+    entry = MemoryEntry(content=_user("Alice prefers aisle seats"))
+    asyncio.run(_service(fake).add_memory(app_name="travel", user_id="alice", memories=[entry]))
+    (refused, stored) = fake.calls
+    assert refused[0] == "refused" and stored[0] == "set" and stored[1] == refused[1]
+    assert stored[2] == {**refused[2], "labels": []}
 
 
 def test_add_memory_writes_content_keyed_memories() -> None:

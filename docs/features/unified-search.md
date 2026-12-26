@@ -1019,9 +1019,12 @@ alone filters nothing and skips no section. The counts are the answer's top-leve
 `facet_counts`, over every readable item that passes the filters and exact-text
 predicates, whatever the ranking; a count that left items out, could not be read or ran
 past the call's budget is the coverage leg `facet_counts`, beside the section's hits. A
-facet that `knowledge.search` would refuse fails the call with the same 422 and reason
-before any section runs, and a time field beside either is refused with 422
-`facet_past_time`. A count over a person field where a namespace the search reads turned
+facet condition, or a field to count, that `knowledge.search` would refuse fails the call
+with the same 422 and reason before any section runs, and a time field beside either is
+refused with 422 `facet_past_time`. With `facet_counts` alone, a read of the knowledge
+scope or of its declared fields that fails, or a scope past a read's bound, lists the
+knowledge section `unavailable` instead, and the other sections serve. A count over a
+person field where a namespace the search reads turned
 [person grouping](namespaces-and-sharing.md#person-grouping) off is such a refusal,
 `person_grouping_denied`, naming the field and the namespaces that deny it. `fields`
 naming `facets` serves each knowledge hit's facet values. The coding and tasks tiers'

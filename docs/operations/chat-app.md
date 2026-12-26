@@ -41,16 +41,16 @@ error line naming the check.
    `chat_app/loom_chat_app/adapters/slack/manifest.yaml`, in the platform's app
    settings ("from a manifest"). The manifest asks for exactly the scopes the adapter
    uses: `app_mentions:read`, `assistant:write`, `channels:history`, `channels:read`,
-   `chat:write`, `groups:history`, `groups:read`, `im:history`, `im:read`, `mpim:read`,
-   `reactions:write`, `users:read` and `users:read.email`. It subscribes to direct
-   messages (`message.im`), mentions of the app (`app_mention`), a person stopping the
-   app's session (`agent_session_stopped`), opening the app's Home tab
-   (`app_home_opened`) and starting a conversation in the agent view
-   (`assistant_thread_started`). It turns on the Home tab, the agent view, interactivity
-   for the Stop button and socket mode, so the chat app opens an outbound connection,
-   and the button's clicks come over it: the app takes no inbound traffic from the
-   platform. An installed app gets a scope the manifest adds only once it is installed
-   again.
+   `chat:write`, `files:write` (an answer's chart images), `groups:history`,
+   `groups:read`, `im:history`, `im:read`, `mpim:read`, `reactions:write`, `users:read`
+   and `users:read.email`. It subscribes to direct messages (`message.im`), mentions of
+   the app (`app_mention`), a person stopping the app's session
+   (`agent_session_stopped`), opening the app's Home tab (`app_home_opened`) and starting
+   a conversation in the agent view (`assistant_thread_started`). It turns on the Home
+   tab, the agent view, interactivity for the Stop button, the answer's buttons and the
+   feedback dialog, and socket mode, so the chat app opens an outbound connection, and
+   the clicks come over it: the app takes no inbound traffic from the platform. An
+   installed app gets a scope the manifest adds only once it is installed again.
 2. Install the app to the workspace and copy its bot token.
 3. Create an app-level token with the `connections:write` scope, which opens the event
    connection.
@@ -68,7 +68,8 @@ scope, such as `channels:history` or `groups:history`, readiness fails
 unavailable note. The earlier build runs on the wider install unchanged, since it only
 acknowledges the events it does not handle. While replicas of the previous build still
 run, a Stop that reaches one of them, or that targets a turn one of them runs, is
-ignored, and the answer posts.
+ignored, and the answer posts. A build that posts chart images needs `files:write`:
+install the app again from its manifest before you deploy it.
 
 ## Credentials
 
@@ -117,9 +118,9 @@ The [chart](../../chat_app/chart/README.md) in `chat_app/chart` runs the image
    ```
 
    `values.yaml` sets the image, `config` (the app's config file), the Secrets' names
-   and the egress: the resolvers, HTTPS to the platform's API and to Loom, and in
-   Postgres mode the database. `config` names the bot and the namespaces it was
-   registered on, the home namespace first:
+   and the egress: the resolvers, HTTPS to the platform's API, to its file upload host,
+   where chart images go, and to Loom, and in Postgres mode the database. `config`
+   names the bot and the namespaces it was registered on, the home namespace first:
 
    ```yaml
    config:
@@ -483,6 +484,44 @@ under `Sources`:
 
 Both URLs must be http or https with no user name, query, fragment or white space, or
 the config is refused with `invalid_value`; a trailing `/` is dropped.
+
+### Charts, feedback and Delete
+
+```yaml
+charts:
+  enabled: true
+feedback:
+  enabled: true
+```
+
+- `charts.enabled`: each chart Loom drew for an answer posts right after it as an image,
+  drawn by the app from the chart's own values, with alt text that names the chart.
+  Off, each chart posts as a table of its first 20 rows. A chart the app cannot check,
+  draw within 5 seconds or upload posts its rows too, and a chart Loom left out adds a
+  line to the answer saying why. The app draws at most 8 series in one chart, one
+  colour each; a chart over more, which Loom allows while
+  `LOOM_ASSISTANT_CHART_MAX_SERIES` is above 8, posts as rows in chat and draws in the
+  dashboard. On by default.
+- `feedback.enabled`: an answer offers thumbs up and down. A vote is recorded in Loom
+  as the voter's label of the answer's run (`correct`; a thumbs-down records `unsure`
+  and opens a dialog offering `wrong` or `partly_correct` and a note), so it shows on
+  the run in the dashboard. Only a person the app maps to Loom may vote. On by default.
+
+Every answer carries Delete, which only the asker or a workspace admin may use: it
+deletes the answer's messages and its charts for everyone in the conversation. Once the
+turn's row passed `store.retention_days`, only an admin may, and only the clicked message
+goes.
+
+A vote that a Loom without labels cannot take is kept in the app's store instead: one
+value per run and voter, under the voter's platform member id, never a note, deleted
+after `store.retention_days` or by [`chat-app forget`](#erasure-requests).
+`loom.chat_app.answer_feedback{value}` counts the votes,
+`loom.chat_app.deletions{result}` the clicks on Delete, and
+`loom.chat_app.chart_fallbacks{reason}` the charts posted as rows: a rise in `upload`
+says the platform refuses or fails the app's uploads, or the egress does not reach its
+file upload host, which the log line `chart_upload_failed` then names as `unreachable`.
+A missing `files:write` shows instead as readiness failing with
+`missing_scope:files:write`, and no question is answered.
 
 ## Commands and Home
 

@@ -203,6 +203,9 @@ def _starter_server(search_hits: list[dict[str, Any]]) -> tuple[Any, list[str]]:
             return httpx.Response(200, json={"found": True, "version": 1, **body})
         if op == "knowledge.search":
             return httpx.Response(200, json={"results": search_hits})
+        if op == "memory.set":
+            # A server that applied the write's `labels` says so in `label_checked`.
+            return httpx.Response(200, json={"version": 1, "label_checked": True})
         return httpx.Response(200, json={"ok": True, "tombstoned": True})
 
     return httpx.MockTransport(handle), calls

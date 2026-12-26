@@ -46,6 +46,11 @@ def _table(sql: str) -> str:
     return sql.split(" FROM loom.")[1].split()[0]
 
 
+async def _same(conn: Any, org: str, names: list[str]) -> list[str]:
+    """The spellings as a copy whose rows need no other fold binds them."""
+    return names
+
+
 class _Conn:
     """A Postgres connection holding this deployment's pre-copy record (`bound`) and
     the id of the copy it holds (`held`)."""
@@ -103,6 +108,8 @@ class _Conn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.statements.append((sql, args))
+        if "octet_length(v) > length(v)" in sql:  # the names a spelling widens by: none
+            return []
         if "AS f(source_uri, floor, vfloor)" in sql:  # a purge's count of its addresses
             return self.addressed.get(sql.split(" FROM loom.")[1].split()[0], [])
         return [{"namespace": n, "n": 3} for n in self.namespaces]
@@ -238,6 +245,12 @@ async def test_a_users_removal_takes_every_namespace_the_copy_holds_them_in(
 ) -> None:
     conn = _Conn(namespaces=["n2", "n1"])
     _dedicated(monkeypatch, conn)
+    widened: list[tuple[Any, str, list[str]]] = []
+
+    async def widen(on: Any, org: str, names: list[str]) -> list[str]:
+        widened.append((on, org, names))
+        return [*names, "uÚ"]  # a fold of a name the copy's rows hold
+
     # The user's own rows and the heads naming them, not the namespaces' others, which go
     # only to be copied again.
     removed = await authority_copy.forget_user(
@@ -248,7 +261,10 @@ async def test_a_users_removal_takes_every_namespace_the_copy_holds_them_in(
         named=NAMED,
         encoded=ENCODED,
         bound={"memory_current": ["BOUND"]},
+        widen=widen,
     )
+    # The spellings bound as the copy's rows need them, read on the copy's connection.
+    assert widened == [(conn, "o", ["u"])]
     # Three rows in each namespace of each table.
     assert removed == 3 * 2 * len(authority_copy.SCOPE_TABLES)
     statements = conn.in_one_transaction()
@@ -260,7 +276,8 @@ async def test_a_users_removal_takes_every_namespace_the_copy_holds_them_in(
     # which no spelling matches: every head holding a name in base64 goes too. Each table
     # naming people is tested by its own predicate, with the arguments bound for it.
     people = {"knowledge_heads": "(NAMES($3) OR ENCODED)", "memory_current": "VERIFIED($3)"}
-    bound = {"knowledge_heads": ("o", "u", ["u"]), "memory_current": ("o", "u", ["u"], "BOUND")}
+    names = ["u", "uÚ"]
+    bound = {"knowledge_heads": ("o", "u", names), "memory_current": ("o", "u", names, "BOUND")}
     # The floor holds no user's row: it goes with the namespaces, uncounted.
     assert [_table(s) for s, _ in found] == list(authority_copy.SCOPE_TABLES)
     for (s, args), t in zip(found, authority_copy.SCOPE_TABLES, strict=True):
@@ -277,6 +294,37 @@ async def test_a_users_removal_takes_every_namespace_the_copy_holds_them_in(
 
 
 @pytest.mark.asyncio
+async def test_a_users_count_binds_the_spellings_the_copys_rows_widen_them_to(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the census of a user's rows in the copy binds their spellings as given: in
+    a database of the C locale a head naming the user with a capital beyond ASCII is left
+    uncounted, while `forget_user` removes it. The spellings are widened on the copy's
+    connection, and a namespace's count, which names nobody, widens nothing."""
+    widened: list[tuple[Any, str, list[str]]] = []
+
+    async def widen(on: Any, org: str, names: list[str]) -> list[str]:
+        widened.append((on, org, names))
+        return [*names, "uÚ"]  # a fold of a name the copy's rows hold
+
+    conn = _Conn()
+    _dedicated(monkeypatch, conn)
+    await authority_copy.residue(
+        COPY, "o", "user_id", "u", spellings=["u", "v\x00"], named=NAMED, widen=widen
+    )
+    assert widened == [(conn, "o", ["u"])]
+    counted = [(s, a) for s, a in conn.in_one_transaction() if s.startswith("SELECT count(*)")]
+    names = {_table(s): a[2] for s, a in counted if _table(s) in NAMED}
+    assert names == dict.fromkeys(NAMED, ["u", "uÚ"])
+
+    widened.clear()
+    conn = _Conn()
+    _dedicated(monkeypatch, conn)
+    await authority_copy.residue(COPY, "o", "namespace", ["n"], named=NAMED, widen=widen)
+    assert widened == []
+
+
+@pytest.mark.asyncio
 async def test_a_user_id_postgres_cannot_store_still_reaches_the_heads_naming_the_user(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -287,7 +335,7 @@ async def test_a_user_id_postgres_cannot_store_still_reaches_the_heads_naming_th
     conn = _Conn(namespaces=["n1"])
     _dedicated(monkeypatch, conn)
     removed = await authority_copy.forget_user(
-        COPY, "o", "u\x00", spellings=spellings, named=NAMED, encoded=ENCODED, bound={}
+        COPY, "o", "u\x00", spellings=spellings, named=NAMED, encoded=ENCODED, bound={}, widen=_same
     )
     assert removed == 3 * len(authority_copy.SCOPE_TABLES)
     statements = conn.in_one_transaction()
@@ -302,7 +350,7 @@ async def test_a_user_id_postgres_cannot_store_still_reaches_the_heads_naming_th
     conn = _Conn(namespaces=["n1"])
     _dedicated(monkeypatch, conn)
     removed = await authority_copy.forget_user(
-        COPY, "o", "u\x00", spellings=["u\x00"], named=NAMED, encoded=ENCODED, bound={}
+        COPY, "o", "u\x00", spellings=["u\x00"], named=NAMED, encoded=ENCODED, bound={}, widen=_same
     )
     assert removed == 3 * len(authority_copy.SCOPE_TABLES)
     found = _found(conn.in_one_transaction())
@@ -311,7 +359,9 @@ async def test_a_user_id_postgres_cannot_store_still_reaches_the_heads_naming_th
 
     conn = _Conn()
     _dedicated(monkeypatch, conn)
-    await authority_copy.residue(COPY, "o", "user_id", "u\x00", spellings=spellings, named=NAMED)
+    await authority_copy.residue(
+        COPY, "o", "user_id", "u\x00", spellings=spellings, named=NAMED, widen=_same
+    )
     counted = [(s, a) for s, a in conn.in_one_transaction() if s.startswith("SELECT count(*)")]
     assert not [s for s, _ in counted if "memory_journal_floor" in s]
     counts = [a for _, a in counted]
@@ -336,6 +386,7 @@ async def test_a_user_whose_spellings_postgres_can_store_takes_no_head_in_base64
         named=NAMED,
         encoded=ENCODED,
         bound={},
+        widen=_same,
     )
     found = [s for s, _ in _found(conn.in_one_transaction())]
     assert not [s for s in found if "ENCODED" in s]
@@ -356,7 +407,7 @@ async def test_a_namespace_postgres_cannot_store_is_left_out_of_a_list(
 
     conn = _Conn()
     _dedicated(monkeypatch, conn)
-    await authority_copy.residue(COPY, "o", "namespace", ["n", "a\x00"], named="f")
+    await authority_copy.residue(COPY, "o", "namespace", ["n", "a\x00"], named="f", widen=_same)
     counts = [a for s, a in conn.in_one_transaction() if s.startswith("SELECT count(*)")]
     assert counts and all(a == ("o", ["n"]) for a in counts)
 
@@ -847,7 +898,7 @@ async def test_a_postgres_that_is_not_the_marked_copy_loses_nothing(
     for removal in (
         authority_copy.forget(COPY, "o", ["n"]),
         authority_copy.forget_user(
-            COPY, "o", "u", spellings=["u"], named="false", encoded="false", bound={}
+            COPY, "o", "u", spellings=["u"], named="false", encoded="false", bound={}, widen=_same
         ),
     ):
         with pytest.raises(RuntimeError, match="does not name the `loom authority migrate`"):
@@ -869,12 +920,12 @@ async def test_a_removal_during_an_unfinished_abort_names_the_abort(
     for removal in (
         authority_copy.forget(COPY, "o", ["n"]),
         authority_copy.forget_user(
-            COPY, "o", "u", spellings=["u"], named="false", encoded="false", bound={}
+            COPY, "o", "u", spellings=["u"], named="false", encoded="false", bound={}, widen=_same
         ),
         authority_copy.forget_org(COPY, "o", lambda: 1.0),
         authority_copy.org_residue(COPY, "o", lambda: 1.0),
-        authority_copy.residue(COPY, "o", "namespace", ["n"], named="false"),
-        authority_copy.residue(COPY, "o", "user_id", "u", named="false"),
+        authority_copy.residue(COPY, "o", "namespace", ["n"], named="false", widen=_same),
+        authority_copy.residue(COPY, "o", "user_id", "u", named="false", widen=_same),
     ):
         with pytest.raises(RuntimeError, match=r"--abort` of the pre-copy .* run it again"):
             await removal
@@ -934,20 +985,28 @@ async def test_a_value_postgres_cannot_store_reaches_no_connection(
     assert await authority_copy.forget(COPY, "o", ["a\x00", "b\ud800"]) == 0
     assert await authority_copy.forget(COPY, "o\x00", ["n"]) == 0
     removed = await authority_copy.forget_user(
-        COPY, "o\x00", "u", spellings=["u"], named="f", encoded="f", bound={}
+        COPY, "o\x00", "u", spellings=["u"], named="f", encoded="f", bound={}, widen=_same
     )
     assert removed == 0
     zero = dict.fromkeys(authority_copy.residue_tables(), 0)
-    assert await authority_copy.residue(COPY, "o", "namespace", ["a\x00"], named="f") == zero
-    assert await authority_copy.residue(COPY, "o", "user_id", "u\ud800", named="f") == zero
+    assert (
+        await authority_copy.residue(COPY, "o", "namespace", ["a\x00"], named="f", widen=_same)
+        == zero
+    )
+    assert (
+        await authority_copy.residue(COPY, "o", "user_id", "u\ud800", named="f", widen=_same)
+        == zero
+    )
     # The census binds the user id among the spellings: one no spelling of which Postgres
     # can store is held by no head the census can match.
     unstorable = await authority_copy.residue(
-        COPY, "o", "user_id", "u\ud800", spellings=["u\ud800"], named="f"
+        COPY, "o", "user_id", "u\ud800", spellings=["u\ud800"], named="f", widen=_same
     )
     assert unstorable == zero
     assert (
-        await authority_copy.residue(COPY, "o\x00", "user_id", "u", spellings=["u"], named="f")
+        await authority_copy.residue(
+            COPY, "o\x00", "user_id", "u", spellings=["u"], named="f", widen=_same
+        )
         == zero
     )
     assert await authority_copy.address_residue(COPY, "o", "n", ["a\x00.md"], [1], [1]) == []
@@ -1124,6 +1183,7 @@ async def test_the_saga_steps_reach_the_copy_while_it_exists(
         "named": steps_pg.pg_people(),
         "encoded": steps_pg.pg_encoded_people(),
         "bound": steps_pg.pg_people_args(["u", "u-alias"], OWN),
+        "widen": steps_pg.pg_people_spellings,
     }
     assert calls == [
         (COPY, "o", ["n"]),

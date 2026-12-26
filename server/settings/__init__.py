@@ -104,6 +104,10 @@ OUTBOUND_HOSTS_ALLOWLIST_SETTING = "outbound_hosts_allowlist"
 # process to run the centroids' migration (`server.insights.app.setting_gates`).
 DOCUMENTS_METHOD_DEFAULT_SETTING = "vector_method_default_documents"
 
+# The memory class's default vector search method, whose `hnsw` waits for every live
+# process to run the memory key leg's migration (`server.insights.app.setting_gates`).
+MEMORY_METHOD_DEFAULT_SETTING = "vector_method_default_memory"
+
 # The bound on the people one namespace keeps out after person erasures, whose override
 # above what an older build reads waits for the fleet (`server.insights.app.setting_gates`).
 KEEP_OUT_MAX_SETTING = "erasure_keep_out_max_entries"

@@ -21,7 +21,8 @@ closes that hole per commit, bounded:
                      table the same commit is still changing.
                      Capped per commit; the overflow waits in code_index_state
                      as paths in `dependents_pending` or reverse lookups in
-                     `dependents_scans`. Reconciliation drains both.
+                     `dependents_scans`. Each ingest pass drains both, before
+                     its walk.
     re-extraction    ingest_file(edges_only=True) at the same commit: content
                      unchanged, so chunks/symbols/file row are untouched and
                      only edges + declined sites are re-derived and key-diffed
@@ -86,6 +87,20 @@ _SCAN_BYTES = 2 * 1024 * 1024
 # queue's writers, this build's and the previous one's, rewrite `PENDING_KEY` whole from
 # what they read before they worked.
 OWED_KEY = DEPENDENTS_OWED_KEY
+
+
+class ScanQueueFull(RuntimeError):
+    """The scan record has no room for lookup `at` (from 0) of the step's `total`: the step
+    stays owed and the next commit waits until the drain frees room; a first index runs its
+    slice again each pass until then. A tier-health record keeps the class name, which reads
+    as kind `dependents_backlog`; the pass's errors and the log keep the message, which says
+    how far the step got. Only a dependents step's admission raises it: a drain whose own
+    write overflows the record is not waiting for a drain."""
+
+    def __init__(self, at: int, total: int) -> None:
+        super().__init__(
+            f"dependents scan queue full at lookup {at + 1} of {total}, retry after drain"
+        )
 
 
 @dataclass
@@ -287,7 +302,7 @@ def _admit_scans(
         used += _scan_cost(scan) - (_scan_cost(previous) if previous else 0)
         if used > _SCAN_BYTES:
             if i == start:
-                raise RuntimeError("dependents scan queue full, retry after drain")
+                raise ScanQueueFull(i, len(pages))
             return list(cursors.values()), (fingerprint(), i)
         cursors[key] = scan
     return list(cursors.values()), None
@@ -311,7 +326,7 @@ async def _write_scans(
     )
     reserve = sum(_reserve(scan) for scan in scans)
     if len(detail) + reserve > _SCAN_BYTES:  # json.dumps escapes non-ASCII
-        raise RuntimeError("dependents scan queue full, retry after drain")
+        raise RuntimeError("dependents scan record write passes its size limit")
     await repo.rewrite_state(org, ns, DEPENDENTS_SCANS_KEY, str(len(scans)), detail=detail)
 
 
@@ -455,7 +470,7 @@ async def enqueue_pending(
             await _write_scans(repo, org, ns, scans, detail["since"], resume)
             if resume:
                 # The owed record supplies the next batch after the drain.
-                raise RuntimeError("dependents scan queue full, retry after drain")
+                raise ScanQueueFull(resume[1], len(pages))
         return len(queued), len(existing) + len(queued), len(scans)
 
 
@@ -791,6 +806,9 @@ class DrainResult:
     errors: int = 0
     remaining: int = 0
     scans: int = 0
+    # the drain moved nothing on: it re-extracted or skipped no path and left no fewer
+    # lookups than it found, as a target past the read ceiling or a failing retry does
+    held: bool = False
 
 
 async def _stage_scan(
@@ -842,16 +860,18 @@ async def drain_pending(
     load_rules: Any = None,
     stop_after: float | None = None,
 ) -> DrainResult:
-    """Re-extract up to `budget` queued paths at `head` and write the rest
-    back. Reconciliation shares its budget with stale-path healing.
-    Bootstrap drains before indexing the next slice."""
+    """Re-extract up to `budget` queued paths at `head` and write the rest back. A drain
+    that starts on an empty path queue first stages the next saved lookup's page;
+    `drain_staged` drains again while lookups remain."""
     paths, detail = await read_pending(repo, org, ns)
     out = DrainResult(remaining=len(paths), scans=len(detail["scans"]))
+    before = out.scans
     if budget <= 0 or (stop_after is not None and time.monotonic() >= stop_after):
         return out
     if not paths and out.scans:
         paths, detail = await _stage_scan(repo, org, ns, head, detail)
         out.scans = len(detail["scans"])
+        out.held = not paths and out.scans >= before
     if not paths:
         return out
     denylist = await load_rules() if load_rules is not None else None
@@ -897,4 +917,53 @@ async def drain_pending(
             dropped_total=int(detail.get("dropped_total") or 0),
         )
     out.remaining = len(rest)
+    out.held = not (out.files or out.skipped) and out.scans >= before
     return out
+
+
+async def drain_staged(
+    repo: Any,
+    org: str,
+    ns: str,
+    *,
+    head: str,
+    git_dir: str,
+    budget: int,
+    show_file: Any,
+    ingest_file: Any,
+    embedding_model: str,
+    load_rules: Any = None,
+    stop_after: float | None = None,
+    rounds: int | None = None,
+) -> int:
+    """`drain_pending` until `budget` paths are spent, `stop_after` passes or `rounds`
+    drains ran, again only while a drain emptied the path queue and lookups remain, and
+    until as many drains as lookups remain were held (`DrainResult.held`), so a target past
+    the read ceiling or a retry that fails again is tried at most once for each lookup
+    remaining, not once per path of the budget. Every path a drain tried spends the budget,
+    skipped or failed too, and a drain that tried none, such as one whose page held no
+    paths, spends one. Returns the paths re-extracted."""
+    drained = done = held = 0
+    while budget > 0 and (rounds is None or done < rounds):
+        if stop_after is not None and time.monotonic() >= stop_after:
+            break
+        result = await drain_pending(
+            repo,
+            org,
+            ns,
+            head=head,
+            git_dir=git_dir,
+            budget=budget,
+            show_file=show_file,
+            ingest_file=ingest_file,
+            embedding_model=embedding_model,
+            load_rules=load_rules,
+            stop_after=stop_after,
+        )
+        drained += result.files
+        budget -= max(1, result.files + result.skipped + result.errors)
+        done += 1
+        held += result.held
+        if result.remaining or not result.scans or held >= result.scans:
+            break
+    return drained
