@@ -69,9 +69,11 @@ Outcome = Literal["pass", "redact", "block", "unavailable"]
 # allows, the screen outlasted its timeout, the classifier gave no clear verdict, or the
 # text is longer than one screen reads.
 Reason = Literal["", "load", "over_limit", "timeout", "classifier", "too_long"]
-# not settings: the orgs whose term lists one process keeps, and the terms across them
-# (two lists at `outbound_screen_terms_max`'s ceiling); the newest list is always kept
+# not a setting: the orgs whose term lists one process keeps; a list let go is read again
+# at its org's next screen, and the newest list is always kept
 _ORGS_MAX: Final = 1024
+# not a setting: the terms kept across those lists, two lists at the ceiling of
+# `outbound_screen_terms_max`
 _TERMS_KEPT_MAX: Final = 200_000
 # How long a screen that could not run stays a Health problem.
 UNAVAILABLE_SHOWN: Final = timedelta(minutes=15)
