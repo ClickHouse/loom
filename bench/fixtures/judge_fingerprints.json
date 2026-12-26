@@ -15,7 +15,7 @@
       ]
     },
     "claim_verifier": {
-      "fingerprint": "jf1:3766fabe09abff2b80395810ef74662b",
+      "fingerprint": "jf1:e4f6ab14f6403b4e550c846ad92a0016",
       "models": [
         "claude-haiku-4-5",
         "claude-sonnet-4-6"
@@ -98,7 +98,7 @@
       ]
     },
     "vocabulary_delivery": {
-      "fingerprint": "jf1:59a6cd19bd03684eed4d4e4b043deba8",
+      "fingerprint": "jf1:c2896109e46f90e05358f8b3c67750ae",
       "models": [
         "gpt-4.1"
       ]
