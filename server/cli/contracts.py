@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from server.operations.consumer_census import CensusPrincipal, ConsumerCensus
 
 # The exit code of a census that cannot be loaded or names a bot the registry does not hold
-# in its org, and of a registry or ledger that cannot be read; 1 is a finding.
+# in its org, and of a store the report cannot reach or read; 1 is a finding.
 EXIT_UNREAD = 2
 DAYS_DEFAULT = 14
 DAYS_MAX = 90  # not a setting: one report's reach into the ledger
@@ -103,10 +103,6 @@ class _Unregistered(Exception):
     its args."""
 
 
-class _RegistryUnread(Exception):
-    """The bot registry could not be read, for the reason in its args."""
-
-
 def _registered(principals: Sequence[CensusPrincipal], held: Mapping[str, str]) -> None:
     """Raises _Unregistered naming each bot of `principals` that `held`, the registry's org
     of each bot, does not hold in the org its census names: its report would read no call
@@ -123,6 +119,7 @@ def _registered(principals: Sequence[CensusPrincipal], held: Mapping[str, str]) 
 
 def _cmd_report(args: argparse.Namespace) -> int:
     from server.auth import machines
+    from server.core.pg import AuthorityMismatch
     from server.insights.store.principal_calls import op_calls_by_bot
     from server.operations.consumer_census import judge_calls
     from server.operations.registry import OPERATIONS_BY_NAME
@@ -137,12 +134,15 @@ def _cmd_report(args: argparse.Namespace) -> int:
     for p in principals:
         bots_of.setdefault(p.org, []).append(p.principal)
 
+    # The store a failure names, set as each read starts; until then, the connect's checks.
+    reading = "the report's stores"
+
     async def _read(ch: CHClient) -> dict[str, list[OpCallsRow]]:
-        try:
-            held = await machines.orgs_of([p.principal for p in principals], ch=ch)
-        except Exception as e:  # re-raised: a registry not read exits 2, never a report
-            raise _RegistryUnread(f"{type(e).__name__}: {e}") from e
+        nonlocal reading
+        reading = "the bot registry"
+        held = await machines.orgs_of([p.principal for p in principals], ch=ch)
         _registered(principals, held)
+        reading = "the call ledger"
         # One read of each org's ledger for all of its bots; a bot with no call is absent,
         # and each bot is in one org.
         called: dict[str, list[OpCallsRow]] = {}
@@ -157,12 +157,14 @@ def _cmd_report(args: argparse.Namespace) -> int:
         for line in e.args:
             print(f"  ✗ {args.census}: {line}", file=sys.stderr)
         return EXIT_UNREAD
-    except _RegistryUnread as e:
-        return _unread("the bot registry", str(e))
     except ClickHouseUnreachable as e:
-        return _unread("the call ledger", str(e).lstrip(" ✗"))
-    except Exception as e:  # noqa: BLE001 — a ledger not read exits 2, never an empty report
-        return _unread("the call ledger", f"{type(e).__name__}: {e}")
+        print(e, file=sys.stderr)  # its own line, as every connected command prints it
+        return EXIT_UNREAD
+    except AuthorityMismatch:
+        raise  # another deployment's stores: `loom` prints it as one line and exits 2
+    except Exception as e:  # noqa: BLE001 — a store not read exits 2, never an empty report
+        print(f"{reading} could not be read: {type(e).__name__}: {e}", file=sys.stderr)
+        return EXIT_UNREAD
     failed = False
     document: list[dict[str, Any]] = []
     for p in principals:
@@ -187,8 +189,3 @@ def _cmd_report(args: argparse.Namespace) -> int:
     if args.json:
         print(json.dumps({"days": args.days, "principals": document}, indent=2))
     return 1 if failed else 0
-
-
-def _unread(store: str, reason: str) -> int:
-    print(f"{store} could not be read: {reason}", file=sys.stderr)
-    return EXIT_UNREAD

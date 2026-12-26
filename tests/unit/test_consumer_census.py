@@ -3,7 +3,8 @@ run-time call of an experimental op with no disposition, naming the bot and the 
 `judge_calls` fails a migrated bot's ledger calls that its census does not cover. The
 report refuses a bot the registry does not hold in its census org, reads each org's ledger
 once, finding a bot by its column or by its subject, and prints no report from a registry
-or ledger it could not read whole."""
+or ledger it could not read whole, or when it cannot connect. Both commands exit 2 on a
+census they cannot read or refuse."""
 
 from __future__ import annotations
 
@@ -19,6 +20,8 @@ import yaml
 
 from server.auth import machines
 from server.cli import app, contracts
+from server.cli._ch import ClickHouseUnreachable
+from server.core.pg import AuthorityMismatch
 from server.insights.store import principal_calls
 from server.operations.consumer_census import (
     MAX_FILE_BYTES,
@@ -151,7 +154,7 @@ def test_a_called_experimental_op_out_of_the_census_is_a_finding_a_stable_one_no
 
     assert _codes(findings) == [(EXPERIMENTAL, "not_in_census")]
     assert findings[0].message == (
-        f"{BOT} called {EXPERIMENTAL} 3 times since 2027-01-01T12:00:00Z; it is not in the census"
+        f"{BOT} called {EXPERIMENTAL} 3 times since 2027-01-01T12:00:00+00:00; it is not in the census"
     )
     assert {r.op: r.verdict for r in rows} == {EXPERIMENTAL: "not_in_census", UNPINNED: "ok"}
 
@@ -281,6 +284,39 @@ def test_load_refuses_a_file_over_its_size_unparsed(tmp_path: Path) -> None:
         load(path)
 
 
+@pytest.mark.parametrize("command", ["check", "report"])
+@pytest.mark.parametrize(
+    ("text", "refused"),
+    [
+        (None, "No such file"),
+        ("version: 1\nprincipals: [\n", "not YAML"),
+        ("version: 2\nprincipals: []\n", "version: Input should be 1"),
+    ],
+    ids=["missing", "not-yaml", "refused"],
+)
+def test_both_commands_exit_2_naming_a_census_they_cannot_read_or_refuse(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    command: str,
+    text: str | None,
+    refused: str,
+) -> None:
+    path = tmp_path / "census.yaml"
+    if text is not None:
+        path.write_text(text)
+    connected: list[Any] = []
+    monkeypatch.setattr(contracts, "run_connected", lambda run, **_: connected.append(run))
+
+    code = app.main(["contracts", command, "--census", str(path)])
+
+    out, err = capsys.readouterr()
+    assert (code, out, connected) == (2, "", [])
+    assert err.startswith("  ✗ ")
+    assert str(path) in err
+    assert refused in err
+
+
 def _registry(ch: RecordingCH, **orgs: str) -> RecordingCH:
     """`ch` answering the bot registry's read with `orgs`, each bot's org by name."""
     return ch.on("loom.machine_identities", [{"name": n, "org": o} for n, o in orgs.items()])
@@ -308,7 +344,10 @@ def test_the_report_fails_a_migrated_bot_and_reads_each_org_once_for_its_own_bot
 
     out, err = capsys.readouterr()
     assert code == 1
-    assert f"{BOT}\t{EXPERIMENTAL}\texperimental\t-\t2\t2027-01-03T00:00:00Z\tnot_in_census" in out
+    assert (
+        f"{BOT}\t{EXPERIMENTAL}\texperimental\t-\t2\t2027-01-03T00:00:00+00:00\tnot_in_census"
+        in out
+    )
     assert f"{DIGEST}\tinsights.query\tstable\t-\t0\t-\tok" in out
     assert err.startswith(f"{BOT}\t{EXPERIMENTAL}\tnot_in_census\t")
     [registry, *reads] = ch.calls
@@ -341,29 +380,61 @@ def test_the_report_refuses_a_bot_the_registry_does_not_hold_in_its_org_unread(
     assert [s.params for s in ch.calls] == [{"names": [BOT, DIGEST]}]  # no ledger read
 
 
+def _refused(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+    raise ConnectionError("connection refused")
+
+
 def test_the_report_fails_closed_when_the_ledger_cannot_be_read(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def unread(run: Any, **_: Any) -> Any:
-        run(None).close()  # the coroutine the command built, never awaited
-        raise ConnectionError("connection refused")
+    ch = _registry(RecordingCH(), **{BOT: "acme", DIGEST: "globex"}).on("GROUP BY caller", _refused)
 
-    monkeypatch.setattr(contracts, "run_connected", unread)
-
-    code = app.main(["contracts", "report", "--census", str(FIXTURE), "--json"])
+    code = _report(ch, monkeypatch, "--census", str(FIXTURE), "--json")
 
     out, err = capsys.readouterr()
     assert (code, out) == (2, "")
     assert err == "the call ledger could not be read: ConnectionError: connection refused\n"
 
 
+@pytest.mark.parametrize(
+    ("error", "printed"),
+    [
+        (
+            ConnectionError("connection refused"),
+            "the report's stores could not be read: ConnectionError: connection refused",
+        ),
+        (
+            ClickHouseUnreachable("  ✗ could not connect to ClickHouse at ch.example.com:8123"),
+            "  ✗ could not connect to ClickHouse at ch.example.com:8123",
+        ),
+        (
+            AuthorityMismatch("this ClickHouse records no Postgres authority"),
+            "  ✗ this ClickHouse records no Postgres authority",
+        ),
+    ],
+    ids=["check-failed", "unreachable", "other-deployment"],
+)
+def test_a_report_that_fails_before_its_reads_names_no_store_it_did_not_read(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    error: Exception,
+    printed: str,
+) -> None:
+    def unconnected(run: Any, **_: Any) -> Any:
+        run(None).close()  # the coroutine the command built, never awaited
+        raise error
+
+    monkeypatch.setattr(contracts, "run_connected", unconnected)
+
+    code = app.main(["contracts", "report", "--census", str(FIXTURE), "--json"])
+
+    assert (code, *capsys.readouterr()) == (2, "", f"{printed}\n")
+
+
 def test_the_report_names_the_registry_when_the_registry_cannot_be_read(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    def refused(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
-        raise ConnectionError("connection refused")
-
-    ch = RecordingCH().on("loom.machine_identities", refused)
+    ch = RecordingCH().on("loom.machine_identities", _refused)
 
     code = _report(ch, monkeypatch, "--census", str(FIXTURE))
 

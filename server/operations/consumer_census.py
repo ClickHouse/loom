@@ -29,6 +29,8 @@ from pydantic import (
     model_validator,
 )
 
+from server.core.datetimes import iso_seconds
+
 if TYPE_CHECKING:
     from server.operations.base import Operation
 
@@ -179,18 +181,13 @@ class ReportRow:
             "maturity": self.maturity,
             "disposition": self.disposition,
             "calls": self.calls,
-            "last_ts": None if self.last_ts is None else _stamp(self.last_ts),
+            "last_ts": None if self.last_ts is None else iso_seconds(self.last_ts),
             "verdict": self.verdict,
         }
 
     def line(self) -> str:
         """The row's fields separated by tabs, an absent value as '-'."""
         return "\t".join("-" if v is None else str(v) for v in self.as_dict().values())
-
-
-def _stamp(ts: datetime) -> str:
-    """`ts` as an ISO UTC second."""
-    return ts.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def load(path: Path) -> ConsumerCensus:
@@ -304,7 +301,7 @@ def _call_findings(
 ) -> list[Finding]:
     """What `principal`'s calls `c` of `op` break, its census `entry` given."""
     name, experimental = c.op, op.maturity == "experimental"
-    since = f"{c.calls} times since {_stamp(c.first_ts)}"
+    since = f"{c.calls} times since {iso_seconds(c.first_ts)}"
     if entry is None:
         if not experimental:
             return []

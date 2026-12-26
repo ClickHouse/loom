@@ -2,7 +2,7 @@
 its own key and calling a stable and an experimental op, are each reported from their own
 org's rows, and a census naming a bot under another org than the registry's is refused;
 the experimental call fails the report of a migrated bot and warns for one before its
-cutover, and a ledger that cannot be read exits 2 with no report."""
+cutover, and a ClickHouse that cannot be reached exits 2 with no report."""
 
 from __future__ import annotations
 
@@ -183,11 +183,11 @@ def test_each_bot_is_reported_from_its_own_org_and_a_migrated_experimental_call_
 
 
 @pytest.mark.usefixtures("ch_target_required")
-def test_a_ledger_that_cannot_be_read_exits_2_with_no_report(tmp_path: Path) -> None:
+def test_a_clickhouse_that_cannot_be_reached_exits_2_with_no_report(tmp_path: Path) -> None:
     census = _census(tmp_path, {"principal": "example-support-bot", "org": "acme", "ops": []})
 
     # Nothing listens on a port the kernel just handed out and took back.
     ran = _report(census, LOOM_CH_HOST="127.0.0.1", LOOM_CH_PORT=str(free_port()))
 
     assert (ran.returncode, ran.stdout) == (2, ""), ran.stderr
-    assert "the call ledger could not be read: " in ran.stderr, ran.stderr
+    assert "could not connect to ClickHouse at 127.0.0.1:" in ran.stderr, ran.stderr
