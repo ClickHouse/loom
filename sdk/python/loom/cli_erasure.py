@@ -647,12 +647,12 @@ _UNCHECKED_WHY = (
     "more than 100 Slack member ids beside the emails, when more than 100 of its accounts "
     "hold one of the emails (a shared address), when more than 1,000 of its documents wait "
     "for delivery to ClickHouse, or when the Slack member ids or other accounts found for the "
-    "emails there, with those of the namespaces checked before it, would pass the 20 of each "
-    "one erasure takes. Documents waiting for delivery land in a moment: preview again then. "
-    "One still unchecked when previewed alone holds more ids for the emails than one erasure "
-    "takes, or shares an email among more than 100 accounts: preview it by --slack-user-id, "
-    "--upstream-id or --speaker-name without --email, which leaves out what matches only by "
-    "the email."
+    "emails there, with those of the namespaces checked before it, would number more than 20 "
+    "of a kind, the most one erasure takes. Documents waiting for delivery land in a moment: "
+    "preview again then. One still unchecked when previewed alone holds more ids for the "
+    "emails than one erasure takes, or shares an email among more than 100 accounts: preview "
+    "it by --slack-user-id, --upstream-id or --speaker-name without --email, which leaves out "
+    "what matches only by the email."
 )
 
 

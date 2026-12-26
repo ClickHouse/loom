@@ -6,7 +6,9 @@ inside the source's turn, whose turn lease serializes those writes, under the na
 sources lease while the source is registered. A removal empties it (`forget`) under that
 lease once it retired the row, so a turn still running then writes none of it back. A
 state names the source that wrote it by id, and a source added again under the name
-reads none of the removed one's, such as a state a failed `forget` left.
+reads none of the removed one's, such as a state a failed `forget` left. A state a later
+build wrote, of a version past VERSION, is read empty and stamped with its version
+(`written_later`), and the sync leaves it and its boards to that build.
 """
 
 from __future__ import annotations
@@ -42,15 +44,28 @@ def key(name: str) -> str:
     return PREFIX + name
 
 
+def written_later(state: BoardsState) -> bool:
+    """Whether a later build wrote `state`, in a version this build does not read."""
+    return state.get("v", VERSION) > VERSION
+
+
 def _parsed(detail: str, source_id: str) -> BoardsState:
     """A row's detail as the state of source `source_id`, every key set; an empty state
-    for none, for one that is no JSON object, for one of another version and for one
-    another source of the name wrote."""
+    for none, for one that is no JSON object, for one of an earlier version and for one
+    another source of the name wrote. One of a later version is empty too, with that
+    version (`written_later`)."""
     try:
         found = json.loads(detail) if detail else {}
     except ValueError:
         found = {}
-    if not isinstance(found, dict) or (found.get("v"), found.get("source")) != (VERSION, source_id):
+    if not isinstance(found, dict) or found.get("source") != source_id:
+        found = {}
+    version = found.get("v")
+    if type(version) is int and version > VERSION:
+        later = _parsed("", source_id)
+        later["v"] = version
+        return later
+    if version != VERSION:
         found = {}
     boards = found.get("boards")
     proposed = found.get("proposed")
@@ -121,4 +136,5 @@ __all__ = [
     "key",
     "read",
     "write",
+    "written_later",
 ]

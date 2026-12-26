@@ -3589,6 +3589,7 @@ CREATE TABLE IF NOT EXISTS loom.entity_type_rows
     `agent` LowCardinality(String),
     `session_id` String,
     `memory_key` String,
+    `typed_at` DateTime64(3) DEFAULT toDateTime64(0, 3),
     INDEX memory_id_skip memory_id TYPE bloom_filter(0.01) GRANULARITY 4
 )
 ENGINE = ReplacingMergeTree
@@ -3819,7 +3820,8 @@ CREATE TABLE IF NOT EXISTS loom.idempotency
     `served_namespaces` Array(String),
     `served_items` Array(Tuple(
         String,
-        String))
+        String)),
+    `touched_labelled` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(created_at)
 ORDER BY idempotency_key

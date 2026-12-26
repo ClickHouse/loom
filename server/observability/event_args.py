@@ -56,6 +56,7 @@ from server.core.credential_fields import alias_keys, without_credentials
 from server.core.fresh import outcome as fresh_outcome
 from server.core.listed_names import LINE_PLACE_CHARS, line_place
 from server.core.operation_privacy import PRIVATE_STATUSES
+from server.core.request_work import IDEMPOTENT_ANSWERS
 from server.observability.audit import is_vocabulary, marks_credential, names_a_hash
 from server.operations.arguments import CARRIED_KEYS, IDENTITY_KEYS, known_fields
 from server.operations.base import LEDGER_HIDDEN, WITHHELD_READ_CHARS, LedgerWithheld
@@ -2060,6 +2061,28 @@ def project_result(
         return {}
 
 
+# A writer rule or kind (`request_work.note_writer`): a closed word of the label's writer,
+# which names no row; `doctor rollback` finds a bot's writes by it.
+_WRITER_WORD: Final = re.compile(r"[a-z_]{1,32}")
+
+
+def private_work_columns(columns: dict[str, str]) -> dict[str, str]:
+    """What a row whose arguments are withheld keeps of its request's work columns
+    (`request_work_columns`): the numeric counters and waits a marked row keeps
+    (`marked_request_args`), how its idempotency key answered it, and the writer rule and
+    kind of the label its write computed, each a closed word. Never a section, a table, a
+    cut or an answer fact: a marked or covering section names a document's address, a
+    shadow's among them, before the answer renames it."""
+    kept = marked_request_args(columns)
+    replay = columns.get(RESULT_PREFIX + "idempotent_replay")
+    if replay in IDEMPOTENT_ANSWERS:
+        kept[RESULT_PREFIX + "idempotent_replay"] = replay
+    for key in ("writer_rule", "writer_kind"):
+        if _WRITER_WORD.fullmatch(word := columns.get(key) or ""):
+            kept[key] = word
+    return kept
+
+
 def marked_request_args(args: dict[str, str]) -> dict[str, str]:
     """A marked row keeps numeric work, a closed outcome status and the MCP listing the
     request came from (a closed label), never result identifiers or error prose."""
@@ -2114,6 +2137,7 @@ __all__ = [
     "held_args",
     "is_count",
     "marked_request_args",
+    "private_work_columns",
     "project_args",
     "project_result",
     "read_args",

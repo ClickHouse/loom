@@ -364,6 +364,7 @@ def _revision(*, relations: bool = False, restated: bool = False, memory_type: s
         valid_at=None,
         valid_to=None,
         sensitivity="",
+        entities=[],
         files=[],
         source_resource_id="",
         source_class="",

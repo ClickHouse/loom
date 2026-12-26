@@ -1567,9 +1567,10 @@ waited for ClickHouse to catch up
 [shares a read only with calls that waited too](../architecture/storage-authority.md)).
 A call that asks while that read runs is answered by the read after it, together with
 every other call that asked meanwhile under the same label scope, whoever made it. A call
-for another audience, or by a caller whose label scope differs, runs a read of its own;
-in a namespace with no labels every caller shares one, so forty such calls at once, from
-one member of the namespace or from forty, cost two reads of each kind.
+whose label scope differs, as another audience's or another caller's can where labels
+apply, runs a read of its own; in a namespace with no labels every caller under one read
+scope shares one, so forty such calls at once, from one member of the namespace or from
+forty, cost two reads of each kind.
 The `upstream_changed`, `link_suggestion`, `change_request`, `learning`,
 `misleading_memory`, `question`, `correction` and `names_replaced` kinds are the
 exception: their answers depend on the caller, so each one's read is shared only by the

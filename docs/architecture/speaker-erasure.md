@@ -176,7 +176,10 @@ one given does. Every block that answers an id S10 found records it as its perso
 (`preview_identified`: `slack_id` for a member id, `uid` for a user id), and the
 confirmation adds the recorded hashes to the stored scope's member ids and upstream ids,
 so the saga, the keep-out entries, a hold's release and the residue match that
-participant by its own id whatever the request names.
+participant by its own id whatever the request names. `left_out_slack_user_ids` holds chat
+member ids only, and the request's `upstream_ids` do not narrow what the record adds, so a
+user id S10 found is never left out: when it is another person's account (a reused email),
+preview again by the person's own member ids, user ids or names without that email.
 
 S10 reads one id past its bound of 100 a namespace, as S8 does. More than 100 accounts
 of one namespace holding the person's keys means one of the emails is a shared address,

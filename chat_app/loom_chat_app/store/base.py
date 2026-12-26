@@ -110,9 +110,11 @@ class StoreUnavailable(Exception):
     """The database cannot be reached: the caller retries and never acks."""
 
 
-def posted_item(conversation: str, key: str, kind: str, part: str) -> dict[str, str]:
-    """One entry of `marks.posted`: what a turn left in chat."""
-    return {"conversation": conversation, "key": key, "kind": kind, "part": part}
+def posted_item(conversation: str, key: str, kind: str, part: str, seq: str = "") -> dict[str, str]:
+    """One entry of `marks.posted`: what a turn left in chat, and for a message of an
+    answer posted as several its place in the set, `k/n`."""
+    item = {"conversation": conversation, "key": key, "kind": kind, "part": part}
+    return item | {"seq": seq} if seq else item
 
 
 class Store(Protocol):

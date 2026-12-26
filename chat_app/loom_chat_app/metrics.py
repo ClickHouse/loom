@@ -148,3 +148,6 @@ HISTORY_CUT = counter("loom.chat_app.history_messages_cut")
 DM_CAP = counter("loom.chat_app.dm_cap")
 # Questions told they wait for the asker's earlier answer in the thread.
 QUEUED_NOTES = counter("loom.chat_app.queued_notes")
+# Answers cut to fit the messages one answer may take (answer_cut), and blocks a
+# platform's renderer cut to its limit (block_cut).
+RENDERER_OMISSIONS = counter("loom.chat_app.renderer_omissions", ("kind",))

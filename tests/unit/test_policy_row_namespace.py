@@ -131,11 +131,12 @@ class _Rules:
     async def query_all(self, _sql: str, params: dict[str, Any] | None = None) -> list[Any]:
         bound = dict(params or {})
         self.leaves.append(bound)
+        # No call here touched a labelled row, so none has its arguments withheld.
         if self.trace is None:
-            return [{"protected_history": self.protected, "n": 0}]
+            return [{"protected_history": self.protected, "n": 0, "withheld": 0}]
         if "p_agent" not in bound:  # no leaf over the event trace
             return []
-        return [{"protected_history": self.protected, "n": self._count(bound)}]
+        return [{"protected_history": self.protected, "n": self._count(bound), "withheld": 0}]
 
     def _count(self, bound: dict[str, Any]) -> int:
         """The rows of `trace` inside the slice a leaf's bound parameters pin."""
