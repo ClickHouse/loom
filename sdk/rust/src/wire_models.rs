@@ -1869,11 +1869,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("admin.users", true, false, &["org"], &[]),
     ("instance.export", false, false, &[], &[]),
     ("instance.import", false, false, &[], &[]),
+    ("instance.absorb", false, false, &[], &[]),
     ("instance.transfer.get", true, false, &[], &[]),
     ("instance.transfer.list", true, false, &[], &[]),
     ("instance.transfer.delete", true, false, &[], &[]),
     ("instance.bundle.put_part", true, false, &[], &[]),
     ("instance.bundle.get_part", true, false, &[], &[]),
+    ("deployment.status", true, false, &[], &[]),
     ("org.create", true, false, &[], &[]),
     ("org.get", true, false, &[], &[]),
     ("org.list", true, false, &[], &[]),
@@ -4545,6 +4547,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "grants.accept_invite",
     "grants.invite",
     "grants.resolve",
+    "instance.absorb",
     "instance.bundle.get_part",
     "instance.bundle.put_part",
     "instance.export",
@@ -47836,6 +47839,190 @@ impl DelegationRevokeInput {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum DeploymentStatusOutputShape {
+    #[serde(rename = "lite")]
+    Lite,
+    #[serde(rename = "clickhouse")]
+    Clickhouse,
+    #[serde(rename = "clickhouse+postgres")]
+    ClickhousePostgres,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DeploymentStatusOutputAuthority {
+    #[serde(rename = "clickhouse")]
+    Clickhouse,
+    #[serde(rename = "postgres")]
+    Postgres,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DeploymentStoreKind {
+    #[serde(rename = "chdb")]
+    Chdb,
+    #[serde(rename = "clickhouse")]
+    Clickhouse,
+    #[serde(rename = "postgres")]
+    Postgres,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DeploymentStore {
+    pub kind: DeploymentStoreKind,
+    pub address: String,
+    pub version: String,
+    pub secure: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DeploymentMoveRole {
+    #[serde(rename = "source")]
+    Source,
+    #[serde(rename = "target")]
+    Target,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DeploymentMoveFromShape {
+    #[serde(rename = "lite")]
+    Lite,
+    #[serde(rename = "clickhouse")]
+    Clickhouse,
+    #[serde(rename = "clickhouse+postgres")]
+    ClickhousePostgres,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DeploymentMoveToShape {
+    #[serde(rename = "lite")]
+    Lite,
+    #[serde(rename = "clickhouse")]
+    Clickhouse,
+    #[serde(rename = "clickhouse+postgres")]
+    ClickhousePostgres,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DeploymentMoveState {
+    #[serde(rename = "copying")]
+    Copying,
+    #[serde(rename = "copied")]
+    Copied,
+    #[serde(rename = "moved")]
+    Moved,
+    #[serde(rename = "released")]
+    Released,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DeploymentMove {
+    pub move_id: String,
+    pub role: DeploymentMoveRole,
+    pub source: String,
+    pub target: String,
+    pub from_shape: DeploymentMoveFromShape,
+    pub to_shape: DeploymentMoveToShape,
+    pub state: DeploymentMoveState,
+    pub started_at: String,
+    pub updated_at: String,
+    pub actor: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DeploymentAbsorb {
+    pub absorb_id: String,
+    pub deployment_id: String,
+    pub source: String,
+    pub orgs: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DeploymentNextMoveToShape {
+    #[serde(rename = "lite")]
+    Lite,
+    #[serde(rename = "clickhouse")]
+    Clickhouse,
+    #[serde(rename = "clickhouse+postgres")]
+    ClickhousePostgres,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DeploymentNextMove {
+    pub to_shape: DeploymentNextMoveToShape,
+    pub what: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DeploymentBringIn {
+    pub what: String,
+    pub command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DeploymentStatusOutput {
+    pub shape: DeploymentStatusOutputShape,
+    pub deployment_id: String,
+    pub authority: DeploymentStatusOutputAuthority,
+    pub authority_epoch: Integer,
+    pub clickhouse: DeploymentStore,
+    #[serde(deserialize_with = "required_nullable")]
+    pub postgres: Option<DeploymentStore>,
+    pub version: String,
+    pub build_commit: String,
+    pub moves: Vec<DeploymentMove>,
+    pub absorbs: Vec<DeploymentAbsorb>,
+    pub next_moves: Vec<DeploymentNextMove>,
+    pub bring_in: Vec<DeploymentBringIn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DeploymentStatusInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub moves_limit: Option<Integer>,
+}
+impl Default for DeploymentStatusInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl DeploymentStatusInput {
+    pub fn new() -> Self {
+        Self { moves_limit: None }
+    }
+    pub fn moves_limit(mut self, moves_limit: impl Into<Integer>) -> Self {
+        self.moves_limit = Some(moves_limit.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<DeploymentStatusOutput>, crate::CallFailure> {
+        client.call("deployment.status", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum DecisionViewDecision {
     #[serde(rename = "same")]
     Same,
@@ -56261,6 +56448,198 @@ impl InsightsSqlAccessInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TransferKind {
+    #[serde(rename = "export")]
+    Export,
+    #[serde(rename = "upload")]
+    Upload,
+    #[serde(rename = "import")]
+    Import,
+    #[serde(rename = "absorb")]
+    Absorb,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum TransferStatus {
+    #[serde(rename = "receiving")]
+    Receiving,
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "expired")]
+    Expired,
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "deleted")]
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AbsorbSource {
+    pub clickhouse: String,
+    pub postgres: String,
+    pub live: bool,
+    #[serde(default = "default_absorb_source_abandon")]
+    pub abandon: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Transfer {
+    pub id: String,
+    pub kind: TransferKind,
+    pub status: TransferStatus,
+    pub requested_by: String,
+    pub orgs: Vec<String>,
+    pub namespaces: Vec<String>,
+    pub bundle_id: String,
+    pub map_yaml: String,
+    pub apply: bool,
+    pub expect_plan: String,
+    pub parts: Integer,
+    pub size: Integer,
+    pub sha256: String,
+    pub result: std::collections::HashMap<String, Value>,
+    pub error: String,
+    pub attempts: Integer,
+    pub created_at: String,
+    pub updated_at: String,
+    pub expires_at: String,
+    #[serde(default = "default_transfer_source")]
+    pub source: Option<AbsorbSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct InstanceAbsorbInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub from_clickhouse: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub clickhouse_password: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub from_postgres: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub postgres_password: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub orgs: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source_secret: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub live: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub apply: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub abandon: Option<String>,
+}
+impl Default for InstanceAbsorbInput {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+impl InstanceAbsorbInput {
+    pub fn new() -> Self {
+        Self {
+            from_clickhouse: None,
+            clickhouse_password: None,
+            from_postgres: None,
+            postgres_password: None,
+            orgs: None,
+            source_secret: None,
+            live: None,
+            apply: None,
+            abandon: None,
+        }
+    }
+    pub fn from_clickhouse(mut self, from_clickhouse: impl Into<String>) -> Self {
+        self.from_clickhouse = Some(from_clickhouse.into());
+        self
+    }
+    pub fn clickhouse_password(mut self, clickhouse_password: impl Into<String>) -> Self {
+        self.clickhouse_password = Some(clickhouse_password.into());
+        self
+    }
+    pub fn from_postgres(mut self, from_postgres: impl Into<String>) -> Self {
+        self.from_postgres = Some(from_postgres.into());
+        self
+    }
+    pub fn postgres_password(mut self, postgres_password: impl Into<String>) -> Self {
+        self.postgres_password = Some(postgres_password.into());
+        self
+    }
+    pub fn orgs(mut self, orgs: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.orgs = Some(orgs.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn source_secret(mut self, source_secret: impl Into<String>) -> Self {
+        self.source_secret = Some(source_secret.into());
+        self
+    }
+    pub fn live(mut self, live: bool) -> Self {
+        self.live = Some(live);
+        self
+    }
+    pub fn apply(mut self, apply: bool) -> Self {
+        self.apply = Some(apply);
+        self
+    }
+    pub fn abandon(mut self, abandon: impl Into<String>) -> Self {
+        self.abandon = Some(abandon.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<Transfer>, crate::CallFailure> {
+        client.call("instance.absorb", &self, options).await
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct BundlePart {
@@ -56324,62 +56703,6 @@ impl BundleGetPartInput {
             .call("instance.bundle.get_part", &self, options)
             .await
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum TransferKind {
-    #[serde(rename = "export")]
-    Export,
-    #[serde(rename = "upload")]
-    Upload,
-    #[serde(rename = "import")]
-    Import,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum TransferStatus {
-    #[serde(rename = "receiving")]
-    Receiving,
-    #[serde(rename = "queued")]
-    Queued,
-    #[serde(rename = "running")]
-    Running,
-    #[serde(rename = "ready")]
-    Ready,
-    #[serde(rename = "expired")]
-    Expired,
-    #[serde(rename = "done")]
-    Done,
-    #[serde(rename = "failed")]
-    Failed,
-    #[serde(rename = "deleted")]
-    Deleted,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct Transfer {
-    pub id: String,
-    pub kind: TransferKind,
-    pub status: TransferStatus,
-    pub requested_by: String,
-    pub orgs: Vec<String>,
-    pub namespaces: Vec<String>,
-    pub bundle_id: String,
-    pub map_yaml: String,
-    pub apply: bool,
-    pub expect_plan: String,
-    pub parts: Integer,
-    pub size: Integer,
-    pub sha256: String,
-    pub result: std::collections::HashMap<String, Value>,
-    pub error: String,
-    pub attempts: Integer,
-    pub created_at: String,
-    pub updated_at: String,
-    pub expires_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56578,6 +56901,8 @@ pub enum TransferListOutputTransferKind {
     Upload,
     #[serde(rename = "import")]
     Import,
+    #[serde(rename = "absorb")]
+    Absorb,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56623,6 +56948,8 @@ pub struct TransferListOutputTransfer {
     pub created_at: String,
     pub updated_at: String,
     pub expires_at: String,
+    #[serde(default = "default_transfer_list_output_transfer_source")]
+    pub source: Option<AbsorbSource>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -75456,6 +75783,56 @@ pub struct KnowledgeSourceTableContract {
     pub kit_detail: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceMailboxVerdict {
+    #[serde(rename = "ok")]
+    Ok,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "refused")]
+    Refused,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMailboxEvidence {
+    #[serde(
+        rename = "type",
+        default = "default_knowledge_source_mailbox_evidence_type"
+    )]
+    pub r#type: String,
+    #[serde(default = "default_knowledge_source_mailbox_evidence_converted_from")]
+    pub converted_from: String,
+    #[serde(default = "default_knowledge_source_mailbox_evidence_credential_scope")]
+    pub credential_scope: String,
+    #[serde(default = "default_knowledge_source_mailbox_evidence_reported_at")]
+    pub reported_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMailbox {
+    pub address: String,
+    pub verdict: KnowledgeSourceMailboxVerdict,
+    #[serde(default = "default_knowledge_source_mailbox_rule")]
+    pub rule: String,
+    #[serde(default = "default_knowledge_source_mailbox_text")]
+    pub text: String,
+    #[serde(default = "default_knowledge_source_mailbox_scope_text")]
+    pub scope_text: String,
+    #[serde(default = "default_knowledge_source_mailbox_refusal")]
+    pub refusal: String,
+    #[serde(default = "default_knowledge_source_mailbox_credential_scope_verified")]
+    pub credential_scope_verified: bool,
+    #[serde(default = "default_knowledge_source_mailbox_evidence")]
+    pub evidence: Option<KnowledgeSourceMailboxEvidence>,
+    #[serde(default = "default_knowledge_source_mailbox_purpose")]
+    pub purpose: String,
+    #[serde(default = "default_knowledge_source_mailbox_owner")]
+    pub owner: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceInspectOutputKnowledgeSourceRateBudget {
@@ -76605,6 +76982,8 @@ pub struct KnowledgeSourceInspectOutput {
     pub contract: Option<ContractView>,
     #[serde(default = "default_knowledge_source_inspect_output_table_contract")]
     pub table_contract: Option<KnowledgeSourceTableContract>,
+    #[serde(default = "default_knowledge_source_inspect_output_mailboxes")]
+    pub mailboxes: Option<Vec<KnowledgeSourceMailbox>>,
     #[serde(default = "default_knowledge_source_inspect_output_rate_budget")]
     pub rate_budget: Option<KnowledgeSourceInspectOutputKnowledgeSourceRateBudget>,
     #[serde(default = "default_knowledge_source_inspect_output_rate")]
@@ -76984,6 +77363,8 @@ pub struct KnowledgeSourceEntry {
     pub contract: Option<ContractView>,
     #[serde(default = "default_knowledge_source_entry_table_contract")]
     pub table_contract: Option<KnowledgeSourceTableContract>,
+    #[serde(default = "default_knowledge_source_entry_mailboxes")]
+    pub mailboxes: Option<Vec<KnowledgeSourceMailbox>>,
     #[serde(default = "default_knowledge_source_entry_rate")]
     pub rate: Option<KnowledgeSourceRate>,
     #[serde(default = "default_knowledge_source_entry_progress")]
@@ -79217,6 +79598,8 @@ pub struct KnowledgeSourceUpdateOutput {
     pub reads_as_preview: Option<Vec<ReadsAsLabel>>,
     #[serde(default = "default_knowledge_source_update_output_preview_sha256")]
     pub preview_sha256: String,
+    #[serde(default = "default_knowledge_source_update_output_mailboxes")]
+    pub mailboxes: Option<Vec<KnowledgeSourceMailbox>>,
     #[serde(default = "default_knowledge_source_update_output_profile")]
     pub profile: Option<ProfileAnswer>,
     #[serde(default = "default_knowledge_source_update_output_preview")]
@@ -79946,6 +80329,52 @@ impl KnowledgeSourceGroupEvidence {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceMailboxAttestation {
+    pub address: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub purpose: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub owner: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub withdraw: Option<bool>,
+}
+impl KnowledgeSourceMailboxAttestation {
+    pub fn new(address: impl Into<String>) -> Self {
+        Self {
+            address: address.into(),
+            purpose: None,
+            owner: None,
+            withdraw: None,
+        }
+    }
+    pub fn purpose(mut self, purpose: impl Into<String>) -> Self {
+        self.purpose = Some(purpose.into());
+        self
+    }
+    pub fn owner(mut self, owner: impl Into<String>) -> Self {
+        self.owner = Some(owner.into());
+        self
+    }
+    pub fn withdraw(mut self, withdraw: bool) -> Self {
+        self.withdraw = Some(withdraw);
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum KnowledgeSourceUpdateInputDerivation {
@@ -80325,6 +80754,24 @@ pub struct KnowledgeSourceUpdateInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub mailboxes: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mailbox_attestations: Option<Option<Vec<KnowledgeSourceMailboxAttestation>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mailbox_credential_ack: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub derivation: Option<Option<KnowledgeSourceUpdateInputDerivation>>,
     #[serde(
         default,
@@ -80401,6 +80848,9 @@ impl KnowledgeSourceUpdateInput {
             group_evidence: None,
             preview_sha256: None,
             recheck_after_s: None,
+            mailboxes: None,
+            mailbox_attestations: None,
+            mailbox_credential_ack: None,
             derivation: None,
             tier: None,
             tier_override_reason: None,
@@ -80762,6 +81212,33 @@ impl KnowledgeSourceUpdateInput {
         self.recheck_after_s = Some(None);
         self
     }
+    pub fn mailboxes(mut self, mailboxes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.mailboxes = Some(Some(mailboxes.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn mailboxes_null(mut self) -> Self {
+        self.mailboxes = Some(None);
+        self
+    }
+    pub fn mailbox_attestations(
+        mut self,
+        mailbox_attestations: Vec<KnowledgeSourceMailboxAttestation>,
+    ) -> Self {
+        self.mailbox_attestations = Some(Some(mailbox_attestations));
+        self
+    }
+    pub fn mailbox_attestations_null(mut self) -> Self {
+        self.mailbox_attestations = Some(None);
+        self
+    }
+    pub fn mailbox_credential_ack(mut self, mailbox_credential_ack: bool) -> Self {
+        self.mailbox_credential_ack = Some(Some(mailbox_credential_ack));
+        self
+    }
+    pub fn mailbox_credential_ack_null(mut self) -> Self {
+        self.mailbox_credential_ack = Some(None);
+        self
+    }
     pub fn derivation(mut self, derivation: KnowledgeSourceUpdateInputDerivation) -> Self {
         self.derivation = Some(Some(derivation));
         self
@@ -80899,6 +81376,14 @@ pub enum KnowledgeSourceWorkerTurnProvenItem {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct KnowledgeSourceWorkerMailbox {
+    pub address: String,
+    #[serde(default = "default_knowledge_source_worker_mailbox_withheld")]
+    pub withheld: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeSourceWorkerTurn {
     pub namespace: String,
     pub name: String,
@@ -80935,6 +81420,8 @@ pub struct KnowledgeSourceWorkerTurn {
     pub cursor_hold_left: Integer,
     #[serde(default = "default_knowledge_source_worker_turn_item_floor")]
     pub item_floor: String,
+    #[serde(default = "default_knowledge_source_worker_turn_mailboxes")]
+    pub mailboxes: Option<Vec<KnowledgeSourceWorkerMailbox>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -82102,6 +82589,109 @@ impl KnowledgeSourceWorkerTableContract {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerMailboxEvidenceType {
+    #[serde(rename = "shared")]
+    Shared,
+    #[serde(rename = "group")]
+    Group,
+    #[serde(rename = "list")]
+    List,
+    #[serde(rename = "resource")]
+    Resource,
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerMailboxEvidenceConvertedFrom {
+    #[serde(rename = "user")]
+    User,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerMailboxEvidenceCredentialScope {
+    #[serde(rename = "mailboxes")]
+    Mailboxes,
+    #[serde(rename = "wider")]
+    Wider,
+    #[serde(rename = "unscoped")]
+    Unscoped,
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceWorkerMailboxEvidence {
+    pub address: String,
+    #[serde(
+        rename = "type",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub r#type: Option<KnowledgeSourceWorkerMailboxEvidenceType>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub converted_from: Option<KnowledgeSourceWorkerMailboxEvidenceConvertedFrom>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub credential_scope: Option<KnowledgeSourceWorkerMailboxEvidenceCredentialScope>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub failed: Option<bool>,
+}
+impl KnowledgeSourceWorkerMailboxEvidence {
+    pub fn new(address: impl Into<String>) -> Self {
+        Self {
+            address: address.into(),
+            r#type: None,
+            converted_from: None,
+            credential_scope: None,
+            failed: None,
+        }
+    }
+    pub fn r#type(mut self, r#type: KnowledgeSourceWorkerMailboxEvidenceType) -> Self {
+        self.r#type = Some(r#type);
+        self
+    }
+    pub fn converted_from(
+        mut self,
+        converted_from: KnowledgeSourceWorkerMailboxEvidenceConvertedFrom,
+    ) -> Self {
+        self.converted_from = Some(converted_from);
+        self
+    }
+    pub fn credential_scope(
+        mut self,
+        credential_scope: KnowledgeSourceWorkerMailboxEvidenceCredentialScope,
+    ) -> Self {
+        self.credential_scope = Some(credential_scope);
+        self
+    }
+    pub fn failed(mut self, failed: bool) -> Self {
+        self.failed = Some(failed);
+        self
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeSourceWorkerRateLimitAnswer {
@@ -82300,6 +82890,12 @@ pub struct KnowledgeSourceWorkerCommitInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub mailbox_evidence: Option<Option<Vec<KnowledgeSourceWorkerMailboxEvidence>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub total_estimate: Option<Option<Integer>>,
     #[serde(
         default,
@@ -82346,6 +82942,7 @@ impl KnowledgeSourceWorkerCommitInput {
             held: None,
             failed_reasons: None,
             dropped_elements: None,
+            mailbox_evidence: None,
             total_estimate: None,
             budget_want_rps: None,
             rate_limit_answers: None,
@@ -82507,6 +83104,17 @@ impl KnowledgeSourceWorkerCommitInput {
         dropped_elements: std::collections::HashMap<String, Integer>,
     ) -> Self {
         self.dropped_elements = Some(dropped_elements);
+        self
+    }
+    pub fn mailbox_evidence(
+        mut self,
+        mailbox_evidence: Vec<KnowledgeSourceWorkerMailboxEvidence>,
+    ) -> Self {
+        self.mailbox_evidence = Some(Some(mailbox_evidence));
+        self
+    }
+    pub fn mailbox_evidence_null(mut self) -> Self {
+        self.mailbox_evidence = Some(None);
         self
     }
     pub fn total_estimate(mut self, total_estimate: impl Into<Integer>) -> Self {
@@ -84038,6 +84646,8 @@ pub struct KnowledgeSourceWorkerAssignOutput {
     pub created: bool,
     #[serde(default = "default_knowledge_source_worker_assign_output_changed")]
     pub changed: bool,
+    #[serde(default = "default_knowledge_source_worker_assign_output_mailboxes")]
+    pub mailboxes: Option<Vec<KnowledgeSourceMailbox>>,
     #[serde(default = "default_knowledge_source_worker_assign_output_switch")]
     pub switch: KnowledgeSourceWorkerAssignOutputSwitch,
     #[serde(default = "default_knowledge_source_worker_assign_output_contract")]
@@ -84062,6 +84672,13 @@ pub enum KnowledgeSourceWorkerAssignInputAccess {
     Namespace,
     #[serde(rename = "mirrored")]
     Mirrored,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerAssignInputShape {
+    #[serde(rename = "email_thread")]
+    EmailThread,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84179,6 +84796,30 @@ pub struct KnowledgeSourceWorkerAssignInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub shape: Option<Option<KnowledgeSourceWorkerAssignInputShape>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mailboxes: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mailbox_attestations: Option<Option<Vec<KnowledgeSourceMailboxAttestation>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mailbox_credential_ack: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub preview_sha256: Option<String>,
@@ -84237,6 +84878,10 @@ impl KnowledgeSourceWorkerAssignInput {
             identity_kind: None,
             owner_webhook: None,
             derived: None,
+            shape: None,
+            mailboxes: None,
+            mailbox_attestations: None,
+            mailbox_credential_ack: None,
             preview_sha256: None,
             modes: None,
             lag_bounds: None,
@@ -84327,6 +84972,41 @@ impl KnowledgeSourceWorkerAssignInput {
     }
     pub fn derived_null(mut self) -> Self {
         self.derived = Some(None);
+        self
+    }
+    pub fn shape(mut self, shape: KnowledgeSourceWorkerAssignInputShape) -> Self {
+        self.shape = Some(Some(shape));
+        self
+    }
+    pub fn shape_null(mut self) -> Self {
+        self.shape = Some(None);
+        self
+    }
+    pub fn mailboxes(mut self, mailboxes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.mailboxes = Some(Some(mailboxes.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn mailboxes_null(mut self) -> Self {
+        self.mailboxes = Some(None);
+        self
+    }
+    pub fn mailbox_attestations(
+        mut self,
+        mailbox_attestations: Vec<KnowledgeSourceMailboxAttestation>,
+    ) -> Self {
+        self.mailbox_attestations = Some(Some(mailbox_attestations));
+        self
+    }
+    pub fn mailbox_attestations_null(mut self) -> Self {
+        self.mailbox_attestations = Some(None);
+        self
+    }
+    pub fn mailbox_credential_ack(mut self, mailbox_credential_ack: bool) -> Self {
+        self.mailbox_credential_ack = Some(Some(mailbox_credential_ack));
+        self
+    }
+    pub fn mailbox_credential_ack_null(mut self) -> Self {
+        self.mailbox_credential_ack = Some(None);
         self
     }
     pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
@@ -84459,6 +85139,8 @@ pub struct KnowledgeSourceWorkerAssignPreviewOutput {
     pub access_stale: Integer,
     #[serde(default = "default_knowledge_source_worker_assign_preview_output_readers")]
     pub readers: Integer,
+    #[serde(default = "default_knowledge_source_worker_assign_preview_output_mailboxes")]
+    pub mailboxes: Option<Vec<KnowledgeSourceMailbox>>,
     #[serde(default = "default_knowledge_source_worker_assign_preview_output_preview_sha256")]
     pub preview_sha256: String,
     #[serde(default = "default_knowledge_source_worker_assign_preview_output_spec")]
@@ -84472,6 +85154,13 @@ pub enum KnowledgeSourceWorkerAssignPreviewInputAccess {
     Namespace,
     #[serde(rename = "mirrored")]
     Mirrored,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceWorkerAssignPreviewInputShape {
+    #[serde(rename = "email_thread")]
+    EmailThread,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84583,6 +85272,30 @@ pub struct KnowledgeSourceWorkerAssignPreviewInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub shape: Option<Option<KnowledgeSourceWorkerAssignPreviewInputShape>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mailboxes: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mailbox_attestations: Option<Option<Vec<KnowledgeSourceMailboxAttestation>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub mailbox_credential_ack: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub preview_sha256: Option<String>,
@@ -84635,6 +85348,10 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
             identity_kind: None,
             owner_webhook: None,
             derived: None,
+            shape: None,
+            mailboxes: None,
+            mailbox_attestations: None,
+            mailbox_credential_ack: None,
             preview_sha256: None,
             modes: None,
             lag_bounds: None,
@@ -84716,6 +85433,41 @@ impl KnowledgeSourceWorkerAssignPreviewInput {
     }
     pub fn derived_null(mut self) -> Self {
         self.derived = Some(None);
+        self
+    }
+    pub fn shape(mut self, shape: KnowledgeSourceWorkerAssignPreviewInputShape) -> Self {
+        self.shape = Some(Some(shape));
+        self
+    }
+    pub fn shape_null(mut self) -> Self {
+        self.shape = Some(None);
+        self
+    }
+    pub fn mailboxes(mut self, mailboxes: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.mailboxes = Some(Some(mailboxes.into_iter().map(Into::into).collect()));
+        self
+    }
+    pub fn mailboxes_null(mut self) -> Self {
+        self.mailboxes = Some(None);
+        self
+    }
+    pub fn mailbox_attestations(
+        mut self,
+        mailbox_attestations: Vec<KnowledgeSourceMailboxAttestation>,
+    ) -> Self {
+        self.mailbox_attestations = Some(Some(mailbox_attestations));
+        self
+    }
+    pub fn mailbox_attestations_null(mut self) -> Self {
+        self.mailbox_attestations = Some(None);
+        self
+    }
+    pub fn mailbox_credential_ack(mut self, mailbox_credential_ack: bool) -> Self {
+        self.mailbox_credential_ack = Some(Some(mailbox_credential_ack));
+        self
+    }
+    pub fn mailbox_credential_ack_null(mut self) -> Self {
+        self.mailbox_credential_ack = Some(None);
         self
     }
     pub fn preview_sha256(mut self, preview_sha256: impl Into<String>) -> Self {
@@ -166344,7 +167096,16 @@ fn default_insights_sql_access_output_restricted() -> bool {
 fn default_insights_sql_access_output_restricted_in_configuration_only() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_absorb_source_abandon() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_transfer_source() -> Option<AbsorbSource> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_bundle_part_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_transfer_list_output_transfer_source() -> Option<AbsorbSource> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_bulk_add_output_audience() -> Option<String> {
@@ -170024,6 +170785,45 @@ fn default_knowledge_source_inspect_output_table_contract() -> Option<KnowledgeS
 {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_mailbox_rule() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mailbox_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mailbox_scope_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mailbox_refusal() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mailbox_credential_scope_verified() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_source_mailbox_evidence_type() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mailbox_evidence_converted_from() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mailbox_evidence_credential_scope() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mailbox_evidence_reported_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mailbox_evidence() -> Option<KnowledgeSourceMailboxEvidence> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_mailbox_purpose() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_mailbox_owner() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_inspect_output_mailboxes() -> Option<Vec<KnowledgeSourceMailbox>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_inspect_output_knowledge_source_rate_budget_declared_rps() -> Option<f64>
 {
     serde_json::from_str("null").expect("schema default")
@@ -170596,6 +171396,9 @@ fn default_knowledge_source_entry_contract() -> Option<ContractView> {
 fn default_knowledge_source_entry_table_contract() -> Option<KnowledgeSourceTableContract> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_source_entry_mailboxes() -> Option<Vec<KnowledgeSourceMailbox>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_entry_rate() -> Option<KnowledgeSourceRate> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -171126,6 +171929,9 @@ fn default_knowledge_source_update_output_reads_as_preview() -> Option<Vec<Reads
 fn default_knowledge_source_update_output_preview_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_update_output_mailboxes() -> Option<Vec<KnowledgeSourceMailbox>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_update_output_profile() -> Option<ProfileAnswer> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -171313,6 +172119,12 @@ fn default_knowledge_source_worker_turn_cursor_hold_left() -> Integer {
 fn default_knowledge_source_worker_turn_item_floor() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_knowledge_source_worker_mailbox_withheld() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_worker_turn_mailboxes() -> Option<Vec<KnowledgeSourceWorkerMailbox>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_worker_claim_output_source() -> Option<KnowledgeSourceWorkerTurn> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -171490,6 +172302,10 @@ fn default_knowledge_source_worker_assign_output_created() -> bool {
 fn default_knowledge_source_worker_assign_output_changed() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_knowledge_source_worker_assign_output_mailboxes() -> Option<Vec<KnowledgeSourceMailbox>>
+{
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_source_worker_assign_output_switch() -> KnowledgeSourceWorkerAssignOutputSwitch
 {
     serde_json::from_str("\"\"").expect("schema default")
@@ -171522,6 +172338,10 @@ fn default_knowledge_source_worker_assign_preview_output_access_stale() -> Integ
 }
 fn default_knowledge_source_worker_assign_preview_output_readers() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_knowledge_source_worker_assign_preview_output_mailboxes(
+) -> Option<Vec<KnowledgeSourceMailbox>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_source_worker_assign_preview_output_preview_sha256() -> String {
     serde_json::from_str("\"\"").expect("schema default")

@@ -1273,6 +1273,7 @@ Knowledge documents and conversations: chunking, search floor, thread titles.
 | `LOOM_KNOWLEDGE_TRANSCRIBE_IDLE_INTERVAL_SECONDS` | `int` | `30` |  | Seconds between transcribe passes when the last one started no call, and between the fills of a running pass once one found nothing to start. |
 | `LOOM_KNOWLEDGE_MAIL_THREAD_WINDOW_DAYS` | `int` | `30` | live | Days a mail reply and the message it answers may lie apart, in either order, and still share a thread; a reply further apart starts a thread of its own. A thread whose messages span more continues in a further document from the first message past it. |
 | `LOOM_KNOWLEDGE_MAIL_MESSAGES_PER_THREAD_MAX` | `int` | `1000` | live | Messages one mail thread document holds; a longer thread continues in a further document that names the one before it. |
+| `LOOM_KNOWLEDGE_MAIL_MAILBOXES_PER_SOURCE_MAX` | `int` | `50` | live | Mailboxes one mail source names at most; the personal-mailbox guard reads every form of each address in one statement per person store. |
 
 ### Timeouts, budgets and caches
 
@@ -2155,7 +2156,7 @@ Namespace registration, write marks, bench-namespace GC and instance transfers.
 | --- | --- | --- | --- | --- |
 | `LOOM_INSTANCE_BUNDLE_RETENTION_HOURS` | `int` | `72` |  | Hours a bundle stored for an instance transfer (an export, an upload) is kept before it expires, 1 to 8760 (a year); its ledger row stays 30 days longer. |
 | `LOOM_INSTANCE_TRANSFER_INTERVAL_SECONDS` | `int` | `30` |  | Seconds between instance-transfer passes. A pass runs one queued transfer. |
-| `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` | `int` | `21600` |  | Seconds one export, upload or import may run before its pass is cancelled; a transfer stopped three times is failed (a cancelled run counts, one a rollback held does not). |
+| `LOOM_INSTANCE_TRANSFER_MAX_PASS_SECONDS` | `int` | `21600` |  | Seconds one export, upload, import or absorb may run before its pass is cancelled; a transfer stopped three times is failed (a cancelled run counts, one a rollback held does not). |
 | `LOOM_INSTANCE_TRANSFER_WORK_DIR` | `str` | `''` |  | Where a transfer writes its bundle, which it holds twice (the files and their tar); "" = the system temp dir. |
 
 ### Namespace write marks

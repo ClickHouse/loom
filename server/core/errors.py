@@ -1775,9 +1775,11 @@ class OrgNotFoundError(LoomServerError):
 class OrgExistsError(LoomServerError):
     """409 — `org.create` names an org the org directory holds from another create request,
     an org placed before the directory registered it, or another spelling of a placed org's
-    name; with no router, a sign-up names an org already in use (docs/architecture/cells.md,
-    "The org directory"). Nothing was written; `org.get` reads the org, or create it under
-    another name."""
+    name; with no router, a sign-up names an org already in use. Any create or sign-up
+    also refuses an org that an absorb begun here and not landed brings
+    (docs/architecture/cells.md, "The org directory"; docs/architecture/deployment-moves.md).
+    Nothing was written: `org.get` reads an org the directory holds, though not one an
+    absorb brings until it lands; or create the org under another name."""
 
     code = "ORG_EXISTS"
     status_code = 409
@@ -2245,9 +2247,12 @@ class OverloadedError(LoomServerError):
     of its finding held the finding's lease past the 5 s wait (`reason: "finding_busy"`)
     or when the link store failed or refused its link (`reason: "finding_unlinked"`),
     `retry_after_s` 1, the text saying the record is stored: write it again to link it, or
-    to read the refusal; and a `knowledge.links.confirm` while another write of the
+    to read the refusal; a `knowledge.links.confirm` while another write of the
     finding held its lease (`reason: "finding_busy"`, `retry_after_s` 1; nothing was
-    confirmed).
+    confirmed); and a `knowledge.source.worker_assign`, its preview or a
+    `knowledge.source.update` that sends mail fields while a store of people's addresses
+    the personal-mailbox guard reads cannot be read (`reason: "person_stores_unread"`,
+    `retry_after_s` 5; nothing was written).
     Safe to resend on an idempotent op, or when it came before the handler ran;
     `retry_after_s` is the wait."""
 

@@ -1292,3 +1292,32 @@ def test_a_repository_stuck_at_a_page_prints_stuck_since_when_and_the_command_to
     assert _run(argv) == 0
     out, err = capsys.readouterr()
     assert "stuck" not in out and "stuck" not in err
+
+
+def test_a_mail_sources_mailboxes_print_with_their_lines() -> None:
+    """Fails when inspect leaves out a mail source's mailboxes, or prints a mailbox's
+    refusal or evidence in place of the card's lines."""
+    out = {
+        "name": "help",
+        "mailboxes": [
+            {
+                "address": "help@example.com",
+                "verdict": "ok",
+                "text": "Reading: attested (support queue)",
+                "scope_text": "Credential scope unverified",
+                "evidence": {"type": "", "credential_scope": "unscoped"},
+            },
+            {
+                "address": "news@example.com",
+                "verdict": "pending",
+                "text": "Waiting for the worker's evidence",
+                "scope_text": "",
+            },
+        ],
+    }
+    lines = inspect_cli._text(out, (), inspect_cli.INSPECT_SECTIONS, ())
+    assert lines[-3:] == [
+        "mailboxes: 2",
+        "  help@example.com\tReading: attested (support queue)\tCredential scope unverified",
+        "  news@example.com\tWaiting for the worker's evidence",
+    ]

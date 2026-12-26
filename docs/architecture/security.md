@@ -213,12 +213,14 @@ status that is no success does; where it is a setting or a repository entry's re
 configure the address it redirects to. The cloud credential refresh follows no redirect:
 one fails the refresh as a credential service that cannot be reached does. A client of
 another ClickHouse (a tracker host, a query-history source, a live source, a record
-database) follows none either: `server/core/remote_ch.py` builds each one, a redirect
-fails the statement as any status that is no success does, and a plain connection to a
-vetted address goes through no proxy the environment names. The rule does not cover the
-download of pinned model files, which holds no credential and checks each file by hash,
-or the senders inside libraries, such as the object store and the database driver's
-clients of the deployment's own ClickHouse.
+database, an absorb's source, the ClickHouse servers a deployment move copies between)
+follows none either: `server/core/remote_ch.py` builds each one, a redirect fails the
+statement as any status that is no success does, and a plain connection to a vetted
+address goes through no proxy the environment names. The commands a move runs on its
+target (`loom ch-setup`, `loom migrate`, `loom authority switch`) open it as their own
+deployment's ClickHouse. The rule does not cover the download of pinned model files, which
+holds no credential and checks each file by hash, or the senders inside libraries, such as
+the object store and the database driver's clients of the deployment's own ClickHouse.
 `tests/unit/test_server_senders_follow_no_redirect.py` reads the server with its client
 commands, the extractor and the source worker for a sender that asks otherwise.
 
@@ -303,8 +305,9 @@ hold in every org: an `sa:` subject's, since a bot's name is unique in the deplo
 one written before revocations named their org, which the upgrade never narrows, since the
 directory cannot list every org a subject holds tokens in; an operator narrows one by its
 jti ([deprovisioning](../operations/sso.md#deprovisioning-without-scim)). A revocation in
-`-` or in an org the deployment does not know (no configuration names it and no namespace of
-it is registered) is refused, since it would refuse no token
+`-` or in an org the deployment does not know (no configuration names it, no namespace of it
+is registered, and with no router under the ClickHouse authority its own org directory holds
+no row of it, in any state) is refused, since it would refuse no token
 (`subject_revocation.unknown_org_refusal`).
 
 Operator cutoffs only advance. Every cutoff writer holds the same subject lease while
@@ -5050,29 +5053,34 @@ The outbound calls of a server process pass one check, `egress_check` in
 - the object-store and analytics-export boto3 clients run it before each send, and the
   local model download and the cloud credential refresh before they connect. The
   download checks each redirect's host before it follows it: the model hub redirects a
-  file to a file host on another domain.
+  file to a file host on another domain;
+- an absorb's pass checks the hosts of the source deployment's ClickHouse and Postgres,
+  which a platform admin names in `instance.absorb`, before it opens either, and the
+  operation refuses them in `enforce` before it queues the pass. It refuses an address
+  that names more than one host or escapes a character in its host
+  (`server.identity.domain.absorb_source`): the Postgres driver would open hosts of a list
+  the gate never checked, or read `%2F` as a local socket.
 
-ClickHouse, Postgres, the SMTP relay, the telemetry exporter, DNS lookups and the cloud
-SDKs' own credential providers connect to what the deployment configures and are left to
-network rules outside the process. So is the repository code a build runs without the
-sandbox: the sandbox is what confines it. So is the host a listed remote redirects a git
-job to on a host without the sandbox: git follows a redirect of its first request to
-another host, and the check was asked about the remote's host alone. So is a forward
-proxy the process's environment names: the check is asked about each request's
-destination, never about the proxy's host. The HTTP clients connect through
-`HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, except one built with `trust_env=False`,
-which uses none of them (`server/knowledge/app/mcp_worker_read.py`,
-`server/router/app.py`, `server/insights/app/cell_admin_auth.py`); the Vertex AI
-credential refresh connects through the same three (`server/llm/vertex_auth.py`); a
-client of another ClickHouse connects through `HTTPS_PROXY` over TLS and `HTTP_PROXY`
-on a plain connection by name, never through `ALL_PROXY`, and through none on a plain
-connection to a vetted address (`server/core/remote_ch.py`); the
-local model download connects through `HTTPS_PROXY`, and the boto3 clients through
-`HTTPS_PROXY`, or `HTTP_PROXY` for an `http` endpoint, neither through `ALL_PROXY`. So is
-an address a resolver or a hosts file maps `localhost` to: loopback is decided on the
-name or the literal, never on a resolved address (`localhost` in any case, bracketed or
-with trailing dots, a literal in 127.0.0.0/8, `::1` and an IPv4-mapped loopback
-address).
+This deployment's ClickHouse and Postgres, the SMTP relay, the telemetry exporter, DNS
+lookups and the cloud SDKs' own credential providers connect to what the deployment
+configures and are left to network rules outside the process. So is the repository code a
+build runs without the sandbox: the sandbox is what confines it. So is the host a listed
+remote redirects a git job to on a host without the sandbox: git follows a redirect of its
+first request to another host, and the check was asked about the remote's host alone. So
+is a forward proxy the process's environment names: the check is asked about each
+request's destination, never about the proxy's host. The HTTP clients connect through
+`HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY`, except one built with `trust_env=False`, which
+uses none of them (`server/knowledge/app/mcp_worker_read.py`, `server/router/app.py`,
+`server/insights/app/cell_admin_auth.py`); the Vertex AI credential refresh connects
+through the same three (`server/llm/vertex_auth.py`); a client of another ClickHouse
+connects through `HTTPS_PROXY` over TLS and `HTTP_PROXY` on a plain connection by name,
+never through `ALL_PROXY`, and through none on a plain connection to a vetted address
+(`server/core/remote_ch.py`); the local model download connects through `HTTPS_PROXY`, and
+the boto3 clients through `HTTPS_PROXY`, or `HTTP_PROXY` for an `http` endpoint, neither
+through `ALL_PROXY`. So is an address a resolver or a hosts file maps `localhost` to:
+loopback is decided on the name or the literal, never on a resolved address (`localhost`
+in any case, bracketed or with trailing dots, a literal in 127.0.0.0/8, `::1` and an
+IPv4-mapped loopback address).
 
 `tests/unit/test_outbound_clients.py` fails on a client built any way the list above
 does not name.

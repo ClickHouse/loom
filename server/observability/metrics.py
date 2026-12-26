@@ -110,6 +110,7 @@ _unfurl_links: Any = None
 _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
+_mail_mailboxes_refused: Any = None
 _hidden_recheck: Any = None
 _stt_jobs: Any = None
 _stt_audio_seconds: Any = None
@@ -1138,7 +1139,7 @@ def _init_unfurl_instruments(meter: Any) -> None:
 def _init_hidden_text_instruments(meter: Any) -> None:
     """The instruments of text an original file hid, and of the acts only a person takes."""
     global _hidden_marked, _hidden_reads, _hidden_spans_stale, _person_only_refusals
-    global _hidden_recheck
+    global _hidden_recheck, _mail_mailboxes_refused
     _hidden_marked = meter.create_counter(
         name="loom.knowledge.hidden_passages_marked",
         description="Hidden passages document writes stored as an ingest, a source sync or an "
@@ -1159,6 +1160,12 @@ def _init_hidden_text_instruments(meter: Any) -> None:
     _person_only_refusals = meter.create_counter(
         name="loom.knowledge.person_only_refusals",
         description="Acts only a person may take refused, by act and why: agent or mcp",
+        unit="1",
+    )
+    _mail_mailboxes_refused = meter.create_counter(
+        name="loom.knowledge.mail_mailboxes_refused",
+        description="Mailboxes of mail sources a turn's claim withheld as refused by the "
+        "personal-mailbox guard, by rule, counted at each claim",
         unit="1",
     )
     _hidden_recheck = meter.create_counter(
@@ -3954,6 +3961,18 @@ def record_person_only_refusal(*, act: str, why: str) -> None:
         return
     try:
         _person_only_refusals.add(1, attributes={"act": str(act)[:24], "why": str(why)[:8]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_mail_mailbox_refused(*, rule: str) -> None:
+    """One mailbox a claim withheld as refused by the personal-mailbox guard: an event of
+    the claim, so a mailbox refused for several passes counts once a pass. Which mailboxes
+    stand refused is the source's state, shown by `knowledge.source.inspect`."""
+    if _mail_mailboxes_refused is None:
+        return
+    try:
+        _mail_mailboxes_refused.add(1, attributes={"rule": str(rule)[:32]})
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

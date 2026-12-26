@@ -139,6 +139,40 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "Use after `loom knowledge source list` shows a held retirement you have checked.",
     )
     p_sync.set_defaults(func=_cmd_sync_now)
+    _register_assign(ssub)
+    p_remove = ssub.add_parser(
+        "remove",
+        help="Retire a source: its row goes inactive and its credential is cleared. The "
+        "copies of a mirrored source and of one assigned to a worker subject always go; "
+        "for an assigned source the answer's documents_pending counts those still live "
+        "(knowledge.source.remove).",
+    )
+    _common(p_remove)
+    p_remove.add_argument("--name", required=True, help="The source's name in the namespace")
+    p_remove.add_argument(
+        "--confirm", required=True, help="Type the source's name again to confirm"
+    )
+    p_remove.add_argument(
+        "--delete-documents",
+        action="store_true",
+        help="Remove the source's documents for good, every copy, which cannot be restored; "
+        "a namespace source's documents stay by default",
+    )
+    _removal_options(p_remove, "privacy, with --delete-documents only")
+    p_remove.set_defaults(func=_cmd_remove)
+    _register_exclude(ssub)
+    _register_push(ssub)
+    _register_archive(ssub)
+    _register_worker_setup(ssub)
+    _register_worker_resources(ssub)
+    _register_worker_capabilities(ssub)
+    _register_worker_links(ssub)
+    _register_live(ssub)
+    _register_search(ssub)
+
+
+def _register_assign(ssub: Any) -> None:
+    """`assign`: a source's worker assignment, with its access, identity and mail options."""
     p_assign = ssub.add_parser(
         "assign",
         help="Assign a source to a worker subject, or change that assignment; who reads the "
@@ -243,6 +277,7 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "reads, so each declares labels or derived_from_run. Left out, the source keeps its "
         "own",
     )
+    _mailing(p_assign, shape=True)
     p_assign.add_argument(
         "--preview-sha256",
         default="",
@@ -255,35 +290,6 @@ def register_knowledge_source_cli(ksub: Any) -> None:
         "--dry-run", action="store_true", help="Preview the assignment and write nothing"
     )
     p_assign.set_defaults(func=_cmd_assign)
-    p_remove = ssub.add_parser(
-        "remove",
-        help="Retire a source: its row goes inactive and its credential is cleared. The "
-        "copies of a mirrored source and of one assigned to a worker subject always go; "
-        "for an assigned source the answer's documents_pending counts those still live "
-        "(knowledge.source.remove).",
-    )
-    _common(p_remove)
-    p_remove.add_argument("--name", required=True, help="The source's name in the namespace")
-    p_remove.add_argument(
-        "--confirm", required=True, help="Type the source's name again to confirm"
-    )
-    p_remove.add_argument(
-        "--delete-documents",
-        action="store_true",
-        help="Remove the source's documents for good, every copy, which cannot be restored; "
-        "a namespace source's documents stay by default",
-    )
-    _removal_options(p_remove, "privacy, with --delete-documents only")
-    p_remove.set_defaults(func=_cmd_remove)
-    _register_exclude(ssub)
-    _register_push(ssub)
-    _register_archive(ssub)
-    _register_worker_setup(ssub)
-    _register_worker_resources(ssub)
-    _register_worker_capabilities(ssub)
-    _register_worker_links(ssub)
-    _register_live(ssub)
-    _register_search(ssub)
 
 
 def _register_reads(ssub: Any) -> None:
@@ -742,6 +748,7 @@ def _register_update(ssub: Any) -> None:
     _pausing(p_update)
     _attesting(p_update)
     _carding(p_update)
+    _mailing(p_update, shape=False)
     _kind_option(p_update)
     p_update.add_argument(
         "--rolling-days",
@@ -1348,6 +1355,136 @@ def _pausing(p: argparse.ArgumentParser) -> None:
 
 
 _AUTHORITIES = ("primary", "authoritative", "corroborating", "unrated")
+
+
+def _mailing(p: argparse.ArgumentParser, *, shape: bool) -> None:
+    """The mail source options; on `update`, card options, given alone."""
+    if shape:
+        p.add_argument(
+            "--shape",
+            choices=("email_thread",),
+            default=None,
+            help="email_thread: a mail source, which reads the mailboxes --mailbox names, each "
+            "thread as one document",
+        )
+    p.add_argument(
+        "--mailbox",
+        action="append",
+        default=None,
+        metavar="ADDRESS",
+        help="A mailbox or list archive the mail source reads; repeatable. The mailboxes "
+        "given replace the stored list, and the attestation of one they drop is withdrawn",
+    )
+    p.add_argument(
+        "--attest-mailbox",
+        nargs=3,
+        action="append",
+        default=[],
+        metavar=("ADDRESS", "PURPOSE", "OWNER"),
+        help="A person admin's attestation of a mailbox the directory reports no type for: "
+        "its purpose and the team that owns it; repeatable, three values each. Adds or "
+        "replaces this mailbox's attestation; others stay",
+    )
+    p.add_argument(
+        "--withdraw-attestation",
+        action="append",
+        default=[],
+        metavar="ADDRESS",
+        help="Withdraw this mailbox's attestation; repeatable. Others stay",
+    )
+    p.add_argument(
+        "--acknowledge-wide-credential",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="A person admin's acknowledgement that the credential's reach cannot be checked "
+        "against the named mailboxes; never admits one that reaches more",
+    )
+
+
+def _mail_body(args: argparse.Namespace) -> dict[str, Any]:
+    """The mail fields the run gives: each flag sent only when given."""
+    body: dict[str, Any] = {}
+    if getattr(args, "shape", None) is not None:
+        body["shape"] = args.shape
+    if args.mailbox is not None:
+        body["mailboxes"] = list(dict.fromkeys(args.mailbox))
+    acts = [{"address": a, "purpose": p, "owner": o} for a, p, o in args.attest_mailbox]
+    acts += [{"address": a, "withdraw": True} for a in args.withdraw_attestation]
+    if acts:
+        body["mailbox_attestations"] = acts
+    if args.acknowledge_wide_credential is not None:
+        body["mailbox_credential_ack"] = args.acknowledge_wide_credential
+    return body
+
+
+# The mail fields only a person admin sends: `PERSON_ONLY_FIELDS` of `loom call`.
+_PERSON_ACTS = ("mailbox_attestations", "mailbox_credential_ack")
+# What `loom call` says before it sends a person's act (the SDK's `loom._person_only`),
+# word for word: the server package does not depend on the SDK.
+_NO_TERMINAL = "{cmd}: a person must run this in their own terminal; agents: tell the user"
+_LIMIT_TEXT = (
+    "Loom tells a person from an agent by token kind only: sign-in, loom login and "
+    "--user-token tokens are people; Standard and My coding agent tokens are agents. An "
+    "agent that can run commands as you (a shell holding your loom login session) acts as "
+    "you, and review does not stop it. Give agents their own tokens."
+)
+_SINGLE_USER_TEXT = (
+    "On this single-user server, protection and Agent drafts hold against MCP calls only."
+)
+_PROMPT = "{cmd}: {reason}. Send it as you? [y/N] "
+_DECLINED = "nothing was changed"
+
+
+def _person_refusal(args: argparse.Namespace, cmd: str, body: Mapping[str, Any]) -> int | None:
+    """None when `body` may be sent: it takes no person admin's act, or the person at the
+    terminal agreed. A shell an agent runs can hold the person's `loom login` session, so
+    `cmd` asks first, as `loom call` does, and otherwise exits 2 without a terminal and 1
+    on a no, with nothing sent. A run with no token, as on a single-user server, says what
+    holds there."""
+    sent = [f for f in _PERSON_ACTS if f in body]
+    if not sent:
+        return None
+    reason = f"it sets {', '.join(sent)}"
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print(_NO_TERMINAL.format(cmd=f"{cmd} ({reason})"), file=sys.stderr)
+        return 2
+    print(_LIMIT_TEXT, file=sys.stderr)
+    if not jwt_claims(connect(args)[0]):
+        print(_SINGLE_USER_TEXT, file=sys.stderr)
+    try:
+        agreed = input(_PROMPT.format(cmd=cmd, reason=reason)).strip().lower() in {"y", "yes"}
+    except EOFError:
+        agreed = False
+    if agreed:
+        return None
+    print(_DECLINED, file=sys.stderr)
+    return 1
+
+
+def _mailbox_lines(out: Mapping[str, Any]) -> list[str]:
+    """Each mailbox an answer names, with its line, and the refusal of a refused one."""
+    lines = []
+    for m in out.get("mailboxes") or []:
+        lines.append(f"mailbox {m.get('address')}: {m.get('text')}")
+        if m.get("scope_text"):
+            lines.append(f"  {m.get('scope_text')}")
+        if m.get("refusal"):
+            lines.append(f"  {m.get('refusal')}")
+    return lines
+
+
+def _mailbox_refusal(line: str, detail: Mapping[str, Any]) -> list[str]:
+    """A refused mailbox: the text of each the guard refused, after its address when the
+    text does not name it (a credential's refusal), else `line`."""
+    refused = detail.get("mailboxes")
+    if isinstance(refused, list) and refused:
+        return [_named(m) for m in refused if isinstance(m, dict)]
+    return [line]
+
+
+def _named(refused: Mapping[str, Any]) -> str:
+    address, text = str(refused.get("address") or ""), str(refused.get("text") or "")
+    return text if address in text else f"{address}: {text}"
 
 
 def _carding(p: argparse.ArgumentParser) -> None:
@@ -3299,6 +3436,17 @@ def _assign_command(args: argparse.Namespace, preview_sha256: str) -> str:
             words += option(flag, str(given))
     if args.identity_stream is not None:
         words.append("--identity-stream" if args.identity_stream else "--no-identity-stream")
+    if args.shape is not None:
+        words += option("--shape", args.shape)
+    for address in args.mailbox or []:
+        words += option("--mailbox", address)
+    for address, purpose, owner in args.attest_mailbox:
+        words += ["--attest-mailbox", address, purpose, owner]
+    for address in args.withdraw_attestation:
+        words += option("--withdraw-attestation", address)
+    if args.acknowledge_wide_credential is not None:
+        ack = args.acknowledge_wide_credential
+        words.append("--acknowledge-wide-credential" if ack else "--no-acknowledge-wide-credential")
     words += option("--preview-sha256", preview_sha256)
     return printed_command(words, session_words(args))
 
@@ -3333,6 +3481,8 @@ def _show_assign_preview(out: dict[str, Any], args: argparse.Namespace) -> None:
     else:
         print("Later matches are not included: only the items named are read.")
     print(f"Items named: {out.get('item_count', 0)}.")
+    for line in _mailbox_lines(out):
+        print(line)
     if confirm := str(out.get("preview_sha256") or ""):
         print(f"preview_sha256: {confirm}")
         print(f"To confirm: {_assign_command(args, confirm)}")
@@ -3381,6 +3531,7 @@ def _cmd_assign(args: argparse.Namespace) -> int:
         body["owner_webhook"] = args.owner_webhook
     if args.derived is not None:
         body["derived"] = args.derived == "true"
+    body.update(_mail_body(args))
     if args.preview_sha256:
         body["preview_sha256"] = args.preview_sha256
     # A server that does not read `access` names it in `ignored_args`: the run exits 1, and
@@ -3389,6 +3540,9 @@ def _cmd_assign(args: argparse.Namespace) -> int:
     after = {"access": _ACCESS_NOT_STORED} if args.access == "mirrored" else {}
     check = _AppliedCheck(body, after, stored=not args.dry_run)
     if not args.dry_run:
+        # The preview writes nothing, so any admin sends it the person's fields.
+        if (refused := _person_refusal(args, "loom knowledge source assign", body)) is not None:
+            return refused
         reasons: list[str] = []
         code = _call(
             args,
@@ -3429,7 +3583,7 @@ def _widening_refused(line: str, refusal: Mapping[str, Any], reasons: list[str])
         if reason == "preview_changed":
             reasons.append(reason)
             return [_PREVIEW_CHANGED]
-    return [line]
+    return _mailbox_refusal(line, refusal)
 
 
 def _cmd_remove(args: argparse.Namespace) -> int:
@@ -3515,7 +3669,8 @@ _UPDATE_CHANGES = (
     *_RATE_OPTIONS,
     *_UNFURL_OPTIONS,
 )
-# The dests of the card options of `update`, each None, [] or False when not given.
+# The dests of the card options of `update`, each None, [] or False when not given
+# (`--acknowledge-wide-credential` None alone: `_card_given`).
 _CARD_OPTIONS = (
     "description",
     "tag",
@@ -3529,6 +3684,10 @@ _CARD_OPTIONS = (
     "clear_examples",
     "archived_on",
     "preferred",
+    "mailbox",
+    "attest_mailbox",
+    "withdraw_attestation",
+    "acknowledge_wide_credential",
 )
 
 
@@ -3552,9 +3711,18 @@ def _pause(args: argparse.Namespace) -> int:
     return _call(args, "knowledge.source.update", body, show=show, refused=_control_refusal)
 
 
+def _card_given(args: argparse.Namespace, dest: str) -> bool:
+    """Whether the run gives card option `dest`; `--description ''` and
+    `--no-acknowledge-wide-credential` count."""
+    value = getattr(args, dest)
+    if dest == "acknowledge_wide_credential":
+        return value is not None
+    return value not in (None, [], False)
+
+
 def _card_asked(args: argparse.Namespace) -> bool:
-    """Whether the run sets a card option; `--description ''` counts."""
-    return any(getattr(args, dest) not in (None, [], False) for dest in _CARD_OPTIONS)
+    """Whether the run sets a card option."""
+    return any(_card_given(args, dest) for dest in _CARD_OPTIONS)
 
 
 def _pairs(values: list[str], flag: str) -> list[tuple[str, str]] | None:
@@ -3640,7 +3808,7 @@ def _card_body(
         body["archived_on"] = args.archived_on
     if args.preferred is not None:
         body["preferred_sources"] = list(dict.fromkeys(p for p in args.preferred if p))
-    return body
+    return body | _mail_body(args)
 
 
 def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
@@ -3649,8 +3817,8 @@ def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
     which the not-applied line names."""
     card = out.get("card")
     if not isinstance(card, dict):
-        return []
-    lines = [
+        return _mailbox_lines(out)
+    lines = _mailbox_lines(out) + [
         f"advice: {f.get('field')}: {f.get('rule')}"
         if f.get("action") == "advise"
         else f"hidden: {f.get('field')}: {f.get('rule')} {f.get('detail')}"
@@ -3671,6 +3839,8 @@ def _card_lines(body: Mapping[str, Any], out: Mapping[str, Any]) -> list[str]:
 def _card_refusal(args: argparse.Namespace, line: str, detail: dict[str, Any]) -> list[str]:
     """A refused card: the message, then each refusing finding."""
     found = detail.get("findings") or []
+    if not found:
+        return _mailbox_refusal(line, detail)
     return [line, *(f"{f.get('field')}: {f.get('rule')} {f.get('detail')}" for f in found)]
 
 
@@ -3686,6 +3856,8 @@ def _card_update(args: argparse.Namespace) -> int:
     if texts is None or tagged is None or examples is None:
         return 2
     body = _card_body(args, texts, tagged, examples)
+    if (refused := _person_refusal(args, "loom knowledge source update", body)) is not None:
+        return refused
     if args.add_tag or args.remove_tag:
         stored = _stored_card(args)
         if stored is None:
@@ -4059,7 +4231,7 @@ def _other_changes(args: argparse.Namespace) -> list[str]:
     """The update flags given that change a source's settings, card or pause: none goes
     with a profile change or a cancel or resume of its backfill."""
     other = [d for d in _UPDATE_CHANGES if getattr(args, d) not in (None, [])]
-    other += [d for d in _CARD_OPTIONS if getattr(args, d) not in (None, [], False)]
+    other += [d for d in _CARD_OPTIONS if _card_given(args, d)]
     if args.paused is not None:
         other.append("pause" if args.paused else "resume")
     return other

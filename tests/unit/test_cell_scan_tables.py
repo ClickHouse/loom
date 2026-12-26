@@ -244,6 +244,9 @@ _DATA_TABLES = frozenset(
         "loom.org_identity_people",
         "loom.org_model_calls",
         "loom.org_retention",
+        # An org's rows come from a provisioning write its own token made, or from its user
+        # erasure; org '' holds the cell's own users' addresses, which no scan places.
+        "loom.person_address_history",
         "loom.person_aliases",
         "loom.policy_decisions",
         "loom.principal_groups",
