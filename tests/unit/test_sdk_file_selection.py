@@ -294,6 +294,9 @@ async def test_bare_function_name_keeps_each_matching_owner(weak: bool) -> None:
     [
         ("where does ItemBuffer fill", "class_skeleton", ("src/io.py",)),
         ("explain Buffer", "class_skeleton", ()),
+        ("where does πItemBuffer fill", "class_skeleton", ()),
+        ("where does a\u0301ItemBuffer fill", "class_skeleton", ()),
+        ("where does 9ItemBuffer fill", "class_skeleton", ()),
         ("how does ItemBuffer call open_file", "class_skeleton", ()),
         ("where does ItemBuffer fill", "other", ()),
     ],
@@ -306,6 +309,15 @@ async def test_one_named_declaration_in_a_single_preview(
     result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
     assert result.shortlist == expected
     assert result.path is None and result.preview is preview
+
+
+async def test_a_named_declaration_preserves_unicode_components() -> None:
+    preview = _preview(("src/io.py", "src.io::πBuffer"))
+    preview["results"][0]["kind"] = "class"
+    result = await CodeClient(_agent(preview)).file_selection(
+        "explain `io::πBuffer`.", namespace="code-lib"
+    )
+    assert result.shortlist == ("src/io.py",)
 
 
 @pytest.mark.parametrize("other", ["pkg.api::Put", "pkg.api::put_more", "pkg.api::put::x"])

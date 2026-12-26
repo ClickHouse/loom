@@ -208,6 +208,23 @@ def _preview_files(rows: list[Any], namespace: str, commit: str) -> dict[str, st
     return candidates
 
 
+def _anchors(query: str) -> set[str]:
+    # Check identifier continuations too. Splitting at a combining mark can
+    # turn the suffix of an unrelated name into a requested declaration.
+    text = "".join(c if c in ".:" or ("a" + c).isidentifier() else " " for c in query)
+    names = (word.strip(".:").replace("::", ".") for word in text.split())
+    return {
+        name
+        for name in names
+        if all(part.isidentifier() for part in name.split("."))
+        and (
+            "_" in name
+            or "." in name
+            or (not name.isupper() and any(c.isupper() for c in name[1:]))
+        )
+    }
+
+
 def _declarations(
     query: str, anchors: set[str], rows: list[Any], files: dict[str, str]
 ) -> tuple[str, ...]:
@@ -249,15 +266,7 @@ def shortlist(query: str, namespace: str, preview: Mapping[str, Any]) -> tuple[s
     files = _preview_files(rows, namespace, commit)
     if not files:
         return ()
-    names = re.findall(r"[a-zA-Z_]\w*(?:(?:\.|::)[a-zA-Z_]\w*)*", query)
-    anchors = {
-        name.replace("::", ".")
-        for name in names
-        if "_" in name
-        or "." in name
-        or "::" in name
-        or (not name.isupper() and any(c.isupper() for c in name[1:]))
-    }
+    anchors = _anchors(query)
     chosen = _declarations(query, anchors, rows, files)
     if not chosen:
         chosen = _named_files(anchors, files) if anchors else _file_match(query, files)
