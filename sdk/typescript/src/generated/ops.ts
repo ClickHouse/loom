@@ -13926,11 +13926,11 @@ export interface KnowledgeSourceImportArchiveInput {
   since?: string | null;
   /** Import messages (of a thread, its root) before this time; default the source's read floor. */
   until?: string | null;
-  /** Record a previewing job for the export; its counts, preview_sha256 and expiry appear once a sync turn has read the export. Writes no document. */
+  /** With upload_ids, record a previewing job for the export, whose counts, preview_sha256 and expiry appear once a sync turn has read it; with undo_job, count the d */
   dry_run?: boolean;
-  /** The source's name, to start the import of its previewed job; sent with preview_sha256 and nothing else. */
+  /** The source's name: with preview_sha256 alone, starts the import of its previewed job; with undo_job and preview_sha256, starts that job's undo. */
   confirm?: string;
-  /** The preview_sha256 of the source's unexpired previewed job, which the confirm starts. */
+  /** Sent with confirm: the preview_sha256 of the source's unexpired previewed job, which the confirm starts, or with undo_job the one the undo's dry run answered. */
   preview_sha256?: string;
   /** The id of the source's job to stop; what it wrote stays. Nothing else may be sent with it. */
   cancel_job?: string;

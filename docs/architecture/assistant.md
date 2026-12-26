@@ -1896,6 +1896,42 @@ answer whose audience is that user. A namespace erasure deletes every answer ask
 namespace or reading it, with its labels, so no row keeps an erased namespace's name or
 item keys. MCP does not serve the operation: an agent's label would read as a person's.
 
+## Quality trail
+
+Every answer whose checks ran, a mirrored one aside, puts five figures on its
+`assistant.ask` ledger row, on the op and on the chat route alike, however the request
+then ends (a client that leaves after the checks, for one):
+
+| Arg                  | What it holds                                                                                                                                                                                |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `out_support`        | the answer's [support](#support): `supported`, `unsupported`, `unchecked` or `none`                                                                                                          |
+| `out_abstain`        | `true` when the answer holds the abstention sentence                                                                                                                                         |
+| `out_check_failed`   | `true` when a citation failed its check or the answer names an operation or setting the build neither serves nor documents                                                                   |
+| `out_words`          | the words of its prose, fenced code and citations left out; words joined by an apostrophe or a hyphen count once                                                                             |
+| `out_long_sentences` | its sentences of more than 30 words, a fixed bar and not a setting; a sentence ends at `.`, `!` or `?` before a space and at a line break, so a heading, a table row or a list item ends one |
+
+An answer that ends before its checks run (a provider error, the deadline, the output
+bound) has no trail and is not counted. A mirrored answer has none either: its checks run
+as private work, which puts nothing on the row's bag and records no metric. The figures
+are counts and closed words, never text. `loom.answer.support` counts the same answers by
+`grade`, `check_failed` and `abstain`, with no namespace or org attribute.
+`loom.answer.feedback` counts the labels written, by `label` and `labeler_kind`.
+`loom.config.changed_at_seconds` is the later of this build's first start among the live
+processes and the newest live-settings override; a process with no live read of the
+heartbeat rows, such as the workers child, reports nothing, so its own start is never read
+as a change. A restart that removes the build's oldest live process while every other
+process of the build started within the day does read as one: a node drain, the oldest
+replica's eviction while the others are new, or any restart of a single replica.
+`LoomAnswerQualityShift` fires when, within a day of that change, the 24-hour
+share of answers that are unsupported or have a citation or name that failed its check
+rises above the chart's `answerTrailShiftRatio` (1.5) times its share over the 7 days
+before. The 24 hours hold the hours before the change, so a doubling fires about 12.5
+hours after it ([runbook](../operations/alerts.md#loomanswerqualityshift)).
+
+During a rolling upgrade a build that writes no trail leaves its rows without the five
+args, which a reader takes as unknown, and exports neither counter nor gauge: the share
+covers the processes that write the trail, and the change is their first start.
+
 ## Stored data and erasure
 
 Live answer state consists of request-owned tasks, bounded messages and receipts. It
