@@ -22534,8 +22534,8 @@ in ClickHouse as before.
      inserted without naming the new column, before or after it, reads the words the split
      gives, and the mixed-version gate does not check this rule.
 
-925. **A document index is placed in one of four graph tables within a part budget**
-     (`460_chunk_vector_tables.sql`: `loom.chunk_vectors_2`, `_3` and `_4`, each with the
+926. **A document index is placed in one of four graph tables within a part budget**
+     (`461_chunk_vector_tables.sql`: `loom.chunk_vectors_2`, `_3` and `_4`, each with the
      columns, keys and index of `loom.chunk_vectors`; `IndexSpec.tables_migration`; the
      `graph/documents` slot of `chunk_vector_state`; the live settings
      `vector_index_tables_per_class` and `vector_index_parts_per_org_max`): N places a
@@ -22544,7 +22544,7 @@ in ClickHouse as before.
      namespace's `graph/documents` slot, and its writers, build, searches, retention pass,
      index sweep and erasure use that table. N-1 knows `loom.chunk_vectors` alone: it
      neither writes, reads, expires nor erases a row of the other tables, and ignores the
-     slot. So while `loom.instances` holds a live process below migration 460, N places
+     slot. So while `loom.instances` holds a live process below migration 461, N places
      every first build in the first table with no part count read and writes no slot
      row, and every index is where N-1 reads it; once none is live, N places new indexes
      in the others, and an index already placed, with or without a slot row, keeps its
