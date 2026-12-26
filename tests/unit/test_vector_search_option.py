@@ -60,6 +60,7 @@ from server.knowledge.domain import vector_method_reference as reference
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import MEMORY_INDEX
+from server.observability import degradations
 from server.settings import VECTOR_BUDGET_SETTING, VECTOR_ORG_SHARE_SETTING, settings
 from tests.unit.vector_search_world import GIB, MIB, MODEL, NS, ORG, WIDTH, Embedder, World, install
 
@@ -1626,6 +1627,28 @@ async def test_a_replica_that_has_not_loaded_the_graphs_holds_the_scope_warming(
     )
     assert scope.detail == rules.detail(rules.REASON_WARMING, serving="codes_first")
     assert [(r.replica, r.warm) for r in scope.replicas] == expected
+
+
+@pytest.mark.parametrize(
+    ("reps", "noted"),
+    [
+        (None, ["knowledge: vector_replicas_unread"]),
+        ((warm.ReplicaStart("ch-a", 1.0), warm.ReplicaStart("ch-b", 1.0)), []),
+    ],
+)
+async def test_an_unread_replica_list_is_named_in_degraded(
+    world: World, monkeypatch: pytest.MonkeyPatch, reps: Any, noted: list[str]
+) -> None:
+    """Fails when the status lists the recorded replicas, none warm, for a replica list it
+    could not read without saying so in `degraded`, or notes a list it read."""
+    _two_replicas(monkeypatch, reps)
+    world.indexed(vi.READY, **_WARM_ON_TWO)
+    degradations.begin()
+
+    scope = _scope(await _status())
+
+    assert [r.replica for r in scope.replicas] == ["1", "2"]
+    assert degradations.current() == noted
 
 
 async def test_a_rebuild_whose_old_graph_a_replica_has_not_loaded_keeps_its_phase(
