@@ -18,8 +18,10 @@ person erasure's step that erases them or why none does.
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import json
 import logging
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -1220,6 +1222,119 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.label_item_sets", None, "label_state.delete", None, ns_pred=MIRROR_NS_EQ),
 )
 
+
+# -- content shards -----------------------------------------------------------------------
+
+# The tables of a content shard's database (schemas/content_migrations/), named
+# `content.<table>`. Filled only under the Postgres authority, keyed by the directory's
+# numeric ids, and counted on the namespace's shards by the content erasure steps, never by
+# this module's cell census (docs/architecture/content-shards.md). A namespace's rows
+# leave with its shards' drop of the namespace (`content.drop`); a user's versions are
+# deleted by key by the masking pass (`content.mask`). A row derived from a document
+# (postings, vectors, vector codes) carries no identity: a user's are those of the user's
+# heads, read within the org's range of them, since tenants share a shard. Term counts,
+# centres and access bitmaps hold no document, so no user count finds one in them.
+CONTENT_NS = "ns_id = {ns_id:UInt64}"
+CONTENT_DROP = "content.drop"
+CONTENT_MASK = "content.mask"
+_OF_USER_HEADS = (
+    "(org_id, ns_id, doc_key, content_version) IN (SELECT org_id, ns_id, doc_key, "
+    f"content_version FROM heads WHERE org_id = {{org_id:UInt64}} AND {UID})"
+)
+# The cell's per-document tables whose rows of a content document live on its shard. Each
+# keeps the cell table's user and speaker predicates, over the same columns, and scopes the
+# namespace by id.
+CONTENT_MOVED = (
+    "datasets",
+    "dataset_rows",
+    "discussion_turns",
+    "document_parses",
+    "document_anchors",
+    "document_facets",
+    "document_facet_items",
+    "document_links",
+    "document_link_targets",
+    "document_marks",
+    "document_mark_events",
+    "document_open_marks",
+    "item_derivations",
+    "knowledge_held_items",
+    "item_links",
+    "item_link_ends",
+    "address_aliases",
+    "address_alias_owners",
+    "link_audit_labels",
+)
+
+
+def _content_row(table: str, user_pred: str | None, speaker_step: str = "") -> Substrate:
+    return Substrate(
+        f"content.{table}",
+        user_pred,
+        CONTENT_DROP,
+        CONTENT_MASK if user_pred else None,
+        ns_pred=CONTENT_NS,
+        sequential=True,
+        speaker_step=speaker_step,
+        pg_only=True,
+    )
+
+
+def _moved_row(cell: Substrate) -> Substrate:
+    ns_pred = re.sub(r"\bnamespace = \{ns:String\}", CONTENT_NS, cell.ns_pred or CONTENT_NS)
+    row = _content_row(cell.table.removeprefix("loom."), cell.user_pred, cell.speaker_step)
+    return dataclasses.replace(row, ns_pred=ns_pred)
+
+
+CONTENT_SHARD_SUBSTRATES: tuple[Substrate, ...] = (
+    _content_row("heads", f"({UID} OR {DOCUMENT_PERSON})", speaker_step="speaker.rewrite"),
+    _content_row("segments", UID),
+    # Sealed originals, whose rows every upload of the same bytes shares, so no user
+    # predicate: the uploader is in the cell's upload records, as for `loom.document_blobs`.
+    _content_row("document_blobs", None),
+    *(_content_row(t, _OF_USER_HEADS) for t in ("postings", "vectors", "vector_codes")),
+    *(_content_row(t, None) for t in ("term_df", "vector_centres", "access_principal_groups")),
+    *(_content_row(t, None) for t in ("access_groups", "access_members")),
+    *(_content_row(t, UID) for t in ("sync_entries", "embed_queue", "held_keys")),
+    *(
+        _content_row(t, None)
+        for t in (
+            "placement",
+            "metering",
+            "writer_epochs",
+            "pass_marks",
+            "hold_waits",
+            "pass_sets",
+        )
+    ),
+    *(_moved_row(s) for s in _CENSUS if s.table.removeprefix("loom.") in CONTENT_MOVED),
+)
+
+# The content tables that hold text's derivatives with no person column: a version's rows
+# go with its heads, and the compaction pass recomputes centres without an erased one.
+CONTENT_DERIVED: dict[str, str] = dict.fromkeys(
+    ("content.vectors", "content.vector_codes", "content.vector_centres"),
+    "derived from a document's text: vectors, their sign codes and the lists' centres, "
+    "with no person or identity column",
+)
+# The content tables that hold no memory content: ids, states, marks and counts.
+CONTENT_NO_MEMORY_CONTENT: dict[str, str] = {
+    "content.placement": (
+        "a namespace's ids, generation, state and cell, and its org and namespace names"
+    ),
+    "content.metering": "hourly counts per namespace and metric; no document or person",
+    "content.writer_epochs": "a writer bucket's epochs per namespace; ids and times only",
+    "content.pass_marks": "the passes' watermarks and marks per namespace; no document",
+    "content.embed_queue": (
+        "the chunk versions waiting for a vector, by key and model; the chunk's text is in "
+        "its segment"
+    ),
+    "content.hold_waits": (
+        "the documents a step skipped under a legal hold, by hold, erasure and key; ids only"
+    ),
+    "content.pass_sets": "the keys a pass run's deletes name, by run; ids only",
+}
+
 # Steps that mutate a table the census does not count, with the reason. The
 # registry test holds each saga's step list to `_CENSUS` owners ∪ these, so a
 # step cannot appear without saying whether the census sees its table.
@@ -1809,6 +1924,14 @@ _REQUESTER = (
     "none: who asked for a removal or a change, an address or a Loom principal: the "
     "record of the request, which a user erasure blanks (`source_rules.blank_requester`)"
 )
+_GROUP_MEMBERS = (
+    "none: an upstream group's members, the access evidence each sync reads again; a "
+    "person erasure removes a person's words, not their access"
+)
+_MARK_AUTHOR = (
+    "none: the marked code's last commit author as the repository records it; the "
+    "namespace's erasure deletes the mark"
+)
 # A table that can hold a person's identifiers (an address, an upstream account id, a member
 # list, an upstream author, login or speaker, a requester, an addressee) names the person
 # erasure's step that erases them, which is its census row's `speaker_step`, or
@@ -1824,8 +1947,7 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.discussion_turns": "speaker.rewrite",
     **dict.fromkeys(
         ("loom.document_marks", "loom.document_open_marks"),
-        "none: the marked code's last commit author as the repository records it; the "
-        "namespace's erasure deletes the mark",
+        _MARK_AUTHOR,
     ),
     # A person kind's records hold its person keys, and its contact match keys are
     # `<name>:<person key>`; a pair row holds the person keys of the records it names.
@@ -1837,10 +1959,7 @@ PERSON_ID_TABLES: Mapping[str, str] = {
         "pins the person hashes of the user's verified emails in its detail, which the "
         "Postgres ledger keeps in `person_hashes`"
     ),
-    "loom.knowledge_group_members": (
-        "none: an upstream group's members, the access evidence each sync reads again; a "
-        "person erasure removes a person's words, not their access"
-    ),
+    "loom.knowledge_group_members": _GROUP_MEMBERS,
     "loom.knowledge_source_changes": _REQUESTER,
     "loom.knowledge_source_rules": _REQUESTER,
     "loom.live_sources": "none: a live source's service login, configuration an admin entered",
@@ -1870,6 +1989,15 @@ PERSON_ID_TABLES: Mapping[str, str] = {
     "loom.sso_links": _PRINCIPALS,
     # A question's addressee, a Loom principal, whose question a user erasure deletes.
     "loom.tasks": _PRINCIPALS,
+    # A content shard's heads name people in their person columns, and its discussion
+    # turns by keyed HMAC in `speaker_keys`; its access tables name principals.
+    "content.heads": "speaker.rewrite",
+    "content.discussion_turns": "speaker.rewrite",
+    **dict.fromkeys(
+        ("content.access_groups", "content.access_members", "content.access_principal_groups"),
+        _GROUP_MEMBERS,
+    ),
+    **dict.fromkeys(("content.document_marks", "content.document_open_marks"), _MARK_AUTHOR),
 }
 
 
@@ -1889,8 +2017,9 @@ TRANSIENT_TABLES: dict[str, str] = {
 
 def content_tables() -> frozenset[str]:
     """Every table that can hold memory content: the census substrates, the tables only a
-    saga step reaches, the canonical owners and, as `pg:<table>`, the Postgres census. A
-    path of `governance_journal.REMOVAL_PATHS` covers each delete from them
+    saga step reaches, the canonical owners, as `pg:<table>`, the Postgres census and, as
+    `content.<table>`, the content shards' tables that hold content. A path of
+    `governance_journal.REMOVAL_PATHS` covers each delete from them
     (`tests/unit/test_governance_removal_paths.py`)."""
     return frozenset(
         {
@@ -1898,6 +2027,11 @@ def content_tables() -> frozenset[str]:
             *(t for tables in STEP_ONLY_TABLES.values() for t in tables),
             *CANONICAL_OWNER_TABLES,
             *PG_CENSUS,
+            *(
+                s.table
+                for s in CONTENT_SHARD_SUBSTRATES
+                if s.table not in CONTENT_NO_MEMORY_CONTENT
+            ),
         }
     )
 

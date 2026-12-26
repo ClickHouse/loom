@@ -464,26 +464,30 @@ def test_an_owned_mechanism_passes_only_on_its_owners_case(
         _plant_module(tree, "LEASE_KINDS = ()\n")
         _plant_worker(tree, name)
     covers = {"tables": (name,)} if kind == "table" else {f"{kind}s": (name,)}
+    # The census without the row that stands for the mechanism until its owner's case lands.
+    bare = tuple(
+        m for m in census.MECHANISMS if name not in (*m.shard_tables, *m.leases, *m.workers)
+    )
     what = f"{kind} {name}"
-    assert census.check(tree, registered=()) == [f"{what} has no fault case or census row"]
+    assert census.check(tree, bare, registered=()) == [f"{what} has no fault case or census row"]
     reason = _row("planted", **{f"{'shard_table' if kind == 'table' else kind}s": (name,)})
     rows = (replace(reason, reason="planted"),)
-    assert census.check(tree, census.MECHANISMS + rows, registered=()) == [
+    assert census.check(tree, bare + rows, registered=()) == [
         f"{what}: row planted must name {owner}, which owns it"
     ]
     other = "content-writers" if owner != "content-writers" else "access-groups"
     stray = _case("writer-takeover-mid-batch", other, **covers)
-    assert census.check(tree, registered=(stray,)) == [
+    assert census.check(tree, bare, registered=(stray,)) == [
         f"{what}: {owner} owns it and has no case or row for it"
     ]
     owners = _case(case, owner, **covers)
-    assert census.check(tree, registered=(owners,)) == []
+    assert census.check(tree, bare, registered=(owners,)) == []
     # Another owner's case may list it too, beside its owner's case or row.
-    assert census.check(tree, registered=(owners, stray)) == []
+    assert census.check(tree, bare, registered=(owners, stray)) == []
     owed = replace(reason, owner=owner)
-    assert census.check(tree, census.MECHANISMS + (owed,), registered=(stray,)) == []
+    assert census.check(tree, bare + (owed,), registered=(stray,)) == []
     # Its owner's case replaces the row, whatever it names.
-    assert census.check(tree, census.MECHANISMS + rows, registered=(owners,)) == [
+    assert census.check(tree, bare + rows, registered=(owners,)) == [
         f"{what}: covered by a case, so row planted goes"
     ]
 
@@ -503,12 +507,12 @@ def test_two_owners_cases_may_fault_the_writer_lease() -> None:
 def test_a_table_named_only_by_its_owners_row_passes_until_a_case_replaces_it(
     tree: Path,
 ) -> None:
-    _plant_table(tree, "heads")
-    owed = (_row("shard table heads", shard_tables=("heads",), owner="content-writers"),)
+    _plant_table(tree, "drafts")
+    owed = (_row("shard table drafts", shard_tables=("drafts",), owner="content-writers"),)
     assert census.check(tree, census.MECHANISMS + owed, registered=()) == []
-    covering = _case("crash-before-sync-entries", "content-writers", tables=("heads",))
+    covering = _case("crash-before-sync-entries", "content-writers", tables=("drafts",))
     assert census.check(tree, census.MECHANISMS + owed, registered=(covering,)) == [
-        "table heads: covered by a case, so row shard table heads goes"
+        "table drafts: covered by a case, so row shard table drafts goes"
     ]
     assert census.check(tree, registered=(covering,)) == []
 
@@ -516,14 +520,14 @@ def test_a_table_named_only_by_its_owners_row_passes_until_a_case_replaces_it(
 def test_a_case_of_another_owner_does_not_replace_an_owner_row(tree: Path) -> None:
     """Whichever change lands first lists every table its case exercises; the rows of the
     tables' owners stay until the owners' cases land."""
-    _plant_table(tree, "heads")
+    _plant_table(tree, "drafts")
     _plant_migration(
         tree,
         "002_vector_codes.sql",
         "CREATE TABLE {database}.vector_codes (list UInt16) ENGINE = MergeTree ORDER BY list;\n",
     )
     owed = (
-        _row("shard table heads", shard_tables=("heads",), owner="content-writers"),
+        _row("shard table drafts", shard_tables=("drafts",), owner="content-writers"),
         _row(
             "shard table vector_codes",
             shard_tables=("vector_codes",),
@@ -533,12 +537,12 @@ def test_a_case_of_another_owner_does_not_replace_an_owner_row(tree: Path) -> No
     stray = _case(
         "restored-vectors-of-erased-document",
         "content-backup-restore",
-        tables=("vector_codes", "heads"),
+        tables=("vector_codes", "drafts"),
     )
     assert census.check(tree, census.MECHANISMS + owed, registered=(stray,)) == []
-    writers = _case("crash-before-sync-entries", "content-writers", tables=("heads",))
+    writers = _case("crash-before-sync-entries", "content-writers", tables=("drafts",))
     assert census.check(tree, census.MECHANISMS + owed, registered=(stray, writers)) == [
-        "table heads: covered by a case, so row shard table heads goes"
+        "table drafts: covered by a case, so row shard table drafts goes"
     ]
 
 

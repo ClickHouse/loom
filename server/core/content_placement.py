@@ -8,9 +8,9 @@ row: a namespace that moved (`draining`, `dropped`, or a newer generation) answe
 retries once; a second `moved` refuses the read (503), never answering empty.
 
 Every statement here reads or writes the shard's database on its warehouse's inserting
-member (`content_directory.client`), with the condition cache off and under sequential
-consistency (`content_directory.statement_settings`): what it reads decides what a read may
-serve.
+member (`content_directory.client`) through its `ch.ContentShardClient`, which runs it
+with the condition cache off and under sequential consistency: what it reads decides what a
+read may serve.
 """
 
 from __future__ import annotations
@@ -21,13 +21,12 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any
 
-from server.core import content_directory
+from server.core import ch, content_directory
 from server.core.content_directory import (
     Entry,
     NamespaceNotPlaced,
     ShardRefused,
     client,
-    statement_settings,
 )
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
@@ -106,24 +105,21 @@ def placed_row(entry: Entry, state: str = "active", generation: int | None = Non
 # -- statements ---------------------------------------------------------------------------
 
 
-async def rows(c: Any, org_id: int, ns_ids: Sequence[int]) -> dict[int, Placed]:
+async def rows(c: ch.ContentShardClient, org_id: int, ns_ids: Sequence[int]) -> dict[int, Placed]:
     """The latest `placement` row of each of `ns_ids` of `org_id` the shard holds."""
-    found = await c.query_all(
-        _ROWS, {"org_id": org_id, "ns_ids": list(ns_ids)}, settings=statement_settings()
-    )
+    found = await c.query_all(_ROWS, {"org_id": org_id, "ns_ids": list(ns_ids)})
     return {p.ns_id: p for p in map(_placed, found)}
 
 
-async def insert(c: Any, placed: Iterable[Placed]) -> None:
-    await c.insert("placement", [p.as_row() for p in placed], settings=statement_settings())
+async def insert(c: ch.ContentShardClient, placed: Iterable[Placed]) -> None:
+    await c.insert("placement", [p.as_row() for p in placed])
 
 
-async def admits(c: Any, entry: Entry) -> bool:
+async def admits(c: ch.ContentShardClient, entry: Entry) -> bool:
     """Whether a writer holding `entry` may insert a head row: `ADMITS`, read alone."""
     found = await c.query_all(
         f"SELECT {ADMITS} AS ok",
         {"org_id": entry.org_id, "ns_id": entry.ns_id, "generation": entry.generation},
-        settings=statement_settings(),
     )
     return bool(found and int(found[0]["ok"]))
 

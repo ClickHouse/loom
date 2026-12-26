@@ -348,6 +348,7 @@ MECHANISMS: tuple[Mechanism, ...] = (
         code=(),
         tests=(),
         cases={},
+        shard_tables=("metering",),
         workers=("content_metering",),
         reason="it writes only usage counts, which it counts again each hour",
     ),
@@ -362,6 +363,73 @@ MECHANISMS: tuple[Mechanism, ...] = (
             "it deletes only versions past their retention that no hold keeps, so a purge"
             " killed midway leaves rows its next run deletes"
         ),
+    ),
+    # The content shard tables no case covers yet, each with the change whose cases will.
+    *(
+        Mechanism(
+            name=f"content shard tables of {owner}",
+            protects=protects,
+            code=(),
+            tests=(),
+            cases={},
+            shard_tables=tables,
+            owner=owner,
+        )
+        for owner, protects, tables in (
+            (
+                "content-writers",
+                "a document's head, segments, vectors, originals and per-document rows land once",
+                (
+                    "heads",
+                    "segments",
+                    "vectors",
+                    "document_blobs",
+                    "writer_epochs",
+                    "sync_entries",
+                    "datasets",
+                    "dataset_rows",
+                    "discussion_turns",
+                    "document_parses",
+                    "document_anchors",
+                    "document_facets",
+                    "document_facet_items",
+                    "document_links",
+                    "document_link_targets",
+                    "document_marks",
+                    "document_mark_events",
+                    "document_open_marks",
+                    "item_derivations",
+                    "knowledge_held_items",
+                    "item_links",
+                    "item_link_ends",
+                    "address_aliases",
+                    "address_alias_owners",
+                    "link_audit_labels",
+                ),
+            ),
+            (
+                "postings-per-namespace",
+                "a namespace's postings and term counts",
+                ("postings", "term_df"),
+            ),
+            ("access-groups", "who may read a document", ("access_groups", "access_members")),
+            (
+                "resident-vector-search",
+                "a search's candidates and what it withholds",
+                ("vector_codes", "vector_centres", "access_principal_groups"),
+            ),
+            ("ingest-pipeline-at-scale", "every chunk version gets its vector", ("embed_queue",)),
+            (
+                "legal-holds-on-content-shards",
+                "a held document outlives its erasure until the hold's release",
+                ("held_keys", "hold_waits"),
+            ),
+            (
+                "content-erasure-scopes",
+                "an erased version's rows leave every content table",
+                ("pass_marks", "pass_sets"),
+            ),
+        )
     ),
 )
 

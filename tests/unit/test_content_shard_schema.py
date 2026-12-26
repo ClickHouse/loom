@@ -1,0 +1,456 @@
+"""The content shards' schema (docs/architecture/content-shards.md), read from the text of
+`schemas/content_migrations/`: every table's key, identity, settings, partition and the
+columns its readers and passes rely on, the generated `schemas/content_schema.sql`, the
+registries that classify each table, and the runner's refusal and pool figure. CH-free."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+import pytest
+
+from scripts.codegen import content_schema
+from scripts.gates.testsupport.fault_gate import census as fault_census
+from server.core import governance_journal, label_scope
+from server.core.schema import content_migrate
+from server.erasure.store import census
+from tests.unit.schema_ddl import columns as cell_columns
+from tests.unit.schema_ddl import tables as cell_tables
+
+TABLES = content_schema.tables()
+DERIVED = {"postings", "term_df", "vectors", "vector_codes", "vector_centres"} | {
+    "access_principal_groups"
+}
+IDENTITY = ("org", "namespace", "agent", "user_id", "session_id")
+GiB = 1 << 30
+PARTITIONED = {"heads", "segments", "vectors", "vector_codes", "postings"} | {
+    "access_principal_groups",
+    "document_blobs",
+}
+# The tables whose key puts the write-ordered content version ahead of (org_id, ns_id).
+WRITE_ORDERED = {"segments", "vectors"}
+# The cell's per-document tables whose content documents' rows live on the shards.
+MOVED = set(census.CONTENT_MOVED)
+# The tables the cell keeps (drafts, ingestions, uploads, decisions, removal records, kept
+# items, the catalogue index).
+KEPT = {
+    "documents",
+    "chunks",
+    "document_drafts",
+    "knowledge_ingestions",
+    "knowledge_uploads",
+    "decision_sources",
+    "document_removals",
+    "knowledge_source_kept_items",
+    "knowledge_catalog_index",
+}
+SHARD_OWN = {
+    "placement",
+    "heads",
+    "segments",
+    "vectors",
+    "vector_codes",
+    "vector_centres",
+    "access_principal_groups",
+    "postings",
+    "term_df",
+    "access_groups",
+    "access_members",
+    "sync_entries",
+    "embed_queue",
+    "metering",
+    "writer_epochs",
+    "held_keys",
+    "document_blobs",
+    "pass_marks",
+    "hold_waits",
+    "pass_sets",
+}
+
+
+def _key(name: str) -> tuple[str, ...]:
+    return tuple(c.strip() for c in TABLES[name].clause("ORDER BY").strip("()").split(","))
+
+
+def _setting(name: str, key: str) -> str | None:
+    return TABLES[name].settings.get(key)
+
+
+def _sealed(column: str) -> bool:
+    return column == "enc" or column.endswith("_enc")
+
+
+def test_the_set_is_the_shard_tables_and_the_moved_tables() -> None:
+    assert set(TABLES) == SHARD_OWN | MOVED
+    assert not KEPT & set(TABLES)
+    # Each moved table is one of the cell's, and each kept one stays there.
+    assert MOVED | KEPT <= set(cell_tables())
+    assert fault_census.shard_tables(content_schema.ROOT) == set(TABLES)
+
+
+def test_every_key_leads_with_the_directory_ids() -> None:
+    for name in TABLES:
+        lead = _key(name)[1:3] if name in WRITE_ORDERED else _key(name)[:2]
+        assert lead == ("org_id", "ns_id"), name
+        assert TABLES[name].columns["org_id"] == "UInt64", name
+        assert TABLES[name].columns["ns_id"] == "UInt64", name
+
+
+def test_the_identity_tuple_is_on_every_row_but_the_derived_ones() -> None:
+    for name, table in TABLES.items():
+        held = [c for c in IDENTITY if c in table.columns]
+        assert held == ([] if name in DERIVED else list(IDENTITY)), name
+        if name not in DERIVED:
+            assert table.columns["user_id"] == "String DEFAULT '-'", name
+            assert table.columns["session_id"] == "String DEFAULT '-'", name
+
+
+def test_ins_time_is_on_every_row_but_postings_and_term_df() -> None:
+    for name, table in TABLES.items():
+        if name in {"postings", "term_df"}:
+            assert "ins_time" not in table.columns, name
+        elif name == "access_principal_groups":
+            # An AggregatingMergeTree keeps a column outside its key as an aggregate.
+            assert table.columns["ins_time"] == (
+                "SimpleAggregateFunction(max, DateTime64(3)) DEFAULT now64(3)"
+            )
+        else:
+            assert table.columns["ins_time"] == "DateTime64(3) DEFAULT now64(3)", name
+
+
+def test_every_table_keeps_its_index_and_merges_under_a_ceiling() -> None:
+    for name in TABLES:
+        assert _setting(name, "primary_key_lazy_load") == "0", name
+        # Marks load as reads need them, and members cache parts as reads fetch them.
+        assert _setting(name, "prewarm_mark_cache") is None, name
+        assert _setting(name, "cache_populated_by_fetch") is None, name
+        assert _setting(name, "non_replicated_deduplication_window") == "1000", name
+        ceiling = 8 * GiB if name == "heads" else 4 * GiB
+        assert _setting(name, "max_bytes_to_merge_at_max_space_in_pool") == str(ceiling), name
+        assert (
+            _setting(name, "number_of_free_entries_in_pool_to_lower_max_size_of_merge")
+            == "{free_entries_to_lower_merges}"
+        ), name
+
+
+def test_heads() -> None:
+    heads = TABLES["heads"]
+    assert heads.clause("ENGINE =") == "ReplacingMergeTree(head_version)"
+    assert _key("heads") == ("org_id", "ns_id", "doc_key", "content_version")
+    cols = heads.columns
+    for column in (
+        "content_version",
+        "head_version",
+        "state",
+        "actor",
+        "source_class",
+        "author_kind",
+        "source_id",
+        "access_group",
+        "key_no",
+        "wrapped_key",
+        "enc",
+        "title",
+        "tags",
+        "revision",
+        "content_sha256",
+        "erased_hashes",
+        "published_by",
+        "protected_by",
+        "writer_bucket",
+        "retention_days",
+    ):
+        assert column in cols, column
+    assert cols["doc_key"] == "FixedString(16)"
+    assert cols["content_version"] == cols["head_version"] == "UInt64"
+    assert cols["state"].startswith(
+        "Enum8('live' = 1, 'superseded' = 2, 'deleted' = 3, 'withdrawn' = 4, 'erased' = 5)"
+    )
+    assert cols["key_no"].startswith("UInt16")
+    assert cols["source_id"].startswith("UUID")
+    assert cols["hidden_checked"].startswith("UInt8")
+    assert cols["hidden_visible"].startswith("Array(UInt64)")
+    assert cols["hidden_reviewed"].startswith("Array(UInt64)")
+    assert "hidden_visible_by" in cols and "hidden_visible_at" in cols
+    assert "hidden" not in cols
+    assert set(label_scope.HEAD_COLUMNS) <= set(cols)
+    assert int(_setting("heads", "min_bytes_for_wide_part") or 0) > GiB  # compact parts
+    assert _setting("heads", "enable_block_number_column") == "1"
+    assert _setting("heads", "enable_block_offset_column") == "1"
+    assert _setting("heads", "index_granularity") == "256"
+    assert _setting("heads", "min_compress_block_size") == "4096"
+    assert _setting("heads", "max_compress_block_size") == "4096"
+    # Its merges write their parts through the inserting member's cache, six at the ceiling.
+    assert _setting("heads", "merge_max_bytes_to_prewarm_cache") == str(8 * GiB)
+    assert _setting("heads", "merge_total_max_bytes_to_prewarm_cache") == str(
+        content_migrate.MERGES_AT_CEILING * 8 * GiB
+    )
+    assert heads.indexes == {"ins_time_minmax": "ins_time TYPE minmax GRANULARITY 1"}
+
+
+def test_the_chunk_tables_carry_the_hidden_flags_and_codes_do_not() -> None:
+    for name in ("segments", "postings", "vectors"):
+        assert TABLES[name].columns["hidden"].startswith("UInt8"), name
+        assert TABLES[name].columns["hidden_passage"].startswith("UInt64"), name
+    assert TABLES["segments"].columns["hidden_reason"].startswith("LowCardinality(String)")
+    assert not {"hidden", "hidden_passage"} & set(TABLES["vector_codes"].columns)
+
+
+def test_segments_postings_and_vectors() -> None:
+    assert _key("segments") == ("content_version", "org_id", "ns_id", "doc_key", "chunk")
+    assert _setting("segments", "index_granularity") == "256"
+    assert TABLES["segments"].indexes == {}
+    assert _key("postings") == (
+        *("org_id", "ns_id", "term", "bucket"),
+        *("doc_key", "content_version", "chunk"),
+    )
+    # The version's access-group index, as a code row carries it.
+    assert TABLES["postings"].columns["group_index"] == "UInt32"
+    assert _setting("postings", "index_granularity") == "1024"
+    assert _setting("postings", "min_compress_block_size") == "4096"
+    assert _setting("postings", "max_compress_block_size") == "4096"
+    assert _key("vectors") == ("content_version", "org_id", "ns_id", "doc_key", "chunk", "model")
+    vectors = TABLES["vectors"]
+    assert _setting("vectors", "index_granularity") == "8"
+    assert int(_setting("vectors", "min_bytes_for_wide_part") or 0) > 4 * GiB
+    assert _setting("vectors", "enable_block_number_column") == "1"
+    assert _setting("vectors", "enable_block_offset_column") == "1"
+    assert _setting("vectors", "merge_max_bytes_to_prewarm_cache") == str(4 * GiB)
+    # Six merges at the ceiling: the runner's figure.
+    assert _setting("vectors", "merge_total_max_bytes_to_prewarm_cache") == str(
+        content_migrate.MERGES_AT_CEILING * 4 * GiB
+    )
+    assert vectors.columns["vector"] == "Array(Int8)"
+    assert vectors.columns["scale"] == "Float32"
+    assert vectors.columns["input_hmac"] == "FixedString(32)"
+    assert not [c for c in vectors.columns if _sealed(c)]
+
+
+def test_codes_centres_bitmaps_counts_and_access() -> None:
+    assert TABLES["vector_codes"].clause("ENGINE =") == "ReplacingMergeTree(ins_time)"
+    assert _key("vector_codes") == (
+        *("org_id", "ns_id", "model", "list"),
+        *("doc_key", "content_version", "chunk"),
+    )
+    assert "group_index" in TABLES["vector_codes"].columns
+    assert _key("vector_centres") == ("org_id", "ns_id", "model", "generation", "level", "list")
+    bitmaps = TABLES["access_principal_groups"]
+    assert bitmaps.clause("ENGINE =") == "AggregatingMergeTree"
+    assert _key("access_principal_groups") == ("org_id", "ns_id", "principal", "source")
+    assert bitmaps.columns["groups"] == "AggregateFunction(groupBitmap, UInt32)"
+    assert bitmaps.columns["row_count"] == "SimpleAggregateFunction(sum, UInt64)"
+    assert TABLES["term_df"].clause("ENGINE =") == "SummingMergeTree((chunks, postings))"
+    assert _key("term_df") == ("org_id", "ns_id", "term", "bucket")
+    assert _key("access_groups") == ("org_id", "ns_id", "access_group", "bucket")
+    assert "group_index" in TABLES["access_groups"].columns
+    assert _key("access_members") == ("org_id", "ns_id", "access_group", "principal")
+    assert "source_id" in TABLES["access_members"].columns
+    for name in ("vectors", "vector_codes", "vector_centres", "embed_queue"):
+        assert "model" in _key(name), name
+
+
+def test_document_blobs_hold_an_original_in_parts() -> None:
+    blobs = TABLES["document_blobs"]
+    assert blobs.clause("ENGINE =") == "ReplacingMergeTree(created_at)"
+    assert _key("document_blobs") == ("org_id", "ns_id", "sha256", "hold_no", "part")
+    assert _setting("document_blobs", "index_granularity") == "128"
+    assert blobs.columns["data"] == "String CODEC(ZSTD(3))"
+    assert blobs.columns["part"] == blobs.columns["hold_no"] == "UInt32"
+    # The cell's columns, with the namespace by id.
+    cell = cell_columns("document_blobs")
+    for column in ("sha256", "data", "size", "created_at"):
+        assert blobs.columns[column] == cell[column], column
+
+
+def test_a_documents_sync_entries_in_two_maps_are_two_rows() -> None:
+    # The cell's `loom.cursor_entries` keys an entry by its cursor and map: an entry is the
+    # hash of the document key alone, so a key without the map would fold one document's
+    # entries of two maps into one row.
+    assert _key("sync_entries") == (
+        *("org_id", "ns_id", "source_id"),
+        *("consumer", "scope", "map", "entry"),
+    )
+
+
+def test_the_pass_tables() -> None:
+    assert _key("pass_marks") == ("org_id", "ns_id", "pass")
+    assert "watermark" in TABLES["pass_marks"].columns
+    waits = TABLES["hold_waits"]
+    assert waits.clause("ENGINE =") == "ReplacingMergeTree(ins_time)"
+    assert _key("hold_waits") == ("org_id", "ns_id", "hold", "erasure", "doc_key")
+    assert waits.columns["done"].startswith("UInt8")
+    assert not waits.clause("TTL")
+    sets = TABLES["pass_sets"]
+    assert sets.clause("ENGINE =") == "MergeTree"
+    assert _key("pass_sets") == (
+        *("org_id", "ns_id", "run", "kind"),
+        *("doc_key", "content_version", "head_version"),
+    )
+    assert {"source_id", "entry"} <= set(sets.columns)
+    assert "list" not in sets.columns
+    assert sets.clause("PARTITION BY") == "run"
+    assert sets.clause("TTL") == "toDateTime(ins_time) + toIntervalDay(30)"
+    for name in ("hold_waits", "pass_sets"):
+        own = set(TABLES[name].columns) - set(IDENTITY) - {"ins_time"}
+        assert not [c for c in own if re.search(r"text|content$|_enc$|^enc$|by$|email", c)], name
+
+
+def test_partitions_projections_and_skip_indexes() -> None:
+    for name, table in TABLES.items():
+        partition = table.clause("PARTITION BY")
+        if name in PARTITIONED:
+            assert partition == "ns_id % 64", name
+        elif name == "pass_sets":
+            assert partition == "run"
+        else:
+            assert not partition, name
+        assert "ins_time" not in partition and "source_id" not in partition, name
+        assert not [line for line in table.clauses if "PROJECTION" in line.upper()], name
+        for index, expression in table.indexes.items():
+            used = set(re.findall(r"\w+", expression.split(" TYPE ")[0]))
+            assert not [c for c in used if _sealed(c)], (name, index)
+
+
+def test_discussion_turns_keep_speaker_keys_plain_and_seal_the_rest() -> None:
+    turns = TABLES["discussion_turns"]
+    assert turns.columns["speaker_keys"].startswith("Array(String)")
+    assert turns.indexes["speaker_keys_bloom"].startswith("speaker_keys TYPE bloom_filter")
+    # Keyed hashes already: a speaker preview finds the maps that name a person in SQL.
+    assert turns.columns["person_keys"].startswith("Array(String)")
+    assert turns.indexes["idx_person_keys"].startswith("person_keys TYPE bloom_filter")
+    for column in (
+        "topic",
+        "participants",
+        "participant_emails",
+        "recording_link",
+        "turn_speaker",
+        "turn_permalink",
+    ):
+        assert column not in turns.columns, column
+        assert f"{column}_enc" in turns.columns, column
+    for name in ("document_parses", "document_anchors"):
+        assert [c for c in TABLES[name].columns if _sealed(c)], name
+
+
+def test_content_schema_is_generated() -> None:
+    assert content_schema.TARGET.is_current(content_schema.render()), (
+        f"run {content_schema.COMMAND}"
+    )
+
+
+# -- registries -------------------------------------------------------------------------
+
+
+def _unregistered(names: set[str]) -> list[str]:
+    rows = {s.table for s in census.CONTENT_SHARD_SUBSTRATES}
+    return sorted(f"content.{n}" for n in names if f"content.{n}" not in rows)
+
+
+def test_every_table_is_in_the_erasure_census() -> None:
+    rows = {s.table: s for s in census.CONTENT_SHARD_SUBSTRATES}
+    assert _unregistered(set(TABLES)) == []
+    assert set(rows) == {f"content.{n}" for n in TABLES}
+    assert len(rows) == len(census.CONTENT_SHARD_SUBSTRATES)
+    for row in rows.values():
+        assert row.pg_only and row.ns_pred and "ns_id = {ns_id:UInt64}" in row.ns_pred
+        assert not row.session_step, row.table
+    for name in ("heads", "discussion_turns"):
+        assert rows[f"content.{name}"].speaker_step == "speaker.rewrite"
+        assert census.PERSON_ID_TABLES[f"content.{name}"] == "speaker.rewrite"
+    members = census.PERSON_ID_TABLES["loom.knowledge_group_members"]
+    for name in ("access_members", "access_principal_groups"):
+        assert census.PERSON_ID_TABLES[f"content.{name}"] == members
+    assert set(census.CONTENT_DERIVED) == {
+        "content.vectors",
+        "content.vector_codes",
+        "content.vector_centres",
+    }
+    assert {"content.hold_waits", "content.pass_sets"} <= set(census.CONTENT_NO_MEMORY_CONTENT)
+    # Sealed originals, classified as the cell's.
+    [cell_blobs] = [s for s in census._CENSUS if s.table == "loom.document_blobs"]
+    assert rows["content.document_blobs"].user_pred == cell_blobs.user_pred
+    assert rows["content.document_blobs"].speaker_step == cell_blobs.speaker_step
+    assert "content.document_blobs" in census.content_tables()
+    # A content table is a census row, and the cell's residue census never reads one.
+    assert not {s.table for s in census._CENSUS} & set(rows)
+
+
+def test_a_new_table_fails_until_classified() -> None:
+    assert _unregistered({*TABLES, "planted"}) == ["content.planted"]
+
+
+def test_the_label_and_governance_registries_name_every_content_table() -> None:
+    held = {
+        t for t in census.content_tables() if t.startswith("content.")
+    }  # the tables that hold content
+    assert held == {f"content.{n}" for n in TABLES} - set(census.CONTENT_NO_MEMORY_CONTENT)
+    assert governance_journal._CONTENT_SHARD == held
+    assert held <= governance_journal._DOCUMENTS
+    assert label_scope.CONTENT_HEAD_TABLES == {"content.heads"}
+    unlabelled = {t for t in label_scope.UNLABELLED_TABLES if t.startswith("content.")}
+    assert unlabelled == held - label_scope.CONTENT_HEAD_TABLES
+    assert not label_scope.CONTENT_HEAD_TABLES & set(label_scope.LABELLED_TABLES)
+
+
+# -- the runner -------------------------------------------------------------------------
+
+
+def _member(engine: str, replicas: int, pool: int, cloud: int = 0) -> dict[str, object]:
+    return {"cloud": cloud, "engine": engine, "replicas": replicas, "pool": pool}
+
+
+def test_the_pool_figure_is_the_members_entries_less_the_merges_at_the_ceiling() -> None:
+    assert content_migrate.free_entries(_member("Atomic", 0, 32)) == 26
+    assert content_migrate.free_entries(_member("Atomic", 0, 3)) == 0
+    statements = content_migrate.statements(
+        "CREATE TABLE t (a UInt8) ENGINE = MergeTree ORDER BY a SETTINGS "
+        "number_of_free_entries_in_pool_to_lower_max_size_of_merge = "
+        "{free_entries_to_lower_merges};\n",
+        26,
+    )
+    assert statements == [
+        "CREATE TABLE t (a UInt8) ENGINE = MergeTree ORDER BY a SETTINGS "
+        "number_of_free_entries_in_pool_to_lower_max_size_of_merge = 26"
+    ]
+
+
+class _Shard:
+    """A shard's tables by their figures ('' for none) and the statements sent to it."""
+
+    def __init__(self, figures: dict[str, str]) -> None:
+        self.figures = figures
+        self.sent: list[str] = []
+
+    async def query_all(self, sql: str, *args: object, **kwargs: object) -> list[dict[str, str]]:
+        return [{"name": n, "figure": f} for n, f in self.figures.items()]
+
+    async def execute(self, sql: str, *args: object, **kwargs: object) -> None:
+        self.sent.append(sql)
+
+
+async def test_every_run_sets_the_figure_again_where_it_differs() -> None:
+    # Made on a pool of 32, then on a member of 4: the figure follows the member.
+    shard: Any = _Shard({"heads": "26", "vectors": "26", "segments": "0", "_migrations": ""})
+    assert await content_migrate.set_figure(shard, 0) == ["heads", "vectors"]
+    figure = "number_of_free_entries_in_pool_to_lower_max_size_of_merge"
+    assert shard.sent == [
+        f"ALTER TABLE `heads` MODIFY SETTING {figure} = 0",
+        f"ALTER TABLE `vectors` MODIFY SETTING {figure} = 0",
+    ]
+    current: Any = _Shard({"heads": "0"})
+    assert await content_migrate.set_figure(current, 0) == []
+    assert current.sent == []
+
+
+def test_a_self_managed_replicated_database_is_refused() -> None:
+    with pytest.raises(content_migrate.ContentShardReplicated, match="2 replicas"):
+        content_migrate.refuse_replicated(_member("Replicated", 2, 16), "s")
+    # One replica, a database of another engine, and Cloud's services pass.
+    for member in (
+        _member("Replicated", 1, 16),
+        _member("Atomic", 0, 16),
+        _member("Shared", 3, 16),
+        _member("Replicated", 3, 16, cloud=1),
+    ):
+        content_migrate.refuse_replicated(member, "s")
