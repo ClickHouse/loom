@@ -4268,8 +4268,8 @@ An answer that goes beyond its asker, to a group, a person, everyone or the publ
 ([reading for an audience](sharing.md#reading-for-an-audience)), is read under a token
 bound to that audience, so each read serves only what the asker and the audience both
 read. The assistant also checks each tool result against its own label (`_meta.ifc`,
-[result labels](#result-labels)) before the model reads it, so an item a read served
-past that bound still never reaches the answer:
+[result labels](#result-labels)) before the model reads it, so a labelled item a read
+served past that bound still never reaches the answer:
 
 - **A result holding an item the audience may not read is withheld whole.** The model
   reads `{"withheld_for_audience": <n>}`, how many of its items the audience may not
@@ -4305,10 +4305,13 @@ past that bound still never reaches the answer:
 - **A content result must echo the audience.** Every op whose answer holds content
   echoes the audience it was read for. A result whose echo is not the answer's audience,
   as its token spells it, was not read for it and is withheld whole, every item it
-  serves counted, at least one. An item that a result echoing the audience serves with
-  no label, a live source's operation row or any item of a server that labels no result,
-  is read: the echo shows the read was served under the token's audience, which bounds
-  it.
+  serves counted, at least one.
+- **Four ops label their items.** `search.query`, `knowledge.search`, `memory.search`
+  and `knowledge.get` label each item they serve. An item served with no label is read
+  when its result echoes the audience: a live source's operation row in a search, and
+  every item of any other content op, such as a conversation, tracker or code read,
+  `memory.get` or `live.query`. The echo shows the read was served under the token's
+  audience, and that audience-bound token is the only bound on such an item.
 - **An answer to its asker alone checks nothing**, nor does one for the person the asker
   reads as.
 

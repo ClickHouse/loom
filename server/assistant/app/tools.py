@@ -239,8 +239,8 @@ class Refusal:
 
 # What a tool answers a request with: its structured result, or its refusal.
 Reply = dict[str, Any] | Refusal
-# A tool's reply with its result's label (`_meta.ifc`); None for a refusal or a result
-# that carries none, as from a server that labels no result.
+# A tool's reply with its result's label (`_meta.ifc`); None for a refusal or for a
+# result that serves no labelled item, as any result of an op that labels none.
 LabelledReply = tuple[Reply, dict[str, Any] | None]
 
 
@@ -1007,8 +1007,8 @@ def _unmarked(defs: dict[str, Any]) -> dict[str, Any]:
 
 
 def _result_label(result: Mapping[str, Any]) -> dict[str, Any] | None:
-    """A tool result's label, its `_meta.ifc`; None for a result that carries none, as
-    from a server that labels no result."""
+    """A tool result's label, its `_meta.ifc`; None for a result that serves no labelled
+    item, as any result of an op that labels none (`result_labels.op_meta`)."""
     meta = result.get("_meta")
     ifc = meta.get("ifc") if isinstance(meta, dict) else None
     return ifc if isinstance(ifc, dict) else None

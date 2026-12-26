@@ -143,15 +143,21 @@ def watch_refined_labelled() -> Iterator[set[str]]:
         _refined_labelled.reset(token)
 
 
+def note_refined_labelled(targets: Iterable[str]) -> None:
+    """Note `targets`, namespaces whose `labelled` label a read refined for its audience,
+    for the caller watching (`watch_refined_labelled`); nothing outside a watch."""
+    if (seen := _refined_labelled.get()) is not None:
+        seen.update(targets)
+
+
 def _noted(labels: dict[str, str], refined: dict[str, str]) -> dict[str, str]:
     """`refined`, the refinement of `labels`, once the target of each namespace it read
-    `labelled` as the audience is noted for the caller watching (`watch_refined_labelled`)."""
-    if (seen := _refined_labelled.get()) is not None:
-        seen.update(
-            naming.target_of(ns)
-            for ns, label in labels.items()
-            if label == LABELLED and refined[ns] != LABELLED
-        )
+    `labelled` as the audience is noted (`note_refined_labelled`)."""
+    note_refined_labelled(
+        naming.target_of(ns)
+        for ns, label in labels.items()
+        if label == LABELLED and refined[ns] != LABELLED
+    )
     return refined
 
 
@@ -258,6 +264,7 @@ __all__ = [
     "audience_labels",
     "audience_target",
     "look_up",
+    "note_refined_labelled",
     "refine",
     "row_label",
     "watch_refined_labelled",

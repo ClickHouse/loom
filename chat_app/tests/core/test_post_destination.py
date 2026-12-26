@@ -199,6 +199,25 @@ async def test_a_guest_who_joins_a_public_conversation_while_the_answer_is_writt
 
 
 @embedded
+async def test_a_conversation_shared_outside_the_org_while_the_answer_is_written_gets_none(
+    store: Store,
+    platform: MemoryPlatform,
+    make_runner: Callable[..., Runner],
+    monkeypatch: pytest.MonkeyPatch,
+    counted: Counter[str],
+) -> None:
+    """Admission now refuses the conversation, so no audience covers it."""
+    in_channel(platform, "public")
+    runner = make_runner()
+
+    async def shared() -> None:
+        platform.conversations["channel-1"] = ConversationInfo("public", external=True)
+
+    changed_while_answering(monkeypatch, runner, shared)
+    moved_to_the_asker(await mention(store, platform, runner), platform, counted)
+
+
+@embedded
 @pytest.mark.parametrize("failing", ["conversation", "members"])
 async def test_a_conversation_that_cannot_be_read_before_the_post_gets_no_answer(
     store: Store,

@@ -105,7 +105,7 @@ def check(
     destination: Destination,
     *,
     content_op: bool,
-    allowed: frozenset[str] = frozenset(),
+    allowed: AbstractSet[str] = frozenset(),
     labelled: AbstractSet[str] = frozenset(),
 ) -> SinkCheck:
     """What a tool result labelled `ifc` (None for no `_meta.ifc`) that echoed `echoed`
@@ -123,13 +123,12 @@ def check(
     labels = []
     for item in items:
         label = str(item.get("audience_label") or "")
-        if label == destination.target and labelled:
-            namespace = str(item.get("namespace") or "")
-            if not namespace or namespace in labelled:
-                label = LABELLED
+        namespace = str(item.get("namespace") or "")
+        if label == destination.target and labelled and (not namespace or namespace in labelled):
+            label = LABELLED
         admits = label_admits(label, destination)
         if admits is None:
-            admits = str(item.get("namespace") or "") in allowed
+            admits = namespace in allowed
         if not admits:
             labels.append(metric_label(label))
     return SinkCheck(len(labels), tuple(labels)) if labels else ADMITTED

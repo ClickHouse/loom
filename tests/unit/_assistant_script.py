@@ -34,7 +34,6 @@ from server.assistant.app import routes, runtime, tools
 from server.assistant.domain.answer_set import AnswerSet
 from server.auth import audience_label, reach
 from server.core.errors import LoomServerError
-from server.core.ifc import LABELLED
 from server.llm import agent as model
 from server.llm import agent_http
 from server.llm.billing import Usage
@@ -47,7 +46,7 @@ class Labelled:
     """A tool's structured `result` with the label the MCP transport sends beside it, its
     `_meta.ifc` (`server.core.ifc.result_label`). `refined`: the namespaces whose
     `labelled` label the read refined for the answer's audience, noted as such a read
-    notes them (`audience_label.watch_refined_labelled`)."""
+    notes them (`audience_label.note_refined_labelled`)."""
 
     result: dict[str, Any]
     ifc: dict[str, Any]
@@ -58,7 +57,7 @@ def unlabelled(
     request: Callable[..., Awaitable[tools.Reply]],
 ) -> Callable[..., Awaitable[tools.LabelledReply]]:
     """A stand-in for `tools.Tools._request` that answers what `request` replies with
-    no result label, as from a server that labels no result."""
+    no result label, as an op that labels no item answers."""
 
     async def answered(self: tools.Tools, *args: Any) -> tools.LabelledReply:
         return await request(self, *args), None
@@ -158,8 +157,7 @@ def _mcp(answer: ToolAnswer, reads: ReadAnswer | None = None) -> Starlette:
         if isinstance(got, Response):
             return got
         if isinstance(got, Labelled):
-            refined = dict.fromkeys(got.refined, LABELLED)
-            audience_label._noted(refined, dict.fromkeys(got.refined, "refined"))
+            audience_label.note_refined_labelled(got.refined)
             result = {"content": [], "structuredContent": got.result, "_meta": {"ifc": got.ifc}}
         else:
             result = {"content": [], "structuredContent": got}

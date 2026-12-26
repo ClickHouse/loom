@@ -4,11 +4,13 @@ the model reads how many of its items the destination may not read, the answer's
 counts them under `withheld.audience`, and a citation of a withheld item is not verified.
 An item the read refined from `labelled` for the destination is withheld as `labelled`. A
 content result that does not echo the destination is withheld too, and one that echoes it
-with no label, as a server that labels no result answers, is read. A person audience is
-checked as the answer's token spells it. An answer to its asker alone checks nothing."""
+with no label, as an op that labels no item answers, is read. A withheld result leaves the
+model nothing to read on and widens no later search. A person audience is checked as the
+answer's token spells it. An answer to its asker alone checks nothing."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -42,6 +44,7 @@ from tests.unit._assistant_script import (
     ToolAnswer,
     Turn,
     run_answer,
+    tool_call,
 )
 from tests.unit.test_assistant_citation_fields import CITED, HIT
 
@@ -254,6 +257,42 @@ def test_a_result_holding_an_item_the_group_may_not_read_never_reaches_the_model
     assert "error" not in events[-1]
 
 
+def test_a_withheld_result_leaves_nothing_to_read_on_and_widens_no_later_search(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The withheld search's page and next call are held for no later call, and a wider
+    search of the same query keeps every hit it finds: the model read none of the
+    withheld search's hits."""
+    hits = [{"source_uri": f"kb://acme/{i}.md", "chunk_idx": 0} for i in range(10)]
+
+    def labelled(label: str, served: list[dict[str, Any]]) -> dict[str, Any]:
+        return result_label([_item(label, ref=h["source_uri"]) for h in served], 0)
+
+    async def request(self: tools.Tools, _name: str, args: dict[str, Any]) -> tools.LabelledReply:
+        served = hits[: args.get("top_k", 5)]
+        result = {"results": served, "audience": GROUP}
+        if "top_k" in args:
+            return result, labelled(PUBLIC, served)
+        # The search at the default width serves personal items and names its next page.
+        then = {"next": {"tool": SEARCH, "arguments": {"query": "q", "page": "p-1"}}}
+        return {**result, "cut": then}, labelled(PERSONAL, served)
+
+    monkeypatch.setattr(tools.Tools, "_request", request)
+    native = tools.Tools(ORG, NAMESPACE, "t", "r", destination=reach.parse_audience(GROUP))
+
+    async def searched() -> tuple[tools.CallRecord, tools.CallRecord]:
+        first = await tool_call(native, SEARCH, {"query": "q"}, origin="model_tool")
+        wider = {"query": "q", "top_k": 10}
+        return first, await tool_call(native, SEARCH, wider, origin="model_tool")
+
+    first, wider = asyncio.run(searched())
+    assert first.receipt is not None and first.receipt.withheld == 5
+    assert first.result == tools.withheld_result(5)
+    assert (native.pages, native.handed) == ({}, set())
+    assert wider.receipt is not None and wider.receipt.withheld == 0
+    assert wider.result == {"results": hits, "audience": GROUP}
+
+
 def test_a_labelled_row_the_read_refined_for_the_group_never_reaches_the_model(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -334,8 +373,8 @@ def test_an_audience_reach_that_cannot_be_read_ends_the_answer(
 def test_a_result_with_no_label_is_read_only_when_it_echoes_the_group(
     monkeypatch: pytest.MonkeyPatch, echo: str, withheld: int
 ) -> None:
-    """A server that labels no result answers with the echo alone: its items were read
-    under the token's audience. A content result without the echo was not read for it."""
+    """An op that labels no item answers with the echo alone: its items were read under
+    the token's audience. A content result without the echo was not read for it."""
     answer, _, scripted, counted = _answer(monkeypatch, _search(None, echo=echo))
     assert all(r.withheld == withheld for r in _searches(answer))
     assert (HIT["content"] in _read(scripted)) is not withheld
