@@ -421,12 +421,13 @@ def _reads(staged: bool, days: int = 0) -> staging.BuildReads:
     return _WALK_READS.of(staged, days)
 
 
-# The namespaces that hold a row of the index table and no `method` row.
-ORPHANS = (
-    "SELECT org, namespace FROM "
+# The namespaces that hold a row of the index table, each with whether it holds a
+# `method` row.
+INDEXED_NAMED = (
+    "SELECT org, namespace, (org, namespace) IN (SELECT org, namespace FROM "
+    f"loom.memory_vector_state FINAL WHERE slot = '{METHOD}') AS named FROM "
     "(SELECT org, namespace FROM loom.memory_vectors GROUP BY org, namespace) "
-    "WHERE (org, namespace) NOT IN (SELECT org, namespace FROM loom.memory_vector_state FINAL "
-    f"WHERE slot = '{METHOD}') ORDER BY org, namespace"
+    "ORDER BY org, namespace"
 )
 
 
@@ -921,7 +922,8 @@ async def staging_exact_neighbours(
     return _distances(rows)
 
 
-async def orphans(*, ch: _CHClient | None = None) -> list[tuple[str, str]]:
-    """Every (org, namespace) that holds a row of the index table and no `method` row."""
-    rows = await (ch or _default_client()).query_all(ORPHANS)
-    return [(str(r["org"]), str(r["namespace"])) for r in rows]
+async def indexed(*, ch: _CHClient | None = None) -> dict[tuple[str, str], bool]:
+    """Every (org, namespace) that holds a row of the index table, in order, and whether
+    it holds a `method` row."""
+    rows = await (ch or _default_client()).query_all(INDEXED_NAMED)
+    return {(str(r["org"]), str(r["namespace"])): bool(r["named"]) for r in rows}

@@ -74,6 +74,9 @@ CLOSED = {
     # An answer's support grade and whether a citation or a name failed its check.
     "grade",
     "check_failed",
+    # An `after_write.schedule` step's name: a fixed one, or an op's name with a fixed
+    # suffix, such as `<op>.follow` or `<op>.drop-undeclared`.
+    "step",
 }
 JOB = 'job="__JOB__"'
 # The job `make check-alerts` renders (release loom in namespace loom), and another

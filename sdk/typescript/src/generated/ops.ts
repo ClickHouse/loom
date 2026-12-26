@@ -126,15 +126,15 @@ export interface AssistantCitation {
   reason?: string;
   ref?: string;
   anchor?: string;
-  /** The cited item's title. */
+  /** The cited item's title; for a decision, the title of the source its quote is from, which a `search.query` hit serves. */
   title?: string;
-  /** The item's https link at its source. */
+  /** The item's https link at its source; for a decision, its quote's link, at the quote's offset when the read places the quote on the recording it opens. */
   link?: string;
-  /** The date to show, ISO UTC: the modified date, else the created one. */
+  /** The date to show, ISO UTC: the modified date (for a decision, its said time), else the created one. */
   date?: string;
-  /** Which date `date` is: created, modified, or '' for none. */
+  /** Which date `date` is: created, modified (for a decision, its said time), or '' for none. */
   date_kind?: "created" | "modified" | "";
-  /** When the item last changed at its source, ISO UTC. */
+  /** When the item last changed at its source, ISO UTC; for a decision, its `decision.said_at`. */
   modified_at?: string;
   /** When the item was created at its source, ISO UTC. */
   created_at?: string;
@@ -176,6 +176,8 @@ export interface AssistantCitation {
   fetched_at?: string | null;
   /** For live: how many rows the call's reply carried. */
   row_count?: number | null;
+  /** For a citation of a decision, where it came from, its quote, who decided it and owns it, and the line to show; null for any other. */
+  decision?: CitationDecision | null;
 }
 
 export interface CitationDocSet {
@@ -216,6 +218,37 @@ export interface DocSetWindow {
   until?: string;
   /** The date compared: modified or created. */
   date?: "modified" | "created";
+}
+
+export interface CitationDecision {
+  /** Where the decision came from: meeting, chat, document or recorded. */
+  origin: "meeting" | "chat" | "document" | "recorded";
+  /** The title of the source the decision's quote is from, on one line. */
+  source_title?: string;
+  /** Who said the decision's quote, as the source labels them. */
+  speaker?: string;
+  /** When the quote was said, else when the decision was made, ISO UTC. */
+  said_at?: string;
+  /** Milliseconds into the recording where the quote starts; null for none. */
+  offset_ms?: number | null;
+  /** The recording file `offset_ms` counts from, 1-based, when there are several; 0 for one file or none, and for file 1 when only a search hit gives the quote. */
+  recording_file?: number;
+  /** Who made the decision, as its row names them. */
+  decision_maker?: string;
+  /** How the decision maker is known: stated, field, asserted, reviewed or self; field and asserted are leads no person confirmed. Null with no decision maker. */
+  decision_maker_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  /** Whether the decision maker resolved to a person the reader can read; the line quotes a name that did not. */
+  decision_maker_resolved?: boolean;
+  /** Who carries the decision out, as its row names them. */
+  owner?: string;
+  /** How the owner is known: stated, field, asserted or reviewed; field and asserted are leads no person confirmed. Null with no owner. */
+  owner_basis?: "stated" | "field" | "asserted" | "reviewed" | "self" | null;
+  /** Whether the owner resolved to a person the reader can read; the line quotes a name that did not. */
+  owner_resolved?: boolean;
+  /** The memory version the citation names, as a decimal string. */
+  version?: string;
+  /** The line every client shows; each name and title in it is folded to NFKC, without double quotes, semicolons or their look-alikes, and cut to 80 characters. */
+  line?: string;
 }
 
 export interface Coverage {
@@ -4304,6 +4337,8 @@ export interface CodeSymbolInput {
   /** Return raw bodies by default or prefix source lines with their numbers. */
   source_mode?: "inline" | "numbered";
   include_history?: boolean;
+  /** Include citations, type hierarchy, registrations and fan-in by default, keeping fan-in for filtering and sorting even when false. */
+  include_relationships?: boolean;
   include_examples?: boolean;
   /** Restrict usage examples to indexed tests. */
   test_examples_only?: boolean;
@@ -4770,6 +4805,7 @@ export interface CollectionEntry {
   archived_on?: string | null;
   preferred_namespaces?: string[];
   archived_down_rank_factor?: number | null;
+  decision_categories?: string[] | null;
   assistant_default_namespaces?: string[];
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
   attribution_opt_out?: OptOutEntryOut[] | null;
@@ -4831,6 +4867,8 @@ export interface CollectionSettingsSetInput {
   preferred_namespaces?: string[] | null;
   /** The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. */
   archived_down_rank_factor?: number | null;
+  /** The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps th */
+  decision_categories?: string[] | null;
   /** Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. */
   assistant_default_namespaces?: string[] | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
@@ -4909,6 +4947,8 @@ export interface CollectionSettingsSetOutput {
   preferred_namespaces?: string[];
   /** The stored down-rank factor; null uses the server's setting. */
   archived_down_rank_factor?: number | null;
+  /** The stored decision categories; [] mines into the defaults. */
+  decision_categories?: string[];
   /** The count of a change to the attribution opt-out list: the dry run's, with the `preview_sha256` that confirms it, or the confirmed change's. Null when the call  */
   attribution_preview?: AttributionPreview | null;
   /** Whether people's writes here are labelled from their runs' reads, as this call stores it (a dry run: would store it); null when the call did not name label_pers */
@@ -24195,6 +24235,102 @@ export interface MentorGuideOutput {
   text: string;
 }
 
+export interface TermRef {
+  kind: "entity_type" | "relation_verb" | "attribute";
+  name: string;
+}
+
+export interface ExpectRow {
+  kind: "entity_type" | "relation_verb" | "attribute";
+  name: string;
+  sha256: string;
+}
+
+export interface NamespaceApplyOntologyInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  document: string;
+  format?: "yaml" | "json";
+  base?: string | null;
+  mode?: "create_update" | "create_only";
+  prune?: boolean;
+  take_file?: TermRef[];
+  keep_loom?: TermRef[];
+  only?: TermRef[] | null;
+  retarget?: boolean;
+  source?: string | null;
+  commit?: string | null;
+  keep_source?: boolean;
+  on_refusal?: "stop" | "skip";
+  status?: "accepted" | "pending";
+  /** Optional: a plan's expect, to write what it previewed and refuse a term changed since (changed_since_preview); left out, the apply writes what it plans now. */
+  expect?: ExpectRow[] | null;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface PlanRow {
+  kind: string;
+  name: string;
+  action: "same" | "add" | "change" | "kept" | "conflict" | "retire" | "follow" | "hide" | "show" | "refused" | "untouched";
+  cause?: string;
+  by?: string;
+  at?: string | null;
+  fields?: PlanField[];
+  consequence?: string;
+  sha256: string;
+  refusal?: PlanRefusal | null;
+  layer_move?: "follow" | "copy" | "hide" | "show" | null;
+  inherited?: Record<string, unknown> | null;
+  type_delta?: number;
+}
+
+export interface PlanField {
+  field: string;
+  base?: unknown;
+  loom?: unknown;
+  file?: unknown;
+  result?: unknown;
+  conflict?: boolean;
+}
+
+export interface PlanRefusal {
+  reason: string;
+  field: string;
+  text: string;
+}
+
+export interface AppliedFile {
+  source: string;
+  commit: string;
+  at: string; // date-time
+  by: string;
+  terms_written: number;
+}
+
+export interface AppliedCounts {
+  written: number;
+  skipped?: TermRef[];
+  recorded?: boolean;
+}
+
+export interface NamespaceApplyOntologyOutput {
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  rows: PlanRow[];
+  totals: Record<string, number>;
+  plan_sha256: string;
+  expect: ExpectRow[];
+  scope_mismatch?: string | null;
+  last_applied?: AppliedFile | null;
+  first_types?: string | null;
+  types_accepted?: number;
+  offered_per_input?: number;
+  applied: AppliedCounts;
+}
+
 export interface NamespaceAuditInput {
   reply_chars?: number | null;
   reply_offset?: number | null;
@@ -24530,6 +24666,7 @@ export interface NamespaceGetOutput {
   archived_on?: string | null;
   preferred_namespaces?: string[] | null;
   archived_down_rank_factor?: number | null;
+  decision_categories?: string[] | null;
   assistant_default_namespaces?: string[] | null;
   assistant_max_namespaces?: number | null;
   /** The attribution opt-out list, oldest first; null unless the caller administers the namespace. */
@@ -24870,6 +25007,7 @@ export interface NamespaceListOntologyInput {
   origin?: "seed" | "namespace" | null;
   names?: string[];
   counts?: boolean;
+  files_source?: string | null;
   include_per_item?: boolean | "own" | null;
 }
 
@@ -24908,6 +25046,7 @@ export interface OntologyEntry {
   parent_type?: string;
   derived?: OntologyDerivedRule | null;
   sha256?: string;
+  source?: string;
   reserved?: boolean;
   shadowed?: boolean;
 }
@@ -24984,6 +25123,8 @@ export interface NamespaceListOntologyOutput {
   extraction?: ExtractionOffer | null;
   section_warnings?: TermWarning[];
   type_counts?: Record<string, number> | null;
+  files?: AppliedFile[];
+  files_truncated?: boolean;
 }
 
 export interface NamespaceMarkSeenInput {
@@ -25025,6 +25166,44 @@ export interface NamespaceOntologyVerbsOutput {
   truncated?: boolean;
   stored_forms?: Record<string, string>;
   skipped?: "not_memory" | null;
+}
+
+export interface NamespacePlanOntologyInput {
+  /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  document: string;
+  format?: "yaml" | "json";
+  base?: string | null;
+  mode?: "create_update" | "create_only";
+  prune?: boolean;
+  take_file?: TermRef[];
+  keep_loom?: TermRef[];
+  only?: TermRef[] | null;
+  retarget?: boolean;
+  source?: string | null;
+  commit?: string | null;
+  keep_source?: boolean;
+  on_refusal?: "stop" | "skip";
+  status?: "accepted" | "pending";
+  reply_chars?: number | null;
+  include_per_item?: boolean | "own" | null;
+}
+
+export interface NamespacePlanOntologyOutput {
+  audience?: string | null;
+  org: string;
+  namespace: string;
+  rows: PlanRow[];
+  totals: Record<string, number>;
+  plan_sha256: string;
+  expect: ExpectRow[];
+  scope_mismatch?: string | null;
+  last_applied?: AppliedFile | null;
+  first_types?: string | null;
+  types_accepted?: number;
+  offered_per_input?: number;
 }
 
 export interface NamespaceRetrievalDefaults {
@@ -25110,6 +25289,8 @@ export interface NamespaceRegisterInput {
   preferred_namespaces?: string[] | null;
   /** The factor, 0 to 1, a search with lifecycle down_rank multiplies this namespace's archived hits by; null uses the server's search_archived_down_rank_factor. */
   archived_down_rank_factor?: number | null;
+  /** The categories decisions mined from this namespace's conversations take, at most 24 of 1-40 characters `[a-z0-9 _-]`; [] restores the defaults and null keeps th */
+  decision_categories?: string[] | null;
   /** Namespaces an answer here also reads when its request names none, at most assistant_max_namespaces with this one; [] reads this one only and null keeps the set. */
   assistant_default_namespaces?: string[] | null;
   /** People to add to the attribution opt-out list: an email, or `Name <email>` so a transcript that shows only the name is covered too. Each stored meeting map of t */
@@ -31243,6 +31424,7 @@ export type OpName =
   | "memory_schema.register"
   | "mentor.brief"
   | "mentor.guide"
+  | "namespace.apply_ontology"
   | "namespace.audit"
   | "namespace.browse"
   | "namespace.cancel_request"
@@ -31265,6 +31447,7 @@ export type OpName =
   | "namespace.list_ontology"
   | "namespace.mark_seen"
   | "namespace.ontology_verbs"
+  | "namespace.plan_ontology"
   | "namespace.register"
   | "namespace.register_category"
   | "namespace.register_ontology"
@@ -31867,6 +32050,7 @@ export interface OpMap {
   "memory_schema.register": { input: MemorySchemaRegisterInput; output: MemorySchemaRegisterOutput };
   "mentor.brief": { input: MentorBriefInput; output: MentorBriefOutput };
   "mentor.guide": { input: MentorGuideInput; output: MentorGuideOutput };
+  "namespace.apply_ontology": { input: NamespaceApplyOntologyInput; output: NamespaceApplyOntologyOutput };
   "namespace.audit": { input: NamespaceAuditInput; output: NamespaceAuditOutput };
   "namespace.browse": { input: NamespaceBrowseInput; output: NamespaceBrowseOutput };
   "namespace.cancel_request": { input: NamespaceCancelRequestInput; output: NamespaceCancelRequestOutput };
@@ -31889,6 +32073,7 @@ export interface OpMap {
   "namespace.list_ontology": { input: NamespaceListOntologyInput; output: NamespaceListOntologyOutput };
   "namespace.mark_seen": { input: NamespaceMarkSeenInput; output: NamespaceMarkSeenOutput };
   "namespace.ontology_verbs": { input: NamespaceOntologyVerbsInput; output: NamespaceOntologyVerbsOutput };
+  "namespace.plan_ontology": { input: NamespacePlanOntologyInput; output: NamespacePlanOntologyOutput };
   "namespace.register": { input: NamespaceRegisterInput; output: NamespaceRegisterOutput };
   "namespace.register_category": { input: NamespaceRegisterCategoryInput; output: NamespaceRegisterCategoryOutput };
   "namespace.register_ontology": { input: NamespaceRegisterOntologyInput; output: NamespaceRegisterOntologyOutput };
@@ -32060,7 +32245,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"live": "live", "namespaces": "namespaces_read", "audience": "audience"} },
   { name: "assistant.feedback.close", group: "assistant", method: "feedbackClose", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "assistant.feedback.list", group: "assistant", method: "feedbackList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
-  { name: "assistant.feedback.submit", group: "assistant", method: "feedbackSubmit", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "assistant.feedback.submit", group: "assistant", method: "feedbackSubmit", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: false, replays: false },
   { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "mirror_purges": "", "term_kind": "", "term_name": "", "reply_offset": ""} },
   { name: "audit.reads", group: "audit", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },
@@ -32148,7 +32333,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "collection.document_rules_set", group: "collection", method: "documentRulesSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 150, audit: true, readOnly: false },
   { name: "collection.list", group: "collection", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "collection.move", group: "collection", method: "move", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
-  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "working_for": ""} },
+  { name: "collection.settings_set", group: "collection", method: "settingsSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false, appliedFields: {"assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "working_for": ""} },
   { name: "compliance.export", group: "compliance", method: "export", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: false, clientTimeoutMs: 120000, replays: false },
   { name: "conflicts.allowlist_list", group: "conflicts", method: "allowlistList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "conflicts.allowlist_remove", group: "conflicts", method: "allowlistRemove", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -32491,6 +32676,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "memory_schema.register", group: "memory_schema", method: "register", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 120, audit: true, readOnly: false },
   { name: "mentor.brief", group: "mentor", method: "brief", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "mentor.guide", group: "mentor", method: "guide", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 20, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
+  { name: "namespace.apply_ontology", group: "namespace", method: "applyOntology", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"audience": "audience"} },
   { name: "namespace.audit", group: "namespace", method: "audit", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 3000, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "namespace.browse", group: "namespace", method: "browse", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.cancel_request", group: "namespace", method: "cancelRequest", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: true, readOnly: false },
@@ -32510,10 +32696,11 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_accessible", group: "namespace", method: "listAccessible", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "namespace.list_categories", group: "namespace", method: "listCategories", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"include_review_counts": "", "reply_offset": "", "audience": "audience"} },
-  { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"counts": "", "names": "", "reply_offset": "", "audience": "audience"} },
+  { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true, appliedFields: {"counts": "", "files_source": "", "names": "", "reply_offset": "", "audience": "audience"} },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "namespace.ontology_verbs", group: "namespace", method: "ontologyVerbs", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true, appliedFields: {"reply_offset": "", "audience": "audience"} },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "writer_proposals": "writer_proposals", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
+  { name: "namespace.plan_ontology", group: "namespace", method: "planOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true, appliedFields: {"audience": "audience"} },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"archived_down_rank_factor": "", "archived_on": "", "assistant_default_namespaces": "", "attribution_opt_out_add": "", "attribution_opt_out_remove": "", "classification": "classification", "clean_up_auto": "", "decision_categories": "", "declassify_review": "", "declassify_role": "", "default_label": "", "document_auto_anchors": "document_rules", "document_repo": "document_rules", "document_review": "document_rules", "dry_run": "", "facet_person_grouping": "", "label_person_writes": "label_person_writes", "link_suggestions": "", "memory_protection": "memory_protection", "writer_proposals": "writer_proposals", "preferred_namespaces": "", "protected_prefixes": "document_rules", "working_for": ""} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 250, audit: true, readOnly: false, appliedFields: {"code_refs": "", "if_match_sha256": "", "parent_type": "", "transitive": "", "usage_notes": "", "audience": "audience"} },
   { name: "namespace.remove_category", group: "namespace", method: "removeCategory", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
@@ -33008,6 +33195,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_memory_verify": "memory.verify",
   "loom_mentor_brief": "mentor.brief",
   "loom_mentor_guide": "mentor.guide",
+  "loom_namespace_apply_ontology": "namespace.apply_ontology",
   "loom_namespace_audit": "namespace.audit",
   "loom_namespace_browse": "namespace.browse",
   "loom_namespace_cancel_request": "namespace.cancel_request",
@@ -33028,6 +33216,7 @@ export const MCP_TOOL_OPS: Readonly<Record<string, OpName>> = {
   "loom_namespace_list_ontology": "namespace.list_ontology",
   "loom_namespace_mark_seen": "namespace.mark_seen",
   "loom_namespace_ontology_verbs": "namespace.ontology_verbs",
+  "loom_namespace_plan_ontology": "namespace.plan_ontology",
   "loom_namespace_register": "namespace.register",
   "loom_namespace_register_category": "namespace.register_category",
   "loom_namespace_register_ontology": "namespace.register_ontology",

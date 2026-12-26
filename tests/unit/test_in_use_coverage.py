@@ -226,6 +226,13 @@ EXEMPT: dict[str, str] = {
         "a row only while an accepted entry of the name still stores its ref, so a row "
         "goes with the configuration it follows"
     ),
+    "loom.ontology_files": (
+        "the file versions the vocabulary loom.namespace_ontology stores was applied from: "
+        "labels, commit ids, a count and the applying principal, as that vocabulary's rows "
+        "hold, no content; they stay with that vocabulary, which a later owner of the name "
+        "keeps too, so the commit a plan takes as its base still describes the terms the "
+        "name holds"
+    ),
     "loom.namespace_types": _CONFIG,
     "loom.memory_schemas": _CONFIG,
     "loom.memory_schema_fields": _CONFIG,
@@ -307,6 +314,12 @@ PG_EXEMPT: dict[str, str] = {
         "a digest's send in flight; a user id, a random token and a lease end, no content"
     ),
     "loom.content_deliveries": "a content send in flight; a random token and a lease end",
+    "loom.content_namespaces": (
+        "the content directory's row of a name: its numeric id and shards, no content; the "
+        "namespace erasure gives the name a fresh id (`content_directory.renumber`), so a "
+        "later owner reads none of the earlier id's documents, and the row outlives the "
+        "name's content, so reading it would keep every placed name in use"
+    ),
     "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.chunk_vector_state": (
         "the method, reset requests and build state of the name's document vector index, "

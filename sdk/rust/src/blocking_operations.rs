@@ -5675,6 +5675,40 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::NamespaceExportOntologyOutput>, crate::CallFailure> {
         self.call("namespace.export_ontology", &request, options)
     }
+    /// Call `namespace.plan_ontology`.
+    pub fn namespace_plan_ontology(
+        &self,
+        request: crate::NamespacePlanOntologyInput,
+    ) -> Result<crate::NamespacePlanOntologyOutput, crate::Error> {
+        self.namespace_plan_ontology_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.plan_ontology` with per-request options and metadata.
+    pub fn namespace_plan_ontology_with_options(
+        &self,
+        request: crate::NamespacePlanOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespacePlanOntologyOutput>, crate::CallFailure> {
+        self.call("namespace.plan_ontology", &request, options)
+    }
+    /// Call `namespace.apply_ontology`.
+    pub fn namespace_apply_ontology(
+        &self,
+        request: crate::NamespaceApplyOntologyInput,
+    ) -> Result<crate::NamespaceApplyOntologyOutput, crate::Error> {
+        self.namespace_apply_ontology_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `namespace.apply_ontology` with per-request options and metadata.
+    pub fn namespace_apply_ontology_with_options(
+        &self,
+        request: crate::NamespaceApplyOntologyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::NamespaceApplyOntologyOutput>, crate::CallFailure> {
+        self.call("namespace.apply_ontology", &request, options)
+    }
     /// Call `mentor.brief`.
     pub fn mentor_brief(
         &self,

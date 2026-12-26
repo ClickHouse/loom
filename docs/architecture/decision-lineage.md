@@ -721,9 +721,11 @@ that fits one form field:
    written since the read) keeps its revision and what is newer
    (`pg_documents.locked_floors`), and the transaction answers its address as written
    since. On a whole purge a job created before the removal goes, open or finished, and
-   a run of a deleted job stops at its next read or save of it; the per-item labels'
-   references to the address go too, each item set that held one retired in the same
-   statement (step 6).
+   a run of a deleted job stops at its next read or save of it, or at the read that
+   follows a lease renewal that found no row, and deletes the chunk version it saved as
+   its own clock stamp and sent no document row for (a version numbered one past the row
+   the run read is left as it is stored); the per-item labels' references to the address
+   go too, each item set that held one retired in the same statement (step 6).
 2. The chunks, then their postings.
 3. The chunk supersessions: removed before the chunks, they would make those chunks live.
 4. A request that the document index drop its copies at its next rebuild (below).
@@ -1109,6 +1111,13 @@ plus one, so two records share a revision and the key's revision rises by one fo
 Its readers stay right: the second write still moves the newest record version, which the
 key's state fingerprint holds, and a document's decision mark is decided by the claims
 and outcome digests (`decision_marks.classify`), not by the revision.
+
+The extractor calls `handle_decision_record` with an internal `people` keyword, never a
+wire field: it stores the people its quotes passed as given, with no evidence check or
+basis rule, so a mined decision maker is the one a quote names or none, never the mining
+agent, and no people field is stored before `decision_gates.people_ready` holds
+([a conversation's decisions](../features/knowledge.md#a-conversations-decisions) gives
+the attribution rules).
 
 Two reads serve every consumer, each as a decision statement (`ch.decision_reads`):
 

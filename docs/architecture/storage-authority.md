@@ -842,8 +842,12 @@ seals them before it serves, after those copies (`content_keys.seal_at_boot`): u
 session advisory lock, so processes booting together seal once, it walks each table whose
 writer seals (the memory heads, journal and shared heads, the knowledge heads and
 deliveries, and the replay answers; `server/boot.py` names them) in key order, a page of
-rows a transaction, seals each plain row under its key, rewrites the six tables with
-`VACUUM FULL`, so no plain copy an update left in a freed page stays, and sets the mark.
+rows a transaction, seals each plain row under its key, rewrites the tables with
+`VACUUM FULL`, so no plain copy an update left in a freed page stays, and sets the mark. It
+walks and rewrites each journal partition left out of the journal as it does the journal: a
+drop that stops before its `DROP TABLE` leaves one, detached or with its detach pending,
+which a later drop attaches again when a delivery or a marker points into it
+([the journal](#the-journal-and-the-vector-stage)).
 `VACUUM FULL` keeps a dead row version that an older snapshot can still see, and its own
 snapshot counts every transaction of the server that holds an xid as running, so before it
 the boot waits until no snapshot of a session of the database or a standby (through its
@@ -857,11 +861,11 @@ the row to scrub it again. A page is up to 1,000 rows, and past the first only w
 rows before it store under 32 MiB, as a document's text can be megabytes. Its keys are read
 with each row's stored size alone, which reads no document; only the rows of the page are
 then read whole, to lock and seal those stored plain. A boot cut short walks again and skips
-the sealed rows. A boot whose six tables (the journal through its partitions) and their
-TOAST tables hold no page, as in a new deployment, has no row to seal or rewrite: it sets
-the mark with no walk, wait or rewrite. A boot that finds no mark follows the
-[full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or the
-[authority switch](authority-migration.md), and every booting process that finds no mark
+the sealed rows. A boot whose tables (the journal through its partitions, those left out of
+it included) and their TOAST tables hold no page, as in a new deployment, has no row to
+seal or rewrite: it sets the mark with no walk, wait or rewrite. A boot that finds no mark
+follows the [full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or
+the [authority switch](authority-migration.md), and every booting process that finds no mark
 takes the lock and reads the mark again before it serves, so no request waits on the walk or
 the rewrite. A process tries the lock every second rather than waiting in it: a statement
 waiting for a lock holds a snapshot, which the walk's wait before the rewrite would then
@@ -2668,6 +2672,11 @@ those that mark nothing (`idempotency.delete`, a user erasure's
 `namespaces.forget_optout_adder` and a namespace erasure's `label_reached.erase`), so each of
 those runs in that run; a record that cannot be written or a ledger row that cannot be read
 ends the run before any other write.
+`loom reconcile` clears an abandonment likewise, after the checkpoint of each erasure it
+leaves to the recovery worker: after a ClickHouse restore those include one abandoned since
+the point when it was requested in the last 88 days, the last five for a session erasure (a
+day inside the days the recovery worker resumes), and an older one is printed for a new
+request ([backups](../operations/backup-and-recovery.md#restoring-one-store)).
 The recovery pass abandons a saga whose attempts are spent once
 its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
 abandoned in either mode until its next checkpoint, as it does after a pass that read
@@ -3620,7 +3629,11 @@ deleted from Postgres, and both answer not found.
   that token: one that finds another token stops the run (`LeaseLost`), and one that finds
   no row stops it as deleted (`JobGone`): an erasure of its scope or a privacy purge of
   every version of its address deleted the job. A renewal names the token too: one that
-  finds another token or no row ends the run as a lost lease (`LeaseLost`). A run whose
+  finds another token or no row stops the run (`LeaseLost`), and the run then reads its
+  job once and, with no row, ends as a deleted job's. A run that ends on a deleted job
+  deletes the chunk version it saved as its own clock stamp and sent no document row for,
+  with that version's dataset rows, and writes no retirement, under either authority; a
+  version numbered one past the row the run read is left as it is stored. A run whose
   lease lapsed while it ran therefore saves nothing more and retires no chunk version of a
   later taker; between those reads, its chunk and document inserts are guarded by the
   lease (`lease.held`), as under ClickHouse. A job Postgres does not hold is not run,
@@ -3630,10 +3643,11 @@ deleted from Postgres, and both answer not found.
   `loom.knowledge_ingest_cancels`: only the erasure steps count and delete its rows until
   its TTL drops them, and a user erasure copies none of them.
 - **Erasure.** `pg_knowledge.delete` deletes the scope's jobs with its heads and deliveries;
-  a run's next read, save or lease renewal finds no row and stops, and no run takes the copy
-  ClickHouse holds until `documents.tombstone` deletes the ingestion rows. A projection that
-  lands after `documents.tombstone` (an insert that timed out and landed late) is found by
-  the residue census, and the saga runs again.
+  a run's next read, save or lease renewal finds no row and stops, the run deletes the chunk
+  version it saved as its own clock stamp and sent no document row for, and no run takes the
+  copy ClickHouse holds until `documents.tombstone` deletes the ingestion rows. A projection
+  that lands after `documents.tombstone` (an insert that timed out and landed late) is found
+  by the residue census, and the saga runs again.
 - **Expiry.** The knowledge delivery pass deletes a job no run has saved for 30 days, as
   `loom.knowledge_ingestions`' TTL drops it, whether or not the ingest worker runs. Until
   the pass reaches it, the queue neither offers nor waits on such a job, and a take leaves

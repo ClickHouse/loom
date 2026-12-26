@@ -153,6 +153,7 @@ Authentication, tokens and identity providers.
 | `LOOM_JWT_KEYRING_REFRESH_SECONDS` | `float` | `30.0` |  | Seconds between re-reads of loom.signing_keys in every process (at least 1); `loom signing-key rotate` waits out two of the slowest process's. |
 | `LOOM_CREDENTIAL_MAX_AGE_DAYS` | `int` | `0` | live | Days a stored credential may go unrotated before credentials.list and Users -> Credentials mark it overdue and LoomCredentialRotationDue fires; the age counts from the owning scope's last rotation, which a reseal keeps. 0 = no mark and no alert. |
 | `LOOM_CELL` | `str` | `''` |  | This cell's name (1 to 32 of a-z, 0-9, '-') behind a router, "" = not a cell; set, the process serves only while its cell's rows accept it (docs/architecture/cells.md). |
+| `LOOM_CELL_NUMBER` | `int` | `0` |  | This cell's number in the fleet (1 to 32767), unique among the fleet's cells: the high bits of every content org and namespace id the cell issues under the Postgres authority, so no two cells issue one id (docs/architecture/content-directory.md). An org moved to another cell keeps its ids. 0 = no router (LOOM_CELL unset): with LOOM_CELL set, the cell issues no content id while this is 0. |
 | `LOOM_CELL_PROBE_PORT` | `int` | `0` |  | The port of the probe listener, which answers the deployment id and the values under `loom cell prepare`'s nonce keys (docs/architecture/cells.md); 0 = off. |
 | `LOOM_CELL_ROUTER_URL` | `str` | `''` |  | The router's base URL a cell calls to place a new org, and the `loom cell` commands' default router; "" = none: in `enforced`, a new org answers 503. With LOOM_CELL set, a value other than an http(s) URL with a host, a port at most 65535 and no '?' or '#' refuses the boot. |
 | `LOOM_CELL_ROUTER_TOKEN` | `str` | *(unset)* |  | The credential a cell calls the router with: `lcr_` then `openssl rand -hex 64` (never the length of a SHA-256); any other form is refused at boot. "" = none. |
@@ -353,7 +354,7 @@ Caps and pacing for insights.query. The statement caps are pinned as a MAX in th
 | `LOOM_VECTOR_CODES_FIRST_MULTIPLIER_OTHER` | `float` | `5.0` | live | Shortlist of a codes-first scan of categories and query nodes, 1 to 100, as for documents. |
 | `LOOM_VECTOR_SEARCH_QUANTIZED_MIN_SHORTLIST` | `int` | `90` | live | Fewest rows a codes-first read rescores when LIMIT × multiplier is fewer; 0 = no floor. At most 1000, ClickHouse's largest multiplier, which a LIMIT 1 read needs. |
 | `LOOM_VECTOR_SCAN_CONCURRENT_READ_MIN_ROWS` | `int` | `1024` | live | Rows below which ClickHouse reads a range on one thread, sent on every vector-ranked read; 0 sends nothing, so the engine's default (163,840) applies. |
-| `LOOM_VECTOR_COLD_READ_MS` | `int` | `150` | live | Milliseconds of server time at which one statement of a document search's vector leg names the leg's read cold (`tier: cold` in coverage). |
+| `LOOM_VECTOR_COLD_READ_MS` | `int` | `150` | live | Milliseconds of server time at which one statement of a document search's vector or literal leg names the leg's read cold (`tier: cold` in coverage). |
 | `LOOM_VECTOR_CODES_STATE_PROBE_SECONDS` | `int` | `60` |  | Seconds between re-reads of which vector columns are coded and which coded tables carry patch parts. A write that embeds reads again on its own when the reading is older than a few seconds (codes_state.FRESH_READING_S). |
 
 ### Timeouts, budgets and caches
@@ -1004,6 +1005,7 @@ context.pack, context offload, session briefs and the mentor's hints.
 | `LOOM_MENTOR_MAX_HINTS_PER_SESSION` | `int` | `6` | live | At most this many hints per session, each code once, counted in each namespace the session calls and for each user it names there. |
 | `LOOM_VOCABULARY_SECTION_TOKENS` | `int` | `250` | live | Tokens of context.pack's "Team vocabulary" section and of what a plugin adds per prompt, read as at least 80 (the startup index takes at most 100); 0 turns delivery off. |
 | `LOOM_VOCABULARY_ENTRIES_MAX` | `int` | `5000` | live | Deliverable vocabulary terms a namespace compiles, in kind and name order; a term past it is not delivered, and the pack's meta and namespace.list_ontology count it. |
+| `LOOM_NAMESPACE_ONTOLOGY_ENTRIES_MAX` | `int` | `5000` | live | Live terms a namespace's vocabulary holds, every kind together (a seed relation's row counts unless hidden); a write that would add one past it is refused. |
 | `LOOM_VOCABULARY_CACHE_BYTES` | `int` | `67108864` |  | Bytes of compiled vocabularies each server process keeps, least recently used dropped first; read when the cache is first used, so a change takes effect at the next restart. |
 
 ## Erasure
@@ -2392,6 +2394,7 @@ Process shape, deployment, event stream and cost budgets.
 | --- | --- | --- | --- | --- |
 | `LOOM_BUILD_COMMIT` | `str` | `''` |  | Deployed git commit, stamped at image build (ARG LOOM_BUILD_COMMIT) and shown in /v1/health. Empty in a source run. |
 | `LOOM_ENVIRONMENT_TIER` | `'' \| 'production' \| 'staging' \| 'development'` | `''` | live | This deployment's environment tier. A document source or a live source of another tier needs a namespace admin's override reason to be added; a document source does not sync, and a live source serves no call, while its tier and this one differ without an override for the pair. '' runs no check, which each source's tier_check reports (docs/architecture/security.md#environment-tiers). |
+| `LOOM_DEPLOYMENT_TIME_ZONE` | `str` | `'UTC'` |  | The deployment's time zone, an IANA name such as Europe/Berlin: a relative due date quoted in a mined conversation ("tomorrow", "by Friday") is read on the day it was said there. |
 | `LOOM_EVENTS_STREAM_FLUSH_INTERVAL_S` | `float` | `1.0` |  | Flush cadence of the loom.events queue (budget violations); also the visibility delay of those rows and the loss window on a process crash. |
 | `LOOM_EVENTS_STREAM_FLUSH_BATCH` | `int` | `500` |  | Queued telemetry rows that trigger a flush before the interval elapses. |
 | `LOOM_TRAFFIC_CLASS_REGISTRY_TTL_SECONDS` | `int` | `300` |  | How long a namespace's registry class is kept in the process cache. |

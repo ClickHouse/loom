@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 332 tables + 8 views + 29 materialized views.
+-- Counts: 333 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (332)
+-- Tables (333)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -6875,7 +6875,8 @@ CREATE TABLE IF NOT EXISTS loom.namespaces
     `clean_up_auto` LowCardinality(String) DEFAULT '',
     `facet_person_grouping` LowCardinality(String) DEFAULT 'allow',
     `writer_proposals` LowCardinality(String) DEFAULT '',
-    `assistant_default_namespaces` Array(String) DEFAULT []
+    `assistant_default_namespaces` Array(String) DEFAULT [],
+    `decision_categories` Array(String) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(updated_at)
 PARTITION BY org
@@ -6998,6 +6999,22 @@ CREATE TABLE IF NOT EXISTS loom.ontology_code_refs
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, code_namespace, path, qualified_name, namespace, kind, name, ref_key)
 SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.ontology_files
+CREATE TABLE IF NOT EXISTS loom.ontology_files
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source` String,
+    `commit_sha` String DEFAULT '',
+    `plan_sha256` String DEFAULT '',
+    `terms_written` UInt32 DEFAULT 0,
+    `applied_by` String DEFAULT '',
+    `applied_at` DateTime64(3) DEFAULT now64(3)
+)
+ENGINE = ReplacingMergeTree(applied_at)
+ORDER BY (org, namespace, source)
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
 -- loom.operator_edges
 CREATE TABLE IF NOT EXISTS loom.operator_edges
