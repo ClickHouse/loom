@@ -1260,11 +1260,13 @@ version it was written over, and the rollback's audit row names who rolled back
   422 before its first batch and writes nothing: `BLACKLISTED` for a text a blacklist
   pattern matches, `VALIDATION_FAILED` with `reason: "forgotten"` for a text the
   namespace's writers deleted. A deletion that lands after that check refuses the
-  batch that holds its text, with no row list. On ClickHouse a blacklist sweep that
-  deletes the key's memory after it refuses the batch too, and names its rows; under
-  Postgres a change of the patterns stops the next batch with 503 `ADMISSION_CONTENDED`.
-  The batches before it stay, and the audit row records `completed: false`. The refusal
-  lists the refused rows in `refused_rows`, up to 50 in the plan's order, each with its
+  batch that holds its text, with no row list. When a blacklist sweep deleted memories of
+  a batch after that check, the rows to write over those memories are checked again, and
+  a text a pattern matches refuses the batch, which lists only the refused rows among
+  them. Under Postgres a change of the patterns since the check also stops the next
+  batch, with 503 `ADMISSION_CONTENDED` when that second check refused nothing. The
+  batches before it stay, and the audit row records `completed: false`. The refusal lists
+  the refused rows in `refused_rows`, up to 50 in the plan's order, each with its
   `memory_key`, `agent`, `user_id` and `session_id`, and counts them all in
   `refused_rows_total`, as a
   [refused restore](#snapshots-namespacesnapshot-and-namespacerestore) does. Roll back
