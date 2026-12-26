@@ -110,6 +110,11 @@ async def test_judge_calls_once_with_json_format_and_fails_open() -> None:
         pytest.param('{"verdicts": [{"number": 7, "label": "dupl', id="cut at the token cap"),
         pytest.param("#7 is a duplicate.", id="prose"),
         pytest.param('{"verdicts": 5}', id="verdicts is no list"),
+        pytest.param('{"verdicts": ["1", 2]}', id="verdicts are no objects"),
+        pytest.param(
+            '{"verdicts": [{"number": 7, "label": "duplicate", "reason": "same cause"}, null]}',
+            id="mixed verdicts",
+        ),
     ],
 )
 async def test_an_unreadable_reply_is_not_a_judgement_and_leaves_the_fits_answer(text: str) -> None:

@@ -300,8 +300,17 @@ def _replies(monkeypatch, text: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reply", ["{}", '{"answer": "2"}', '{"ranking": "2"}'])
-async def test_a_reply_with_no_ranking_is_a_failed_rerank(monkeypatch, reply: str) -> None:
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "{}",
+        '{"answer": "2"}',
+        '{"ranking": "2"}',
+        '{"ranking": ["1", 2]}',
+        '{"ranking": [{"i": 2, "p": 0.8}, null]}',
+    ],
+)
+async def test_a_reply_with_malformed_ranking_is_a_failed_rerank(monkeypatch, reply: str) -> None:
     from server.observability import degradations
 
     _replies(monkeypatch, reply)
