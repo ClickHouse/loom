@@ -3821,8 +3821,8 @@ def test_a_ledger_row_copied_before_its_saga_recorded_it_keeps_the_plan(
 def test_a_user_erasure_s_pin_is_copied_with_its_ledger_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A user saga only ClickHouse recorded (one run under the ClickHouse authority, before
-    the deployment moved to Postgres) pins its person hashes in its row's `detail` alone.
+    """A user saga whose Postgres row lacks its pin (a Postgres restore, or a lost commit,
+    between the saga's record and its pin) holds the pin in ClickHouse's `detail` alone.
     The recovery pass's copy carries the pin into `person_hashes`, an empty one too, as a
     record does, so a replay after a later ClickHouse restore keys the hashes its saga
     pinned once the directory no longer ties the user's emails. Another scope's `detail`

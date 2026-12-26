@@ -6,8 +6,8 @@ authority the readers' erasure fences read it too (`ledger_reads`).
 
 A saga's row is written before its first ClickHouse checkpoint, and gets `completed_at`
 or `abandoned_at` with its terminal one. `backfill` copies in the erasures only
-ClickHouse records (an earlier build's, or one run under the ClickHouse authority), with
-a user erasure's pin, and the terminal states this ledger missed.
+ClickHouse records (an earlier build's, or one a process of the previous build ran), a
+user erasure's pin a row here lacks, and the terminal states this ledger missed.
 Completed rows are swept after LOOM_ERASURE_LEDGER_DAYS, unfinished ones once ClickHouse's
 ledger TTL would drop them (`sweep`). How the row follows a saga that runs again:
 docs/architecture/storage-authority.md, on the erasure fences."""
@@ -273,10 +273,11 @@ def _move_cursor(rows: Sequence[Mapping[str, Any]], limit: int) -> None:
 async def backfill(limit: int, *, ch: _CHClient | None = None) -> int:
     """The next `limit` of ClickHouse's ledger rows (within LOOM_ERASURE_LEDGER_DAYS)
     copied in, with their terminal state and a user erasure's pin: the erasures only
-    ClickHouse records (an earlier build's, one a process of the previous build ran during
-    a rolling upgrade, or one run under the ClickHouse authority before the deployment
-    moved to Postgres); then the terminal state of up to `limit` rows still open here after
-    `_OPEN_CHECK_AFTER`, where ClickHouse records one. Returns how many rows it wrote.
+    ClickHouse records (an earlier build's, or one a process of the previous build ran
+    during a rolling upgrade), and a pin a row here lacks after a Postgres restore, or a
+    commit lost, between the saga's record and its pin; then the terminal state of up to
+    `limit` rows still open here after `_OPEN_CHECK_AFTER`, where ClickHouse records one.
+    Returns how many rows it wrote.
     Leader-only: its writes are fenced by the workers election's term."""
     # Sequential: an abandonment a lagging replica still reads, copied here, would undo
     # the `reopen` of a saga that runs again.
@@ -320,8 +321,8 @@ async def _copy(limit: int, ch: _CHClient) -> int:
 
 
 def _pin_json(row: Mapping[str, Any]) -> str | None:
-    """`_kept_pin` as one JSON array, which `_upsert` decodes: an array of arrays of
-    different lengths is no Postgres array."""
+    """`_kept_pin` as one JSON array, which `_upsert` and the offline switch's ledger copy
+    decode in order: an array of arrays of different lengths is no Postgres array."""
     pin = _kept_pin(row)
     return None if pin is None else json.dumps(pin)
 
@@ -343,7 +344,8 @@ async def _upsert(rows: Sequence[Mapping[str, Any]]) -> int:
     done = await pg.execute(
         f"INSERT INTO loom.erasure_ledger AS l ({_COPIED}, person_hashes) "
         f"SELECT {_COPIED}, "
-        "CASE WHEN pin IS NOT NULL THEN ARRAY(SELECT jsonb_array_elements_text(pin::jsonb)) END "
+        "CASE WHEN pin IS NOT NULL THEN ARRAY(SELECT h FROM jsonb_array_elements_text(pin::jsonb) "
+        "WITH ORDINALITY AS e(h, n) ORDER BY n) END "
         "FROM unnest($1::text[], $2::uuid[], $3::text[], $4::text[], $5::bool[], "
         "$6::text[], $7::text[], $8::timestamptz[], $9::timestamptz[], $10::timestamptz[], "
         f"$11::bool[], $12::text[], $13::text[]) AS c({_COPIED}, pin) "
