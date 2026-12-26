@@ -216,3 +216,17 @@ async def test_only_hits_with_source_drop_their_text(monkeypatch: pytest.MonkeyP
     assert result["definitions_partial"] is True
     assert result["has_more"] is True and result["next_cursor"] == "more"
     assert result["as_of"]["lag_commits"] == 10
+
+
+@pytest.mark.parametrize("extra", [{"text": ""}, {}], ids=["blank", "missing"])
+async def test_uncovered_hit_without_text_cannot_point_to_a_definition(
+    monkeypatch: pytest.MonkeyPatch, extra: dict[str, str]
+) -> None:
+    answer = _answer()
+    uncovered = {"path": PATH, "line": 9}
+    answer.matches.append({**uncovered, **extra})
+    answer._match_commits[PATH, 9] = COMMIT
+    answer.definitions_partial = True
+    result = await _send(monkeypatch, answer)
+    assert "match_text_in_definitions" not in result
+    assert result["matches"] == [answer.matches[0], uncovered]

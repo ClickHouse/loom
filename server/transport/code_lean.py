@@ -510,6 +510,9 @@ def grep_definition_lines(out: dict[str, Any], answer: CodeGrepOutput) -> dict[s
     matches, definitions = out.get("matches"), out.get("definitions")
     if not matches or not definitions or out.get("contexts") or not answer._match_commits:
         return out
+    # The flag must explain every omission. A blank hit can already have lost its text.
+    if any(not hit.get("text") for hit in matches):
+        return out
     if any(
         not isinstance(hit.get("path"), str) or type(hit.get("line")) is not int
         for hit in answer.matches
