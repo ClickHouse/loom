@@ -354,7 +354,8 @@ async def unpublished_head(org: str, namespace: str, read: dict[str, int]) -> st
     row commits no tombstone that would refuse it, and a list retires chunks and writes
     its record before its tombstones commit, so the delete is refused here
     (`head_refusal`: `HeadUnpublished` or `HeadMoved`, 409) before any record or
-    retirement. One read of the heads for the list."""
+    retirement. A single delete of a live row is refused at the commit of its tombstone
+    and answers the same (`_delete_found`). One read of the heads for the list."""
     if not read or not pg.enabled():
         return None
     heads = await documents_repo.document_heads(
@@ -428,12 +429,12 @@ async def _entries_left_out(
 
 
 async def head_refusal(org: str, namespace: str, uri: str) -> HeadMoved:
-    """The 409 of a delete or a removal of `uri`, the source `unpublished_head` named for
-    a head above the row its caller read: HeadUnpublished when the head is at one version
-    before and after a read of the document that answers a row below it or none
-    (`_heads_left_out`), else HeadMoved: a write committed between the caller's read of
-    the document and its read of the head, which is what that text says. Read only for a
-    refusal."""
+    """The 409 of a delete or a removal of `uri`, a source with a head above the row its
+    caller read, which `unpublished_head` named or the commit of a single delete's
+    tombstone refused: HeadUnpublished when the head is at one version before and after
+    a read of the document that answers a row below it or none (`_heads_left_out`), else
+    HeadMoved: a write committed since the caller's read of the document, which is what
+    that text says. Read only for a refusal."""
     committed = await documents_repo.head_versions(org, namespace, [uri])
     rows = await documents_repo.head_columns(
         org, namespace, [uri], (), deleted=True, own_write=True
@@ -2931,8 +2932,9 @@ async def _remove_unserved(org: str, docs: Sequence[DocumentRow]) -> None:
     (`audit_label.unnoted`), as a delete removes a version it does not serve. One erased
     since its read is gone. One that stays raises and leaves the rest: LegalHoldError (423)
     for a legal hold on it, HoldsUnreadableError (503) for unread holds, HeadMoved (409) for
-    a head moved since its read, and any other failure as raised. A caller that may leave
-    the document catches `STORE_REFUSALS`: reads resolve the two names by the served one."""
+    a head moved since its read, its subclass HeadUnpublished for a head ClickHouse does
+    not hold, and any other failure as raised. A caller that may leave the document
+    catches `STORE_REFUSALS`: reads resolve the two names by the served one."""
     # not served: a write's prior rows; the write serves no text
     now = datetime.now(UTC).replace(tzinfo=None)
     for doc in docs:
@@ -3045,7 +3047,7 @@ async def _delete(
     if not live.exists and await unpublished_head(
         input.org, input.namespace, {input.source_uri: doc.version if doc else 0}
     ):
-        # A head the full read leaves out: nothing of the source is deleted or recorded.
+        # A head above the row this delete read: nothing of the source is deleted or recorded.
         if input.expected_revision is None:
             raise await head_refusal(input.org, input.namespace, input.source_uri)
         return _delete_conflict(live.current())
@@ -3114,8 +3116,11 @@ async def _delete_found(
         except STORE_REFUSALS as refused:
             # The tombstone was refused before it wrote anything: no record.
             governance_journal.removed_nothing()
-            if not isinstance(refused, HeadMoved) or input.expected_revision is None:
+            if not isinstance(refused, HeadMoved):
                 raise
+            if input.expected_revision is None:
+                # The commit refused over a head above the row this delete read: say which.
+                raise await head_refusal(org, namespace, uri) from refused
             moved = await _settled_after_head_moved(org, namespace, uri)
             return _delete_conflict(moved.live.current())
         effects = await document_effects.after_delete(
@@ -5391,7 +5396,7 @@ async def _bulk_delete(
     # refuse the tombstones only after the retirements and the record below.
     read = dict.fromkeys(uris, 0) | {d.source_uri: d.version for d in latest}
     if kept := await unpublished_head(input.org, input.namespace, read):
-        # A head the full read leaves out: the call deletes and records nothing.
+        # A head above the row this delete read: the call deletes and records nothing.
         raise await head_refusal(input.org, input.namespace, kept)
     await document_rules.judge_all(
         review_route,

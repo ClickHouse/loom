@@ -7,29 +7,38 @@ only where the head is one that read leaves out."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Coroutine
+import contextlib
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from typing import Any
 
 import pytest
 
 from server.core import errors, pg
+from server.core.label_scope import LabelScope
+from server.core.store import governance_outbox
 from server.knowledge.api.models_knowledge import (
     KnowledgeAddInput,
     KnowledgeBulkAddInput,
     KnowledgeBulkDeleteInput,
     KnowledgeDeleteInput,
+    KnowledgeUpdateMetadataInput,
     KnowledgeUpsertInput,
 )
+from server.knowledge.app import screening
+from server.knowledge.app import source_worker_turns as turns
 from server.knowledge.app import writes as kh
-from server.knowledge.domain import mark_notes, write_outcome
+from server.knowledge.domain import mark_notes, screen, write_outcome
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import pg_documents
 from server.knowledge.store.pg_documents import HeadMoved
+from tests.unit.test_knowledge_bulk_entry_labels import calls as calls  # the fixture
 from tests.unit.test_knowledge_write_claims import _Claimed
 
 ONE = "doc://made-up/one"
 TWO = "doc://made-up/two"
 HEAD = 1_000  # the version of a head the read of the document leaves out
+# The handlers as written, for a case that takes the label stand-ins of `calls`.
+UPSERT, BULK_ADD = kh.handle_knowledge_upsert, kh.handle_knowledge_bulk_add
 
 Op = Callable[..., Awaitable[Any]]
 
@@ -80,6 +89,19 @@ def store(monkeypatch: pytest.MonkeyPatch) -> _Kept:
     return _Kept(monkeypatch)
 
 
+@pytest.fixture
+def records(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """The governance records a removal writes."""
+    written: list[dict[str, Any]] = []
+
+    async def insert(rows: list[dict[str, Any]], **_: Any) -> None:
+        written.extend(rows)
+
+    monkeypatch.setattr(governance_outbox, "insert_pg", insert)
+    monkeypatch.setattr(governance_outbox, "insert_ch", insert)
+    return written
+
+
 async def _upsert(content: str = "new text", uri: str = ONE, **more: Any) -> Any:
     body = KnowledgeUpsertInput(
         org="org-a", namespace="a", source_uri=uri, content=content, title="T", **more
@@ -103,8 +125,8 @@ def _entry(uri: str, content: str, **more: Any) -> dict[str, Any]:
     return {"source_uri": uri, "content": content, "title": "T", **more}
 
 
-async def _delete() -> Any:
-    body = KnowledgeDeleteInput(org="org-a", namespace="a", source_uri=ONE)
+async def _delete(**more: Any) -> Any:
+    body = KnowledgeDeleteInput(org="org-a", namespace="a", source_uri=ONE, **more)
     return await kh.handle_knowledge_delete(body)
 
 
@@ -124,6 +146,18 @@ def _leaves_out_a_head(store: _Kept, *, older: bool) -> None:
     if older:
         asyncio.run(_upsert("first text"))
     store.kept[ONE] = HEAD
+
+
+def _replaced_after_its_first_read(store: _Kept, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another write replaces the head of the address once its version was read."""
+    head_versions = store.head_versions
+
+    async def replaced_after_the_first(org: str, namespace: str, uris: Any) -> dict[str, int]:
+        found = await head_versions(org, namespace, uris)
+        store.kept[ONE] = HEAD + 1
+        return found
+
+    monkeypatch.setattr(documents_repo, "head_versions", replaced_after_the_first)
 
 
 def _refusal(run: Coroutine[Any, Any, Any]) -> HeadMoved:
@@ -271,14 +305,7 @@ def test_a_head_at_another_version_at_the_second_read_is_left_to_the_commit(
     """Fails when a head another write replaced between the two reads is answered as one
     the read left out: the commit refuses that write, with the text of a moved head."""
     store.kept[ONE] = HEAD
-    head_versions = store.head_versions
-
-    async def replaced_after_the_first(org: str, namespace: str, uris: Any) -> dict[str, int]:
-        found = await head_versions(org, namespace, uris)
-        store.kept[ONE] = HEAD + 1
-        return found
-
-    monkeypatch.setattr(documents_repo, "head_versions", replaced_after_the_first)
+    _replaced_after_its_first_read(store, monkeypatch)
     before = store.counts()
     refused = _refusal(_upsert())
     assert not isinstance(refused, pg_documents.HeadUnpublished)
@@ -329,3 +356,200 @@ def test_a_delete_refused_for_a_head_a_full_read_serves_keeps_the_answer_of_a_mo
     assert refused.message == f"{ONE!r} was written by another request after this one read it"
     assert store.documents[ONE] == landed and store.commits == commits
     assert store.retired == set() and store.own_retirements == []
+
+
+def test_a_single_delete_of_an_older_live_row_over_an_unpublished_head_names_the_reason(
+    store: _Kept, records: list[dict[str, Any]]
+) -> None:
+    """Fails when a single delete whose tombstone the commit refused over a head the read
+    of the document leaves out carries no reason, or deletes, retires or records
+    anything."""
+    _leaves_out_a_head(store, older=True)
+    served, commits = store.documents[ONE], store.commits
+    _names_the_reason(_refusal(_delete()))
+    assert store.commits == commits + 1  # the tombstone's, refused
+    assert store.documents == {ONE: served}
+    assert store.retired == set() and store.own_retirements == []
+    assert records == []
+
+
+def test_a_single_delete_of_an_older_live_row_keeps_the_answer_of_a_moved_head(
+    store: _Kept, monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]]
+) -> None:
+    """Fails when a single delete whose tombstone the commit refused names the reason for
+    a head another write replaced since: that head is at another version after the read
+    of the row than before it."""
+    _leaves_out_a_head(store, older=True)
+    _replaced_after_its_first_read(store, monkeypatch)
+    served, commits = store.documents[ONE], store.commits
+    refused = _refusal(_delete())
+    assert type(refused) is HeadMoved
+    assert "reason" not in refused.to_detail()
+    assert refused.message == f"{ONE!r} was written by another request after this one read it"
+    assert store.commits == commits + 1
+    assert store.documents == {ONE: served}
+    assert store.retired == set() and store.own_retirements == []
+    assert records == []
+
+
+def test_a_guarded_single_delete_of_an_older_live_row_over_an_unpublished_head_answers_conflict(
+    store: _Kept, records: list[dict[str, Any]]
+) -> None:
+    """Fails when a delete that names the revision a read serves is refused with a 409,
+    or deletes, retires or records anything, where its tombstone's commit is refused."""
+    _leaves_out_a_head(store, older=True)
+    served, commits, reads = store.documents[ONE], store.commits, store.head_reads
+    out = asyncio.run(_delete(expected_revision=1))
+    assert (out.outcome, out.deleted, out.written, out.conflict) == ("conflict", False, False, True)
+    assert out.current == write_outcome.live_of(served).current() and out.revision == 1
+    assert store.commits == commits + 1 and store.head_reads == reads
+    assert store.documents == {ONE: served}
+    assert store.retired == set() and store.own_retirements == []
+    assert records == []
+
+
+async def _list_add() -> Any:
+    return await _bulk_add(_entry(ONE, "text of one"), _entry(TWO, "text of two"))
+
+
+@pytest.mark.parametrize("call", [_upsert, _add, _list_add, _delete, _bulk_delete])
+def test_a_head_read_that_fails_raises_out_of_the_call_and_nothing_is_stored(
+    store: _Kept, monkeypatch: pytest.MonkeyPatch, records: list[dict[str, Any]], call: Op
+) -> None:
+    """Fails when a write or a delete goes on, or answers, after its read of the head's
+    version failed: a write reads it first, a delete to choose its refusal."""
+    store.kept[ONE] = HEAD
+
+    async def fails(org: str, namespace: str, uris: Any) -> dict[str, int]:
+        raise RuntimeError("made-up")
+
+    monkeypatch.setattr(documents_repo, "head_versions", fails)
+    before, commits = store.counts(), store.commits
+    with pytest.raises(RuntimeError, match="made-up"):
+        asyncio.run(call())
+    assert store.counts() == before and store.commits == commits
+    assert store.documents == {}
+    assert store.retired == set() and records == []
+
+
+def test_a_guarded_write_under_a_label_scope_names_the_row_the_scope_admits(store: _Kept) -> None:
+    """Fails when the `conflict` of a guarded write over such a head names a live row the
+    label scope of its request does not admit: it answers as over no document."""
+    _leaves_out_a_head(store, older=True)
+    removal = "b#1:public"  # a removal entry the row carries and the request does not hold
+    store.documents[ONE] = store.documents[ONE].model_copy(update={"reach_removed": [removal]})
+    scope = LabelScope(targets=("a",), unheld={"a": (removal,)})
+    before, commits = store.counts(), store.commits
+    body = KnowledgeUpsertInput(
+        org="org-a",
+        namespace="a",
+        source_uri=ONE,
+        content="new text",
+        title="T",
+        expected_revision=0,
+    )
+    out = asyncio.run(kh.handle_knowledge_upsert(body, scope=scope))
+    assert store.counts() == before and store.commits == commits
+    assert (out.outcome, out.written, out.conflict) == ("conflict", False, True)
+    assert out.current == write_outcome.NOTHING_LIVE.current()
+    assert (out.revision, out.doc_id) == (0, "")
+    assert out.note == mark_notes.refusal_text("conflict_unpublished", uri=ONE)
+
+
+def test_a_reindex_alone_over_an_unpublished_head_names_the_reason(store: _Kept) -> None:
+    """Fails when a `knowledge.update_metadata` that asks `reindex` and changes nothing
+    else answers anything but the refusal of the write it sends, or embeds for it."""
+    _leaves_out_a_head(store, older=True)
+    before, commits = store.counts(), store.commits
+    edit = KnowledgeUpdateMetadataInput(org="org-a", namespace="a", source_uri=ONE, reindex=True)
+    _names_the_reason(_refusal(kh.handle_knowledge_update_metadata(edit)))
+    assert store.counts() == before and store.commits == commits
+    assert store.documents[ONE].content == "first text"
+
+
+def test_a_bulk_add_asks_only_about_the_entries_it_would_write(store: _Kept) -> None:
+    """Fails when a list refuses, or answers `conflict`, for an entry over such a head
+    that it would not write (one the served row already holds), or reads the heads'
+    versions more than once for a call that writes over none."""
+    _leaves_out_a_head(store, older=True)
+    store.head_reads = 0
+    out = asyncio.run(
+        _bulk_add(_entry(ONE, "first text", expected_revision=1), _entry(TWO, "text of two"))
+    )
+    by_uri = {o.source_uri: o for o in out.outcomes}
+    assert (by_uri[ONE].outcome, by_uri[ONE].written, by_uri[ONE].conflict) == (
+        "unchanged",
+        False,
+        False,
+    )
+    assert (by_uri[TWO].outcome, by_uri[TWO].written) == ("published", True)
+    assert store.head_reads == 1
+    assert store.documents[ONE].content == "first text"
+    assert store.documents[TWO].content == "text of two"
+
+
+def test_a_bulk_add_entry_written_alone_answers_the_refusal_as_its_own_outcome(
+    store: _Kept, calls: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an unguarded entry written alone under a label over such a head refuses
+    the call, is embedded, or answers no reason, or when the plain entry beside it is not
+    written."""
+    monkeypatch.setattr(kh, "handle_knowledge_upsert", UPSERT)
+    monkeypatch.setattr(kh, "handle_knowledge_bulk_add", BULK_ADD)
+    store.kept[ONE] = HEAD
+    body = KnowledgeBulkAddInput(
+        org="org-a",
+        namespace="a",
+        entries=[_entry(ONE, "text of one", labels=["b"]), _entry(TWO, "text of two")],
+    )
+    out = asyncio.run(kh.handle_knowledge_bulk_add_op(body))
+    by_uri = {o.source_uri: o for o in out.outcomes}
+    assert (by_uri[ONE].outcome, by_uri[ONE].written) == ("refused", False)
+    refused = by_uri[ONE].refused
+    assert (refused.code, refused.reason) == ("PRECONDITION_FAILED", "head_unpublished")
+    assert repr(ONE) in refused.message
+    assert (by_uri[TWO].outcome, by_uri[TWO].written) == ("published", True)
+    assert len(store.embedder.texts) == 1 and "text of two" in store.embedder.texts[0]
+    assert store.documents[TWO].content == "text of two" and ONE not in store.documents
+
+
+def test_a_source_workers_batch_reads_no_head_version_and_its_commit_decides(store: _Kept) -> None:
+    """Fails when a source worker's batch, which brings its own read of its rows, reads
+    the heads' versions or is answered before its commit."""
+    store.kept[ONE] = HEAD
+
+    @contextlib.asynccontextmanager
+    async def guard() -> AsyncIterator[None]:
+        yield
+
+    text = "text of one"
+    batch = kh.SourceBatch(
+        author="worker",
+        review_route=turns.WORKER_PUT_BATCH,
+        commit_guard=guard,
+        priors={},
+        screens={
+            ONE: screening.Screened(text, "T", "", screen.NO_EDITS, (), (), (), (), 0, 0, False)
+        },
+    )
+    body = KnowledgeBulkAddInput(org="org-a", namespace="a", entries=[_entry(ONE, text)])
+    commits, reads = store.commits, store.head_reads
+    refused = _refusal(kh.store_source_batch(body, batch))
+    assert type(refused) is HeadMoved and "reason" not in refused.to_detail()
+    assert store.commits == commits + 1 and store.head_reads == reads
+    assert ONE not in store.documents
+
+
+def test_a_guarded_write_the_served_row_holds_answers_unchanged_over_an_unpublished_head(
+    store: _Kept,
+) -> None:
+    """Fails when a write with `expected_revision` whose text the served revision holds
+    is refused or answers `conflict` over such a head: it stores nothing and sends no
+    commit, so the comparison a commit makes does not reach it."""
+    _leaves_out_a_head(store, older=True)
+    before, commits, reads = store.counts(), store.commits, store.head_reads
+    out = asyncio.run(_upsert("first text", expected_revision=1))
+    assert store.counts() == before
+    assert store.commits == commits
+    assert (out.outcome, out.written, out.conflict) == ("unchanged", False, False)
+    assert store.head_reads == reads + 1

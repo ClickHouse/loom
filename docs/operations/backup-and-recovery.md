@@ -992,14 +992,13 @@ says; then:
    After a ClickHouse restore, until the reconcile ended, a document whose head owes
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
    version ClickHouse holds, and refuses a write or a delete of its source (409, with
-   `detail.reason: "head_unpublished"` for a text write, a list delete and a single delete
-   of a source with no live row served, or `conflict` for a write or a delete with
-   `expected_revision`), a privacy removal that names it (409, with no removal record
-   written), and a hold release, or the store leg, the stale-copy step or the owed thread
-   purges of a governance pass, that would close a removal record, drop a stale-copy entry,
-   or settle an owed purge with nothing purged, at its address (the namespace's release or
-   the source's pass fails with the same 409 and runs again after the reconcile); the
-   reconcile publishes it again.
+   `detail.reason: "head_unpublished"` for a text write or a delete, or `conflict` for a
+   write or a delete with `expected_revision`), a privacy removal that names it (409, with
+   no removal record written), and a hold release, or the store leg, the stale-copy step
+   or the owed thread purges of a governance pass, that would close a removal record, drop
+   a stale-copy entry, or settle an owed purge with nothing purged, at its address (the
+   namespace's release or the source's pass fails with the same 409 and runs again after
+   the reconcile); the reconcile publishes it again.
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries and published copies of its address
    and its source's content key, and takes a live one from the org's document count; the

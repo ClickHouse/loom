@@ -2591,10 +2591,7 @@ async def test_a_delete_before_the_reconcile_is_refused_over_the_older_row_a_res
     assert api.live(late) == (row == "live")
     refused = api.call(op, **named)
     assert refused.status_code == 409, refused.text[:400]
-    # A single delete of a live row is refused at its commit, with the 409 of a moved head.
-    at_commit = op == "knowledge.delete" and row == "live"
-    reason = refused.json()["detail"].get("reason")
-    assert reason == (None if at_commit else "head_unpublished"), refused.text[:400]
+    assert refused.json()["detail"]["reason"] == "head_unpublished", refused.text[:400]
     assert await d.unchanged()
     if op == "knowledge.delete":
         guarded = api.ok(op, **named, expected_revision=int(d.written["revision"]))

@@ -3183,22 +3183,23 @@ A text write answers either before it stores the original's bytes, embeds or ins
 chunk, from a read of the head's version it makes before it reads the document and again
 after it; a list delete, and a single delete of a source with no live row served, answer
 it where the same two reads around a read of the document find the head, and the 409 of
-a moved head where a write committed while the delete read. A single delete of an older
-live row and another writer of the source (the row of a metadata edit, an ingest's
-publish, a source worker's batch, a move, a restore) are refused at their commit with
-the 409 of a moved head: there a 409 that repeats after a fresh read of the source is a
-head not yet published, and the caller does not retry it. A privacy removal
-(`document_removals.privacy_remove`) whose call holds such a source (one it was given,
-or the summary's address of a recording's transcript it was given) is refused with the
-409 of a list delete before it writes a removal record, a tombstone or an audit row for
-any address of the call; `knowledge.source.set_rules` answers it for a `document` rule's
-copy with the rule stored, and a pass, a turn or an erasure step that removes for
-privacy fails where it called. The hold release leg fails with the same 409 before it
-cancels a record, or marks one removed whose document is not live, at such a source, and
-the governance pass's store leg before it cancels a candidate it judged on the row it
-read, or its stale-copy step before it drops a `rule_stale` entry without a removal, or
-its owed thread purges before one is settled with nothing purged, at one: those records,
-entries and owed purges stay as they were. A user or
+a moved head where a write committed while the delete read; a single delete of an older
+live row is refused at the commit of its tombstone and answers the same 409 with the
+reason, or that of a moved head, by the same reads. Another writer of the source (the
+row of a metadata edit, an ingest's publish, a source worker's batch, a move, a restore)
+is refused at its commit with the 409 of a moved head: there a 409 that repeats after a
+fresh read of the source is a head not yet published, and the caller does not retry it.
+A privacy removal (`document_removals.privacy_remove`) whose call holds such a source
+(one it was given, or the summary's address of a recording's transcript it was given) is
+refused with the 409 of a list delete before it writes a removal record, a tombstone or
+an audit row for any address of the call; `knowledge.source.set_rules` answers it for a
+`document` rule's copy with the rule stored, and a pass, a turn or an erasure step that
+removes for privacy fails where it called. The hold release leg fails with the same 409
+before it cancels a record, or marks one removed whose document is not live, at such a
+source, and the governance pass's store leg before it cancels a candidate it judged on
+the row it read, or its stale-copy step before it drops a `rule_stale` entry without a
+removal, or its owed thread purges before one is settled with nothing purged, at one:
+those records, entries and owed purges stay as they were. A user or
 namespace erasure deletes such a head; a speaker erasure fails its `speaker.rewrite` step
 while a document it lists has one, and completes once the head is published or, for a
 document whose privacy removal is purged, deleted by the reconcile of a Postgres restore.
