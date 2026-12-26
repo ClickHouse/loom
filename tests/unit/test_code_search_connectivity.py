@@ -437,6 +437,15 @@ def test_another_partial_match_needs_a_word_the_first_function_did_not_cover(phr
     assert list(seeds) == [names[1], names[0]]
 
 
+def test_partial_seeds_cannot_reuse_a_part_shared_by_two_query_identifiers():
+    names = ["default_headers", "merge_headers", "write_values"]
+    units = [unit_from_chunk(_row(name)) for name in names]
+    ids = {unit.unit_id: unit.symbol for unit in units}
+    for count in (2, 3):
+        seeds, _ = graph._roots("read_headers write_headers", units[:count], ids, lambda _: True)
+        assert list(seeds) == names[:count:2]
+
+
 def test_partial_seeds_fill_only_missing_allowed_concepts():
     names = ["handlerFactory", "writerFactory", "handler", "writer"]
     units = [unit_from_chunk(_row(name)) for name in names]

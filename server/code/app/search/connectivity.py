@@ -174,9 +174,10 @@ def _roots(
             if name.lower() in whole:
                 exact.add(unit.unit_id)
             else:
-                # A second partial match must add a term. A compound query
-                # identifier still owns just one concept, separate from its parts.
-                used.update(whole.intersection(code_tokens(name)))
+                # A shared part cannot establish a second match, even when two
+                # different identifiers in the question both contain it.
+                for token in code_tokens(name):
+                    concepts.pop(token, None)
             used.add(concept)
             names.add(name.lower())
     return seeds, exact
