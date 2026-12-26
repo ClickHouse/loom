@@ -1751,6 +1751,29 @@ the link between them. A decision whose rows live in a mirror resolves nothing, 
 that names one is left out with no count. When the decisions cannot be read, their links
 are dropped and `degraded` names `knowledge: decisions_unread`.
 
+**The chain.** `memory.chain` reads the lineage links after its walk over memory edges
+(`decision_history.chain_ends`, `server/memory/app/chain.py`). It starts from each node
+the walk shows that holds a live decision row, the seed included, at that node's hop, and
+follows `restates`, `revises` and `supersedes` breadth first up to the request's depth:
+`why` out of a node, toward the decision or version said earlier, `impact` into it,
+toward the one said later, and `both` each. A `supersedes` link joins two versions, never
+the decision, so on the why side the decision's current version (its active record) is a
+node one hop past it, from which the versions said before it follow; a current version
+that replaces none would repeat its decision and is left out. Every link is kept as a
+links read keeps it (`item_links_read.node_links` over the scope a links read of the
+request's namespace reads, its fan-out included): the reader reads the decision that owns
+it, and its other end resolves through `decision_ends`. A decision or version the reader
+cannot read is no node, no edge and no count, so `not_shown` counts the walk's keys
+alone. Each end is a node keyed by namespace, key and version: a decision of another
+scope serves its live rows there, read and labelled as the walk's rows are, and names its
+`namespace`; a version serves the decision's mined row with that version's outcome as its
+text, and names its `version_id`. The walk's nodes and the leg's share the 200 nodes one
+answer shows past its seed, and the leg sets `cut` when it stops at them or a node holds
+more links than one read takes. The answer notes each other namespace it serves rows from
+for the run's record. A failed read of the leg serves the walk alone and is named
+`memory.chain: decision_links_unread`. `decision_history.current_across` names the
+version said latest among the ends a reader reads.
+
 ## A decision's history
 
 `memory.history` of a decision key answers the decision's versions beside the page's rows

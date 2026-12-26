@@ -451,15 +451,17 @@ superseded in the record plane and does not keep the record.
 | `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category`, `with_outcome_only` or the decision filters, in the call's namespace and up to 10 readable `namespaces`. |
 | `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run used.                                                                                        |
 
-`memory.chain` reads a decision's chain, up to 4 hops over every relation from any row: `why` reaches what the row
-rests on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it
-(what the decision caused and the decisions that depend on it), and `both` walks each. It serves each row with its kind
-and status, and answers a decision's record as `seed_decision`. A row copied from outside Loom names its
-`source_class`, and over MCP its excerpt and type are fenced as data; a link's sentence leaves out the text of a copied
-row and names one of no kind `memory` ([copied text](provenance.md#copied-text-reaching-a-model)). A question's panel
-and **Edit and confirm** on the dashboard, `loom review correct` and `loom memory chain` read it. Read a decision's
-chain before changing or reviving it: `loom memory chain <key> --impact` prints what rests on it, and without the flag
-why it holds, one sentence per link ([a worked example](../use-cases/development-knowledge.md#5-read-why)).
+`memory.chain` reads a decision's chain, up to 4 hops over every relation from any row: `why` reaches what the row rests
+on and the evidence about it (what caused a decision and the facts it depends on), `impact` what rests on it (what the
+decision caused and the decisions that depend on it), and `both` walks each. It serves each row with its kind and
+status, and answers a decision's record as `seed_decision`. From a decision it also follows the decisions of other
+scopes it restates or revises and its versions ([a decision's history](#a-decisions-history)). A row copied from outside
+Loom names its `source_class`, and over MCP its excerpt and type are fenced as data; a link's sentence leaves out the
+text of a copied row and names one of no kind `memory` ([copied text](provenance.md#copied-text-reaching-a-model)). A
+question's panel and **Edit and confirm** on the dashboard, `loom review correct` and `loom memory chain` read it. Read
+a decision's chain before changing or reviving it: `loom memory chain <key> --impact` prints what rests on it, and
+without the flag why it holds, one sentence per link
+([a worked example](../use-cases/development-knowledge.md#5-read-why)).
 
 Pass the `run_id` the decision was made under: `decision.outcome` finds the memories to credit through that run's
 `memories_used` ([runs](runs.md)).
@@ -858,6 +860,20 @@ served statement is a `memory.sensitive_read`, on the page's rows or not. `limit
 Past a reply budget the oldest `rows` are cut first, then the newest versions, and a first version too long alone is
 clipped in its `statement`; `next_cursor` reads on below the last row kept, or reads the rows from the newest when the
 cut kept none.
+
+`memory.chain` from a decision follows its lineage links as well as its memory edges: `why` reaches the decision of
+another scope it restates or revises and the versions it replaced, `impact` the decisions of other scopes that restate
+or revise it. Each is a node of its own, at the hop of the node it starts from plus the links from there. A decision of
+another namespace names its `namespace`, so one key in two namespaces is two nodes, and serves its live rows there. A
+version names its `version_id` and serves the decision's row with that version's outcome as its text; the current
+version sits one hop past the decision and each older one a hop further, so the versions read newest said first, and a
+decision of one version shows none. An edge names the `from_namespace`, `to_namespace`, `from_version` and `to_version`
+of its ends, each left out when empty, and its sentence names an end of another namespace `<key> in <namespace>` and a
+version `<key> as said <day>`. A decision or version the caller cannot read (a namespace outside what the caller reads,
+or a token bounded to one user) is left out with its edge and counted nowhere: `not_shown` counts only the keys the walk
+reached over memory edges. The lineage nodes share the walk's 200 nodes a direction, and `cut` says when they stopped
+there. When the lineage links cannot be read, the chain serves the walk alone and names
+`memory.chain: decision_links_unread` in `degraded`.
 
 When the source documents cannot be read, a source serves no title and no recording or transcript link, and the
 history names `decision_trust: item_facts_unread` in `degraded`; its address and chat message link stay. When the
