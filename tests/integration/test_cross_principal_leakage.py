@@ -13596,8 +13596,9 @@ def test_a_chunk_graph_serves_no_other_users_row(
         for user in lines
     }
     for user in lines:
+        # `labels: []`: the token read nothing first, so its text is from outside Loom.
         row = {**ident, "user_id": user, "memory_key": f"ledger-{user}", "value": long_value(user)}
-        written = _post(control_plane_url, tokens[user], "memory.set", row)
+        written = _post(control_plane_url, tokens[user], "memory.set", {**row, "labels": []})
         assert written.status_code == 200, written.text
 
     def search(user: str) -> tuple[dict[str, Any], bool]:
