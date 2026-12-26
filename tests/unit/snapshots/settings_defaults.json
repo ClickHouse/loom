@@ -599,6 +599,7 @@
  "delete_version_check_interval_seconds": 60,
  "deployment": false,
  "deployment_residency_statement": "",
+ "deployment_time_zone": "UTC",
  "doctor_rollback_scan_timeout_s": 600.0,
  "document_blob_gc_enabled": true,
  "document_blob_gc_interval_seconds": 3600,

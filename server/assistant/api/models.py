@@ -33,6 +33,8 @@ from server.core.content_tag import CONTENT
 from server.core.read_envelope import AudienceEcho, AudienceInput, Coverage
 from server.knowledge.api.models_docset import DateBasis
 from server.knowledge.api.models_knowledge import NamedNamespaces
+from server.memory.api.models_trust import Origin
+from server.memory.domain.decision_schema import Basis
 from server.operations.arguments import PerItemInput
 
 # What one request carries: the chat route holds its messages to the same bounds.
@@ -262,6 +264,82 @@ class CitationDocSet(BaseModel):
     )
 
 
+class CitationDecision(BaseModel):
+    """The decision a verified memory citation names, as the read it matched served it."""
+
+    origin: Origin = Field(
+        description="Where the decision came from: meeting, chat, document or recorded."
+    )
+    source_title: Annotated[str, CONTENT] = Field(
+        default="",
+        description="The title of the source the decision's quote is from, on one line.",
+    )
+    speaker: Annotated[str, CONTENT] = Field(
+        default="", description="Who said the decision's quote, as the source labels them."
+    )
+    said_at: str = Field(
+        default="",
+        description="When the quote was said, else when the decision was made, ISO UTC.",
+    )
+    offset_ms: int | None = Field(
+        default=None,
+        ge=0,
+        description="Milliseconds into the recording where the quote starts; null for none.",
+    )
+    recording_file: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "The recording file `offset_ms` counts from, 1-based, when there are several; "
+            "0 for one file or none, and for file 1 when only a search hit gives the quote."
+        ),
+    )
+    decision_maker: Annotated[str, CONTENT] = Field(
+        default="", description="Who made the decision, as its row names them."
+    )
+    decision_maker_basis: Basis | None = Field(
+        default=None,
+        description=(
+            "How the decision maker is known: stated, field, asserted, reviewed or self; "
+            "field and asserted are leads no person confirmed. Null with no decision maker."
+        ),
+    )
+    decision_maker_resolved: bool = Field(
+        default=False,
+        description=(
+            "Whether the decision maker resolved to a person the reader can read; the line "
+            "quotes a name that did not."
+        ),
+    )
+    owner: Annotated[str, CONTENT] = Field(
+        default="", description="Who carries the decision out, as its row names them."
+    )
+    owner_basis: Basis | None = Field(
+        default=None,
+        description=(
+            "How the owner is known: stated, field, asserted or reviewed; field and asserted "
+            "are leads no person confirmed. Null with no owner."
+        ),
+    )
+    owner_resolved: bool = Field(
+        default=False,
+        description=(
+            "Whether the owner resolved to a person the reader can read; the line quotes a "
+            "name that did not."
+        ),
+    )
+    version: str = Field(
+        default="", description="The memory version the citation names, as a decimal string."
+    )
+    line: Annotated[str, CONTENT] = Field(
+        default="",
+        description=(
+            "The line every client shows; each name and title in it is folded to NFKC, "
+            "without double quotes, semicolons or their look-alikes, and cut to 80 characters."
+        ),
+    )
+
+
 class AssistantCitation(BaseModel):
     """One citation an answer wrote, as Loom checked it when the answer ended."""
 
@@ -284,17 +362,40 @@ class AssistantCitation(BaseModel):
     # The fields below are copied from the item of the read a verified citation matched;
     # each is '', empty or false on an unverified or help citation, and where that read
     # carried none.
-    title: str = Field(default="", description="The cited item's title.")
-    link: str = Field(default="", description="The item's https link at its source.")
+    title: str = Field(
+        default="",
+        description=(
+            "The cited item's title; for a decision, the title of the source its quote is "
+            "from, which a `search.query` hit serves."
+        ),
+    )
+    link: str = Field(
+        default="",
+        description=(
+            "The item's https link at its source; for a decision, its quote's link, at the "
+            "quote's offset when the read places the quote on the recording it opens."
+        ),
+    )
     date: str = Field(
         default="",
-        description="The date to show, ISO UTC: the modified date, else the created one.",
+        description=(
+            "The date to show, ISO UTC: the modified date (for a decision, its said time), "
+            "else the created one."
+        ),
     )
     date_kind: DateKind = Field(
-        default="", description="Which date `date` is: created, modified, or '' for none."
+        default="",
+        description=(
+            "Which date `date` is: created, modified (for a decision, its said time), or '' "
+            "for none."
+        ),
     )
     modified_at: str = Field(
-        default="", description="When the item last changed at its source, ISO UTC."
+        default="",
+        description=(
+            "When the item last changed at its source, ISO UTC; for a decision, its "
+            "`decision.said_at`."
+        ),
     )
     created_at: str = Field(
         default="", description="When the item was created at its source, ISO UTC."
@@ -379,6 +480,13 @@ class AssistantCitation(BaseModel):
     )
     row_count: int | None = Field(
         default=None, ge=0, description="For live: how many rows the call's reply carried."
+    )
+    decision: CitationDecision | None = Field(
+        default=None,
+        description=(
+            "For a citation of a decision, where it came from, its quote, who decided it and "
+            "owns it, and the line to show; null for any other."
+        ),
     )
 
 

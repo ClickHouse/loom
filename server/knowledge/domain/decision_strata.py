@@ -733,11 +733,13 @@ def same_person(a: str, b: str) -> bool:
 TASK_DAYS: Final = 180
 # not a setting: the documents linked to one sampled document that join its set
 LINKED_MAX: Final = 3
-# not a setting: the widest item-time window a rule takes, and the one it takes by default
+# not a setting: the widest item-time window a rule takes, a bound the wire states
 WINDOW_DAYS_MAX: Final = 366
+# not a setting: the window a rule takes when the request sends no `since`, which the wire
+# field and the decision strata page state; a caller that wants another one sends `since`
 WINDOW_DAYS_DEFAULT: Final = 90
-# The largest seed: a JSON client that reads every number as a double still holds it
-# exactly, so a seed read back from a task draws the same items again.
+# not a setting: the largest seed the wire takes. A JSON client that reads every number as
+# a double still holds it exactly, so a seed read back from a task draws the same items again.
 SEED_MAX: Final = 2**53 - 1
 # The metadata keys a document's origin is read from (`lineage.origin_of`): the draw selects
 # these values alone and maps them to an origin, and a unit test checks every metadata case
