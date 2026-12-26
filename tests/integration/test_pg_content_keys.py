@@ -1571,6 +1571,38 @@ async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
     assert await content_keys.seal_at_boot(boot.sealed_tables()) == 0
 
 
+async def test_the_boot_seals_a_journal_partition_a_cut_off_drop_left_detached(
+    plain: Any, admin: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A drop cut off between its detach and its drop leaves a journal partition out of the
+    journal, and a later drop attaches it again when a delivery or a marker points into it
+    (`pg_journal._drop`). The boot seals its plain rows with the journal's, so once it is
+    attached they read back sealed and no page of it holds one. Fails when the boot walks
+    the journal's attached partitions alone."""
+    from server import boot
+    from server.core import content_keys, hourly_partitions
+    from server.memory.store import pg_journal
+
+    @contextlib.asynccontextmanager
+    async def session() -> AsyncIterator[Any]:
+        yield plain
+
+    monkeypatch.setattr(pg, "migration_session", session)
+    found = await plain.fetch(
+        "SELECT DISTINCT tableoid::regclass::text AS name FROM loom.memory_journal"
+    )
+    names = [r["name"].removeprefix("loom.") for r in found]
+    for name in names:
+        await plain.execute(hourly_partitions.detach_sql(pg_journal.TABLE, name, ""))
+    assert await content_keys.seal_at_boot(boot.sealed_tables()) == 8
+    for name in names:
+        await plain.execute(hourly_partitions.attach_sql(pg_journal.TABLE, name))
+    rows = await stored_rows(plain, "memory_journal", "org = 'o'")
+    values = {str(r["memory_id"]): r["row"]["value"] for r in rows}
+    assert values == {memory_id: c["value"] for memory_id, c in _CONTENT.items()}
+    assert await _pages_holding(admin, "loom.memory_journal", b"value of k") == 0
+
+
 @pytest.mark.parametrize(
     ("elsewhere", "isolation", "statement"),
     [(False, "repeatable_read", "SELECT 1"), (True, "read_committed", "SELECT txid_current()")],

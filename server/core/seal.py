@@ -140,3 +140,7 @@ class SealedTable:
     # The key of each of the refs given, made where missing, in the caller's transaction
     # (None: `loom.content_keys`, through `content_keys.keys_for`).
     keys_for: Callable[[Any, list[Any]], Awaitable[Mapping[Any, bytes]]] | None = None
+    # Whether `table` is partitioned by hour (`server.core.hourly_partitions`): the boot
+    # also seals each table named as one of its partitions that is not attached, which a
+    # drop may attach again.
+    hourly: bool = False
