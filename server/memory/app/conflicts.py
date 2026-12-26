@@ -1089,9 +1089,10 @@ async def apply_refines(
     invalid_at now — never deleted; recall drops it, the audit trail and `as_of`
     keep it). Best effort; returns the number of peers superseded. The new row, read
     sequentially, decides: a proposal retires nothing, nor with `expected_sha256` (a verdict
-    reached after the write) a row that is another revision's, and no row retires the peer
-    that retired it since its check. `skip_peer` leaves a peer whose head row it answers True
-    for (the resolver's: revised since it was judged).
+    reached after the write) a row that no longer holds the content judged or was redacted
+    (`takes_verdict`), and no row retires the peer that retired it since its check.
+    `skip_peer` leaves a peer whose head row it answers True for (the resolver's: revised
+    since it was judged).
 
     The peers that did retire are recorded as `memory.auto_supersede`
     (`auto_resolution`): into `record_into` (reason -> entries) when the caller
