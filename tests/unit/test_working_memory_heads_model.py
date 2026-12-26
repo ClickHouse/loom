@@ -46,9 +46,12 @@ success removed what came before it. Variants that must fail: no copy (`no_copy`
 tombstone copied as a live block (`copy_tombstone`), the placeholder insert followed by
 `SELECT ... FOR UPDATE` (`do_nothing`: an append queued behind a delete finds no row),
 `SELECT ... FOR UPDATE` alone (`no_placeholder`: two first appends both find none), a write
-that keeps the block's row under the name it did not write (`keep_other`), and the lock
-taken under the name the write stores under (`lock_home`: two first writes under the two
-names do not queue, and the later one deletes the earlier one's row).
+that keeps the block's row under the name it did not write (`keep_other`) or deletes it only
+when it writes the shadow (`drop_from_shadow_only`: an append under the namespace keeps the
+shadow's row it read), and the lock taken under the name the write stores under
+(`lock_home`: two first writes under the two names do not queue, so each commits its row
+(ONE), or the later one deletes the earlier one's row (LOST)). The search stops at the first
+broken guarantee it reaches, so a variant that breaks two may report either.
 
 Runs under `python3 -I tests/unit/test_working_memory_heads_model.py` as well as under
 pytest.
@@ -57,72 +60,136 @@ pytest.
 from __future__ import annotations
 
 from collections import deque
+from typing import NamedTuple, TypeGuard
 
 OLD_WRITES = 2  # the earlier build's writes before the stop
 PG_WRITERS = 3
 NAMESPACE, SHADOW = NAMES = (0, 1)  # the block's namespace, then its derived shadow
-PLACEHOLDER = (0, frozenset())
 
 NOROW = "NOROW: a write's lock statements ended with no row to change"
 ONE = "ONE: a write's commit left the block more than one row"
 LOST = "LOST: the block Postgres holds is not the replay of the writes that committed"
 
-# Each broken variant, and the guarantee it must break.
+# Each broken variant, and the guarantees it may break.
 BROKEN = {
-    "no_copy": LOST,
-    "copy_tombstone": LOST,
-    "do_nothing": NOROW,
-    "no_placeholder": NOROW,
-    "keep_other": ONE,
-    "lock_home": LOST,
+    "no_copy": {LOST},
+    "copy_tombstone": {LOST},
+    "do_nothing": {NOROW},
+    "no_placeholder": {NOROW},
+    "keep_other": {ONE},
+    "drop_from_shadow_only": {ONE},
+    "lock_home": {ONE, LOST},
 }
 
+Pieces = frozenset[int]
 
-def applied(value: frozenset[int] | None, op: tuple) -> frozenset[int] | None:
+
+class Op(NamedTuple):
+    """A write: an append ("a") of a new `piece` stored under `name`, or a delete ("d")."""
+
+    kind: str
+    piece: int = 0
+    name: int = NAMESPACE
+
+
+DELETE = Op("d")
+
+
+class Head(NamedTuple):
+    """The earlier build's row of the block under one name."""
+
+    version: int
+    pieces: Pieces
+    tombstoned: bool
+
+
+class Stored(NamedTuple):
+    """What a Postgres row of the block holds."""
+
+    version: int
+    pieces: Pieces
+
+
+PLACEHOLDER = Stored(0, frozenset())
+
+
+class Row(NamedTuple):
+    """The block's Postgres row under one name: the committed row, or None; the transaction
+    that owns it and what it did (`kind`): "ins" its insert, which no other transaction
+    sees, "lock", "upd" or "del"; and the row its commit leaves, or None."""
+
+    committed: Stored | None
+    owner: int | None = None
+    kind: str | None = None
+    tentative: Stored | None = None
+
+
+class Writer(NamedTuple):
+    """A Postgres writer: its id, its write, the stage it is at and the rows by name its
+    read returned."""
+
+    wid: int
+    op: Op
+    stage: str
+    read: tuple[Stored | None, ...] = ()
+
+
+class State(NamedTuple):
+    """The rows by name, the writers running, the replay of the writes that committed, and
+    how many writers have started."""
+
+    rows: tuple[Row, ...]
+    writers: tuple[Writer, ...]
+    replay: Pieces | None
+    started: int
+
+
+def applied(value: Pieces | None, op: Op) -> Pieces | None:
     """The block's pieces after the committed write `op` over `value`; None once deleted."""
-    return (value or frozenset()) | {op[1]} if op[0] == "a" else None
+    return (value or frozenset()) | {op.piece} if op.kind == "a" else None
 
 
-def _with(t: tuple, i: int, item: object) -> tuple:
+def _with[T](t: tuple[T, ...], i: int, item: T) -> tuple[T, ...]:
     return tuple(item if j == i else x for j, x in enumerate(t))
 
 
-def _served(heads: tuple) -> tuple | None:
-    """The earlier build's head over its rows by name, each (version, pieces, tombstoned):
-    the newest, a live row before a tombstone of its version; None when that is a tombstone."""
-    top = max((h for h in heads if h), key=lambda h: (h[0], not h[2]), default=None)
-    return None if top is None or top[2] else top
+def _served(heads: tuple[Head | None, ...]) -> Head | None:
+    """The earlier build's head over its rows by name: the newest, a live row before a
+    tombstone of its version; None when that is a tombstone."""
+    top = max((h for h in heads if h), key=lambda h: (h.version, not h.tombstoned), default=None)
+    return None if top is None or top.tombstoned else top
 
 
-def _old_writes(heads: tuple, op: tuple) -> list[tuple[tuple, bool]]:
+def _old_writes(
+    heads: tuple[Head | None, ...], op: Op
+) -> list[tuple[tuple[Head | None, ...], bool]]:
     """The rows by name the earlier build's write `op` can leave over `heads`, each with
     whether it committed: an append's row lands with or without the tombstone of the other
     name's live row, and a delete tombstones every live row; either may stop before its
     first insert, and a delete of a missing block writes nothing."""
-    version = max((h[0] for h in heads if h), default=0) + 1
+    version = max((h.version for h in heads if h), default=0) + 1
     ends = [(heads, False)]
-    if op[0] == "a":
-        _, piece, name = op
+    if op.kind == "a":
         served = _served(heads)
-        landed = _with(
-            heads, name, (version, (served[1] if served else frozenset()) | {piece}, False)
-        )
+        pieces = (served.pieces if served else frozenset()) | {op.piece}
+        landed = _with(heads, op.name, Head(version, pieces, False))
         ends.append((landed, True))  # the tombstone lost, or none to write
-        other = heads[1 - name]
-        if other and not other[2]:
-            ends.append((_with(landed, 1 - name, (version, other[1], True)), True))
-    elif any(h and not h[2] for h in heads):
-        ends.append((tuple((version, h[1], True) if h and not h[2] else h for h in heads), True))
+        other = heads[1 - op.name]
+        if other and not other.tombstoned:
+            ends.append((_with(landed, 1 - op.name, Head(version, other.pieces, True)), True))
+    elif any(h and not h.tombstoned for h in heads):
+        tombstoned = [Head(version, h.pieces, True) if h and not h.tombstoned else h for h in heads]
+        ends.append((tuple(tombstoned), True))
     return ends
 
 
-def _old_build() -> set[tuple]:
+def _old_build() -> set[tuple[tuple[Head | None, ...], Pieces | None]]:
     """Every (rows by name, replay of the committed writes) the earlier build can leave."""
-    ends: set[tuple] = set()
-    frontier: set[tuple] = {((None, None), None)}
+    ends: set[tuple[tuple[Head | None, ...], Pieces | None]] = set()
+    frontier: set[tuple[tuple[Head | None, ...], Pieces | None]] = {((None, None), None)}
     for n in range(OLD_WRITES):
         ends |= frontier
-        ops = (*(("a", -1 - n, name) for name in NAMES), ("d",))
+        ops = (*(Op("a", -1 - n, name) for name in NAMES), DELETE)
         frontier = {
             (after, applied(value, op) if committed else value)
             for heads, value in frontier
@@ -132,12 +199,12 @@ def _old_build() -> set[tuple]:
     return ends | frontier
 
 
-def _copied(heads: tuple, variant: str) -> tuple:
-    """The rows by name the boot copy commits: (version, pieces), or None."""
+def _copied(heads: tuple[Head | None, ...], variant: str) -> tuple[Stored | None, ...]:
+    """The rows by name the boot copy commits."""
     return tuple(
         None
-        if h is None or variant == "no_copy" or (h[2] and variant != "copy_tombstone")
-        else (h[0], h[1])
+        if h is None or variant == "no_copy" or (h.tombstoned and variant != "copy_tombstone")
+        else Stored(h.version, h.pieces)
         for h in heads
     )
 
@@ -153,162 +220,160 @@ def run(variant: str = "design") -> tuple[bool, str | None, int]:
     return True, None, total
 
 
-def _real(row: tuple | None) -> bool:
-    return row is not None and row[0] != PLACEHOLDER[0]
+def _real(stored: Stored | None) -> TypeGuard[Stored]:
+    return stored is not None and stored.version != PLACEHOLDER.version
 
 
-def _held(rows: tuple) -> frozenset[int] | str | None:
+def _held(rows: tuple[Row, ...]) -> Pieces | str | None:
     """The block Postgres holds at rest: its newest row's pieces, the placeholder left out."""
-    real = [r[0] for r in rows if _real(r[0])]
+    real = [r.committed for r in rows if _real(r.committed)]
     if not real:
         return None
-    top = max(v for v, _ in real)
-    newest = [pieces for v, pieces in real if v == top]
+    top = max(s.version for s in real)
+    newest = [s.pieces for s in real if s.version == top]
     return newest[0] if len(newest) == 1 else "two rows at one version"
 
 
-def _released(rows: tuple, wid: int) -> tuple:
+def _released(rows: tuple[Row, ...], wid: int) -> tuple[Row, ...]:
     """The rows once writer `wid` rolled back."""
-    return tuple((r[0], None, None, None) if r[1] == wid else r for r in rows)
+    return tuple(Row(r.committed) if r.owner == wid else r for r in rows)
 
 
-def _select(rs: list, me: int) -> tuple | None:
+def _select(rs: list[Row], me: int) -> tuple[Stored | None, ...] | None:
     """SELECT ... FOR UPDATE under both names by `me`, which locks each row it reads in
     `rs`: the rows it reads by name, or None while it waits."""
     seen = []
-    for name, (committed, owner, kind, tent) in enumerate(rs):
-        if owner == me:
-            seen.append(tent)
-        elif owner is None:
-            if committed is not None:
-                rs[name] = (committed, me, "lock", committed)
-            seen.append(committed)
-        elif kind == "ins":
+    for name, row in enumerate(rs):
+        if row.owner == me:
+            seen.append(row.tentative)
+        elif row.owner is None:
+            if row.committed is not None:
+                rs[name] = Row(row.committed, me, "lock", row.committed)
+            seen.append(row.committed)
+        elif row.kind == "ins":
             seen.append(None)  # another transaction's uncommitted insert
         else:
             return None
     return tuple(seen)
 
 
-def _put(rs: list, name: int, me: int, row: tuple) -> bool:
+def _put(rs: list[Row], name: int, me: int, stored: Stored) -> bool:
     """INSERT ... ON CONFLICT DO UPDATE of the block under `name` by `me`; False while it
     waits."""
-    committed, owner, kind, _ = rs[name]
-    if owner not in (None, me):
+    row = rs[name]
+    if row.owner not in (None, me):
         return False
-    if owner == me:
-        kind = "ins" if kind == "ins" else "upd"
+    if row.owner == me:
+        kind = "ins" if row.kind == "ins" else "upd"
     else:
-        kind = "upd" if committed is not None else "ins"
-    rs[name] = (committed, me, kind, row)
+        kind = "upd" if row.committed is not None else "ins"
+    rs[name] = Row(row.committed, me, kind, stored)
     return True
 
 
-def _delete(rs: list, name: int, me: int) -> bool:
+def _delete(rs: list[Row], name: int, me: int) -> bool:
     """DELETE of the block under `name` by `me`; False while it waits."""
-    committed, owner, kind, _ = rs[name]
-    if owner == me:
-        rs[name] = (committed, me, "ins" if kind == "ins" else "del", None)
-    elif owner is None:
-        if committed is not None:
-            rs[name] = (committed, me, "del", None)
-    elif kind != "ins":
+    row = rs[name]
+    if row.owner == me:
+        rs[name] = row._replace(kind="ins" if row.kind == "ins" else "del", tentative=None)
+    elif row.owner is None:
+        if row.committed is not None:
+            rs[name] = Row(row.committed, me, "del")
+    elif row.kind != "ins":
         return False
     return True
 
 
-def _change(variant: str, rs: list, me: int, op: tuple, seen: tuple) -> bool | None:
-    """The write's statements after its read, on `rs`: False while one waits, None for a
+def _change(variant: str, rs: list[Row], w: Writer) -> bool | None:
+    """Writer `w`'s statements after its read, on `rs`: False while one waits, None for a
     delete that read no row (it rolls back)."""
-    real = [r for r in seen if _real(r)]
-    if op[0] == "d":
+    me, op = w.wid, w.op
+    real = [r for r in w.read if _real(r)]
+    if op.kind == "d":
         return None if not real else _delete(rs, NAMESPACE, me) and _delete(rs, SHADOW, me)
-    _, piece, home = op
-    head = max(real, key=lambda r: r[0], default=None)
-    row = (max((r[0] for r in real), default=0) + 1, (head[1] if head else frozenset()) | {piece})
-    if not _put(rs, home, me, row):
+    head = max(real, key=lambda r: r.version, default=PLACEHOLDER)  # none: empty, version 0
+    if not _put(rs, op.name, me, Stored(head.version + 1, head.pieces | {op.piece})):
         return False
-    if variant == "keep_other" or (home == NAMESPACE and not _real(seen[SHADOW])):
+    # `_drop_other`: the write stores under the shadow, or read a row there.
+    drops = op.name == SHADOW or (variant != "drop_from_shadow_only" and _real(w.read[SHADOW]))
+    if variant == "keep_other" or not drops:
         return True
-    return _delete(rs, 1 - home, me)
+    return _delete(rs, 1 - op.name, me)
 
 
-def _moved(s: tuple, rs: list, i: int, stage: str, read: tuple | None = None) -> tuple:
+def _moved(
+    s: State, rs: list[Row], i: int, stage: str, read: tuple[Stored | None, ...] = ()
+) -> State:
     """State `s` over the rows `rs`, its writer `i` at `stage` with the rows its read
     returned."""
-    _, writers, value, started = s
-    wid, op, _, _ = writers[i]
-    return (tuple(rs), _with(writers, i, (wid, op, stage, read)), value, started)
+    w = s.writers[i]._replace(stage=stage, read=read)
+    return s._replace(rows=tuple(rs), writers=_with(s.writers, i, w))
 
 
 def _explore(
-    variant: str, start: tuple, value: frozenset[int] | None
+    variant: str, start: tuple[Stored | None, ...], value: Pieces | None
 ) -> tuple[bool, str | None, int]:
     stmts = variant if variant in ("do_nothing", "no_placeholder") else "upsert_lock"
     first = {"upsert_lock": "lock", "do_nothing": "ins", "no_placeholder": "sel"}[stmts]
-    # (rows, writers, replay, started): a row is (committed, owner, kind, tentative) by name,
-    # committed and tentative (version, pieces) or None, kind what the owner did: ins (its
-    # insert, which no other transaction sees), lock, upd or del; a writer is (id, op,
-    # stage, the rows its read returned).
-    init = (tuple((row, None, None, None) for row in start), (), value, 0)
-    seen_states = {init}
-    queue = deque([init])
+    init = State(tuple(Row(stored) for stored in start), (), value, 0)
+    seen_states: set[State | str] = {init}
+    queue: deque[State | str] = deque([init])
 
-    def steps(s: tuple) -> list[tuple]:
-        rows, writers, value, started = s
-        out: list[tuple] = []
-        if started < PG_WRITERS:
-            for op in (*(("a", started, name) for name in NAMES), ("d",)):
-                out.append((rows, (*writers, (started, op, first, None)), value, started + 1))
-        for i, (wid, op, stage, seen) in enumerate(writers):
-            rest = writers[:i] + writers[i + 1 :]
-            if stage != "commit":  # a stop before COMMIT rolls back
-                out.append((_released(rows, wid), rest, value, started))
-            rs = list(rows)
-            if stage == "lock":
-                name = op[2] if variant == "lock_home" and op[0] == "a" else NAMESPACE
-                committed, owner, _, _ = rows[name]
-                if owner is None:
+    def steps(s: State) -> list[State | str]:
+        """The states one statement on from `s`, or the guarantee it breaks."""
+        out: list[State | str] = []
+        if s.started < PG_WRITERS:
+            for op in (*(Op("a", s.started, name) for name in NAMES), DELETE):
+                writer = Writer(s.started, op, first)
+                out.append(s._replace(writers=(*s.writers, writer), started=s.started + 1))
+        for i, w in enumerate(s.writers):
+            rest = s.writers[:i] + s.writers[i + 1 :]
+            if w.stage != "commit":  # a stop before COMMIT rolls back
+                out.append(s._replace(rows=_released(s.rows, w.wid), writers=rest))
+            rs = list(s.rows)
+            if w.stage == "lock":
+                name = w.op.name if variant == "lock_home" and w.op.kind == "a" else NAMESPACE
+                row = s.rows[name]
+                if row.owner is None:
                     rs[name] = (
-                        (committed, wid, "lock", committed)
-                        if committed is not None
-                        else (None, wid, "ins", PLACEHOLDER)
+                        Row(row.committed, w.wid, "lock", row.committed)
+                        if row.committed is not None
+                        else Row(None, w.wid, "ins", PLACEHOLDER)
                     )
                     out.append(_moved(s, rs, i, "sel"))
-            elif stage == "ins":
-                committed, owner, kind, _ = rows[NAMESPACE]
-                if owner is None and committed is None:
-                    rs[NAMESPACE] = (None, wid, "ins", PLACEHOLDER)
+            elif w.stage == "ins":
+                row = s.rows[NAMESPACE]
+                if row.owner is None and row.committed is None:
+                    rs[NAMESPACE] = Row(None, w.wid, "ins", PLACEHOLDER)
                     out.append(_moved(s, rs, i, "sel"))
-                elif owner is None or kind == "lock":
+                elif row.owner is None or row.kind == "lock":
                     out.append(_moved(s, rs, i, "sel"))
-            elif stage == "sel":
-                read = _select(rs, wid)
+            elif w.stage == "sel":
+                read = _select(rs, w.wid)
                 if read is not None:
-                    if all(r[1] != wid for r in rs):
-                        out.append((NOROW,))
+                    if all(r.owner != w.wid for r in rs):
+                        out.append(NOROW)
                     else:
                         out.append(_moved(s, rs, i, "change", read))
-            elif stage == "change":
-                done = _change(variant, rs, wid, op, seen)
+            elif w.stage == "change":
+                done = _change(variant, rs, w)
                 if done is None:  # deleted: false, rolls back
-                    out.append((_released(rows, wid), rest, value, started))
+                    out.append(s._replace(rows=_released(s.rows, w.wid), writers=rest))
                 elif done:
                     out.append(_moved(s, rs, i, "commit"))
             else:  # COMMIT lands, its answer heard or lost
-                rs = [(r[3], None, None, None) if r[1] == wid else r for r in rows]
-                if sum(r[0] is not None for r in rs) > 1:
-                    out.append((ONE,))
+                rs = [Row(r.tentative) if r.owner == w.wid else r for r in s.rows]
+                if sum(r.committed is not None for r in rs) > 1:
+                    out.append(ONE)
                 else:
-                    out.append((tuple(rs), rest, applied(value, op), started))
+                    out.append(State(tuple(rs), rest, applied(s.replay, w.op), s.started))
         return out
 
     while queue:
         s = queue.popleft()
-        if len(s) == 1:  # a broken guarantee
-            return False, s[0], len(seen_states)
-        rows, writers, value, _ = s
-        if not writers and _held(rows) != value:
+        if isinstance(s, str):  # a broken guarantee
+            return False, s, len(seen_states)
+        if not s.writers and _held(s.rows) != s.replay:
             return False, LOST, len(seen_states)
         for nxt in steps(s):
             if nxt not in seen_states:
@@ -324,9 +389,9 @@ def test_the_design_holds() -> None:
 
 
 def test_each_broken_variant_breaks_its_guarantee() -> None:
-    for variant, guarantee in BROKEN.items():
+    for variant, guarantees in BROKEN.items():
         ok, why, _ = run(variant)
-        assert not ok and why == guarantee, (variant, why)
+        assert not ok and why in guarantees, (variant, why)
 
 
 if __name__ == "__main__":

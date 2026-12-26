@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Any
 
+import anyio
 import pytest
 from fastapi import HTTPException
 
@@ -466,6 +467,48 @@ async def test_a_union_set_is_announced_when_a_timeout_cuts_its_commit(
             await wm._append(
                 _input(WorkingMemoryAppendInput, addition="more"), label=_label("r2#0")
             )
+    assert noted == ["n"] and store.rows[SHADOW_KEY]["content"] == "secret\nmore"
+
+
+async def test_a_timeout_that_reaches_the_announcement_waits_for_its_end(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a timeout that reaches a write once its commit was heard, while the union
+    set the commit stored is announced, cuts the announcement or goes on before it ends."""
+    noted = _labelled(monkeypatch)
+    await wm._set(_input(WorkingMemorySetInput, content="secret"), label=_label("r1#0"))
+
+    async def set_stored(org: str, target: str) -> None:
+        bound.reschedule(asyncio.get_running_loop().time())  # the timeout runs out here
+        await asyncio.sleep(0.01)  # the watermark write waits on Postgres
+        noted.append(target)
+
+    monkeypatch.setattr(labels, "set_stored", set_stored)
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(None) as bound:
+            await wm._append(
+                _input(WorkingMemoryAppendInput, addition="more"), label=_label("r2#0")
+            )
+    assert noted == ["n"] and store.rows[SHADOW_KEY]["content"] == "secret\nmore"
+
+
+async def test_a_cancel_scope_that_cuts_the_commit_waits_for_the_announcement(
+    store: Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a cancel scope, which cancels again at every await, cuts a commit that
+    may have stored the union set and leaves before the set is announced."""
+    noted = _labelled(monkeypatch)
+    await wm._set(_input(WorkingMemorySetInput, content="secret"), label=_label("r1#0"))
+
+    async def set_stored(org: str, target: str) -> None:
+        await asyncio.sleep(0.01)  # the watermark write waits on Postgres
+        noted.append(target)
+
+    monkeypatch.setattr(labels, "set_stored", set_stored)
+    store.unanswered = True
+    with anyio.move_on_after(0.05) as scope:
+        await wm._append(_input(WorkingMemoryAppendInput, addition="more"), label=_label("r2#0"))
+    assert scope.cancelled_caught
     assert noted == ["n"] and store.rows[SHADOW_KEY]["content"] == "secret\nmore"
 
 

@@ -41,7 +41,7 @@ from server.core.errors import BackendUnavailableError, ValidationError
 from server.core.label_scope import LabelScope
 from server.core.repo_base import _CHClient
 from server.core.set_ids import set_id
-from server.core.shielded import shielded
+from server.core.shielded import finish_cleanup
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_working_memory import (
@@ -457,10 +457,11 @@ async def _write_pg(
     deletes the block's row under the other, with no lease and no ClickHouse statement
     (`pg_working_memory.write`). A label set the label state may lack commits with the
     row, and is announced once stored or made live again, or when the commit may have
-    landed unheard (`labels.set_stored`): its answer lost, or a cancel from its COMMIT on, a
-    timeout's included (`pg.may_have_committed`). A failure before the commit wrote
-    nothing, so the same call can be sent again; a commit whose answer was lost answers 503
-    `outcome_unknown`, as the ClickHouse write does, and the block can be read at once."""
+    landed unheard: its answer lost, or a cancel from its COMMIT on, a timeout's included
+    (`pg.may_have_committed`). A cancel goes on once the announcement has ended
+    (`_announce_set`). A failure before the commit wrote nothing, so the same call can be
+    sent again; a commit whose answer was lost answers 503 `outcome_unknown`, as the
+    ClickHouse write does, and the block can be read at once."""
     identity = _identity_storable(input)
     scope = await _scope(input)
     new_sets: list[bool] = []
@@ -475,16 +476,20 @@ async def _write_pg(
         decided = await _pg_write(identity, input, decide)
     except BaseException as e:
         if pg.may_have_committed(e) and any(new_sets):
-            # Announced to its end, the request cancelled meanwhile or not: a set no process
-            # admits hides the block from its own writer until the sets' TTL.
-            await shielded(
-                labels.set_stored(input.org, input.namespace), name="working_memory.set_stored"
-            )
+            await _announce_set(input.org, input.namespace)
         raise
     assert decided.row is not None  # `decide` always stores a row
     if decided.set_stored:
-        await labels.set_stored(input.org, input.namespace)
+        await _announce_set(input.org, input.namespace)
     return decided.row, decided.out
+
+
+async def _announce_set(org: str, namespace: str) -> None:
+    """Announce a label set that a write's commit stored, or may have stored, under
+    `namespace`'s shadow (`labels.set_stored`), to its end: a set no process admits hides
+    the block from its own writer until the sets' TTL. A cancel that comes meanwhile, or
+    is already being handled, goes on once the announcement has ended (`finish_cleanup`)."""
+    await finish_cleanup(labels.set_stored(org, namespace), name="working_memory.set_stored")
 
 
 async def _delete_pg(input: Any) -> bool:
