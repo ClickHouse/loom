@@ -420,20 +420,20 @@ async def list_orgs(
 
 
 async def _refuse_flipping(conn: Any, name: str) -> None:
-    """503 `ORG_MOVING` while a move of `name` is flipping: neither cell serves the org then,
-    and the flip cannot be refused, so a suspension waits for the placement change and then
-    reaches the org's new cell. Read under the directory row's lock, which the move's flip
-    takes too."""
+    """503 `ORG_MOVING` while a move of `name` is flipping: neither cell serves the org
+    then, and the flip cannot be refused, so a suspension waits for the placement change
+    and then reaches the org's new cell. Read under the directory row's lock, which the
+    move's flip takes too."""
     moving = await moves.unfinished(conn, name)
-    if moving is not None and moving[1] == moves.FLIPPING:
+    if moving is not None and moving.state == moves.FLIPPING:
         raise OrgRefused(
-            f"org {quoted_name(name)} is flipping in move {moving[0]}: retry once "
+            f"org {quoted_name(name)} is flipping in move {moving.move_id}: retry once "
             "`loom cell move apply --org` has finished the flip, or after "
             "`loom cell move abort`",
             status=503,
             code="ORG_MOVING",
             retry_after_s=MOVING_RETRY_S,
-            extra={"org": name, "state": moves.FLIPPING, "move_id": moving[0]},
+            extra={"org": name, "state": moves.FLIPPING, "move_id": moving.move_id},
         )
 
 
@@ -568,11 +568,11 @@ async def delete(
             raise refused
         if moving := await moves.unfinished(conn, name):
             raise OrgRefused(
-                f"org {quoted_name(name)} is in move {moving[0]} ({moving[1]}): abort the move "
-                "with `loom cell move abort`, or let it finish, before deleting the org",
+                f"org {quoted_name(name)} is in move {moving.move_id} ({moving.state}): abort "
+                "the move with `loom cell move abort`, or let it finish, before deleting the org",
                 status=409,
                 code="PRECONDITION_FAILED",
-                extra={"reason": "org_moving", "move_id": moving[0]},
+                extra={"reason": "org_moving", "move_id": moving.move_id},
             )
         await conn.execute(
             "UPDATE loom_router.org_directory SET state = $2, deleting_at = now(), "

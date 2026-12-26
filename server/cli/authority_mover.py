@@ -31,12 +31,7 @@ from uuid import UUID, uuid4
 
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.cli.copy_units import FORM, PENDING, ServerPin, row_count
-from server.cli.copy_units import MOVER_ROW as _MOVER_ROW
-from server.cli.copy_units import READ_SETTINGS as _READ_SETTINGS
-from server.cli.copy_units import Refused as Refused  # the refusal its callers catch
-from server.cli.copy_units import part_sets as _part_sets
-from server.cli.copy_units import pinned_read as _read
+from server.cli.copy_units import FORM, READ_SETTINGS
 from server.core import (
     authority_copy,
     cell_ch,
@@ -144,6 +139,10 @@ VERIFY_TRIES = 3
 # not a setting: a pause of one command-line run, not of serving
 TORN_WAIT_S = 30.0
 HEADROOM = 1.3  # the sizing estimate's margin over the bytes ClickHouse reports
+
+
+class Refused(Exception):
+    """A precondition does not hold: the mover writes nothing more and says why."""
 
 
 Scope = tuple[str, str]
@@ -644,6 +643,26 @@ async def bind_postgres(
 # ---- reading ClickHouse ------------------------------------------------------------------
 
 
+class ServerPin:
+    """The ClickHouse server a pass reads from. Each read names its server
+    (`hostName()`), and a pass whose reads land on two servers refuses: a fingerprint
+    read on one replica and a copy read on another that lags it would record a write the
+    copy never read."""
+
+    def __init__(self) -> None:
+        self.host: str | None = None
+
+    def check(self, host: Any) -> None:
+        host = str(host)
+        if self.host is None:
+            self.host = host
+        elif host != self.host:
+            raise Refused(
+                f"the mover's reads reached two ClickHouse servers ({self.host}, {host}): "
+                "point LOOM_CH_HOST at one server of the cluster"
+            )
+
+
 # The keyset columns' parameter types, for `_after`.
 _KEY_TYPES = {
     "agent": "String",
@@ -664,6 +683,35 @@ _KEY_TYPES = {
 # Each copied table's sort key within a scope.
 HEAD_ORDER = ("agent", "user_id", "session_id", "memory_key")
 VERSION_ORDER = (*HEAD_ORDER, "version")
+
+
+# Each row a pass read selects, 0 on the row naming the server when there is none (`_read`);
+# not a constant ClickHouse could carry through the outer join.
+_MOVER_ROW = "materialize(1) AS mover_row"
+
+
+async def _read(
+    ch: Any,
+    pin: ServerPin,
+    sql: str,
+    order: str,
+    params: Mapping[str, Any],
+    settings: str = READ_SETTINGS,
+) -> list[dict[str, Any]]:
+    """The rows of `sql`, a read selecting `_MOVER_ROW`, in `order`, on the pass's server.
+    Joined to a row naming the server, the read answers that row alone when `sql` finds none
+    (`mover_row` 0), so an empty answer names its server too: a lagging replica lacking a
+    unit's rows answers that way. The join holds the server's row in memory, not the page,
+    and is `ALL` whatever the session's `join_default_strictness` (`ANY` would keep one row
+    of the page)."""
+    answer = await ch.query_all(
+        f"SELECT * FROM ({sql}) AS mover_read ALL RIGHT JOIN "
+        "(SELECT hostName() AS mover_host) AS mover_server ON true "
+        f"ORDER BY {order} SETTINGS {settings}",
+        params=params,
+    )
+    pin.check(answer[0]["mover_host"])
+    return [r for r in answer if r["mover_row"]]
 
 
 async def _pages(
@@ -793,6 +841,12 @@ def _bound(order: tuple[str, ...], prefix: str, op: str) -> str:
 # ---- the fingerprint --------------------------------------------------------------------
 
 
+# A recorded fingerprint not yet verified: written with the copy, made the fingerprint
+# once the copy verifies. Its partitions are read again and its scope counts as changed
+# until then, so a copy cut short or failing verification is copied again.
+PENDING = "pending:"
+
+
 @dataclass
 class Pass:
     """One table's fingerprint pass: the partitions it read again, each with its part
@@ -806,6 +860,29 @@ class Pass:
     rows: dict[Scope, int] = field(default_factory=dict)
     # The scopes holding a mover row in each recomputed partition.
     held_by: dict[str, set[Scope]] = field(default_factory=dict)
+
+
+def row_count(fingerprint: str) -> int:
+    """The rows a fingerprint (`<form>:<count>:<keys>:<hash>`) counted."""
+    return int(fingerprint.split(":")[1])
+
+
+async def _part_sets(ch: Any, table: str, pin: ServerPin) -> dict[str, str]:
+    """Each partition's active part set. A lightweight update writes its patch parts
+    under a partition of their own, `patch-<hash>-<partition>`; they count in the data
+    partition's set, whose own parts it does not rename."""
+    rows = await _read(
+        ch,
+        pin,
+        "SELECT replaceRegexpOne(partition_id, '^patch-[0-9a-f]+-', '') AS partition, "
+        f"toString(cityHash64(arraySort(groupArray(name)))) AS parts, {_MOVER_ROW} "
+        "FROM system.parts WHERE database = currentDatabase() AND table = {t:String} AND active "
+        "GROUP BY partition",
+        "partition",
+        {"t": table},
+        settings=WHOLE_SETTINGS,
+    )
+    return {str(r["partition"]): str(r["parts"]) for r in rows}
 
 
 async def _partition_fingerprints(
@@ -1240,12 +1317,12 @@ def _covers(request: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
 _LEDGER = (
     "SELECT groupArray(tuple(toString(scope_type), scope_value, completed_at)) AS requests, "
     "hostName() AS mover_host FROM loom.erasure_requests FINAL WHERE org = {org:String} "
-    f"SETTINGS {_READ_SETTINGS}"
+    f"SETTINGS {READ_SETTINGS}"
 )
 _ERASED_CHUNKS = (
     "SELECT groupUniqArray(source_uri) AS uris, hostName() AS mover_host FROM loom.chunks "
     "WHERE org = {org:String} AND namespace = {ns:String} AND source_uri IN {uris:Array(String)} "
-    f"AND doc_superseded_at IS NOT NULL SETTINGS {_READ_SETTINGS}"
+    f"AND doc_superseded_at IS NOT NULL SETTINGS {READ_SETTINGS}"
 )
 # A document's bytes, for a page's bound: the length of every text column and list of texts
 # the page reads, which a test holds to the table's columns.

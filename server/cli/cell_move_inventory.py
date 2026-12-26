@@ -13,7 +13,8 @@ The classes, and what a move does with X's rows in each:
 - `predicate`: revoked tokens, found by subject and key, copied at the last pass.
 - `unfenced`: a ClickHouse table some writer sends without waiting for the insert, or a
   log; no constraint can guard it, so precopy and the last pass copy it.
-- `mv` and `refresh`: a ClickHouse view's target, copied with its source.
+- `mv` and `refresh`: a ClickHouse view's target, copied with its source (`refresh`: by
+  the clock rule).
 - `drained`: deliveries and outboxes, drained at C1 before the delta, never copied.
 - `kept`: what each cell keeps for itself (`audit_log`), never copied or deleted by a move.
 - `scim`, `coord`, `cache`, `cell`, `move`, `rebuilt`, `derived`, `empty`: never copied:
@@ -26,11 +27,15 @@ The classes, and what a move does with X's rows in each:
 
 A table's `rule` names how its copy differs from a plain one. `staged`: a view's source
 or target, copied into a staging table and moved into place by partition, so the target's
-views do not fire again. `refresh`: a refreshable view's target, which the target's next
-refresh fills from the copied sources; a move neither copies nor deletes its rows. The
-rest name a rule this build does not carry yet (re-sealing values sealed under a cell's
-root, object locations, the journal's partitions); `plan` and `precopy` refuse an org
-with rows there, naming the table, so nothing is copied that the target could not serve.
+views do not fire again. The rest name a rule this build does not carry yet: re-sealing
+values sealed under a cell's root, object locations, the journal's partitions, and the
+clock rule of a refreshable view's target (`refresh`), whose `APPEND` refresh folds only
+rows past a high-water mark the target keeps, which the copied sources' rows, written
+earlier at the source, fall below, and a security mirror's rows (`mirror`), which only its
+head's deliveries write: the mirror guard refuses any other writer. `plan` and `precopy`
+refuse an org with rows there, naming the table, so nothing is copied that the target
+could not serve, and a move's clear deletes the org's rows there as in every copied table
+but a mirror.
 """
 
 from __future__ import annotations
@@ -61,9 +66,9 @@ NEVER = frozenset(
 CLASSES = COPIED | NEVER
 # The rules a table's copy follows (`Table.rule`).
 STAGED = "staged"
-REFRESH = "refresh"
-RULES = ("reseal", "objects", "journal", STAGED, REFRESH)
-# The rules this build copies by; `REFRESH` needs no copy.
+MIRROR = "mirror"
+RULES = ("reseal", "objects", "journal", "refresh", MIRROR, STAGED)
+# The rules this build copies by.
 BUILT = frozenset({"", STAGED})
 # How a table with an `org` column finds X's rows.
 BY_ORG = "org"
@@ -138,6 +143,7 @@ _PG_FENCED = (
     "person_aliases",
     "record_schemas",
     "records",
+    "run_read_items",
     "run_reads",
     "scim_users",
     "shared_current",
@@ -153,8 +159,8 @@ _PG_FENCED = (
 
 POSTGRES: Mapping[str, Table] = {
     **{n: Table("fenced") for n in _PG_FENCED},
-    # Each child travels in its parent's unit: a delete of the parent at the target takes
-    # it with it.
+    # Each child travels in its parent's unit: a delete of the parent at the target takes it
+    # with it.
     **{
         n: Table("fenced", parent="jobs")
         for n in ("job_headers", "job_memories", "job_part_hashes", "job_users")
@@ -188,9 +194,9 @@ POSTGRES: Mapping[str, Table] = {
     **_all("cell", "tenancy oauth_state org_deletions code_repos_changes"),
     **_all(
         "cell",
-        "audit_keys auth_attempt_slots auth_attempts authority cell_first cell_heartbeats "
-        "cell_probe cell_readers cell_self content_key_rewrites content_seal control_state "
-        "embedder_calibration governance_journal governance_journal_head "
+        "absorb_copies audit_keys auth_attempt_slots auth_attempts authority cell_first "
+        "cell_heartbeats cell_probe cell_readers cell_self content_key_rewrites content_seal "
+        "control_state embedder_calibration governance_journal governance_journal_head "
         "governance_journal_keys instances knowledge_mirror_latch mode_step_passes "
         "oauth_signin_state offloads_backfill org_registry_state org_sync_state "
         "provider_configuration revocation_seq runtime_overrides saved_states_backfill "
@@ -216,6 +222,7 @@ POSTGRES: Mapping[str, Table] = {
 _CH_FENCED = (
     "agent_runs",
     "analysis_canary",
+    "answer_feedback",
     "blacklist",
     "categories",
     "chunk_ivf",
@@ -245,7 +252,6 @@ _CH_FENCED = (
     "code_repair_done",
     "code_repo_audience",
     "code_repo_groups",
-    "code_repos",
     "code_review_briefs",
     "code_run_links",
     "code_scip_batches",
@@ -374,7 +380,6 @@ _CH_FENCED = (
     "namespace_types",
     "namespace_visits",
     "namespace_write_marks",
-    "namespaces",
     "ontology_code_refs",
     "operator_edges",
     "org_admins",
@@ -383,6 +388,7 @@ _CH_FENCED = (
     "org_identity_people",
     "org_model_calls",
     "org_retention",
+    "person_address_history",
     "person_aliases",
     "policy_decisions",
     "principal_groups",
@@ -424,6 +430,8 @@ _CH_FENCED = (
 
 CLICKHOUSE: Mapping[str, Table] = {
     **{f"loom.{n}": Table("fenced") for n in _CH_FENCED},
+    # The security mirrors under the Postgres authority (`server.core.pg_mirrors`).
+    **{f"loom.{n}": Table("fenced", rule=MIRROR) for n in ("code_repos", "namespaces")},
     **{f"loom.{n}": Table("kept") for n in ("audit_log", "governance_outbox", "usage_meter")},
     # Written without waiting for the insert (`wait_for_async_insert = 0`), or a log whose
     # writer puts a failed batch of many orgs back whole.
@@ -470,6 +478,8 @@ CLICKHOUSE: Mapping[str, Table] = {
     },
     "loom_telemetry.sli_minute": Table("refresh", rule="refresh"),
     "loom.code_term_df": Table("rebuilt"),
+    # A graph index build's staging tables, which C2's own builds fill from its copied rows.
+    **_all("rebuilt", "loom.chunk_vectors_staging loom.memory_vectors_staging"),
     **{
         f"loom.{n}": Table("fenced", rule="reseal")
         for n in ("connected_accounts", "query_history_sources", "qa_sources")
@@ -517,22 +527,20 @@ CLICKHOUSE: Mapping[str, Table] = {
         for n in (
             "analysis_secrets assistant_service audit_checkpoints audit_keys "
             "audit_removal_markers auth_attempts authority_copy backup_points "
-            "blacklist_version carry_acks deployment_config embedder_calibration "
-            "entity_hash_key frontend_assets keyring_readers knowledge_hold_key "
-            "provider_configuration retention_backfills retention_tables runtime_overrides "
-            "signing_keys storage_authority usage_acted_credits worker_status"
+            "blacklist_version carry_acks deployment_config deployment_moves "
+            "embedder_calibration entity_hash_key frontend_assets keyring_readers "
+            "knowledge_hold_key move_partitions provider_configuration retention_backfills "
+            "retention_tables runtime_overrides signing_keys storage_authority "
+            "usage_acted_credits worker_status"
         ).split()
     },
 }
 
 
 def waiting(store: Mapping[str, Table], klasses: frozenset[str]) -> dict[str, str]:
-    """The tables of `klasses` whose copy waits on a rule this build lacks, with the rule."""
-    return {
-        name: t.rule
-        for name, t in store.items()
-        if t.klass in klasses and t.rule not in BUILT and t.rule != REFRESH
-    }
+    """The tables of `klasses` whose copy waits on a rule this build lacks, with the
+    rule."""
+    return {name: t.rule for name, t in store.items() if t.klass in klasses and t.rule not in BUILT}
 
 
 def copied_now(store: Mapping[str, Table], klasses: frozenset[str]) -> list[str]:
@@ -546,11 +554,11 @@ def copied_now(store: Mapping[str, Table], klasses: frozenset[str]) -> list[str]
 
 
 def cleared(store: Mapping[str, Table]) -> list[str]:
-    """The tables a move's first pass empties of X at the target before it records a unit:
-    every table of a copied class found by org but a refresh target, which its next
-    refresh replaces whole, a cascading child left to its parent's delete."""
+    """The tables a move's first pass and its abort empty of X at the target: every table
+    of a copied class found by org, a cascading child left to its parent's delete and a
+    security mirror to its head's deliveries."""
     return sorted(
         name
         for name, t in store.items()
-        if t.klass in COPIED and t.rule != REFRESH and not t.parent and t.finder == BY_ORG
+        if t.klass in COPIED and not t.parent and t.finder == BY_ORG and t.rule != MIRROR
     )

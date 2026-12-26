@@ -2,7 +2,10 @@
 router's operator credential, which `loom cell move` holds:
 
 - `POST /cells/v1/operator/moves`: open a move (`org`, `from_cell`, `to_cell`, `owner`);
-- `GET /cells/v1/operator/moves?org=&unfinished=`: the moves, oldest first;
+- `GET /cells/v1/operator/moves?org=`: the moves, newest first;
+- `GET /cells/v1/operator/moves/check?org=&from_cell=&to_cell=`: what a move of the org
+  between the two cells finds (`moves.check`): the org's state and cell, each cell's state
+  and deployment id, and the org's move that has not ended;
 - `GET /cells/v1/operator/moves/<move>`: one move's row;
 - `POST .../moves/<move>/owner`: a takeover (`expected_owner`, `owner`);
 - `POST .../moves/<move>/waited`: the owners the current one outlasted (`owner`, `handled`);
@@ -25,12 +28,21 @@ from starlette.responses import JSONResponse
 
 from server.core import cell as cell_state
 from server.core.cell_identity import is_cell_name
-from server.router import directory, moves
+from server.router import bodies, directory, moves
 
 if TYPE_CHECKING:
     from server.router.app import Router
 
 _MOVE_ID = re.compile(r"^[0-9a-f]{32}$")
+
+
+class _BadRequest(Exception):
+    """A request this module refuses 400, with its reason. A ValueError from deeper down
+    is no request's fault and is not answered as one."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
 
 def _refused(status: int, reason: str, code: str = "") -> JSONResponse:
@@ -64,9 +76,7 @@ class MoveRoutes:
             return refusal
         body: dict[str, Any] = {}
         if request.method == "POST":
-            from server.router.app import json_body
-
-            parsed = await json_body(request)
+            parsed = await bodies.json_body(request)
             if not isinstance(parsed, dict):
                 return _refused(400, "this call's body is a JSON object")
             body = parsed
@@ -78,27 +88,27 @@ class MoveRoutes:
             return _refused(409, e.reason, "MOVE_REFUSED")
         except directory.DirectoryUnavailable as e:
             return _refused(503, e.reason, "BACKEND_UNAVAILABLE")
-        except ValueError as e:
-            return _refused(400, str(e))
+        except _BadRequest as e:
+            return _refused(400, e.reason)
 
     def _move_id(self, request: Request) -> str:
         move_id = _id(request.path_params["move"])
         if move_id is None:
-            raise ValueError("a move id is 32 lower-case hex digits")
+            raise _BadRequest("a move id is 32 lower-case hex digits")
         return move_id
 
     async def open(self, request: Request) -> JSONResponse:
         async def work(body: dict[str, Any]) -> dict[str, Any]:
             if set(body) != {"org", "from_cell", "to_cell", "owner"}:
-                raise ValueError("an open names org, from_cell, to_cell and owner")
+                raise _BadRequest("an open names org, from_cell, to_cell and owner")
             org, from_cell, to_cell = body["org"], body["from_cell"], body["to_cell"]
             if not isinstance(org, str) or cell_state.named_org(org) is None:
-                raise ValueError("org names an org")
+                raise _BadRequest("org names an org")
             if not all(isinstance(c, str) and is_cell_name(c) for c in (from_cell, to_cell)):
-                raise ValueError("from_cell and to_cell name cells")
+                raise _BadRequest("from_cell and to_cell name cells")
             owner = _owner(body["owner"])
             if isinstance(owner, str):
-                raise ValueError(owner)
+                raise _BadRequest(owner)
             return (await moves.open_move(org, from_cell, to_cell, owner)).answer()
 
         return await self._call(request, work)
@@ -107,10 +117,20 @@ class MoveRoutes:
         async def work(_body: dict[str, Any]) -> dict[str, Any]:
             org = request.query_params.get("org")
             if org is not None and cell_state.named_org(org) is None:
-                raise ValueError("org names an org")
-            unfinished = request.query_params.get("unfinished", "") in ("1", "true")
-            found = await moves.moves_of(org, unfinished=unfinished)
-            return {"moves": [m.answer() for m in found]}
+                raise _BadRequest("org names an org")
+            return {"moves": [m.answer() for m in await moves.moves_of(org)]}
+
+        return await self._call(request, work)
+
+    async def check(self, request: Request) -> JSONResponse:
+        async def work(_body: dict[str, Any]) -> dict[str, Any]:
+            asked = request.query_params
+            org, from_cell, to_cell = asked.get("org"), asked.get("from_cell"), asked.get("to_cell")
+            if org is None or cell_state.named_org(org) is None:
+                raise _BadRequest("org names an org")
+            if not all(c is not None and is_cell_name(c) for c in (from_cell, to_cell)):
+                raise _BadRequest("from_cell and to_cell name cells")
+            return await moves.check(org, str(from_cell), str(to_cell))
 
         return await self._call(request, work)
 
@@ -124,9 +144,9 @@ class MoveRoutes:
         async def work(body: dict[str, Any]) -> dict[str, Any]:
             expected, owner = _id(body.get("expected_owner")), _owner(body.get("owner"))
             if set(body) != {"expected_owner", "owner"} or expected is None:
-                raise ValueError("a takeover names expected_owner and owner")
+                raise _BadRequest("a takeover names expected_owner and owner")
             if isinstance(owner, str):
-                raise ValueError(owner)
+                raise _BadRequest(owner)
             return (await moves.take_over(self._move_id(request), expected, owner)).answer()
 
         return await self._call(request, work)
@@ -140,7 +160,7 @@ class MoveRoutes:
                 or not isinstance(handled, list)
                 or not all(_id(h) for h in handled)
             ):
-                raise ValueError("waited names owner and handled, a list of owner ids")
+                raise _BadRequest("waited names owner and handled, a list of owner ids")
             return (await moves.waited(self._move_id(request), owner, handled)).answer()
 
         return await self._call(request, work)
@@ -151,7 +171,7 @@ class MoveRoutes:
         async def work(body: dict[str, Any]) -> dict[str, Any]:
             owner = _id(body.get("owner"))
             if set(body) != {"owner"} or owner is None:
-                raise ValueError("this call names owner, an owner id")
+                raise _BadRequest("this call names owner, an owner id")
             return (await step(self._move_id(request), owner)).answer()
 
         return await self._call(request, work)

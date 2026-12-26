@@ -18,6 +18,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# The tables `loom cell move` copies or clears (`server/cli/cell_move_inventory.py`), which
+# leave the security mirrors to their heads' deliveries (rule `mirror`).
+_MOVE_COPIES = "the tables a move copies or clears, no security mirror among them"
+
 # `<path>::<function>` -> the scope the call declares (`orgs`, `skip`, `patch`, `source`),
 # or why the statement never reads a mirror's rows through the guard.
 SITES = {
@@ -34,6 +38,17 @@ SITES = {
     "server/cli/authority_mover.py::_partition_fingerprints": "the tables the authority move copies",
     "server/cli/authority_mover.py::_scope_insert": "a Postgres statement",
     "server/cli/authority_mover.py::copy_scope": "a Postgres statement",
+    "server/cli/cell_move_copy.py::ch_units": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::clear_ch": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::clear_pg": "a Postgres statement",
+    "server/cli/cell_move_copy.py::copy_ch_unit": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::copy_pg_unit": "a Postgres statement",
+    "server/cli/cell_move_copy.py::drop_pg_unit": "a Postgres statement",
+    "server/cli/cell_move_copy.py::drop_staging": "a move's own staging table",
+    "server/cli/cell_move_copy.py::fingerprint_sql": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::pg_units": "a Postgres statement",
+    "server/cli/cell_move_copy.py::read_sql": _MOVE_COPIES,
+    "server/cli/cell_move_copy.py::select": "a Postgres statement",
     "server/cli/backup.py::_cmd_restore": "a message",
     "server/cli/backup.py::_next_steps": "a message",
     "server/cli/backup.py::_restore_failure": "a message",

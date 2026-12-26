@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.core import ch
+from server.core import ch, provider_process
 
 
 @pytest.mark.asyncio
@@ -28,6 +28,8 @@ async def test_external_client_uses_only_explicit_connection_and_utc(monkeypatch
     assert connect.call_args.kwargs["host"] == "record.example"
     assert connect.call_args.kwargs["database"] == "team_record"
     assert connect.call_args.kwargs["username"] == "record_writer"
+    # A takeover finds another process's statements by the tag (`loom cell move`).
+    assert connect.call_args.kwargs["client_name"] == provider_process.client_name()
     assert driver.server_tz is UTC
     await client._reconnect(0)
     assert connect.call_count == 2

@@ -267,6 +267,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/core/governance_journal.py:<module>": "classification",
         # REVOKED, which `revoked_among` reads under ClickHouse-only.
         "server/cli/instance_export.py:<module>": "pg:server.auth.pg_revocation.outright_among",
+        "server/cli/cell_move_inventory.py:<module>": "classification",
         "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",
@@ -335,6 +336,7 @@ MOVED: dict[str, dict[str, str]] = {
         "server/cli/instance_export.py:<module>": "pg:server.auth.pg_scim.deactivated_among",
         # `_NAMED`, the sets whose members a restore's event names: it reads no row.
         "server/cli/journal_widening.py:<module>": "classification",
+        "server/cli/cell_move_inventory.py:<module>": "classification",
         "server/core/backup_groups.py:<module>": "classification",
         "server/erasure/store/census.py:<module>": "classification",
         "server/erasure/store/org_scope.py:<module>": "classification",

@@ -4,11 +4,16 @@ org"). Each command runs with C2's own configuration; `--source-env` names C1's 
 file, read for its stores alone and printed nowhere.
 
 - `plan` checks what a move needs and changes nothing.
-- `precopy` opens the move at the router, or takes it over from an earlier run, marks
-  both cells' tenancy rows with it (C1 `held`, C2 `incoming`), empties X at C2 on the
-  move's first pass and copies every unit of every table this build copies.
+- `precopy` refuses for now (`RECEIPT_HOLD`). Its steps (`precopy`) open the move at the
+  router, or take it over from an earlier run, mark both cells' tenancy rows with it (C1
+  `held`, C2 `incoming`), empty X at C2 on the move's first pass and copy every unit of
+  every table this build copies, deleting at C2 each recorded unit C1 no longer has.
 - `status` prints the router's record of X's moves and C2's recorded units.
 - `abort` ends an open move: the router's record, C2's copy and both tenancy rows.
+
+Every command reads the directory's record of X and of both cells first (`plan` and
+`abort`), and refuses unless each cell's stores record the deployment id the directory
+records for that cell.
 
 Exit codes: 0 done; 2 refused, naming what clears it (a refusal of `plan`'s checks changes
 nothing); 4 the outcome is unknown: run the same command again; 5 a unit failed its
@@ -27,7 +32,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
 from pydantic import ValidationError
@@ -38,8 +43,12 @@ from server.cli import cell_move_copy as copy
 from server.cli import cell_move_inventory as inventory
 from server.cli._ch import reads, run_connected, writes
 from server.cli.cell_update_config import GivenSettings
+from server.cli.copy_units import READ_SETTINGS
 from server.core import (
     cell,
+    cell_ch,
+    ch,
+    ch_errors,
     ch_names,
     instances,
     org_move,
@@ -59,10 +68,21 @@ _ENV_BYTES = 1 << 20  # not a setting: a bound on one CLI input
 _SOURCE_NAMES = ("LOOM_CELL", "LOOM_PG_DSN", "LOOM_CH_HOST")
 MOVES = "/cells/v1/operator/moves"
 _TENANCY = "SELECT state, move_id, owner, peer_cell FROM loom.tenancy WHERE org = $1"
+# Why `precopy` refuses: a copy at C2 would outlive an erasure's receipt at C1.
+RECEIPT_HOLD = (
+    "an erasure at the source cell would complete its receipt while this cell still holds "
+    "the erased rows' copy; precopy runs once an erasure's receipt waits for the move's next "
+    "pass, which lands with `loom cell move apply`"
+)
 
 
 class Refused(Exception):
     """A move cannot start or go on as asked; nothing was changed (exit 2)."""
+
+
+class StoreUnopened(Exception):
+    """A cell's store did not open; names the store and the error's type, never a value
+    from the cell's settings (exit 4)."""
 
 
 @dataclass
@@ -115,20 +135,17 @@ class Directory:
             raise RuntimeError(f"the router answered {answer.status_code}: {said['error']}")
         return said
 
-    async def unfinished(self, org: str) -> dict[str, Any] | None:
-        found = await self.call("GET", f"?org={quote(org, safe='')}&unfinished=1")
-        return found["moves"][0] if found["moves"] else None
-
-    async def aborted(self, org: str) -> dict[str, Any] | None:
-        """X's latest move, when it was aborted and still holds its cells."""
-        found = (await self.call("GET", f"?org={quote(org, safe='')}"))["moves"]
-        last = max(found, key=lambda m: m["opened_at"], default=None)
-        return last if last is not None and last["state"] == "aborted" else None
+    async def check(self, org: str, from_cell: str, to_cell: str) -> dict[str, Any]:
+        """The directory's record of X, of both cells and of X's move that has not ended
+        (`server.router.moves.check`)."""
+        asked = urlencode({"org": org, "from_cell": from_cell, "to_cell": to_cell})
+        return dict(await self.call("GET", f"/check?{asked}"))
 
 
 def new_owner(kind: str) -> dict[str, str]:
     """A run's owner record: a fresh id, its kind, and the process tag its Postgres
-    sessions carry as `application_name`, which a takeover ends them by."""
+    sessions carry as `application_name` and its ClickHouse statements in
+    `http_user_agent`, which a takeover ends them by."""
     tag = provider_process.participant_tag(provider_process.process_identity())
     return {"owner": secrets.token_hex(16), "kind": kind, "process": tag}
 
@@ -136,8 +153,9 @@ def new_owner(kind: str) -> dict[str, str]:
 async def claim(
     cells: Cells, directory: Directory, move: dict[str, Any], owner: dict[str, str]
 ) -> Any:
-    """Take `move` over for `owner`, end the Postgres sessions of every owner it replaced
-    on both cells, and tell the router they were waited for."""
+    """Take `move` over for `owner`, end the Postgres sessions and the ClickHouse
+    statements of every owner it replaced on both cells, and tell the router they were
+    waited for."""
     move_id = move["move_id"]
     taken = await directory.call(
         "POST", f"/{move_id}/owner", {"expected_owner": move["owner"], "owner": owner}
@@ -146,9 +164,15 @@ async def claim(
         return taken
     for gone in taken["unwaited"]:
         process = taken["owners"].get(gone, {}).get("process", "")
+        if not process:
+            continue
         for conn in (cells.source_pg, cells.target_pg):
-            if process:
-                await end_sessions(conn, process)
+            await end_sessions(conn, process)
+        for client, cluster in (
+            (cells.source_ch, str(cells.source.ch_cluster)),
+            (cells.target_ch, str(settings.ch_cluster)),
+        ):
+            await end_statements(client, process, cluster)
     return await directory.call(
         "POST", f"/{move_id}/waited", {"owner": owner["owner"], "handled": taken["unwaited"]}
     )
@@ -166,6 +190,10 @@ def _args_problem(args: argparse.Namespace) -> str:
         return f"run it with the target cell's configuration: set LOOM_CELL={args.to}"
     if not pg.enabled() or not settings.pg_dsn:
         return "a move needs LOOM_STORAGE_AUTHORITY=postgres and the cell's LOOM_PG_DSN"
+    if getattr(args, "threads", 1) < 1:
+        return "--threads is at least 1"
+    if getattr(args, "statement_timeout", 1.0) <= 0:
+        return "--statement-timeout is a positive number of seconds"
     return ""
 
 
@@ -207,6 +235,46 @@ def read_source(path: Path) -> Settings:
     return source
 
 
+def _directory_refusal(cells: Cells, org: str, found: dict[str, Any]) -> str:
+    """Why the directory's record of X and its move refuses a move of X from C1 to this
+    cell now ('' when it does not)."""
+    source = str(cells.source.cell)
+    if found["state"] != "active":
+        return (
+            f"org {org!r} is {found['state'] or 'not in the directory'}: only an active org moves"
+        )
+    move = found["move"]
+    if move is not None and (move["from_cell"], move["to_cell"]) != (source, settings.cell):
+        return f"move {move['move_id']} of {org!r} goes elsewhere; abort it first"
+    if move is not None and move["state"] != "open":
+        return f"move {move['move_id']} is {move['state']}; run `loom cell move abort` to end it"
+    if found["cell"] != source:
+        return f"org {org!r} is placed on {found['cell']!r}, not on the source cell {source!r}"
+    return ""
+
+
+async def _stores(cells: Cells, found: dict[str, Any]) -> None:
+    """Each cell's Postgres and ClickHouse record the deployment id the directory records
+    for that cell: the stores the two configurations name are the cells' own."""
+    source_db, target_db = (d[ch_names.SCHEMA] for d in cells.databases())
+    for name, conn, client, database in (
+        (str(cells.source.cell), cells.source_pg, cells.source_ch, source_db),
+        (str(settings.cell), cells.target_pg, cells.target_ch, target_db),
+    ):
+        recorded = found["cells"].get(name)
+        if recorded is None:
+            raise Refused(f"the directory has no cell {name!r}")
+        expected = str(recorded["deployment_id"])
+        if str(await conn.fetchval("SELECT deployment_id FROM loom.authority")) != expected:
+            raise Refused(f"cell {name}'s Postgres records another deployment than the router's")
+        row = await client.query_one(
+            f"SELECT deployment_id FROM {ch_names.quote(database)}.storage_authority FINAL "
+            "SETTINGS select_sequential_consistency = 1"
+        )
+        if row is None or str(row["deployment_id"]) != expected:
+            raise Refused(f"cell {name}'s ClickHouse records another deployment than the router's")
+
+
 async def _versions(cells: Cells) -> dict[str, Any]:
     """The two cells' Postgres majors and ClickHouse versions, refused when C2 runs an
     older Postgres major or another ClickHouse version, or a live process of either cell
@@ -238,7 +306,8 @@ async def _versions(cells: Cells) -> dict[str, Any]:
 
 
 async def _holds(cells: Cells, org: str, move_id: str = "") -> None:
-    """C1 holds X, and C2 holds it nowhere but as this move's (or an earlier move's) copy."""
+    """C1 holds X, and C2 holds it nowhere but as this move's (or an earlier move's)
+    copy."""
     source = await cells.source_pg.fetchrow(_TENANCY, org)
     if source is None or source["state"] != org_move.HELD:
         raise Refused(f"the source cell does not hold org {org!r} as `held`")
@@ -259,8 +328,9 @@ async def _has_rows(cells: Cells, org: str, store: str, name: str) -> bool:
     alias, table = name.split(".", 1)
     physical = f"{ch_names.quote(cells.databases()[0][alias])}.{ch_names.quote(table)}"
     row = await cells.source_ch.query_one(
-        f"SELECT count() AS n FROM (SELECT 1 FROM {physical} WHERE org = {{org:String}} LIMIT 1)",
-        {"org": org},
+        f"SELECT count() AS n FROM (SELECT 1 FROM {physical} WHERE org = {{org:String}} LIMIT 1) "
+        f"SETTINGS {READ_SETTINGS}",
+        {"org": org, "threads": 1},
     )
     return bool(int(row["n"]))
 
@@ -297,24 +367,43 @@ async def _tables(cells: Cells) -> tuple[list[copy.PgTable], list[copy.ChTable]]
     return pg_tables, ch_tables
 
 
-async def plan(cells: Cells, org: str, move_id: str = "") -> dict[str, Any]:
+@dataclass
+class Planned:
+    """What `plan`'s checks found: X's move that has not ended (None before the first
+    `precopy`), the Postgres copy format and majors, and every table precopy copies."""
+
+    move: dict[str, Any] | None
+    pg_format: str
+    majors: list[int]
+    pg_tables: list[copy.PgTable]
+    ch_tables: list[copy.ChTable]
+
+    def answer(self, org: str, source: str) -> dict[str, Any]:
+        return {
+            "org": org,
+            "from_cell": source,
+            "to_cell": settings.cell,
+            "move_id": self.move["move_id"] if self.move else None,
+            "pg_format": self.pg_format,
+            "majors": self.majors,
+            "postgres_tables": len(self.pg_tables),
+            "clickhouse_tables": len(self.ch_tables),
+        }
+
+
+async def plan(cells: Cells, directory: Directory, org: str) -> Planned:
     """Every check a move makes before it changes anything; `Refused` names the first."""
+    found = await directory.check(org, str(cells.source.cell), str(settings.cell))
+    if reason := _directory_refusal(cells, org, found):
+        raise Refused(reason)
+    await _stores(cells, found)
     versions = await _versions(cells)
-    await _holds(cells, org, move_id)
+    move = found["move"]
+    await _holds(cells, org, move["move_id"] if move else "")
     if blockers := await _blockers(cells, org):
         raise Refused("; ".join(blockers))
-    try:
-        pg_tables, ch_tables = await _tables(cells)
-    except copy.NotCopyable as e:
-        raise Refused(str(e)) from None
-    return {
-        **versions,
-        "org": org,
-        "from_cell": cells.source.cell,
-        "to_cell": settings.cell,
-        "postgres_tables": len(pg_tables),
-        "clickhouse_tables": len(ch_tables),
-    }
+    pg_tables, ch_tables = await _tables(cells)
+    return Planned(move, versions["pg_format"], versions["majors"], pg_tables, ch_tables)
 
 
 # --- Tenancy rows -------------------------------------------------------------------------
@@ -371,46 +460,62 @@ async def end_sessions(conn: Any, process: str) -> int:
     )
 
 
+async def end_statements(client: Any, process: str, cluster: str) -> None:
+    """End the ClickHouse statements a replaced owner's process still runs, which carry its
+    tag in `http_user_agent`, on every server of `cluster` when it lists several
+    (`cell_ch.Topology.multi`), else on the connected one, waiting until they stop; then
+    read that none still runs there."""
+    where = "WHERE position(http_user_agent, {tag:String}) > 0"
+    params = {"tag": process}
+    if (await cell_ch.read_topology(client, cluster=cluster)).multi:
+        await client.execute(
+            f"KILL QUERY ON CLUSTER {ch_names.quote(cluster)} {where} SYNC",
+            params,
+            settings={"distributed_ddl_output_mode": "throw"},
+        )
+        processes = f"clusterAllReplicas('{cluster}', system.processes)"
+    else:
+        await client.execute(f"KILL QUERY {where} SYNC", params)
+        processes = "system.processes"
+    left = await client.query_one(f"SELECT count() AS n FROM {processes} {where}", params)
+    if left is None or int(left["n"]):
+        raise RuntimeError("a replaced run's ClickHouse statements still run after KILL QUERY")
+
+
 # --- Commands -----------------------------------------------------------------------------
 
 
-async def precopy(cells: Cells, directory: Directory, org: str) -> dict[str, Any]:
+async def precopy(cells: Cells, directory: Directory, org: str, *, threads: int) -> dict[str, Any]:
+    """Open the move or take it over, mark both tenancy rows, clear X at C2 on the move's
+    first pass and copy every table, each recorded unit C1 no longer lists deleted at C2.
+    `cmd_precopy` refuses before it (`RECEIPT_HOLD`)."""
+    planned = await plan(cells, directory, org)
     owner = new_owner("run")
-    found = await directory.unfinished(org)
-    if found is not None and (found["from_cell"], found["to_cell"]) != (
-        cells.source.cell,
-        settings.cell,
-    ):
-        raise Refused(f"move {found['move_id']} of {org!r} goes elsewhere; abort it first")
-    if found is not None and found["state"] != "open":
-        raise Refused(f"move {found['move_id']} is {found['state']}; precopy runs before apply")
-    checked = await plan(cells, org, found["move_id"] if found else "")
-    if found is None:
+    if planned.move is None:
         move = await directory.call(
             "POST",
             "",
             {"org": org, "from_cell": cells.source.cell, "to_cell": settings.cell, "owner": owner},
         )
     else:
-        move = await claim(cells, directory, found, owner)
+        move = await claim(cells, directory, planned.move, owner)
     the = copy.Move(move["move_id"], owner["owner"], org)
     await mark_source(cells.source_pg, org, the.move_id, the.owner)
     await mark_target(cells.target_pg, org, the.move_id, the.owner, str(cells.source.cell))
-    pg_tables, ch_tables = await _tables(cells)
+    # The staging tables of the runs it replaced, whose statements the takeover ended.
+    await _drop_staging(cells)
     if not await _recorded(cells.target_pg, the):
-        await clear(cells, the, ch_tables)
-    fmt = checked["pg_format"]
+        await clear(cells, the)
     units = 0
-    for pt in pg_tables:
-        for namespace in await copy.pg_units(cells.source_pg, pt, org):
-            await copy.copy_pg_unit(cells.source_pg, cells.target_pg, the, pt, namespace, fmt=fmt)
-            units += 1
-    for ct in ch_tables:
-        for p in await copy.ch_units(cells.source_ch, ct, org):
-            await copy.copy_ch_unit(cells.source_ch, cells.target_ch, cells.target_pg, the, ct, p)
-            units += 1
-        await copy.drop_staging(cells.target_ch, ct)
-    return {**checked, "move_id": the.move_id, "owner": the.owner, "units": units}
+    for pt in planned.pg_tables:
+        units += await copy.copy_pg_table(
+            cells.source_pg, cells.target_pg, the, pt, fmt=planned.pg_format
+        )
+    for ct in planned.ch_tables:
+        units += await copy.copy_ch_table(
+            cells.source_ch, cells.target_ch, cells.target_pg, the, ct, threads=threads
+        )
+    return {**planned.answer(org, str(cells.source.cell)), "move_id": the.move_id, "units": units}
 
 
 async def _recorded(conn: Any, move: copy.Move) -> bool:
@@ -423,9 +528,10 @@ async def _recorded(conn: Any, move: copy.Move) -> bool:
     )
 
 
-async def clear(cells: Cells, move: copy.Move, ch_tables: list[copy.ChTable]) -> None:
-    """The first pass: X's rows at C2 in every table a move copies, and the unit records of
-    any earlier move of X, before any unit of this one is recorded."""
+async def clear(cells: Cells, move: copy.Move) -> list[str]:
+    """X's rows at C2 in every table a move clears, where a read finds one, and the unit
+    records of any earlier move of X; the tables it found rows of X in. Reads C2 alone, so
+    a column C1 has and C2 lacks stops no clear."""
     async with cells.target_pg.transaction():
         await copy.as_move(cells.target_pg, move)
         await cells.target_pg.execute(
@@ -433,20 +539,39 @@ async def clear(cells: Cells, move: copy.Move, ch_tables: list[copy.ChTable]) ->
             move.org,
             move.move_id,
         )
-    for name in inventory.cleared(inventory.POSTGRES):
-        await copy.clear_pg(cells.target_pg, move, name)
-    copied = {t.name: t for t in ch_tables}
+    found = [
+        n
+        for n in inventory.cleared(inventory.POSTGRES)
+        if await copy.clear_pg(cells.target_pg, move, n)
+    ]
     for name in inventory.cleared(inventory.CLICKHOUSE):
-        table = copied.get(name)
-        if table is None:
-            table = await copy.ch_table(
-                cells.source_ch,
-                cells.target_ch,
-                name,
-                cells.databases(),
-                staged=False,
-            )
-        await copy.clear_ch(cells.target_ch, table, move.org)
+        table = await copy.ch_target(cells.target_ch, name, cells.databases()[1])
+        if table is not None and await copy.clear_ch(cells.target_ch, table, move.org):
+            found.append(name)
+    return found
+
+
+async def _drop_staging(cells: Cells) -> list[str]:
+    """Drop every staging table at C2; the ones it dropped."""
+    found = await copy.staging_tables(cells.target_ch, list(cells.databases()[1].values()))
+    for physical in found:
+        await copy.drop_staging(cells.target_ch, physical)
+    return found
+
+
+async def _empty_target(cells: Cells, move: copy.Move) -> None:
+    """Delete X's rows and every staging table at C2, then read again until a sweep finds
+    none: C2 holds nothing of X before the move lets its cells go. A replaced run whose
+    statements the takeover ended may have sent one more before it learned of it."""
+    found: list[str] = []
+    for _ in range(copy.ATTEMPTS):
+        found = await _drop_staging(cells) + await clear(cells, move)
+        if not found:
+            return
+    raise copy.CopyFailed(
+        f"this cell still holds rows of {move.org!r} in {', '.join(found)} after "
+        f"{copy.ATTEMPTS} sweeps: a replaced run still writes them; run abort again"
+    )
 
 
 async def status(target_pg: Any, directory: Directory, org: str) -> dict[str, Any]:
@@ -468,16 +593,19 @@ async def status(target_pg: Any, directory: Directory, org: str) -> dict[str, An
 async def abort(cells: Cells, directory: Directory, org: str) -> dict[str, Any]:
     """End X's open move: the router's record (C2's count of placed orgs given back), C2's
     copy, C2's row (`moved`, naming C1) and C1's mark, then the move's hold on both cells.
-    Each step is one a second run repeats or finds done."""
-    found = await directory.unfinished(org) or await directory.aborted(org)
-    if found is None:
+    Each step is one a second run repeats or finds done; a move whose cells are let go has
+    ended, and a later run refuses it."""
+    found = await directory.check(org, str(cells.source.cell), str(settings.cell))
+    await _stores(cells, found)
+    move = found["move"]
+    if move is None:
         raise Refused(f"org {org!r} has no open move")
-    if found["state"] not in ("open", "aborted"):
-        raise Refused(f"move {found['move_id']} is {found['state']}; only an open one aborts")
-    if (found["from_cell"], found["to_cell"]) != (cells.source.cell, settings.cell):
-        raise Refused(f"move {found['move_id']} is not from the source cell to this one")
+    if move["state"] not in ("open", "aborted"):
+        raise Refused(f"move {move['move_id']} is {move['state']}; only an open one aborts")
+    if (move["from_cell"], move["to_cell"]) != (cells.source.cell, settings.cell):
+        raise Refused(f"move {move['move_id']} is not from the source cell to this one")
     owner = new_owner("abort")
-    move = await claim(cells, directory, found, owner)
+    move = await claim(cells, directory, move, owner)
     the = copy.Move(move["move_id"], owner["owner"], org)
     if move["state"] == "open":
         move = await directory.call("POST", f"/{the.move_id}/abort", {"owner": the.owner})
@@ -490,8 +618,7 @@ async def abort(cells: Cells, directory: Directory, org: str) -> dict[str, Any]:
         the.owner,
         the.move_id,
     )
-    _, ch_tables = await _tables(cells)
-    await clear(cells, the, ch_tables)
+    await _empty_target(cells, the)
     async with cells.target_pg.transaction():
         await copy.as_move(cells.target_pg, the)
         await cells.target_pg.execute(
@@ -519,22 +646,39 @@ async def abort(cells: Cells, directory: Directory, org: str) -> dict[str, Any]:
 # --- Wiring -------------------------------------------------------------------------------
 
 
-async def _open_cells(source: Settings, target_ch: Any) -> Cells:
-    source_pg = await pg.connect_dedicated(dsn=source.pg_dsn, extra_settings=copy.TEXT_SETTINGS)
+async def _opened(store: str, opening: Awaitable[Any]) -> Any:
     try:
-        target_pg = await pg.connect_dedicated(extra_settings=copy.TEXT_SETTINGS)
+        return await opening
+    except Exception as e:  # noqa: BLE001 — a driver's text can name the env file's host
+        raise StoreUnopened(f"{store} did not open ({type(e).__name__})") from None
+
+
+async def _open_cells(source: Settings, target_ch: Any) -> Cells:
+    """Both cells' stores; each one opened is closed again when a later one fails."""
+    opened: list[Any] = []
+    try:
+        source_pg = await _opened(
+            "the source cell's Postgres",
+            pg.connect_dedicated(dsn=source.pg_dsn, extra_settings=copy.TEXT_SETTINGS),
+        )
+        opened.append(source_pg)
+        target_pg = await _opened(
+            "this cell's Postgres", pg.connect_dedicated(extra_settings=copy.TEXT_SETTINGS)
+        )
+        opened.append(target_pg)
+        source_ch = ExternalCHClient(
+            host=str(source.ch_host),
+            port=int(source.ch_port),
+            secure=bool(source.ch_secure),
+            database=str(source.ch_database),
+            username=str(source.ch_user),
+            password=str(source.ch_password),
+        )
+        await _opened("the source cell's ClickHouse", source_ch.connect())
     except BaseException:
-        await source_pg.close()
+        for conn in opened:
+            await conn.close()
         raise
-    source_ch = ExternalCHClient(
-        host=str(source.ch_host),
-        port=int(source.ch_port),
-        secure=bool(source.ch_secure),
-        database=str(source.ch_database),
-        username=str(source.ch_user),
-        password=str(source.ch_password),
-    )
-    await source_ch.connect()
     return Cells(source, source_pg, target_pg, source_ch, target_ch)
 
 
@@ -562,11 +706,15 @@ def _run(
         print(f"{name}: {e}", file=sys.stderr)
         return 2
 
-    async def run(ch: Any) -> int:
-        cells = await _open_cells(source, ch)
+    async def run(client: Any) -> int:
+        try:
+            cells = await _open_cells(source, client)
+        except StoreUnopened as e:
+            print(f"{name}: stopped: {e}; run the same command again", file=sys.stderr)
+            return 4
         try:
             result = await step(cells, Directory(router))
-        except Refused as e:
+        except (Refused, copy.NotCopyable) as e:
             print(f"{name}: refused: {e}", file=sys.stderr)
             return 2
         except copy.CopyFailed as e:
@@ -576,8 +724,10 @@ def _run(
             print(f"{name}: stopped; run the same command again", file=sys.stderr)
             raise
         except Exception as e:  # noqa: BLE001 — an unknown outcome names its retry
+            # `error_line` leaves out the URL the driver appends: the source's address.
             print(
-                f"{name}: stopped ({type(e).__name__}: {e}); run the same command again",
+                f"{name}: stopped ({type(e).__name__}: {ch_errors.error_line(e)}); "
+                "run the same command again",
                 file=sys.stderr,
             )
             return 4
@@ -586,15 +736,22 @@ def _run(
         print(json.dumps(result, indent=2, sort_keys=True, default=str))
         return 0
 
-    return run_connected(run, org_free=writes("copies an org's rows into this cell"))
+    # Every ClickHouse statement, the connect included, may run as long as a unit's copy.
+    with ch.statement_timeout(getattr(args, "statement_timeout", 0.0)):
+        return run_connected(run, org_free=writes("copies an org's rows into this cell"))
 
 
 def cmd_plan(args: argparse.Namespace) -> int:
-    return _run(args, lambda cells, _d: plan(cells, args.org))
+    return _run(args, lambda cells, d: _planned(cells, d, args.org))
+
+
+async def _planned(cells: Cells, directory: Directory, org: str) -> dict[str, Any]:
+    return (await plan(cells, directory, org)).answer(org, str(cells.source.cell))
 
 
 def cmd_precopy(args: argparse.Namespace) -> int:
-    return _run(args, lambda cells, d: precopy(cells, d, args.org))
+    print(f"loom cell move precopy: refused: {RECEIPT_HOLD}", file=sys.stderr)
+    return 2
 
 
 def cmd_abort(args: argparse.Namespace) -> int:
@@ -611,7 +768,7 @@ def cmd_status(args: argparse.Namespace) -> int:
         print(f"{name}: {router}", file=sys.stderr)
         return 2
 
-    async def run(_ch: Any) -> int:
+    async def run(_client: Any) -> int:
         conn = await pg.connect_dedicated()
         try:
             result = await status(conn, Directory(router), args.org)
@@ -644,6 +801,21 @@ def add_move_parser(csub: Any) -> None:
                 "--source-env",
                 required=True,
                 help="The env file of the cell that holds the org (the user's own, mode 0600)",
+            )
+        if name == "precopy":
+            c.add_argument(
+                "--threads",
+                type=int,
+                default=4,
+                help="ClickHouse max_threads for a unit's reads (default 4)",
+            )
+        if name in ("precopy", "abort"):
+            c.add_argument(
+                "--statement-timeout",
+                type=float,
+                default=3600.0,
+                help="The deadline in seconds of each ClickHouse statement, which may copy or "
+                "delete one whole partition of the org's rows (default 3600)",
             )
         c.add_argument("--router", help="The router's URL (default: LOOM_CELL_ROUTER_URL)")
         c.set_defaults(func=func)

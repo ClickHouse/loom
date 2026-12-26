@@ -360,6 +360,7 @@ _RAW_MUTATIONS = {
     "server/cli/authority_mover.py": _OPERATOR,
     "server/cli/authority_switch.py": _OPERATOR,
     "server/cli/cell_control.py": _OPERATOR,
+    "server/cli/cell_move_copy.py": _OPERATOR,
     "server/code/store/coverage_watches.py": _CLEARED,
     "server/core/audit_keys.py": _NO_ORG,
     "server/core/control_state.py": _NO_ORG,

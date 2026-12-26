@@ -1212,8 +1212,8 @@ python scripts/codegen/docs_reference.py
 | `loom cell place` | Place an org in this cell and record its tenancy. | `--cell`, `--org`, `--router` |
 | `loom cell move` | Move an org's rows from another cell into this one. |  |
 | `loom cell move plan` | Check what moving the org needs; change nothing. | `--org`, `--to`, `--source-env`, `--router` |
-| `loom cell move precopy` | Open or take over the move and copy the org's rows. | `--org`, `--to`, `--source-env`, `--router` |
-| `loom cell move abort` | End the org's open move and delete its copy here. | `--org`, `--to`, `--source-env`, `--router` |
+| `loom cell move precopy` | Open or take over the move and copy the org's rows. | `--org`, `--to`, `--source-env`, `--threads`, `--statement-timeout`, `--router` |
+| `loom cell move abort` | End the org's open move and delete its copy here. | `--org`, `--to`, `--source-env`, `--statement-timeout`, `--router` |
 | `loom cell move status` | Print the org's moves and this cell's copied units. | `--org`, `--router` |
 | `loom cell prepare` | Register this cell in the router's directory and write its rows. | `--cell`, `--host`, `--credential-sha256`, `--probe-url`, `--upstream-url`, `--wait`, `--router` |
 | `loom cell attach` | Attach a prepared cell: place its orgs, serve. | `--cell`, `--wait`, `--scan-budget`, `--dry-run`, `--ch-allow-user`, `--ch-allow-user-directory`, `--ch-allow-object`, `--ch-allow-replica`, `--pg-allow-role`, `--revoke-unprovisioned`, `--router` |

@@ -1,8 +1,9 @@
 """The directory's record of a move against a real Postgres (server/router/moves.py,
 schemas/router_migrations/013_org_moves.sql): opening counts the org on the target and
 refuses what the target cannot take, one move per cell at a time, a takeover by the
-current owner only, an abort that gives the count back, the release of both cells, and a
-placement that changes only under a `flipping` move whose owner the transaction names.
+current owner only, an abort that gives the count back, the release of both cells, the
+check a move's runs read, the list newest first, and a placement that changes only under a
+`flipping` move whose owner the transaction names.
 
 Needs LOOM_ROUTER_PG_DSN: a database of its own, never a cell's."""
 
@@ -93,7 +94,19 @@ async def test_a_move_opens_counts_aborts_and_releases(dsn: str) -> None:
         # One move per cell at a time, and one unfinished move per org.
         with pytest.raises(moves.MoveRefused, match="one move at a time"):
             await moves.open_move("y", a, c, _owner())
-        assert [m.move_id for m in await moves.moves_of("x", unfinished=True)] == [move.move_id]
+        found = await moves.check("x", a, b)
+        assert (found["state"], found["cell"], found["move"]["move_id"]) == (
+            "active",
+            a,
+            move.move_id,
+        )
+        assert found["cells"] == {
+            a: {"state": "serving", "deployment_id": f"dep-{a}"},
+            b: {"state": "serving", "deployment_id": f"dep-{b}"},
+        }
+        nowhere = await moves.check("nobody", a, "it-none")
+        assert (nowhere["state"], nowhere["cell"], nowhere["move"]) == (None, None, None)
+        assert list(nowhere["cells"]) == [a]
 
         # Only the current owner is replaced, and the replaced one is left to be waited for.
         second = _owner()
@@ -120,12 +133,15 @@ async def test_a_move_opens_counts_aborts_and_releases(dsn: str) -> None:
 
         # Both cells stay held until the abort's owner releases them.
         async with directory.session() as session:
-            assert await moves.unfinished(session, "x") == (move.move_id, "aborted")
+            held = await moves.unfinished(session, "x")
+        assert held is not None and (held.move_id, held.state) == (move.move_id, "aborted")
         await moves.release(move.move_id, stopper.owner)
         async with directory.session() as session:
             assert await moves.unfinished(session, "x") is None
         again = await moves.open_move("y", a, c, _owner())
         assert again.state == "open"
+        assert [m.move_id for m in await moves.moves_of(None)] == [again.move_id, move.move_id]
+        assert (await moves.check("x", a, b))["move"] is None
         actions = [
             r["action"]
             for r in await conn.fetch(

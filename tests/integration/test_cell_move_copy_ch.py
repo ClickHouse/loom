@@ -4,8 +4,10 @@ empties the org at the target and leaves other orgs; each partition's unit lands
 source holds it, read with FINAL on an engine that merges rows, with aggregate states and
 computed columns; a table with a projection is deleted by mutation; a view's source and
 target are staged, so the target's view does not fire on the copy; every unit is recorded
-with its fingerprint; and a second pass under the same owner, whose first attempt's token
-the target already holds, still lands each unit once.
+with its fingerprint; a second pass under the same owner, whose first attempt's token the
+target already holds, still lands each unit once; a partition the source no longer holds
+the org in is deleted at the target with its record by the next pass; and a takeover ends
+the statements another process's tag still runs.
 
 Needs LOOM_CH_HOST and LOOM_PG_DSN."""
 
@@ -18,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from server.cli import cell_move
 from server.cli import cell_move_copy as copy
 from server.core.ch import ExternalCHClient
 from tests.integration._pg_database import own_database
@@ -124,12 +127,16 @@ async def _copy(source: Any, target: Any, pg_conn: Any, dbs: Any, name: str) -> 
     table = await copy.ch_table(
         source, target, f"loom.{name}", dbs, staged=_STAGED.get(name, False)
     )
-    units = await copy.ch_units(source, table, MOVE.org)
-    for p in units:
-        fingerprint = await copy.copy_ch_unit(source, target, pg_conn, MOVE, table, p)
-        assert fingerprint.startswith("f1:")
-    await copy.drop_staging(target, table)
-    return len(units)
+    return await copy.copy_ch_table(source, target, pg_conn, MOVE, table, threads=2)
+
+
+async def _units(pg_conn: Any) -> dict[str, int]:
+    recorded = await pg_conn.fetch(
+        "SELECT source_table, count(*) AS n FROM loom.cell_move_units "
+        "WHERE org = 'x' AND move_id = $1 AND fingerprint LIKE 'f1:%' GROUP BY source_table",
+        MOVE.move_id,
+    )
+    return {r["source_table"]: r["n"] for r in recorded}
 
 
 @pytest.mark.asyncio
@@ -153,8 +160,9 @@ async def test_each_unit_lands_as_the_source_holds_it_and_is_recorded() -> None:
                     source, target, f"loom.{name}", dbs, staged=_STAGED.get(name, False)
                 )
                 assert table.projected == (name == "probe_projected")
-                assert table.final == (name in ("probe_latest", "probe_states", "probe_counts"))
-                await copy.clear_ch(target, table, MOVE.org)
+                merges = name in ("probe_latest", "probe_states", "probe_counts")
+                assert (table.source_final, table.target_final) == (merges, merges)
+                await copy.clear_ch(target, table.at_target, MOVE.org)
             assert await _rows(target, dst["loom"], "probe", "x") == []
             assert len(await _rows(target, dst["loom"], "probe", "y")) == 1
 
@@ -167,15 +175,7 @@ async def test_each_unit_lands_as_the_source_holds_it_and_is_recorded() -> None:
                         source, src["loom"], name, "x"
                     ), (name, second_pass)
                 assert units["probe"] == 6  # six months
-                recorded = await pg_conn.fetch(
-                    "SELECT source_table, count(*) AS n FROM loom.cell_move_units "
-                    "WHERE org = 'x' AND move_id = $1 AND fingerprint LIKE 'f1:%' "
-                    "GROUP BY source_table",
-                    MOVE.move_id,
-                )
-                assert {r["source_table"]: r["n"] for r in recorded} == {
-                    f"loom.{name}": n for name, n in units.items()
-                }
+                assert await _units(pg_conn) == {f"loom.{n}": u for n, u in units.items()}
             # The staged copy fired no view at the target: its counts are the copied ones.
             assert await _rows(target, dst["loom"], "probe_counts", "x") == [("x", 5)]
             leftover = await target.query_one(
@@ -184,5 +184,62 @@ async def test_each_unit_lands_as_the_source_holds_it_and_is_recorded() -> None:
                 {"db": dst["loom"]},
             )
             assert leftover["n"] == 0
+
+            # x's rows of one month deleted at the source: the next pass deletes that unit
+            # at the target with its record, and leaves y's rows of the month.
+            await target.execute(
+                f"INSERT INTO {dst['loom']}.probe (org, id, at, body, tags, m) VALUES "
+                "('y', 97, '2030-01-15', 'y', [], map())"
+            )
+            await source.execute(
+                f"DELETE FROM {src['loom']}.probe WHERE org = 'x' AND toYYYYMM(at) = 203001",
+                settings={"lightweight_deletes_sync": 2},
+            )
+            assert await _copy(source, target, pg_conn, dbs, "probe") == 5
+            assert await _rows(target, dst["loom"], "probe", "x") == await _rows(
+                source, src["loom"], "probe", "x"
+            )
+            assert len(await _rows(target, dst["loom"], "probe", "y")) == 2
+            assert (await _units(pg_conn))["loom.probe"] == 5
         finally:
             await pg_conn.close()
+
+
+@pytest.mark.asyncio
+async def test_a_takeover_ends_the_statements_of_the_replaced_process() -> None:
+    import asyncio
+
+    from server.core import remote_ch
+
+    found = ch_target()
+    tag = f"loom-replaced-{uuid.uuid4().hex}"
+    replaced = await remote_ch.driver_client(
+        host=found["host"],
+        port=found["port"],
+        secure=found["secure"],
+        username=found["username"],
+        password=found["password"],
+        client_name=tag,
+    )
+    killer = _client("default")
+    await killer.connect()
+    try:
+        running = asyncio.create_task(
+            replaced.query("SELECT sleepEachRow(1) FROM numbers(300) SETTINGS max_block_size = 1")
+        )
+        for _ in range(100):
+            seen = await killer.query_one(
+                "SELECT count() AS n FROM system.processes "
+                "WHERE position(http_user_agent, {tag:String}) > 0",
+                {"tag": tag},
+            )
+            if seen["n"]:
+                break
+            await asyncio.sleep(0.1)
+        assert seen["n"] == 1
+        await cell_move.end_statements(killer, tag, "default")
+        with pytest.raises(Exception, match="QUERY_WAS_CANCELLED|cancelled|killed"):
+            await running
+    finally:
+        await killer.disconnect()
+        await replaced.close()

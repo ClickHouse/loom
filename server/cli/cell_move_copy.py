@@ -11,11 +11,17 @@ C2 reads the text format, with both sessions on `TEXT_SETTINGS`.
 
 A ClickHouse unit is a table's rows of the org in one of C1's partitions. Its fingerprint
 is the count and the sum of `cityHash64` over every stored column, read with `FINAL` on an
-engine that merges rows; C1's is read before and after the rows, which must agree. C2
-marks the unit unrecorded, deletes its copy, writes the rows with an insert token of the
-move, its owner, the unit and the attempt, and records the unit once the rows written and
-C2's fingerprint match C1's. A view's source or target (`staged`) is written to a staging
-table and moved into place by partition, so C2's views do not fire on the copy.
+engine that merges rows; C1's is read before and after the rows, which must agree. The
+rows stream into a spool file, which keeps them on disk past `_SPOOL_BYTES`. C2 marks the
+unit unrecorded, deletes its copy, writes the rows with an insert token of the move, its
+owner, the unit and the attempt, and records the unit once the rows written and C2's
+fingerprint match C1's. A view's source or target (`staged`) is written to a staging table
+of the run's owner and moved into place by partition, so C2's views do not fire on the
+copy. Every read of a unit sees each committed insert and its whole result
+(`copy_units.READ_SETTINGS`).
+
+A unit C2 records that C1 no longer lists (its rows deleted there since) is deleted at C2
+with its record by the next pass (`drop_pg_unit`, `drop_ch_unit`).
 """
 
 from __future__ import annotations
@@ -25,12 +31,13 @@ import re
 import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
+from server.cli.copy_units import FORM, READ_SETTINGS
 from server.core import authority_copy, ch_names
 
 # A unit's attempts before the move stops (exit 5).
-ATTEMPTS = 3
+ATTEMPTS = 3  # not a setting: a unit that fails three verifications in a row has a cause
 # The session settings of both cells' copy sessions: the text format pg_dump uses, which a
 # newer major reads as an older one wrote it.
 TEXT_SETTINGS = {
@@ -49,12 +56,19 @@ _PARTITION_ID = re.compile(r"^[0-9A-Za-z_-]{1,128}$")
 _ROWS, _HASH, _PARTITION = "_cell_move_rows", "_cell_move_hash", "_cell_move_partition"
 # The stored columns' kinds a copy carries; the rest are computed by the table.
 _COMPUTED = ("MATERIALIZED", "ALIAS", "EPHEMERAL")
+# The name every staging table at C2 starts with: one move per cell at a time, so each one
+# there is this move's.
+STAGING_PREFIX = "_cell_move_"
 _RECORD = (
     "INSERT INTO loom.cell_move_units "
     "(org, move_id, source_table, namespace, partition_id, unit, fingerprint, parts) "
     "VALUES ($1, $2, $3, $4, $5, '', $6, '') "
     "ON CONFLICT (org, move_id, source_table, namespace, partition_id, unit) "
     "DO UPDATE SET fingerprint = EXCLUDED.fingerprint, parts = '', verified_at = now()"
+)
+_UNRECORD = (
+    "DELETE FROM loom.cell_move_units WHERE org = $1 AND move_id = $2 AND source_table = $3 "
+    "AND namespace = $4 AND partition_id = $5"
 )
 
 
@@ -63,7 +77,7 @@ class CopyFailed(Exception):
 
 
 class NotCopyable(Exception):
-    """A table the two cells cannot copy between as they stand; `plan` stops (exit 2)."""
+    """A table the two cells cannot copy between as they stand; the move stops (exit 2)."""
 
 
 @dataclass(frozen=True)
@@ -97,13 +111,26 @@ async def record(
     await conn.execute(_RECORD, move.org, move.move_id, table, namespace, partition, fingerprint)
 
 
+async def recorded(conn: Any, move: Move, table: str) -> set[tuple[str, str]]:
+    """The units of `table` C2 records for the move, as (namespace, partition) pairs."""
+    rows = await conn.fetch(
+        "SELECT namespace, partition_id FROM loom.cell_move_units "
+        "WHERE org = $1 AND move_id = $2 AND source_table = $3",
+        move.org,
+        move.move_id,
+        table,
+    )
+    return {(str(r["namespace"]), str(r["partition_id"])) for r in rows}
+
+
 # --- Postgres ---------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class PgTable:
     """A Postgres table as a copy names it: its stored columns, the order a unit is read in
-    (its primary key, else the whole row), and the children its deletes cascade to."""
+    (its primary key, each text column under the "C" collation, else the whole row), and
+    the children its deletes cascade to."""
 
     name: str
     columns: tuple[str, ...]
@@ -113,7 +140,7 @@ class PgTable:
 
     def select(self) -> str:
         cols = ", ".join(_pg_ident(c) for c in self.columns)
-        order = ", ".join(_pg_ident(c) for c in self.order) or 'r::text COLLATE "C"'
+        order = ", ".join(self.order) or 'r::text COLLATE "C"'
         where = "org = $1" + (" AND namespace = $2" if self.by_namespace else "")
         return f"SELECT {cols} FROM loom.{_pg_ident(self.name)} r WHERE {where} ORDER BY {order}"
 
@@ -127,8 +154,9 @@ _COLUMNS = (
     "WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped "
     "AND a.attgenerated = '' ORDER BY a.attnum"
 )
+# The primary key's columns in order, each with whether it sorts by a collation.
 _KEY = (
-    "SELECT a.attname FROM pg_index i "
+    "SELECT a.attname, a.attcollation <> 0 AS collated FROM pg_index i "
     "CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY AS k(attnum, n) "
     "JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum "
     "WHERE i.indrelid = to_regclass($1) AND i.indisprimary ORDER BY k.n"
@@ -140,14 +168,19 @@ async def pg_table(
 ) -> PgTable:
     """`name` as both cells store it, a `child` copied whole for the org in its parent's
     unit. Refuses (`NotCopyable`) a table C2 lacks or lacking one of C1's columns: C2's
-    schema is the same or newer, never older."""
+    schema is the same or newer, never older. A text key column sorts under "C" on both
+    cells, whatever each database's default collation, so both stream a unit's rows in one
+    order."""
     qualified = f"loom.{name}"
     columns = tuple(r["attname"] for r in await source.fetch(_COLUMNS, qualified))
     theirs = {r["attname"] for r in await target.fetch(_COLUMNS, qualified)}
     if not columns or not set(columns) <= theirs:
         missing = sorted(set(columns) - theirs) or ["the table"]
         raise NotCopyable(f"{qualified}: the target lacks {', '.join(missing)}")
-    order = tuple(r["attname"] for r in await source.fetch(_KEY, qualified))
+    order = tuple(
+        _pg_ident(r["attname"]) + (' COLLATE "C"' if r["collated"] else "")
+        for r in await source.fetch(_KEY, qualified)
+    )
     kids = tuple([await pg_table(source, target, c, child=True) for c in children])
     by_namespace = "namespace" in columns and not kids and not child
     return PgTable(name, columns, order, by_namespace, kids)
@@ -237,6 +270,31 @@ class _Mismatch(Exception):
     pass
 
 
+async def copy_pg_table(source: Any, target: Any, move: Move, table: PgTable, *, fmt: str) -> int:
+    """Copy every unit of `table` C1 lists, then delete each unit C2 records that C1 no
+    longer lists; returns the units copied."""
+    listed = await pg_units(source, table, move.org)
+    for namespace in listed:
+        await copy_pg_unit(source, target, move, table, namespace, fmt=fmt)
+    gone = await recorded(target, move, table.name) - {(n, "") for n in listed}
+    for namespace, _ in sorted(gone):
+        await drop_pg_unit(target, move, table, namespace)
+    return len(listed)
+
+
+async def drop_pg_unit(target: Any, move: Move, table: PgTable, namespace: str) -> None:
+    """Delete a unit C1 no longer lists, the org's rows of `namespace` in `table` at C2
+    (its children's by their cascade), with its record, in one transaction."""
+    async with target.transaction():
+        await as_move(target, move)
+        await target.execute(
+            f"DELETE FROM loom.{_pg_ident(table.name)} WHERE org = $1 AND namespace = $2",
+            move.org,
+            namespace,
+        )
+        await target.execute(_UNRECORD, move.org, move.move_id, table.name, namespace, "")
+
+
 async def clear_pg(target: Any, move: Move, name: str, *, batch: int = 5000) -> int:
     """Delete the org's rows of `name` at C2 in batches, each its own transaction; its
     children's go by their cascade. Returns the rows deleted."""
@@ -262,40 +320,55 @@ async def pg_major(conn: Any) -> int:
 # --- ClickHouse -------------------------------------------------------------------------
 
 
+class ChTarget(NamedTuple):
+    """A ClickHouse table at C2 as a delete names it: its physical name and whether it
+    carries a projection, which a lightweight delete refuses (deleted by mutation)."""
+
+    physical: str
+    projected: bool
+
+
 @dataclass(frozen=True)
 class ChTable:
     """A ClickHouse table as a copy names it: its logical name (`loom.x`), its physical
-    names at each cell, its stored columns, whether its engine merges rows (read with
-    `FINAL`), whether it carries a projection (deleted by mutation) and whether it is
-    staged."""
+    names at each cell, its stored columns, whether each cell's engine merges rows (read
+    with `FINAL`), whether C2's carries a projection and whether it is staged."""
 
     name: str
     source: str
     target: str
     columns: tuple[str, ...]
-    final: bool
+    source_final: bool
+    target_final: bool
     projected: bool
     staged: bool
 
     @property
-    def staging(self) -> str:
-        db, table = self.target.split(".", 1)
-        return f"{db}.{ch_names.quote('_cell_move_' + table.strip('`'))}"
+    def at_target(self) -> ChTarget:
+        return ChTarget(self.target, self.projected)
 
-    def fingerprint_sql(self, physical: str) -> str:
+    def staging(self, owner: str) -> str:
+        """The staging table of the run `owner` at C2, so a replaced run's statements never
+        reach the current run's."""
+        db, table = self.target.split(".", 1)
+        name = f"{STAGING_PREFIX}{owner[:12]}_{table.strip('`')}"
+        return f"{db}.{ch_names.quote(name)}"
+
+    def fingerprint_sql(self, physical: str, final: bool) -> str:
         cols = ", ".join(ch_names.quote(c) for c in self.columns)
-        final = " FINAL" if self.final else ""
         return (
             f"SELECT count() AS {_ROWS}, toString(sum(cityHash64(tuple({cols})))) AS {_HASH} "
-            f"FROM {physical}{final} WHERE org = {{org:String}} AND _partition_id = {{p:String}}"
+            f"FROM {physical}{' FINAL' if final else ''} "
+            f"WHERE org = {{org:String}} AND _partition_id = {{p:String}} "
+            f"SETTINGS {READ_SETTINGS}"
         )
 
     def read_sql(self) -> str:
         cols = ", ".join(ch_names.quote(c) for c in self.columns)
-        final = " FINAL" if self.final else ""
         return (
-            f"SELECT {cols} FROM {self.source}{final} "
-            "WHERE org = {org:String} AND _partition_id = {p:String} FORMAT Native"
+            f"SELECT {cols} FROM {self.source}{' FINAL' if self.source_final else ''} "
+            f"WHERE org = {{org:String}} AND _partition_id = {{p:String}} "
+            f"SETTINGS {READ_SETTINGS} FORMAT Native"
         )
 
 
@@ -311,6 +384,20 @@ async def _ch_columns(client: Any, database: str, table: str) -> list[dict[str, 
             {"db": database, "t": table},
         )
     )
+
+
+async def _engine(client: Any, database: str, table: str) -> tuple[bool, bool] | None:
+    """Whether the table's engine merges rows and whether it carries a projection; None
+    when the cell has no such table."""
+    row = await client.query_one(
+        "SELECT engine, create_table_query FROM system.tables "
+        "WHERE database = {db:String} AND name = {t:String}",
+        {"db": database, "t": table},
+    )
+    if row is None:
+        return None
+    engine = str(row["engine"]).removeprefix("Replicated").removeprefix("Shared")
+    return engine != "MergeTree", " PROJECTION " in str(row["create_table_query"])
 
 
 async def ch_table(
@@ -334,106 +421,178 @@ async def ch_table(
     if not columns or not set(columns) <= theirs:
         missing = sorted(set(columns) - theirs) or ["the table"]
         raise NotCopyable(f"{name}: the target lacks {', '.join(missing)}")
-    row = await source.query_one(
-        "SELECT engine, create_table_query FROM system.tables "
-        "WHERE database = {db:String} AND name = {t:String}",
-        {"db": c1_db, "t": table},
-    )
-    engine = str(row["engine"]).removeprefix("Replicated").removeprefix("Shared")
+    source_engine = await _engine(source, c1_db, table)
+    target_engine = await _engine(target, c2_db, table)
+    if source_engine is None or target_engine is None:
+        raise NotCopyable(f"{name}: a cell lacks the table")
     return ChTable(
         name=name,
         source=_physical(c1_db, table),
         target=_physical(c2_db, table),
         columns=columns,
-        final=engine != "MergeTree",
-        projected=" PROJECTION " in str(row["create_table_query"]),
+        source_final=source_engine[0],
+        target_final=target_engine[0],
+        projected=target_engine[1],
         staged=staged,
     )
 
 
-async def ch_units(source: Any, table: ChTable, org: str) -> list[str]:
+async def ch_target(target: Any, name: str, databases: dict[str, str]) -> ChTarget | None:
+    """`name` (`loom.x`) at C2 alone, for a delete; None when C2 has no such table."""
+    alias, table = name.split(".", 1)
+    found = await _engine(target, databases[alias], table)
+    return None if found is None else ChTarget(_physical(databases[alias], table), found[1])
+
+
+async def ch_units(source: Any, table: ChTable, org: str, *, threads: int) -> list[str]:
     """C1's partitions holding the org's rows of `table`."""
     rows = await source.query_all(
         f"SELECT DISTINCT _partition_id AS {_PARTITION} FROM {table.source} "
-        f"WHERE org = {{org:String}} ORDER BY {_PARTITION}",
-        {"org": org},
+        f"WHERE org = {{org:String}} ORDER BY {_PARTITION} SETTINGS {READ_SETTINGS}",
+        {"org": org, "threads": threads},
     )
     return [str(r[_PARTITION]) for r in rows]
 
 
-async def _fingerprint(client: Any, table: ChTable, physical: str, org: str, p: str) -> str:
-    row = await client.query_one(table.fingerprint_sql(physical), {"org": org, "p": p})
+async def _fingerprint(client: Any, sql: str, params: dict[str, Any]) -> str:
+    row = await client.query_one(sql, params)
+    assert row is not None  # an aggregate over no rows answers its one row
     return f"{int(row[_ROWS])}:{row[_HASH]}"
 
 
+async def _read(source: Any, table: ChTable, params: dict[str, Any], into: Any) -> None:
+    async with source.raw_stream(table.read_sql(), params) as stream:
+        async for chunk in stream:
+            into.write(chunk)
+
+
 async def copy_ch_unit(
-    source: Any, target: Any, target_pg: Any, move: Move, table: ChTable, p: str
+    source: Any,
+    target: Any,
+    target_pg: Any,
+    move: Move,
+    table: ChTable,
+    p: str,
+    *,
+    threads: int,
 ) -> str:
     """Copy the org's rows of partition `p`, verified, and record the unit at C2; returns
     its fingerprint."""
     if not _PARTITION_ID.match(p):
         raise NotCopyable(f"{table.name}: partition id {p!r} is not one ClickHouse names")
     unit = f"{table.name}/{p}"
+    params = {"org": move.org, "p": p, "threads": threads}
+    at_source = table.fingerprint_sql(table.source, table.source_final)
+    staging = table.staging(move.owner)
     for attempt in range(1, ATTEMPTS + 1):
-        before = await _fingerprint(source, table, table.source, move.org, p)
-        block = await source.raw_bytes(table.read_sql(), {"org": move.org, "p": p})
-        after = await _fingerprint(source, table, table.source, move.org, p)
-        if before != after:
-            continue  # a write landed at C1 during the read
-        async with target_pg.transaction():
-            await as_move(target_pg, move)
-            await record(target_pg, move, table.name, "", p, authority_copy.FORGOTTEN)
-        await clear_ch(target, table, move.org, p)
-        into = table.target
-        if table.staged:
-            await target.execute(f"CREATE TABLE IF NOT EXISTS {table.staging} AS {table.target}")
-            await target.execute(f"ALTER TABLE {table.staging} DROP PARTITION ID '{p}'")
-            into = table.staging
-        written = await target.insert_native(
-            into,
-            table.columns,
-            block,
-            settings={"insert_deduplication_token": move.token(unit, attempt)},
-        )
-        expected = int(before.split(":", 1)[0])
+        with tempfile.SpooledTemporaryFile(_SPOOL_BYTES) as block:
+            before = await _fingerprint(source, at_source, params)
+            await _read(source, table, params, block)
+            if await _fingerprint(source, at_source, params) != before:
+                continue  # a write landed at C1 during the read
+            async with target_pg.transaction():
+                await as_move(target_pg, move)
+                await record(target_pg, move, table.name, "", p, authority_copy.FORGOTTEN)
+            await clear_ch(target, table.at_target, move.org, p)
+            into = table.target
+            if table.staged:
+                await target.execute(f"CREATE TABLE IF NOT EXISTS {staging} AS {table.target}")
+                await target.execute(f"ALTER TABLE {staging} DROP PARTITION ID '{p}'")
+                into = staging
+            written = await target.insert_native(
+                into,
+                table.columns,
+                block,
+                settings={"insert_deduplication_token": move.token(unit, attempt)},
+            )
         # The count is judged first: a token that dropped the block writes no row.
-        if written != expected:
+        if written != int(before.split(":", 1)[0]):
             continue
         if table.staged:
-            if await _fingerprint(target, table, table.staging, move.org, p) != before:
+            in_staging = table.fingerprint_sql(staging, table.target_final)
+            if await _fingerprint(target, in_staging, params) != before:
                 continue
             await target.execute(
-                f"ALTER TABLE {table.staging} MOVE PARTITION ID '{p}' TO TABLE {table.target}"
+                f"ALTER TABLE {staging} MOVE PARTITION ID '{p}' TO TABLE {table.target}"
             )
-        if await _fingerprint(target, table, table.target, move.org, p) != before:
+        at_target = table.fingerprint_sql(table.target, table.target_final)
+        if await _fingerprint(target, at_target, params) != before:
             continue
         async with target_pg.transaction():
             await as_move(target_pg, move)
-            await record(target_pg, move, table.name, "", p, f"f1:{before}")
-        return f"f1:{before}"
+            await record(target_pg, move, table.name, "", p, f"{FORM}:{before}")
+        return f"{FORM}:{before}"
     raise CopyFailed(
         f"{table.name}: partition {p} did not verify at the target in {ATTEMPTS} attempts"
     )
 
 
-async def drop_staging(target: Any, table: ChTable) -> None:
+async def copy_ch_table(
+    source: Any, target: Any, target_pg: Any, move: Move, table: ChTable, *, threads: int
+) -> int:
+    """Copy every unit of `table` C1 lists, delete each unit C2 records that C1 no longer
+    lists, and drop the run's staging table; returns the units copied."""
+    listed = await ch_units(source, table, move.org, threads=threads)
+    for p in listed:
+        await copy_ch_unit(source, target, target_pg, move, table, p, threads=threads)
+    gone = await recorded(target_pg, move, table.name) - {("", p) for p in listed}
+    for _, p in sorted(gone):
+        await drop_ch_unit(target, target_pg, move, table.name, table.at_target, p)
     if table.staged:
-        await target.execute(f"DROP TABLE IF EXISTS {table.staging}")
+        await drop_staging(target, table.staging(move.owner))
+    return len(listed)
 
 
-async def clear_ch(target: Any, table: ChTable, org: str, partition: str = "") -> None:
+async def drop_ch_unit(
+    target: Any, target_pg: Any, move: Move, name: str, table: ChTarget, p: str
+) -> None:
+    """Delete a unit C1 no longer lists, the org's rows of partition `p` of `name` at C2:
+    marked unrecorded, deleted, then its record."""
+    async with target_pg.transaction():
+        await as_move(target_pg, move)
+        await record(target_pg, move, name, "", p, authority_copy.FORGOTTEN)
+    await clear_ch(target, table, move.org, p)
+    async with target_pg.transaction():
+        await as_move(target_pg, move)
+        await target_pg.execute(_UNRECORD, move.org, move.move_id, name, "", p)
+
+
+async def staging_tables(target: Any, databases: Sequence[str]) -> list[str]:
+    """Every staging table at C2, of any run, by physical name."""
+    rows = await target.query_all(
+        "SELECT database, name FROM system.tables WHERE database IN {dbs:Array(String)} "
+        "AND startsWith(name, {prefix:String})",
+        {"dbs": list(databases), "prefix": STAGING_PREFIX},
+    )
+    return sorted(_physical(str(r["database"]), str(r["name"])) for r in rows)
+
+
+async def drop_staging(target: Any, physical: str) -> None:
+    await target.execute(f"DROP TABLE IF EXISTS {physical} SYNC")
+
+
+async def clear_ch(target: Any, table: ChTarget, org: str, partition: str = "") -> bool:
     """Delete the org's rows of `table` at C2, of one partition when one is named, done
-    before it returns. A table that carries a projection takes a mutation."""
+    before it returns, where a read finds one; whether it found one. A table that carries
+    a projection takes a mutation."""
     where, params = "WHERE org = {org:String}", {"org": org}
     if partition:
         where, params = where + " AND _partition_id = {p:String}", {**params, "p": partition}
+    found = await target.query_one(
+        f"SELECT count() AS n FROM (SELECT 1 FROM {table.physical} {where} LIMIT 1) "
+        f"SETTINGS {READ_SETTINGS}",
+        {**params, "threads": 1},
+    )
+    if found is None or not int(found["n"]):
+        return False
     if table.projected:
         await target.execute(
-            f"ALTER TABLE {table.target} DELETE {where}", params, settings={"mutations_sync": 2}
+            f"ALTER TABLE {table.physical} DELETE {where}", params, settings={"mutations_sync": 2}
         )
     else:
         await target.execute(
-            f"DELETE FROM {table.target} {where}",
+            f"DELETE FROM {table.physical} {where}",
             params,
             settings={"lightweight_deletes_sync": 2},
         )
+    return True

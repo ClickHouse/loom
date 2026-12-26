@@ -6,7 +6,7 @@ first. A field named by a string (the worker registry builds its specs once, at
 start) is read where the test cannot follow, except as the argument of
 `settings_overrides.row`, which reads the field's row when it is called, as the
 name `readiness.register` gives a check, as the `setting` an answer's `Applied`
-or a `ValidationError` names, or as a key or a value of a module-level census in
+or a `ValidationError` names, or as a key, a value or an item of a module-level census in
 `_CENSUSES`, on the side where that census names settings, which read no setting. A field
 passed as the fallback of a calibration (`embedder_calibration.effective_*`) is
 replaced by the calibrated value whenever there is one. A field with any of these
@@ -39,11 +39,30 @@ _ONCE = {"__init__", "__post_init__"}
 CALIBRATED = frozenset(n for n in dir(embedder_calibration) if n.startswith("effective_"))
 # Module-level dicts that name settings and read none (`_reads`), by module and name, with
 # the side whose strings name them; a string on the other side, or in another module, counts.
+# A tuple's items are its values.
 _CENSUSES: dict[tuple[str, str], Literal["keys", "values"]] = {
     ("server/core/governance_fields.py", "GOVERNED_SETTINGS"): "keys",
     ("server/llm/job_models.py", "NOT_JOBS"): "keys",
     ("server/knowledge/domain/archive_jobs.py", "ARCHIVE_SETTINGS"): "values",
+    ("server/cli/cell_move_inventory.py", "_CH_FENCED"): "values",
 }
+
+
+def _census_names(node: ast.stmt, path: str) -> list[ast.expr]:
+    """The strings on its listed side of the census `node` assigns, if `_CENSUSES` names
+    it for `path`: a dict's keys or values, or a tuple's items."""
+    if isinstance(node, ast.AnnAssign):
+        target = node.target
+    elif isinstance(node, ast.Assign) and len(node.targets) == 1:
+        target = node.targets[0]
+    else:
+        return []
+    side = _CENSUSES.get((path, ast.unparse(target)))
+    if isinstance(node.value, ast.Dict) and side:
+        return list(node.value.keys if side == "keys" else node.value.values)
+    if isinstance(node.value, ast.Tuple) and side == "values":
+        return list(node.value.elts)
+    return []
 
 
 def _cached(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
@@ -91,8 +110,9 @@ def _reads(tree: ast.Module, fields: frozenset[str], path: str) -> list[tuple[st
     census that `_CENSUSES` names for `path`, the module's path from the repository root,
     on the side `_CENSUSES` gives for it (the governance inventory's `GOVERNED_SETTINGS`,
     which names a setting whose override it classifies, `job_models.NOT_JOBS`, which says
-    why a model setting has no job, and `archive_jobs.ARCHIVE_SETTINGS`, the setting
-    behind an archive import's count): the last three read no setting.
+    why a model setting has no job, `archive_jobs.ARCHIVE_SETTINGS`, the setting behind
+    an archive import's count, and a move's inventory's `_CH_FENCED`, whose items name
+    tables): the last three read no setting.
     `where` is "call" for a read in a plain function body."""
     out: list[tuple[str, int, str]] = []
     not_reads = (
@@ -120,14 +140,7 @@ def _reads(tree: ast.Module, fields: frozenset[str], path: str) -> list[tuple[st
             for keyword in node.keywords
             if keyword.arg == "setting"
         }
-        | {
-            id(named)
-            for node in tree.body
-            if isinstance(node, ast.AnnAssign)
-            and isinstance(node.value, ast.Dict)
-            and (side := _CENSUSES.get((path, ast.unparse(node.target))))
-            for named in (node.value.keys if side == "keys" else node.value.values)
-        }
+        | {id(named) for node in tree.body for named in _census_names(node, path)}
     )
 
     def visit(node: ast.AST, where: str) -> None:
