@@ -6,12 +6,13 @@ A defect these fail on: a move called ready below the recall floor, or failed at
 check that reads the copy otherwise than a search of the target will (clusters of a
 generation no search routes by, another count of candidates, another multiplier, other
 probes, or codes where the scan reads full precision); a failure that is not counted,
-audited or named with what keeps serving, or a passed one audited with a stored word
-in place of the method that served; a check cut by the pass's
-budget that samples again in its next pass, or reads again what it read; a write over
-a row a set or another pass wrote while the check read the copy; a row checked that is
-not a move still to check, or one left unchecked whose method row clears its override;
-one namespace's failure that costs the others their check.
+audited or named with what keeps serving, or a passed one audited with a stored word in
+place of the method that served, or naming `ivf` where the class's scan serves a cleared
+override; a check cut by the pass's budget that samples again in its next pass, or reads
+again what it read; a write over a row a set or another pass wrote while the check read
+the copy; a row checked that is not a move still to check, or one left unchecked whose
+method row clears its override; one namespace's failure that costs the others their
+check.
 """
 
 from __future__ import annotations
@@ -290,7 +291,8 @@ async def test_a_move_to_clusters_is_read_as_its_searches_will_read_it(
     copy as one cluster at the settings' multiplier, both at the default page's
     candidates. A cleared override whose class default is `ivf` routes by no cluster:
     its searches take the copy page of the class's scan, codes first at the deployment's
-    multiplier, or at full precision where that scan is `exact`."""
+    multiplier, or at full precision where that scan is `exact`, and once the move passed
+    its row and its audit name that scan as serving."""
     monkeypatch.setattr(settings, "vector_ivf_probes", 4)
     monkeypatch.setattr(settings, "vector_ivf_codes_multiplier", 3)
     world.recorded = SimpleNamespace(probes=9, codes_multiplier=2)
@@ -311,10 +313,15 @@ async def test_a_move_to_clusters_is_read_as_its_searches_will_read_it(
         monkeypatch.setattr(methods, "class_scan", lambda cls, scan=scan: scan)
         world.reads.clear()
         world.generation = methods.generation_value(5, "t")
-        world.move(vi.IVF, serving="exact")
+        world.move(vi.IVF)
         world.row["method"] = vi.DEFAULT
         assert await _turn(world) == vi.READY
         assert set(world.reads) == {("whole", PAGE, None, exact)}
+        assert world.detail()[vi.SERVING] == scan
+        assert world.audits[-1] == (
+            build.METHOD_SERVING_EVENT,
+            {"index": "chunk_vectors", "method": scan, "recall": 1.0, "moved_from": "hnsw"},
+        )
 
 
 async def test_a_check_cut_by_the_budget_goes_on_with_its_sample(world: World) -> None:

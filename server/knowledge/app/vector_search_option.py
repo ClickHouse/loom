@@ -530,20 +530,11 @@ async def _scope(
             move is not None and move.target == state.configured and docs.index.build != vi.READY
         )
         if state.configured == vi.IVF and state.source == "default" and not checking:
-            # A search reads clusters only for a `method` row that names `ivf`, and no
-            # build reads the class default: the scope is scanned, and a generation or
-            # build an earlier `ivf` row left is none of its own. A move to it whose
-            # check has not passed keeps the method it moves from serving, as
-            # `method_for` says. With every index switched off, no set of `ivf` begins
-            # one either.
-            fields.update(
-                serving=methods.class_scan(cls),
-                phase="queued",
-                reason=(
-                    rules.REASON_DISABLED
-                    if budget.switched_off()
-                    else rules.REASON_DEFAULT_NOT_BUILT
-                ),
+            # `method_for` serves the class's scan, since no build reads the class
+            # default: a generation or build an earlier `ivf` row left is none of its
+            # own. With every index switched off, no set of `ivf` begins one either.
+            fields["reason"] = (
+                rules.REASON_DISABLED if budget.switched_off() else rules.REASON_DEFAULT_NOT_BUILT
             )
         elif state.serving == vi.IVF or (state.configured == vi.IVF and not checking):
             fields.update(await _clusters(org, namespace, docs))

@@ -2,24 +2,26 @@
 (`server/knowledge/app/vector_search_option.py`): what `knowledge.vector_search_set`
 writes, weighs and refuses, and what `knowledge.vector_search_status` answers.
 
-A defect these fail on: a refusal with another status, reason or sentence, or one that an
-unreadable fact lets through; a refused or dry-run call that writes a row; a `method` row
-written before the build row that keeps the old method serving, or a graph queued with no
-reset before it; a set that plans from, or answers with, state rows read without
+A defect these fail on: a refusal with another status, reason or sentence, or one that
+an unreadable fact lets through; a refused or dry-run call that writes a row; a `method`
+row written before the build row that keeps the old method serving, or a graph queued
+with no reset before it; a set that plans from, or answers with, state rows read without
 sequential consistency, or plans from a state that could not be read; a method set again
 that writes, or a failed build set again that is not queued; `brute_force` or `default`
 served as another method than the class's scan or default, or not named in `applied`; a
 memory set that writes the documents row; a class without its default, or a class that
 lists scopes where the namespace holds none of its vectors; a dry run's answer with
 another class; a deployment share shown to anyone but a platform admin; a budget refusal
-answered as a deployment state, or one of a router of no bytes; a move from a graph to
-a scan or to clusters that does not keep the graph serving until its check passes, or a
-failed one that does not name its recall; a dry run that prices a build no change starts, or another table's
-parts; a set that reads the budget again for its answer, or a failed write that leaves the
-cached state; a graph that follows the class default reported as coming; a status field
-left outside its one home; a reason without its sentence, or a sentence that names a
-method by its id; a status whose `serving` disagrees with what a search does; and a copy
-whose progress is another figure than the one the CLI and the dashboard print.
+answered as a deployment state, or one of a router of no bytes; a move from a graph to a
+scan or to clusters that does not keep the graph serving until its check passes, or a
+failed one that does not name its recall; a set of a scope that follows a class default
+of `ivf` that moves from clusters its searches do not read; a dry run that prices a
+build no change starts, or another table's parts; a set that reads the budget again for
+its answer, or a failed write that leaves the cached state; a graph that follows the
+class default reported as coming; a status field left outside its one home; a reason
+without its sentence, or a sentence that names a method by its id; a status whose
+`serving` disagrees with what a search does; and a copy whose progress is another figure
+than the one the CLI and the dashboard print.
 """
 
 from __future__ import annotations
@@ -57,6 +59,7 @@ from server.knowledge.api.models_vector_search import (
 )
 from server.knowledge.app import (
     copy_freshness,
+    ivf_routers,
     knowledge_search,
     search,
     vector_index_read,
@@ -1200,6 +1203,45 @@ async def test_clusters_that_follow_the_class_default_say_the_scope_is_scanned(
         "queued",
     )
     assert scope.detail.startswith("Graph and cluster indexes are switched off")
+
+
+async def test_a_set_on_the_clusters_default_moves_from_the_scan(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A namespace that follows a class default of `ivf` is scanned, so `ivf` set for it
+    is a move from that scan: the scan keeps serving while the move is queued and once
+    its check failed, and its writers file no row into the clusters a generation an
+    earlier `ivf` row left names. `codes_first` serves at once: it is the scan already."""
+    monkeypatch.setattr(settings, "vector_method_default_documents", vi.IVF)
+    world.slots[(NS, "generation")] = "3:a1"
+
+    answer = await _set(vi.IVF)
+
+    _table, _ns, _slot, value, detail, _actor = world.written[-2]
+    assert (value, detail) == (vi.QUEUED, {"method": vi.IVF, vi.SERVING: "codes_first"})
+    scope = _scope(answer)
+    assert (scope.configured, scope.serving, scope.phase, scope.reason) == (
+        "ivf",
+        "codes_first",
+        "queued",
+        "moving",
+    )
+    assert await ivf_routers.serving_value(ORG, NS) == ""
+    failed = {**detail, "recall": 0.81, "reason": vi.RECALL_CHECK_FAILED}
+    world.row.update(build=vi.FAILED, build_detail=json.dumps(failed))
+    scope = _scope(await _status())
+    assert (scope.serving, scope.phase, scope.reason) == (
+        "codes_first",
+        "failed",
+        vi.RECALL_CHECK_FAILED,
+    )
+    assert await ivf_routers.serving_value(ORG, NS) == ""
+
+    world.row.update(method="", build="", build_detail="{}")
+    world.written.clear()
+    answer = await _set(vi.CODES_FIRST)
+    assert world.written[0][3:5] == (vi.QUEUED, {"method": "codes_first", "serving": "codes_first"})
+    assert (_scope(answer).serving, _scope(answer).reason) == ("codes_first", "")
 
 
 async def test_a_move_to_the_clusters_default_keeps_the_graph_serving_until_it_passes(

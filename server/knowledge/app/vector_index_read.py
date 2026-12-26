@@ -76,7 +76,8 @@ Each graph candidate statement has `vector_index_read_timeout_ms`. A read past i
 answered by the scan in the same request, with no second wait, and names its namespaces
 `cold`: a graph that slow is being loaded.
 
-**A namespace is read through its clusters** when its `method` row says `ivf` and the
+**A namespace is read through its clusters** when `methods.method_from` serves it `ivf`:
+its `method` row says `ivf`, or a move away from `ivf` has not passed its check, and the
 request carries no filter, asks for no brute force, hidden chunks or past record time,
 and needs no more candidates than the ceiling. One candidate statement per namespace
 reads the copy, codes first, NAMESPACES_AT_ONCE of them at once: the clusters nearest
@@ -555,7 +556,7 @@ async def plan(
         full = state.serving == "exact" or class_exact
         if q.brute_force:
             legs[ns] = LegPlan(ns, "exact", vi.SKIP_REQUESTED)
-        elif state.serving == "ivf" and state.source != "default":
+        elif state.serving == "ivf":
             if why := _clusters_reason(q):
                 legs[ns] = LegPlan(ns, scan, why)
             else:
@@ -806,10 +807,11 @@ def _clustered(
     out: AbstractSet[str],
     scan: Method,
 ) -> list[LegPlan]:
-    """The legs of the namespaces whose `method` row says `ivf`: read through their
-    clusters, or sent to `scan` with why: the namespace is among those `out` names,
-    holding a withheld copy or rows the label condition leaves out for the caller
-    (`filtered`), or this process skips its clustered read after a failure (`failed`)."""
+    """The legs of the namespaces whose clusters serve (`methods.method_from`): read
+    through their clusters, or sent to `scan` with why: the namespace is among those
+    `out` names, holding a withheld copy or rows the label condition leaves out for the
+    caller (`filtered`), or this process skips its clustered read after a failure
+    (`failed`)."""
     legs: list[LegPlan] = []
     for ns in clusters:
         if ns in out:

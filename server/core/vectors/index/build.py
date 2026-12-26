@@ -226,8 +226,8 @@ _PROGRESS_KEYS = (
 # What a turn answers while a process below the staging table's migration is live.
 WAITING_FLEET = "waiting_fleet"
 # What the turn of a move to a scan or to clusters answers while it keeps the graph it
-# moves from serving (`_keep_serving`), and once a failed move's partitions are dropped
-# (`end_move`).
+# moves from serving (`_keep_serving`), and once a failed move's partitions are dropped,
+# or a passed one's under a row a set wrote since (`end_move`).
 MOVING = "moving"
 DROPPED = "dropped"
 # What a pass answers for a move whose lost `build` row it queued again (`requeue_move`).
@@ -849,8 +849,7 @@ class _Turn:
         `hnsw` and the newest reset is the one the build names, with no erasure's drop
         to come. With `unmoved`, the `build` row must also still say the value and the
         phase the turn read: no pass that overlapped this one moved the build on."""
-        with own_write_reads():
-            now = await index_state.build_state(self.plane.spec, *self.scope)
+        now = await index_state.fresh_build_state(self.plane.spec, *self.scope)
         if unmoved and (now.build, now.detail.get("phase")) != (
             self.state.build,
             self.state.detail.get("phase"),
@@ -1744,15 +1743,28 @@ async def _verify(turn: _Turn) -> str:
     return await turn.write(vi.READY)
 
 
-async def _off(plane: Plane, state: IndexState, since_ms: int) -> str:
-    """Drop the namespace's partitions and write `off`, once the row that took the
-    index from its searches is `since_ms` old, long enough for every writer and every
-    search to have read it, and no fill statement can still commit."""
+async def _drop_once_unread(plane: Plane, state: IndexState, since_ms: int) -> bool:
+    """Drop the namespace's partitions once the row that took the index from its
+    searches is `since_ms` old, long enough for every writer and every search to have
+    read it, and no fill statement can still commit; False while either waits."""
     if since_ms < max(whole_after_ms(), unread_after_ms()):
-        return "waiting"
+        return False
     if await index_state.fill_wait_seconds(plane.spec, state.org, [state.namespace]) > 0:
-        return "waiting"
+        return False
     await _drop(plane, state.org, state.namespace)
+    return True
+
+
+async def _off(plane: Plane, state: IndexState, since_ms: int) -> str:
+    """Drop the namespace's partitions once no writer or search reads them
+    (`_drop_once_unread`), and write `off`."""
+    if not await _drop_once_unread(plane, state, since_ms):
+        return "waiting"
+    return await _write_off(plane, state)
+
+
+async def _write_off(plane: Plane, state: IndexState) -> str:
+    """Write the namespace's `build` row `off`: no index serves it, and none is built."""
     await index_state.write_build(
         plane.spec, state.org, state.namespace, vi.OFF, detail="{}", actor=plane.spec.actor
     )
@@ -1762,30 +1774,46 @@ async def _off(plane: Plane, state: IndexState, since_ms: int) -> str:
 async def end_move(plane: Plane, state: IndexState, *, disabled: bool = False) -> str | None:
     """The graph side of a namespace's move to a scan or to clusters (`IndexState.move`),
     whose check the plane's own pass runs: once it passed (`ready`), the partitions are
-    dropped and the row says `off`, as for a method turned off (`_off`), from the
-    `ready` write; an `ivf` build begins only after that. Until then the graph it keeps
-    serving is the turn's (`_keep_serving`), but with every index turned off for the
-    deployment it stops serving here. Once a failed move's graph stopped serving, or
-    from its failure with none, its partitions are dropped, from that write, and the
-    row says so (`DROPPED_AT`) and stays `failed`. None when it writes nothing."""
+    dropped once no writer or search reads them (`_drop_once_unread`), from the `ready`
+    write, and the row says `off`, as for a method turned off; an `ivf` build begins
+    only after that. Until then the graph it keeps serving is the turn's
+    (`_keep_serving`), but with every index turned off for the deployment it stops
+    serving here. Once a failed move's graph stopped serving, or from its failure with
+    none, its partitions are dropped, from that write, and the row says so
+    (`DROPPED_AT`) and stays `failed`. Each write reads the row again first and leaves
+    a row that a set or another process's turn wrote since the pass read it
+    (`_same_move`). None when the move asks for nothing; `waiting` while a drop waits;
+    `dropped` once the partitions are dropped under a row it leaves."""
     if state.build == vi.READY:
-        return await _off(plane, state, state.build_age_ms)
+        if not await _drop_once_unread(plane, state, state.build_age_ms):
+            return "waiting"
+        if await _same_move(plane, state) is None:
+            return DROPPED
+        return await _write_off(plane, state)
     if state.serving_graph() is not None:
         if not disabled:
             return None
         plane.hooks.check_stop()
-        await rewrite(plane.spec, state, state.build, _unserved(state.detail), vi.GRAPH_UNSERVED_AT)
+        if (now := await _same_move(plane, state)) is None:
+            return "waiting"
+        await rewrite(plane.spec, now, now.build, _unserved(now.detail), vi.GRAPH_UNSERVED_AT)
         return MOVING
     if state.build != vi.FAILED or vi.DROPPED_AT in state.ages_ms:
         return None
     since_ms = state.ages_ms.get(vi.GRAPH_UNSERVED_AT, state.build_age_ms)
-    if since_ms < max(whole_after_ms(), unread_after_ms()):
+    if not await _drop_once_unread(plane, state, since_ms):
         return "waiting"
-    if await index_state.fill_wait_seconds(plane.spec, state.org, [state.namespace]) > 0:
-        return "waiting"
-    await _drop(plane, state.org, state.namespace)
-    await rewrite(plane.spec, state, state.build, state.detail, vi.DROPPED_AT)
+    if (now := await _same_move(plane, state)) is not None:
+        await rewrite(plane.spec, now, now.build, now.detail, vi.DROPPED_AT)
     return DROPPED
+
+
+async def _same_move(plane: Plane, state: IndexState) -> IndexState | None:
+    """The namespace's state read again now, while its `build` row is still the move
+    `state` read (`domain.same_move`). None once a set or another process's turn wrote
+    the row since: that write stands, and a move it writes is checked in a later pass."""
+    now = await index_state.fresh_build_state(plane.spec, state.org, state.namespace)
+    return now if vi.same_move(state, now) else None
 
 
 def lost_move(state: IndexState, cls: VectorClass) -> str | None:
@@ -1816,8 +1844,7 @@ async def requeue_move(plane: Plane, state: IndexState, target: str) -> str:
     stopped copying rows into it since the set. The partitions are then dropped as a
     move's (`end_move`). The state is read again first: `waiting` when the row was
     written for the move meanwhile."""
-    with own_write_reads():
-        now = await index_state.build_state(plane.spec, state.org, state.namespace)
+    now = await index_state.fresh_build_state(plane.spec, state.org, state.namespace)
     if lost_move(now, graph_class(plane.spec.index_table)) != target:
         return "waiting"
     detail, stamp = vi.move_row(target, vi.BRUTE_FORCE, {})
@@ -2094,7 +2121,9 @@ async def run_once(plane: Plane) -> dict[str, int]:
     for state in states:
         lost = lost_move(state, cls) if moves else None
         if lost is not None:
-            outcome[await requeue_move(plane, state, lost)] += 1
+            # Only an org that takes work has its move checked: another's waits as it is.
+            if org_registry.takes_work(state.org, refused):
+                outcome[await requeue_move(plane, state, lost)] += 1
         elif moves and state.method != vi.HNSW and state.move() is not None:
             # A move's graph is dropped once its check passed, never while it serves.
             ended = await end_move(plane, state, disabled=disabled)

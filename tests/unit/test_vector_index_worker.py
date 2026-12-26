@@ -60,7 +60,7 @@ from typing import Any
 import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
-from server.core import governance_journal, table_settings
+from server.core import governance_journal, org_registry, table_settings
 from server.core.ch import statement_timeout_var
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.core.governance_journal import GovernanceBypass
@@ -3513,6 +3513,80 @@ async def test_a_move_a_graph_pass_wrote_over_is_queued_again_with_the_scan_serv
 
     assert _drops(ch) == 1 and ch.index[SCOPE] == []
     assert ch.builds[-1] == (vi.OFF, {}, [])
+
+
+def _queued_move(ch: _CH, target: str, serving: str) -> None:
+    """A set of `target` just now, `serving` serving until its check passes, as
+    `methods.switch` writes it: its queued `build` row, then its `method` row."""
+    moved = {"method": target, vi.SERVING: serving}
+    ch._row(SCOPE).update(build=vi.QUEUED, build_detail=json.dumps(moved), build_age_ms=0)
+    ch.times[SCOPE] = {vi.QUEUED_AT: 0, vi.STARTED_AT: 0}
+    ch.method(target, age_s=0)
+
+
+@pytest.mark.parametrize("ended", [vi.READY, vi.FAILED])
+async def test_a_set_made_while_a_pass_ends_a_move_stands(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, ended: str
+) -> None:
+    """A set that lands while a pass ends a move, between its state read and its write,
+    is not written over: the pass drops the partitions no search reads, and the set's
+    move to another method, after a passed or a failed move, is left `queued` for the
+    next pass to check. After the failed move the scan serves, so the set moves from
+    it."""
+    ch.add(1, 2)
+    if ended == vi.READY:
+        _moved(ch, vi.EXACT, vi.READY, age_s=3600)
+        target, serving = vi.CODES_FIRST, vi.EXACT
+    else:
+        _moved(ch, vi.CODES_FIRST, vi.FAILED, age_s=vi.AUDIT_SECONDS + 3600)
+        moved = json.loads(ch._row(SCOPE)["build_detail"])
+        failed = {k: v for k, v in moved.items() if k not in (vi.GRAPH, vi.WARM)}
+        failed.update({"recall": 0.5, vi.SERVING: vi.BRUTE_FORCE})
+        ch._row(SCOPE)["build_detail"] = json.dumps(failed)
+        ch.times[SCOPE][vi.GRAPH_UNSERVED_AT] = 3_600_000
+        target, serving = vi.EXACT, methods.class_scan("documents")
+    wait = index_state.fill_wait_seconds
+    landed = False
+
+    async def fill_wait_seconds(*args: Any, **kw: Any) -> float:
+        """The drop's wait, read just before the set lands."""
+        nonlocal landed
+        found = await wait(*args, **kw)
+        if not landed:
+            _queued_move(ch, target, serving)
+            landed = True
+        return found
+
+    monkeypatch.setattr(index_state, "fill_wait_seconds", fill_wait_seconds)
+
+    assert (await build.run_once())[engine.DROPPED] == 1
+    assert _drops(ch) == 1 and ch.written() == []
+    assert (ch.state().build, ch.state().move()) == (vi.QUEUED, vi.Move(target, serving))
+
+
+@pytest.mark.parametrize("refused", [[ORG], None])
+async def test_a_lost_move_of_an_org_that_takes_no_work_waits_for_it(
+    ch: _CH, monkeypatch: pytest.MonkeyPatch, refused: list[str] | None
+) -> None:
+    """A suspended or deleting org's lost move, or any while the registry gate is shut, is
+    not queued again: its check would skip the org. It is once the org takes work."""
+    ch.add(1, 2)
+    ch.ready()
+    ch.method(vi.EXACT)
+
+    async def work_refused() -> list[str] | None:
+        return refused
+
+    async def none_refused() -> list[str]:
+        return []
+
+    monkeypatch.setattr(org_registry, "work_refused", work_refused)
+    outcome = await build.run_once()
+
+    assert engine.REQUEUED not in outcome and ch.written() == [] and _drops(ch) == 0
+    monkeypatch.setattr(org_registry, "work_refused", none_refused)
+    assert (await build.run_once())[engine.REQUEUED] == 1
+    assert ch.state().move() == vi.Move(vi.EXACT, vi.BRUTE_FORCE)
 
 
 async def test_a_set_whose_method_row_is_still_to_come_is_left_to_it(ch: _CH) -> None:

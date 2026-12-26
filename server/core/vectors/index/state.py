@@ -500,6 +500,15 @@ async def build_state(
     return index_state(rows[0] if rows else {"org": org, "namespace": namespace})
 
 
+async def fresh_build_state(
+    spec: IndexSpec, org: str, namespace: str, *, ch: _CHClient | None = None
+) -> IndexState:
+    """`build_state` read now, with sequential consistency, for a caller that writes
+    what it read next: a row another replica wrote a moment ago is in it."""
+    with own_write_reads():
+        return await build_state(spec, org, namespace, ch=ch)
+
+
 async def org_build_states(
     spec: IndexSpec, org: str, *, ch: _CHClient | None = None
 ) -> list[IndexState]:
@@ -1158,8 +1167,7 @@ async def request_purge_within(
     if not await _has_method(spec, org, namespace):
         return
     try:
-        with own_write_reads():
-            held = await build_state(spec, org, namespace, ch=ch)
+        held = await fresh_build_state(spec, org, namespace, ch=ch)
     except Exception as e:  # noqa: BLE001 — an unread state asks for the rebuild now
         log.warning("purge window of %s/%s not read: %s", log_value(org), log_value(namespace), e)
         await _write_purge(spec, org, namespace, actor=actor, ch=ch)
