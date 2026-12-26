@@ -131,6 +131,8 @@ class SearchContext:
     term_leg_status: TermLegStatus = "off"
     # Under the Postgres authority: the hits validation dropped (`pg_validation`).
     stale_dropped: int = 0
+    # A full page can lose its last name with no replacement in the tail.
+    name_rejected: bool = False
     # Rows filling in for a named result which Postgres rejected. Their
     # similarity, body and current tags are still checked after validation.
     named_replacements: set[int] = field(default_factory=set)

@@ -6,6 +6,39 @@ from __future__ import annotations
 from typing import Any
 
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.domain.context_block import (
+    cap_chunk_share,
+    cap_rows_per_session,
+    cap_summaries,
+    is_chunk_hit,
+    next_rows,
+)
+
+
+def fill_places(
+    input: MemorySearchInput,
+    kept: list[_MemorySearchHit],
+    ranked: list[_MemorySearchHit],
+    count: int,
+    *,
+    session_cap: int,
+) -> list[_MemorySearchHit]:
+    """Fill a rejected name's places within the limits of the original request."""
+    held = {id(h) for h in kept}
+    pool = cap_summaries([*kept, *ranked], int(getattr(input, "summary_cap", None) or 0))
+    pool = cap_rows_per_session(pool, session_cap)
+    tail = [h for h in pool if id(h) not in held]
+    share = float(getattr(input, "chunk_cap_share", None) or 0)
+    rows = next_rows(tail, kept, len(tail) if share else count, input.namespace)
+    if share:
+        rows, _ = cap_chunk_share(
+            rows[:count],
+            rows,
+            top_k=input.top_k,
+            max_share=share,
+            held_chunks=sum(is_chunk_hit(h) for h in kept),
+        )
+    return rows
 
 
 def tag_demoted(input: MemorySearchInput, hit: _MemorySearchHit) -> bool:

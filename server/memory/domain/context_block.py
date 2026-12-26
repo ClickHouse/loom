@@ -81,6 +81,7 @@ _DENSE_SOURCES = frozenset(
 # dropped. derived/computed are injected elsewhere as pool_max+1 evidence rows;
 # observation is the current-state knowledge-update lever, additive here.
 _TIER0_SOURCES = frozenset({"derived", "computed", "observation"})
+_SUMMARY_SOURCES = ("summary", "entity_summary")
 
 # Sole-carrier signal extraction. NARROW by design: a too-broad signal (every
 # capitalized word) would protect every chunk and the budget would never bite;
@@ -296,6 +297,7 @@ def cap_chunk_share(
     *,
     top_k: int,
     max_share: float,
+    held_chunks: int = 0,
 ) -> tuple[list[Any], int]:
     """Fact rows first for a single-fact question. When more
     than ``max_share`` of the block is verbatim chunks, the lowest-ranked
@@ -307,7 +309,7 @@ def cap_chunk_share(
     left to the row that holds its text (`without_held_values`). Returns
     (block, rows_replaced); the block keeps its rank order."""
     k = max(1, int(top_k))
-    allowed = int(k * max(0.0, min(1.0, float(max_share))))
+    allowed = max(0, int(k * max(0.0, min(1.0, float(max_share)))) - held_chunks)
     chunks = [h for h in final if is_chunk_hit(h)]
     if len(chunks) <= allowed:
         return final, 0
@@ -520,6 +522,21 @@ def next_rows(ranked: list[Any], block: list[Any], count: int, namespace: str) -
     return out
 
 
+def cap_summaries(ranked: list[Any], cap: int) -> list[Any]:
+    """Count summaries already served when choosing a replacement as well."""
+    if cap <= 0:
+        return ranked
+    count = 0
+    out = []
+    for hit in ranked:
+        if _source_of(hit) in _SUMMARY_SOURCES:
+            if count >= cap and not _holds_newest_seat(hit):
+                continue
+            count += 1
+        out.append(hit)
+    return out
+
+
 def cap_rows_per_session(ranked: list[Any], cap: int) -> list[Any]:
     """`ranked` with at most `cap` rows of one (namespace, session): evidence completion, not
     early hit. A row of no session is neither counted nor capped, and one seated as its key's
@@ -621,8 +638,6 @@ def assemble_context_block(
     # below is stable, so facts keep their baseline order among themselves and
     # summaries interleave purely by their normalised relevance — they can never
     # displace a fact.
-    _SUMMARY_SOURCES = ("summary", "entity_summary")
-    _DIGEST_SOURCES = ("summary", "entity_summary")
     summaries = [h for h in rest if _source_of(h) in _SUMMARY_SOURCES]
     facts = [h for h in rest if _source_of(h) not in _SUMMARY_SOURCES]
     if summaries:
@@ -640,16 +655,7 @@ def assemble_context_block(
     if int(per_speaker_quota) > 0:
         ranked = apply_speaker_quota(ranked, int(per_speaker_quota))
     # Digest cap: the (n+1)-th summary row steps aside for the next fact.
-    if int(summary_cap) > 0:
-        n_digests = 0
-        kept_rows: list[Any] = []
-        for h in ranked:
-            if _source_of(h) in _DIGEST_SOURCES:
-                if n_digests >= int(summary_cap) and not _holds_newest_seat(h):
-                    continue
-                n_digests += 1
-            kept_rows.append(h)
-        ranked = kept_rows
+    ranked = cap_summaries(ranked, int(summary_cap))
 
     ranked = cap_rows_per_session(ranked, int(per_session_cap))
     # Breadth bound (constraint #1): the tier-1 tail is the baseline top_k slice.

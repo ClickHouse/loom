@@ -281,7 +281,8 @@ async def _assemble_final_hits(
     # facts.
     from server.memory.domain.context_block import session_of_hit as _session_of
 
-    for h in final_hits:
+    # A rejected name can bring any of the ranked tail onto the page.
+    for h in ctx.all_hits:
         if not getattr(h, "session_id", ""):
             _sid = _session_of(h)
             if _sid:
