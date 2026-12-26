@@ -836,6 +836,16 @@ async def _twin_purge(ch: RecordingCH, c: dict[str, Any]) -> None:
     await _repo(ch).purge_twin(ORG, NS, _TWIN, 1, 1.5, stop_at=time.monotonic() + 600)
 
 
+async def _preview_index(ch: RecordingCH, c: dict[str, Any]) -> None:
+    from server.code.store.index.preview_parts import Inventory, inventory
+    from server.code.store.index.preview_rows import candidates
+
+    repo = _repo(ch)
+    await inventory(repo._ch)
+    state = Inventory("node", (), frozenset({"code_term_df"}))
+    await candidates(repo._ch, ORG, NS, MODEL, state)
+
+
 def cases() -> list[Case]:
     return [
         Case(
@@ -843,6 +853,24 @@ def cases() -> list[Case]:
             "server.code.store.index.pr_decision_reads",
             _pr_decision_reads,
             {},
+        ),
+        Case(
+            "code_preview.inventory",
+            MODULE,
+            _preview_index,
+            {},
+            rows=rows_by_substring(
+                {
+                    "FROM loom.code_doc_stats": [{"n": 2, "avgdl": 10}],
+                    "FROM loom.code_chunks": [
+                        {
+                            "lexemes": "",
+                            "content": "",
+                            "context_description": "",
+                        }
+                    ],
+                }
+            ),
         ),
         Case("code_context.repo_directory", "server.code.app.context", _repo_directory, {}),
         Case("code_erasing.written", "server.code.app.index.erasing", _written_namespaces, {}),

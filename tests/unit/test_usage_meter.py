@@ -746,6 +746,7 @@ async def test_an_mcp_replay_is_not_billed(
         input_obj=None,
         request_id="r",
         stamped_run=False,
+        toolset=None,
         listing=lambda: mcp_listing(None, None),
     )
     response, _, _ = await mcp_call._idempotency_gate(call, "memory.set", "k")  # type: ignore[arg-type]
