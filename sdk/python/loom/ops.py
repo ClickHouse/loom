@@ -17417,6 +17417,7 @@ class ConsolidationRunRow(TypedDict, total=False):
 class ContentScreenInput(TypedDict, total=False):
     "Check text a host is about to post where more people than the caller read it: what to"
 
+    reply_chars: NotRequired[Optional[int]]
     org: Required[str]
     namespace: Required[str]
     text: Required[str]
@@ -17426,6 +17427,7 @@ class ContentScreenInput(TypedDict, total=False):
 class ContentScreenBody(TypedDict, total=False):
     "Check text a host is about to post where more people than the caller read it: what to"
 
+    reply_chars: NotRequired[Optional[int]]
     org: NotRequired[str]
     namespace: NotRequired[str]
     text: Required[str]

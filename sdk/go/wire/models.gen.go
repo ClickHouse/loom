@@ -6333,10 +6333,11 @@ type ContainerRule struct {
 
 // ContentScreenInput is the request to content.screen.
 type ContentScreenInput struct {
-	Org         string  `json:"org"`
-	Namespace   string  `json:"namespace"`
-	Text        string  `json:"text"`
-	Destination *string `json:"destination,omitempty"`
+	ReplyChars  Optional[int64] `json:"reply_chars,omitempty"`
+	Org         string          `json:"org"`
+	Namespace   string          `json:"namespace"`
+	Text        string          `json:"text"`
+	Destination *string         `json:"destination,omitempty"`
 }
 
 // ContentScreenOutput is the response from content.screen.

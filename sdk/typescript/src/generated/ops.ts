@@ -5272,6 +5272,7 @@ export interface ConsolidationsListOutput {
 }
 
 export interface ContentScreenInput {
+  reply_chars?: number | null;
   org: string;
   namespace: string;
   text: string;

@@ -16,6 +16,7 @@ Check text a host is about to post where more people than the caller read it: wh
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `reply_chars` | `int \| None` | `None` | At most this many characters in the reply. |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the caller reads (the viewer role), which the call is filed under. |
 | `text` | `str` | required | The text to screen, at most `outbound_screen_max_chars` (the wire bound is the setting's highest value). |

@@ -1424,9 +1424,11 @@ lines starting `#` are skipped. A term is at most 256 characters, holds no contr
 character, and starts and ends with a letter, a digit or an underscore. Two spellings
 that differ only in case are one term. A host that posts text itself (a bot, a
 connector) checks it first with `content.screen`, naming where the text goes: it answers
-`pass`, `redact` with the redacted text, or `block`, with each span's place and kind. No
-screen answer names the term that matched, and no refusal, log line or audit row quotes a
-term or the screened text.
+`pass`, `redact` with the redacted text, or `block`, with each span's place and kind. The
+answer is never cut to a [reply budget](../../reference/read-envelope.md#reply-budget):
+one that does not fit is refused with `reply_budget_too_small`. No screen answer names the
+term that matched, and no refusal, log line or audit row quotes a term or the screened
+text.
 
 A change that would grow the list past `outbound_screen_terms_max` is refused. After the
 setting is lowered under a stored list, removes and action changes still pass, so `set

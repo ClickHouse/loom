@@ -16,9 +16,10 @@ from pydantic import BaseModel, Field
 
 from server.knowledge.domain.screen import TERM_MAX_CHARS, Action, DetectorKind, SpanKind, Verdict
 from server.operations.base import LEDGER_HIDDEN, LEDGER_WITHHELD
+from server.operations.reply_shape import ReplyChars
 
 
-class ContentScreenInput(BaseModel):
+class ContentScreenInput(ReplyChars):
     """Check text a host is about to post where more people than the caller read it: what to
     redact, or whether to post nothing.
 

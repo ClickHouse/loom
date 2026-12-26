@@ -17,6 +17,7 @@ from server.knowledge.app.content_screen import (
     handle_content_screen_terms_set,
 )
 from server.operations.base import Operation, Role
+from server.operations.reply_shape import ReplyShape
 
 # A host's check before it posts: a reader of the namespace it acts in, under the org's terms.
 content_screen = Operation(
@@ -28,6 +29,10 @@ content_screen = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # One verdict on the text: a host posts `redacted` as served, so a cut would post part
+    # of it, and a replay would screen the text again and may ask the classifier again.
+    # An answer past the reply budget is refused, never cut.
+    reply_shape=ReplyShape(kind="whole", narrow=("text",)),
 )
 
 # Org-wide: the org admin of the org named, never a namespace's admin.
