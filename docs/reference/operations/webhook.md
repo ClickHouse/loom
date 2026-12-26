@@ -61,7 +61,7 @@ Register a URL that is told of the namespace's memory changes and source state c
 
 ## `webhook.remove`
 
-Remove one webhook: none of its events is sent after the call.
+Remove one webhook; none of its events is sent after the call, save a POST in flight.
 
 `POST /v1/webhook.remove` · MCP `loom_webhook_remove` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 

@@ -40800,7 +40800,7 @@ class WebhookRegisterOutput(TypedDict, total=False):
 
 
 class WebhookRemoveInput(TypedDict, total=False):
-    "Remove one webhook: none of its events is sent after the call."
+    "Remove one webhook; none of its events is sent after the call, save a POST in flight."
 
     org: Required[str]
     namespace: Required[str]
@@ -40808,7 +40808,7 @@ class WebhookRemoveInput(TypedDict, total=False):
 
 
 class WebhookRemoveBody(TypedDict, total=False):
-    "Remove one webhook: none of its events is sent after the call."
+    "Remove one webhook; none of its events is sent after the call, save a POST in flight."
 
     org: NotRequired[str]
     namespace: NotRequired[str]

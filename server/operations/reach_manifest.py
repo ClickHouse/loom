@@ -1959,10 +1959,12 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "webhook.list": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "webhook.register": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "webhook.remove": (
