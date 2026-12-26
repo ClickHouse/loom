@@ -1454,8 +1454,55 @@ async def test_a_signed_latitude_changes_the_location_of_the_reading(
 
 
 @pytest.mark.parametrize("reverse", [True, False])
+@pytest.mark.parametrize("verdict", ["unrelated", "update", "contradiction"])
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        (
+            "The temperature at latitude -45 is 15 degrees.",
+            "The temperature at latitude 45 is now 15 degrees.",
+        ),
+        (
+            "The temperature at latitude −45 is 15 degrees.",
+            "The temperature at latitude 45 is 16 degrees.",
+        ),
+        (
+            "The temperature at latitude -21.25 is -15 degrees.",
+            "The temperature at latitude 21.25 is -16 degrees.",
+        ),
+        (
+            "The temperature at station -45 changed from 9 to 10 degrees.",
+            "The temperature at station 45 is 11 degrees.",
+        ),
+        ("Latitude: -45, temperature: 10", "Latitude: 45, temperature: 9"),
+        (
+            "The temperature reads 12 where longitude is 30.",
+            "The temperature reads 14 where longitude is 32.",
+        ),
+        ('{"latitude": -45, "temperature": 15}', '{"latitude": 45, "temperature": 14}'),
+        (
+            '{"latitude": -45, "longitude": 5, "temperature": 15}',
+            '{"temperature": 14, "longitude": -5, "latitude": -45}',
+        ),
+    ],
+)
+async def test_a_change_at_a_different_site_is_a_separate_reading(
+    row_env: NS, reverse: bool, verdict: str, left: str, right: str
+) -> None:
+    row_env.mem.conflict_with = ["m2"]
+    _pair_values(row_env, *((left, right) if reverse else (right, left)))
+    row_env.answer = _answer(_entry("p1", verdict, 1.0))
+    await _resolve("newest_wins")
+    if verdict == "unrelated":
+        assert row_env.acted == [(cr.CLEAR, "m1", "m2")]
+    else:
+        assert not row_env.acted
+        assert row_env.audits[0][0]["reason"] == "different_locations"
+
+
+@pytest.mark.parametrize("reverse", [True, False])
 @pytest.mark.parametrize("low", ["-5", "6"])
-@pytest.mark.parametrize("predicate", ["is", "changed from 2 to"])
+@pytest.mark.parametrize("predicate", ["is", "is now", "changed from 2 to"])
 @pytest.mark.parametrize("verdict", ["update", "contradiction", "unrelated"])
 async def test_compatible_bounds_do_not_conflict_and_inverted_bounds_need_review(
     row_env: NS, reverse: bool, low: str, verdict: str, predicate: str
@@ -1481,11 +1528,31 @@ async def test_compatible_bounds_do_not_conflict_and_inverted_bounds_need_review
     ("verdict", "policy"),
     [("update", "newest_wins"), ("update", "manual_review"), ("contradiction", "manual_review")],
 )
+@pytest.mark.parametrize(
+    ("old", "fact"),
+    [
+        (
+            "The maximum retry count for the sync service is 12 attempts per batch.",
+            "The wait between retries for the sync service is 30 seconds per batch.",
+        ),
+        (
+            "The maximum retry count for the sync service is 12 attempts, up from 10.",
+            "The maximum retry delay for the sync service is 30 seconds, up from 20.",
+        ),
+        (
+            "The maximum retry count for the sync service changed from 10 to 12 attempts.",
+            "The maximum retry delay for the sync service is now 30 seconds.",
+        ),
+    ],
+)
 async def test_a_count_and_a_duration_do_not_displace_each_other(
-    row_env: NS, reverse: bool, verdict: str, policy: str
+    row_env: NS,
+    reverse: bool,
+    verdict: str,
+    policy: str,
+    old: str,
+    fact: str,
 ) -> None:
-    old = "The maximum retry count for the sync service is 12 attempts per batch."
-    fact = "The wait between retries for the sync service is 30 seconds per batch."
     new, peer = (old, fact) if reverse else (fact, old)
     _pair_values(row_env, new, peer)
     row_env.answer = _answer(_entry("p1", verdict, 1.0))

@@ -249,6 +249,9 @@ async def test_each_item_settles_on_its_own_at_the_reviewed_revisions(
         "inverted",
         "location",
         "coordinates",
+        "current_units",
+        "sites",
+        "current_bounds",
     ],
 )
 async def test_a_pair_the_resolver_would_not_retire_is_refused(
@@ -282,6 +285,19 @@ async def test_a_pair_the_resolver_would_not_retire_is_refused(
     if held == "coordinates":
         winner.value_text = '{"latitude": -45, "temperature": 15}'
         loser.value_text = '{"latitude": 45, "temperature": 15}'
+    if held == "current_units":
+        winner.value_text = (
+            '"The maximum retry count for the sync service is 12 attempts, up from 10."'
+        )
+        loser.value_text = (
+            '"The maximum retry delay for the sync service is 30 seconds, up from 20."'
+        )
+    if held == "sites":
+        winner.value_text = '"The temperature at latitude -45 is 15 degrees."'
+        loser.value_text = '"The temperature at latitude 45 is now 15 degrees."'
+    if held == "current_bounds":
+        winner.value_text = '"The minimum storage temperature is 6 degrees."'
+        loser.value_text = '"The maximum storage temperature is now 5 degrees."'
     if held == "units":
         winner.value_text = '"The maximum retry count for batch import is 12 attempts."'
         loser.value_text = '"The wait between retries for batch import is 30 seconds."'

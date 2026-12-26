@@ -159,6 +159,48 @@ def test_a_sign_changes_a_reading_only_on_the_same_subject(
 @pytest.mark.parametrize(
     ("left", "right"),
     [
+        (
+            "The temperature at latitude -45 is 15 degrees.",
+            "The temperature at latitude 45 is now 15 degrees.",
+        ),
+        (
+            "The temperature at latitude −45 is 15 degrees.",
+            "The temperature at latitude 45 is 16 degrees.",
+        ),
+        (
+            "The temperature at latitude -21.25 is -15 degrees.",
+            "The temperature at latitude 21.25 is -16 degrees.",
+        ),
+        (
+            "The temperature at station -45 changed from 9 to 10 degrees.",
+            "The temperature at station 45 is 11 degrees.",
+        ),
+        ("Latitude: -45, temperature: 10", "Latitude: 45, temperature: 9"),
+        (
+            "The temperature reads 12 where longitude is 30.",
+            "The temperature reads 14 where longitude is 32.",
+        ),
+        ('{"latitude": -45, "temperature": 15}', '{"latitude": 45, "temperature": 14}'),
+        (
+            '{"latitude": -45, "longitude": 5, "temperature": 15}',
+            '{"temperature": 14, "longitude": -5, "latitude": -45}',
+        ),
+        (
+            "The maximum retry count for the sync service is 12 attempts, up from 10.",
+            "The maximum retry delay for the sync service is 30 seconds, up from 20.",
+        ),
+        (
+            "The maximum retry count for the sync service changed from 10 to 12 attempts.",
+            "The maximum retry delay for the sync service is now 30 seconds.",
+        ),
+        (
+            "The minimum storage temperature is now 2 degrees.",
+            "The maximum storage temperature is 5 degrees.",
+        ),
+        (
+            "The minimum storage temperature is 6 degrees.",
+            "The maximum storage temperature is now 5 degrees.",
+        ),
         ('{"latitude": -45, "temperature": 15}', '{"latitude": 45, "temperature": 15}'),
         ('{"sensor":{"longitude":-30},"reading":8}', '{"sensor":{"longitude":30},"reading":8}'),
         ('{"site": -45, "height": 15}', '{"site": 45, "height": 15}'),
