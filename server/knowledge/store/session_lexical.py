@@ -54,9 +54,9 @@ class TurnTable:
 CONVERSATIONS = TurnTable("loom.conversations", "lowerUTF8(content)", "ts", "thread_id")
 EVIDENCE = TurnTable("loom.memory_evidence", "content_lc", "observed_at", "session_id")
 # How many of the counted tokens a turn holds (`words` is the turn's split text).
-_MATCHED = "arraySum(t -> has(words, t), {counted:Array(String)})"
+_MATCHED = f"arrayCount(n -> n > 0, {bm25.word_counts_sql('words', '{counted:Array(String)}')})"
 _SCORE = bm25.bm25_sum_sql(
-    bm25.tf_array_sql("countEqual(words, tok)", "{toks:Array(String)}"),
+    bm25.word_counts_sql("words", "{toks:Array(String)}"),
     "{idfs:Array(Float32)}",
     dl="dl",
     avgdl="{avgdl:Float32}",

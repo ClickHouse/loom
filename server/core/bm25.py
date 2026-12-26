@@ -221,6 +221,20 @@ def tf_array_sql(tf: str, tokens: str) -> str:
     return f"arrayMap(tok -> {tf}, {tokens})"
 
 
+def word_counts_sql(words: str, tokens: str) -> str:
+    """The count of each of `tokens` in the Array(String) expression `words`, in token
+    order, as the UInt64 `countEqual(words, tok)` gives it. The tokens are distinct, as
+    `query_tokens` and `run_tokens` keep them. They follow the words in one array, where
+    `arrayEnumerateUniq` numbers each element among the equal ones before it, so a token's
+    number is its count plus one. A lambda over the tokens that read `words` would copy the
+    array once a token: memory of the row's words times the query's tokens, where this takes
+    their sum."""
+    return (
+        f"arrayMap(n -> toUInt64(n - 1), arraySlice(arrayEnumerateUniq("
+        f"arrayConcat({words}, {tokens})), length({words}) + 1))"
+    )
+
+
 def bm25_term_sql(
     tf: str,
     idf: str,
@@ -301,6 +315,7 @@ __all__ = [
     "tf_array_sql",
     "unspaced",
     "unspaced_sql",
+    "word_counts_sql",
     "word_spans",
     "words",
     "words_sql",

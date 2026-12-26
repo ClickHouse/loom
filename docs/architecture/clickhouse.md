@@ -3067,6 +3067,13 @@ migration 460 counts a run of a script written without spaces as one word until
 `ALTER TABLE loom.chunks MATERIALIZE COLUMN doc_len` writes it again. The document
 frequencies are merged from the `chunk_term_freq` states.
 
+The ranked statement counts the query's terms in a chunk's words in one pass
+(`bm25.word_counts_sql`): the terms follow the words in one array, and `arrayEnumerateUniq`
+numbers each element among the equal ones before it, so a term's number is its count plus
+one. A lambda over the terms that counted in the words would copy them once a term, and a
+query of a few hundred terms would hold gigabytes over ten thousand chunks; the pass holds
+memory for the words and the terms. Session search counts its tokens the same way.
+
 Each server process caches a namespace's count and mean length, and each term's
 document frequency in a namespace, for `LOOM_KNOWLEDGE_BM25_CORPUS_TTL_S` seconds. The
 count and the mean are read when the namespace is first searched and a frequency when

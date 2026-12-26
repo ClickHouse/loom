@@ -141,7 +141,7 @@ def _random_text(rng: random.Random, words: int) -> str:
 
 def test_the_view_s_counts_and_length_equal_the_ranked_statement_s() -> None:
     """Fails when a posting holds another count than the ranked statement's
-    `countEqual(words, tok)` for that token, when a chunk's stored length is not its
+    (`bm25.word_counts_sql`) for that token, when a chunk's stored length is not its
     `length(words)`, when a word of 3 to 128 bytes with a positive count has no posting,
     or when a posting names a word the statement does not count: a search that ranks
     from postings would then score another number than one that splits the text."""
@@ -158,7 +158,7 @@ def test_the_view_s_counts_and_length_equal_the_ranked_statement_s() -> None:
     setup = _setup(*chunks)
     # The ranked statement's words, tf and length (`lexical.WORDS`, `lexical.score_sql`),
     # for every word any chunk holds.
-    tfs = bm25.tf_array_sql("countEqual(words, tok)", "tokens")
+    tfs = bm25.word_counts_sql("words", "tokens")
     ranked = run(
         setup,
         f"""
