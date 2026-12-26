@@ -350,7 +350,8 @@ async def sweep_pattern(
     tombstoner = _Tombstoner(org, pattern_id, ch, no_match)
 
     def result(error: str = "") -> SweepResult:
-        # What ClickHouse matched that the caller reads, and the parked heads it tombstoned.
+        # What ClickHouse matched that the caller reads, and the parked heads it tombstoned or
+        # left protected.
         landed = tombstoner.landed
         unseen = sum(row not in found for row in landed)
         kept = tombstoner.protected

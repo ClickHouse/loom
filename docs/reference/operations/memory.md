@@ -975,7 +975,7 @@ Resolve one duplicate pair.
 | `canonical_key` | `str` | The canonical row's key. |
 | `duplicate_key` | `str` | The duplicate row's key. |
 | `decision` | `str` | The decision applied, echoed. |
-| `canonical_tombstoned` | `bool` | True when `keep_duplicate` tombstoned the canonical row. |
+| `canonical_tombstoned` | `bool` | True when `keep_duplicate` tombstoned the canonical row, false when that row was deleted, rewritten or kept changing after the call read it, and a live one stays. |
 | `duplicate_tombstoned` | `bool` | True when `keep_canonical` tombstoned the duplicate row. |
 | `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys and the removed key fields. |
 

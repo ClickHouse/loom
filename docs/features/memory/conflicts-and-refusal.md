@@ -338,12 +338,10 @@ refine the other leave one of them served.
 | `append_only`              | Every write is an event: no merge, duplicate or conflict verdict. A same-key rewrite stays last-writer-wins. The writer owns dedup.                                                                                                                                                                    |
 
 A `memory.bulk_set` reads the namespace's policy and conflict thresholds once per call,
-and again each time the call starts over: under the Postgres authority when another
-write changed the namespace or one of its keys, on ClickHouse when a blacklist sweep
-deleted one of its keys. Its verdicts,
-same-key marks and supersessions follow that read, so a change made during the call
-applies to them from the next call or the next start. When the read fails, each step
-reads them itself. The retirement of a row whose single-valued relation a new value
+and again each time the call starts over because another write reached its keys first.
+Its verdicts, same-key marks and supersessions follow that read, so a change made during
+the call applies to them from the next call or the next start. When the read fails, each
+step reads them itself. The retirement of a row whose single-valued relation a new value
 closes reads the policy again when it runs.
 
 Superseded rows are served only to reads that pass `include_superseded=true` (or an
