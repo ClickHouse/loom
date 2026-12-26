@@ -325,6 +325,20 @@ def test_write_order_puts_a_retired_add_with_the_adds():
     assert _order(loom, file) == ["change:b", "add:a_old"]
 
 
+def test_write_order_hides_a_seed_relation_the_namespace_stores_no_row_of_first():
+    # The plan reads stored rows alone, so the hide is an add, yet the unstored seed
+    # relation holds `references` and `related_to` until it, and the terms that take them
+    # sort before it: attributes and entity types sort before relation verbs.
+    hide = TermEntry("relation_verb", "references", "hide", "seed", "accepted", None, {})
+    file = [hide, term("references", kind="attribute"), term("link", aliases=["related_to"])]
+    planned = op.plan(None, {}, keyed(*file), op.Options())
+    assert [(p.action, *p.key) for p in op.write_order(planned)] == [
+        ("add", "relation_verb", "references"),
+        ("add", "attribute", "references"),
+        ("add", "entity_type", "link"),
+    ]
+
+
 def test_write_order_retires_subtypes_before_their_parent():
     loom = [term("a_parent"), term("b_child", parent_type="a_parent")]
     file = [

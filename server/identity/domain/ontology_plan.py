@@ -404,14 +404,18 @@ def _removes_alias(row: Planned) -> bool:
 
 
 def _frees_names(row: Planned) -> bool:
-    """Whether the row lets go of names Loom holds: it leaves the term retired or hidden,
-    whatever else it changes, or an edit drops an alias. An add holds none to free."""
+    """Whether the row lets go of names a term holds: it hides a seed relation, or leaves a
+    stored term retired, whatever else it changes, or an edit drops an alias. A hide of a
+    seed relation the namespace stores no row of is planned as an add, yet the seed holds
+    its name and aliases until it; an add of an own term holds none, retired or not."""
     result = row.result
-    if result is None or row.loom is None:
+    if result is None:
         return False
-    if result.status == "retired" or result.layer == "hide":
+    if result.layer == "hide":
         return True
-    return row.action == "change" and _removes_alias(row)
+    if row.loom is None:
+        return False
+    return result.status == "retired" or (row.action == "change" and _removes_alias(row))
 
 
 def write_order(rows: Iterable[Planned]) -> list[Planned]:

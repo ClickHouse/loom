@@ -7,13 +7,14 @@ below it (docs/architecture/team-vocabulary.md#parent-types).
 A type may name one parent type, an entity type of the namespace. At most `MAX_ABOVE`
 parent types stand above a type, and no type is above itself: a register refuses a parent
 type that would break either (`check_parent`), and a retire of a type that live types name
-as their parent (`check_retire`). A retire that sets a parent type is checked for a loop
-alone (`check_loop`): the restore that makes the type live checks the rest. A chain broken
-anyway (a parent type retired by a build that predates parent types, a pending parent type
-of an accepted type) reads as cut where it breaks: a type whose parent type is not
-accepted, and every type on a cycle, reads as top-level, and a type more than `MAX_ABOVE`
-levels down is a subtype of the three types nearest above it only. Each such type is
-`broken`, which the list warns of.
+as their parent (`check_retire`). On a retire that sets a parent type, the tree checks only
+for a loop (`check_loop`); the register also refuses a name the namespace holds no entity
+type of at any status (`namespace_ontology._check_types`), and the restore that makes the
+type live runs `check_parent` in full. A chain broken anyway (a parent type retired by a
+build that predates parent types, a pending parent type of an accepted type) reads as cut
+where it breaks: a type whose parent type is not accepted, and every type on a cycle, reads
+as top-level, and a type more than `MAX_ABOVE` levels down is a subtype of the three types
+nearest above it only. Each such type is `broken`, which the list warns of.
 
 A non-empty parent type is stored only once every live replica runs
 `ONTOLOGY_TYPES_MIGRATION`: an older build's register would store the row without it.

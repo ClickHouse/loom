@@ -22,8 +22,9 @@ alone, so one written as a path, or whose code is gone, is removed when the file
 replaces it, one in no repository the caller reads stays text, and a base's terms do not
 count against the refs bound; a file's ref that names a stored ref in another form is not
 read in the index; the facet fields a derived rule projects are read once per plan,
-before the claim when the file states the rule; and a file of retired subtypes, under a
-type it adds or one retired too, applies to an empty namespace."""
+before the claim when the file states the rule; a file of retired subtypes, under a
+type it adds or one retired too, applies to an empty namespace; and a hide of a seed
+relation the namespace stores no row of is written before a term that takes its words."""
 
 from __future__ import annotations
 
@@ -523,6 +524,28 @@ async def test_an_apply_retires_a_name_before_adding_the_parent_type_that_takes_
         "legacy_worker": ("tombstoned", "service"),
         "service": ("accepted", ""),
         "svc": ("tombstoned", ""),
+    }
+
+
+async def test_an_apply_hides_a_seed_relation_with_no_row_before_a_term_takes_its_words(
+    table: Ontology, fleet: list[int], clock: list[datetime], ms_clock: list[datetime]
+) -> None:
+    """Fails when an apply checks a term that takes a seed relation's name or alias before
+    the hide that frees them, for a seed relation the namespace stores no row of: the
+    attribute `references` is refused `name_taken`, and the entity type `link`
+    `alias_taken` by `related_to`, as both kinds sort before relation verbs."""
+    document = _doc(
+        {"kind": "relation_verb", "name": "references", "hide": "seed"},
+        {"kind": "attribute", "name": "references"},
+        {"name": "link", "aliases": ["related_to"]},
+    )
+    out = await _apply(document)
+    assert (out.applied.written, out.totals) == (3, {"add": 3})
+    stored = {(r["kind"], r["name"]): (r["status"], r["aliases"]) for r in table.final()}
+    assert stored == {
+        ("attribute", "references"): ("accepted", []),
+        ("entity_type", "link"): ("accepted", ["related_to"]),
+        ("relation_verb", "references"): ("tombstoned_follows", []),
     }
 
 
