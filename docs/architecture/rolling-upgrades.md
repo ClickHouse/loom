@@ -21679,17 +21679,22 @@ in ClickHouse as before.
      migration 445 (`speaker_saga.prepare`). A preview record without the row, which
      N-1 wrote, is refused 409 `preview_stale` before that wait: only the preview holds
      the upstream ids in clear, so their keys cannot be computed later. A scope N-1
-     stored has no `person_keys`, and N's `speaker.decisions` fails its run
-     `preview_stale` before it reads anything, unless `replay_steps` started the run
-     after a restore: its erasure judged its decisions on N-1, and the replay takes the
-     emails' keys alone. The new answer and status fields (`scrub_only`, `by_field`,
-     `kept`, `decisions_person_removed`) are additions an N-1 client ignores. After a
-     rollback N-1 fails every saga N stored on the unknown key, which N's
+     stored has no `person_keys`, and every step of N that judges decisions fails its
+     run `preview_stale` before it judges any (`SpeakerRun.person_keys`):
+     `speaker.decisions` before it reads anything, and in a run N-1 carried past that
+     step, `speaker.rewrite` and `speaker.purge_versions` before they judge the decisions
+     mined since or below the heads. A run `replay_steps` started after a restore is not
+     refused: its erasure judged its decisions on N-1, and the replay takes the emails'
+     keys alone. N's census counts a run of such a scope by the emails' keys, with no
+     refusal. The new answer and status fields (`scrub_only`, `by_field`, `kept`,
+     `decisions_person_removed`) are additions an N-1 client ignores. After a rollback
+     N-1 fails every saga N stored on the unknown key, which N's
      `loom erasure-re-verify --resume` finishes.
      `tests/unit/test_speaker_decisions_kept.py` checks the run of a scope N-1 stored,
-     `tests/unit/test_speaker_erasure_request.py` the refusal of a record without the
-     row, and `tests/unit/test_erasure_census_speaker.py` ties the constant to the
-     file; the mixed-version gate does not check this rule.
+     `tests/unit/test_speaker_saga_steps.py` the refusal in `speaker.rewrite` and the
+     census of that run, `tests/unit/test_speaker_erasure_request.py` the refusal of a
+     record without the row, and `tests/unit/test_erasure_census_speaker.py` ties the
+     constant to the file; the mixed-version gate does not check this rule.
 
 888. **An org admin administers access on every namespace of its org but a personal
      collection** (no migration and no wire field; an authorization answer changes). On N

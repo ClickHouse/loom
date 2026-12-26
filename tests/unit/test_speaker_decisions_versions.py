@@ -6,9 +6,9 @@ versions scrubbed, or kept with the person unlinked. Pure, no store.
 A defect these fail on: a decision purged because an earlier version quotes the person, a
 decision named only as owner left linked, a kept decision's quoting proposal kept, a quote
 tagged to another version counted for this one, a scrub that redacts a memory version a
-version kept as written still holds, a scrubbed version that names the person by the
-name the scrub kept, a kept record that loses its names or keeps the person's keys, and a
-record rewrite that fails on a ref holding no key or nested too deep to parse.
+version kept as written still holds, a version judged otherwise once an earlier erasure
+scrubbed it, a kept record that loses its names or keeps the person's keys, and a record
+rewrite that fails on a ref holding no key or nested too deep to parse.
 """
 
 from __future__ import annotations
@@ -200,20 +200,31 @@ def test_a_due_text_naming_the_person_makes_the_decision_a_naming_one() -> None:
     assert _judged([earlier, _version("r2", current=True)], set()).judgement == "naming"
 
 
-def test_a_scrubbed_version_names_the_person_by_key_alone() -> None:
-    """The first run judges r1 quoting, which skips the name test, and keeps the decision:
-    the scrub empties r1's texts and quotes and keeps its owner's name. A later run finds r1
-    quoting no one, and does not purge as naming the decision the first run kept."""
-    earlier = _version("r1", owner=PersonRef("Ana Ruiz"))
+def test_a_version_is_judged_the_same_before_and_after_an_erasure_scrubbed_it() -> None:
+    """Keeping a decision scrubs a quoting version's texts and quotes and keeps its owner's
+    and decision maker's names, so those name the person whatever the version quotes and
+    its other texts only when it quotes none. Run 1, without `include_naming_decisions`,
+    keeps the decision, scrubs r1 and clears the person's keys; run 2, asking for naming
+    decisions, purges it by the owner's name left, as run 1 would have if asked."""
     current = _version("r2", current=True, owner=PersonRef("Ben Ode"))
+    earlier = _version("r1", owner=PersonRef("Ana Ruiz", keys=KEYS))
     first = _judged([earlier, current], {"r1"})
-    assert first.judgement == "scrub_only" and not first.purged(include_naming=True)
-    scrubbed = replace(earlier, texts={"outcome": ""}, scrubbed=True)
+    assert (first.judgement, dict(first.scrub)) == ("naming", {"r1": ()})
+    assert not first.purged(include_naming=False) and first.purged(include_naming=True)
+    scrubbed = replace(
+        earlier, texts={"outcome": ""}, people=People(owner=PersonRef("Ana Ruiz")), scrubbed=True
+    )
     later = _judged([scrubbed, current], set())
-    assert later.judgement == "" and not later.purged(include_naming=True)
-    # A key its owner still holds names the person.
-    linked = replace(scrubbed, people=People(owner=PersonRef("Ana Ruiz", keys=KEYS)))
-    assert _judged([linked, current], set()).judgement == "naming"
+    assert later.judgement == "naming" and later.purged(include_naming=True)
+    # The owner's name alone names the person in a quoting version too.
+    by_name = replace(earlier, people=scrubbed.people)
+    assert _judged([by_name, current], {"r1"}).judgement == "naming"
+    # A quoting version's text that names the person goes with the scrub: the decision is
+    # kept in both runs, whatever they ask.
+    quoting = _version("r1", outcome="Ana Ruiz says ship on friday")
+    assert _judged([quoting, current], {"r1"}).judgement == "scrub_only"
+    gone = replace(quoting, texts={"outcome": ""}, scrubbed=True)
+    assert _judged([gone, current], set()).judgement == ""
 
 
 def test_a_kept_record_loses_the_persons_keys_and_its_scrubbed_texts_only() -> None:

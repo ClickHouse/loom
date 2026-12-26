@@ -7,11 +7,10 @@ removes the person's words from, one of its quotes is a turn of theirs in the ma
 revision its edge cites, a quote names one of their labels as its speaker, the source's
 speaker keys hold one of the person's keys, or any of its texts holds a run of the
 person's words (`speaker_match.quoted_runs`). It names them when its owner or decision
-maker holds one of the person's keys, or, not quoting and not scrubbed, a text or a quoted
-name names them (`speaker_match.names_person`). A decision whose current version quotes
-the person is `quoting`; one named in any version, or by a stored record holding one of
-their keys, is `naming`; one only an earlier version or a pending proposal quotes is
-`scrub_only`.
+maker holds one of the person's keys or names them, or, not quoting, another text names
+them (`speaker_match.names_person`). A decision whose current version quotes the person
+is `quoting`; one named in any version, or by a stored record holding one of their keys,
+is `naming`; one only an earlier version or a pending proposal quotes is `scrub_only`.
 """
 
 from __future__ import annotations
@@ -64,13 +63,17 @@ def _own_quotes(quotes: Sequence[Quote], version_id: str) -> tuple[Quote, ...]:
     return tuple(q for q in quotes if not q.record_id or q.record_id == version_id)
 
 
+def _people_names(v: VersionRead) -> list[str]:
+    """The quoted names of a version's owner and decision maker, which a scrub keeps."""
+    return [r.name for r in (v.people.owner, v.people.decision_maker) if r is not None]
+
+
 def version_texts(v: VersionRead) -> list[str]:
     """Every text of a version a run of words or a name may sit in: its record's texts and
     due date as its source words it, which a scrub empties (`SCRUBBED_FIELDS`), the quoted
     names of its owner and decision maker, and the quotes supporting it."""
-    people = [r.name for r in (v.people.owner, v.people.decision_maker) if r is not None]
     quotes = [q.text for e in v.edges for q in _own_quotes(e.quotes, v.version_id)]
-    texts = [*v.texts.values(), v.people.due_text, *people, *quotes]
+    texts = [*v.texts.values(), v.people.due_text, *_people_names(v), *quotes]
     return [t for t in texts if t.strip()]
 
 
@@ -112,7 +115,7 @@ class Verdict:
 
     version_id: str
     quotes: bool
-    names: bool  # by key, or, not quoting, by a text or a quoted name
+    names: bool  # by its people's keys or names, or, not quoting, by another text
     links: bool  # by key
     current: bool = False
     proposal: bool = False
@@ -122,12 +125,12 @@ class Verdict:
 def verdict(
     v: VersionRead, *, quoted: bool, person_keys: Collection[str], needles: Needles
 ) -> Verdict:
-    """`v` judged: `quoted` says whether it quotes the person (`quotes`). A scrubbed
-    version names them by key alone: the erasure that scrubbed it judged it quoting, which
-    skips the name test, and emptied its texts and quotes but kept its names, so testing
-    those names now would purge a decision that erasure kept."""
+    """`v` judged: `quoted` says whether it quotes the person (`quotes`). Its owner and
+    decision maker name them whatever it quotes; its other texts only when it quotes none.
+    Keeping the decision scrubs a quoting version's texts and quotes and keeps its names
+    (`kept_record`), so a later run judges it as the run that scrubbed it did."""
     linked = links(v.people, person_keys)
-    named = linked or (not quoted and not v.scrubbed and names_person(version_texts(v), needles))
+    named = linked or names_person(_people_names(v) if quoted else version_texts(v), needles)
     return Verdict(
         v.version_id,
         quotes=quoted,
@@ -298,7 +301,8 @@ def kept_record(
         out["scrubbed"] = True
     gone = set(person_keys)
     for name in REF_FIELDS:
-        ref = json_object(raw) if isinstance(raw := out.get(name), str) else {}
+        raw = out.get(name)
+        ref = json_object(raw) if isinstance(raw, str) else {}
         keys = ref.get("keys")
         if not isinstance(keys, list):
             continue

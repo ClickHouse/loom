@@ -521,12 +521,13 @@ async def test_a_late_decision_whose_current_version_quotes_goes_before_the_rewr
 
 
 async def test_a_late_decision_of_a_scope_stored_without_person_keys_fails_stale(
-    world: World,
+    world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An earlier build stored the scope and ran its `speaker.decisions`: the rewrite step's
     judgement of a decision mined since fails `preview_stale` before it records, purges or
     rewrites anything, rather than judging the people fields by the emails' keys alone.
-    The census still counts the run, as it counts an erasure such a build completed."""
+    The census still counts the run, by the emails' keys, as it counts an erasure such a
+    build completed."""
     world.add(_planning())
     late = sw.decision("late", PLANNING)
     world.quoting[PLANNING] = [late]
@@ -539,7 +540,20 @@ async def test_a_late_decision_of_a_scope_stored_without_person_keys_fails_stale
     assert world.recorded(speaker_items.DECISION_FOUND) == {}
     assert world.recorded("document") == {}
     assert f"rewrite:{PLANNING}" not in world.calls
-    assert isinstance(await speaker_saga.speaker_residue(run), dict)
+    kept = sw.decision("kept", PLANNING)
+    item = (sw.ERASURE_ID, speaker_items.DECISION_KEPT, NS, speaker_items.key_text(kept.key))
+    world.item_store[item] = speaker_items.dumps({"scrub": {}, "proposals": [], "clear": True})
+    counted: list[frozenset[str]] = []
+
+    async def kept_residue(
+        org: str, ns: str, page: Sequence[Any], *, person_keys: frozenset[str]
+    ) -> dict[str, int]:
+        counted.append(person_keys)
+        return {}
+
+    monkeypatch.setattr(speaker_decisions, "kept_residue", kept_residue)
+    await speaker_saga.speaker_residue(run)
+    assert counted == [frozenset(keyed_hash.contact_keys(run.scope.emails))]
 
 
 def _late_purged_at_a_shared_key(world: World, monkeypatch: pytest.MonkeyPatch) -> MemoryKey:

@@ -856,9 +856,9 @@ at its key (`decision_versions_read.versions`, which answers each writer holding
 record of a key on its own, so no writer's decision is judged or scrubbed by another
 writer's versions). A version quotes the person through the sources the
 erasure removes their words from; it names them when its owner or decision maker holds
-one of their keys, or, not quoting, when a text or a quoted name names them. A version an
-erasure scrubbed names them by key alone: it was judged quoting, which skips the name
-test, and the scrub empties its texts and quotes but keeps its names. A decision
+one of their keys or names them, whatever it quotes, or, not quoting, when another text
+names them. Keeping the decision scrubs a quoting version's texts and quotes and keeps
+its names, so a later erasure judges the version as the one that scrubbed it did. A decision
 of the preview record, and one an earlier erasure left that the reach holds, is recorded
 the same way, a version quoting the person when one of its texts holds a run of their
 words the preview or that erasure recorded of its erased sources. A decision with no
@@ -956,9 +956,14 @@ A preview record without the `preview_person_keys` row was written by an earlier
 and the upstream ids' keys can no longer be computed: the confirmation refuses it
 `preview_stale`, before any rollout wait. A run whose scope has no `person_keys`, which an
 earlier build stored during the rollout, fails `preview_stale` ("This erasure was
-confirmed during an upgrade. Preview again and confirm.") before `speaker.decisions`
-reads anything, unless a replay after a restore started it: that erasure judged its
-decisions on the earlier build, and the replay takes the emails' keys alone.
+confirmed during an upgrade. Preview again and confirm.") in every step that judges
+decisions, before it judges any (`SpeakerRun.person_keys`): `speaker.decisions` before it
+reads anything, and in a run an earlier build carried past that step, `speaker.rewrite`
+before it judges a decision mined since or the versions a document recorded `erased`
+leaves, and `speaker.purge_versions` before it judges the versions below the heads. A
+replay after a restore is not refused: that erasure judged its decisions on the earlier
+build, and the replay takes the emails' keys alone. The census counts such a run by the
+emails' keys, with no refusal, as it counts an erasure an earlier build completed.
 
 ## Derived rows
 

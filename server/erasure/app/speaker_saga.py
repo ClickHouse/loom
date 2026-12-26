@@ -336,7 +336,7 @@ class SpeakerRun:
     # write them: read once a run from the stored upstream-id hashes (`logins`).
     code_logins: tuple[str, ...] | None = None
     # The keys a decision's owner and decision maker are matched by, drawn once a run
-    # (`stored_keys`).
+    # (`census_keys`).
     _person_keys: frozenset[str] | None = field(default=None, repr=False)
     # Each address's `aliases.held_by_loom_principal` answer, read once per run: the step
     # and the census share it. Kept in memory only, as the scope stores hashes.
@@ -411,21 +411,22 @@ class SpeakerRun:
 
     async def person_keys(self) -> frozenset[str]:
         """The keys every step judges a decision's owner and decision maker by
-        (`stored_keys`). A scope a build before PERSON_DECISION_MIGRATION stored holds no
+        (`census_keys`). A scope a build before PERSON_DECISION_MIGRATION stored holds no
         upstream id's person key, and none can be computed after its preview: the run fails
         `preview_stale` before it judges anything, unless `replay_steps` started it, whose
         erasure judged its decisions on that build."""
         if self.scope.person_keys is None and not self.restored:
             raise PreconditionFailedError(_CONFIRMED_IN_UPGRADE, reason="preview_stale")
-        return await self.stored_keys()
+        return await self.census_keys()
 
-    async def stored_keys(self) -> frozenset[str]:
-        """The stored scope's person keys (`_person_keys`): the entity person keys of its
-        emails (`scope_entity_keys`), and the person keys of the records the upstream ids
-        name, as the preview recorded them (none in a scope a build before
-        PERSON_DECISION_MIGRATION stored). The census counts by them with no refusal, as it
-        counts an erasure such a build completed. EntityKeyUnavailable while the entity hash
-        key cannot be loaded: the step fails, and the saga runs it again."""
+    async def census_keys(self) -> frozenset[str]:
+        """The stored scope's person keys with no refusal, which the census counts by, as it
+        counts an erasure a build before PERSON_DECISION_MIGRATION completed; a step that
+        judges reads `person_keys`. They are the entity person keys of its emails
+        (`scope_entity_keys`) and the person keys of the records the upstream ids name, as
+        the preview recorded them (none in a scope such a build stored), drawn once a run
+        (`_person_keys`). EntityKeyUnavailable while the entity hash key cannot be loaded:
+        the step fails, and the saga runs it again."""
         if self._person_keys is None:
             from server.erasure.app.saga_steps import scope_entity_keys  # it imports this module
 
@@ -3143,7 +3144,7 @@ async def _decision_residue(run: SpeakerRun, out: dict[str, int]) -> None:
         keys = [key_of(key) for _kind, _ns, key, _value in rows]
         for key, n in (await speaker_decisions.residue(run.org, keys)).items():
             _bump(out, key, n)
-    pkeys = await run.stored_keys()
+    pkeys = await run.census_keys()
     async for ns, kept, cleared in _kept_pages(run):
         page = [*kept, *cleared]
         for table, n in (
