@@ -107,6 +107,9 @@ Native assistant admission, tool and model budgets.
 | `LOOM_ASSISTANT_THINKING` | `'' \| 'adaptive'` | `''` | live | Thinking an answer asks a Claude model for on the anthropic and bedrock routes: "" sends no thinking field, "adaptive" sends {"type": "adaptive"}; the other routes ignore it. |
 | `LOOM_ASSISTANT_PROVIDER_COMPACTION` | `bool` | `False` | live | Let the anthropic provider clear old tool results once a request's input tokens pass an eighth of assistant_max_context_bytes; citations still verify against Loom's receipts. |
 | `LOOM_ANSWER_JUDGE_MAX_INPUT_TOKENS` | `int` | `32000` | live | The online answer judge's input token budget, which its fingerprint names (`answer_judge.fingerprint_in_force`). |
+| `LOOM_ANSWER_JUDGE_SAMPLE_RATE` | `float` | `0.0` | live | Share of finished, recorded answers the online answer judge grades, 0 to 1; 0 (off) starts no new judgment once the settings refresh adopts it. |
+| `LOOM_ANSWER_JUDGE_CALIBRATION` | `str` | `''` | live | The online answer judge's calibration, as bench/judge_calibration.py --mode snapshot writes it; empty, unparsable, another fingerprint's or failing judges nothing. |
+| `LOOM_ANSWER_JUDGE_CAP_SHARE` | `float` | `0.05` | live | Share of a namespace's daily model cost cap the online answer judge may spend there, 0 to 1; an unreadable spend judges nothing; with no cap, the sample rate alone bounds the judge. |
 | `LOOM_ANSWER_FEEDBACK_NOTE_CHARS` | `int` | `2000` | live | Characters one answer-feedback note may hold; a longer note is refused (422), never cut, and 0 refuses every note. |
 | `LOOM_ANSWER_FEEDBACK_RETENTION_DAYS` | `int` | `365` | live | Days an answer's record and its labels are kept: stamped on each row when written, and reads also drop rows older than the current value. |
 
