@@ -2940,22 +2940,23 @@ def _cited_decision(
     row: dict[str, Any],
     searched: dict[str, Any] | None = None,
     *,
+    read: str = "loom_memory_get",
     question: str = "When does the rollout ship?",
     answer: str = "It ships on Monday",
 ) -> tuple[dict[str, Any], str]:
     """The one checked citation of an answer to `question` that reads the decision `row`
-    with loom_memory_get and cites its version 7 after `answer`, as the stream's citations
-    event sends it, and the system block the model was sent. The planned
-    loom_memory_search before it answers `searched`, else no results."""
+    with `read` and cites its version 7 after `answer`, as the stream's citations event
+    sends it, and the system block the model was sent. The planned loom_memory_search
+    before it answers `searched`, else no results."""
 
     def tools_answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
-        if name == "loom_memory_get":
+        if name == read:
             return row
         return searched if name == "loom_memory_search" and searched else {"results": []}
 
     played = ScriptedModel(
         [
-            Turn(calls=[("loom_memory_get", {"memory_key": DECISION_KEY})]),
+            Turn(calls=[(read, {"memory_key": DECISION_KEY})]),
             Turn(f"{answer} [memory:{DECISION_KEY}@v7]."),
         ]
     )
@@ -3003,6 +3004,42 @@ def test_a_decision_citation_carries_its_quote_and_opens_the_recording_there(
         assert decision["line"] == (
             'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
         )
+
+
+def test_a_decision_version_read_in_its_history_cites_its_latest_source_and_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The model reads the decision's history and cites the memory version its current
+    version holds, though no row of the history names an origin: the citation carries the
+    source that said the version last, with its title, and the version's state."""
+    said = {"speaker": "Ana Diaz", "said_at": SAID, "link": RECORDING, "offset_ms": 754_000}
+    earlier = {**said, "speaker": "Sam", "said_at": "2026-03-02T09:00:00+00:00"}
+    history = decision_reads.history(
+        decision_reads.version(
+            {"origin": "chat", "source_title": "#rollout", **earlier},
+            {"origin": "meeting", "source_title": "Weekly planning", **said},
+            version_id="rec-2",
+            said_at=SAID,
+            current=True,
+            memory_versions=["7"],
+        ),
+        version=7,
+        value="Ship the rollout on Monday.",
+    )
+    cited, _ = _cited_decision(monkeypatch, history, read="loom_memory_history")
+    decision = cited["decision"]
+    # A source states no link kind, so its recording link opens at the start.
+    assert (cited["title"], cited["link"], cited["date"]) == ("Weekly planning", RECORDING, SAID)
+    assert {k: decision[k] for k in ("origin", "speaker", "said_at", "offset_ms", "state")} == {
+        "origin": "meeting",
+        "speaker": "Ana Diaz",
+        "said_at": SAID,
+        "offset_ms": 754_000,
+        "state": "current",
+    }
+    assert decision["line"] == (
+        'Decision, meeting: "Weekly planning", said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+    )
 
 
 def test_a_decision_whose_quote_the_read_left_out_still_cites_with_none(

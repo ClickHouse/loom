@@ -234,7 +234,7 @@ export interface CitationDecision {
   source_title?: string;
   /** Who said the decision's quote, as the source labels them. */
   speaker?: string;
-  /** When the quote was said, else when the decision was made, ISO UTC. */
+  /** When the quote was said, else when its decision version was, else when the decision was made, ISO UTC. */
   said_at?: string;
   /** Milliseconds into the recording where the quote starts; null for none. */
   offset_ms?: number | null;
@@ -254,6 +254,8 @@ export interface CitationDecision {
   owner_resolved?: boolean;
   /** The memory version the citation names, as a decimal string. */
   version?: string;
+  /** current for the decision version the decision serves now, superseded for one a later version replaced; '' when no `memory.history` read listed the version. */
+  state?: "current" | "superseded" | "";
   /** The line every client shows; each name and title in it is folded to NFKC, without double quotes, semicolons or their look-alikes, and cut to 80 characters. */
   line?: string;
 }

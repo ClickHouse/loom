@@ -496,6 +496,7 @@ def test_a_decision_row_read_by_key_cites_its_quote_at_its_offset_said_time_and_
         "owner_basis": "asserted",
         "owner_resolved": False,
         "version": "7",
+        "state": "",
         "line": (
             'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); '
             'decided by "Ana Diaz"; owner "Bo Chen" (unconfirmed)'
@@ -556,6 +557,52 @@ def test_a_decision_read_after_its_search_hit_cites_the_rows_quote(reads: Reads)
         assert cited.decision is not None and cited.decision.speaker == "Ana Diaz"
         assert (cited.title, cited.link, cited.date) == (title, f"{RECORDING}#t=754", SAID)
         assert (cited.decision.source_title, cited.decision.owner) == (title, "Bo Chen")
+
+
+# GOT's decision as memory.history lists it: its current version, held by memory version
+# 7, said last in the weekly planning meeting.
+HISTORY = decision_reads.history(
+    decision_reads.version(
+        {
+            "origin": "meeting",
+            "source_title": "Weekly planning",
+            "speaker": "Ana Diaz",
+            "said_at": SAID,
+            "link": RECORDING,
+            "offset_ms": 754_000,
+        },
+        version_id="rec-2",
+        said_at=SAID,
+        current=True,
+        memory_versions=["7"],
+    ),
+    version=7,
+    value="Ship the rollout on Monday.",
+)
+
+
+def test_a_decision_version_read_in_its_history_cites_its_source_and_state(
+    reads: Reads,
+) -> None:
+    history = _receipt("memory.history", HISTORY, memory_key=DECISION_KEY)
+    (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [history])
+    assert cited.verified and cited.decision is not None
+    # The source states no link kind, so its recording link opens at the start.
+    assert (cited.title, cited.link, cited.date) == ("Weekly planning", RECORDING, SAID)
+    assert (cited.decision.origin, cited.decision.state, cited.decision.offset_ms) == (
+        "meeting",
+        "current",
+        754_000,
+    )
+    assert cited.decision.line == (
+        'Decision, meeting: "Weekly planning", said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+    )
+    # Read after the row, which verifies the citation first, the history still gives the
+    # version's source and state, and the row its people.
+    got = _receipt("memory.get", GOT, memory_key=DECISION_KEY)
+    (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [got, history])
+    assert cited.decision is not None and cited.title == "Weekly planning"
+    assert (cited.decision.state, cited.decision.owner) == ("current", "Bo Chen")
 
 
 def test_a_help_citation_carries_no_item_field(reads: Reads) -> None:

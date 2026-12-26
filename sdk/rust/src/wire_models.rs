@@ -16754,6 +16754,17 @@ pub enum CitationDecisionOwnerBasis {
     VSelf,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CitationDecisionState {
+    #[serde(rename = "current")]
+    Current,
+    #[serde(rename = "superseded")]
+    Superseded,
+    #[serde(rename = "")]
+    Empty,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct CitationDecision {
@@ -16782,6 +16793,8 @@ pub struct CitationDecision {
     pub owner_resolved: bool,
     #[serde(default = "default_citation_decision_version")]
     pub version: String,
+    #[serde(default = "default_citation_decision_state")]
+    pub state: CitationDecisionState,
     #[serde(default = "default_citation_decision_line")]
     pub line: String,
 }
@@ -168081,6 +168094,9 @@ fn default_citation_decision_owner_resolved() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_citation_decision_version() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_citation_decision_state() -> CitationDecisionState {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_citation_decision_line() -> String {

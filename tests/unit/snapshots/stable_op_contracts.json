@@ -513,6 +513,17 @@
       "string"
      ]
     },
+    "citations[].decision.state": {
+     "enum": [
+      "current",
+      "superseded",
+      ""
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "citations[].decision.version": {
      "required": false,
      "type": [
@@ -38728,6 +38739,17 @@
       "string"
      ]
     },
+    "citations[].decision.state": {
+     "enum": [
+      "current",
+      "superseded",
+      ""
+     ],
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
     "citations[].decision.version": {
      "required": false,
      "type": [
@@ -40904,6 +40926,17 @@
      ]
     },
     "citations[].decision.speaker": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "citations[].decision.state": {
+     "enum": [
+      "current",
+      "superseded",
+      ""
+     ],
      "required": false,
      "type": [
       "string"

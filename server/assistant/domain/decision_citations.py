@@ -1,14 +1,14 @@
 """The decision a verified memory citation names: where it came from, its source's title,
 the speaker, time and offset of its quote, the link that opens the quote, who decided it
-and who owns it, and the one line every client shows for it. Read off the decision rows
-and search hits the citation matched; a field those reads lack is '', null or false,
-never a guess. Pure: no I/O."""
+and who owns it, whether its version is current, and the one line every client shows for
+it. Read off the decision rows, search hits and decision versions the citation matched; a
+field those reads lack is '', null or false, never a guess. Pure: no I/O."""
 
 from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final, NamedTuple
 
 from server.assistant.domain.read_values import as_count, as_iso, as_mapping, as_text
@@ -65,32 +65,51 @@ class CitedDecision(NamedTuple):
     link: str
 
 
-def decision_fields(reads: Sequence[Mapping[str, Any]]) -> CitedDecision | None:
+def decision_fields(
+    reads: Sequence[Mapping[str, Any]], versions: Sequence[object] = ()
+) -> CitedDecision | None:
     """The decision a memory citation names, off `reads`, the items that hold its version
-    in the order the answer read them; None when none names a known `origin`. Its quote's
-    fields and link come from the decision whose quote is fullest (`_quote_rank`, the
-    first of equals), its source title from the first quote that names one, which only a
-    `search.query` hit serves, and each person from the read that names them most fully
-    (`_named`). A field of the wrong shape reads as absent."""
+    in the order the answer read them, and `versions`, the decision versions their
+    `memory.history` reads served (`DecisionVersionOut`); None when neither a read nor the
+    source it quotes names a known `origin`. A `memory.history` row names no origin: it is
+    a decision through the version of `versions` that holds its memory version
+    (`_holding`), which gives the citation its state. The quote is that version's source
+    said last (`_latest_source`), else the quote of the decision whose quote is fullest
+    (`_quote_rank`, the first of equals); the source title is that source's, else the
+    first quote's that names one, which only a `search.query` hit serves; the origin is
+    the decision's, else the source's; and each person comes from the read that names
+    them most fully (`_named`). A field of the wrong shape reads as absent."""
     decisions = [read for read in reads if read.get("origin") in ORIGINS]
-    if not decisions:
+    node: Mapping[str, Any] = max(decisions, key=_quote_rank, default={})
+    memory_version = _version(node) or next(filter(None, map(_version, reads)), "")
+    version = _holding(versions, memory_version)
+    source = _latest_source(version)
+    quote = source or as_mapping(node.get("quote"))
+    origin = node.get("origin") or quote.get("origin")
+    if origin not in ORIGINS:
         return None
-    node = max(decisions, key=_quote_rank)
-    quote = as_mapping(node.get("quote"))
     offset = _ms(quote.get("offset_start_ms"))
     recording = _recording_file(quote)
-    quotes = (as_mapping(read.get("quote")) for read in decisions)
+    quotes: Iterable[Mapping[str, Any]] = (
+        [source] if source else (as_mapping(read.get("quote")) for read in decisions)
+    )
     fields = {
-        "origin": node["origin"],
+        "origin": origin,
         "source_title": next((t for q in quotes if (t := _one_line(q.get("source_title")))), ""),
         "speaker": _one_line(quote.get("speaker")),
-        # When the quoted words were said, else the row's `valid_at`: when the decision was
-        # made, for one mined from a meeting or a chat when its outcome was said.
-        "said_at": as_iso(quote.get("said_at")) or as_iso(node.get("valid_at")),
+        # When the quoted words were said, else when the version was, else the row's
+        # `valid_at`: when the decision was made, for one mined from a meeting or a chat
+        # when its outcome was said.
+        "said_at": (
+            as_iso(quote.get("said_at"))
+            or as_iso(version.get("said_at"))
+            or as_iso(node.get("valid_at"))
+        ),
         "offset_ms": offset,
         "recording_file": recording,
         **_people(decisions),
-        "version": _version(node),
+        "version": memory_version,
+        "state": _state(version),
     }
     link = link_at(
         display_link(as_text(quote.get("link"))) or "",
@@ -148,6 +167,44 @@ def _quote_rank(decision: Mapping[str, Any]) -> int:
     if not isinstance(quote, Mapping):
         return 0
     return 2 if "time_precision" in quote else 1
+
+
+def _holding(versions: Sequence[object], memory_version: str) -> Mapping[str, Any]:
+    """The first decision version of `versions` whose `memory_versions` names
+    `memory_version`; {} for none."""
+    for version in map(as_mapping, versions):
+        held = version.get("memory_versions")
+        if memory_version and isinstance(held, list) and memory_version in held:
+            return version
+    return {}
+
+
+def _latest_source(version: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The source of a decision version said last, in a quote's shape (its `offset_ms` as
+    `offset_start_ms`): of its `lineage`, the one with the latest said time, ties to the
+    last listed, and one whose `said_at` is no time never ahead of one whose is; {} for a
+    version that lists none. Its link opens at its offset only as a quote's does
+    (`_plays_from_offset`)."""
+    lineage = version.get("lineage")
+    sources = [s for s in lineage if isinstance(s, Mapping)] if isinstance(lineage, list) else []
+    if not sources:
+        return {}
+    latest = max(reversed(sources), key=_said_order)
+    return {**latest, "offset_start_ms": latest.get("offset_ms")}
+
+
+def _said_order(source: Mapping[str, Any]) -> tuple[bool, float]:
+    """Where `source` sorts by when it was said: one whose `said_at` is no time first."""
+    said = clean_datetime(source.get("said_at"))
+    return (said is not None, said.timestamp() if said is not None else 0.0)
+
+
+def _state(version: Mapping[str, Any]) -> str:
+    """`current` for the version the decision serves now, `superseded` for one a later
+    version replaced; '' for neither, and for no version."""
+    if version.get("current") is True:
+        return "current"
+    return "superseded" if version.get("superseded") is True else ""
 
 
 def _plays_from_offset(quote: Mapping[str, Any], recording_file: int) -> bool:

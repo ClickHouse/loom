@@ -136,7 +136,8 @@ export interface CitationDecision {
   sourceTitle: string;
   /** Who said the decision's quote, as the source labels them. */
   speaker: string;
-  /** When the quote was said, else when the decision was made, ISO UTC. */
+  /** When the quote was said, else when its decision version was, else when the decision
+   *  was made, ISO UTC. */
   saidAt: string;
   /** Milliseconds into the recording where the quote starts; null for none. */
   offsetMs: number | null;
@@ -161,6 +162,9 @@ export interface CitationDecision {
   ownerResolved: boolean;
   /** The memory version the citation names, as a decimal string. */
   version: string;
+  /** `current` for the decision version the decision serves now, `superseded` for one a
+   *  later version replaced; '' when no `memory.history` read listed the version. */
+  state: "current" | "superseded" | "";
   /** The line every client shows; each name and title in it is folded to NFKC, without
    *  double quotes, semicolons or their look-alikes, and cut to 80 characters. */
   line: string;
@@ -830,6 +834,7 @@ function decisionOf(d: Record<string, unknown>): CitationDecision {
     ownerBasis: text(d.owner_basis),
     ownerResolved: d.owner_resolved === true,
     version: text(d.version),
+    state: d.state === "current" || d.state === "superseded" ? d.state : "",
     line: text(d.line),
   };
 }

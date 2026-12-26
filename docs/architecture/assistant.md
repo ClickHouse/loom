@@ -444,16 +444,17 @@ text.
 ### Citation fields
 
 A verified citation carries the display and evidence fields of the item its read
-returned, copied from that receipt alone and never from the citation's text. A field the
-item lacks is `""`, empty or false, and an unverified or help citation carries none. The
-stream's `loom.citations` event, the whole chat response and `assistant.ask` carry the
-same fields.
+returned, copied from the receipt it matched, or for a decision from every receipt that
+holds its version ([decision citations](#decision-citations)), and never from the
+citation's text. A field the item lacks is `""`, empty or false, and an unverified or
+help citation carries none. The stream's `loom.citations` event, the whole chat response
+and `assistant.ask` carry the same fields.
 
 | Field                       | What it holds                                                                                                |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `title`, `link`             | The item's title, and its https link (`""` for none).                                                        |
+| `title`, `link`             | The item's title and https link (`""` for none); for a decision, its quote's source title and link.          |
 | `modified_at`, `created_at` | When it last changed (for a decision, its `said_at`) and was created at its source, ISO UTC.                 |
-| `date`, `date_kind`         | The modified date, else the created one, and which one it is.                                                |
+| `date`, `date_kind`         | The modified date (for a decision, its `said_at`), else the created one, and which one it is.                |
 | `synced_at`                 | When its source last confirmed the copy current.                                                             |
 | `source`, `source_kind`     | The source that wrote the copy, and its kind.                                                                |
 | `discussion`, `topic`       | `chat` or `meeting` for a discussion, and its topic, if any.                                                 |
@@ -503,18 +504,22 @@ is stored: the snippet and tags leave only in the response, never on the ledger.
 
 A memory citation that matched a decision carries `decision`; every other citation
 carries null. A decision is a read that names its `origin`: a `memory.get` row, a
-`memory.search` hit or a memory hit of `search.query`. A `memory.history` row names
-none, so a citation only such rows hold carries no `decision`. The fields are read off
-every read the answer made that holds the cited version
+`memory.search` hit or a memory hit of `search.query`. A `memory.history` row names none:
+it is a decision through the decision version its read lists whose `memory_versions`
+hold the row's version (`decision_versions`), when that version lists a source. The
+fields are read off every read the answer made that holds the cited version, and off the
+decision versions of each `memory.history` read among them
 (`server/assistant/domain/decision_citations.py`), each empty where none carried it:
 
-- `origin`: meeting, chat, document or recorded.
-- `source_title`: the title of the source the quote is from, from the first
-  `search.query` hit that names one.
+- `origin`: meeting, chat, document or recorded; the row's, else that of the source the
+  quote is from.
+- `source_title`: the title of the source the quote is from: a history source's, else
+  the first `search.query` hit's that names one.
 - `speaker`, `said_at` and `offset_ms`: the decision's quote's, with `recording_file`
   for a meeting recorded in several files. A `search.query` hit serves no file count, so
   a quote only such a hit gives reads 0 for the first file. With no quote time,
-  `said_at` is the row's `valid_at`: when the decision was made.
+  `said_at` is the decision version's said time, else the row's `valid_at`: when the
+  decision was made.
 - `decision_maker` and `owner`, each with its basis (`decision_maker_basis`,
   `owner_basis`: `stated`, `field`, `asserted`, `reviewed`, or `self` for a decision
   maker) and whether it resolved to a person the reader can read
@@ -523,21 +528,30 @@ every read the answer made that holds the cited version
   first with the reader's address of them, else the first with their basis, which a
   `memory.get` projected to some `fields` leaves out.
 - `version`: the memory version, as a decimal string.
+- `state`: `current` for the decision version the decision serves now, `superseded` for
+  one a later version replaced, as a `memory.history` read lists the version; `""` when
+  none lists it.
 - `line`: the one line every client shows.
 
-The reads serve the quote unevenly. A `memory.get` row serves it whole, with how
+The reads serve the quote unevenly. A `memory.history` read lists each decision version's
+sources (`lineage`): the origin, title, speaker, said time, link and offset of each
+document that said it, without the quoted words, `link_kind` or `time_precision`. When
+one lists the cited version's sources, the quote is the source said last: of sources
+said at one time the last listed, and one with no said time never ahead of one with a
+time. Its title is then that source's, `""` when the reader cannot read the source's
+document, and never another quote's. A `memory.get` row serves the quote whole, with how
 precisely its time is known (`time_precision`). A `search.query` hit serves where it was
 said (speaker, said time, offset, link and its source's title) without the quoted words
-or `time_precision`. A `memory.search` hit serves no quote. So the quote's fields come
-from the read whose quote is fullest, the first of equals: a `memory.get` row wins over
-the planned search that found the decision before it.
+or `time_precision`. A `memory.search` hit serves no quote. With no history source, the
+quote's fields come from the read whose quote is fullest, the first of equals: a
+`memory.get` row wins over the planned search that found the decision before it.
 
 The citation's `title` is then the decision's `source_title`, its `link` the quote's
 link, and its `modified_at`, and so its `date`, the decision's `said_at`. Only a link the
 read names a recording (`link_kind: "recording"`), for a turn whose start the read says
 is known (`time_precision: "turn"`) in a meeting recorded as one file, opens at the
-quote's offset, through a `#t=<seconds>` media fragment; a `search.query` hit's link
-opens the recording at its start.
+quote's offset, through a `#t=<seconds>` media fragment; a `search.query` hit's link and
+a history source's open the recording at its start, and the line alone names the offset.
 
 The line reads:
 

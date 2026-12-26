@@ -304,7 +304,10 @@ class CitationDecision(BaseModel):
     )
     said_at: str = Field(
         default="",
-        description="When the quote was said, else when the decision was made, ISO UTC.",
+        description=(
+            "When the quote was said, else when its decision version was, else when the "
+            "decision was made, ISO UTC."
+        ),
     )
     offset_ms: int | None = Field(
         default=None,
@@ -356,6 +359,13 @@ class CitationDecision(BaseModel):
     version: str = Field(
         default="", description="The memory version the citation names, as a decimal string."
     )
+    state: Literal["current", "superseded", ""] = Field(
+        default="",
+        description=(
+            "current for the decision version the decision serves now, superseded for one a "
+            "later version replaced; '' when no `memory.history` read listed the version."
+        ),
+    )
     line: Annotated[str, CONTENT] = Field(
         default="",
         description=(
@@ -391,9 +401,10 @@ class AssistantCitation(BaseModel):
     # For a verified help citation, the section's anchor on its rendered page; '' for the
     # whole page and for every other kind.
     anchor: str = ""
-    # The fields below are copied from the item of the read a verified citation matched;
-    # each is '', empty or false on an unverified or help citation, and where that read
-    # carried none.
+    # The fields below are copied from the item of the read a verified citation matched,
+    # and a decision's `decision`, `title`, `link` and `modified_at`, and so its `date`,
+    # from every read that holds its version; each is '', empty or false on an unverified
+    # or help citation, and where those reads carried none.
     title: str = Field(
         default="",
         description=(

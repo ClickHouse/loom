@@ -2054,6 +2054,7 @@ type CitationDecision struct {
 	OwnerBasis            Optional[string] `json:"owner_basis,omitempty"`
 	OwnerResolved         *bool            `json:"owner_resolved,omitempty"`
 	Version               *string          `json:"version,omitempty"`
+	State                 *string          `json:"state,omitempty"`
 	Line                  *string          `json:"line,omitempty"`
 }
 

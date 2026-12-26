@@ -1034,6 +1034,7 @@ DECISION = {
     "owner_basis": "field",
     "owner_resolved": False,
     "version": "7",
+    "state": "current",
     "line": (
         'Decision, meeting: Weekly planning, said by "Ana Diaz" on 4 Mar 2026 (at 12:34); '
         'decided by Ana Diaz; owner "Bo Chen" (unconfirmed)'

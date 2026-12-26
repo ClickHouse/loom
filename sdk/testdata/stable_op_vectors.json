@@ -208,6 +208,7 @@
               "owner_basis": "stated",
               "owner_resolved": true,
               "version": "x",
+              "state": "current",
               "line": "x"
             }
           }

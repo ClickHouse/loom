@@ -1015,7 +1015,7 @@
             },
             "said_at": {
               "default": "",
-              "description": "When the quote was said, else when the decision was made, ISO UTC.",
+              "description": "When the quote was said, else when its decision version was, else when the decision was made, ISO UTC.",
               "title": "Said At",
               "type": "string"
             },
@@ -1029,6 +1029,17 @@
               "default": "",
               "description": "Who said the decision's quote, as the source labels them.",
               "title": "Speaker",
+              "type": "string"
+            },
+            "state": {
+              "default": "",
+              "description": "current for the decision version the decision serves now, superseded for one a later version replaced; '' when no `memory.history` read listed the version.",
+              "enum": [
+                "current",
+                "superseded",
+                ""
+              ],
+              "title": "State",
               "type": "string"
             },
             "version": {
