@@ -264,6 +264,10 @@ def _synth_payload(model: type, *, seed: _Seed, namespace: str) -> dict[str, Any
     if model is SessionBriefGetInput:
         # Without a key, a session or a project it is refused: read tenant A's canary brief.
         hints["brief_key"] = seed.brief_key
+    if {"citations", "text"} <= model.model_fields.keys():
+        # knowledge.citations.check takes `citations` or a draft in `text`, one of them:
+        # the citation of tenant A's canary.
+        del hints["text"]
     if "identifiers" in model.model_fields:
         # erasure.speaker_preview: one person, by email, in the namespace probed.
         hints["namespaces"] = [namespace]

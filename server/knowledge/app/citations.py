@@ -6,8 +6,9 @@ and returns no source text. Every path that cannot compare text answers `uncheck
 a reason: no path answers `found` without comparing text, and none answers
 `not_in_cited_revision` without holding the cited text. A store error fails the request.
 
-`check_citations` is what a caller inside the server uses; the op's handler wraps it.
-A row that keeps its citations calls `cite` when it is written and `recheck_pointers`
+`check_citations` is what a caller inside the server uses; the op's handler wraps it, and
+sends a draft to `draft_citations`. Each answer carries its state (`state_of`). A row
+that keeps its citations calls `cite` when it is written and `recheck_pointers`
 when it is read: the first answers the references to store
 (`server.knowledge.domain.citation_pointer`), the second checks their tokens again for
 the reader. Both run under the current principal, never the one that wrote the row.
@@ -23,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
-from server.core import label_scope
+from server.core import label_scope, quotes
 from server.core.errors import ValidationError
 from server.core.naming import is_reserved_name
 from server.identity.app.restricted_access import reads_named_namespace
@@ -40,10 +41,13 @@ from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
 from server.knowledge.app import copy_freshness, discussion_hits, field_masking, hidden_reads
 from server.knowledge.domain import citation_pointer, discussion, media
 from server.knowledge.domain.citations import (
+    CITATION_STATES,
     compared_text,
     holds,
     locate_each,
     passage,
+    quote_held,
+    state_of,
     text_sha256,
     token_length,
     token_start,
@@ -77,7 +81,7 @@ NOTE = (
     "`unchecked` means no comparison was made."
 )
 
-_VERDICTS = ("found", "not_in_cited_revision", "unchecked")
+VERDICTS = ("found", "not_in_cited_revision", "unchecked")
 
 
 @dataclass
@@ -107,7 +111,25 @@ class _Document:
 async def handle_knowledge_citations_check(
     input: KnowledgeCitationsCheckInput,
 ) -> KnowledgeCitationsCheckOutput:
-    """The op: each found quote of a meeting or chat answers who said it and when."""
+    """The op: each found quote of a meeting or chat answers who said it and when. A draft
+    is checked by `draft_citations`."""
+    # Refused here and not by the wire model, as a citation's quote or token is: the model
+    # is validated before the namespace gate.
+    drafted = bool(input.text.strip())
+    if bool(input.citations) == drafted:
+        raise ValidationError(
+            "send `citations` or `text`, exactly one of them", reason="citations_or_text"
+        )
+    if drafted:
+        from server.knowledge.app import draft_citations  # it imports this module
+
+        return await draft_citations.check_text(
+            input.org,
+            input.namespace,
+            input.text,
+            user_id=input.user_id,
+            session_id=input.session_id,
+        )
     output = await check_citations(input.org, input.namespace, input.citations, turns=True)
     found = [answer for answer in output.citations if answer.verdict == "found"]
     await discussion_hits.attach_discussion(input.org, found, include_turns=input.include_turns)
@@ -123,8 +145,9 @@ async def check_citations(
     *,
     passages: bool = False,
     turns: bool = False,
+    folded: bool = False,
 ) -> KnowledgeCitationsCheckOutput:
-    """One answer per citation, in order, for the current principal.
+    """One answer per citation, in order, for the current principal, each with its state.
 
     `namespace` holds a reference that names none. Every namespace the references name,
     `namespace` included, is gated here as a viewer read, so a caller no transport gated
@@ -132,7 +155,9 @@ async def check_citations(
     `found` answer to a token carries, off the wire, the text around the quote: it is
     cut from the text that was compared, so no document is read for it. With `turns`, a
     `found` answer of a meeting or chat carries, off the wire, the quote's place in the
-    document's text, which places its `discussion` (`discussion_hits`)."""
+    document's text, which places its `discussion` (`discussion_hits`). With `folded`, a
+    quote is found when it stands in the text after case and markup are folded too
+    (`quote_held`), anywhere, with no token, passage or place."""
     for n, citation in enumerate(citations):
         # Refused here and not by the wire model, which is validated before the
         # namespace gate and would describe the op to a caller that gate refuses.
@@ -145,17 +170,26 @@ async def check_citations(
     text_bytes = sum(d.text_bytes for documents in chosen.values() for d in documents)
     if len(by_namespace) > 1 or text_bytes > MAX_DOCUMENT_BYTES:
         note_budget_shape(BULK_SHAPE)
-    await _compared(org, chosen, answers, passages, turns=turns)
+    await _compared(org, chosen, answers, passages, turns=turns, folded=folded)
 
     in_order = [answers[n] for n in range(len(citations))]
-    verdict_counts = dict.fromkeys(_VERDICTS, 0)
+    verdict_counts = dict.fromkeys(VERDICTS, 0)
     reason_counts: dict[str, int] = {}
+    state_counts: dict[str, int] = dict.fromkeys(CITATION_STATES, 0)
     for answer in in_order:
         verdict_counts[answer.verdict] += 1
         if answer.reason:
             reason_counts[answer.reason] = reason_counts.get(answer.reason, 0) + 1
+        # Set here alone, from the verdict and reason every path above gave.
+        state = state_of(answer.verdict, answer.reason)
+        answer.state = state
+        state_counts[state] += 1
     return KnowledgeCitationsCheckOutput(
-        citations=in_order, verdict_counts=verdict_counts, reason_counts=reason_counts, note=NOTE
+        citations=in_order,
+        verdict_counts=verdict_counts,
+        reason_counts=reason_counts,
+        note=NOTE,
+        state_counts=state_counts,
     )
 
 
@@ -283,7 +317,7 @@ async def _identified(
         if not await reads_named_namespace(org, ns, op=OP, transport="citation"):
             _unchecked(answers, "unreadable", (p.index for p in pending))
             continue
-        listed = _keys_that_fit(pending)
+        listed = keys_that_fit(p.ref.key for p in pending)
         served = await copy_freshness.served(org, ns, listed)
         heads = await documents_repo.revision_heads(org, ns, served, own_write=True)
         for p in pending:
@@ -326,6 +360,7 @@ async def _compared(
     passages: bool = False,
     *,
     turns: bool = False,
+    folded: bool = False,
 ) -> None:
     """One text read per namespace, under the consistency of the identifier read, then
     the verdicts on the row that carried the text. A write since the identifier read can
@@ -333,7 +368,7 @@ async def _compared(
     the bytes that were read. Quotes are compared with, and passages cut from, the text
     without the passages the original hid (`hidden_text.served`): a quote inside one is
     not found. With `turns`, each found quote of a meeting or chat is placed in the
-    document's text (`_cited_span`)."""
+    document's text (`_cited_span`); `folded` is `check_citations`'."""
     # served: hidden_text.served
     left = MAX_TEXT_BYTES
     for ns, documents in chosen.items():
@@ -367,7 +402,7 @@ async def _compared(
                 # and its answer names the meeting or chat but no turn.
                 place = bool(kind) and text == row.content
                 compared = await asyncio.to_thread(
-                    functools.partial(_verdicts, place=place),
+                    functools.partial(_verdicts, place=place, folded=folded),
                     document.citing,
                     text,
                     row.revision,
@@ -418,15 +453,14 @@ def _cited_span(
     )
 
 
-def _keys_that_fit(pending: Sequence[_Pending]) -> dict[str, None]:
-    """The distinct keys of one namespace's citations, in order, that fit one list
-    parameter of a statement (`MAX_LIST_BYTES`). A key past it is left out, and a
-    later, shorter one may still fit."""
+def keys_that_fit(keys: Iterable[str]) -> dict[str, None]:
+    """The distinct `keys`, in order, that fit one list parameter of a statement
+    (`MAX_LIST_BYTES`). A key past it is left out, and a later, shorter one may still
+    fit."""
     listed: dict[str, None] = {}
     left_out: set[str] = set()
     sent = 0
-    for p in pending:
-        key = p.ref.key
+    for key in keys:
         if key in listed or key in left_out:
             continue
         cost = sent_bytes(key)
@@ -445,6 +479,7 @@ def _verdicts(
     passages: bool = False,
     *,
     place: bool = False,
+    folded: bool = False,
 ) -> dict[int, CitationAnswer]:
     """The answers for the citations of one text that was read. The text hash decides
     whether it is the cited text when a reference carries one, else the revision. A
@@ -452,7 +487,9 @@ def _verdicts(
     text: the matcher's first look for them told that, so no text is searched twice.
     With `passages`, each `found` answer carries the text around its quote. With `place`
     (the text is a meeting's or chat's), each `found` answer carries where its quote
-    stands in `content` (`_quote_doc_span`), from one index of the text."""
+    stands in `content` (`_quote_doc_span`), from one index of the text. With `folded`,
+    a quote is found where it stands in the folded text (`quote_held`), and its answer
+    carries no token."""
     canonical = compared_text(content)
     sha = text_sha256(canonical)
     answers = {p.index: CitationAnswer(verdict="unchecked", reason="superseded") for p in citing}
@@ -463,6 +500,16 @@ def _verdicts(
     places = {
         p.index: (p.token if holds(canonical, p.token) else "", False) for p in cited if p.token
     }
+    if folded:
+        # Folded once for every quote of the text.
+        held = quotes.fold(content)
+        for p in quoted:
+            answers[p.index] = (
+                CitationAnswer(verdict="found", text_sha256=sha)
+                if quote_held(p.needle, held)
+                else CitationAnswer(verdict="not_in_cited_revision")
+            )
+        quoted = []
     located = locate_each(canonical, [p.needle for p in quoted])
     places.update(zip((p.index for p in quoted), located, strict=True))
     for index, (token, stands) in places.items():

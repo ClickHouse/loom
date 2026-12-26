@@ -26,6 +26,7 @@ from server.core.ch import (
     query_step_tag,
     sequential_reads,
 )
+from server.core.ch_errors import TOO_MANY_ROWS_CODE, error_code
 from server.core.errors import (
     BackendUnavailableError,
     HoldsUnreadableError,
@@ -49,11 +50,12 @@ from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.legal_holds import source_names_of, unreadable_message
 from server.knowledge.domain.list_order import PathBound, Position
 from server.knowledge.domain.live_chunks import live_chunk_sql
-from server.knowledge.domain.source_fields import CREATED_KEY
-from server.knowledge.domain.sources import SOURCE_TAG_PREFIX
+from server.knowledge.domain.source_fields import CREATED_KEY, LINK_KEY
+from server.knowledge.domain.sources import SOURCE_TAG_PREFIX, json_object
 from server.knowledge.store import document_parses, document_removals
 from server.knowledge.store import legal_holds as holds_store
 from server.observability.store.event_reads import MASKED_EVENTS
+from server.settings import settings
 
 log = logging.getLogger(__name__)
 
@@ -1606,6 +1608,107 @@ async def _revision_rows(
         )
         for r in rows
     }
+
+
+class LinkScanTooLarge(Exception):
+    """The lookup of documents by their source link passed its row ceiling."""
+
+
+# The documents a link names, at most this many each: one that the head read confirms is
+# enough to resolve the link.
+LINK_CANDIDATES = 4  # not a setting: bounds one link's answer
+# `source_link` is outside the sort key, so the scan of the namespace reads it with no
+# FINAL and its link filter applies before any merge; the FINAL read is keyed by the
+# addresses the scan matched, so an older version that carried the link and a document
+# deleted since are both dropped, and it alone tests the label columns (`label_scope.fill`).
+_BY_LINK_SQL = f"""
+SELECT source_link, source_uri, version
+FROM loom.documents FINAL
+WHERE org = {{org:String}} AND /*label*/
+  AND source_uri IN (SELECT source_uri FROM loom.documents
+                     WHERE org = {{org:String}} AND /*key*/
+                       AND source_link IN {{links:Array(String)}})
+  AND superseded_at IS NULL
+  AND source_link IN {{links:Array(String)}}
+LIMIT {LINK_CANDIDATES} BY source_link
+LIMIT {{n:UInt32}}"""
+
+
+async def uris_by_link(
+    org: str,
+    namespace: str,
+    links: list[str],
+    *,
+    own_write: bool = False,
+    ch: _CHClient | None = None,
+) -> dict[str, list[str]]:
+    """The live documents whose current source link is one of `links`, up to
+    `LINK_CANDIDATES` addresses per link; a link no document carries is absent. Candidates
+    only: a caller confirms each through `revision_heads`. The namespace's own rows the
+    request's label scope admits are read, not its shadow's, as that head read reads.
+    Raises `LinkScanTooLarge` when the statement would read more than
+    `knowledge_citation_link_rows_read` rows.
+
+    `own_write` is as in `revision_heads`: under the ClickHouse authority the statement
+    reads with sequential consistency. Under the Postgres authority it reads without, as
+    that head read does, and a document's head newer than the row the statement found
+    answers for the document's link (`_linked_at_heads`); a link only a head carries yet
+    is found once the replica that answers holds the commit that gave it."""
+    from server.core import pg
+
+    if not links:
+        return {}
+    params: dict[str, Any] = {"org": org, "links": links, "n": LINK_CANDIDATES * len(links)}
+    scope = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
+    sql = label_scope.fill(_BY_LINK_SQL, scope, params)
+    authority = pg.enabled()
+    try:
+        with _first_read(own_write, postgres=authority):
+            rows = await (ch or _default_client()).query_all(
+                sql,
+                params=params,
+                settings={
+                    "max_rows_to_read": settings.knowledge_citation_link_rows_read,
+                    "read_overflow_mode": "throw",
+                },
+            )
+    except Exception as e:
+        if error_code(e) == TOO_MANY_ROWS_CODE:
+            raise LinkScanTooLarge from e
+        raise
+    if authority and rows:
+        rows = await _linked_at_heads(org, namespace, rows)
+    found: dict[str, list[str]] = {}
+    for r in rows:
+        found.setdefault(str(r["source_link"]), []).append(str(r["source_uri"]))
+    return found
+
+
+# What a read that tells whether a head still carries a source link selects.
+_HEAD_LINK = ("source_uri", "version", "metadata")
+
+
+async def _linked_at_heads(
+    org: str, namespace: str, rows: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """The rows of a lookup by source link whose document still carries the row's link
+    under the Postgres authority. A head newer than its row, a commit the replica that
+    answered does not hold yet, answers by its `metadata`, as the newer of the two answers
+    in `get_many_by_uris`; without one the row answers."""
+    from server.knowledge.store import pg_documents
+
+    heads = await pg_documents.heads(
+        org, namespace, [str(r["source_uri"]) for r in rows], columns=_HEAD_LINK
+    )
+
+    def current(r: dict[str, Any]) -> bool:
+        head = heads.get(str(r["source_uri"]))
+        if head is None or int(head.row["version"]) <= int(r["version"]):
+            return True
+        held = json_object(str(head.row.get("metadata") or ""))
+        return str(r["source_link"]) == held.get(LINK_KEY)
+
+    return [r for r in rows if current(r)]
 
 
 class DocumentHead(NamedTuple):

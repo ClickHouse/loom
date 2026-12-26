@@ -11,12 +11,17 @@ from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.read_envelope import AudienceEcho, AudienceInput
 from server.knowledge.api.models_discussion import DiscussionHit
 from server.knowledge.api.models_query import MAX_LIST_BYTES
+from server.knowledge.domain.citations import CitationState
 from server.knowledge.domain.discussion import CitedSpan
+from server.knowledge.domain.draft_citations import TextKind
+from server.memory.api.models_common import IdentityName
 from server.operations.arguments import PerItemInput
 from server.operations.reply_shape import ReplyResume
 
 MAX_CITATIONS = 50  # not a setting: the wire contract's bound
 MAX_QUOTE_CHARS = 2000  # not a setting: the wire contract's bound
+# The characters of a draft one check reads, as MAX_CITATIONS bounds `citations`.
+MAX_DRAFT_CHARS = 100_000  # not a setting: the wire contract's bound
 # The shortest quote that is compared, counted after normalisation: a shorter one stands
 # in most documents, so finding it says nothing.
 MIN_QUOTE_CHARS = 12  # not a setting: the wire contract's bound
@@ -117,25 +122,47 @@ class Citation(BaseModel):
 
 
 class KnowledgeCitationsCheckInput(ReplyResume, PerItemInput, AudienceInput):
-    """Check, without a model, whether each quote is in the document revision it cites.
+    """Check, without a model, each quote against its cited revision, or every citation of a draft.
 
     A citation is a reference to a document (`ref`) and the quoted words (`quote`). The
-    answer per citation is `found`, `not_in_cited_revision`, or `unchecked` with a reason.
-    The quote is matched exactly, on whole words at its edges, in the live document's
-    text after whitespace and Unicode compatibility forms are normalised. `found` says
-    the words are there, not that they support the claim. No source text is returned and
-    nothing is stored."""
+    answer per citation is `found`, `not_in_cited_revision`, or `unchecked` with a reason,
+    and its `state`. The quote is matched exactly, on whole words at its edges, in the
+    live document's text after whitespace and Unicode compatibility forms are normalised.
+    `found` says the words are there, not that they support the claim.
+
+    A draft (`text`) is read for its citation markers and bare links, and each one found
+    answers in `text_citations` with its place in the draft, its `state` and a reason. No
+    source text is returned and nothing is stored."""
 
     org: str
     namespace: str = Field(
         description="The request's namespace; it holds a reference that names none."
     )
     citations: list[Citation] = Field(
-        min_length=1,
+        default_factory=list,
         max_length=MAX_CITATIONS,
         description=(
-            f"The citations to check, 1 to {MAX_CITATIONS}; each answers at the same position."
+            f"The citations to check, up to {MAX_CITATIONS}; each answers at the same "
+            "position. Send this or `text`."
         ),
+    )
+    text: str = Field(
+        default="",
+        max_length=MAX_DRAFT_CHARS,
+        description=(
+            f"A draft of up to {MAX_DRAFT_CHARS:,} characters whose doc, memory and live "
+            "markers and bare links are checked; send this or `citations`."
+        ),
+    )
+    user_id: IdentityName = Field(
+        default="-",
+        max_length=256,
+        description="The user whose memory a memory citation in `text` names; default '-'.",
+    )
+    session_id: IdentityName = Field(
+        default="-",
+        max_length=256,
+        description="The session of a memory citation in `text`; default '-'.",
     )
     include_turns: bool = Field(
         default=False,
@@ -187,6 +214,15 @@ class CitationAnswer(BaseModel):
             "each turn's char range in the document's text; null otherwise."
         ),
     )
+    # Set on every answer by `check_citations`. The default is no state, so a client reads
+    # a reply without the field as stateless, never as `unresolved`.
+    state: CitationState | None = Field(
+        default=None,
+        description=(
+            "`resolved` when found, `quote_not_found` when not in the cited revision, "
+            "`stale` when superseded, else `unresolved`."
+        ),
+    )
     # Not on the wire: the `content_sha256` of the document row a `found` answer was
     # compared with, for a caller inside the server that keeps a reference to it.
     _doc_sha256: str = PrivateAttr(default="")
@@ -214,9 +250,32 @@ class CitationAnswer(BaseModel):
     _cited: CitedSpan | None = PrivateAttr(default=None)
 
 
+class TextCitation(BaseModel):
+    """One citation a draft holds and what its check found."""
+
+    kind: TextKind = Field(
+        description="Its shape: `doc`, `memory`, `live`, `link`, `help`, `code` or `sql`."
+    )
+    start: int = Field(
+        ge=0, description="Where the citation starts in `text`, in characters (code points)."
+    )
+    end: int = Field(ge=0, description="Where it ends in `text`, exclusive.")
+    ref: str = Field(
+        description=(
+            "What it names: the document's address, the memory key, the link, the live "
+            "digest, or the help or code path; empty for sql."
+        )
+    )
+    quoted: bool = Field(default=False, description="Whether it carries a quote.")
+    state: CitationState = Field(
+        description="`resolved`, `unresolved`, `stale` or `quote_not_found`."
+    )
+    reason: str = Field(default="", description="Why it is not `resolved`; empty when it is.")
+
+
 class KnowledgeCitationsCheckOutput(AudienceEcho):
     citations: list[CitationAnswer] = Field(
-        description="One answer per input citation, in the same order."
+        description="One answer per input citation, in the same order; empty for a draft."
     )
     verdict_counts: dict[str, int] = Field(
         description=(
@@ -231,3 +290,21 @@ class KnowledgeCitationsCheckOutput(AudienceEcho):
         ),
     )
     note: str = Field(description="What the verdicts mean and do not mean; fixed text.")
+    state_counts: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "How many citations, or citations of the draft, got each state: always the four "
+            "states as keys."
+        ),
+    )
+    text_citations: list[TextCitation] = Field(
+        default_factory=list,
+        description=(
+            f"Each citation of `text` in the draft's order, up to {MAX_CITATIONS}; empty "
+            "for `citations`."
+        ),
+    )
+    text_citations_over_limit: int = Field(
+        default=0,
+        description=f"The citations of `text` found past the first {MAX_CITATIONS}, not checked.",
+    )

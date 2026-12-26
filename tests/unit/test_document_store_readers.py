@@ -119,6 +119,7 @@ READS: dict[str, frozenset[str]] = {
             "shared_document_exists",
             "tags_of",
             "uris_at_address_sha256",
+            "uris_by_link",
             "written_outside",
             "written_since",
         }
@@ -328,6 +329,8 @@ APPLIES = frozenset(
         "knowledge.app.document_reads.run_checked_list",
         "knowledge.app.document_reads.served_chunks",
         "knowledge.app.document_state.head_states",
+        "knowledge.app.draft_citations._documents",
+        "knowledge.app.draft_citations._heads",
         "knowledge.app.download_routes._download",
         "knowledge.app.drafts._replaced",
         "knowledge.app.drafts.get_reads",
