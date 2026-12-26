@@ -2034,8 +2034,8 @@ def _register_health_gauges(meter: Any) -> None:
         ("restamp_pending_pairs", "Retention changes a table has not restamped yet", "1"),
         (
             "restamp_oldest_change_time_seconds",
-            "When the oldest retention change a table has not restamped was made "
-            "(Unix seconds; 0 with none pending)",
+            "When the oldest retention change a table has not restamped was made, once it is "
+            "older than two of its restamp intervals (Unix seconds; 0 until then or with none)",
             "s",
         ),
         ("restamp_orgs_waiting", "Orgs with a retention change a table has not restamped", "1"),

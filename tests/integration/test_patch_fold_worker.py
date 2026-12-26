@@ -5,7 +5,8 @@ fall to 0, and a patch part written right after that fold is folded again, since
 covers only the patch parts written more than the clock margin before it.
 
 Skips without LOOM_CH_HOST and where the restamp of `loom.documents` is a mutation
-(lightweight updates off): it then writes no patch part."""
+(lightweight updates off, or a replica on ClickHouse 26.12 or later): it then writes no
+patch part."""
 
 from __future__ import annotations
 

@@ -635,28 +635,27 @@ them, checked and written under one deployment-wide claim; a list that grew past
 the backfill keeps the table on the clause that names each namespace until its restamps
 empty it.
 
-The `retention_restamp` worker writes each change onto the rows written before it, from
-the ledger in `loom.retention_restamps`: a namespace or org default is pending on a table
-while its `retention_changed_at` is later than the change the table last restamped. A run
-starts at most once per `retention_restamp_interval_s` per table (a hold run more often,
+The `retention_restamp` worker writes each change onto the rows written before it, from the
+ledger in `loom.retention_restamps`: a namespace or org default is pending on a table while
+its `retention_changed_at` is later than the change the table last restamped. A run starts
+at most once per `retention_restamp_interval_s` per table (a hold run more often,
 `retention_hold_restamp_interval_s`), waits out the cache cap plus one insert's deadline
 after each change, and takes the orgs in turn. A restamp matches only rows whose stamp
-differs from the new value. On a lightweight-update server older than ClickHouse 26.12 it
-is an `UPDATE … SET` that writes a patch part, under a guard of half the table's
+differs from the new value. On a lightweight-update server older than ClickHouse 26.12 it is
+an `UPDATE … SET` that writes a patch part, under a guard of half the table's
 `max_uncompressed_bytes_in_patches`, and the `patch_fold` worker folds the patches into
-their parts within one backup interval; elsewhere, from 26.12, which refuses a lightweight
-update of a column a TTL reads because a patch part does not recalculate TTL,
-on a table without the block-number columns a patch part names its rows by
-([migrations](../development/migrations.md#runner-directives)), and on `memory_embeddings`,
-`chunks` and `chunk_ivf` where a patch part turns off the codes-first vector read, it is a tagged
-`ALTER … UPDATE` looked for at the next pass, one run per
-`retention_restamp_rewrite_interval_s`. `ch.insert`
-refuses to start an attempt for a batch whose stamps were read longer ago than the
-cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
-holds each table's recorded default and run times. The restamp writes no patch part into a
-table while a native backup of its table group runs, nor into a partition with a part that
-an unfinished mutation other than a fold has still to do, which a fold of the patch would
-wait behind. `BACKUP` copies no patch part, so
+their parts within one backup interval. Elsewhere it is a tagged `ALTER … UPDATE` looked for
+at the next pass, one run per `retention_restamp_rewrite_interval_s`: on a server without
+lightweight updates, from 26.12, which refuses a lightweight update of a column a TTL reads
+because a patch part does not recalculate TTL, on a table without the block-number columns a
+patch part names its rows by ([migrations](../development/migrations.md#runner-directives)),
+and on `memory_embeddings`, `chunks` and `chunk_ivf`, where a patch part turns off the
+codes-first vector read. `ch.insert` refuses to start an attempt for a batch whose stamps
+were read longer ago than the cache cap, so the delay covers every stamp of the old value.
+`loom.retention_tables` holds each table's recorded default and run times. The restamp
+writes no patch part into a table while a native backup of its table group runs, nor into a
+partition with a part that an unfinished mutation other than a fold has still to do, which a
+fold of the patch would wait behind. `BACKUP` copies no patch part, so
 [`loom backup run`](../operations/backup-and-recovery.md#patch-parts) folds and probes a
 group's tables before it backs them up.
 

@@ -9,7 +9,8 @@ patch part written during the BACKUP anyway (the restamp bypassed, as a build th
 not know the pause writes one) takes the backup once more under a `-r1` path.
 
 Skips without LOOM_CH_HOST, without the `backups` disk, and where the restamp of
-`loom.documents` is a mutation (lightweight updates off): it then writes no patch part."""
+`loom.documents` is a mutation (lightweight updates off, or a replica on ClickHouse 26.12
+or later): it then writes no patch part."""
 
 from __future__ import annotations
 
