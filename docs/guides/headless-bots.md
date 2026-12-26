@@ -100,10 +100,10 @@ which:
 Under the bot rules a write made from what the bot read carries the label of what it read,
 so the bot declares `labels: []` only for content from outside Loom. Under the person rules
 a write carries only what it declares, since the person's own reach stands in for their
-runs ([labels](../architecture/labels.md#computing-a-writes-label)). A write within
-`labels_token_run_window_s` after a per-item read by the same sign-in session or token is
-the exception: it carries the items read, and is kept in the person's own scope or
-labelled with them
+runs ([labels](../architecture/labels.md#computing-a-writes-label)). A write in the run
+that made a per-item read, or within `labels_token_run_window_s` after one by the same
+sign-in session or token, is the exception: it carries the items read, and is kept in the
+person's own scope or labelled with them
 ([the migration guide's table of answers](migrate-agent-framework.md#refusals-and-kept-writes)).
 
 ## 2. Check the connection before the first run
