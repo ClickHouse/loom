@@ -244,13 +244,28 @@ def test_a_passage_of_a_row_is_left_out_beside_the_row() -> None:
     assert receipts([passage], {}) == [(passage, NOT_RECORDED)]
 
 
-def test_a_row_known_by_its_hash_alone_is_left_out_beside_a_version_with_that_hash() -> None:
+def test_a_row_named_by_key_is_left_out_beside_a_version_with_its_hash() -> None:
     """A row read through both tables, which one part of the answer carries at a version
     and another names by key. Fails when the answer writes a second receipt for the one
     revision, or when a receipt that says something else goes with it."""
+    # The same notes stand for two writers' rows of one text under one key: a note names no
+    # writer, so they count as one revision.
     notes = _notes((MEMORY, "n", "k", Noted(3, SHA)), (MEMORY, "n", "k", Noted(8, SHA)))
     hit, named = Item(MEMORY, "n", "k", 3), Item(MEMORY, "n", "k")
     assert receipts([hit, named], notes) == receipts([named, hit], notes) == [(hit, Noted(3, SHA))]
+    # the hit's version is noted as the answer's own: the entry's is the one other note
+    marked = _notes(
+        (MEMORY, "n", "k", Noted(3, SHA, by_version=True)), (MEMORY, "n", "k", Noted(8, SHA))
+    )
+    assert revision_of(named, marked) == Noted(8, SHA)
+    assert receipts([hit, named], marked) == [(hit, Noted(3, SHA))]
+    assert receipts([named, hit], marked) == [(hit, Noted(3, SHA))]
+    # another writer's text under the key: the entry keeps its own revision
+    peer = _notes(
+        (MEMORY, "n", "k", Noted(3, OTHER_SHA, by_version=True)),
+        (MEMORY, "n", "k", Noted(8, SHA)),
+    )
+    assert receipts([hit, named], peer) == [(hit, Noted(3, OTHER_SHA)), (named, Noted(8, SHA))]
     # no part of the answer carries a version: the hash is all it knows
     assert receipts([named, named], notes) == [(named, Noted(0, SHA))]
     # two versions the answer carries are two receipts
@@ -2589,6 +2604,49 @@ def test_a_search_hit_its_head_no_longer_serves_leaves_no_receipt(
         (h.memory_key, h._guidance_head_version, h._guidance_content_sha256, bool(h.use_guidance))
         for h in out.results
     ] == [("served", 7, SHA, True), ("copied", 9, SHA, True)]
+
+
+def test_a_hit_whose_leg_noted_nothing_takes_the_hash_its_head_confirms(
+    written: list[list[dict[str, Any]]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A row only the lexical leg found, or a page parked: no leg of the op noted it, and
+    the head read confirms the hash of the version it serves. A context pack that prints it
+    from that hit and again from its stack has one receipt for it, and keeps the receipt of
+    a stack row whose key a hit of another writer's text shares. Fails when the pack stores
+    a second receipt for one revision, or loses the stack row's."""
+    from server.memory.api.models_context import ContextPackInput, ContextPackOutput
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app import search_pages
+    from server.memory.app.search import guidance
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        head = {"status": "active", "source_class": "asserted", "tags": [], "files": []}
+        return {key: head | {"version": 9, "content_sha256": SHA} for key in keys}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    search = MemorySearchInput(org="o", namespace="n", query="q")
+
+    async def handler(_input: ContextPackInput) -> ContextPackOutput:
+        hits = [_fact_hit(key, version=7) for key in ("locked", "shared_key")]
+        first = await guidance.attach_search_guidance(search, hits)
+        parked = [search_pages.unparked(search_pages.parked_row(_fact_hit("paged", version=7)))]
+        page = await guidance.attach_search_guidance(search, parked, parked=True)  # type: ignore[arg-type]
+        for key, sha256 in (("locked", SHA), ("shared_key", OTHER_SHA), ("paged", SHA)):
+            rr.note_selected("n", [{"memory_key": key, "version": 9, "content_sha256": sha256}])
+        pack = ContextPackOutput(rendered="", sections={}, section_count=0, token_budget=1)
+        pack._served_items = [rr.hit_item(hit, "n") for hit in (*first, *page)] + [
+            Item(MEMORY, "n", key) for key in ("locked", "shared_key", "paged")
+        ]
+        return pack
+
+    input = ContextPackInput(org="o", namespace="n", agent="a", query="q")
+    _run(rr.records_receipts(rr.pack_items)(handler), input)
+    assert _receipts(written) == [
+        _receipt(MEMORY, "n", "locked", 7, SHA),
+        _receipt(MEMORY, "n", "shared_key", 7, SHA),
+        _receipt(MEMORY, "n", "paged", 7, SHA),
+        _receipt(MEMORY, "n", "shared_key", 9, OTHER_SHA),
+    ]
 
 
 def test_a_matched_procedure_records_the_stored_revision_of_its_body(

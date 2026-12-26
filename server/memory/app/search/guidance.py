@@ -16,7 +16,9 @@ from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import row_in_read_scope
 from server.memory.api.models_kinds import kind_state
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
-from server.memory.app import names_replaced
+
+# `read_receipts` as a module, not its names: it imports this package, which may be loading it.
+from server.memory.app import names_replaced, read_receipts
 from server.memory.app.code_link_reads import guidance_code_states, unlinked
 from server.memory.app.decision_trust import (
     TrustFields,
@@ -727,6 +729,16 @@ async def attach_search_guidance(
             )
             if parked:
                 _relink_parked(hit, hit.use_guidance)
+            if i in authorized:
+                # The hash the head confirms for the version the hit serves, for a receipt:
+                # not every leg notes its own. A shared copy's evidence holds none.
+                read_receipts.note_memory(
+                    *hit_row(hit, input.namespace),
+                    version=doc_version(hit),
+                    sha256=hash_text(evidence[i].get("content_sha256"))
+                    or hit._guidance_content_sha256,
+                    by_version=True,
+                )
         kept.append(hit)
     apply_marks(hits, marks)
     apply_user_contradicted(kept, await contradicted, input.namespace)
