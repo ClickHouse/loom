@@ -33,6 +33,7 @@ from loom_chat_app.audience import Resolution
 from loom_chat_app.lifecycle import Runner, TurnContext
 from loom_chat_app.loom_client import Asker, Step
 from loom_chat_app.progress import Label, label_of, label_text
+from loom_chat_app.renderer import ir
 from loom_chat_app.scheduler import Scheduler
 from loom_chat_app.store.base import Store
 
@@ -768,10 +769,12 @@ async def test_a_resumed_turn_looks_for_its_answer_where_its_progress_message_we
     assert answering is not None
     # The answer reached the asker's direct conversation, and the replica was lost
     # before it recorded where.
-    vars = {"answer": "Fridays.", "omitted": "", "sources": ""}
+    part = (ir.Paragraph((ir.Text("Fridays."),)),)
     target = gone.answer_target(answering)
-    sent = await gone.post(answering, target, "answer", vars, part="answer", place="dm")
-    assert sent is not None and sent.conversation == dm_conversation("member-1")
+    [sent] = await gone.post_parts(
+        answering, target, "answer", [part], {"answer": "Fridays."}, run_id="", place="dm"
+    )
+    assert sent.conversation == dm_conversation("member-1")
     await backend.lapse_leases()
     assert await store.reap(max_attempts=5) == [(tid, "stored")]
     again = await store.pick_stored("replica-a", TTL)

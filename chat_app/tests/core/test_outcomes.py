@@ -275,7 +275,10 @@ async def test_an_empty_answer_posts_the_fixed_sentence(
     assert (failed.state, failed.outcome, failed.reason) == ("failed", "error", "empty_answer")
     [note] = platform.posts
     assert note.payload == inventory.render(
-        platform, "unavailable", {"request_id": failed.request_id}
+        platform, "empty_answer", {"request_id": failed.request_id}
+    )
+    assert note.text == (
+        f"The assistant returned no answer; try again in a minute. Request {failed.request_id}."
     )
 
 

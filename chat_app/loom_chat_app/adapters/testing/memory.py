@@ -13,11 +13,12 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import itertools
+import re
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Final
 
 from loom_chat_app import inventory
 from loom_chat_app.adapters.base import (
@@ -37,6 +38,9 @@ from loom_chat_app.adapters.base import (
     ThreadRef,
 )
 from loom_chat_app.renderer import ir
+from loom_chat_app.renderer.split import Limits
+
+_MENTION: Final = re.compile(r"<[@!]([^<>|]+)>")
 
 
 def member(user_id: str, **changes: Any) -> Person:
@@ -45,12 +49,38 @@ def member(user_id: str, **changes: Any) -> Person:
     return dataclasses.replace(person, **changes)
 
 
+# What one message takes: the first platform's limits, with tables shown as code.
+LIMITS: Final = Limits(
+    blocks_per_message=50,
+    chars_per_block=3000,
+    chars_per_message=12000,
+    table_rows=20,
+    table_cols=20,
+    table_chars_per_message=10000,
+    tables_as_blocks=False,
+)
+
+
+def _buttons(doc: ir.Document) -> list[list[str]]:
+    return [
+        [b.action, b.text, b.value]
+        for n in doc.nodes
+        if isinstance(n, ir.Actions)
+        for b in n.buttons
+    ]
+
+
 def render(doc: ir.Document) -> ir.Payload:
-    """The document as plain text, one line per node with text, and its buttons beside:
+    """The document as plain text, one line per block with text, and its buttons beside:
     how the test platforms render."""
-    text = "\n".join(n.text for n in doc.nodes if n.text and not isinstance(n, ir.Button))
-    buttons = [[n.action, n.text, n.value] for n in doc.nodes if isinstance(n, ir.Button)]
+    text = "\n".join(t for n in doc.nodes if (t := ir.plain_blocks((n,))))
+    buttons = _buttons(doc)
     return ir.Payload({"text": text, "buttons": buttons} if buttons else {"text": text}, text)
+
+
+def plain_mentions(text: str) -> str:
+    """The test platforms' mention syntax, `<@user>` and `<!broadcast>`, as `@` names."""
+    return _MENTION.sub(lambda m: "@" + m.group(1), text)
 
 
 def message(
@@ -144,6 +174,7 @@ class MemoryPlatform:
     SETTLED: ClassVar[frozenset[str]] = frozenset({"no_post", "no_mark"})
     GONE: ClassVar[frozenset[str]] = frozenset({"conversation_gone"})
     name: str = "testing"
+    limits: Limits = LIMITS
     messages: dict[MessageRef, ThreadMessage] = field(default_factory=dict)
     # The thread each reply is in, by its root's key; a message not listed is in none.
     thread_of: dict[MessageRef, str] = field(default_factory=dict)
@@ -245,6 +276,9 @@ class MemoryPlatform:
 
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)
+
+    async def plain_mentions(self, text: str) -> str:
+        return plain_mentions(text)
 
     async def _call(self, method: str) -> None:
         """One platform call: its wait, then the next error injected for it, if any."""

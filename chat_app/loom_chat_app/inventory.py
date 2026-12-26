@@ -3,8 +3,11 @@
 An entry names when it is posted, who sees it, a template of one node per item, the
 buttons after them, the fixed words its vars may take, and an example value for each
 var. `render` fills an entry into a document, has the adapter render it, and seals the
-adapter's payload: the one way to build what an adapter posts. A post of a turn goes
-through `Runner.post`; one that belongs to no turn, such as an owner alert, through
+adapter's payload: the one way to build what an adapter posts. A composed entry, the
+answer, has no template: the composer (`renderer.compose`) builds its blocks from the
+answer and the texts of other entries (`text`), the splitter cuts them into messages,
+and `render_parts` seals each. A post of a turn goes through `Runner.post` or
+`Runner.post_parts`; one that belongs to no turn, such as an owner alert, through
 `post_untracked`. `preview` shows the payload an adapter would post for an entry, with no
 credential and no network call.
 """
@@ -22,21 +25,20 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
 
 from loom_chat_app import adapters
+from loom_chat_app.adapters import Render
 from loom_chat_app.adapters.base import POST_TYPE, Adapter, Part, Posted, Target
 from loom_chat_app.renderer import ir
 from loom_chat_app.renderer.ir import _SEAL
 
-NodeKind = Literal["text", "markdown", "context"]
+NodeKind = Literal["text", "context"]
 
-_NODES: Final[Mapping[str, Callable[[str], ir.Node]]] = {
-    "text": ir.Text,
-    "markdown": ir.Markdown,
-    "context": ir.Context,
+# What a template node's text becomes.
+_NODES: Final[Mapping[str, Callable[[str], ir.Block]]] = {
+    "text": lambda text: ir.Paragraph((ir.Text(text),)),
+    "context": lambda text: ir.Context((ir.Text(text),)),
 }
-
-
-# The answer's `{omitted}` when the platform could not take the whole answer.
-OMITTED: Final = "The rest of this answer was left out."
+# The example of a composed entry: an answer, and the one source its marker cites.
+COMPOSED_EXAMPLE: Final = frozenset({"answer", "marker", "title", "link", "date"})
 
 
 class InventoryError(Exception):
@@ -80,7 +82,9 @@ class Entry(BaseModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,47}$")
     trigger: str = Field(min_length=1)  # when the app posts it
     visibility: ir.Place  # who sees it
-    template: tuple[Mapping[NodeKind, str], ...] = Field(min_length=1)  # one node per item
+    # Built by the composer, with no template of its own.
+    composed: bool = False
+    template: tuple[Mapping[NodeKind, str], ...] = ()  # one node per item
     buttons: tuple[ButtonItem, ...] = ()
     # Fixed texts a var of the entry takes, by name, such as a progress phase's words.
     words: Mapping[str, str] = Field(default_factory=dict)
@@ -88,6 +92,14 @@ class Entry(BaseModel):
 
     @model_validator(mode="after")
     def _example_fills_the_template(self) -> Entry:
+        if self.composed:
+            if self.template or self.buttons or self.example.keys() != COMPOSED_EXAMPLE:
+                raise ValueError(
+                    "a composed entry has no template or buttons, and an example answer"
+                )
+            return self
+        if not self.template:
+            raise ValueError("an entry that is not composed has a template")
         if any(len(node) != 1 for node in self.template):
             raise ValueError("each template item is one node")
         texts = [text for node in self.template for text in node.values()]
@@ -157,52 +169,89 @@ def words(entry_id: str) -> Mapping[str, str]:
     return _entry(entry_id).words
 
 
-def document(
-    entry_id: str,
-    vars: Mapping[str, str],
-    *,
-    place: ir.Place | None = None,
-    header: Sequence[ir.Node] = (),
-) -> ir.Document:
-    """The entry with `vars` filled in, for its own visibility or `place`, after the
-    `header` nodes: an entry seen by the asker alone goes to their direct conversation
-    when the answer does."""
+def _filled(entry_id: str, vars: Mapping[str, str]) -> Entry:
     entry = _entry(entry_id)
+    if entry.composed:
+        raise InventoryError(f"entry {entry_id} is composed: post it with render_parts")
     if missing := entry.example.keys() - vars.keys():
         raise InventoryError(f"entry {entry_id} needs {', '.join(sorted(missing))}")
-    nodes: list[ir.Node] = [*header]
-    nodes += [
-        _NODES[kind](text.format_map(vars))
+    return entry
+
+
+def text(entry_id: str, vars: Mapping[str, str]) -> str:
+    """The entry's text with `vars` filled in, its nodes one per line: a piece of a
+    composed message."""
+    entry = _filled(entry_id, vars)
+    return "\n".join(t.format_map(vars) for node in entry.template for t in node.values())
+
+
+def document(
+    entry_id: str, vars: Mapping[str, str], *, place: ir.Place | None = None
+) -> ir.Document:
+    """The entry with `vars` filled in, for its own visibility or `place`: an entry seen
+    by the asker alone goes to their direct conversation when the answer does. A node
+    whose text fills in empty is left out, and the buttons follow in one row."""
+    entry = _filled(entry_id, vars)
+    nodes = [
+        _NODES[kind](filled)
         for node in entry.template
-        for kind, text in node.items()
+        for kind, t in node.items()
+        if (filled := t.format_map(vars))
     ]
-    for b in entry.buttons:
-        if value := b.value.format_map(vars):
-            nodes.append(ir.Button(b.action, b.text.format_map(vars), value, b.style))
+    buttons = [
+        ir.Button(b.action, b.text.format_map(vars), value, b.style)
+        for b in entry.buttons
+        if (value := b.value.format_map(vars))
+    ]
+    if buttons:
+        nodes.append(ir.Actions(tuple(buttons)))
     return ir.Document(entry_id, place or entry.visibility, tuple(nodes), dict(vars))
 
 
+def _sealed(render: Render, doc: ir.Document) -> ir.Rendered:
+    payload = render(doc)
+    return ir.Rendered(
+        doc.entry, doc.place, payload.body, payload.text, doc.vars, payload.omitted, _sealed=_SEAL
+    )
+
+
 def render(
+    adapter: Adapter, entry_id: str, vars: Mapping[str, str], *, place: ir.Place | None = None
+) -> ir.Rendered:
+    """The entry as `adapter` posts it, sealed."""
+    return _sealed(adapter.render, document(entry_id, vars, place=place))
+
+
+def _parts(
+    render: Render,
+    entry_id: str,
+    parts: Sequence[tuple[ir.Block, ...]],
+    vars: Mapping[str, str],
+    place: ir.Place | None,
+) -> list[ir.Rendered]:
+    entry = _entry(entry_id)
+    if not entry.composed:
+        raise InventoryError(f"entry {entry_id} is not composed: post it with render")
+    sealed = []
+    for k, blocks in enumerate(parts, 1):
+        doc_vars = {**vars, "part": f"{k}/{len(parts)}"}
+        sealed.append(
+            _sealed(render, ir.Document(entry_id, place or entry.visibility, blocks, doc_vars))
+        )
+    return sealed
+
+
+def render_parts(
     adapter: Adapter,
     entry_id: str,
+    parts: Sequence[tuple[ir.Block, ...]],
     vars: Mapping[str, str],
     *,
     place: ir.Place | None = None,
-    header: Sequence[ir.Node] = (),
-) -> ir.Rendered:
-    """The entry as `adapter` posts it, after the `header` nodes, sealed."""
-    doc = document(entry_id, vars, place=place, header=header)
-    payload = adapter.render(doc)
-    return ir.Rendered(
-        doc.entry,
-        doc.place,
-        payload.body,
-        payload.text,
-        doc.vars,
-        payload.omitted,
-        tuple(header),
-        _sealed=_SEAL,
-    )
+) -> list[ir.Rendered]:
+    """Each message of a composed entry as `adapter` posts it, sealed, with `vars` and
+    its place in the set as `part`, `k/n`."""
+    return _parts(adapter.render, entry_id, parts, vars, place)
 
 
 async def post_untracked(
@@ -222,16 +271,19 @@ async def post_untracked(
 
 
 def preview(
-    adapter_name: str,
-    entry_id: str,
-    vars: Mapping[str, str] | None = None,
-    *,
-    header: Sequence[ir.Node] = (),
+    adapter_name: str, entry_id: str, vars: Mapping[str, str] | None = None
 ) -> dict[str, Any]:
-    """The payload the named adapter posts for the entry, after the `header` nodes: its
-    example's vars, with `vars` in their place."""
+    """The payload the named adapter posts for the entry: its example's vars, with `vars`
+    in their place. A composed entry's example answer goes the way a live answer does,
+    and shows as `{"parts": [body, ...]}`."""
     example = _entry(entry_id).example
     if unknown := (vars or {}).keys() - example.keys():
         raise InventoryError(f"entry {entry_id} has no var {', '.join(sorted(unknown))}")
-    doc = document(entry_id, {**example, **(vars or {})}, header=header)
-    return dict(adapters.renderer(adapter_name)(doc).body)
+    filled = {**example, **(vars or {})}
+    render = adapters.renderer(adapter_name)
+    if _entry(entry_id).composed:
+        from loom_chat_app.renderer import compose  # it builds on this module
+
+        parts = compose.example_parts(filled, adapters.limits(adapter_name))
+        return {"parts": [dict(r.body) for r in _parts(render, entry_id, parts, {}, None)]}
+    return dict(render(document(entry_id, filled)).body)

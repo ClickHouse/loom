@@ -378,6 +378,21 @@ class UiConfig(_Strict):
     # messages posted since.
     late_reply_after_s: int = Field(default=60, ge=10, le=3600)
     edit_window_s: int = Field(default=EDIT_WINDOW_S, ge=10, le=3600)
+    # Where Loom's documentation reads, such as https://docs.example.com/loom: a help
+    # source links to its page there; empty, a help source shows no link.
+    docs_base_url: str = Field(default="", max_length=2048)
+    # Loom's dashboard, such as https://loom.example.com: a document source with no link
+    # of its own links to its page in the library, and the note of an answer cut to fit
+    # links to its run; empty, neither shows a link.
+    dashboard_url: str = Field(default="", max_length=2048)
+    # A statement the answer ran shows as written, with its document sets as comments;
+    # by default it shows as the sentence of what it counted.
+    show_statements: bool = False
+    # An answer that found nothing names who maintains its sources, read from Loom
+    # acting for the asker.
+    owner_line: bool = True
+    # Each answer ends with how long it took and what it cost.
+    cost_footer: bool = False
 
     @field_validator("help_pointer")
     @classmethod
@@ -387,6 +402,25 @@ class UiConfig(_Strict):
                 "help_pointer_form", "name one place, on one line, with no end mark"
             )
         return pointer
+
+    @field_validator("docs_base_url", "dashboard_url")
+    @classmethod
+    def _web_url(cls, url: str) -> str:
+        parts = _url_parts(url)
+        if url and (
+            parts is None
+            or parts.scheme not in ("http", "https")
+            or not parts.hostname
+            or parts.username is not None
+            or parts.query
+            or parts.fragment
+            or any(c.isspace() for c in url)
+        ):
+            raise PydanticCustomError(
+                "invalid_value",
+                "name an http or https URL with no user name, query, fragment or white space",
+            )
+        return url.rstrip("/")
 
 
 class ReadinessConfig(_Strict):

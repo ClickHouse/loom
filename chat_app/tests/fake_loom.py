@@ -21,7 +21,9 @@ lower-cased, and `history_used` reporting every history message the request sent
 with `echo` replacing fields (`ABSENT` drops one) and `coverage`, when set,
 replacing the fixture's coverage. `/v1/identity.members_in` answers whether every person
 is in `members[group]`, with `members_answer`, when set, sent as the answer instead and
-`members_error` refusing instead.
+`members_error` refusing instead. `/v1/stewardship.get` answers `stewards[target_kind]`,
+or not found, after `stewardship_delay_s`, with `stewardship_error` refusing instead,
+recording each body and its headers in `stewardship_asked`.
 """
 
 from __future__ import annotations
@@ -112,6 +114,11 @@ class FakeLoom:
         self.members_error: tuple[int, dict[str, Any]] | None = None
         self.members_asked: list[dict[str, Any]] = []  # each identity.members_in body
         self.capabilities_asked: list[dict[str, Any]] = []  # each request's body
+        self.stewards: dict[str, dict[str, Any]] = {}  # target kind -> stewardship.get answer
+        self.stewardship_delay_s = 0.0
+        self.stewardship_error: tuple[int, dict[str, Any]] | None = None
+        # The body and the headers of each stewardship.get.
+        self.stewardship_asked: list[tuple[dict[str, Any], dict[str, str]]] = []
         self.health_status = 200
         # question -> an error event sent once the stream started
         self.stream_errors: dict[str, dict[str, Any]] = {}
@@ -230,6 +237,18 @@ class FakeLoom:
         persons = [str(p) for p in body.get("persons") or []]
         return JSONResponse({"all_members": all(p in members for p in persons), "unresolved": 0})
 
+    async def _stewardship(self, request: Request) -> Response:
+        body = await request.json()
+        with self._lock:
+            self.stewardship_asked.append((body, {n: request.headers.get(n, "") for n in _SENT}))
+        if self.stewardship_delay_s:
+            await asyncio.sleep(self.stewardship_delay_s)
+        if self.stewardship_error is not None:
+            status, detail = self.stewardship_error
+            return JSONResponse({"detail": detail}, status)
+        found = self.stewards.get(str(body.get("target_kind")))
+        return JSONResponse(found if found is not None else {"found": False, "reviews": []})
+
     async def _whoami(self, request: Request) -> Response:
         asked = {name: request.headers.get(name, "") for name in _SENT}
         ceiling = request.query_params.get("ceiling_access") == "true"
@@ -336,6 +355,7 @@ class FakeLoom:
                 Route("/v1/whoami", self._whoami, methods=["GET"]),
                 Route("/v1/ops.capabilities", self._capabilities, methods=["POST"]),
                 Route("/v1/identity.members_in", self._members_in, methods=["POST"]),
+                Route("/v1/stewardship.get", self._stewardship, methods=["POST"]),
                 Route("/v1/health/ready", self._health, methods=["GET"]),
             ]
         )

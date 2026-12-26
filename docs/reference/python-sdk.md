@@ -529,6 +529,8 @@ it plots), and `charts_dropped` those it left out, each a `ChartDropped` with `t
 verified `live` citation names the call it verified against: `operation` (also its
 `ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
 `source` and `complete` ([live operations](../architecture/assistant.md#live-operations)).
+A citation of a discussion says so in `discussion` (`chat` or `meeting`) and names its
+`topic`, such as a channel, when its store names one; both are empty otherwise.
 A server that did not apply `namespaces`, `audience` or `live` raises `NotAppliedError`
 once the answer ends, in place of the `AssistantAnswer`. `request_id`
 is sent as `X-Request-Id`, so the answer's ledger row is found by the caller's own id;

@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import ClassVar, Final, Literal, Protocol
 
 from loom_chat_app.renderer import ir
+from loom_chat_app.renderer.split import Limits
 
 # The metadata type every post of the app carries. A chat source in Loom leaves a post so
 # marked out of its copies, so this is the value Loom's chat source reads.
@@ -190,6 +191,8 @@ class Adapter(Protocol):
     # conversation is gone or the app left it.
     SETTLED: ClassVar[frozenset[str]]
     GONE: ClassVar[frozenset[str]]
+    # What one message of the platform takes: the splitter keeps every post within it.
+    limits: Limits
 
     def scopes_used(self) -> frozenset[str]:
         """The platform permissions the adapter's calls and events need."""
@@ -249,8 +252,13 @@ class Adapter(Protocol):
         people the adapter reads."""
 
     def render(self, doc: ir.Document) -> ir.Payload:
-        """The platform payload of a document. Only `inventory.render` calls it, and seals
-        what it returns."""
+        """The platform payload of a document. Only the inventory calls it, and seals what
+        it returns."""
+
+    async def plain_mentions(self, text: str) -> str:
+        """`text` with the platform's mention syntax as plain names: a person as `@` and
+        their name, a broadcast or group as `@` and its handle, a conversation as `#` and
+        its name. The renderer escapes what is left, so no mention survives."""
 
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]

@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import itertools
+import re
 from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -39,20 +40,39 @@ from loom_chat_app.adapters.testing import DIRECT, MemoryPost, member, target_co
 from loom_chat_app.adapters.testing.memory import in_thread, kept_post, since
 from loom_chat_app.config import ChatAppConfig
 from loom_chat_app.renderer import ir
+from loom_chat_app.renderer.split import Limits
 
 NAME = "second"
 TEXT_MAX = 500
 
 
+# Small messages, and no table but as code.
+LIMITS = Limits(
+    blocks_per_message=10,
+    chars_per_block=TEXT_MAX,
+    chars_per_message=TEXT_MAX,
+    table_rows=20,
+    table_cols=10,
+    table_chars_per_message=TEXT_MAX,
+    tables_as_blocks=False,
+)
+
+
 def render(doc: ir.Document) -> ir.Payload:
-    """Every node with text as one paragraph, cut at the platform's limit, and each
+    """The document's plain text as one paragraph, cut at the platform's limit, and each
     button as an action under it."""
-    text = "\n\n".join(n.text for n in doc.nodes if n.text and not isinstance(n, ir.Button))
+    text = ir.plain(doc)
     kept = text[:TEXT_MAX]
     body: dict[str, object] = {"content": kept, "format": "plain"}
-    if actions := {n.action: n.value for n in doc.nodes if isinstance(n, ir.Button)}:
+    buttons = [b for n in doc.nodes if isinstance(n, ir.Actions) for b in n.buttons]
+    if actions := {b.action: b.value for b in buttons}:
         body["actions"] = actions
     return ir.Payload(body, kept, len(text) - len(kept))
+
+
+def plain_mentions(text: str) -> str:
+    """Its mention syntax, `{@user}`, as `@user`."""
+    return re.sub(r"\{@([^{}]+)\}", r"@\1", text)
 
 
 @dataclass
@@ -60,6 +80,7 @@ class SecondPlatform:
     SETTLED: ClassVar[frozenset[str]] = frozenset({"absent"})
     GONE: ClassVar[frozenset[str]] = frozenset({"closed"})
     name: str = NAME
+    limits: Limits = LIMITS
     messages: dict[MessageRef, ThreadMessage] = field(default_factory=dict)
     thread_of: dict[MessageRef, str] = field(default_factory=dict)
     now: Callable[[], datetime] = lambda: datetime.now(UTC)
@@ -129,6 +150,9 @@ class SecondPlatform:
 
     def render(self, doc: ir.Document) -> ir.Payload:
         return render(doc)
+
+    async def plain_mentions(self, text: str) -> str:
+        return plain_mentions(text)
 
     async def post(
         self, target: Target, payload: ir.Rendered, *, metadata: Mapping[str, str]
@@ -215,4 +239,4 @@ def factory(cfg: ChatAppConfig) -> SecondPlatform:
     return SecondPlatform()
 
 
-adapters.register(NAME, factory, render)
+adapters.register(NAME, factory, render, LIMITS)
