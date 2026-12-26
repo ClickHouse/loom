@@ -590,7 +590,8 @@ class EntityRecord:
     version: int
     person_keys: tuple[str, ...] = ()
     # The writer's class (`server.memory.domain.provenance`): `imported` for a
-    # catalogue's records, `external` for an identity stream's.
+    # catalogue's records, `external` for an identity stream's; '' on a suggestion
+    # pool's read, which leaves it unread.
     source_class: str = ""
 
     @property

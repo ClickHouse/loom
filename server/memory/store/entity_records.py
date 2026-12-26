@@ -76,7 +76,8 @@ _RECORD: Final = (
 )
 # What a suggestion pool reads of a record: the planners (`entity_suggest.plan_mention`,
 # `plan_record`) score its names and compare its origin, match keys and person keys, so its
-# name keys, aliases and attributes, the widest columns, stay unread (`_pool_record`).
+# name keys, aliases and attributes, the widest columns, and its source class stay unread
+# (`_pool_record`).
 _POOL_RECORD: Final = (
     "namespace, kind, key, origin, partition, names, match_keys, person_keys, "
     "toString(state) AS state, retired_at, first_seen, last_seen, version"
@@ -336,9 +337,9 @@ def _record(row: dict[str, Any]) -> EntityRecord:
 
 
 def _pool_record(row: dict[str, Any]) -> EntityRecord:
-    """A record as a pool read serves it (`_POOL_RECORD`): no name keys, aliases or
-    attributes."""
-    return _record(row | {"name_keys": (), "aliases": (), "attributes": {}})
+    """A record as a pool read serves it (`_POOL_RECORD`): no name keys, aliases,
+    attributes or source class."""
+    return _record(row | {"name_keys": (), "aliases": (), "attributes": {}, "source_class": ""})
 
 
 def _pool_records(rows: Sequence[dict[str, Any]]) -> list[EntityRecord]:
