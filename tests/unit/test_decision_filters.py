@@ -24,7 +24,7 @@ from server.memory.app import decision_filters as app_filters
 from server.memory.domain.decision_filters import (
     RECORDED,
     DecisionFilter,
-    edge_keys_sql,
+    edge_rows_sql,
     filter_of,
     filter_sql,
     kept_sql,
@@ -99,10 +99,13 @@ def test_a_person_no_one_identifies_keeps_no_row_in_the_same_statement() -> None
 
 
 def test_a_mined_origin_keeps_rows_among_its_live_and_kept_edges() -> None:
+    """The row's key is held in `identity()`, so the edges never go to the primary index:
+    ClickHouse prepares a subquery's set for it at a cost that grows faster than the set."""
     params: dict[str, Any] = {}
     [clause] = filter_sql(DecisionFilter(origin="chat"), LABEL, params, alias="e")
     assert clause.startswith(
-        "(e.namespace, e.agent, e.user_id, e.session_id, e.memory_key) IN (SELECT namespace,"
+        "identity((e.namespace, e.agent, e.user_id, e.session_id, e.memory_key))"
+        " IN (SELECT namespace,"
     )
     assert "FROM loom.decision_sources FINAL" in clause
     assert "state IN ('live', 'kept')" in clause
@@ -114,13 +117,15 @@ def test_a_mined_origin_keeps_rows_among_its_live_and_kept_edges() -> None:
 def test_recorded_keeps_rows_with_no_live_or_kept_edge() -> None:
     params: dict[str, Any] = {}
     [clause] = filter_sql(DecisionFilter(origin=RECORDED), LABEL, params)
-    assert clause.startswith("(namespace, agent, user_id, session_id, memory_key) NOT IN (")
+    assert clause.startswith(
+        "identity((namespace, agent, user_id, session_id, memory_key)) NOT IN ("
+    )
     assert "origin =" not in clause and "df_origin" not in params
 
 
 def test_the_edges_are_the_extractors_rows_of_the_names_read() -> None:
     params: dict[str, Any] = {}
-    sql = edge_keys_sql("", params, names="namespace IN {dfk_n:Array(String)}")
+    sql = edge_rows_sql("", params, names="namespace IN {dfk_n:Array(String)}")
     assert "namespace IN {dfk_n:Array(String)}" in sql
     assert "user_id = '-'" in sql and "session_id = '-'" in sql
     assert params == {}
@@ -396,18 +401,41 @@ async def test_counts_by_origin_are_never_remembered(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("origin", "unchanged"), [("", True), ("chat", False)])
-async def test_a_poll_by_origin_is_never_unchanged(
-    list_calls: dict[str, list[dict[str, Any]]], origin: str, unchanged: bool
+@pytest.mark.parametrize(
+    ("f", "unchanged"),
+    [
+        (DecisionFilter(window=MARCH), True),
+        (DecisionFilter(origin="chat", window=MARCH), False),
+        (DecisionFilter(tag_groups=(ANA,)), False),
+        (DecisionFilter(tag_groups=((),)), False),
+    ],
+)
+async def test_a_poll_by_origin_or_person_is_never_unchanged(
+    list_calls: dict[str, list[dict[str, Any]]], f: DecisionFilter, unchanged: bool
 ) -> None:
-    """An edge changes state with no memory write, so a namespace version a poller holds
-    says nothing about the page an origin filter keeps."""
+    """An edge changes state with no memory write, and a person's keys change with their
+    records, grants and accounts, none in the listed namespace: a namespace version a
+    poller holds says nothing about the page an origin or a person filter keeps."""
     from server.memory.app.query import _handle_memory_list
 
     body = MemoryListInput(org=ORG, namespace=NS, agent="*", known_version="4200")
-    out = await _handle_memory_list(body, DecisionFilter(origin=origin, window=MARCH))
+    out = await _handle_memory_list(body, f)
     assert out.unchanged is unchanged
     assert len(list_calls["list"]) == (0 if unchanged else 1)
+
+
+@pytest.mark.asyncio
+async def test_counts_by_person_are_remembered_per_resolved_keys(
+    list_calls: dict[str, list[dict[str, Any]]],
+) -> None:
+    """The count cache's key holds the keys a person filter resolved to, so a person's new
+    key counts again and the same keys are counted once per namespace version."""
+    from server.memory.app.query import _handle_memory_list
+
+    for groups in ((ANA,), (ANA,), ((*ANA, "decision:owner:kn"),)):
+        f = DecisionFilter(tag_groups=groups)
+        await _handle_memory_list(MemoryListInput(org=ORG, namespace=NS, agent="*"), f)
+    assert len(list_calls["count"]) == 4
 
 
 @pytest.mark.asyncio
@@ -440,7 +468,7 @@ async def test_the_store_statement_carries_the_filter() -> None:
     assert n == 3
     [stmt] = ch.statements("SELECT count() AS n")
     assert "ifNull(valid_at, created_at) >= {df_since:DateTime}" in stmt.sql
-    assert "memory_key) NOT IN (SELECT namespace, agent" in stmt.sql
+    assert "memory_key)) NOT IN (SELECT namespace, agent" in stmt.sql
     assert "namespace IN {dfk_n:Array(String)}" in stmt.sql
     assert "hasAny(tags, {df_tags0:Array(String)})" in stmt.sql
     assert stmt.params["df_since"] == MARCH.since and stmt.params["dfk_n"] == [NS]
@@ -484,7 +512,7 @@ def _query(f: DecisionFilter | None) -> SearchQuery:
 def test_the_fact_leg_applies_the_people_and_origin_with_the_other_filters() -> None:
     f = DecisionFilter(tag_groups=(ANA,), origin="chat", window=MARCH)
     where, params = _build_where(_query(f))
-    assert any(w.startswith("(e.namespace, e.agent,") and " IN (" in w for w in where)
+    assert any(w.startswith("identity((e.namespace, e.agent,") and " IN (" in w for w in where)
     assert "hasAny(e.tags, {df_tags0:Array(String)})" in where
     assert params["dfk_n"] == [NS] and params["df_origin"] == "chat"
     assert "df_since" not in params, "the search's own since and until bound the window"
@@ -514,7 +542,7 @@ def test_the_additive_arms_apply_the_people_and_origin() -> None:
     ):
         params: dict[str, Any] = {}
         where = build(body, params, LABEL)
-        assert any(f"{column}) IN (SELECT namespace" in w for w in where), build.__name__
+        assert any(f"{column})) IN (SELECT namespace" in w for w in where), build.__name__
         assert any(w.startswith("hasAny(") and "tags, {df_tags0:" in w for w in where)
         assert params["df_origin"] == "meeting" and params["df_tags0"] == list(ANA)
 

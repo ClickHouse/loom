@@ -784,8 +784,9 @@ read).
   file count are left out and `degraded` names `identity: decision_source_unverified`.
   A quote from a later source than the one the decision's row cites has that document's facts read next; when that read
   fails or the read's time bound is spent, the link and file count are left out and `degraded` names
-  `decision_trust: quoted_facts_unread`. The review actions are decided from the cited document, so they are still
-  offered.
+  `decision_trust: quoted_facts_unread`. A read that serves the review actions judges the caller's part on that later
+  source's attendee list, as `decision.review` does, so when that read fails it offers no action and names
+  `decision_trust: item_facts_unread`.
 - **`source_gone`**: true when the decision's document was removed while a person kept the decision (pinned,
   attested, edited or restored), which the `decision_cascade` worker records as a `kept` edge
   ([the frozen rule](../architecture/decision-lineage.md#the-frozen-rule)).
@@ -882,7 +883,9 @@ Every read serves the decision's `confirmation`
 - A person who took part confirms a meeting, chat, email or issue decision with read access: Loom matches the verified emails tied
   to their account (an SSO account's email, or one linked through an invitation,
   [Membership and grants](./namespaces-and-sharing.md#membership-and-grants)) against the attendee or Slack emails the
-  item recorded, case ignored, and never by display name. A person whose email is not on the list reads which email
+  item recorded, case ignored, and never by display name. The item is the source that speaks for the decision, whose
+  origin and quote it serves: a later meeting that restated it is judged on that meeting's attendees, and a later
+  document makes it a document decision, which only a writer confirms. A person whose email is not on the list reads which email
   Loom tried, so one signed in under another address knows to link it. Correcting or marking wrong needs write access:
   the participant sends the decision's link to someone who can edit there.
 - The person who marked a decision wrong, or a namespace admin, reopens it by withdrawing the mark.
@@ -944,10 +947,11 @@ listed without its outcome, scenario, `content_sha256` and check flags, and with
 words of its quotes, which usually hold the same words: its quote keeps the speaker, the
 time and the link. Its row refuses each review that names the hash, with reason
 `sensitive`; the decision's read by id, which is audited, serves its text, its hash and
-those reviews. A read that could not decide the actions offers none and names
-`decision_trust: item_facts_unread` or `roles_unread` in `degraded`. A failed read of
-the later document a marked row's quote names leaves the actions offered and names
-`decision_trust: quoted_facts_unread`.
+those reviews. A row is served and judged as the source that speaks for its decision,
+which may be a later one than the meeting or conversation that lists it: its origin, its
+quote and the attendee list a confirm is offered on are that source's. A read that could
+not decide the actions, the read of that source among them, offers none and names
+`decision_trust: item_facts_unread` or `roles_unread` in `degraded`.
 
 In the dashboard the Review queue's **Meetings and chat** tab holds the list, with its
 count ([the Review queue](./dashboard.md#the-review-queue)). **Waiting** and **Marked

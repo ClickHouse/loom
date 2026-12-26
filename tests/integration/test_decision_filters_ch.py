@@ -1,19 +1,23 @@
 """The decision filters on the real schema: `memory.list` and `decision.precedents` keep
-decisions by origin, read from the decisions' live and kept lineage edges, and by when
-they were said; a list a filter narrowed to decisions says so in `applied`; and a
-decision `memory.get`, `memory.search` and `search.query` serve carries the people
-fields its record holds. A decision a later source restated serves that source's quote,
-with its document's title and link.
+decisions by origin, read from the decisions' live and kept lineage edges, by when they
+were said, and by the person who owns or made them, by a verified email or a person
+address, each with its latest quote; a list a filter narrowed to decisions says so in
+`applied`; and a decision `memory.get`, `memory.search` and `search.query` serve carries
+the people fields its record holds. A decision a later source restated serves that
+source's quote, with its document's title and link.
 
 A defect these fail on: an origin read from a tag (a filter that writes a memory version,
 or misses a decision whose edge was retired), a `recorded` filter that keeps a mined
 decision with a live edge, a window over the write time where a said time is stored, a
 narrowing not reported, a filter beside another memory type served, a name taken as a
-person filter, a decision read without its owner, or a latest quote served without the
-document it was said in.
+person filter, a person filter whose keys differ from the people tags a decision's write
+stores, a person no one identifies answered unlike one who owns nothing, a decision read
+without its owner, or a latest quote served without the document it was said in.
 
-Threads, edges and the extractor's rows are written in-process; the reads a client makes
-go to the server. Skips without LOOM_BASE_URL and LOOM_CH_HOST.
+Threads, edges and the extractor's rows are written in-process. The origin, window and
+quote cases send the reads a client makes to the server and skip without LOOM_BASE_URL
+and LOOM_CH_HOST; the person cases serve the operations in this process, with a test
+entity key, and skip without LOOM_CH_HOST.
 """
 
 from __future__ import annotations
@@ -28,7 +32,9 @@ import httpx
 import pytest
 
 from server.memory.domain.lineage import EXTRACTOR_AGENT, Quote
+from tests.integration import _in_process
 from tests.integration import _lineage as lineage
+from tests.integration._entity_person import KIND, open_entity_writes, put, register
 from tests.integration._eventually import eventually
 from tests.integration._resources import unique_org
 
@@ -38,6 +44,13 @@ NS = "filters"
 WRITER = "claude-code"
 # The `applied` entry of a list a decision filter narrowed to decisions, its set values.
 NARROWED = {"field": "memory_type", "served": "decision", "reason": "decision_filters"}
+# The people of the person cases, each with an account that holds their email verified:
+# Ana owns decisions and has a person record in the namespace, which gives her address,
+# Bo owns one and made one of Ana's, and Cy has no decision.
+ANA, BO, CY = "ana@example.com", "bo@example.com", "cy@example.com"
+ANA_ADDRESS = f"entity:{KIND}/ana"
+# The words every decision of the person cases holds, so one search finds them all.
+EXPORT = "ship the export"
 
 
 @pytest.fixture
@@ -353,3 +366,141 @@ async def test_decision_reads_carry_the_people_their_records_hold(
         assert (h["owner"], h["owner_basis"]) == ("Ann Lee", "asserted"), h
         assert (h["decision_maker"], h["decision_maker_basis"]) == (WRITER, "self"), h
         assert h["origin"] == "recorded" and "due" not in h, h
+
+
+@pytest.fixture
+async def people(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, mint_test_token: Callable[..., str]
+) -> AsyncIterator[tuple[str, Call]]:
+    """A fresh org served in this process (`_in_process.served`), with a test entity key
+    and every replica current: accounts that hold ANA's, BO's and CY's emails verified,
+    ANA's person record in the namespace, and a call of an op as a writer of it."""
+    from server.core.ch import get_client
+    from server.memory.app import entity_read
+    from tests.integration.test_person_aliases import _account
+
+    async def opened(*_: Any) -> bool:
+        return True
+
+    open_entity_writes(monkeypatch)
+    monkeypatch.setattr(entity_read, "fleet_at_cached", opened)
+    org = unique_org("decision-people-filters")
+    register(ch_client, org, NS)
+    token = mint_test_token(org=org, namespaces=[NS], roles=["writer"])
+    async with _in_process.served(monkeypatch) as client:
+        for handle, email in (("ana", ANA), ("bo", BO), ("cy", CY)):
+            await _account(get_client(), org, handle, email)
+        await put(org, NS, "catalog:hr/list", "ana", email=[ANA])
+
+        async def call(op: str, body: dict[str, Any]) -> httpx.Response:
+            return await client.post(
+                f"/v1/{op}",
+                json={"org": org, "namespace": NS, **body},
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=120,
+            )
+
+        yield org, call
+
+
+async def _recorded(call: Call, scenario: str, outcome: str, **people: str) -> str:
+    """The key of a decision WRITER recorded with the people fields `people`."""
+    body = {"agent": WRITER, "category": "release", "reasoning": "One person signs off."}
+    out = await _ok(
+        call, "decision.record", {**body, "scenario": scenario, "outcome": outcome, **people}
+    )
+    return str(out["memory_key"])
+
+
+async def _mined(org: str, owner: str) -> str:
+    """The key of a decision the extractor holds from a new chat thread, its owner
+    `owner` as the extractor's write states it, with its live chat edge."""
+    from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+    from server.memory.api.models_decision import DecisionRecordInput
+    from server.memory.app.decision import handle_decision_record
+    from server.memory.domain.provenance import pipeline_actor
+
+    uri = await lineage.add_thread(org, NS)
+    section = "Export: We ship the export on Friday."
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        out = await handle_decision_record(
+            DecisionRecordInput(
+                org=org,
+                namespace=NS,
+                agent=EXTRACTOR_AGENT,
+                category="release",
+                scenario=f"export ship date in {uri.rsplit('/', 1)[-1]}",
+                reasoning=lineage.MEETING_OUTCOME,
+                outcome=lineage.MEETING_OUTCOME,
+                confidence=0.5,
+                source_class="derived",
+                source_resource_id=f"knowledge:{NS}/{uri}#{section}",
+                owner=owner,
+            )
+        )
+    slack = {"source_kind": "slack", "source_item_type": "slack_thread"}
+    await lineage.record_mined(
+        org, NS, out.memory_key, NS, uri, section, lineage.MEETING_OUTCOME, slack
+    )
+    return str(out.memory_key)
+
+
+async def _precedents(call: Call, **filters: str) -> dict[str, dict[str, Any]]:
+    """memory_key -> each precedent `decision.precedents` serves for EXPORT under
+    `filters`."""
+    out = await _ok(call, "decision.precedents", {"query": EXPORT, "top_k": 10, **filters})
+    return {p["memory_key"]: p for p in out["precedents"]}
+
+
+async def test_a_person_filter_keeps_the_decisions_of_that_person_with_their_latest_quote(
+    people: tuple[str, Call],
+) -> None:
+    """Fails when a filter by a verified email or by a person address resolves to other
+    keys than the people tags a decision's write stores, for an owner or a decision maker;
+    when `decision.precedents` or `memory.list` keeps a decision of another person; or
+    when a precedent a later thread restated is served without that thread's quote."""
+    org, call = people
+    mined = await _mined(org, ANA)
+    _, quote = await _restate(org, mined)
+    flagged = await _recorded(
+        call, "export flag owner", f"{EXPORT} behind a flag", owner=ANA_ADDRESS, decision_maker=BO
+    )
+    archive = await _recorded(call, "export archive owner", f"{EXPORT} archive monthly", owner=BO)
+    found = await eventually(
+        lambda: _precedents(call), max_wait=60, description="every decision a precedent"
+    )
+    assert {mined, flagged, archive} <= set(found), found
+    for person in (ANA, ANA_ADDRESS):
+        by_owner = await _precedents(call, owner=person)
+        assert set(by_owner) == {mined, flagged}, (person, by_owner)
+        served = by_owner[mined]["quote"]
+        assert (served["text"], served["permalink"]) == (quote.text, quote.permalink), served
+        listed, out = await _listed(call, owner=person)
+        assert listed == {mined, flagged} and out["total"] == 2, (person, out)
+    assert set(await _precedents(call, decision_maker=BO)) == {flagged}
+    assert (await _listed(call, owner=BO))[0] == {archive}
+    assert (await _listed(call, owner=ANA, decision_maker=BO))[0] == {flagged}
+
+
+async def test_a_person_with_no_decision_answers_as_one_no_one_identifies(
+    people: tuple[str, Call],
+) -> None:
+    """Fails when a person whose account holds the email answers a page of decisions,
+    or its envelope, unlike a person no account or record identifies, or when a name
+    sent to `decision.precedents` is served rather than refused naming both forms."""
+    _, call = people
+    await _recorded(call, "export flag owner", f"{EXPORT} behind a flag", owner=ANA)
+    await eventually(lambda: _precedents(call), max_wait=60, description="a precedent")
+    page = ("entries", "total", "applied", "hidden", "truncated", "next_cursor")
+    answers = []
+    for person in (CY, "nobody@example.com", "entity:employee/nobody"):
+        _, out = await _listed(call, owner=person)
+        precedents = await _ok(call, "decision.precedents", {"query": EXPORT, "owner": person})
+        answers.append(({k: out.get(k) for k in page}, precedents["precedents"]))
+    assert answers[0][0]["total"] == 0 and answers[0][1] == [], answers[0]
+    assert answers[1:] == [answers[0]] * 2, answers
+    named = await call("decision.precedents", {"query": EXPORT, "owner": "Ann Lee"})
+    assert named.status_code == 422, named.text
+    detail = named.json()["detail"]
+    assert (detail["reason"], detail["field"]) == ("person_filter_format", "owner"), detail
+    assert "entity:<kind>/<key>" in detail["message"] and "email" in detail["message"], detail

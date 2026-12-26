@@ -455,24 +455,89 @@ async def test_another_namespaces_meeting_decides_only_whether_she_took_part(rea
     assert t.quote is not None and (t.quote.link, t.quote.permalink) == ("", "")
 
 
-@pytest.mark.asyncio
-async def test_her_part_is_judged_on_the_cited_meeting_not_a_later_source(reads, ana):
-    """A later meeting that restated the decision speaks for it, and its attendee list
-    leaves her out: she took part in the cited one, as decision.review decides it."""
+def _restated(reads, row: dict[str, Any], origin: str, *emails: str) -> None:
+    """A later source of `origin` in the row's namespace restated the decision, and its
+    attendee list holds `emails`: it speaks for the decision."""
     from dataclasses import replace
 
     from tests.unit.test_decision_trust import LATER, QUOTE, _edge, _facts, _key
 
-    reads.readable = False  # no writer grant on the namespace
-    row = _meeting(reads, "ana@acme.com")
     first = replace(reads.edges[_key(row)][0], said_at=QUOTE.said_at, stance="states")
-    later = _edge(row, uri="zoom://n", quotes=(LATER,))
+    later = _edge(row, origin=origin, uri="zoom://n", quotes=(LATER,))
     reads.edges[_key(row)] = [first, replace(later, said_at=LATER.said_at, stance="restates")]
-    reads.facts[("team", "zoom://n")] = replace(_facts("zoom://n"), title="Weekly review")
+    facts = replace(_facts("zoom://n"), title="Weekly review", participant_emails=frozenset(emails))
+    reads.facts[("team", "zoom://n")] = facts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("attended", "actions"), [("ana@acme.com", ["confirm"]), ("ben@acme.com", [])]
+)
+async def test_her_part_is_judged_on_the_later_meeting_that_speaks(reads, ana, attended, actions):
+    """A later meeting that restated the decision speaks for it: its origin, its quote and
+    its attendee list judge her part, as decision.review and the review queue judge it,
+    whether or not she attended the cited one."""
+    from tests.unit.test_decision_trust import LATER
+
+    reads.readable = False  # no writer grant on the namespace
+    row = _meeting(reads, "ben@acme.com")
+    _restated(reads, row, "meeting", attended)
     t = await _one(row, with_actions=True)
     assert t.quote is not None and t.quote.turn_id == LATER.turn_id
-    assert t.source_title == "Weekly review"
+    assert (t.origin, t.source_title) == ("meeting", "Weekly review")
+    assert (t.review_actions, t.caller_participant) == (actions, bool(actions))
+
+
+@pytest.mark.asyncio
+async def test_a_meeting_decision_a_later_document_restated_is_a_document_decision(reads, ana):
+    """Restated later in a document, a meeting decision reads as the document that speaks
+    for it: only a writer confirms it, though she attended the meeting."""
+    reads.readable = False
+    row = _meeting(reads, "ana@acme.com")
+    _restated(reads, row, "document")
+    t = await _one(row, with_actions=True)
+    assert t.origin == "document"
+    assert t.review_actions == [] and t.review_refusals["confirm"] == "writer_required"
+
+
+@pytest.mark.asyncio
+async def test_a_document_decision_a_later_meeting_restated_is_judged_on_its_attendees(reads, ana):
+    """Restated later in a meeting she attended, a decision cited from a document with no
+    attendee list is offered to her, on the meeting's attendees."""
+    from dataclasses import replace
+
+    from tests.unit.test_decision_trust import _key
+
+    reads.readable = False
+    row = _meeting(reads)
+    reads.edges[_key(row)] = [replace(reads.edges[_key(row)][0], origin="document")]
+    _restated(reads, row, "meeting", "ana@acme.com")
+    t = await _one(row, with_actions=True)
+    assert t.origin == "meeting"
     assert (t.review_actions, t.caller_participant) == (["confirm"], True)
+
+
+@pytest.mark.asyncio
+async def test_an_unread_speaking_document_offers_nothing_and_says_so(reads, ana, monkeypatch):
+    """The actions judge her part on the document the speaking edge quotes: when its read
+    fails they cannot be decided, so none is offered and `item_facts_unread` says so."""
+    from server.knowledge.app import discussion_reads
+
+    reads.readable = False
+    row = _meeting(reads, "ana@acme.com")
+    _restated(reads, row, "meeting", "ana@acme.com")
+    scripted = discussion_reads.item_facts
+
+    async def item_facts(org, ns, uris):
+        if "zoom://n" in uris:
+            raise RuntimeError("facts unreachable")
+        return await scripted(org, ns, uris)
+
+    monkeypatch.setattr(discussion_reads, "item_facts", item_facts)
+    with degradations.scoped() as noted:
+        t = await _one(row, with_actions=True)
+    assert (t.review_actions, t.review_refusals, t.caller_participant) == ([], {}, False)
+    assert any("decision_trust: item_facts_unread" in n for n in noted), noted
 
 
 @pytest.mark.asyncio

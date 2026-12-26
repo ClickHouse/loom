@@ -41,5 +41,3 @@ class DecisionFilterFields(BaseModel):
 
 # The fields of `DecisionFilterFields`, each a decision filter.
 DECISION_FILTER_FIELDS: Final = tuple(DecisionFilterFields.model_fields)
-# The filters that name a person, each with the people field it matches.
-PERSON_FILTER_FIELDS: Final = ("owner", "decision_maker")

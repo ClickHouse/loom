@@ -711,6 +711,32 @@ async def test_a_marked_row_shows_the_document_its_speaking_edge_quotes(queue: _
     assert queue.calls.count(f"facts {NS}") == 2, "the cited meeting, then the quoted one"
 
 
+@pytest.mark.parametrize(
+    ("origin", "attended", "actions"),
+    [("meeting", True, ["confirm"]), ("meeting", False, []), ("document", True, [])],
+)
+async def test_a_waiting_row_is_served_and_judged_as_the_edge_that_speaks(
+    queue: _Queue, origin: str, attended: bool, actions: list[str]
+) -> None:
+    """The page lists a meeting decision Ana attended by that meeting, and a later source
+    restated it and speaks for it: the row serves that source's origin and quote, read
+    after the page's meeting, and offers her a confirm only when she attended it, as
+    decision.review judges it: never on a document, which only a writer confirms."""
+    row = queue.add(1, caller_item=True)
+    later = _edge(row, origin=origin, source_uri="zoom://later", quotes=(_quote(turn_id=7),))
+    queue.edges[_key(row)].append(
+        replace(later, said_at=NOW - timedelta(hours=2), stance="restates")
+    )
+    queue.facts[(NS, "zoom://later")] = _facts("zoom://later", *([ANA] if attended else []))
+    (served,) = (await _list()).rows
+    assert served.origin == origin
+    assert served.quote is not None and served.quote.turn_id == 7
+    assert (served.review_actions, served.caller_participant) == (actions, bool(actions))
+    if origin == "document":
+        assert served.review_refusals["confirm"] == "writer_required"
+    assert queue.calls.count(f"facts {NS}") == 2, "the page's meeting, then the quoted one"
+
+
 @pytest.mark.parametrize("read", ["records", "heads"])
 async def test_a_failed_records_or_heads_read_fails_the_request(queue: _Queue, read: str) -> None:
     queue.add(1)

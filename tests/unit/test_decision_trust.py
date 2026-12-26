@@ -1047,7 +1047,8 @@ async def test_with_no_time_left_the_quoted_document_is_not_read(reads):
     docs = decision_trust.CitedDocs(set(), {}, set())
     with degradations.scoped() as noted:
         got = await decision_trust.speaking_documents(ORG, [later], {}, docs, {NS}, timeout_s=0.0)
-    assert got is docs and reads.facts_calls == [] and reads.scope_calls == []
+    assert got == decision_trust.CitedDocs(set(), {}, {OTHER}), "its namespace reads unread"
+    assert reads.facts_calls == [] and reads.scope_calls == []
     assert any("decision_trust: quoted_facts_unread" in n for n in noted), noted
 
 
