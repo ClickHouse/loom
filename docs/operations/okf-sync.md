@@ -16,6 +16,11 @@ LOOM_API_KEY="$PUBLIC_WRITER" loom import /tmp/bundle --server-url "$PUBLIC_URL"
   --namespace shared-lessons --agent okf-sync --prune
 ```
 
+A public Loom that has or had [mirrored sources](../architecture/document-sources.md)
+refuses each `memory.set` of a job with 409 `SESSION_PROTECTION_REQUIRED`, since a job has
+no terminal. Set `LOOM_SESSION_PROTECTION=v1` in the job's environment there: the import
+sends the bundle and nothing else.
+
 ## What a run writes
 
 - **Nothing, when nothing changed.** The import reads the live rows and pending proposals

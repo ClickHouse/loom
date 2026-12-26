@@ -221,8 +221,8 @@ class _Client:
         a `loom login` session's token is answered by one refresh and one resend, and a
         call the server's request pool refused before it ran (`shed_wait_s`) by one
         resend after the wait it names: `memory.import_evidence` is a batch op, which
-        the pool refuses before it is full. The first refusal for a missing session
-        protection says how a call declares it."""
+        the pool refuses before it is full. The client's first refusal for a missing
+        session protection says how a call declares it."""
         import httpx
 
         try:
@@ -243,10 +243,11 @@ class _Client:
             line = f"{op} → {error_line(r.status_code, r.reason_phrase, r.content)}"
             if r.status_code == 401 and self._signed_out:
                 line += f"; {self._signed_out}"
-            if not self._hinted and (hint := undeclared_hint(r.content)):
+            refused = _OpRefused(line, r.content)
+            if not self._hinted and (hint := undeclared_hint(refused.code)):
                 self._hinted = True
-                line += f"; {hint}"
-            raise _OpRefused(line, r.content)
+                refused = _OpRefused(f"{line}; {hint}", r.content)
+            raise refused
         try:
             data = r.json()
         except ValueError as e:

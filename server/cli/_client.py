@@ -134,7 +134,7 @@ def agent_mode(env: Mapping[str, str] | None = None) -> bool:
 
 
 # What a call that declared no session protection says after an answer of `denied` or
-# `unavailable`.
+# `unavailable`, or a refusal with `SESSION_PROTECTION_REQUIRED`.
 UNDECLARED_HINT = (
     "This call declared no session protection (its output is not a terminal, it runs as a "
     "workload agent, or LOOM_SESSION_PROTECTION holds another value). A host that enforces "
@@ -573,14 +573,18 @@ def error_line(status: int, reason: str, raw: bytes) -> str:
     return detail_line(status, reason, detail)
 
 
-def undeclared_hint(raw: bytes) -> str:
-    """`UNDECLARED_HINT` for the refusal `raw` of a call that declared no session
-    protection and needed it; '' for any other body, and for a call that declared."""
+def refusal_code(raw: bytes) -> str:
+    """The `code` of Loom's error envelope; '' for any other body."""
     try:
         detail = json.loads(raw or b"{}").get("detail")
     except (ValueError, AttributeError):
         return ""
-    code = detail.get("code") if isinstance(detail, dict) else None
+    return str(detail.get("code") or "") if isinstance(detail, dict) else ""
+
+
+def undeclared_hint(code: str) -> str:
+    """`UNDECLARED_HINT` for a refusal with `code` of a call that declared no session
+    protection and needed it; '' for any other code, and for a call that declared."""
     return UNDECLARED_HINT if code == "SESSION_PROTECTION_REQUIRED" and not declares() else ""
 
 
@@ -1128,9 +1132,9 @@ def count_notes(answer: object) -> None:
 
 def json_headers(token: str) -> dict[str, str]:
     """The headers of a client command's JSON request: the token's, and the session
-    protection when the call declares it. A command with an HTTP client of its own starts
-    from these. One that posts stored conversations (`ingest-transcript`, `import-recall`)
-    does not: it cannot promise where their text goes."""
+    protection when the call declares it. A command with an HTTP client of its own that may
+    declare starts from these; the ones that send no declaration are listed in
+    docs/architecture/document-sources.md."""
     h = {"Content-Type": "application/json"}
     if token:
         h["Authorization"] = f"Bearer {token}"

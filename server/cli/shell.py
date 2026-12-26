@@ -20,6 +20,7 @@ from server.cli._client import (
     jwt_claims,
     not_signed_in,
     print_notes,
+    refusal_code,
     refused_for_agent,
     renewed,
     run_notes,
@@ -88,7 +89,7 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
                 print(f"  ✗ memory.search returned {line}", file=sys.stderr)
                 if r.status_code == 401 and not token:
                     print(not_signed_in(args), file=sys.stderr)
-                if hint := undeclared_hint(r.content):
+                if hint := undeclared_hint(refusal_code(r.content)):
                     print(hint, file=sys.stderr)
                 return 1
             try:

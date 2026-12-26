@@ -4,6 +4,7 @@ what an undeclared or a marked answer prints, and `loom knowledge source live`."
 from __future__ import annotations
 
 import argparse
+import asyncio
 import io
 import json
 import sys
@@ -13,7 +14,7 @@ from typing import Any
 import httpx
 import pytest
 
-from server.cli import _client, okf, shell
+from server.cli import _client, import_recall, okf, shell
 from server.cli import knowledge_source as cli
 from tests.unit.cli_declaration_cases import AGENT, CASES, HINT
 from tests.unit.transcript_fakes import Server as TranscriptServer
@@ -220,6 +221,10 @@ async def test_import_export_and_memory_search_declare_as_the_shared_client_does
         await client.post("memory.set", {})
     assert [r.headers.get("X-Loom-Session-Protection") for r in requests] == [want]
     assert requests[0].headers["Authorization"] == "Bearer t"
+    # The command starts a loop of its own.
+    answer = httpx.Response(200, json={"results": []})
+    code, searched = await asyncio.to_thread(_memory_search, monkeypatch, answer)
+    assert (code, [h.get("X-Loom-Session-Protection") for h in searched]) == (0, [want])
 
 
 @pytest.mark.parametrize("declared", [True, False])
@@ -248,6 +253,30 @@ async def test_an_import_says_once_how_a_call_declares(monkeypatch: pytest.Monke
                 await client.post("memory.set", {})
             lines.append(str(refused.value))
     assert lines[0].endswith(f"; {HINT}") and HINT not in "".join(lines[1:])
+
+
+async def test_recall_import_never_declares(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Fails when `import-recall` sends the header: the transcripts it posts can be of a
+    session that was flagged."""
+    clean_client_env(monkeypatch, tmp_path)
+    _streams(monkeypatch, out=True, env={"LOOM_SESSION_PROTECTION": "v1"})
+    sent: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        sent.append(req)
+        return httpx.Response(200, json={})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw)
+    )
+    args = argparse.Namespace(base_url="http://x", token="t")
+    write, close = await import_recall._recall_make_writer(args)
+    await write("conversation.append", {})
+    await close()
+    assert [r.headers.get("X-Loom-Session-Protection") for r in sent] == [None]
 
 
 @pytest.mark.parametrize("kind", ["json", "jsonl", "undo"])
