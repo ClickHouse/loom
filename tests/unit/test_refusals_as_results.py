@@ -18,7 +18,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.read_envelope import NextCall
-from server.transport import mcp_call, mcp_outcome
+from server.transport import mcp_call, mcp_op, mcp_outcome
 from server.transport.mcp_refusals import classify_tool_errors, refusal_body, refusal_text
 from server.transport.next_render import Listing
 
@@ -85,14 +85,17 @@ def test_the_text_line_carries_the_next_step() -> None:
 
 
 def _fail(
-    monkeypatch: pytest.MonkeyPatch, e: BaseException, listing: Listing | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    e: BaseException,
+    listing: Listing | None = None,
+    op_name: str = "memory.delete",
 ) -> tuple[dict[str, Any], list[dict]]:
     events: list[dict] = []
     monkeypatch.setattr(mcp_call, "_emit_mcp_event", lambda *a, **k: events.append(k))
     monkeypatch.setattr(mcp_outcome, "_emit_mcp_event", lambda *a, **k: events.append(k))
 
     class _Op:
-        name = "memory.delete"
+        name = op_name
         idempotent = True
         read_only = False
 
@@ -145,6 +148,50 @@ def test_a_refusal_names_its_next_call_as_the_connection_calls_it(
     assert res["isError"] is True and res["structuredContent"].get("next") == rendered
     said = ' Next: call loom_query with {"calls": [{"op": "a/b/c"}]}'
     assert res["content"][0]["text"].endswith(said) is (rendered is not None)
+
+
+def test_a_handlers_person_field_refusal_says_what_to_do_instead_as_the_gate_does(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a handler's re-check of a field only a person may give leaves the caller
+    without the way forward the transport's own check of that field names."""
+    name = "knowledge.source.worker_assign"
+    e = AuthInsufficientError("bound elsewhere", code="OP_NOT_ON_MCP", fields=["profile_digest"])
+    out, events = _fail(monkeypatch, e, op_name=name)
+    shown = out["result"]["structuredContent"]
+    instead = mcp_op.person_field_refusal(name, ("profile_digest",))["instead"]
+    assert (shown["code"], shown["fields"], shown["instead"]) == (
+        "OP_NOT_ON_MCP",
+        ["profile_digest"],
+        instead,
+    )
+    assert out["result"]["content"][0]["text"] == f"OP_NOT_ON_MCP: bound elsewhere Next: {instead}"
+    assert events[0]["error_code"] == "OP_NOT_ON_MCP"
+
+
+def test_a_handlers_person_field_refusal_keeps_the_way_forward_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the transport replaces the `instead` a handler's refusal names itself."""
+    e = AuthInsufficientError(
+        "bound elsewhere", code="OP_NOT_ON_MCP", fields=["profile_digest"], instead="Ask again."
+    )
+    out, _ = _fail(monkeypatch, e, op_name="knowledge.source.worker_assign")
+    assert out["result"]["structuredContent"]["instead"] == "Ask again."
+
+
+def test_a_handlers_refusal_of_a_field_with_no_way_forward_stays_its_own(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a handler's OP_NOT_ON_MCP refusal of a field no person-field text names
+    is lost to an error raised while the failure path looks the text up."""
+    e = AuthInsufficientError("not here", code="OP_NOT_ON_MCP", fields=["unnamed_field"])
+    out, events = _fail(monkeypatch, e)
+    shown = out["result"]["structuredContent"]
+    assert (shown["code"], shown["fields"]) == ("OP_NOT_ON_MCP", ["unnamed_field"])
+    assert "instead" not in shown
+    assert out["result"]["content"][0]["text"] == "OP_NOT_ON_MCP: not here"
+    assert events[0]["error_code"] == "OP_NOT_ON_MCP"
 
 
 def test_a_bug_stays_a_json_rpc_error_recorded_as_internal(monkeypatch: pytest.MonkeyPatch) -> None:
