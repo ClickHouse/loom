@@ -3,7 +3,7 @@
 A listing's tool schema holds the op's input fields minus a hidden list. Every name on the
 list comes from a declaration: the identity the server fills, a field's `MCP_HIDDEN` mark,
 the dashboard-only fields, the assistant toolset's argument tables, the `context` fixed
-sets, the cuts of the tiers that list fewer options (`mcp_tools.UNLISTED_FIELDS`), and
+sets, the cuts of the tiers that list fewer options (`mcp_tools._UNLISTED_FIELDS`), and
 the list below of what the hand-written `loom_search` schema leaves out.
 `tests/unit/test_mcp_stable_parity.py` holds every listing that carries an op with a
 contract to its fields minus `hidden_fields`, so a field added to the op and missing from
@@ -35,7 +35,7 @@ from server.operations.toolsets import (
 from server.transport.mcp_config import _LOOM_SEARCH_TOOL_NAME
 from server.transport.mcp_context import CONTEXT_FIXED_SETS
 from server.transport.mcp_schemas import _HIDDEN_IDENTITY_PROPS, _HIDDEN_OP_PROPS
-from server.transport.mcp_tools import listed_tool_names, unlisted
+from server.transport.mcp_tools import _unlisted, listed_tool_names
 
 # Per hand-written tool, the input fields its schema leaves out on every listing. A
 # declaration, never applied to the schema: a name the schema lists and this list holds
@@ -117,7 +117,7 @@ def hidden_fields(op: Operation, toolset: str) -> frozenset[str]:
         # The hand-written schema; on a `context` union, the fixed set plus the other
         # parts' schema.
         parent = any(part != CONTEXT_TOOLSET for part in parts)
-        left_out = (SYNTHETIC_HIDDEN[tool] | unlisted(tool, toolset)) if parent else fields
+        left_out = (SYNTHETIC_HIDDEN[tool] | _unlisted(tool, toolset)) if parent else fields
         hidden |= (left_out - set(CONTEXT_FIXED_SETS[tool])) if context else left_out
         return fields & hidden
     if context and op.name in _MCP_CONTEXT_OPS:
@@ -125,7 +125,7 @@ def hidden_fields(op: Operation, toolset: str) -> frozenset[str]:
     else:
         hidden.update(name for name, info in wire.items() if _marked(info))
         hidden.update(_HIDDEN_OP_PROPS.get(op.name, ()))
-    hidden |= unlisted(op.name, toolset)
+    hidden |= _unlisted(op.name, toolset)
     if is_assistant(toolset):
         hidden.update(ASSISTANT_FORCED_ARGS.get(op.name, {}))
         hidden |= ASSISTANT_DROPPED_ARGS

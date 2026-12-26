@@ -205,14 +205,14 @@ def _synthetic_tool_descriptors(
                 d["description"] = _CODING_TOOL_DESCRIPTIONS[d["name"]]
             elif d["name"] == _LOOM_SEARCH_TOOL_NAME:
                 d["description"] = coding_search_description(d["description"])
-    cut = unlisted(_LOOM_SEARCH_TOOL_NAME, toolset)
+    unlisted = _unlisted(_LOOM_SEARCH_TOOL_NAME, toolset)
     for d in out:
-        if d["name"] == _LOOM_SEARCH_TOOL_NAME and cut:
+        if d["name"] == _LOOM_SEARCH_TOOL_NAME and unlisted:
             props = d["inputSchema"]["properties"]
-            d["inputSchema"]["properties"] = {k: v for k, v in props.items() if k not in cut}
-            if "tags_every" in cut:
+            d["inputSchema"]["properties"] = {k: v for k, v in props.items() if k not in unlisted}
+            if "tags_every" in unlisted:
                 d["description"] = every_tag_to_document_search(d["description"])
-            if "facet_counts" in cut:
+            if "facet_counts" in unlisted:
                 d["description"] = without_facet_counts(d["description"])
         if d["name"] == _LOOM_SEARCH_TOOL_NAME and context:
             # `context` lists its fixed set; a union, that set plus the other part's fields.
@@ -360,7 +360,7 @@ _UNLISTED_BY_BOTH_TIERS = frozenset(
         "live_deadline_ms",
     }
 )
-UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
+_UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
     "coding": {
         _LOOM_SEARCH_TOOL_NAME: _UNLISTED_BY_BOTH_TIERS | {"since", "until"},
         "memory.set": frozenset({"labels"}),
@@ -371,9 +371,9 @@ UNLISTED_FIELDS: dict[str, dict[str, frozenset[str]]] = {
 }
 
 
-def unlisted(name: str, toolset: str) -> frozenset[str]:
+def _unlisted(name: str, toolset: str) -> frozenset[str]:
     """The fields of tool or op `name` a listing on `toolset` leaves out."""
-    tiers = (UNLISTED_FIELDS.get(part, {}) for part in toolset_parts(toolset))
+    tiers = (_UNLISTED_FIELDS.get(part, {}) for part in toolset_parts(toolset))
     return frozenset().union(*(tier.get(name, ()) for tier in tiers))
 
 
@@ -1123,7 +1123,7 @@ async def _tools_descriptor(
             # descriptions say to pass them: a compact profile keeps one sentence of each
             # and drops the tool description's ARGS line.
             input_schema = _with_identity(input_schema, op, _NEXT_IDENTITY_ARGS)
-        input_schema = _without(input_schema, unlisted(op.name, toolset))
+        input_schema = _without(input_schema, _unlisted(op.name, toolset))
         if compact_shapes(profile) and op.name in _REPO_GROUP_TOOLS:
             input_schema = _without(input_schema, {"repo_group"})
         if compact_shapes(profile) and toolset == "coding" and op.name == "code.grep":

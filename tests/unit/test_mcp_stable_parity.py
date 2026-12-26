@@ -96,7 +96,7 @@ def test_declared_hidden_names_are_fields() -> None:
     synthetic = {OPERATIONS_BY_NAME[name].mcp_tool_name: name for name in SYNTHETIC_TOOL_OPS}
     declared = [
         *SYNTHETIC_HIDDEN.items(),
-        *(e for tier in mcp_tools.UNLISTED_FIELDS.values() for e in tier.items()),
+        *(e for tier in mcp_tools._UNLISTED_FIELDS.values() for e in tier.items()),
     ]
     for name, names in declared:
         op = OPERATIONS_BY_NAME[synthetic.get(name, name)]

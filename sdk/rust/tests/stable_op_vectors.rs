@@ -16,6 +16,9 @@ const FILE: &str = concat!(
 
 /// The ops this test has types for; a vector of any other op fails.
 const OPS: &[&str] = &[
+    "delegation.consent_link",
+    "delegation.list",
+    "identity.members_in",
     "insights.catalog",
     "insights.query",
     "knowledge.bulk_add",
@@ -39,6 +42,18 @@ fn check(op: &str, request: &Value, response: &Value, what: &str) {
     use clickhouse_loom as loom;
     let answer = format!("{op} answer");
     match op {
+        "delegation.consent_link" => {
+            round_trip::<loom::DelegationConsentLinkInput>(request, what);
+            round_trip::<loom::DelegationConsentLinkOutput>(response, &answer);
+        }
+        "delegation.list" => {
+            round_trip::<loom::DelegationListInput>(request, what);
+            round_trip::<loom::DelegationListOutput>(response, &answer);
+        }
+        "identity.members_in" => {
+            round_trip::<loom::IdentityMembersInInput>(request, what);
+            round_trip::<loom::IdentityMembersInOutput>(response, &answer);
+        }
         "insights.catalog" => {
             round_trip::<loom::InsightsCatalogInput>(request, what);
             round_trip::<loom::InsightsCatalogOutput>(response, &answer);
