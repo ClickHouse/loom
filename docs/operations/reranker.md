@@ -88,13 +88,13 @@ Two live settings add an endpoint with no restart: the URL map with one entry, t
 options, with `timeout_s` from the Timeout s of your model's row:
 
 ```bash
-loom settings set rerank_endpoints_json '{"cpu-small": "http://reranker:8080/rerank"}'
+loom settings set rerank_endpoints_json '{"cpu-small": "https://reranker:8443/rerank"}'
 loom settings set rerank_endpoint_options_json '{"cpu-small": {"shape": "common"}}'
 ```
 
 The URL carries no credential, query or fragment, which Loom refuses. An endpoint that
 checks a token gets it from `LOOM_RERANK_ENDPOINT_TOKENS_JSON`, keyed by the endpoint's
-URL (`{"http://reranker:8080/rerank": "<token>"}`), set in the environment with a restart
+URL (`{"https://reranker:8443/rerank": "<token>"}`), set in the environment with a restart
 and sent as a bearer token. A plain-HTTP endpoint off loopback, or one without a token,
 receives a restricted namespace's hits only once `LOOM_MODEL_ENDPOINT_INSECURE_ALLOWED`
 lists its host with a reason; otherwise the call is refused before it is sent and the

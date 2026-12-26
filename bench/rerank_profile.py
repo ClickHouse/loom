@@ -305,10 +305,11 @@ def _heads(raw: str) -> list[int]:
 
 
 def _endpoint(url_env: str, token_env: str, *, insecure: bool) -> tuple[str, dict[str, str]]:
-    """The endpoint's URL and the header its token rides in; SystemExit naming the
-    variable, never the URL, when the URL is unset, one `rerank_url_fault` refuses, or,
-    unless `insecure`, one a search refuses a restricted namespace's hits for: plain HTTP
-    or no token, off loopback. The run cannot tell whether its namespace is restricted."""
+    """The endpoint's URL and the header its token rides in. SystemExit, naming the
+    variable and never the URL, when the URL is unset or `rerank_url_fault` refuses it,
+    or, unless `insecure`, when it is off loopback and plain HTTP or has no token: a
+    search refuses such an endpoint a restricted namespace's hits, and the run cannot
+    tell whether its namespace is restricted."""
     url = os.environ.get(url_env, "")
     if not url:
         raise SystemExit(f"set {url_env} to the endpoint URL")

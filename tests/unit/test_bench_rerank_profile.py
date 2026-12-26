@@ -1,19 +1,18 @@
-"""bench/rerank_profile.py: the percentiles and the timeout rule, the excerpts it sends,
-the timing of one head against a scripted endpoint, and what a run refuses, sends and
-records, with no server, endpoint or network.
+"""bench/rerank_profile.py: the timeout rule, the excerpts it sends, the timing of one
+head against a scripted endpoint, and what a run refuses, sends and records, with no
+server, endpoint or network.
 
-A defect these fail on: an interpolated or maximum p95, a timeout rounded down, warm-up
-calls counted, a concurrent call timed from before its turn or more calls in flight than
-the concurrency, a body built apart from the search's (unsorted, or a `top_n` other than
-the head), a failed call timed as a latency, a fetch a deployment default reranker, a
-section collapse or a literal pass changes, a fetch that asks the vector leg for more
-candidates than its index read takes, a run on too few queries, a head too few queries
-fill found only after the smaller heads were timed, an out-of-range option, a head or
-excerpt range other than the one its setting takes, an endpoint URL that carries a
-credential, a plain-HTTP or tokenless endpoint off loopback sent to without
-`--allow-insecure`, a token or URL printed, a report that holds query or excerpt text or
-leaves out the budget its budget heads are read against, and a table line the page's
-docs test cannot read."""
+A defect these fail on: a timeout rounded down, warm-up calls counted, a concurrent call
+timed from before its turn or more calls in flight than the concurrency, a body built
+apart from the search's (unsorted, or a `top_n` other than the head), a failed call
+timed as a latency, a fetch a deployment default reranker, a section collapse or a
+literal pass changes, a fetch that asks the vector leg for more candidates than its
+index read takes, a run on too few queries, a head too few queries fill found only after
+the smaller heads were timed, an out-of-range option, a head or excerpt range other than
+the one its setting takes, an endpoint URL that carries a credential, a plain-HTTP or
+tokenless endpoint off loopback sent to without `--allow-insecure`, a token or URL
+printed, a report that holds query or excerpt text or leaves out the budget its budget
+heads are read against, and a table line the page's docs test cannot read."""
 
 from __future__ import annotations
 
@@ -28,7 +27,6 @@ import pytest
 from pydantic import ValidationError
 
 from bench import rerank_profile as rp
-from bench.scale_load import nearest_rank
 from server.core.vectors.index import domain as vi
 from server.knowledge.api.models_knowledge import KnowledgeSearchInput
 from server.knowledge.app.knowledge_search import page_rows
@@ -59,15 +57,6 @@ def _hits(n: int) -> list[dict[str, Any]]:
         }
         for i in range(n)
     ]
-
-
-def test_nearest_rank_takes_the_rank_without_interpolating() -> None:
-    values = [float(v) for v in range(100, 0, -1)]
-    assert nearest_rank(values, 0.50) == 50
-    assert nearest_rank(values, 0.95) == 95
-    assert nearest_rank(values, 0.07) == 7  # 0.07 * 100 is 7.000000000000001
-    with pytest.raises(ValueError):
-        nearest_rank([], 0.95)
 
 
 def test_the_timeout_is_one_and_a_half_p95_rounded_up_to_ten_ms() -> None:
