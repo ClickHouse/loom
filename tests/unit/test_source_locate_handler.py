@@ -232,6 +232,8 @@ class Stores:
     details: dict[str, dict[str, Any]] = field(default_factory=dict)  # sync state, by name
     mirror: str = ""
     heads: dict[tuple[str, str], HeadFacts] = field(default_factory=dict)
+    # The (namespace, address) of each document whose newest row the label condition hides.
+    hidden: set[tuple[str, str]] = field(default_factory=set)
     by_link: list[tuple[str, str]] = field(default_factory=list)
     mirror_rows: list[dict[str, Any]] = field(default_factory=list)
     # By (namespace, address): an erasure writes its entries in the namespaces it covers.
@@ -315,6 +317,11 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
         read("heads", uris)
         return {u: h for (ns, u), h in s.heads.items() if ns == namespace and u in uris}
 
+    async def label_hidden(org: str, namespace: str, uris: Any) -> set[str]:
+        if uris:  # with no address the store reads nothing
+            read("label", uris)
+        return {u for ns, u in s.hidden if ns == namespace and u in uris}
+
     async def holding(org: str, namespace: str, addresses: Any) -> dict[str, Any]:
         read("holders", addresses)  # `holding` binds the hashes a fitting part at a time
         return {a: h for (ns, a), h in s.holders.items() if ns == namespace and a in addresses}
@@ -379,6 +386,7 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Iterator[Stores]:
     monkeypatch.setattr(app.documents_store, "uris_by_link", uris_by_link)
     monkeypatch.setattr(app.documents_store, "link_copies", link_copies)
     monkeypatch.setattr(app, "head_facts", head_facts)
+    monkeypatch.setattr(app.documents_repo, "label_hidden", label_hidden)
     monkeypatch.setattr(app.speaker_entries, "holding", holding)
     monkeypatch.setattr(app.removals_store, "latest", latest)
     monkeypatch.setattr(app.exclusions_store, "read", exclusions)
@@ -573,6 +581,36 @@ def test_a_full_read_that_confirms_nothing_still_answers_more(stores: Stores) ->
     [entry] = locate(LINK)
     assert entry["matches"] == [] and entry["unrecognised"]["message"] == UNRECOGNISED_WORDS
     assert entry["more"] is True
+
+
+def test_a_document_the_label_condition_hides_is_not_located(stores: Stores) -> None:
+    """A document whose newest row carries a removal that lapsed for the caller is served
+    to it by no read: found by its stored link it adds no match and no `more`, and named by
+    its address it answers as an address Loom holds nothing at, as `knowledge.get` answers
+    it. A call about another source is not told the address is another source's either:
+    every answer is the one Loom gives with no document stored there."""
+    other = KnowledgeSource(org=ORG, namespace=NS, name="other", kind="notion", source_id="o")
+    stores.sources = [WIKI, other]
+    stores.by_link = [("notion:closed", LINK), ("notion:open", LINK)]
+    stores.heads = {
+        (NS, "notion:closed"): head(link=LINK, tags=("source:wiki",)),
+        (NS, "notion:open"): head(link=LINK, tags=("source:wiki",)),
+    }
+    stores.hidden = {(NS, "notion:closed")}
+    by_link, by_address = locate(LINK, "notion:closed")
+    [narrowed] = locate("notion:closed", source="other")
+    assert states(by_link) == [("indexed", "wiki", "notion:open", "")]
+    assert by_link["more"] is False
+    assert states(by_address) == [("not_seen", "", "notion:closed", "not_listed")]
+    assert states(narrowed) == [("not_seen", "", "notion:closed", "not_listed")]
+    assert stores.asked["label"] >= {"notion:closed", "notion:open"}
+    stores.by_link, stores.hidden = [("notion:open", LINK)], set()
+    del stores.heads[(NS, "notion:closed")]
+    assert [*locate(LINK, "notion:closed"), *locate("notion:closed", source="other")] == [
+        by_link,
+        by_address,
+        narrowed,
+    ]
 
 
 def test_a_namespace_admin_is_told_only_the_source_of_an_item_not_admitted(
@@ -933,6 +971,29 @@ def test_a_copy_no_worker_verified_in_time_answers_withheld(stores: Stores) -> N
     }
 
 
+def test_a_withheld_copy_is_named_only_at_an_address_its_entry_gives(stores: Stores) -> None:
+    """A copy no reader is served, its worker's last verified turn older than the bound,
+    is not found by its stored link: a link names only what a read serves. Named by its
+    address it answers `withheld`; once its worker verified the source, its link finds it."""
+    stores.sources = [WIKI, TASKS]
+    copy_a = assigned_uri(TASKS_ID, "doc-a")
+    tags = ("source:tasks", f"source-id:{TASKS_ID}")
+    stores.heads = {(NS, copy_a): head(link=LINK, tags=tags)}
+    stores.by_link = [(copy_a, LINK)]
+    now = datetime.now(UTC)
+    stores.stamps = {NS: (SourceStamp(TASKS_ID, now - timedelta(days=2)),)}
+    by_link, by_address = locate(LINK, copy_a)
+    assert by_link["matches"] == [] and by_link["unrecognised"]["message"] == UNRECOGNISED_WORDS
+    assert states(by_address) == [("withheld", "tasks", copy_a, "unverified_copy")]
+    stores.stamps = {NS: (SourceStamp(TASKS_ID, now),)}
+    [verified] = locate(LINK)
+    assert states(verified) == [("indexed", "tasks", copy_a, "")]
+    # Stamps that cannot be read name no copy by its link: the call answers 503.
+    stores.fail = "stamps"
+    with pytest.raises(BackendUnavailableError):
+        locate(LINK)
+
+
 def test_copy_stamps_that_cannot_be_read_answer_503(stores: Stores) -> None:
     """Read as none, every copy of a worker source past its bound would answer
     `indexed`: no answer is given."""
@@ -1180,7 +1241,7 @@ def test_every_read_is_a_decision_read(stores: Stores) -> None:
     _mirror_link(stores, [copy("doc")], [])
     stores.heads[(NS, "notion:live")] = head(tags=("source:wiki",))
     locate(LINK, "notion:live")
-    assert {"sources", "link_copies", "by_link", "heads", "holders", "exclusions"} <= set(
+    assert {"sources", "link_copies", "by_link", "heads", "label", "holders", "exclusions"} <= set(
         stores.reads
     )
     assert stores.undecided == set()

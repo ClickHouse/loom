@@ -6,7 +6,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import aclosing, asynccontextmanager
 from typing import Any
 
-from server.core import ch_params, pg
+from server.core import ch_params, label_scope, pg
 from server.core.ch import get_client, set_query_tag
 from server.knowledge.domain.document_heads import TEXT_FIELDS
 from server.knowledge.domain.live_chunks import live_chunk_sql
@@ -400,24 +400,29 @@ async def uris_by_link(
     takes no other link's rows. `tag`, a source's `source:` tag, holds the read to that
     source's documents, so no other source's rows take the bound. Read with no FINAL,
     superseded versions included, so a retired document's link is found too: the caller
-    confirms each address by its head. The links are bound a part that fits one value at
-    a time (`ch_params.chunks`), a statement each."""
+    confirms each address by its head and judges the head's label. Each row is read under
+    the request's label condition over the namespace's own rows (`without_shadows`): a row
+    whose removal lapsed for the caller is not read, so it takes no row of a link's bound,
+    and no row of the derived shadow is read. The links are bound a part that fits one
+    value at a time (`ch_params.chunks`), a statement each."""
     out: list[tuple[str, str]] = []
+    own = label_scope.without_shadows(await label_scope.scope(org, [namespace]))
     for part in ch_params.chunks(sorted(set(links))):
+        params: dict[str, Any] = {
+            "org": org,
+            "links": part,
+            "tag": tag,
+            "per": per_link,
+            "n": len(part) * per_link,
+        }
+        names = label_scope.namespaces_sql(own, params)
         rows = await get_client().query_all(
             "SELECT DISTINCT source_uri, source_link FROM loom.documents "
-            "WHERE org = {org:String} AND namespace = {ns:String} "
+            f"WHERE org = {{org:String}} AND {names} "
             "AND source_link IN {links:Array(String)} "
             "AND ({tag:String} = '' OR has(tags, {tag:String})) "
             "ORDER BY source_link, source_uri LIMIT {per:UInt32} BY source_link LIMIT {n:UInt32}",
-            params={
-                "org": org,
-                "ns": namespace,
-                "links": part,
-                "tag": tag,
-                "per": per_link,
-                "n": len(part) * per_link,
-            },
+            params=params,
             settings={"max_execution_time": _LINK_READ_SECONDS},
         )
         out.extend((str(r["source_uri"]), str(r["source_link"])) for r in rows)

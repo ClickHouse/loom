@@ -4,20 +4,23 @@ Check a link).
 
 Each entry resolves with no I/O to the documents its link forms, the link patterns of
 its sources' approved specs or its address name (`source_locate.resolve`), and the store
-adds the documents whose stored source link is the link: the home namespace's, at most
-`MATCHES_MAX + 1` a link, and the mirror's copies, streamed in order and checked
-`CHECK_BATCH` at a time, as mirror search checks them, until each link has
-`MATCHES_MAX + 1` the caller may read: a copy the caller may not read changes neither
-which copies show nor `more`. A copy is admitted as a fetch by address admits it
-(`ReadPlan.check`), with no `discoverable` filter as search adds: the entry names the
-document exactly, as an address does. Each distinct address answers once (`_state`): kept
-out whole by a person erasure's entry with no live head, else on its source's exclusion
-list, else its head's state, else its source's last listing's unread row, else
-`not_seen`. A live document no reader is served answers `withheld`: a copy of a source
-assigned to a worker subject whose worker has not verified it within the bound, or a
-document of a native source withheld while its deletion clock is past its bound (the
-test search and fetch apply, `copy_freshness`), and, to a platform admin, a mirror copy
-past its permission bound.
+adds the documents whose stored source link is the link: the home namespace's, read
+under the request's label condition over its own rows, at most `MATCHES_MAX + 1` a link,
+and the mirror's copies, streamed in order and checked `CHECK_BATCH` at a time, as
+mirror search checks them, until each link has `MATCHES_MAX + 1` the caller may read: a
+copy the caller may not read changes neither which copies show nor `more`. A copy is
+admitted as a fetch by address admits it (`ReadPlan.check`), with no `discoverable`
+filter as search adds: the entry names the document exactly, as an address does. The
+home namespace serves the caller what any read serves it (`_served`): a head the label
+condition hides answers as one Loom holds nothing at, and a document the withhold bound
+leaves out is found by no stored link, so it answers `withheld` only at an address its
+entry gives. Each distinct address answers once (`_state`): kept out whole by a person
+erasure's entry with no live head, else on its source's exclusion list, else its head's
+state, else its source's last listing's unread row, else `not_seen`. A live document no
+reader is served answers `withheld`: a copy of a source assigned to a worker subject
+whose worker has not verified it within the bound, or a document of a native source
+withheld while its deletion clock is past its bound (the test search and fetch apply,
+`copy_freshness`), and, to a platform admin, a mirror copy past its permission bound.
 
 A match read per item (a mirrored source's, or a copy in the mirror) answers a namespace
 admin its access check does not admit with its source and listing-state code alone, the
@@ -105,6 +108,7 @@ from server.knowledge.domain.sources import (
     source_tags,
 )
 from server.knowledge.store import document_removals as removals_store
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_access as access_store
 from server.knowledge.store import source_documents as documents_store
 from server.knowledge.store import source_exclusions as exclusions_store
@@ -369,6 +373,7 @@ async def _decided(
         for r in resolved
     ]
     found.heads = await _heads(view, [m for ms in candidates for m in ms])
+    await _served(view, candidates, found.heads)
     foreign_only: list[bool] = []  # by entry: every match it had is another source's
     for r, matches in zip(resolved, candidates, strict=True):
         standing = [m for m in matches if _stands(m, found.heads)]
@@ -504,6 +509,37 @@ async def _heads(view: _View, matches: Iterable[_Match]) -> dict[Pair, HeadFacts
             found = await head_facts(view.org, namespace, uris)
         out.update(((namespace, uri), head) for uri, head in found.items())
     return out
+
+
+async def _served(
+    view: _View, candidates: Sequence[list[_Match]], heads: dict[Pair, HeadFacts]
+) -> None:
+    """Keeps the answer to what a read of the home namespace serves the caller. The head of
+    each document whose newest row the label condition hides (`documents.label_hidden`)
+    is dropped, so its address answers as one Loom holds nothing at, and a stored-link
+    match without a head does not stand. A stored-link match a read leaves out by the
+    withhold bound (`copy_freshness.served`, strict) is dropped: such a document answers
+    `withheld` only at an address its entry gives, and is never found by its stored link.
+    A withhold state that was not read raises StampsUnread, which answers 503."""
+    home = view.namespace
+    named = sorted({f for ms in candidates for m in ms if m.namespace == home for f in m.forms})
+    for uri in await documents_repo.label_hidden(view.org, home, named):
+        heads.pop((home, uri), None)
+    linked = sorted(
+        {
+            m.forms[0]
+            for ms in candidates
+            for m in ms
+            if m.link and m.namespace == home and (home, m.forms[0]) in heads
+        }
+    )
+    if not linked:
+        return
+    # The reads tag their own statements: the call's tag is back for every read after.
+    with query_tag(current_query_tag()):
+        served = set(await copy_freshness.served(view.org, home, linked, strict=True))
+    for ms in candidates:
+        ms[:] = [m for m in ms if not (m.link and m.namespace == home) or m.forms[0] in served]
 
 
 def _stands(m: _Match, heads: Mapping[Pair, HeadFacts]) -> bool:

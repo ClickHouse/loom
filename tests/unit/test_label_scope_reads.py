@@ -688,6 +688,7 @@ LABEL_SCOPE_EXEMPT: dict[str, str] = {
             "server.knowledge.store.source_access:metadata",
             "server.knowledge.store.source_documents:chunk_candidates",
             "server.knowledge.store.source_documents:contents",
+            "server.knowledge.store.source_documents:link_copies",
             "server.knowledge.store.source_documents:list_candidates",
             "server.knowledge.store.source_documents:list_chunk_count",
             "server.knowledge.store.source_documents:list_projection",
