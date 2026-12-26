@@ -1004,6 +1004,10 @@ says; then:
    Postgres restore, with `--apply`, deletes it where it deletes the head.
    The reconcile of a ClickHouse restore neither holds nor sends a delivery parked with
    that text.
+   After a Postgres restore, until the reconcile ended, such a head that still owes
+   ClickHouse its row is not served by a read of its namespace's own document while
+   ClickHouse holds no row of its address: the document reads as missing, and a write or
+   a delete of its source is refused (409, or `conflict` with `expected_revision`).
    A record holds the version of the head its removal read: a document written at the
    address above that version is not the purged document's, so its head is kept, its
    delivery is sent, and the reconcile of a ClickHouse restore publishes it, or, past the

@@ -789,8 +789,11 @@ in ClickHouse as before.
     purged
     ([upgrade procedure](../operations/upgrades.md#upgrade-procedure), step 11).
     N's publication sends no delivery of a document whose privacy removal record reads
-    `purged` and parks it (`not published: a purged privacy removal at its address`);
-    N-1's delivery worker publishes every delivery it claims, so after a Postgres
+    `purged` and parks it (`not published: a purged privacy removal at its address`),
+    and N's read of a namespace's own document serves no head still owed of such a
+    document while ClickHouse holds no row of its address;
+    N-1's delivery worker publishes every delivery it claims and an N-1 process reads by
+    its own build, so after a Postgres
     restore the applied reconcile runs with N and ends before an N-1 process starts, and
     a delivery parked with that text is removed, not retried
     ([parked deliveries](../operations/postgres.md#what-the-boot-checks)).

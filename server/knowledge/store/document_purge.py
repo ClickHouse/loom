@@ -47,7 +47,7 @@ from typing import Any, Final, Literal
 
 from server.code.domain import pr_links
 from server.core import authority_copy, ch_params, pg
-from server.core.ch import decision_settings, sequential_reads
+from server.core.ch import decision_reads, decision_settings, sequential_reads
 from server.core.ch_writes import sequential_quorum_insert_settings
 from server.core.key_range import key_range_where
 from server.core.label_scope import RETIRED_ITEM
@@ -137,7 +137,8 @@ async def purge_page(
     page's start (None once a page came back short) and the keys purged. With `holds`,
     the hold parameters of the namespaces with an active legal hold
     (`legal_holds.held_params_of`, read once for the walk), a held document's keys stay;
-    a hold target of a kind this build does not know fails the statement."""
+    a hold target of a kind this build does not know fails the statement. The page is
+    read as a decision statement at sequential consistency."""
     ch = ch or _default_client()
     key = DOCUMENT_KEYS[table]
     names = [c for c, _ in key]
@@ -146,12 +147,13 @@ async def purge_page(
     if holds:
         since += f" AND (namespace, source_uri) NOT IN ({HELD_DOCUMENTS_SQL})"
         params |= holds
-    rows = await ch.query_all(
-        f"SELECT {', '.join(names)} FROM {table}"
-        f" WHERE tombstoned_at < now64(3) - INTERVAL {{days:UInt32}} DAY{since}"
-        f" ORDER BY {', '.join(names)} LIMIT {{lim:UInt32}}",
-        params,
-    )
+    with sequential_reads(), decision_reads():
+        rows = await ch.query_all(
+            f"SELECT {', '.join(names)} FROM {table}"
+            f" WHERE tombstoned_at < now64(3) - INTERVAL {{days:UInt32}} DAY{since}"
+            f" ORDER BY {', '.join(names)} LIMIT {{lim:UInt32}}",
+            params,
+        )
     keys = [tuple(r[c] for c in names) for r in rows]
     purged = await purge_tombstones(ch, table, key, keys)
     # the next start is stored as JSON: an edge id as its text
