@@ -362,7 +362,9 @@ function opinionSummary(proposals: CuratorProposals, opinions: CuratorStatus["op
   if (opinions.unavailable === "too_large")
     return "Too many proposals to count model opinions. You can still review each proposal.";
   if (opinions.unavailable) return "Model opinions are unavailable. You can still review each proposal.";
-  if (typeof current !== "number" || current > pending) return "";
+  // A count that includes opinions on an earlier guide may reach past the visible page.
+  if (typeof proposals.opinion_withheld !== "number" || opinions.items.some((o) => o.earlier_guide)) return "";
+  if (typeof current !== "number" || current + proposals.opinion_withheld > pending) return "";
   const count = `Model opinions cover ${fmtInt(current)} of ${fmtInt(pending)} pending ${pending === 1 ? "proposal" : "proposals"}.`;
   return current < pending
     ? `${count} You can review a proposal without an opinion.`

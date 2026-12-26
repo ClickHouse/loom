@@ -371,7 +371,15 @@ describe("CuratorPanel", () => {
   const OVER_CAP = "More proposals are pending than the Proposals tab lists at once.";
   const queue = (over: Partial<CuratorProposals>): CuratorStatus => ({
     ...FULL,
-    proposals: { pending: 3, oldest_days: 12, filed_7d: 5, decided_7d: 2, unavailable: "", ...over },
+    proposals: {
+      pending: 3,
+      oldest_days: 12,
+      filed_7d: 5,
+      decided_7d: 2,
+      opinion_withheld: 0,
+      unavailable: "",
+      ...over,
+    },
   });
 
   // Fails when a queue longer than one listing of the Proposals tab reads as all of it.
@@ -397,6 +405,23 @@ describe("CuratorPanel", () => {
     expect(note()).toBeNull();
     await showNext({ ...queue({ pending: 0, with_opinion: 0 }), ...assisted });
     expect(note()).toBeNull();
+  });
+
+  it("leaves out coverage when older opinions can count as current beyond this page", async () => {
+    const previous = { ...queue({ pending: 1, with_opinion: 1, opinion_withheld: undefined }), mode: "assist" };
+    const earlier = {
+      memory_id: "m1",
+      earlier_guide: true,
+      reason: { code: "in_scope", title: "The guide covers it" },
+      verdict: { code: "fits", title: "Fits the guide" },
+    };
+    const line = () => within(card("Proposals")).queryByText(/Model opinions cover/);
+    await show({ ...previous, opinions: { items: [earlier] } });
+    expect(line()).toBeNull();
+    await showNext({ ...previous, opinions: { items: [] } });
+    expect(line()).toBeNull();
+    await showNext({ ...queue({ with_opinion: 1 }), mode: "assist", opinions: { items: [earlier] } });
+    expect(line()).toBeNull();
   });
 
   it("keeps proposal history in the full report while showing current coverage in the overview", async () => {
