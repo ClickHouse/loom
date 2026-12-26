@@ -144,6 +144,7 @@ RESERVED_TRACES: Final = (
     "copy_rule:",
     "correction:",
     "amend:",
+    "restore-carry:",
     "decision_cascade:",
     "memory.set_aside:",
 )
