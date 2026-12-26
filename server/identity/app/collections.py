@@ -462,16 +462,15 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
         document_counts(input.org, authorized) if input.include_document_counts else _none(),
         _in_sessions(input.org, authorized),
         _page_rules(input.org, authorized),
-        _page_settings(input.org, authorized),
+        _page_settings(input.org, authorized, administered),
         # Nested: a gather of seven awaitables loses their types.
         asyncio.gather(
             _page_opt_outs(input.org, administered),
             _page_label_person_writes(input.org, authorized),
             _page_label_settings(input.org, authorized),
-            _page_answer_defaults(input.org, authorized, administered),
         ),
     )
-    opt_outs, person_writes, label_rules, defaults = nested
+    opt_outs, person_writes, label_rules = nested
     entries = [
         _CollectionEntry(
             namespace=ns,
@@ -486,7 +485,6 @@ async def handle_collection_list(input: CollectionListInput) -> CollectionListOu
             attribution_opt_out=opt_outs.get(ns),
             label_person_writes=person_writes.get(ns),
             label_settings=label_rules.get(ns),
-            assistant_default_namespaces=defaults.get(ns, []),
             **page_settings.get(ns, {}),
         )
         for ns in page
@@ -538,23 +536,30 @@ async def _page_rules(org: str, namespaces: list[str]) -> dict[str, DocumentRule
         return {}
 
 
-# The directory columns of a page's settings: the archive, the person grouping and the
-# decision categories.
+# The directory columns of a page's settings: the archive, the person grouping, the
+# decision categories and the default answer set.
 _PAGE_SETTINGS = (
     *namespaces_repo.LIFECYCLE_COLUMNS,
     "facet_person_grouping",
     decision_categories.FIELD,
+    answer_defaults.FIELD,
 )
 
 
-async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str, Any]]:
-    """The archive, the person grouping and the decision categories of each of the page's
-    collections, as the caller is served them, from one directory read; none when the read
-    fails, noted: a list answers without them."""
+async def _page_settings(
+    org: str, namespaces: list[str], administered: list[str]
+) -> dict[str, dict[str, Any]]:
+    """The archive, the person grouping, the decision categories and the default answer
+    set of each of the page's collections, as the caller is served them, from one directory
+    read; none when the read fails, noted: a list answers without them."""
     try:
         with own_write_reads():  # settings set on another replica a moment ago
             rows = await namespaces_repo.directory_columns(org, namespaces, _PAGE_SETTINGS)
-            lifecycles = await namespace_lifecycle.served_rows(org, rows)
+            # One reach for the replacements and the sets: a namespace named in both is
+            # asked once.
+            reach = namespace_lifecycle.reach_of(org)
+            lifecycles = await namespace_lifecycle.served_rows(rows, reach)
+            defaults = await answer_defaults.served_rows(rows, administered, reach)
     except Exception as e:  # noqa: BLE001 — the list answers without the settings
         # One read holds them all, so the archive's reason names the others' loss too.
         degradations.partial("collection.list", "lifecycle_unread", e)
@@ -564,6 +569,7 @@ async def _page_settings(org: str, namespaces: list[str]) -> dict[str, dict[str,
             **lifecycle,
             "facet_person_grouping": facet_grouping.policy_of(rows[ns]),
             **decision_categories.stored(rows[ns]),
+            answer_defaults.FIELD: defaults[ns],
         }
         for ns, lifecycle in lifecycles.items()
     }
@@ -577,19 +583,6 @@ async def _page_label_person_writes(org: str, namespaces: list[str]) -> dict[str
         return {ns: await namespace_labels.label_person_writes(org, ns) for ns in namespaces}
     except namespace_labels.LabelStateUnavailable as e:
         degradations.partial("collection.list", "label_settings_unread", e)
-        return {}
-
-
-async def _page_answer_defaults(
-    org: str, namespaces: list[str], administered: list[str]
-) -> dict[str, list[str]]:
-    """The default answer set of each of the page's collections, as the caller is served
-    it; none when the read fails, noted: a list answers without them."""
-    try:
-        with own_write_reads():  # a set saved on another replica a moment ago
-            return await answer_defaults.served_rows(org, namespaces, administered)
-    except Exception as e:  # noqa: BLE001 — the list answers without the default answer sets
-        degradations.partial("collection.list", "answer_defaults_unread", e)
         return {}
 
 

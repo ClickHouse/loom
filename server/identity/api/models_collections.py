@@ -322,8 +322,9 @@ class _CollectionEntry(BaseModel):
     # the defaults; null when its registry row was not read.
     decision_categories: list[str] | None = None
     # The namespaces an answer here reads when its request names none: whole to an admin
-    # of the collection outside a narrowed audience, else only those the caller reaches.
-    assistant_default_namespaces: list[str] = Field(default_factory=list)
+    # of the collection outside a narrowed audience, else only those the caller reaches;
+    # [] when it holds none, null when its registry row was not read.
+    assistant_default_namespaces: list[str] | None = None
     attribution_opt_out: OptOutReadField = None
     # `deny` when facet counts and facets group_by over person-typed fields are refused
     # here, else `allow`; null when it could not be read.

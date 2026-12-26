@@ -59,8 +59,9 @@ export interface CollectionEntry {
   preferred_namespaces?: string[];
   archived_down_rank_factor?: number | null;
   /** The namespaces an answer here reads when its request names none: whole to its admin,
-   *  else only those the caller reaches; absent from a server a release behind. */
-  assistant_default_namespaces?: string[];
+   *  else only those the caller reaches; [] while it holds none, null when it was not read,
+   *  absent from a server a release behind. */
+  assistant_default_namespaces?: string[] | null;
   /** Its attribution opt-out list, oldest first; null unless the caller administers it. */
   attribution_opt_out?: OptOutEntry[] | null;
   /** "deny" when facet counts and group-by on its person facets are refused; null when it

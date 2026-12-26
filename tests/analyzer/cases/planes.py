@@ -3571,14 +3571,6 @@ async def _attribution_optout(ch: RecordingCH, c: dict[str, Any]) -> None:
     await namespaces_repo.person_grouping(ORG, [NS, "n2"], ch=ch)
 
 
-async def _answer_defaults(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """`collection.list`'s read-back of a page's default answer sets. The case pins the
-    ClickHouse authority: under Postgres the read goes to the registry's head."""
-    from server.identity.store import namespaces as namespaces_repo
-
-    await namespaces_repo.answer_defaults(ORG, [NS, "n2"], ch=ch)
-
-
 async def _waiting_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The worklist's corrections that stopped or whose plan waits: the namespace's, as
     an admin lists them, then one opener's."""
@@ -5013,14 +5005,6 @@ def cases() -> list[Case]:
             "attribution_optout",
             "server.knowledge.store.attribution_optout",
             _attribution_optout,
-            {"storage_authority": ("clickhouse",)},
-        )
-    )
-    out.append(
-        Case(
-            "answer_defaults",
-            "server.identity.store.namespaces",
-            _answer_defaults,
             {"storage_authority": ("clickhouse",)},
         )
     )

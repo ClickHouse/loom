@@ -17001,7 +17001,7 @@ class CollectionEntry(TypedDict, total=False):
     preferred_namespaces: NotRequired[list[str]]
     archived_down_rank_factor: NotRequired[Optional[float]]
     decision_categories: NotRequired[Optional[list[str]]]
-    assistant_default_namespaces: NotRequired[list[str]]
+    assistant_default_namespaces: NotRequired[Optional[list[str]]]
     attribution_opt_out: NotRequired[Optional[list["OptOutEntryOut"]]]
     facet_person_grouping: NotRequired[Optional[Literal["allow", "deny"]]]
     label_person_writes: NotRequired[Optional[bool]]

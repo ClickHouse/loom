@@ -38,7 +38,15 @@ answer from namespaces the asker did not choose to drop.
 
 A namespace or a collection holds `assistant_default_namespaces`: the namespaces an
 answer on it reads besides itself when its request names none. An admin of the
-namespace sets it through `namespace.register` or `collection.settings_set`:
+namespace sets it through `namespace.register` or `collection.settings_set`.
+`loom namespace set` prints the change and sends nothing until `--apply`:
+
+```console
+$ loom namespace set docs assistant_default_namespaces=docs-public
+would send namespace.register for docs:
+  assistant_default_namespaces  [] -> ["docs-public"]
+dry run: nothing was sent; re-run with --apply to send it
+```
 
 ```bash
 loom namespace set docs assistant_default_namespaces=docs-public \
@@ -50,9 +58,11 @@ A list sent replaces the stored one, `[]` clears it, and an omitted or null fiel
 it. Each name is stripped, and a name of spaces only, a repeat and the namespace itself
 are dropped; an empty string fails the op's input model, 422. More than
 `assistant_max_namespaces` counted with the namespace is refused 422
-`VALIDATION_FAILED`, reason `namespaces_over_limit`. The list is stored as written and
-never checked against the writer's reach: each answer applies its asker's checks to
-every member (see "Choosing the set" below). The dashboard sets it on the Answers tab of
+`VALIDATION_FAILED`, reason `namespaces_over_limit`. `@me` is refused 422: it names the
+asker's personal collection in a request alone, and a stored list names namespaces, so
+every answer would count it unread. The list is stored as written and never checked
+against the writer's reach: each answer applies its asker's checks to every member (see
+"Choosing the set" below). The dashboard sets it on the Answers tab of
 a namespace's or a collection's settings, and Ask AI's **Reads** chip starts from it within
 the asker's namespace list and the collections they read, and sends the asker's choice as
 `namespaces` ([dashboard](../features/dashboard.md)).
@@ -65,8 +75,7 @@ The request decides which list an answer reads:
 | `[]`                 | the home namespace only                                  |
 | a list               | the home namespace, then the list; the default is unread |
 
-`@me` in a stored list names no one's personal collection: it is a namespace name like
-any other. A default stored before the limit was lowered refuses the answer 422
+A default stored before the limit was lowered refuses the answer 422
 `VALIDATION_FAILED`, reason `default_namespaces_over_limit`, with `count` and `limit`,
 whose next step tells the asker an admin must shorten it. A default that cannot be read
 refuses the answer 503 `BACKEND_UNAVAILABLE`; an answer never falls back to fewer
@@ -75,8 +84,10 @@ namespaces than its admin chose.
 `namespace.get` and each `collection.list` entry serve the list. A caller who does not
 administer the namespace is served only the members it reaches, and so is an admin under
 an audience that narrows the request, so the setting never names a namespace its reader,
-or the audience, cannot read. `namespace.get` also serves the deployment's
-`assistant_max_namespaces`, so a client bounds a choice before it sends one.
+or the audience, cannot read. A `collection.list` entry whose registry row could not be
+read answers null for it, never `[]`, so a client cannot save an empty list back over the
+stored one. `namespace.get` also serves the deployment's `assistant_max_namespaces`, so a
+client bounds a choice before it sends one.
 
 ## Choosing the set
 

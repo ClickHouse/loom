@@ -39332,7 +39332,7 @@ pub struct CollectionEntry {
     #[serde(default = "default_collection_entry_decision_categories")]
     pub decision_categories: Option<Vec<String>>,
     #[serde(default = "default_collection_entry_assistant_default_namespaces")]
-    pub assistant_default_namespaces: Vec<String>,
+    pub assistant_default_namespaces: Option<Vec<String>>,
     #[serde(default = "default_collection_entry_attribution_opt_out")]
     pub attribution_opt_out: Option<Vec<OptOutEntryOut>>,
     #[serde(default = "default_collection_entry_facet_person_grouping")]
@@ -169775,8 +169775,8 @@ fn default_collection_entry_archived_down_rank_factor() -> Option<f64> {
 fn default_collection_entry_decision_categories() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_collection_entry_assistant_default_namespaces() -> Vec<String> {
-    serde_json::from_str("[]").expect("schema default")
+fn default_collection_entry_assistant_default_namespaces() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_collection_entry_attribution_opt_out() -> Option<Vec<OptOutEntryOut>> {
     serde_json::from_str("null").expect("schema default")
