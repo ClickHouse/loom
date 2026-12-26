@@ -112,7 +112,8 @@ def _erasure(org: str, erasure_id: str, user_id: str) -> dict[str, Any]:
 
 
 def _receipt(org: str, erasure_id: str) -> dict[str, Any]:
-    """The completion record of that erasure, as its saga writes it once every step ran."""
+    """A completion record of that erasure: the fields a replay reads, not every one its
+    saga writes."""
     done = ERASED_AT + timedelta(minutes=1)
     body = {
         "erasure_id": erasure_id,
@@ -121,7 +122,7 @@ def _receipt(org: str, erasure_id: str) -> dict[str, Any]:
         "urgency": "urgent",
         "requested_at": ERASED_AT.isoformat(timespec="milliseconds"),
         "completed_at": done.isoformat(timespec="milliseconds"),
-        "steps_completed": ["memory.delete"],
+        "steps_completed": ["memory.tombstone"],
         "residue": 0,
         "mirror_marked": False,
     }
@@ -197,8 +198,8 @@ def _statuses(run: JournalRun) -> list[str]:
 @pytest.fixture
 def clickhouse_only(monkeypatch: pytest.MonkeyPatch, ch_target_required: None) -> Iterator[None]:
     """A deployment under the ClickHouse authority, with a journal store. Under the Postgres
-    authority the replay's ClickHouse statements would read tables that moved to Postgres,
-    which no server statement may; the last case covers that authority."""
+    authority the heads of grants and of memory are in Postgres, so a replay of a restored
+    ClickHouse skips their records and runs no census; the last case covers that authority."""
     if pg.enabled():
         pytest.skip("ClickHouse-only: the Postgres authority's case is the last one")
     monkeypatch.setattr(settings, "governance_journal_store", "bucket")
