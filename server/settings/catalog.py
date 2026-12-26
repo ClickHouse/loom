@@ -9741,9 +9741,10 @@ class TrackerSettings(BaseModel):
 # not make is priced as a shape in OP_SHAPE_BUDGETS_P99_MS. A gate's wait that depends on
 # the caller or the namespace rather than on the op is measured instead: the MCP rate tier's
 # retry sleep, the restricted-access audit row, the first-write namespace registration, the
-# history policy's reads and, for a call that sends an idempotency key, the claim and the
-# replay read. The budget a request is judged by gains their time
-# (`budgets.judged_budget_ms`), so they count in its `latency_ms` but not against its op.
+# history policy's reads, the take of a namespace's vocabulary claim and, for a call that
+# sends an idempotency key, the claim and the replay read. The budget a request is judged
+# by gains their time (`budgets.judged_budget_ms`), so they count in its `latency_ms` but
+# not against its op.
 
 OP_BUDGETS_P99_MS: dict[str, int] = {
     # Own connection listing rechecks current identity and provider registration;
@@ -10912,10 +10913,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "namespace.plan_ontology": 2000,
     "namespace.register": 30,
     "namespace.register_category": 400,
-    # Up to 8 code ref resolutions in parallel, each one key-range read of the index's
-    # paths and one file's rows; a ref equal to a stored one reads nothing. A register
-    # that changes ref rows takes the repositories' refs leases, waiting at most 2 s, and
-    # leaves owed items when they are held: it is never refused for a busy lease.
+    # One read of the namespace's live terms and relation verbs, up to 8 code ref
+    # resolutions in parallel, each one key-range read of the index's paths and one file's
+    # rows (a ref equal to a stored one reads nothing), one insert and the release of the
+    # namespace's vocabulary claim, held until the insert can no longer land: p99 110 ms
+    # measured on a local ClickHouse over 600 registers, the claim's take included. The
+    # take, with its wait of up to 5 s for another save of the namespace's vocabulary, is
+    # a gate's wait (`ontology_lease.scope_lease`). A register that changes ref rows then
+    # takes the repositories' refs leases, waiting at most 2 s, and leaves owed items when
+    # they are held: it is never refused for a busy refs lease.
     "namespace.register_ontology": 250,
     # Two reads (the live category and the grouped link count), each made again under the
     # name's claim, the version read and one insert; no embedding.
