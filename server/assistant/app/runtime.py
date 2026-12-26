@@ -1098,12 +1098,13 @@ class _HeldFrames:
 
 
 # What a destination shows of a citation, which the outbound screen reads with its answer:
-# every field of text or names but its addresses, and not its kind, reason, dates,
-# digests or fixed words.
+# every field of text or names but its addresses, its quote included, and not its kind,
+# reason, dates, digests or fixed words.
 _SHOWN_FIELDS: Final[dict[str, Any]] = {
     **dict.fromkeys(
         (
             "text",
+            "quote",
             "title",
             "origin",
             "source",

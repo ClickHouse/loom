@@ -29,9 +29,8 @@ citation may end with | "<exact words>" before its closing bracket, after any re
 words copied from a result you read, {quote_min} to {quote_max} characters on one line,
 with no line breaks, double quotes or square brackets, as in
 [doc:<source_uri> § <section> | "<quote>"]. Copy identifiers, versions and section names
-exactly from results. Read a help section
-with loom_help_get before explaining it. {sql}Do not invent operations, settings, pages,
-permissions or citations.
+exactly from results. Read a help section with loom_help_get before explaining it.
+{sql}Do not invent operations, settings, pages, permissions or citations.
 
 For earlier values or changes, locate the memory key, then read loom_memory_history
 with the returned row's agent, user_id and session_id. Identify historical values as

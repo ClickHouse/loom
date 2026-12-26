@@ -371,7 +371,10 @@ memory or live citation is then refused: `ASSISTANT_UPSTREAM_FAILED`,
 rules under either value. `loom.assistant.quote_checks` counts
 each check of a quote by result, and each citation `require_quotes` failed for carrying
 none ([telemetry](../features/observability/telemetry.md)). Quotes leave only in the
-answer: no ledger row, log line or table holds them.
+answer: no ledger row, log line or table holds them. The [outbound
+screen](security.md#outbound-screen) reads a citation's quote with its other text, and
+over MCP the quote is fenced as data whatever the class
+([provenance](../features/provenance.md#copied-text-reaching-a-model)).
 
 ### The correction turn
 
@@ -553,15 +556,17 @@ and never to infer either. The server builds the line once, so a client shows it
 never composes one.
 
 Over MCP, the fields a citation copies of the item it matched (`title`, `snippet`,
-`topic`, `tags` and `origin`) and its decision's `source_title`, `speaker`,
+`topic`, `tags`, `origin` and `quote`) and its decision's `source_title`, `speaker`,
 `decision_maker`, `owner` and `line` are fenced as data whatever the class
 ([provenance](../features/provenance.md#copied-text-reaching-a-model)): the citation names
 no class of the item or of the row it read the people from, and a decision's title and
 speaker are its source document's words. That covers a document's title taken from its
-live row when the read carried none, and a decision's statement, which is the `snippet`
-when a memory read's row is the item. A decision's `line` is fenced whole, the origin and
-date Loom writes into it included. A help, live or sql citation copies no item's text and
-is not fenced over MCP. A live citation's `operation_title` is the title an admin wrote in
+live row when the read carried none, a decision's statement, which is the `snippet` when
+a memory read's row is the item, and the read text a provider citation span cites, which
+is the `quote` of the citation it verified. A decision's `line` is fenced whole, the
+origin and date Loom writes into it included. A help or sql citation copies no item's
+text and is not fenced over MCP, nor is a live one but for its quote, words of the rows
+it names. A live citation's `operation_title` is the title an admin wrote in
 the live source's approved spec, text written in Loom rather than copied from outside it;
 the assistant lists the same titles in its system block in a `data` fence
 (`context.LIVE_HEADING`), since that block is otherwise its instructions, and a title there
@@ -2187,9 +2192,11 @@ container image or database is rendered. See [operator steps](../operations/assi
 An answer that streamed whole leaves one record in `loom.answer_feedback`, so a person can
 label its run (`assistant.feedback.submit`). The record keeps the SHA-256 of the answer's
 text, the namespaces it read (home first), the memories and documents it cited that one
-of its reads verified (at most 64, each with its version or revision and, for a document
-`knowledge.get` served, the copy's id), its audience, and its asker. It keeps no text of
-the question or the answer. The record is written after `loom.citations` and before
+of its reads verified and that the answer still carries once the outbound screen ran (at
+most 64, each with its version or revision and, for a document `knowledge.get` served,
+the copy's id), its audience, and its asker: an answer the screen withheld records no
+item, nor does a citation it left out or masked. It keeps no text of the question or the
+answer. The record is written after `loom.citations` and before
 `loom.done`, whose completion, like the completion of the whole chat response and of
 `assistant.ask`, carries `feedback_recorded`, true once the server confirmed the record
 stored, and `feedback_note_chars`, the characters a note may hold then. A client that

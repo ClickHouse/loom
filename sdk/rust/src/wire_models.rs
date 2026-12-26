@@ -3138,7 +3138,6 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("live", "live"),
             ("namespaces", "namespaces_read"),
-            ("require_quotes", ""),
             ("audience", "audience"),
             ("answer_chars", ""),
             ("charts", ""),
@@ -3148,6 +3147,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
             ("history_budget_chars", ""),
             ("include_per_item", ""),
             ("question", ""),
+            ("require_quotes", ""),
             ("turn_key", ""),
         ],
     ),

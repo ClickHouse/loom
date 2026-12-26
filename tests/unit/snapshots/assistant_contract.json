@@ -534,7 +534,6 @@
             },
             "quote": {
               "default": "",
-              "maxLength": 2000,
               "title": "Quote",
               "type": "string"
             },

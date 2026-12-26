@@ -9,9 +9,10 @@ a coverage link or ref is read as an address and masked in place, a card number 
 citation's locator is masked while a long offset is kept, a chart whose title, columns or
 values hold a term, or whose numbers hold a card number, is left out whole and listed as
 screened while the titles of the charts the answer left out are masked, a chart of long
-counts is no phone number, a masked snippet is cut to its wire bound, a screen that
-cannot run withholds, and a text a correction turn voided is never released. The same
-answer to its asker alone streams unscreened."""
+counts is no phone number, a masked snippet is cut to its wire bound, a citation's quote
+is masked with its other text, the answer's record keeps only the citations the screened
+answer carries, a screen that cannot run withholds, and a text a correction turn voided
+is never released. The same answer to its asker alone streams unscreened."""
 
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from typing import Any
 import pytest
 
 from server.assistant.api.models import AskOptions
-from server.assistant.app import ledger_facts, runtime
+from server.assistant.app import answer_record, ledger_facts, runtime
 from server.assistant.app.charts import CHART_TOOL
 from server.assistant.domain.answer_set import AnswerSet
 from server.assistant.domain.citation_fields import SNIPPET_CHARS
@@ -160,6 +161,26 @@ def test_a_citations_shown_text_is_screened_with_the_answer(
     assert address not in str([c.model_dump() for c in answer.citations])
 
 
+def test_a_citations_quote_is_screened_with_the_answer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _terms(monkeypatch, "redact")
+    address = "ops@example.com"
+    quote = f"Deploys freeze from Friday noon; ask {address}"
+    tools_answer = _hit(content=f"{quote}.")
+    quoted = CITED.replace("]", f' | "{quote}"]')
+    text = f"Deploys freeze on Friday {quoted}."
+    alone, _ = _answer(monkeypatch, text=text, tools_answer=tools_answer, enabled=False)
+    assert [(c.verified, c.quote) for c in alone.citations] == [(True, quote)], (
+        "unscreened, the quote shows the address"
+    )
+    answer, events = _answer(monkeypatch, text=text, tools_answer=tools_answer)
+    masked = quote.replace(address, "[removed: email]")
+    assert [c.quote for c in answer.citations] == [masked]
+    assert [c["quote"] for c in _citations(events)] == [masked]
+    assert address not in json.dumps(events)
+
+
 def test_a_term_in_a_search_tag_or_a_citation_tag_is_masked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -198,6 +219,35 @@ def test_a_citation_whose_address_holds_a_term_is_left_out_with_its_marker(
     assert answer.citations == [] and _citations(events) == []
     assert "".join(answer.text) == _text(events) == "Deploys freeze on Friday."
     assert "falcon" not in json.dumps(events)
+
+
+@pytest.mark.parametrize("action", ["redact", "block"])
+def test_an_answers_record_keeps_only_the_citations_it_delivered(
+    monkeypatch: pytest.MonkeyPatch, action: str
+) -> None:
+    """The answer's record (`answer_record.finished_answer`) holds the items of the
+    citations the screened answer still carries: none of a withheld answer, nor of a
+    citation left out for its address."""
+    _terms(monkeypatch, action, "falcon")
+    ref = "handbook/falcon.md"
+
+    def tools_answer(name: str, arguments: dict[str, Any]) -> Any:
+        found: Any = _hit()(name, arguments)
+        if found.get("results"):
+            found["results"].append({**found["results"][0], "source_uri": ref})
+        return found
+
+    read = AnswerSet(NAMESPACE, (NAMESPACE,), audience=GROUP)
+    ticket = runtime.Ticket(ORG, NAMESPACE, "t", 1, "", read, reader_digest="reader")
+
+    def recorded(answer: runtime.Answer) -> list[str]:
+        return [c.item_key for c in answer_record.finished_answer(ticket, answer).citations]
+
+    text = f"Deploys freeze on Friday {CITED} [doc:{ref} § Deploys > Freeze]."
+    alone, _ = _answer(monkeypatch, text=text, tools_answer=tools_answer, enabled=False)
+    assert recorded(alone) == [HIT["source_uri"], ref], "unscreened, it records both"
+    answer, _ = _answer(monkeypatch, text=text, tools_answer=tools_answer)
+    assert recorded(answer) == ([] if action == "block" else [HIT["source_uri"]])
 
 
 @pytest.mark.parametrize(

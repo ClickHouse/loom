@@ -11,7 +11,6 @@ from typing import Annotated, Any, Final, Literal, Self
 from pydantic import BaseModel, Field, model_validator
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
-from server.assistant.domain.citations import QUOTE_PARSE_CHARS
 from server.assistant.domain.feedback import (
     MAX_LIST_LIMIT,
     MAX_NOTE_CHARS,
@@ -368,10 +367,12 @@ class AssistantCitation(BaseModel):
     verified: bool = False
     # Why it is not verified ('' when it is).
     reason: str = ""
-    # The quote it ends with (`| "<quote>"`), as written; '' for none. A verified
-    # citation's quote is in the text of the item it matched; one a provider citation
-    # span verified carries the read text the span cites.
-    quote: str = Field(default="", max_length=QUOTE_PARSE_CHARS)
+    # The quote it ends with (`| "<quote>"`), as written, which the parse bounds
+    # (`citations.QUOTE_PARSE_CHARS`); '' for none. A verified citation's quote is in the
+    # text of the item it matched; one a provider citation span verified carries the read
+    # text the span cites. It sets no length bound: an MCP answer fences it, and a fenced
+    # string runs longer than the text it holds.
+    quote: str = ""
     # The memory key, document source, documentation page or code path it names, the
     # operation of a verified live citation ('' for sql).
     ref: Annotated[str, CONTENT] = ""

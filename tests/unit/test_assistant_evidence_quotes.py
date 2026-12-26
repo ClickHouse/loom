@@ -250,7 +250,8 @@ def test_cited_items_read_the_version_and_the_node_of_a_quoted_marker():
         f'Done [memory:a@b.org@v12 | "{REFUND}"] and [doc:guides/refunds.md § Setup | "{REFUND}"].'
     )
     checked = evidence.check(text, [memory, other, holding], unknown_names=[], require_quotes=False)
-    items = evidence.cited_items(checked, home="support")
+    delivered = {c.text for c in checked.citations}
+    items = evidence.cited_items(checked, home="support", delivered=delivered)
     assert [(i.kind, i.item_key, i.version, i.chunk_idx) for i in items] == [
         ("memory", "a@b.org", 12, -1),
         ("document", "guides/refunds.md", 0, 7),

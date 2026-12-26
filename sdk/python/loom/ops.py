@@ -9026,7 +9026,6 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "assistant.ask": {
         "live": "live",
         "namespaces": "namespaces_read",
-        "require_quotes": "",
         "audience": "audience",
         "answer_chars": "",
         "charts": "",
@@ -9036,6 +9035,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "history_budget_chars": "",
         "include_per_item": "",
         "question": "",
+        "require_quotes": "",
         "turn_key": "",
     },
     "audit.list": {

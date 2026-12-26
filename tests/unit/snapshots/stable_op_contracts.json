@@ -739,7 +739,6 @@
      ]
     },
     "citations[].quote": {
-     "maxLength": 2000,
      "required": false,
      "type": [
       "string"
@@ -38116,7 +38115,6 @@
      ]
     },
     "citations[].quote": {
-     "maxLength": 2000,
      "required": false,
      "type": [
       "string"
@@ -40236,7 +40234,6 @@
      ]
     },
     "citations[].quote": {
-     "maxLength": 2000,
      "required": false,
      "type": [
       "string"

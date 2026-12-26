@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import chain
 from typing import Any, Final
@@ -388,17 +388,20 @@ def _int_or(value: Any, default: int) -> int:
         return default
 
 
-def cited_items(checked: Checked, *, home: str) -> tuple[CitedItem, ...]:
+def cited_items(
+    checked: Checked, *, home: str, delivered: Collection[str]
+) -> tuple[CitedItem, ...]:
     """The memory and document citations `checked` verified (`Checked.matched`), so one
-    whose provider span failed its quote check is left out: one item per (kind,
-    namespace, key, version), at most MAX_CITED_ITEMS, in citation order, each read from
-    the receipt and the item that verified it, the item holding its quote when it has one.
-    A document's revision comes from the citation, else from that item, and its `doc_id`
-    only from a `knowledge.get` read; a memory's version from the citation, digits by its
-    pattern. A revision that is no integer reads as 0, unknown."""
+    whose provider span failed its quote check is left out, and that the answer still
+    carries as written, whose texts are `delivered`: one item per (kind, namespace, key,
+    version), at most MAX_CITED_ITEMS, in citation order, each read from the receipt and
+    the item that verified it, the item holding its quote when it has one. A document's
+    revision comes from the citation, else from that item, and its `doc_id` only from a
+    `knowledge.get` read; a memory's version from the citation, digits by its pattern. A
+    revision that is no integer reads as 0, unknown."""
     items: dict[tuple[str, str, str, int], CitedItem] = {}
     for citation, receipt, node in checked.matched:
-        if citation.kind not in ("memory", "doc"):
+        if citation.kind not in ("memory", "doc") or citation.text not in delivered:
             continue
         ns = str(node.get("namespace") or receipt.arguments.get("namespace") or home)
         if citation.kind == "memory":
