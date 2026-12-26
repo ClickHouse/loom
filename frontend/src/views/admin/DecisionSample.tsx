@@ -18,6 +18,7 @@ import {
   type DecisionSample,
   decisionLabel,
   decisionSample,
+  inOriginOrder,
   type ItemKind,
   type LabelItem,
   type SampleRule,
@@ -30,8 +31,9 @@ import { toast, toastError } from "../../components/Toast";
 import { Alert, described, fieldError, Unavailable } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
-import { useSharedCollections } from "../../lib/collectionPlaces";
-import { distinctTitle, repeatedTitles } from "../../lib/collections";
+import { useScopeTitle } from "../../lib/collectionPlaces";
+import { ORIGIN_NAMES, originName, SAMPLES_ABSENT } from "../../lib/decisionStrataWords";
+import { errorLine } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
@@ -40,8 +42,6 @@ import { isOpAbsent } from "../../lib/opAbsent";
 import { useStore } from "../../lib/state";
 import { type SuitesScope, suitesQuery, useSampleScope, useSuitesReason } from "../../lib/suitesPlace";
 
-/** What Sample mode and the Decision quality card say on a server without the ops. */
-export const SAMPLES_ABSENT = "This server does not have decision samples yet.";
 export const NO_SAMPLE = "No sample is open.";
 /** What a writer reads while no sample is open: who opens one. */
 export const noSampleFor = (place: string) => `${NO_SAMPLE} An admin of ${place} draws one.`;
@@ -50,28 +50,6 @@ export const TASK_OPEN = "A sample is already open.";
 export const DRAW = "Draw a sample";
 export const CLOSE = "Close task";
 export const LABEL_DOCUMENTS = "Label documents";
-
-/** Each origin's name in a heading or a row. */
-export const ORIGIN_NAMES: Record<StratumOrigin, string> = {
-  meeting: "Meetings",
-  chat: "Chat",
-  email: "Email",
-  issue: "Issues",
-  document: "Documents",
-};
-
-/** An origin's name; an origin a later server adds reads as it is served. */
-export const originName = (origin: string): string => ORIGIN_NAMES[origin as StratumOrigin] ?? origin;
-
-/** The place a task belongs to, by name: a collection's title (its address until
- *  `collection.list` names it, beside it when two titles look the same), else the
- *  namespace. */
-export function useScopeTitle(scope: SuitesScope): string {
-  const rows = useSharedCollections(scope.collection ? scope.org : null);
-  if (scope.collection === null) return scope.namespace;
-  const row = rows?.find((c) => c.namespace === scope.collection);
-  return rows && row ? distinctTitle(row, repeatedTitles(rows)) : scope.collection;
-}
 
 /** What one surface read of the task: the admin's `get`, the writer's `list`, and how
  *  they ended. */
@@ -82,8 +60,10 @@ export interface Strata {
   labels: DecisionLabels | null;
   /** The server serves neither op: the surface says so once and offers nothing. */
   absent: boolean;
-  /** A failure the surface shows in its place. */
+  /** A failed first read, which the surface shows in place of the task. */
   error: unknown;
+  /** A failed re-read: the answers before it stay on screen, with this failure above them. */
+  stale: unknown;
   /** Why the admin's controls are unavailable: the role the picked namespace gives, or a
    *  refused `get` on a collection; null for an admin. */
   adminShut: string | null;
@@ -99,14 +79,15 @@ interface Read {
   refused: boolean;
   absent: boolean;
   error: unknown;
+  stale: unknown;
 }
 
 /** The task's two reads, each made once and only by a role not known to be refused it:
  *  the admin's `get` (the task, its progress and its stored report) and the writer's
  *  `list` of `kind`. A refused `get` shows the writer's part, with the admin's controls
  *  unavailable for the admin role. `reload`, and each change of `again`, reads both again,
- *  and the answers held stay on screen until the new ones land, so an open label form
- *  keeps its draft. */
+ *  and the answers held stay on screen until the new ones land, or when the read fails, so
+ *  an open label form keeps its draft. */
 export function useStrata(scope: SuitesScope, kind: ItemKind, again = 0): [Strata, () => void] {
   const whoami = useStore((s) => s.whoami);
   const title = useScopeTitle(scope);
@@ -128,14 +109,20 @@ export function useStrata(scope: SuitesScope, kind: ItemKind, again = 0): [Strat
       const failures = [got, listed].flatMap((r, i) =>
         r.status === "rejected" && !(i === 0 && refused) ? [r.reason as unknown] : [],
       );
-      setRead({
-        key,
-        sample: got.status === "fulfilled" ? got.value : null,
-        labels: listed.status === "fulfilled" ? listed.value : null,
-        refused,
-        absent: failures.some(isOpAbsent),
-        error: failures[0] ?? null,
-      });
+      const failure = failures[0] ?? null;
+      setRead((held) =>
+        held?.key === key && held.error === null && failure !== null
+          ? { ...held, stale: failure }
+          : {
+              key,
+              sample: got.status === "fulfilled" ? got.value : null,
+              labels: listed.status === "fulfilled" ? listed.value : null,
+              refused,
+              absent: failures.some(isOpAbsent),
+              error: failure,
+              stale: null,
+            },
+      );
     },
     [key, reload, again],
   );
@@ -147,6 +134,7 @@ export function useStrata(scope: SuitesScope, kind: ItemKind, again = 0): [Strat
       labels: read?.labels ?? null,
       absent: read?.absent ?? false,
       error: read?.error ?? null,
+      stale: read?.stale ?? null,
       adminShut,
       writerShut: writerReason,
     },
@@ -214,10 +202,6 @@ export function DrawButton({ shut, onDraw }: { shut: string | null; onDraw: () =
 
 /** Each drawn origin's progress, in the order the origins are listed. */
 export function SampleProgress({ sample }: { sample: DecisionSample }) {
-  const origins = [
-    ...STRATUM_ORIGINS.filter((o) => o in sample.origins),
-    ...Object.keys(sample.origins).filter((o) => !(STRATUM_ORIGINS as readonly string[]).includes(o)),
-  ];
   return (
     <Table
       aria-label="Progress by origin"
@@ -230,7 +214,7 @@ export function SampleProgress({ sample }: { sample: DecisionSample }) {
         { label: "Labelled twice" },
         { label: "Adjudicated" },
       ]}
-      rows={origins.map((origin) => {
+      rows={inOriginOrder(Object.keys(sample.origins)).map((origin) => {
         const p = sample.origins[origin];
         const n = (v: number) => ({ label: <span className="tabular">{fmtInt(v)}</span> });
         return {
@@ -480,6 +464,20 @@ export function strataGap(strata: Strata, absent: string, things: string, retry:
   return null;
 }
 
+/** What a surface shows above the task it holds while a re-read of it failed, with
+ *  **Retry**; null otherwise. */
+export function strataStale(strata: Strata, things: string, retry: () => void): ReactNode {
+  if (strata.stale === null) return null;
+  return (
+    <p className="m-0 flex flex-wrap items-center gap-2 text-sm text-text-muted" role="status">
+      {`Couldn't refresh ${things}: ${errorLine(strata.stale, { read: true })}`}
+      <Button type="empty" htmlType="button" onClick={retry}>
+        Retry
+      </Button>
+    </p>
+  );
+}
+
 /** The writer's claimed decisions in Sample mode: **Take 5 decisions**, then each claimed
  *  decision opened with its review actions (`render`), **Reviewed** once a person's review
  *  stands on it, and **Give back**. */
@@ -587,6 +585,7 @@ export function DecisionSampleMode({
       {scope.collection !== null && <Alert role="status" state="info" text={`Decision sample of ${title}.`} />}
       {gap ?? (
         <>
+          {strataStale(strata, "the decision sample", reload)}
           {admin ? (
             sample.state === "open" ? (
               <section aria-label="Progress" className="space-y-3">

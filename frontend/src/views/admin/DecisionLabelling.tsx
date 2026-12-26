@@ -18,6 +18,8 @@ import {
 import { confirmAction } from "../../components/ConfirmDialog";
 import { toastError } from "../../components/Toast";
 import { fieldError, ListTime, SectionHeading, Unavailable } from "../../components/ui";
+import { useScopeTitle } from "../../lib/collectionPlaces";
+import { LABELLING_ABSENT, originName } from "../../lib/decisionStrataWords";
 import { useStore } from "../../lib/state";
 import { sampleQuery, type SuitesScope } from "../../lib/suitesPlace";
 import {
@@ -26,16 +28,15 @@ import {
   DrawSampleDialog,
   NO_SAMPLE,
   noSampleFor,
-  originName,
   SAMPLE_CLOSED,
   SampleProgress,
   strataGap,
+  strataStale,
   taskMoved,
-  useScopeTitle,
   useStrata,
   wholeIn,
 } from "./DecisionSample";
-import { confirmLeave, DecisionLabelForm, LABELLING_ABSENT } from "./DecisionLabelForm";
+import { confirmLeave, DecisionLabelForm } from "./DecisionLabelForm";
 import { DecisionStrataReport } from "./DecisionStrataReport";
 
 export const REVIEW_SAMPLED = "Review sampled decisions";
@@ -264,6 +265,7 @@ export function DecisionLabelling({ scope, unsaved, onUnsaved }: { scope: Suites
     <div className="space-y-6">
       {gap ?? (
         <>
+          {strataStale(strata, "the decision sample", reload)}
           {admin ? (
             <section className="space-y-3" aria-label="Sample">
               {sample.state === "none" ? (

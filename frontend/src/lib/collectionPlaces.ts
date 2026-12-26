@@ -8,8 +8,17 @@
  */
 import { useEffect, useState } from "react";
 import { listCollections, type CollectionEntry, type CollectionListPage, type MyNamespaceEntry } from "../api";
-import { COLLECTIONS_PAGES, collectionTitle, looksRepeated, repeatedLooks, rowTitle } from "./collections";
+import {
+  COLLECTIONS_PAGES,
+  collectionTitle,
+  distinctTitle,
+  looksRepeated,
+  repeatedLooks,
+  repeatedTitles,
+  rowTitle,
+} from "./collections";
 import { isCollectionName, isPersonalCollection, type LandingTarget } from "./namespace";
+import type { SuitesScope } from "./suitesPlace";
 import { offersCollection } from "./tokenScope";
 import { invalidateShared, shared } from "./sharedReads";
 
@@ -185,6 +194,16 @@ export function useSharedCollectionsRead(org: string | null | undefined): Collec
     };
   }, [org]);
   return read && read.org === org ? read.read : null;
+}
+
+/** The place `scope` reads, by name: a shared collection's title (its `col-…` name until
+ *  `collection.list` names it, beside it when two titles look the same), else the
+ *  namespace. */
+export function useScopeTitle(scope: SuitesScope): string {
+  const rows = useSharedCollections(scope.collection ? scope.org : null);
+  if (scope.collection === null) return scope.namespace;
+  const row = rows?.find((c) => c.namespace === scope.collection);
+  return rows && row ? distinctTitle(row, repeatedTitles(rows)) : scope.collection;
 }
 
 /** `label`, with a collection's `col-…` name beside it when another of `names` (a collection,

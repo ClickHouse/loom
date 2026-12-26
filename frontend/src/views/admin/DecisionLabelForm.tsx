@@ -36,6 +36,7 @@ import {
   type Paragraph,
   paragraphs,
 } from "../../lib/decisionSpans";
+import { LABELLING_ABSENT } from "../../lib/decisionStrataWords";
 import { codePointSlice } from "../../lib/discussion";
 import { errorLine, isRolloutIncomplete, ROLLOUT_LINE } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
@@ -45,8 +46,6 @@ import { isOpAbsent } from "../../lib/opAbsent";
 import type { SuitesScope } from "../../lib/suitesPlace";
 import { useLeaveGuard } from "../../lib/useLeaveGuard";
 
-/** What Decision labelling says on a server without the ops. */
-export const LABELLING_ABSENT = "This server does not have decision labelling yet.";
 export const SELECT_FIRST = "Select text first.";
 export const STALE =
   "Your saved label changed in another tab or window. Reload it to see it; your edits stay here until you leave.";
@@ -59,6 +58,7 @@ export const BOTH_IN =
   "Both labels of this document are in, so yours no longer changes. If they disagree, the set's adjudicator settles it.";
 const MOVED = "This document changed since it was read. Read it again to label it.";
 export const REPINNED = "A document this label names changed since it was read. Read it again to label it.";
+export const MARK_AGAIN = "Some marks were made before their document changed. Mark them again to save the label.";
 
 /** Asks before unsaved edits to a label are dropped; true to drop them. */
 export const confirmLeave = () =>
@@ -70,40 +70,60 @@ export const confirmLeave = () =>
     danger: true,
   });
 
+/** A span of the draft, with the revision of the text it was marked in: the label names
+ *  that revision as the one its document was read at. */
+type Mark = LabelSpan & { revision: number };
+
+/** A pointer of the draft, with the revision of the other document's text it was marked in. */
+type PointerMark = LabelPointer & { revision: number };
+
 /** One decision of the draft. */
 interface Row {
-  support: LabelSpan[];
-  maker: LabelSpan | null;
-  owner: LabelSpan | null;
+  support: Mark[];
+  maker: Mark | null;
+  owner: Mark | null;
   /** A calendar date (`YYYY-MM-DD`), or '' for none. */
   due: string;
-  sameAs: LabelPointer[];
+  sameAs: PointerMark[];
 }
 
 const EMPTY_ROW: Row = { support: [], maker: null, owner: null, due: "", sameAs: [] };
 
-const rowsOf = (label: GoldDecision[]): Row[] =>
-  label.map((d) => ({
-    support: d.support,
-    maker: d.maker ?? null,
-    owner: d.owner ?? null,
-    due: d.due ?? "",
-    sameAs: d.same_as ?? [],
-  }));
+/** A saved label as the draft: its spans marked at `revision`, the item's, and each pointer
+ *  at `revisionOf` the document it names. */
+const rowsOf = (label: GoldDecision[], revision: number, revisionOf: (itemId: string) => number): Row[] =>
+  label.map((d) => {
+    const mark = (span: LabelSpan): Mark => ({ ...span, revision });
+    return {
+      support: d.support.map(mark),
+      maker: d.maker ? mark(d.maker) : null,
+      owner: d.owner ? mark(d.owner) : null,
+      due: d.due ?? "",
+      sameAs: (d.same_as ?? []).map((p) => ({ ...p, revision: revisionOf(p.item_id) })),
+    };
+  });
+
+/** A span as the label sends it. */
+const spanOf = ({ turn, start, end }: LabelSpan): LabelSpan => ({ turn, start, end });
 
 /** The draft as the label it sends: `d1` to `dn` in row order. */
 const decisionsOf = (rows: Row[]): GoldDecision[] =>
   rows.map((r, i) => ({
     ref: decisionRef(i),
-    support: r.support,
-    ...(r.maker ? { maker: r.maker } : {}),
-    ...(r.owner ? { owner: r.owner } : {}),
+    support: r.support.map(spanOf),
+    ...(r.maker ? { maker: spanOf(r.maker) } : {}),
+    ...(r.owner ? { owner: spanOf(r.owner) } : {}),
     ...(r.due ? { due: r.due } : {}),
-    same_as: r.sameAs,
+    same_as: r.sameAs.map(({ item_id, span }) => ({ item_id, span })),
   }));
 
 const sameSpan = (a: LabelSpan, b: LabelSpan) => a.turn === b.turn && a.start === b.start && a.end === b.end;
-const wholeTurn = (turn: number): LabelSpan => ({ turn, start: -1, end: -1 });
+
+/** `marks` with `mark`, in place of the one `same` finds (the same span marked in an
+ *  earlier text), else after them. */
+function withMark<M>(marks: M[], mark: M, same: (m: M) => boolean): M[] {
+  return marks.some(same) ? marks.map((m) => (same(m) ? mark : m)) : [...marks, mark];
+}
 
 /** Where the form says the original hid some of a document's text. */
 export const HIDDEN_LINE = "Dimmed text was hidden in the original; agents don't read the struck-through parts.";
@@ -132,22 +152,28 @@ interface ItemText {
   hides: boolean;
 }
 
-/** The document of `item` with every page of its stored turns, each turn's text cut from
- *  the document's text by its code-point range. The text holds its hidden passages (a
- *  person's read): the server counts a label's spans in the whole stored text. Each turn
- *  and paragraph carries the hidden passages within it, which the form marks as the
- *  document's text does. */
+/** The document of `item` as the server counts a label's spans in it: every page of its
+ *  stored turns, each turn's text cut by its code-point range from the whole stored text,
+ *  hidden passages included (a person's read); or, without turns, the text a read serves,
+ *  without the passages agents don't read. Each turn and paragraph carries the hidden
+ *  passages within it, which the form marks as the document's text does. */
 async function readText(scope: SuitesScope, item: LabelItem, signal: AbortSignal): Promise<ItemText> {
   const at = { org: scope.org, namespace: item.namespace };
   const read = { includeHidden: true, includeTurns: true, signal };
-  const doc = await getKnowledge(at, item.source_uri, read);
-  const content = doc.content ?? "";
-  const turns = [...(doc.discussion?.turns ?? [])];
-  for (let cursor = doc.discussion?.next_turns_cursor ?? null; cursor; ) {
+  const stored = await getKnowledge(at, item.source_uri, read);
+  const turns = [...(stored.discussion?.turns ?? [])];
+  for (let cursor = stored.discussion?.next_turns_cursor ?? null; cursor; ) {
     const page = await getKnowledge(at, item.source_uri, { ...read, turnsCursor: cursor });
     turns.push(...(page.discussion?.turns ?? []));
     cursor = page.discussion?.next_turns_cursor ?? null;
   }
+  // Without turns a span counts the text a read serves: the stored text, unless it leaves
+  // out a passage agents don't read.
+  const doc =
+    turns.length === 0 && stored.hidden_passages?.some((p) => p.excluded)
+      ? await getKnowledge(at, item.source_uri, { signal })
+      : stored;
+  const content = doc.content ?? "";
   const hidden = doc.hidden_passages ?? [];
   // The hidden passages within code points [start, end) of the text, counted from `start`.
   const hiddenIn = (start: number, end: number): HiddenPassage[] =>
@@ -224,19 +250,22 @@ export function LabelSummary({ label, title }: { label: GoldDecision[]; title: s
 
 /** A turn's or a paragraph's text in a read-only text area, where Shift with the arrow
  *  keys, or a pointer, selects; each action under it takes the selection as a span of
- *  `turn` counted from `base`, and is unavailable until something is selected. */
+ *  `turn` counted from `base`, marked at `revision`, and is unavailable until something is
+ *  selected. */
 function MarkText({
   label,
   text,
   turn,
   base,
+  revision,
   actions,
 }: {
   label: string;
   text: string;
   turn: number;
   base: number;
-  actions: { label: string; run: (span: LabelSpan) => void }[];
+  revision: number;
+  actions: { label: string; run: (mark: Mark) => void }[];
 }) {
   const ref = useRef<HTMLTextAreaElement>(null);
   const [selected, setSelected] = useState<CodePointSpan | null>(null);
@@ -265,7 +294,7 @@ function MarkText({
             <Button
               type="secondary"
               htmlType="button"
-              onClick={() => selected && a.run({ turn, start: selected.start, end: selected.end })}
+              onClick={() => selected && a.run({ turn, start: selected.start, end: selected.end, revision })}
             >
               {a.label}
             </Button>
@@ -277,8 +306,9 @@ function MarkText({
 }
 
 /** A document's turns, or its paragraphs, each with its controls (`turnActions` for a
- *  whole turn, `markActions` under its text) and its **Mark text**. Text the original hid
- *  is dimmed as the document's text dims it, under a line that says so. */
+ *  whole turn, `markActions` under its text) and its **Mark text**, which mark at the
+ *  text's revision. Text the original hid is dimmed as the document's text dims it, under
+ *  a line that says so. */
 function Passages({
   name,
   text,
@@ -288,8 +318,8 @@ function Passages({
   /** What the passages' groups are named after: the item, to tell two documents apart. */
   name: string;
   text: ItemText;
-  turnActions: { label: string; run: (turn: number) => void }[];
-  markActions: { label: string; run: (span: LabelSpan) => void }[];
+  turnActions: { label: string; run: (mark: Mark) => void }[];
+  markActions: { label: string; run: (mark: Mark) => void }[];
 }) {
   const [open, setOpen] = useState<string | null>(null);
   const passage = (
@@ -309,7 +339,12 @@ function Passages({
         <div className="mt-2 flex flex-wrap gap-2">
           {wholeActions &&
             turnActions.map((a) => (
-              <Button key={a.label} type="secondary" htmlType="button" onClick={() => a.run(turn)}>
+              <Button
+                key={a.label}
+                type="secondary"
+                htmlType="button"
+                onClick={() => a.run({ turn, start: -1, end: -1, revision: text.revision })}
+              >
                 {a.label}
               </Button>
             ))}
@@ -328,6 +363,7 @@ function Passages({
             text={body}
             turn={turn}
             base={base}
+            revision={text.revision}
             actions={markActions}
           />
         )}
@@ -346,6 +382,36 @@ function Passages({
       </ol>
     </>
   );
+}
+
+/** The draft's marks made in an older text of their document than the one the form read
+ *  last (`ownAt` for its own, `textAt` for the others), worded on their rows: the
+ *  characters they count may now be others, so each is marked again before it is sent. */
+function staleMarks(
+  rows: Row[],
+  ownAt: number,
+  textAt: Record<string, number>,
+  name: (itemId: string) => string,
+): Map<number, string[]> {
+  const byRow = new Map<number, string[]>();
+  rows.forEach((r, i) => {
+    const older = (m: Mark | null): m is Mark => m !== null && m.revision !== ownAt;
+    const lines = [
+      ...r.support.filter(older).map((m) => spanWords(m)),
+      ...[r.maker, r.owner].filter(older).map((m) => spanWords(m, true)),
+    ].map((words) => `${words} (marked before this document changed): mark it again.`);
+    for (const p of r.sameAs)
+      if (p.revision !== (textAt[p.item_id] ?? p.revision))
+        lines.push(
+          `${spanWords(p.span)} of ${name(p.item_id)} (marked before that document changed): pick it under Same decision as… and mark it again.`,
+        );
+    if (lines.length > 0)
+      byRow.set(
+        i,
+        lines.map((line) => `Decision ${i + 1}: ${line}`),
+      );
+  });
+  return byRow;
 }
 
 /** A refusal the form keeps on screen beside the draft. `repinned`: a document the label
@@ -403,9 +469,16 @@ export function DecisionLabelForm({
   const [refusal, setRefusal] = useState<Refusal | null>(null);
   // The saved label a Reload after a stale save read, shown beside the draft.
   const [saved, setSaved] = useState<GoldDecision[] | null>(null);
-  // The revision each document of the set is pinned at, as an `item_changed` refusal named
-  // it, over the one the list answered.
-  const [pinned, setPinned] = useState<Record<string, number>>({});
+  // The latest revision the form knows of each other document of the set: the text it read
+  // of it, or the pin an `item_changed` refusal named. A pointer marked in an older text is
+  // marked again before the label is sent.
+  const [textAt, setTextAt] = useState<Record<string, number>>({});
+  const knowAt = (revisions: Record<string, number>) =>
+    setTextAt((held) => {
+      const next = { ...held };
+      for (const [itemId, revision] of Object.entries(revisions)) next[itemId] = Math.max(next[itemId] ?? 0, revision);
+      return next;
+    });
   // The other document of the set the same-decision pointers go to, and its text.
   const [target, setTarget] = useState<string | null>(null);
   const [targetText, setTargetText] = useState<ItemText | null>(null);
@@ -423,7 +496,8 @@ export function DecisionLabelForm({
         if (!got) throw new ApiError({ status: 403, code: "AUTH_INSUFFICIENT", detail: { reason: "not_assigned" } });
         setRead({ item: got, text });
         setVersion(got.label_version);
-        setRows((held) => (dirtyNow.current ? held : rowsOf(got.label)));
+        const listed = (itemId: string) => set.find((i) => i.item_id === itemId)?.revision ?? 0;
+        setRows((held) => (dirtyNow.current ? held : rowsOf(got.label, got.revision, listed)));
         // Read again at the revision the server pinned: the label may be sent again.
         setRefusal((held) => (held?.kind === "repinned" ? null : held));
       } catch (e) {
@@ -444,7 +518,9 @@ export function DecisionLabelForm({
       if (!other) return;
       try {
         const text = await readText(scope, other, signal);
-        if (live()) setTargetText(text);
+        if (!live()) return;
+        setTargetText(text);
+        knowAt({ [other.item_id]: text.revision });
       } catch (e) {
         if (live()) toastError("Couldn't read the other document", e, { read: true });
       }
@@ -469,17 +545,20 @@ export function DecisionLabelForm({
     });
     setDirty(true);
   };
-  const addSupport = (span: LabelSpan) =>
-    edit((r) => (r.support.some((s) => sameSpan(s, span)) ? r : { ...r, support: [...r.support, span] }));
-  const setMaker = (span: LabelSpan) => edit((r) => ({ ...r, maker: span }));
-  const setOwner = (span: LabelSpan) => edit((r) => ({ ...r, owner: span }));
-  const addPointer = (span: LabelSpan) =>
+  const addSupport = (mark: Mark) =>
+    edit((r) => ({ ...r, support: withMark(r.support, mark, (s) => sameSpan(s, mark)) }));
+  const setMaker = (mark: Mark) => edit((r) => ({ ...r, maker: mark }));
+  const setOwner = (mark: Mark) => edit((r) => ({ ...r, owner: mark }));
+  const addPointer = (mark: Mark) =>
     target &&
-    edit((r) =>
-      r.sameAs.some((p) => p.item_id === target && sameSpan(p.span, span))
-        ? r
-        : { ...r, sameAs: [...r.sameAs, { item_id: target, span }] },
-    );
+    edit((r) => ({
+      ...r,
+      sameAs: withMark(
+        r.sameAs,
+        { item_id: target, span: spanOf(mark), revision: mark.revision },
+        (p) => p.item_id === target && sameSpan(p.span, mark),
+      ),
+    }));
   const changeRow = (at: number, change: (row: Row) => Row) => {
     setRows((held) => held.map((r, i) => (i === at ? change(r) : r)));
     setDirty(true);
@@ -499,6 +578,8 @@ export function DecisionLabelForm({
   const drifted = read?.item.state === "drifted";
   const bothIn = !!read && !adjudicating && BOTH_IN_STATES.has(read.item.state);
   const moved = !!read && !drifted && read.text.revision !== read.item.revision;
+  const name = (itemId: string) => set.find((i) => i.item_id === itemId)?.source_uri ?? itemId;
+  const stale = read ? staleMarks(rows, read.text.revision, textAt, name) : new Map<number, string[]>();
   const kind = refusal?.kind;
   const writeShut = kind === "closed" ? CLOSED : kind === "lost" ? LOST : null;
   const seatShut = refusal?.kind === "seat" ? refusal.line : null;
@@ -513,19 +594,16 @@ export function DecisionLabelForm({
           ? REPINNED
           : moved
             ? MOVED
-            : null);
-  const name = (itemId: string) => set.find((i) => i.item_id === itemId)?.source_uri ?? itemId;
+            : stale.size > 0
+              ? MARK_AGAIN
+              : null);
 
-  /** The revision each item the draft is read from was read at, as `get` and the list
-   *  answered it: `own`'s, and that of each document a pointer names. */
-  const revisionsOf = (own: LabelItem): Record<string, number> => {
-    const out: Record<string, number> = {};
-    for (const itemId of new Set(rows.flatMap((r) => r.sameAs.map((p) => p.item_id)))) {
-      const revision = pinned[itemId] ?? set.find((i) => i.item_id === itemId)?.revision;
-      if (revision !== undefined) out[itemId] = revision;
-    }
-    return { ...out, [own.item_id]: own.revision };
-  };
+  /** The revision each document the draft is read from was read at: the text of the form's
+   *  own, `ownAt`, and the text each pointer was marked in. */
+  const revisionsOf = (ownAt: number): Record<string, number> => ({
+    ...Object.fromEntries(rows.flatMap((r) => r.sameAs.map((p) => [p.item_id, p.revision]))),
+    [item.item_id]: ownAt,
+  });
 
   const save = async () => {
     if (read === null) return;
@@ -541,7 +619,7 @@ export function DecisionLabelForm({
         taskId,
         itemId: item.item_id,
         decisions: decisionsOf(rows),
-        revisions: revisionsOf(read.item),
+        revisions: revisionsOf(read.text.revision),
         ifVersion: version,
       });
       const got = answer.items[0];
@@ -564,7 +642,7 @@ export function DecisionLabelForm({
       // one it was read at; with `items`, a pointer names a document that drifted; with
       // neither, the item itself drifted after it was labelled.
       else if (reason === "item_changed" && detail.revisions) {
-        setPinned((held) => ({ ...held, ...(detail.revisions as Record<string, number>) }));
+        knowAt(detail.revisions as Record<string, number>);
         setRefusal({ kind: "repinned" });
       } else if (reason === "item_changed" && Array.isArray(detail.items)) {
         setRefusal({ kind: "invalid", ...changedPointers(rows, detail.items.map(String), name) });
@@ -650,7 +728,7 @@ export function DecisionLabelForm({
 
   const others = set.filter((i) => i.item_id !== item.item_id);
   const invalid = refusal?.kind === "invalid" ? refusal : null;
-  const rowErrors = invalid?.byRow ?? new Map<number, string[]>();
+  const rowErrors = (row: number) => [...(invalid?.byRow.get(row) ?? []), ...(stale.get(row) ?? [])];
   const line: ReactNode =
     kind === "stale" ? (
       <div className="flex flex-wrap items-center gap-2">
@@ -704,9 +782,9 @@ export function DecisionLabelForm({
             name={`Passages of ${item.source_uri}`}
             text={read.text}
             turnActions={[
-              { label: "Supports", run: (turn) => addSupport(wholeTurn(turn)) },
-              { label: "Decided by this speaker", run: (turn) => setMaker(wholeTurn(turn)) },
-              { label: "Owner is this speaker", run: (turn) => setOwner(wholeTurn(turn)) },
+              { label: "Supports", run: addSupport },
+              { label: "Decided by this speaker", run: setMaker },
+              { label: "Owner is this speaker", run: setOwner },
             ]}
             markActions={[
               { label: "Add as support", run: addSupport },
@@ -733,7 +811,7 @@ export function DecisionLabelForm({
                   <Passages
                     name={`Passages of ${name(target)}`}
                     text={targetText}
-                    turnActions={[{ label: "Same decision here", run: (turn) => addPointer(wholeTurn(turn)) }]}
+                    turnActions={[{ label: "Same decision here", run: addPointer }]}
                     markActions={[{ label: "Same decision here", run: addPointer }]}
                   />
                 ) : (
@@ -820,7 +898,7 @@ export function DecisionLabelForm({
                   remove: () => changeRow(i, (r) => ({ ...r, sameAs: r.sameAs.filter((_, j) => j !== k) })),
                 }))}
               />
-              {(rowErrors.get(i) ?? []).map((error) => (
+              {rowErrors(i).map((error) => (
                 <p key={error} className="m-0 text-xs text-danger">
                   {error}
                 </p>

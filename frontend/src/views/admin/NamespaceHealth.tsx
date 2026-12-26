@@ -16,7 +16,7 @@ import {
   type UserCorrectionEvent,
   type UserCorrectionRate,
 } from "../../api/maintenance";
-import { type DecisionSample, decisionSample } from "../../api/decisionStrata";
+import { type DecisionSample, decisionSample, inOriginOrder } from "../../api/decisionStrata";
 import { useIdentity, useStore } from "../../lib/state";
 import { useAbortableEffect } from "../../lib/hooks";
 import { callReason } from "../../lib/callReason";
@@ -29,8 +29,8 @@ import { batchStatus } from "../../lib/maintenanceWords";
 import { Loading, MetaList, MetaRow, Panel, SectionHeading, Stat, TextClamp } from "../../components/ui";
 import { ListTime } from "../../components/ui/ListTime";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { originName, SAMPLES_ABSENT } from "./DecisionSample";
-import { FigureCell, publicPassed, reportedOrigins } from "./DecisionStrataReport";
+import { originName, SAMPLES_ABSENT } from "../../lib/decisionStrataWords";
+import { FigureCell, publicPassed } from "./DecisionStrataReport";
 
 // What each calibration tier is, for the caption over the gates.
 const CALIBRATION_FROM: Record<string, string> = {
@@ -164,7 +164,7 @@ export function DecisionQuality() {
             aria-label="Decision quality by origin"
             size="sm"
             headers={[{ label: "Origin" }, { label: "Decision precision" }, { label: "Decision recall" }]}
-            rows={reportedOrigins(sample.figures).map((origin) => ({
+            rows={inOriginOrder(Object.keys(sample.figures)).map((origin) => ({
               id: origin,
               items: [
                 { label: originName(origin) },

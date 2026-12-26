@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { figure } from "../../test/decisionStrata";
 import { figureInterval, figureValue } from "./DecisionStrataReport";
 
-// How a report prints a figure. These fail when a printed bound crosses a whole percent the
-// interval does not reach, so a low end under a gate reads as on it, or when float noise
-// moves a bound that sits on a whole percent.
+// How a report prints a figure. These fail when a printed bound or value crosses a whole
+// percent the figure does not reach, so a figure under a gate reads as on it, or when float
+// noise moves a number that sits on a whole percent.
 
 describe("figureInterval", () => {
   it("rounds the low end down and the high end up", () => {
@@ -22,8 +22,13 @@ describe("figureInterval", () => {
 });
 
 describe("figureValue", () => {
-  it("rounds to the nearest whole percent", () => {
-    expect(figureValue(figure({ value: 0.846 }))).toBe("85%");
+  it("rounds down, so a value just under a whole-percent threshold prints under it", () => {
+    expect(figureValue(figure({ value: 0.597 }))).toBe("59%");
+    expect(figureValue(figure({ value: 0.896 }))).toBe("89%");
     expect(figureValue(figure({ value: null }))).toBe("—");
+  });
+
+  it("keeps a value on a whole percent where it is", () => {
+    expect(figureValue(figure({ value: 0.29 }))).toBe("29%");
   });
 });

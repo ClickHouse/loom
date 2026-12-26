@@ -360,19 +360,21 @@ it needs.
   **Take 5 decisions**. A meeting or chat decision opens the tab's own decision row with
   its review actions; a decision the queue does not list (an email, issue or document
   decision, or one that no longer waits) opens in the memory drawer, which offers the
-  same review actions. Each reads **Reviewed** once a person's review stands on it, and
-  goes back with **Give back**.
+  same review actions. Each reads **Reviewed** once a person's review stands on it; one
+  not reviewed yet goes back with **Give back**.
 - **Label documents.** In Decision labelling a writer takes whole sets with **Take sets**
   and opens a document of a set with **Label**. The form shows the document's turns, or
   its paragraphs when it has none, and never a mined decision. Text the original hid shows
   dimmed under a line that says so, and struck through where agents do not read it, as on
-  the Documents page. Each decision is a row.
+  the Documents page. A document without turns shows the text a read serves, without the
+  passages agents do not read, since a label of it counts characters of that text. Each
+  decision is a row.
   **Supports**, **Decided by this speaker** and **Owner is this speaker** act with a
   whole turn. **Mark text** opens a turn's text, where a selection made with the keyboard
   or a pointer is taken by **Add as support**, **Set as decision maker** and **Set as
   owner**. **Same decision as…** opens another document of the set, whose **Same decision
-  here** points to it. **Save** sends the label with the revision each document it
-  names was read at, and stays available until the other labeller's label of the
+  here** points to it. **Save** sends the label with the revision of the text each of
+  its marks was made in, and stays available until the other labeller's label of the
   document is in. The third holder of a set whose two labels of an item disagree sees
   both and sends the final list with **Adjudicate**. **Give back** returns the whole set
   after asking.
@@ -380,14 +382,19 @@ it needs.
   document that changed after it was labelled, shows on its row, and a decision with no
   place it is stated is caught before it is sent. A label saved in another tab or window
   offers **Reload**, which shows the saved label and lets the next **Save** replace it. A
-  document that changed since it was read offers **Read it again**; a document that
-  changed after it was labelled, a label the other labeller's label overtook, or a
-  closed task turns **Save** unavailable with the reason. Leaving the page, opening
-  another document or switching tabs with unsaved edits asks first.
+  document that changed since it was read offers **Read it again**, and a mark made
+  before its document changed shows on its row and keeps **Save** unavailable until it
+  is marked again; a document that changed after it was labelled, a label the other
+  labeller's label overtook, or a closed task turns **Save** unavailable with the reason.
+  A failed read of the sample keeps the sets and the open form on screen, with **Retry**.
+  Leaving the page, opening another document or switching tabs with unsaved edits asks
+  first.
 - **Report.** In Decision labelling an admin computes a report with **Report**: a table
   per origin, each figure as its value and interval with its state, the per-source
-  table, and the origins Loom's public stratum passed. The stored latest report shows
-  with when it was computed. For the namespace's admins, the **Decision quality** card
+  table, and the origins Loom's public stratum passed. A value and an interval's low end
+  are rounded down to a whole percent and a high end up, so a figure below the gate never
+  prints on it. The stored latest report shows with when it was computed. For the
+  namespace's admins, the **Decision quality** card
   under **This namespace's memory** on the Health page shows the stored report's
   decision precision and recall per origin, and never computes one.
 

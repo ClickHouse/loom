@@ -9,6 +9,7 @@ import { listSuites } from "../../api/suites";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
 import { ToastViewport } from "../../components/Toast";
 import { invalidateSharedCollections } from "../../lib/collectionPlaces";
+import { LABELLING_ABSENT } from "../../lib/decisionStrataWords";
 import { ROLLOUT_LINE } from "../../lib/errorWords";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
@@ -29,8 +30,8 @@ import {
   CHANGED,
   CLOSED,
   HIDDEN_LINE,
-  LABELLING_ABSENT,
   LOST,
+  MARK_AGAIN,
   REPINNED,
   SELECT_FIRST,
   STALE,
@@ -43,9 +44,9 @@ import { Suites } from "./Suites";
 // suite or reaches the admin's controls, when the tab reads the header's namespace on a
 // collection or drops it on the way to Sample mode, when a span is sent in UTF-16 units,
 // relative to the wrong text or with the document's words, when a label names another
-// revision than the one each document it is read from was read at, when a pointer, a give back
-// or an adjudication goes astray, when a refusal clears the draft or lands nowhere, when
-// a navigation, another document or another tab drops unsaved edits without asking, or
+// revision than the one each of its marks was made in, when a pointer, a give back or an
+// adjudication goes astray, when a refusal or a failed read of the list clears the draft or
+// lands nowhere, when a navigation, another document or another tab drops unsaved edits without asking, or
 // when the admin's draw, report and close say or send the wrong thing. The tab never
 // reads a mined decision.
 
@@ -459,37 +460,37 @@ describe("Decision labelling, writer", () => {
     ]);
   });
 
-  it("a span after a hidden passage counts the hidden passage, which shows marked, as the stored text does", async () => {
-    // The stored text holds a hidden passage before the paragraph marked; a read without
-    // `includeHidden` leaves it out of `content`.
-    const shown = "Intro line.\n\nWe ship on Friday.";
-    const stored = "Intro line.\n\nHidden notes.\n\nWe ship on Friday.";
-    const label = "[hidden in the original: white text]";
-    const hiddenNotes = {
-      passage_sha256: "a1",
-      reason: "low_contrast",
-      label,
+  it("a document without turns is labelled in the text a read serves, without the passages agents don't read", async () => {
+    // The stored text holds a passage agents don't read, and one a read serves dimmed; a
+    // read without `includeHidden` leaves the first out, with the separator before it.
+    const stored = "Intro line.\n\nHidden notes.\n\nSlide notes.\n\nWe ship on Friday.";
+    const served = "Intro line.\n\nSlide notes.\n\nWe ship on Friday.";
+    const hiddenAt = (start: number, end: number, excluded: boolean) => ({
+      passage_sha256: excluded ? "a1" : "a2",
+      reason: excluded ? "low_contrast" : "hidden_slide",
+      label: excluded ? "[hidden in the original: white text]" : "[hidden in the original: hidden slide]",
       place: "paragraph 2",
-      start: 13,
-      end: 26,
-      excluded: true,
-    };
+      start,
+      end,
+      excluded,
+    });
     vi.mocked(getKnowledge).mockImplementation(async (_at, _uri, opts = {}) => ({
       ...NOTES_DOC,
-      content: opts.includeHidden ? stored : shown,
-      ...(opts.includeHidden ? { hidden_passages: [hiddenNotes] } : {}),
+      ...(opts.includeHidden
+        ? { content: stored, hidden_passages: [hiddenAt(13, 26, true), hiddenAt(28, 40, false)] }
+        : { content: served, hidden_passages: [hiddenAt(13, 25, false)] }),
     }));
     held = [NOTES];
     const user = userEvent.setup();
     const { container } = page();
     const form = await openForm(user, "doc://launch-notes");
-    // The passage the original hid is marked as the Documents page marks it, and says so.
+    expect(vi.mocked(getKnowledge).mock.calls.at(-1)?.[2]).not.toHaveProperty("includeHidden");
+    expect(within(form).queryByText(/Hidden notes/)).toBeNull();
+    // The passage the read serves is marked as the Documents page marks it, and says so.
     expect(within(form).getByText(HIDDEN_LINE)).toBeInTheDocument();
-    const hidden = within(await passage("Paragraph 2")).getByTitle(label);
-    expect(hidden).toHaveTextContent("Hidden notes. (agents don't read this)");
-    expect(hidden.className).toContain("line-through");
-    expect(hidden).toHaveAccessibleDescription(label);
-    expect(within(await passage("Paragraph 3")).queryByTitle(label)).toBeNull();
+    const slide = within(await passage("Paragraph 2")).getByTitle("[hidden in the original: hidden slide]");
+    expect(slide).toHaveTextContent("Slide notes.");
+    expect(slide.className).not.toContain("line-through");
     expect(await axeViolations(container)).toEqual([]);
     const third = await passage("Paragraph 3");
     await user.click(within(third).getByRole("button", { name: "Mark text" }));
@@ -497,10 +498,10 @@ describe("Decision labelling, writer", () => {
     await user.click(within(third).getByRole("button", { name: "Add as support" }));
     await user.click(saveButton());
     await waitFor(() => expect(calls("label")).toHaveLength(1));
-    // "ship" starts at code point 3 of a paragraph that starts at 28 of the stored text.
-    expect(stored.slice(31, 35)).toBe("ship");
+    // "ship" starts at code point 3 of a paragraph that starts at 27 of the served text.
+    expect(served.slice(30, 34)).toBe("ship");
     expect(lastCall("label")?.[2]?.decisions).toEqual([
-      { ref: "d1", support: [{ turn: 0, start: 31, end: 35 }], same_as: [] },
+      { ref: "d1", support: [{ turn: 0, start: 30, end: 34 }], same_as: [] },
     ]);
   });
 
@@ -585,7 +586,7 @@ describe("Decision labelling, refusals keep the draft", () => {
     });
   });
 
-  it("item_changed after a read pinned the document again offers Read it again, which keeps the draft", async () => {
+  it("item_changed after a read pinned the document again offers Read it again, which keeps the draft to mark again", async () => {
     let refused = false;
     const base = vi.mocked(decisionLabel).getMockImplementation()!;
     vi.mocked(decisionLabel).mockImplementation(async (scope, action, opts) => {
@@ -609,15 +610,28 @@ describe("Decision labelling, refusals keep the draft", () => {
     expect(screen.queryByText(CHANGED)).toBeNull();
     expect(saveButton()).toHaveAccessibleDescription(REPINNED);
     await user.click(screen.getByRole("button", { name: "Read it again" }));
-    await waitFor(() => expect(saveButton()).not.toHaveAttribute("aria-disabled"));
+    // The mark counts characters of the text before the change: it is marked again first.
+    const row = screen.getByRole("group", { name: "Decision 1" });
+    expect(
+      await within(row).findByText("Decision 1: Turn 1 (marked before this document changed): mark it again."),
+    ).toBeInTheDocument();
     expect(screen.queryByText(REPINNED)).toBeNull();
+    expect(saveButton()).toHaveAccessibleDescription(MARK_AGAIN);
     draftKept();
+    await press(user, within(await passage("Turn 1 · Ana")).getByRole("button", { name: "Supports" }));
+    await waitFor(() => expect(saveButton()).not.toHaveAttribute("aria-disabled"));
+    expect(within(row).queryByText(/marked before/)).toBeNull();
     await user.click(saveButton());
     await waitFor(() => expect(calls("label")).toHaveLength(2));
-    expect(lastCall("label")?.[2]?.revisions).toEqual({ "i-1": 4 });
+    expect(lastCall("label")?.[2]).toMatchObject({
+      revisions: { "i-1": 4 },
+      decisions: [{ ref: "d1", support: [{ turn: 1, start: -1, end: -1 }], same_as: [] }],
+    });
   });
 
-  it("item_changed naming a pointed document's revision sends that revision once the form reads again", async () => {
+  /** A label server that refuses the first label: the launch notes are pinned at revision
+   *  2, which the document now holds. */
+  const repinNotes = () => {
     let refused = false;
     const base = vi.mocked(decisionLabel).getMockImplementation()!;
     vi.mocked(decisionLabel).mockImplementation(async (scope, action, opts) => {
@@ -627,12 +641,65 @@ describe("Decision labelling, refusals keep the draft", () => {
       }
       return base(scope, action, opts);
     });
+    vi.mocked(getKnowledge).mockImplementation(async (_at, uri, opts = {}) =>
+      uri === "doc://launch-notes" ? { ...NOTES_DOC, revision: refused ? 2 : 1 } : meetingPage(opts.turnsCursor),
+    );
+  };
+  const POINTER_STALE =
+    "Decision 1: Characters 16–20 of doc://launch-notes (marked before that document changed): pick it under Same decision as… and mark it again.";
+
+  /** "ship" in the launch notes' second paragraph pointed to again. */
+  async function pointAgain(user: User) {
+    const other = await screen.findByRole("list", { name: "Passages of doc://launch-notes" });
+    const second = await within(other).findByRole("group", { name: "Paragraph 2" });
+    await user.click(within(second).getByRole("button", { name: "Mark text" }));
+    select(within(second).getByRole("textbox", { name: "Text of paragraph 2" }), 3, 7);
+    await user.click(within(second).getByRole("button", { name: "Same decision here" }));
+  }
+
+  it("item_changed naming the pointed document's revision has its pointer marked again in the text read again", async () => {
+    repinNotes();
     const user = userEvent.setup();
     page();
     await draftWithPointer(user);
     await user.click(saveButton());
     expect(await screen.findByText(REPINNED, { selector: "[role=alert] *" })).toBeInTheDocument();
+    const row = screen.getByRole("group", { name: "Decision 1" });
+    expect(within(row).getByText(POINTER_STALE)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Read it again" }));
+    await waitFor(() => expect(saveButton()).toHaveAccessibleDescription(MARK_AGAIN));
+    await pointAgain(user);
+    await waitFor(() => expect(saveButton()).not.toHaveAttribute("aria-disabled"));
+    expect(within(row).queryByText(POINTER_STALE)).toBeNull();
+    await user.click(saveButton());
+    await waitFor(() => expect(calls("label")).toHaveLength(2));
+    expect(lastCall("label")?.[2]?.revisions).toEqual({ "i-1": 3, "i-2": 2 });
+    expect(lastCall("label")?.[2]?.decisions?.[0]?.same_as).toEqual([
+      { item_id: "i-2", span: { turn: 0, start: 16, end: 20 } },
+    ]);
+  });
+
+  it("a pointer to a document pinned again that is no longer the one opened is never sent at the new revision unmarked", async () => {
+    repinNotes();
+    const user = userEvent.setup();
+    page();
+    await draftWithPointer(user);
+    fireEvent.click(screen.getByLabelText("Same decision as…"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByText("No other document"));
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Passages of doc://launch-notes" })).toBeNull());
+    await user.click(saveButton());
+    await screen.findByText(REPINNED, { selector: "[role=alert] *" });
+    await user.click(screen.getByRole("button", { name: "Read it again" }));
+    // Reading the form's own document again leaves the pointer counted in the old text.
+    await waitFor(() => expect(saveButton()).toHaveAccessibleDescription(MARK_AGAIN));
+    const row = screen.getByRole("group", { name: "Decision 1" });
+    expect(within(row).getByText(POINTER_STALE)).toBeInTheDocument();
+    expect(saveButton()).toHaveAttribute("aria-disabled", "true");
+    await user.click(saveButton());
+    expect(calls("label")).toHaveLength(1);
+    fireEvent.click(screen.getByLabelText("Same decision as…"));
+    fireEvent.click(within(screen.getByRole("dialog")).getByText("doc://launch-notes"));
+    await pointAgain(user);
     await waitFor(() => expect(saveButton()).not.toHaveAttribute("aria-disabled"));
     await user.click(saveButton());
     await waitFor(() => expect(calls("label")).toHaveLength(2));
@@ -719,6 +786,26 @@ describe("Decision labelling, refusals keep the draft", () => {
     await press(user, within(await passage("Turn 1 · Ana")).getByRole("button", { name: "Supports" }));
     release();
     await waitFor(() => expect(screen.queryByRole("button", { name: "Read it again" })).toBeNull());
+    draftKept();
+  });
+
+  it("a failed read of the list after Take sets keeps the sets and the open form's draft, with Retry", async () => {
+    const user = userEvent.setup();
+    page();
+    await draft(user);
+    const base = vi.mocked(decisionLabel).getMockImplementation()!;
+    vi.mocked(decisionLabel).mockImplementation(async (scope, action, opts) => {
+      if (action === "list") throw new ApiError({ status: 503, code: "OVERLOADED", message: "busy" });
+      return base(scope, action, opts);
+    });
+    await user.click(screen.getByRole("button", { name: "Take sets" }));
+    expect(await screen.findByText(/^Couldn't refresh the decision sample:/)).toBeInTheDocument();
+    draftKept();
+    expect(screen.getByRole("list", { name: "Your sets" })).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "meet://weekly-planning" })).toBeInTheDocument();
+    vi.mocked(decisionLabel).mockImplementation(base);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByText(/^Couldn't refresh the decision sample:/)).toBeNull());
     draftKept();
   });
 

@@ -4002,11 +4002,12 @@ The To decide tabs, in order:
   the tab says so. Its **Queue** and **Sample** switch, in `decisions_mode`, opens
   **Sample** mode, unavailable below writer: the namespace's
   [decision sample](memory/decision-strata.md#in-the-dashboard), or that of the shared
-  collection `sample_of` names, which a link from Decision labelling sets and the line
-  "Decision sample of" and the collection's title states. An admin draws a sample there,
-  follows each origin's progress and closes it. A writer takes 5 sampled decisions at a
-  time, reviews each with the tab's own decision row, or in the memory drawer for a
-  decision the queue does not list, gives one back, and goes on to **Label documents**.
+  collection `sample_of` names. A link from Decision labelling sets it, and the line
+  "Decision sample of" with the collection's title names it. An admin draws a sample
+  there, follows each origin's progress and closes it. A writer takes 5 sampled
+  decisions at a time, reviews each with the tab's own decision row, or in the memory
+  drawer for a decision the queue does not list, gives one back, and goes on to **Label
+  documents**.
   Switching to **Queue** reads the header's namespace again.
 - **Learnings**: learnings proposed for promotion, with the curator's drafted answers.
 - **Labelled outputs**: the rows an agent derived from namespaces that some readers of

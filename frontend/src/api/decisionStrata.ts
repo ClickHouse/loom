@@ -13,6 +13,12 @@ export type StratumOrigin = "meeting" | "chat" | "email" | "issue" | "document";
 /** The five origins, in the order every list and table shows them. */
 export const STRATUM_ORIGINS: readonly StratumOrigin[] = ["meeting", "chat", "email", "issue", "document"];
 
+/** `origins` in that order, then any a later server adds, as served. */
+export const inOriginOrder = (origins: readonly string[]): string[] => [
+  ...STRATUM_ORIGINS.filter((o) => origins.includes(o)),
+  ...origins.filter((o) => !(STRATUM_ORIGINS as readonly string[]).includes(o)),
+];
+
 /** The rule a sample is drawn by; an unset field takes the server's default. */
 export interface SampleRule {
   origins: StratumOrigin[];

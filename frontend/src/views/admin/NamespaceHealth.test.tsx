@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useStore } from "../../lib/state";
 import { axeViolations, unlabeledControls } from "../../test/axe";
 import { NO_SAMPLE_DRAWN, REPORTED, sample } from "../../test/decisionStrata";
-import { SAMPLES_ABSENT } from "./DecisionSample";
+import { SAMPLES_ABSENT } from "../../lib/decisionStrataWords";
 import { NamespaceHealthPanel } from "./NamespaceHealth";
 
 const HEALTH_PATH = "/v1/memory.health";

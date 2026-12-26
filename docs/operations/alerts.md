@@ -2835,8 +2835,9 @@ loom suites decisions report --namespace <namespace>
 
 Their admins see the same report on the Health page, under **Decision quality**, and on
 the Regression suites page's **Decision labelling** tab, whose **Report** computes a fresh
-one ([in the dashboard](../features/memory/decision-strata.md#in-the-dashboard)). In the
-answer:
+one ([in the dashboard](../features/memory/decision-strata.md#in-the-dashboard)).
+
+In the answer of `get` or `report`:
 
 - `figures` gives each figure of each drawn origin with its counts (`hits` of `n`), its
   value, its Wilson 95% interval (`ci_low`, `ci_high`) and its state. `fail` is below the

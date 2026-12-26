@@ -8,12 +8,12 @@ import {
   type DecisionSample,
   type Figure,
   type FigureState,
+  inOriginOrder,
   type OriginFigures,
-  STRATUM_ORIGINS,
 } from "../../api/decisionStrata";
 import { SectionHeading } from "../../components/ui";
+import { originName } from "../../lib/decisionStrataWords";
 import { fmtInt } from "../../lib/format";
-import { originName } from "./DecisionSample";
 
 /** Each figure's printed name, in the order a table lists them. */
 export const FIGURES: readonly (readonly [keyof OriginFigures, string])[] = [
@@ -38,10 +38,11 @@ const STATES: Record<FigureState, { text: string; state: BadgeState }> = {
 
 /** `v` in whole percents, rounded by `round`; the float noise of `v * 100` (0.29 makes
  *  28.999…) is cut first, so a bound on a whole percent stays on it. */
-const percent = (v: number, round: (x: number) => number = Math.round) => `${round(Number((v * 100).toFixed(9)))}%`;
+const percent = (v: number, round: (x: number) => number) => `${round(Number((v * 100).toFixed(9)))}%`;
 
-/** "82%", or a dash over no items. */
-export const figureValue = (f: Figure): string => (f.value === null ? "—" : percent(f.value));
+/** "82%", or a dash over no items. The value rounds down, as the interval's low end does:
+ *  a figure gated on its value prints under a whole-percent threshold it fails. */
+export const figureValue = (f: Figure): string => (f.value === null ? "—" : percent(f.value, Math.floor));
 
 /** "74%–88%", or a dash over no items. The low end rounds down and the high end up, so a
  *  printed bound never crosses the gate the figure's state compares it with. */
@@ -52,12 +53,6 @@ export function FigureBadge({ figure }: { figure: Figure }) {
   const s = STATES[figure.state] ?? STATES.too_few;
   return <Badge size="sm" state={s.state} text={s.text} />;
 }
-
-/** The drawn origins of a report, in the order the origins are listed. */
-export const reportedOrigins = (figures: Record<string, unknown>): string[] => [
-  ...STRATUM_ORIGINS.filter((o) => o in figures),
-  ...Object.keys(figures).filter((o) => !(STRATUM_ORIGINS as readonly string[]).includes(o)),
-];
 
 /** "Loom's public stratum passed: Meetings, Chat", or "…: none". */
 export const publicPassed = (origins: readonly string[]): string =>
@@ -78,7 +73,7 @@ export function DecisionStrataReport({ sample }: { sample: DecisionSample }) {
   const sources = Object.keys(sample.by_source).sort();
   return (
     <div className="space-y-6">
-      {reportedOrigins(sample.figures).map((origin) => (
+      {inOriginOrder(Object.keys(sample.figures)).map((origin) => (
         <section key={origin} className="space-y-2">
           <SectionHeading label={originName(origin)} level={3} />
           <Table

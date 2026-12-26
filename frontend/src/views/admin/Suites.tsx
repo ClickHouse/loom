@@ -43,8 +43,7 @@ import { ListState } from "../../components/ui/ListState";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
 import { RowMenu } from "../../components/ui/RowMenu";
 import { PageContainer } from "../../layout/PageContainer";
-import { useSharedCollections } from "../../lib/collectionPlaces";
-import { distinctTitle, repeatedTitles } from "../../lib/collections";
+import { useScopeTitle } from "../../lib/collectionPlaces";
 import { docsUrl } from "../../lib/docsLinks";
 import { asSentence, errorLine } from "../../lib/errorWords";
 import { ApiError } from "../../lib/errors";
@@ -163,10 +162,8 @@ function PlaceBadge({ scope }: { scope: SuitesScope }) {
  *  by the title `collection.list` serves, and by its address until that read names it. On
  *  a namespace it draws nothing and asks nothing. */
 function CollectionNotice({ scope }: { scope: SuitesScope }) {
-  const rows = useSharedCollections(scope.collection ? scope.org : null);
+  const name = useScopeTitle(scope);
   if (scope.collection === null) return null;
-  const row = rows?.find((c) => c.namespace === scope.collection);
-  const name = rows && row ? distinctTitle(row, repeatedTitles(rows)) : scope.collection;
   return <Alert role="status" state="info" className="mb-3" text={suitesOf(name)} />;
 }
 

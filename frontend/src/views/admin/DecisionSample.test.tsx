@@ -8,12 +8,12 @@ import { listReviewQueue, type ReviewQueuePage } from "../../api/reviewQueue";
 import { ConfirmViewport } from "../../components/ConfirmDialog";
 import { ToastViewport } from "../../components/Toast";
 import { invalidateSharedCollections } from "../../lib/collectionPlaces";
+import { SAMPLES_ABSENT } from "../../lib/decisionStrataWords";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { urlParam, useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { labelItem, labels, NO_SAMPLE_DRAWN, NO_TASK, sample } from "../../test/decisionStrata";
 import { queueRow } from "../../test/reviewQueue";
-import { SAMPLES_ABSENT } from "./DecisionSample";
 import { DiscussionReviewTab } from "./DiscussionReview";
 
 // The Decisions tab's Sample mode. These fail when a role is offered a mode or a control
