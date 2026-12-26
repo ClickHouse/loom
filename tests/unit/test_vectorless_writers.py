@@ -69,6 +69,8 @@ CLASSIFIED: dict[str, str] = {
     # namespace.restore and the instance import's created namespaces: every restored row
     # is embedded by the target's embedder, after the call.
     "memory/app/snapshot_rows.py": QUEUES_A_STUB,
+    # A person erasure's removal of the person's people tags from a kept decision's heads.
+    "memory/app/speaker_decisions.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/update.py": WRITES_THE_VECTOR,
     "memory/app/verify.py": CHANGES_NO_SEARCHABLE_ROW,
     "memory/app/write_fence.py": WRITES_THE_VECTOR,  # a lifted row's vectors are lifted with it
