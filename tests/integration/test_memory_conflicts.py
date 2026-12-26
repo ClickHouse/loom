@@ -185,6 +185,12 @@ async def test_each_conflict_page_dates_the_claim_not_the_later_flag(
         assert int(current["asserted_ns"]) < int(prior["asserted_ns"])
         assert int(current["effective_ns"]) > int(prior["effective_ns"])
         assert "value" not in left and "value" not in right
+        for fields in ([], None):
+            full = await a.transport.post(
+                "/v1/conflicts.list", {**ask, "fields": fields, "limit": 2}
+            )
+            assert all("value" in r for r in full["rows"])
+            assert {r["memory_key"]: r["claim_order"] for r in full["rows"]} == orders
 
 
 @pytest.mark.asyncio

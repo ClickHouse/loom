@@ -194,7 +194,7 @@ async def _attach_claim_order(
     from server.memory.app import conflict_resolver
     from server.memory.domain import conflict_resolution
 
-    if input.fields is not None and "claim_order" not in input.fields:
+    if input.fields and "claim_order" not in input.fields:
         return
     claims = [
         {

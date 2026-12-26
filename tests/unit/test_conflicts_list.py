@@ -77,6 +77,13 @@ async def test_only_read_claim_history_when_the_projection_includes_it(
     assert set(row) == {"memory_key", "sensitivity", "claim_order"}
     assert row["claim_order"]["asserted_ns"] == "1"
 
+    # An empty field list and an omitted one both ask for the full row.
+    full = await _listed(monkeypatch, rows, 1)
+    empty = await _listed(monkeypatch, rows, 1, fields=[])
+    for result in (full, empty):
+        assert result.model_dump()["rows"][0]["claim_order"] == row["claim_order"]
+    assert calls == [1, 1, 1]
+
 
 @pytest.mark.asyncio
 async def test_the_order_of_claims_uses_the_current_text_even_after_a_metadata_edit(
