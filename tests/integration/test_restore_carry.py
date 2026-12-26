@@ -853,6 +853,177 @@ async def test_a_user_erasure_is_carried_where_the_copy_ties_every_spelling_its_
     assert status["status"] == "completed" and status["residue_count"] == 0, status
 
 
+def _account(org: str, handle: str, email: str, written: datetime) -> dict[str, Any]:
+    """A password account's directory row, under `handle`, which names `email`."""
+    return {
+        "org": org,
+        "namespace": f"home-{handle}",
+        "owner_email": handle,
+        "contact_email": email,
+        "password_hash": "a-password-hash",
+        "description": "",
+        "tags": [],
+        "active": True,
+        "visibility": "private",
+        "created_at": written,
+        "updated_at": written,
+    }
+
+
+@pytest.mark.parametrize("verified", ["since the backup", "until after the backup"])
+async def test_a_user_erasure_is_not_carried_where_the_copy_verifies_another_address(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    verified: str,
+) -> None:
+    """An account names an email, and another person holds an alias at it. An erasure of the
+    account's user takes that alias when the account's link vouches for the email, and
+    leaves it when none does, while the email is one of the user's spellings either way.
+    Linked between the backup and the erasure, the store deleted the alias, and a run in the
+    copy would leave it; unlinked between them, the store kept it, and a run in the copy
+    would delete it. Neither is carried, dry run included, and the alias stays as the backup
+    held it. Once the copy's link is as the store's was, the apply run again carries the
+    erasure: the alias goes, or stays."""
+    from server.auth import sso_links
+    from server.cli import restore_carry
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from tests.integration._resources import seed_namespaces
+
+    _quiet_workers(monkeypatch)
+    monkeypatch.setattr(restore_carry, "margin", lambda: timedelta(seconds=1))
+    o = _Org(control_plane_url, mint_test_token)
+    tag = uuid.uuid4().hex[:8]
+    handle, email = f"ana-{tag}", f"ana-{tag}@acme.test"
+    since = verified == "since the backup"
+    account = _account(o.org, handle, email, datetime.now(UTC).replace(microsecond=0))
+    home = [(o.org, str(account["namespace"]))]
+    seed_namespaces(ch_client, [account])
+    if not since:
+        await sso_links.link(email, home, "operator:drill")
+    alias = {"org": o.org, "person": f"dave-{tag}", "address": email, "origin": "admin"}
+    alias |= {"state": "verified", "entered_by": "admin", "version": 1}
+    ch_client.insert("loom.person_aliases", [list(alias.values())], column_names=list(alias))
+    aliases = (
+        "SELECT count() FROM loom.person_aliases WHERE org = {o:String} AND address = {a:String}"
+    )
+    await asyncio.sleep(1.1)
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)
+    tables = ("namespaces", "sso_links", "person_aliases", "erasure_requests")
+    backup = {t: _rows(ch_client, o.org, t) for t in tables}
+    ended = datetime.now(UTC)
+
+    change = sso_links.link if since else sso_links.unlink
+    await change(email, home, "operator:drill")
+    past_skew = ended.replace(microsecond=0) + timedelta(seconds=_SKEW_S + 1.1)
+    await asyncio.sleep(max(0.0, (past_skew - datetime.now(UTC)).total_seconds()))
+    erased = {"scope_type": "user_id", "scope_value": handle, "purge": True, "requester": "drill"}
+    erasure = await o.call("erasure.request", erased)
+    assert erasure["status"] == "completed", erasure
+    assert _count(ch_client, aliases, o.org, a=email) == (0 if since else 1)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+    assert email not in record.read_text()
+
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+
+    async def applied(apply: bool) -> tuple[int, str]:
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        (line,) = [x for x in out.splitlines() if f" erasure {erasure['erasure_id']} " in x]
+        return rc, line
+
+    why = "does not hold 1 of the user's addresses" if since else "holds addresses of the user"
+    for apply in (False, True):
+        rc, line = await applied(apply)
+        assert rc == 3 and f": not carried: the copy's directory {why}" in line, line
+        assert restore_carry.SPELLINGS_DOC in line and email not in line, line
+        assert _count(ch_client, aliases, o.org, a=email) == 1
+    await change(email, home, "operator:drill")
+    rc, line = await applied(True)
+    assert rc == 0 and line.endswith(": issued, residue 0"), line
+    assert _count(ch_client, aliases, o.org, a=email) == (0 if since else 1)
+
+
+async def test_a_grant_the_store_kept_under_another_spelling_stays(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A linked account holds a grant under its handle and one under its email. After the
+    backup the account was unlinked, and the grant under the email alone revoked, which the
+    account's no longer was. The copy ties the two again, where a `grants.revoke` of the
+    email takes both: the apply ends the row the record names, and the handle keeps its own."""
+    from server.auth import sso_links
+    from server.cli import restore_carry
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+    from tests.integration._resources import seed_namespaces
+
+    _quiet_workers(monkeypatch)
+    o = _Org(control_plane_url, mint_test_token)
+    tag = uuid.uuid4().hex[:8]
+    handle, email = f"ana-{tag}", f"ana-{tag}@acme.test"
+    account = _account(o.org, handle, email, datetime.now(UTC).replace(microsecond=0))
+    home = [(o.org, str(account["namespace"]))]
+    seed_namespaces(ch_client, [account])
+    for subject in (handle, email):  # before the link: a later grant is the handle's
+        await o.call("grants.create", {"subject": subject, "role": "writer"})
+    await sso_links.link(email, home, "operator:drill")
+    live = (
+        "SELECT arraySort(groupArray(subject)) FROM loom.namespace_grants FINAL "
+        "WHERE org = {o:String} AND namespace = {n:String} AND revoked_at IS NULL"
+    )
+
+    def held() -> list[str]:
+        params = {"o": o.org, "n": o.ns}
+        rows = ch_client.query(live, settings=_SEQUENTIAL, parameters=params).result_rows
+        return [s for s in rows[0][0] if s in (handle, email)]
+
+    await asyncio.sleep(1.1)
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)
+    backup = {t: _rows(ch_client, o.org, t) for t in ("namespaces", "sso_links", *_TABLES)}
+    ended = datetime.now(UTC)
+    await sso_links.unlink(email, home, "operator:drill")
+    assert (await o.call("grants.revoke", {"subject": email}))["revoked"]
+    assert held() == [handle]
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+
+    for t, rows in backup.items():
+        _put_back(ch_client, o.org, t, rows.result_rows, rows.column_names)
+    assert held() == [handle, email]
+    for apply, status in (
+        (False, "would issue"),
+        (True, "issued"),
+        (True, "skipped: no live grant in the copy"),
+    ):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        lines = [x for x in out.splitlines() if x.startswith("  grant_revoke ")]
+        assert [x.split(": ", 1)[1] for x in lines] == [status], out
+        assert held() == ([handle] if apply else [handle, email]), out
+
+
 async def test_a_carried_namespace_erasure_takes_the_rows_other_namespaces_hold_labelled_with_it(
     control_plane_url: str,
     mint_test_token: Any,
@@ -1402,6 +1573,94 @@ async def test_a_carried_delete_judges_a_protected_summary_of_its_key_by_the_rul
     head = await o.call("memory.get", k)
     assert head["found"] and head["status"] == "conflicted", (head, out)
     assert head["memory_id"] == written["memory_id"], head
+
+
+@pytest.mark.parametrize("rewritten", [False, True])
+@pytest.mark.parametrize("another_source", [False, True])
+async def test_a_backup_between_a_delete_and_its_judgement_leaves_no_summary_of_the_text(
+    control_plane_url: str,
+    mint_test_token: Any,
+    store: Any,
+    ch_client: Any,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    another_source: bool,
+    rewritten: bool,
+) -> None:
+    """A delete writes the key's tombstone, then judges the summaries built from it. A
+    backup that copied loom.memory between the two holds the tombstone and the summary
+    live, with the deleted text. The dry run counts it and leaves it, and the apply judges
+    it as the delete did: gone when it had no other source, else flagged for review. So too
+    where the key was written again before the copy: a write made since the delete is no
+    source of the summary. A second apply has nothing left to issue."""
+    from server.cli import restore_carry
+    from server.memory.domain.provenance import cli_actor, pipeline_actor
+
+    _quiet_workers(monkeypatch)
+    o = _Org(control_plane_url, mint_test_token)
+    tag = uuid.uuid4().hex[:8]
+    key, other, summary = f"source-{tag}", f"other-{tag}", f"summary-{tag}"
+    source_id = await o.set("u", key, _DELETED)
+    await o.set("u", other, "the vault is on the third floor")
+    tags = ["consolidated", f"src:{key}", *([f"src:{other}"] if another_source else [])]
+    k = {"agent": "a", "user_id": "u", "memory_key": summary}
+    text = f"The vault, on the third floor: {_DELETED}."
+    await o.call("memory.set", {**k, "value": text, "tags": tags, "memory_type": "semantic"})
+    await asyncio.sleep(1.1)
+    point = datetime.now(UTC).replace(microsecond=0)
+    await asyncio.sleep(1.1)  # the backup starts after the point's second
+    backup = {t: _rows(ch_client, o.org, t) for t in _TABLES}
+    assert (await o.call("memory.delete", {**k, "memory_key": key}))["tombstoned"]
+    if rewritten:
+        await o.set("u", key, "the vault code is with the front desk")
+    # What loom.memory held between the two: the summary as it was, beside every row of
+    # the key.
+    columns = backup["memory"].column_names
+    at = columns.index("memory_key")
+    since = _rows(ch_client, o.org, "memory").result_rows
+    memory = [r for r in backup["memory"].result_rows if r[at] != key]
+    memory += [r for r in since if r[at] == key]
+    ended = datetime.now(UTC)
+    _proved(monkeypatch, datetime.now(UTC) - timedelta(days=30))
+    record = tmp_path / "carry.jsonl"
+    assert await restore_carry.export(store, record, orgs={o.org}) == 0
+
+    for t, rows in backup.items():
+        held = memory if t == "memory" else rows.result_rows
+        _put_back(ch_client, o.org, t, held, rows.column_names)
+    head = await o.call("memory.get", k)
+    assert (head["found"], head["status"]) == (True, "active"), head
+    derived = "the key: the copy holds it deleted"
+    if rewritten:
+        derived = "the value it removed: the copy holds a later one"
+    issued = f", only the rows derived from {derived}"
+    skipped = "the copy holds a later version" if rewritten else "deleted in the copy"
+    rows_of_it = (
+        "SELECT count() FROM loom.memory_embeddings FINAL WHERE org = {o:String} "
+        "AND memory_key = {k:String} AND tombstoned_at IS NULL "
+        "AND position(content_excerpt, {s:String}) > 0"
+    )
+    for apply, status in (
+        (False, f"would issue{issued}"),
+        (True, f"issued{issued}"),
+        (True, f"skipped: {skipped}"),
+    ):
+        with pipeline_actor(cli_actor("restore-carry")):
+            rc = await restore_carry.apply_record(
+                record, point, apply=apply, ch=store, backup_end=ended, orgs={o.org}
+            )
+        out = capsys.readouterr().out
+        assert rc == 0, out
+        (line,) = [x for x in out.splitlines() if f"/{o.ns} {source_id} " in x]
+        assert line.split(": ", 1)[1] == status, out
+        head = await o.call("memory.get", k)
+        assert head["found"] is (another_source or not apply), (head, out)
+        if head["found"]:
+            assert head["status"] == ("conflicted" if apply else "active"), (head, out)
+        live = _count(ch_client, rows_of_it, o.org, k=summary, s=_DELETED)
+        assert bool(live) is (not apply or another_source), out
+    assert await o.served("u", key) is rewritten
 
 
 async def test_a_delete_carried_over_a_head_the_store_redacted_leaves_none_of_its_text(

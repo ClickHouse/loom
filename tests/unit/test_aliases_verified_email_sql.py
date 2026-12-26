@@ -1165,3 +1165,13 @@ async def test_an_erasure_leaves_another_persons_alias_at_an_email_the_user_only
         ["carol@corp.example", "u-carol"],
         ["carol@corp.example", "u-carol"],
     )
+    # A saga pins the two apart: mallory's address verified since is the same spelling.
+    unverified = await saga_steps.spelling_pins(ORG, "mallory")
+    client.setup.append(
+        "INSERT INTO loom.sso_links (email, org, namespace, linked, linked_by, linked_at,"
+        f" version) VALUES ('bob@corp.example', '{ORG}', 'mallory', 1, 'op', now(), 1)"
+    )
+    aliases._CACHE.clear()
+    spelled, addressed = await saga_steps.spelling_pins(ORG, "mallory")
+    assert spelled == unverified[0] == saga_steps.form_hashes(ORG, spellings)
+    assert (unverified[1], addressed) == (saga_steps.form_hashes(ORG, ["mallory"]), spelled)

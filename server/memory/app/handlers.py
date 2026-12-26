@@ -139,6 +139,7 @@ from server.memory.store.lookups import with_parent_classes
 from server.memory.store.pg_memory import AdmissionContendedError, unchanged
 from server.memory.store.rows import (
     Identity,
+    IdentityKey,
     MemoryRow,
     key_in_namespace,
     next_version,
@@ -1503,6 +1504,7 @@ async def retire_headless(
     apply: bool,
     head: Any = None,
     summaries: bool,
+    unjudged: frozenset[IdentityKey] = frozenset(),
     cleared: bool = False,
     whole_by: datetime | None = None,
     swept: Mapping[str, Removed] | None = None,
@@ -1525,9 +1527,12 @@ async def retire_headless(
     records below the last of its sweeps that retired them (`swept`); and, with
     `summaries`, the live search rows of the summaries built from the key that
     the copy holds tombstoned, as the delete tombstoned them
-    (`retire_tombstoned_dependents`). Deletes that were all clears and sweeps (`cleared`)
-    retired the search rows alone, as `memory.clear` does (`bulk_tombstone_scope`), and the
-    records those sweeps did, as a sweep's tombstones do (`tombstone_cascade_by_ids`).
+    (`retire_tombstoned_dependents`). The `unjudged` summaries, live in a copy a backup
+    took between the delete's tombstone and its judgement of them, are judged as the delete
+    judged them (`downgrade_consolidated_dependents`). Deletes that were all clears and
+    sweeps (`cleared`) retired the search rows alone, as `memory.clear` does
+    (`bulk_tombstone_scope`), and the records those sweeps did, as a sweep's tombstones do
+    (`tombstone_cascade_by_ids`).
     Without `apply`, counted and left. Returns how many rows the copy held. `loom
     restore-carry` runs it on the ClickHouse authority only."""
     import server.memory.store as memory_repo
@@ -1544,6 +1549,19 @@ async def retire_headless(
         held = await memory_repo.retire_tombstoned_dependents(
             org, namespace, memory_key, ch=ch, apply=apply
         )
+    if unjudged and apply:
+        held += sum(
+            await memory_repo.downgrade_consolidated_dependents(
+                org,
+                namespace,
+                memory_key,
+                ch=ch,
+                strict=True,
+                carried=memory_repo.CarriedDelete(key, unjudged),
+            )
+        )
+    elif unjudged:
+        held += len(unjudged)
     chunks = 0
     if not cleared:
         chunks = await retire_unheaded_chunks(

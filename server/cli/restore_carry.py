@@ -106,9 +106,9 @@ _SUMMARY_ROWS = (
     "only the search rows of the summaries built from the key: the copy holds them deleted"
 )
 # The apply's exit code when nothing failed and it names an erasure it does not carry, a
-# key it leaves that the record does not prove a delete of, a delete whose tombstone the
-# copy's history keeps no version free for, or a grant the copy holds live that the store
-# ended by its expiry, or the point is older than the session erasures the record holds.
+# key it leaves that the record does not prove a delete of, a summary it leaves that nothing
+# tells whether a delete judged, or a delete whose tombstone the copy's history keeps no
+# version free for, or the point is older than the session erasures the record holds.
 UNCARRIED_EXIT = 3
 
 # Every org with a refusal or a memory version: a sweep's tombstone records no refusal.
@@ -430,13 +430,17 @@ _REDACTIONS = (
 # on ended the mark of the version it names, and of those that hold the same time and text.
 # Calls of one key in one second share the time, and a call that names a version another
 # marked in that second marks it again, so a version's text, and that of the version a row
-# names, is the last call's. A version takes the first row that names it whose actor its
-# text ends with. One that has none takes another row that names it, or one that names a
-# version of its hash, as the copies a call scrubs share it (a placeholder is every
-# text's): with its text, or marked again since (another row names it, or its text ends
-# with another actor) by an actor its own text ends with. Of those it takes the first whose
-# actor its text ends with, then the first naming it, then one whose version holds its
-# text, then one of its very hash. So it takes no row of a call on another value. One with
+# names, is the last call's. A text is a call's when it ends with the actor of the call's row
+# and what is before it is as long as the reason the row says (`_ITS_CALL`): `bob` and
+# `team|bob` both end `late|team|bob`, whose reason has 4 characters by one and 9 by the
+# other. A version takes the first row that names it whose call its text is. One that has
+# none takes another row that names it, or one that names a version of its hash, as the
+# copies a call scrubs share it (a placeholder is every text's): with its text, or marked
+# again since (another row names it, or its text is another call's) by a call its own text
+# is. Of those it takes the first whose call its text is, then the first naming it, then
+# one whose version holds its text, then one of its very hash; when two actors' rows are
+# alike in all of these, it keeps the first's time and names no actor, as nothing tells
+# whose call it was. So it takes no row of a call on another value. One with
 # another text it takes only for a version marked again: when its own call stopped before
 # its row, that may be another call of its actor on that version. The rows
 # that name each version are read first, since an apply writes one for every version it
@@ -452,42 +456,64 @@ _MARKED_VERSIONS = (
     "FROM loom.memory_versions WHERE org = {org:String} AND redacted_at IS NOT NULL"
 )
 _COPIES = "(c.sha = w.sha OR c.sha IN ('', '0') OR w.sha IN ('', '0'))"
-_ENDS_WITH = "endsWith({text}, concat('|', substringUTF8({by}, 1, {{by_max:UInt32}})))"
-# Each row with the version it names: whether that version's text ends with its actor
-# (`own`), and how many rows name the version from its mark on (`named`).
+# Whether a mark's text is that of the call whose row names the actor `by` and a reason of
+# `reason` characters, each cut as the mark cuts it; a row that says no length (-1) is
+# matched by its actor alone.
+_ITS_CALL = (
+    "(endsWith({text}, concat('|', substringUTF8({by}, 1, {{by_max:UInt32}}))) "
+    "AND ({reason} < 0 OR lengthUTF8({text}) = least({reason}, {{reason_max:UInt32}}) + 1 "
+    "+ least(lengthUTF8({by}), {{by_max:UInt32}})))"
+)
+# A row's length of its call's reason: the audit subject keeps a text's length alone, and
+# an empty one as it is (`audit.input_subject`).
+_REASON_CHARS = (
+    "multiIf(JSONHas(subject, 'reason', 'chars'), "
+    "toInt64(JSONExtractUInt(subject, 'reason', 'chars')), "
+    "JSONType(subject, 'reason') = 'String', "
+    "toInt64(lengthUTF8(JSONExtractString(subject, 'reason'))), -1)"
+)
+# Each row with the version it names: whether that version's text is its call's (`own`),
+# and how many rows name the version from its mark on (`named`).
 _NAMING_ROWS = (
     "SELECT n.namespace AS namespace, n.agent AS agent, n.user_id AS user_id, "
     "n.session_id AS session_id, n.memory_key AS memory_key, n.memory_id AS memory_id, "
     "n.version AS version, n.mark AS mark, n.text AS text, n.sha AS sha, a.ts AS ts, "
-    f"a.asked AS asked, a.by AS by, {_ENDS_WITH.format(text='n.text', by='a.by')} AS own, "
+    "a.asked AS asked, a.by AS by, a.reason AS reason, "
+    f"{_ITS_CALL.format(text='n.text', by='a.by', reason='a.reason')} AS own, "
     "count() OVER (PARTITION BY n.namespace, n.agent, n.user_id, n.session_id, "
     "n.memory_key, n.memory_id, n.version, n.mark, n.text) AS named FROM (SELECT "
     "toUUIDOrNull(JSONExtractString(subject, 'memory_id')) AS mid, "
     "JSONExtractUInt(subject, 'version') AS v, ts, "
     "JSONExtractString(subject, 'asked_through') AS asked, "
-    "JSONExtractString(subject, 'redacted_by') AS by FROM loom.audit_log "
+    f"JSONExtractString(subject, 'redacted_by') AS by, {_REASON_CHARS} AS reason "
+    "FROM loom.audit_log "
     "WHERE org = {org:String} AND event_type = 'memory.redact') AS a INNER JOIN "
     f"({_MARKED_VERSIONS}) AS n ON a.mid = n.memory_id AND a.v = n.version "
     "WHERE a.ts >= n.mark"
 )
+_MARK = "namespace, agent, user_id, session_id, memory_key, memory_id, version, mark"
 _REDACTION_ENDS = (
-    "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, mark, "
-    "1 AS ended, argMin((ts, asked, by), nearest) AS call, call.1 AS ended_at, "
-    "call.2 AS asked_through, call.3 AS redacted_by FROM ("
-    "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, mark, "
-    f"ts, asked, by, (0, 0, 0, 0, ts) AS nearest FROM ({_NAMING_ROWS}) WHERE own UNION ALL "
+    # The rows alike but for their time are read together: their first, and how many actors
+    # they name.
+    f"SELECT {_MARK}, 1 AS ended, argMin((call, actors), alike) AS nearest, "
+    "nearest.1.1 AS ended_at, nearest.1.2 AS asked_through, "
+    "if(nearest.2 > 1, '', nearest.1.3) AS redacted_by FROM ("
+    f"SELECT {_MARK}, alike, argMin((ts, asked, by), ts) AS call, uniqExact(by) AS actors "
+    f"FROM (SELECT {_MARK}, ts, asked, by, (0, 0, 0, 0) AS alike FROM ({_NAMING_ROWS}) "
+    "WHERE own UNION ALL "
     "SELECT w.namespace, w.agent, w.user_id, w.session_id, w.memory_key, w.memory_id, "
     "w.version, w.mark, c.ts, c.asked, c.by, "
-    f"(NOT {_ENDS_WITH.format(text='w.text', by='c.by')}, c.version != w.version, "
-    "c.text != w.text, c.sha != w.sha, c.ts) AS nearest "
+    f"(NOT {_ITS_CALL.format(text='w.text', by='c.by', reason='c.reason')}, "
+    "c.version != w.version, c.text != w.text, c.sha != w.sha) AS alike "
     f"FROM (SELECT * FROM ({_MARKED_VERSIONS}) WHERE (memory_id, version, mark) NOT IN ("
     f"SELECT memory_id, version, mark FROM ({_NAMING_ROWS}) WHERE own)) AS w "
     f"INNER JOIN ({_NAMING_ROWS}) AS c ON w.namespace = c.namespace AND w.agent = c.agent "
     "AND w.user_id = c.user_id AND w.session_id = c.session_id "
     "AND w.memory_key = c.memory_key AND w.memory_id = c.memory_id AND w.mark = c.mark "
     f"WHERE c.version = w.version OR ({_COPIES} AND (c.text = w.text OR "
-    f"((c.named > 1 OR NOT c.own) AND {_ENDS_WITH.format(text='w.text', by='c.by')})))) "
-    "GROUP BY namespace, agent, user_id, session_id, memory_key, memory_id, version, mark"
+    "((c.named > 1 OR NOT c.own) AND "
+    f"{_ITS_CALL.format(text='w.text', by='c.by', reason='c.reason')})))) "
+    f"GROUP BY {_MARK}, alike) GROUP BY {_MARK}"
 )
 # The namespace the row an apply's audit row `a` names is stored under: its label's, since
 # the audit row of a labelled row is filed under the row's target (`_audit`).
@@ -694,15 +720,26 @@ _HEADLESS_RUNS = (
     "GROUP BY namespace, memory_key"
 )
 _HEADLESS_KEY = ("namespace", "agent", "user_id", "session_id", "memory_key")
-# And the summaries built from those keys that the copy holds tombstoned, with the source
-# tag each names (`_stale_summaries`): a tag is matched after FINAL, so a summary whose head
-# no longer names the source is not read.
-_TOMBSTONED_SUMMARIES = (
-    "SELECT namespace, agent, user_id, session_id, memory_key, version, source "
+# And the summaries built from those keys that the copy holds, with the source tag each
+# names, whether it is tombstoned, and whether a delete of that source has judged it
+# (`_summaries`): a tag is matched after FINAL, so a summary whose head no longer names the
+# source is not read.
+_SUMMARIES = (
+    "SELECT namespace, agent, user_id, session_id, memory_key, version, source, "
+    "tombstoned_at IS NOT NULL AS gone, "
+    "has(tags, concat('stale-source:', substring(source, 5))) AS judged "
     "FROM loom.memory FINAL ARRAY JOIN tags AS source PREWHERE org = {org:String} "
     "AND namespace IN {namespaces:Array(String)} WHERE has(tags, 'consolidated') "
-    "AND tombstoned_at IS NOT NULL AND redacted_at IS NULL "
+    "AND (tombstoned_at IS NULL OR redacted_at IS NULL) "
     "AND (namespace, source) IN {keys:Array(Tuple(String, String))}"
+)
+# And the live rows of the keys a summary written after a delete of one names, which may
+# have been its source (`_unjudged`).
+_LIVE_SOURCES = (
+    "SELECT namespace, agent, user_id, session_id, memory_key, version "
+    "FROM loom.memory FINAL PREWHERE org = {org:String} "
+    "AND (namespace, memory_key) IN {keys:Array(Tuple(String, String))} "
+    "WHERE tombstoned_at IS NULL"
 )
 _CARRIED_KEY = (
     "event_type",
@@ -723,7 +760,8 @@ _BLACKLIST = (
 )
 # The ledger's erasures, completed or not, whose request the live ledger holds: the
 # export appends `LIVE_LEDGER` to this `WHERE`. With the `detail` of each, where a user's
-# saga pins its person hashes and the hashes of its spellings (`saga_steps.pin_person_hashes`).
+# saga pins its person hashes and the hashes of its spellings and their addresses
+# (`saga_steps.pin_person_hashes`).
 _ERASURES = (
     "SELECT id, org, scope_type, scope_value, purge, requester, urgency, mirror_marked, "
     "reference, requested_at, status, completed_at, verified_at AS census_at, detail "
@@ -871,12 +909,11 @@ _BEST_EFFORT_BEAT = (
     "(SELECT toUnixTimestamp(min(applied_at)) FROM loom._migrations "
     "WHERE startsWith(filename, {receipts_file:String})) AS applied_s"
 )
-# The grants that ended: `revoked`, or past their expiry with no revoke, which nothing
+# The grants that ended, by a revoke or past their expiry with no revoke, which nothing
 # sweeps. A later grant replaces the ended head: FINAL reads only the head.
 _ENDED_GRANTS = (
-    "SELECT org, namespace, subject, revoked_at IS NOT NULL AS revoked, "
-    "ifNull(revoked_at, expires_at) AS ended_at FROM loom.namespace_grants FINAL "
-    f"WHERE NOT ({UNENDED_GRANT}) ORDER BY ended_at"
+    "SELECT org, namespace, subject, ifNull(revoked_at, expires_at) AS ended_at "
+    f"FROM loom.namespace_grants FINAL WHERE NOT ({UNENDED_GRANT}) ORDER BY ended_at"
 )
 # The carried erasures the copy holds a checkpoint of later than the point, one an apply
 # of the record wrote aside, and those it completed left out.
@@ -885,6 +922,12 @@ _LATER_CHECKPOINTS = (
     "WHERE id IN {ids:Array(UUID)} AND actor != {actor:String} AND id NOT IN (SELECT id "
     "FROM loom.erasure_requests WHERE id IN {ids:Array(UUID)} AND actor = {actor:String} "
     "AND status = 'completed') GROUP BY id HAVING max(last_checkpoint_at) > {point:DateTime}"
+)
+# The addresses of the email aliases, in any state, whose person is none of a user's
+# spellings: `person_aliases.delete` takes one of them at an address of the user's.
+_OTHERS_ALIASES = (
+    "SELECT DISTINCT address FROM loom.person_aliases WHERE org = {org:String} "
+    "AND NOT has({spellings:Array(String)}, person)"
 )
 # Every erasure the copy holds unfinished, whatever its age, with its scope when it is a
 # user's, a namespace's or a list of namespaces, which its refusals name
@@ -1164,7 +1207,11 @@ async def _entries(
 ) -> AsyncIterator[dict[str, Any]]:
     from server.core.ch_stream import stream_rows
     from server.erasure.app.label_reach import PLAN_KEY
-    from server.erasure.app.saga_steps import pinned_person_hashes, pinned_spelling_hashes
+    from server.erasure.app.saga_steps import (
+        pinned_address_hashes,
+        pinned_person_hashes,
+        pinned_spelling_hashes,
+    )
     from server.erasure.domain.receipts import key_of
     from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, WITHDRAW_VERSION_TRACE
     from server.memory.domain.expire_reasons import SWEEP_REASON_PREFIX
@@ -1205,11 +1252,12 @@ async def _entries(
         scope["requested_at"] = _when(r["requested_at"])
         if r["scope_type"] == "user_id":
             # The person hashes its saga pinned, which key its steps and its census, an
-            # empty list too, and the hashes of the spellings its steps keyed, which the
-            # apply finds in the copy's directory; None for an older build's saga, which
-            # pinned none.
+            # empty list too, and the hashes of the spellings its steps keyed and of the
+            # addresses among them, which the apply compares with the copy's directory;
+            # None for an older build's saga, which pinned none.
             scope["person_hashes"] = pinned_person_hashes(r)
             scope["spelling_hashes"] = pinned_spelling_hashes(r)
+            scope["address_hashes"] = pinned_address_hashes(r)
         if r["scope_type"] in ("namespace", "namespace_list"):
             # What its requester could erase of the rows other namespaces hold labelled with
             # an erased name, decided at the request; None for a saga that reached none, an
@@ -1226,8 +1274,7 @@ async def _entries(
         yield {"kind": "erasure", "at": _when(r["completed_at"]), **scope}
     async for r in stream_rows(ch, _ENDED_GRANTS, {}):
         if kept(r["org"]):
-            ended = {"at": _when(r.pop("ended_at")), "expired": not r.pop("revoked")}
-            yield {"kind": "grant_revoke", **ended, **r}
+            yield {"kind": "grant_revoke", "at": _when(r.pop("ended_at")), **r}
     for entry in late:  # the erasures it does not carry (`_late_erasures`)
         yield entry
 
@@ -1244,7 +1291,7 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
     value, or of a version a typed record may copy, carries the ids of the store's records
     of the key that a redaction of the version keeps (`_kept_records`)."""
     from server.core.ch_stream import stream_rows
-    from server.memory.app.curation import REDACTED_BY_MAX
+    from server.memory.app.curation import REASON_MAX, REDACTED_BY_MAX
     from server.memory.domain.expire_reasons import (
         ANONYMIZED_REASON,
         ANONYMIZED_SHA,
@@ -1260,6 +1307,7 @@ async def _redaction_entries(ch: Any, org: str) -> AsyncIterator[dict[str, Any]]
         "anonymized_sha": ANONYMIZED_SHA,
         "anonymized_value": ANONYMIZED_STORED,
         "by_max": REDACTED_BY_MAX,
+        "reason_max": REASON_MAX,
     }
     sql = _REDACTIONS.format(
         served=SERVED_VALUE, quotes=QUOTES_DIGEST, terms=TERMS_DIGEST, ends=_REDACTION_ENDS
@@ -2683,9 +2731,9 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
     if run.respelled:
         print(
             f"loom restore-carry: {len(run.respelled)} erasures are not carried since the "
-            "copy's directory ties their user other spellings than the store's did: put it "
-            "right and run the apply again before any `erasure.request` for one, as its line "
-            f"says ({SPELLINGS_DOC})",
+            "copy's directory ties their user other spellings than the store's did, or holds "
+            "other addresses of theirs verified: put it right and run the apply again before "
+            f"any `erasure.request` for one, as its line says ({SPELLINGS_DOC})",
             file=sys.stderr,
         )
     if run.deletes_left:
@@ -2695,11 +2743,11 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
             "line says",
             file=sys.stderr,
         )
-    if run.grants_left:
+    if run.summaries_left:
         print(
-            f"loom restore-carry: {len(run.grants_left)} grants the store ended by their "
-            "expiry are live in the copy: end each one named before the copy serves, as its "
-            "line says",
+            f"loom restore-carry: {len(run.summaries_left)} summaries of deleted keys are "
+            "left: delete each one named whose text came from the deleted value, as its line "
+            "says",
             file=sys.stderr,
         )
     if sessions_left:
@@ -2715,7 +2763,7 @@ async def _apply_run(path: Path, run: _Apply, checkpoints_after_point: bool) -> 
         or sessions_left
         or run.deletes_left
         or run.unkept
-        or run.grants_left
+        or run.summaries_left
     )
     return UNCARRIED_EXIT if left else 0
 
@@ -3133,12 +3181,10 @@ class _Apply:
     # operator's to send again.
     not_carried: set[str] = field(default_factory=set)
     # And those it named not carried since the copy's directory ties their user other
-    # spellings than the store's did (`_spelling_gaps`): sent again before the directory is
-    # put right, one would delete rows the store kept.
+    # spellings than the store's did, or holds other addresses of theirs verified
+    # (`_spelling_gaps`): sent again before the directory is put right, one would delete
+    # rows the store kept.
     respelled: set[str] = field(default_factory=set)
-    # The grants the store ended by their expiry that the copy holds live, which this run
-    # left (`_grant_revoke`): to end each is the operator's.
-    grants_left: set[tuple[str, ...]] = field(default_factory=set)
     # The keys of the delete entries the record does not prove (`_delete_entry`) whose
     # head this run left: whether to delete each is the operator's call. With the line of
     # the record that holds each delete entry of the batch, by key and version, which the
@@ -3148,6 +3194,8 @@ class _Apply:
     # The keys whose delete this run carried under a later head without keeping its
     # tombstone, which an export of the copy then lacks (`_later_head`).
     unkept: set[tuple[str, ...]] = field(default_factory=set)
+    # The summaries it left that nothing tells whether a delete judged (`_Unjudged`).
+    summaries_left: set[IdentityKey] = field(default_factory=set)
     # The newest version each of a key's deletes the record proves removed, ascending, with
     # whether a clear's or a sweep's, which removed no type (`_removals_of_keys`).
     removals: dict[tuple[str, ...], list[tuple[int, bool]]] = field(default_factory=dict)
@@ -3276,7 +3324,9 @@ async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
     bounded = [(e, b) for e, b in zip(entries, bounds, strict=True) if b is not None]
     others = [by_key.get(_other_name_key(k)) if k in run.whole else None for k in keys]
     pairs = [_paired_bound(run, e, o) for e, o in zip(entries, others, strict=True)]
-    held, stale = await _derived_held(run, [*bounded, *(p for p in pairs if p is not None)])
+    held, stale, unjudged = await _derived_held(
+        run, [*bounded, *(p for p in pairs if p is not None)]
+    )
     return [
         _KeyHead(
             h,
@@ -3285,6 +3335,7 @@ async def _heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
             summarized=(str(e["org"]), str(e["namespace"]), str(e["memory_key"])) in stale,
             other=o,
             other_derived=p[1] if p is not None and _entry_at(p[0]) in held else None,
+            unjudged=unjudged.get(_entry_at(e)),
         )
         for e, h, b, o, p in zip(entries, heads, bounds, others, pairs, strict=True)
     ]
@@ -3511,6 +3562,20 @@ def _entry_at(e: dict[str, Any]) -> tuple[Any, ...]:
     return (*identity_key(e), int(e["version"]))
 
 
+class _Unjudged(NamedTuple):
+    """The live summaries of a restored copy built from a key a delete the record proves
+    removed, which bear no mark of that delete's judgement: a backup that copied loom.memory
+    after the delete's tombstone and before its judgement holds them, serving the deleted
+    text (`handlers._retire_other_names`). Those written before the delete (`before`) the
+    carry judges as the delete did. One written after it while the copy holds no live row
+    the summary could be built from (`after`) may be a copy of an older one, a lock's or a
+    touch's, that the delete judged, or one written since from a value read before it,
+    which the store kept: nothing tells, so it is left and named."""
+
+    before: frozenset[IdentityKey] = frozenset()
+    after: frozenset[IdentityKey] = frozenset()
+
+
 class _KeyHead(NamedTuple):
     """The copy's head of a delete entry's key (`_heads`): whether an apply finished the
     entry's carry since the head's tombstone; for a value the copy holds no live row of,
@@ -3518,7 +3583,8 @@ class _KeyHead(NamedTuple):
     holds a tombstoned summary built from the key with a live search row; and, for a key a
     memory.delete removed, the copy's head of the key under the other name, tombstoned
     ones included, or None, and the bound of the rows derived from the version there the
-    copy may hold when it holds no live row of it (`_paired_bound`, `_other_name`)."""
+    copy may hold when it holds no live row of it (`_paired_bound`, `_other_name`). And
+    the live summaries built from the key that the delete left to judge (`_unjudged`)."""
 
     head: Any
     carried: bool = False
@@ -3526,11 +3592,12 @@ class _KeyHead(NamedTuple):
     summarized: bool = False
     other: Any = None
     other_derived: _Bound | None = None
+    unjudged: _Unjudged | None = None
 
 
 async def _derived_held(
     run: _Apply, bounded: list[tuple[dict[str, Any], _Bound]]
-) -> tuple[set[tuple[Any, ...]], set[tuple[str, str, str]]]:
+) -> tuple[set[tuple[Any, ...]], set[tuple[str, str, str]], dict[tuple[Any, ...], _Unjudged]]:
     """Of the entries of `bounded`, by `_entry_at`, those whose key the copy may hold rows
     derived from within each one's bound (`_headless`, `_later_head`): a live search row
     below its version, a live memory.set chunk of its user or of none made by its time, an
@@ -3538,9 +3605,10 @@ async def _derived_held(
     kind, a procedure's run by the time of the last delete of a procedure, the last two
     the key's under its target and read only for a kind's key or a procedure's, by the
     types of the rows its deletes removed and the kinds its sweeps retired the records of,
-    or a live search row of a summary built from the key that the copy holds tombstoned;
-    and the (org, namespace, key) of those last (`_stale_summaries`). `retire_headless`
-    reads each again, by the key's types."""
+    a live search row of a summary built from the key that the copy holds tombstoned, or a
+    live summary its delete left to judge; the (org, namespace, key) of those last but one
+    (`_stale_summaries`); and by entry those last (`_unjudged`). `retire_headless` reads
+    each again but these, by the key's types."""
     from server.core.naming import target_of
     from server.core.repo_base import query_all_sliced
     from server.memory.domain.memory_types import KIND_TYPES
@@ -3549,6 +3617,7 @@ async def _derived_held(
 
     held: set[tuple[Any, ...]] = set()
     stale: set[tuple[str, str, str]] = set()
+    unjudged: dict[tuple[Any, ...], _Unjudged] = {}
     by_org: dict[str, list[tuple[dict[str, Any], _Bound]]] = {}
     for e, b in bounded:
         by_org.setdefault(str(e["org"]), []).append((e, b))
@@ -3590,8 +3659,11 @@ async def _derived_held(
             params = {"org": org, "keys": named}
             for r in await query_all_sliced(run.ch, _HEADLESS_RUNS, params, "keys"):
                 ran[(str(r["namespace"]), str(r["memory_key"]))] = to_naive_utc(_at(r["first"]))
-        summarized = await _stale_summaries(run, org, {(k[0], k[4]) for k in keys})
+        built = await _summaries(run, org, {(k[0], k[4]) for k in keys})
+        summarized = await _stale_summaries(run, built, {(k[0], k[4]) for k in keys})
         stale |= {(org, *source) for source in summarized}
+        left = await _unjudged(run, org, built, part)
+        unjudged |= left
         for e, b in part:
             key = identity_key(e)
             ns, user, memory_key = key[1], key[3], key[5]
@@ -3611,36 +3683,120 @@ async def _derived_held(
             runs = ran_by is not None and first is not None and first <= ran_by.at
             # A paired bound's summaries are the entry's own (`_paired_bound`).
             judged = not e.get("other_name") and (ns, memory_key) in summarized
-            if below or chunks or records or runs or judged:
+            open_ = _entry_at(e) in left and bool(left[_entry_at(e)].before)
+            if below or chunks or records or runs or judged or open_:
                 held.add(_entry_at(e))
-    return held, stale
+    return held, stale, unjudged
+
+
+class _Summary(NamedTuple):
+    """A summary the copy holds, by the source it names (`_summaries`): its key and version,
+    that source, a key under its target, whether it is tombstoned, and whether a delete of
+    the source has judged it."""
+
+    key: IdentityKey
+    version: int
+    source: tuple[str, str]
+    gone: bool
+    judged: bool
+
+
+async def _summaries(run: _Apply, org: str, sources: set[tuple[str, str]]) -> list[_Summary]:
+    """The copy's summaries built from `sources`, (namespace, memory key) pairs, each once a
+    source it names. A summary is read under the source's target and the target's derived
+    shadow, as a delete of the source judges it under both (`consolidated_dependents_of`)."""
+    from server.core.naming import key_names, target_of
+    from server.core.repo_base import query_all_sliced
+    from server.memory.store.rows import identity_key
+
+    if not sources:
+        return []
+    asked = sorted({(n, f"src:{key}") for ns, key in sources for n in key_names(ns)})
+    params = {"org": org, "namespaces": sorted({n for n, _ in asked}), "keys": asked}
+    return [
+        _Summary(
+            identity_key({"org": org, **r}),
+            int(r["version"]),
+            (target_of(str(r["namespace"])), str(r["source"]).removeprefix("src:")),
+            bool(r["gone"]),
+            bool(r["judged"]),
+        )
+        for r in await query_all_sliced(run.ch, _SUMMARIES, params, "keys")
+    ]
+
+
+async def _unjudged(
+    run: _Apply,
+    org: str,
+    built: list[_Summary],
+    part: list[tuple[dict[str, Any], _Bound]],
+) -> dict[tuple[Any, ...], _Unjudged]:
+    """`_Unjudged` of each entry of `part` whose newest delete but a clear or a sweep, which
+    judge no summary, may have landed as the backup ran (`_since`): an older one judged its
+    summaries before the backup, and what it left the store serves too. An entry the record
+    does not prove a delete of leaves them."""
+    from server.core.naming import key_names, target_of
+    from server.core.repo_base import query_all_sliced
+    from server.memory.store.rows import identity_key
+
+    live = [s for s in built if not (s.gone or s.judged)]
+    if not live:
+        return {}
+    found: dict[tuple[Any, ...], tuple[IdentityKey, int, list[_Summary]]] = {}
+    for e, b in part:
+        if e.get("unproven") or e.get("other_name") or not b.types:
+            continue
+        key, last = identity_key(e), max(b.types.values())
+        named = [s for s in live if s.source == (target_of(key[1]), key[5])]
+        if named and as_aware_utc(last.at) >= run.since:
+            found[_entry_at(e)] = (key, last.version, named)
+    asked = {
+        (n, key[5])
+        for key, version, named in found.values()
+        for n in key_names(key[1])
+        if any(s.version >= version for s in named)
+    }
+    params = {"org": org, "keys": sorted(asked)}
+    rows = await query_all_sliced(run.ch, _LIVE_SOURCES, params, "keys") if asked else []
+    held = [(identity_key({"org": org, **r}), int(r["version"])) for r in rows]
+
+    def sourced(s: _Summary, key: IdentityKey, version: int) -> bool:
+        """Whether the copy holds a live row it may be built from, but the deleted one's."""
+        return any(
+            (target_of(k[1]), k[5]) == s.source
+            and v < s.version
+            and (v > version or k[2:] != key[2:])
+            for k, v in held
+        )
+
+    return {
+        at: _Unjudged(
+            frozenset(s.key for s in named if s.version < version),
+            frozenset(
+                s.key for s in named if s.version >= version and not sourced(s, key, version)
+            ),
+        )
+        for at, (key, version, named) in found.items()
+    }
 
 
 async def _stale_summaries(
-    run: _Apply, org: str, sources: set[tuple[str, str]]
+    run: _Apply, built: list[_Summary], sources: set[tuple[str, str]]
 ) -> set[tuple[str, str]]:
-    """Of `sources`, (namespace, memory key) pairs, those a summary built from which the
-    copy holds tombstoned, its search row live below its tombstone: a backup that copied
-    the search rows before a delete of the source and loom.memory after holds it, which
-    `retire_tombstoned_dependents` retires. A summary is read under the source's target and
-    the target's derived shadow, as a delete of the source judges it under both
-    (`consolidated_dependents_of`)."""
+    """Of `sources`, (namespace, memory key) pairs, those a summary built from which
+    (`built`) the copy holds tombstoned, its search row live below its tombstone: a backup
+    that copied the search rows before a delete of the source and loom.memory after holds
+    it, which `retire_tombstoned_dependents` retires."""
     import server.memory.store as memory_repo
-    from server.core.naming import key_names, target_of
-    from server.core.repo_base import query_all_sliced
+    from server.core.naming import target_of
     from server.memory.store.rows import IDENTITY_COLUMNS, identity_key
 
-    if not sources:
-        return set()
-    asked = sorted({(n, f"src:{key}") for ns, key in sources for n in key_names(ns)})
-    params = {"org": org, "namespaces": sorted({n for n, _ in asked}), "keys": asked}
     tombstones: dict[IdentityKey, int] = {}
     cites: dict[IdentityKey, set[tuple[str, str]]] = {}
-    for r in await query_all_sliced(run.ch, _TOMBSTONED_SUMMARIES, params, "keys"):
-        summary = identity_key({"org": org, **r})
-        tombstones[summary] = int(r["version"])
-        source = (target_of(str(r["namespace"])), str(r["source"]).removeprefix("src:"))
-        cites.setdefault(summary, set()).add(source)
+    for s in built:
+        if s.gone:
+            tombstones[s.key] = s.version
+            cites.setdefault(s.key, set()).add(s.source)
     if not tombstones:
         return set()
     live = await memory_repo.live_rows_for_keys(
@@ -3908,7 +4064,9 @@ def _key_carries(path: Path) -> dict[str, Any]:
         rows = e.get("requests_kept") or []
         kept.setdefault(key, set()).update((str(m), str(f), str(r), str(t)) for m, f, r, t in rows)
         if "redacted_by" in e:
-            actors[(*key[:2], str(e["at"]), str(e["redaction_reason"]))] = str(e["redacted_by"])
+            mark, by = (str(e["at"]), str(e["redaction_reason"])), str(e["redacted_by"])
+            # Two calls' actors on one mark: nothing tells which marked the profile's.
+            actors[(*key[:2], *mark)] = by if actors.get((*key[:2], *mark), by) == by else ""
         ended = _naive(e.get("asked_through") or e["ended_at"] or e["at"])
         asked[key] = max(asked.get(key, ended), ended)
     return {
@@ -4041,18 +4199,33 @@ def _carry_key(e: dict[str, Any]) -> tuple[str, ...]:
 
 async def _memory_delete(run: _Apply, e: dict[str, Any], held: _KeyHead) -> str:
     """The carry of a delete entry (`_key_delete`), after, for a key a memory.delete
-    removed, that of the key's version under the other name (`_other_name`)."""
+    removed, that of the key's version under the other name (`_other_name`). Its line names
+    the summaries built from the key that nothing tells whether the delete judged, which
+    are left (`_Unjudged`)."""
     from server.memory.store.rows import identity_key
 
-    if identity_key(e) in run.failed_keys:  # its head may have moved since the batch's read
+    key = identity_key(e)
+    if key in run.failed_keys:  # its head may have moved since the batch's read
         return "failed: an earlier entry of the key failed; run again"
     paired = await _other_name(run, e, held)
     status = await _key_delete(run, e, held)
-    if not paired or status.startswith("failed"):
+    if status.startswith("failed"):
         return status
-    if status.startswith(("skipped", "not carried")):
-        return f"{ISSUED if run.apply else WOULD}, only {paired}; {status}"
-    return f"{status}, and {paired}"
+    if paired and status.startswith(("skipped", "not carried")):
+        status = f"{ISSUED if run.apply else WOULD}, only {paired}; {status}"
+    elif paired:
+        status = f"{status}, and {paired}"
+    after = held.unjudged.after if held.unjudged is not None else frozenset()
+    if left := sorted({s[5] for s in after if ("left", key[5], *s) not in run.taken}):
+        run.taken.update(("left", key[5], *s) for s in after)
+        run.summaries_left.update(after)
+        status = (
+            f"not carried: summaries built from the key, {', '.join(left)}, were written "
+            "after the store's tombstone of it, with no live value of the key in the copy: "
+            "they are left; delete each one whose text came from the deleted value. The key: "
+            f"{status}"
+        )
+    return status
 
 
 def _whole_deletes(path: Path) -> dict[tuple[str, ...], tuple[int, datetime]]:
@@ -4205,24 +4378,24 @@ async def _key_delete(run: _Apply, e: dict[str, Any], held: _KeyHead) -> str:
     from server.memory.domain import lock
     from server.memory.store.rows import identity_key
 
-    head, carried, derived, summarized = held[:4]
+    head, carried, derived = held[:3]
     if head is None:
-        return await _headless(run, e, derived=derived, summarized=summarized)
+        return await _headless(run, e, held)
     # An unproven entry's bound is above every delete of the key the record proves
     # (`_bound`): what an earlier one of them retired leaves its rows to count.
     if identity_key(e) in run.tombstoned and not (e.get("unproven") and derived is not None):
         return "skipped: deleted in the copy"
     if head.tombstoned_at is not None:
         if not _record_tombstone(run, e, head) or (e.get("unproven") and derived is not None):
-            return await _headless(run, e, derived=derived, summarized=summarized, deleted=True)
+            return await _headless(run, e, held, deleted=True)
         if carried or not _own_tombstone(run, e, head):
             return "skipped: deleted in the copy"
         return await _carried(run, e, head, finish=True)
     if int(head.version) > _removed(e):
-        return await _later_head(run, e, head, derived, summarized)
+        return await _later_head(run, e, held)
     if e.get("unproven"):
         if derived is not None:  # a delete the record proves removes the head (`_bound`)
-            return await _headless(run, e, derived=derived, summarized=summarized, deleted=True)
+            return await _headless(run, e, held, deleted=True)
         newest = run.newest.get(identity_key(e))
         if newest is not None and _removed(_as_entry(newest)) >= int(head.version):
             return "skipped: a delete of the key the record proves removes the copy's head"
@@ -4239,12 +4412,7 @@ async def _key_delete(run: _Apply, e: dict[str, Any], held: _KeyHead) -> str:
 
 
 async def _headless(
-    run: _Apply,
-    e: dict[str, Any],
-    *,
-    derived: _Bound | None,
-    summarized: bool = False,
-    deleted: bool = False,
+    run: _Apply, e: dict[str, Any], held: _KeyHead, *, deleted: bool = False
 ) -> str:
     """A delete of a key the copy holds no live row of (`_unheaded`): what a backup that
     copied loom.memory before the key was written holds derived from it, or, under a
@@ -4257,7 +4425,8 @@ async def _headless(
     them, as it leaves a head: it counts those its own delete would retire and, when the
     copy holds any, names its line for the operator to carry. A summary built from the key
     that the copy holds tombstoned is removed whatever removed the key: its live search
-    rows go either way (`summarized`)."""
+    rows go either way (`summarized`). One it holds live, that the delete removed the source
+    of and left to judge there, is judged as the delete did (`_Unjudged`)."""
     from server.memory.app import handlers
     from server.memory.store.rows import identity_key
 
@@ -4266,10 +4435,11 @@ async def _headless(
     if key in run.failed_keys:
         return "failed: an earlier entry of the key failed; run again"
     unproven = bool(e.get("unproven"))
+    derived = held.derived
     if derived is None or (key in run.tombstoned and not unproven):
         return left
     if unproven:
-        return await _unproven_rows(run, e, derived, summarized, left=left)
+        return await _unproven_rows(run, e, derived, held.summarized, left=left)
     async with _removing(run, e):
         if run.apply:  # first: a run again that finds the rows writes it again
             await _keep_delete(run, e)
@@ -4280,7 +4450,8 @@ async def _headless(
             before=derived.before,
             checked=derived.checked,
             apply=run.apply,
-            summaries=summarized,
+            summaries=held.summarized,
+            unjudged=_to_judge(run, e, held),
             cleared=derived.cleared,
             whole_by=derived.whole_by,
             swept=derived.swept,
@@ -4289,6 +4460,17 @@ async def _headless(
     if not found:
         return left
     return f"{ISSUED if run.apply else WOULD}, {_DELETED_ROWS if deleted else _DERIVED_ROWS}"
+
+
+def _to_judge(run: _Apply, e: dict[str, Any], held: _KeyHead) -> frozenset[IdentityKey]:
+    """The live summaries the entry's delete left to judge (`_Unjudged`), each once a key: a
+    later head's every delete finds them."""
+    if held.unjudged is None:
+        return frozenset()
+    key = str(e["memory_key"])
+    judged = {s for s in held.unjudged.before if ("judged", key, *s) not in run.taken}
+    run.taken.update(("judged", key, *s) for s in judged)
+    return frozenset(judged)
 
 
 async def _keep_delete(
@@ -4392,9 +4574,7 @@ async def _unproven_rows(
     )
 
 
-async def _later_head(
-    run: _Apply, e: dict[str, Any], head: Any, derived: _Bound | None, summarized: bool
-) -> str:
+async def _later_head(run: _Apply, e: dict[str, Any], held: _KeyHead) -> str:
     """A delete of a key whose live head in the copy is a later write: the head stays, as
     the delete never removed it, and what a backup that copied the derived tables before
     the delete and loom.memory after holds of the value it removed is retired within the
@@ -4407,11 +4587,12 @@ async def _later_head(
     from server.memory.app import handlers
     from server.memory.store.rows import identity_key
 
+    head, derived = held.head, held.derived
     later = "skipped: the copy holds a later version"
     if e.get("unproven"):
         if derived is None:
             return later
-        return await _unproven_rows(run, e, derived, summarized, left=later, head=head)
+        return await _unproven_rows(run, e, derived, held.summarized, left=later, head=head)
     key = identity_key(e)
     removes_head = _removed(_as_entry(run.newest[key])) >= int(head.version)
     found = 0
@@ -4433,7 +4614,8 @@ async def _later_head(
                 checked=derived.checked,
                 apply=run.apply,
                 head=head,
-                summaries=summarized,
+                summaries=held.summarized,
+                unjudged=_to_judge(run, e, held),
                 cleared=derived.cleared,
                 whole_by=derived.whole_by,
                 swept=derived.swept,
@@ -5263,10 +5445,12 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     its later run ran again the steps the failed row it resumed from lacked, which the copy
     does not show, and a step may reach rows no census counts. Nor, dry run included, is a
     user's where the copy's directory ties to the user other spellings than the store's did
-    when the saga pinned them (`_spelling_gaps`): its steps and its census read them from
-    that directory, so its run would leave the rows under one the copy does not tie, and
-    count none of them, and would delete the rows under one only the copy ties, which the
-    store kept."""
+    when the saga pinned them, or counts other addresses among them as the user's
+    (`_spelling_gaps`): its steps and its census read them from that directory, so its run
+    would leave the rows under one the copy does not tie, and count none of them, and would
+    delete the rows under one only the copy ties, which the store kept. One whose record
+    pins none is not carried either: nothing tells whether both tie the same
+    (`_ties_unknown`)."""
     from server.erasure.app.saga import (
         audit_namespace,
         complete_session_carried,
@@ -5321,10 +5505,17 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
             _scope_not_carried(e, why)
             + await _resumed(run, erasure_id)
             + await _repinned(e)
-            + await _respelled(e)
+            + await _respelled(run.ch, e)
         )
     # Its run and its census here read the user's spellings from the copy's directory.
-    if any(gaps := await _spelling_gaps(e)):
+    if _ties_unknown(e):
+        run.not_carried.add(erasure_id)
+        return (
+            f"not carried: {_TIES_UNKNOWN}: no step runs; {_COMPARE_TIES}, then send "
+            "`erasure.request` again for the scope its line in the record names, which deletes "
+            "every row of it the copy holds" + await _resumed(run, erasure_id) + await _repinned(e)
+        )
+    if any(gaps := await _spelling_gaps(run.ch, e)):
         run.respelled.add(erasure_id)
         return (
             f"not carried: {_spellings_differ(gaps)}: no step runs{_tie_first(gaps)}"
@@ -5342,20 +5533,13 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
         and (why := await _held_since(run, e, done))
     ):
         run.not_carried.add(erasure_id)
-        return (
-            _scope_not_carried(e, why)
-            + await _resumed(run, erasure_id)
-            + await _repinned(e)
-            + await _unpinned(e)
-        )
-    # Read before the run, whose steps may change the directory.
-    unpinned = await _unpinned(e)
+        return _scope_not_carried(e, why) + await _resumed(run, erasure_id) + await _repinned(e)
     verified_at = None if unproven else census
     if not run.apply:
         if verified_at is not None:
             return f"{WOULD}, {_UNRUN}"
         steps = f" ({len(done)} steps done in the copy)" if done else ""
-        return f"{WOULD}{steps}{unpinned}"
+        return f"{WOULD}{steps}"
     # The counts and times the done steps saved: a speaker saga's step done does not run.
     # Not the notices to source owners it had still to send, which the store sent since:
     # the copy's recovery pass would send each again.
@@ -5374,7 +5558,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     await _audit("erasure.request", org, namespace, input_obj)
     if out.status != "completed":
         return f"failed: the saga ended {out.status}: {out.failure_reason[:160]}"
-    return f"{ISSUED}, residue {out.residue_count}{unpinned}"
+    return f"{ISSUED}, residue {out.residue_count}"
 
 
 def _scope_not_carried(e: dict[str, Any], why: str) -> str:
@@ -5471,27 +5655,45 @@ async def _repinned(e: dict[str, Any]) -> str:
 class _Gaps(NamedTuple):
     """How a user erasure's spellings of the user differ between its saga's and the copy's
     directory: how many its saga pinned that the copy does not tie to the user (`missing`),
-    and how many the copy ties that its saga did not pin (`extra`)."""
+    and how many the copy ties that its saga did not pin (`extra`). And of those both tie,
+    the addresses at which the copy holds another person's email alias: how many only the
+    store's directory counted as the user's (`unverified` here), and how many only the
+    copy's does (`verified`)."""
 
-    missing: int
-    extra: int
+    missing: int = 0
+    extra: int = 0
+    unverified: int = 0
+    verified: int = 0
 
 
-async def _spelling_gaps(e: dict[str, Any]) -> _Gaps:
+async def _spelling_gaps(ch: Any, e: dict[str, Any]) -> _Gaps:
     """How the spellings the saga of user erasure `e` pinned (the record's
     `spelling_hashes`), every one the store's directory tied to the user when it first ran,
     differ from those the copy's directory ties: an email linked to the user's handle after
     the backup is missing here, and one that stopped being the account's since, whose rows
-    the store kept, is extra. Each of the copy's spellings is hashed as the saga hashed its own
-    (`saga_steps.folded_spelling_hashes`), which needs no key. None for another scope, and
-    for a line that pins none (an older build's saga), whose run reads the copy's directory
-    as it is."""
-    from server.erasure.app.saga_steps import folded_spelling_hashes
+    the store kept, is extra. The alias steps also take another person's alias at an address
+    among them, of those the claim check counts as the user's (the record's
+    `address_hashes`): an email the user typed before the backup and verified since is a
+    spelling in both and such an address in the store alone. It counts only where the copy
+    holds an alias at it for the step to delete or leave. Each is hashed as the saga hashed
+    its own (`saga_steps.spelling_pins`), which needs no key. None for another scope, and
+    for a line that pins none (`_ties_unknown`)."""
+    from server.erasure.app.saga_steps import folded_spellings, form_hashes, spelling_pins
 
-    if e["scope_type"] != "user_id" or (pinned := e.get("spelling_hashes")) is None:
-        return _Gaps(0, 0)
-    held = await folded_spelling_hashes(str(e["org"]), str(e["scope_value"]))
-    return _Gaps(len(set(pinned) - set(held)), len(set(held) - set(pinned)))
+    pins = (e.get("spelling_hashes"), e.get("address_hashes"))
+    if e["scope_type"] != "user_id" or None in pins:
+        return _Gaps()
+    org, user_id = str(e["org"]), str(e["scope_value"])
+    spelled, addressed = (set(p or []) for p in pins)
+    tied, held = map(set, await spelling_pins(org, user_id))
+    apart = (addressed ^ held) & spelled & tied
+    if apart:
+        params = {"org": org, "spellings": await folded_spellings(org, user_id)}
+        rows = await ch.query_all(_OTHERS_ALIASES, params=params)
+        apart &= set(form_hashes(org, (str(r["address"]) for r in rows)))
+    return _Gaps(
+        len(spelled - tied), len(tied - spelled), len(apart & addressed), len(apart & held)
+    )
 
 
 def _spellings_differ(gaps: _Gaps) -> str:
@@ -5510,6 +5712,19 @@ def _spellings_differ(gaps: _Gaps) -> str:
             f"ran ({gaps.extra}, not among the record's `spelling_hashes`), so its run here "
             "would delete the rows under them too, which the store kept"
         )
+    if gaps.unverified:
+        why.append(
+            f"the copy's directory does not hold {gaps.unverified} of the user's addresses "
+            "verified as the store's did when its saga ran (the record's `address_hashes`), so "
+            "its run here would leave the email aliases of others that it deleted at them"
+        )
+    if gaps.verified:
+        why.append(
+            "the copy's directory holds addresses of the user verified that the store's did "
+            f"not when its saga ran ({gaps.verified}, not among the record's "
+            "`address_hashes`), so its run here would delete the email aliases of others at "
+            "them, which the store kept"
+        )
     return ", and ".join(why)
 
 
@@ -5521,6 +5736,10 @@ def _to_tie(gaps: _Gaps) -> str:
         steps.append("tie the missing ones to the user again")
     if gaps.extra:
         steps.append("untie the extra ones from the user as the store did")
+    if gaps.unverified:
+        steps.append("verify the addresses only the store held verified")
+    if gaps.verified:
+        steps.append("end the verification of those only the copy holds verified")
     return f"{' and '.join(steps)} ({SPELLINGS_DOC})"
 
 
@@ -5538,36 +5757,44 @@ def _tie_first(gaps: _Gaps) -> str:
     )
 
 
-async def _unpinned(e: dict[str, Any]) -> str:
-    """What the line of a user erasure adds when its record pins none of the spellings its
-    saga found the user's rows under, an older build's: a run in the copy finds them under
-    those the copy's directory ties to the user, the emails it counts here beside the user
-    id among them, and nothing tells whether the store tied the same. '' when the directory
-    ties the user id alone, whose run reaches no other's rows."""
-    from server.erasure.app.saga_steps import folded_spelling_hashes
+# Why a user erasure whose record pins no spellings is not carried, and what to do first
+# (`_ties_unknown`).
+_TIES_UNKNOWN = (
+    "the record pins none of the spellings its saga found the user's rows under, so nothing "
+    "tells whether the copy's directory ties the same"
+)
+_COMPARE_TIES = (
+    "compare the user's accounts in the copy with the store's when it ran, and put them "
+    f"right ({SPELLINGS_DOC})"
+)
 
-    if e["scope_type"] != "user_id" or e.get("spelling_hashes") is not None:
-        return ""
-    held = await folded_spelling_hashes(str(e["org"]), str(e["scope_value"]))
-    if len(held) < 2:
-        return ""
+
+def _ties_unknown(e: dict[str, Any]) -> bool:
+    """Whether the record of user erasure `e` pins none of the spellings its saga found the
+    user's rows under, as an older build's, or one that build began and this one resumed
+    past the step that unties them: a run in the copy reads them from its directory, and
+    where that ties the user id alone the store's may have tied an email too. A principal
+    that has one spelling (`principals.has_aliases`) is found under it in both."""
+    from server.core.principals import has_aliases
+
     return (
-        "; the record pins none of the spellings its saga found the user's rows under, so a "
-        "run in the copy also takes the rows under the spellings its directory ties to the "
-        f"user beside the user id ({len(held) - 1}): check that the store's tied the same "
-        f"when it ran ({SPELLINGS_DOC})"
+        e["scope_type"] == "user_id"
+        and None in (e.get("spelling_hashes"), e.get("address_hashes"))
+        and has_aliases(str(e["scope_value"]))
     )
 
 
-async def _respelled(e: dict[str, Any]) -> str:
+async def _respelled(ch: Any, e: dict[str, Any]) -> str:
     """What a user erasure not carried for another reason adds to its line when the copy's
-    directory ties to the user other spellings than its saga pinned (`_spelling_gaps`): a
-    run in the copy, an `erasure.request` sent again or the recovery worker's, reads the
-    copy's directory, misses the rows under one it does not tie and deletes those under one
-    only it ties. `_unpinned`'s when the record pins none, '' when they are the same. The
-    line counts them and names none."""
-    if not any(gaps := await _spelling_gaps(e)):
-        return await _unpinned(e)
+    directory ties to the user other spellings than its saga pinned (`_spelling_gaps`), or
+    nothing tells whether it does (`_ties_unknown`): a run in the copy, an
+    `erasure.request` sent again or the recovery worker's, reads the copy's directory,
+    misses the rows under one it does not tie and deletes those under one only it ties. ''
+    when they are the same. The line counts them and names none."""
+    if _ties_unknown(e):
+        return f"; {_TIES_UNKNOWN}: {_COMPARE_TIES} before it runs"
+    if not any(gaps := await _spelling_gaps(ch, e)):
+        return ""
     why = []
     if gaps.missing:
         why.append(
@@ -5578,6 +5805,18 @@ async def _respelled(e: dict[str, Any]) -> str:
         why.append(
             "the copy's directory ties to the user spellings the store's did not when its saga "
             f"ran ({gaps.extra}), whose rows a run in the copy deletes too"
+        )
+    if gaps.unverified:
+        why.append(
+            "its saga deleted the email aliases of others at addresses of the user the copy's "
+            f"directory does not hold verified ({gaps.unverified}), which a run in the copy "
+            "leaves"
+        )
+    if gaps.verified:
+        why.append(
+            "the copy's directory holds addresses of the user verified that the store's did "
+            f"not when its saga ran ({gaps.verified}), and a run in the copy deletes the email "
+            "aliases of others at them too"
         )
     return f"; {', and '.join(why)}: {_to_tie(gaps)} before it runs"
 
@@ -5795,10 +6034,10 @@ def _ledger_row(e: dict[str, Any], actor: str, *, detail: str) -> tuple[Any, Any
     an empty list too): those of the emails the store's directory tied to the user as
     verified when the saga first ran, which the copy's older directory may not tie. A
     line that names none, an older build's saga, pins none, and the run reads the copy's
-    directory. The line's `spelling_hashes` are pinned beside them as they are, so a record
-    of the copy carries the store's; its steps read the spellings from the copy's
-    directory, which `_spelling_gaps` found tying those and no other. A namespace erasure's
-    row holds the reach plan the line names (`label_reach`), which its
+    directory. The line's `spelling_hashes` and `address_hashes` are pinned beside them as
+    they are, so a record of the copy carries the store's; its steps read the spellings from
+    the copy's directory, which `_spelling_gaps` found tying those and no other. A namespace
+    erasure's row holds the reach plan the line names (`label_reach`), which its
     `label_reached.erase` step erases other namespaces' labelled rows by: without one the
     step erases nothing."""
     from server.erasure.app.label_reach import PLAN_KEY
@@ -5813,7 +6052,12 @@ def _ledger_row(e: dict[str, Any], actor: str, *, detail: str) -> tuple[Any, Any
         # time, they tell a later apply of the record it ran (`_APPLY_COMPLETED`). Its
         # steps read no request time.
         requested = naive_utc_now()
-    detail = pin_detail(e.get("person_hashes"), detail, spelling_hashes=e.get("spelling_hashes"))
+    detail = pin_detail(
+        e.get("person_hashes"),
+        detail,
+        spelling_hashes=e.get("spelling_hashes"),
+        address_hashes=e.get("address_hashes"),
+    )
     if (plan := e.get(PLAN_KEY)) is not None:
         detail = with_key(detail, PLAN_KEY, plan)
     row = request_row_template(
@@ -5861,53 +6105,41 @@ async def _grant_heads(run: _Apply, entries: list[dict[str, Any]]) -> list[Any]:
 
 
 async def _grant_revoke(run: _Apply, e: dict[str, Any], head: Any) -> str:
-    """`grants.revoke` of a grant the copy holds live from before the revocation. A
-    namespace whose only admin it is, or whose only one with no expiry, refuses it: a grant
-    made after the backup is not in the copy. One past its expiry gives no access and no
-    revoke takes it, so it is no live grant. A revoke takes every live grant under the
-    account's spellings, so one that takes no row is read again: an earlier entry of the
-    same account, its handle and its address in one batch, may have taken it. A grant the
-    store ended by its expiry ended alone, and a revoke here would take what the account
-    holds under another spelling: one the copy holds live, from before the expiry was set,
-    is left to the operator."""
+    """The grant the entry names ended where the copy holds it live from before the store's
+    ended, by a revocation or by its expiry: the row stored under the entry's subject alone
+    (`grants.revoke_stored_grant`). The record holds an entry for every row a `grants.revoke`
+    took in the store, those of the account's other spellings, of the tokens it minted and
+    of the repository's other branches, so the op, which finds them again by the copy's
+    directory, would take a grant the store kept: the copy may still tie an account the
+    store unlinked. A namespace whose only admin it is, or whose only one with no expiry,
+    refuses it: a grant made after the backup is not in the copy. One past its expiry gives
+    no access, so it is no live grant."""
     from server.core.errors import PreconditionFailedError
     from server.core.grant_sql import unended
     from server.identity.api.models_grants import GrantsRevokeInput
-    from server.identity.app.grants import revoke_grant
+    from server.identity.app.grants import revoke_stored_grant
 
     who = {c: str(e[c]) for c in _GRANTEE}
     if head is None or not unended(head):
         return "skipped: no live grant in the copy"
-    # The record carries only an ended head: a grant of the revocation's own second is it.
-    expired = bool(e.get("expired"))
+    # The record carries only an ended head: a grant of the end's own second is it.
     if as_aware_utc(head["granted_at"]) > datetime.fromisoformat(e["at"]):
-        return f"skipped: granted again after {'its expiry' if expired else 'the revocation'}"
-    if expired:
-        run.grants_left.add(tuple(who.values()))
-        return (
-            "not carried: the store's grant ended at its expiry, and the copy holds the "
-            "account's grant live from before that expiry was set: end it with "
-            "`grants.revoke`, which takes the account's grants under every spelling, or grant "
-            "it again with an `expires_at`"
-        )
+        return "skipped: granted again since that grant ended"
     if not run.apply:
         return WOULD
     input_obj = GrantsRevokeInput(
         org=who["org"], namespace=who["namespace"], subject=who["subject"]
     )
     try:
-        revoked = (await revoke_grant(input_obj)).revoked
+        ended = await revoke_stored_grant(input_obj)
     except PreconditionFailedError:  # its only refusal: the namespace's last lasting admin
         return (
             "failed: the copy holds no other admin of the namespace whose grant does not "
             "expire; grant one there (grants.create role=admin replace=true, with no "
             "expires_at), then run again"
         )
-    if not revoked:
-        (now,) = await _grant_heads(run, [e])
-        if now is None or not unended(now):
-            return "skipped: revoked with an earlier entry's grant of its account"
-        return "failed: grants.revoke took no row of the grant the copy holds live"
+    if not ended:  # its expiry passed since the batch's read
+        return "skipped: no live grant in the copy"
     await _audit("grants.revoke", who["org"], who["namespace"], input_obj)
     return ISSUED
 

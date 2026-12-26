@@ -25,7 +25,7 @@ from server.erasure.app.saga_steps import USER_STEPS, authority_steps
 from server.erasure.domain.person_hash import person_hash
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store.census import STEP_ONLY_TABLES
-from server.memory.app.curation import REDACTED_BY_MAX
+from server.memory.app.curation import REASON_MAX, REDACTED_BY_MAX
 from server.memory.domain.delete_marks import Removed
 from server.memory.domain.provenance import cli_actor, pipeline_actor
 from server.memory.store.change_requests import KeptAsks
@@ -38,6 +38,7 @@ SECRET = "the vault code is 4417"
 # (`saga_steps.pin_person_hashes`): its user id's alone, which a copy's directory ties.
 PINNED = "c" * 64
 SPELLED = [person_hash("o", "form", "u1")]
+ADDRESSED = [person_hash("o", "form", "u1@acme.com")]
 NOW = datetime.now(UTC).replace(microsecond=0)
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 POINT = NOW - timedelta(hours=2)
@@ -197,10 +198,15 @@ def _store(
             "status": "completed",
             "completed_at": "2000-01-01T00:00:00Z",
             "verified_at": "1999-12-31 23:59:30",
-            # The person hashes and the spellings' hashes its saga pinned, beside a run's
-            # record of what it reached.
+            # The person hashes and the hashes of its spellings and addresses its saga pinned,
+            # beside a run's record of what it reached.
             "detail": json.dumps(
-                {"person_hashes": [PINNED], "spelling_hashes": SPELLED, "reach": {"mirrors": 1}}
+                {
+                    "person_hashes": [PINNED],
+                    "spelling_hashes": SPELLED,
+                    "address_hashes": ADDRESSED,
+                    "reach": {"mirrors": 1},
+                }
             ),
         },
         *(ledger or []),
@@ -318,7 +324,6 @@ def _store(
                 "org": "o",
                 "namespace": "n",
                 "subject": "carol",
-                "revoked": 1,
                 "ended_at": "2000-01-01T00:00:00Z",
             }
         ],
@@ -400,12 +405,15 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
         "first_at",
         "person_hashes",
         "spelling_hashes",
+        "address_hashes",
     }
     # The pin its saga's steps and census keyed, and nothing else of the ledger's detail.
     assert (erasure["person_hashes"], erasure["spelling_hashes"]) == ([PINNED], SPELLED)
+    assert erasure["address_hashes"] == ADDRESSED
     assert "mirrors" not in out.read_text()
     assert erasure["first_at"] == erasure["at"]  # no receipt names an earlier completion
-    assert (revoke["subject"], revoke["expired"]) == ("carol", False)
+    assert set(revoke) == {"kind", "at", "org", "namespace", "subject"}
+    assert revoke["subject"] == "carol"
     captured = capsys.readouterr()
     assert captured.err == ""
     assert captured.out.strip().endswith(
@@ -547,8 +555,16 @@ def _record(
         "receipts_from": _iso(receipts_from),
     }
     end = {"kind": "end", "entries": len(entries)}
-    path.write_text("".join(json.dumps(line) + "\n" for line in (header, *entries, end)))
+    lines = [header, *(_pinned(e) for e in entries), end]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
     return path
+
+
+def _pinned(e: dict[str, Any]) -> dict[str, Any]:
+    """The entry as the export writes it: only a user's erasure holds its spellings."""
+    if e.get("scope_type", "user_id") == "user_id":
+        return e
+    return {k: v for k, v in e.items() if k not in ("spelling_hashes", "address_hashes")}
 
 
 def _delete(at: datetime, key: str = "k1", version: int = 10) -> dict[str, Any]:
@@ -618,6 +634,8 @@ def _erasure(at: datetime, erasure_id: str = "00000000-0000-0000-0000-0000000000
         "mirror_marked": False,
         "requested_at": _iso(at - timedelta(seconds=30)),
         "first_at": _iso(at),
+        "spelling_hashes": SPELLED,
+        "address_hashes": [],
     }
 
 
@@ -667,7 +685,7 @@ class _Copy:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, ch: RecordingCH) -> None:
         import server.memory.store as memory_repo
-        from server.auth import aliases
+        from server.auth import alias_rows, aliases
         from server.code.app.index import repo_registry
         from server.erasure.app import saga
         from server.erasure.store import census
@@ -700,6 +718,10 @@ class _Copy:
         self.census_keys: list[list[str]] = []
         self.tied: dict[str, list[str]] = {}
         self.census_spellings: list[list[str]] = []
+        # The addresses the copy's claim check counts as an account's, and those at which it
+        # holds another person's email alias.
+        self.counted: set[str] = set()
+        self.aliased: list[str] = []
         # The history rows `keep_history_row` was asked for, each with the ops issued before.
         self.history: list[tuple[Any, ...]] = []
         # What the copy holds of a version it lacks, by key: whether any row its key and
@@ -783,6 +805,9 @@ class _Copy:
         async def verified_spellings(org: str, subject: str, **_: Any) -> list[str]:
             self.directory_reads.append(subject)
             return [subject, *self.verified.get(subject, [])]
+
+        async def addresses_of(org: str, names: Any, ch: Any) -> list[str]:
+            return sorted(self.counted & set(names))
 
         async def ensure() -> None:
             return None
@@ -870,13 +895,15 @@ class _Copy:
         monkeypatch.setattr(census, "table_residue", census_of)
         monkeypatch.setattr(aliases, "spellings", spellings)
         monkeypatch.setattr(aliases, "verified_spellings", verified_spellings)
+        monkeypatch.setattr(alias_rows, "addresses_of", addresses_of)
+        ch.on("FROM loom.person_aliases", lambda *_: [{"address": a} for a in self.aliased])
         monkeypatch.setattr(entity_key, "ensure", ensure)
         monkeypatch.setattr(memory_repo, "find_history_target", find_history_target)
         scrubbed = SimpleNamespace(redacted=True, refused_head=False, redacted_at=None)
         redact = issuer("redaction", (scrubbed, ()))
         monkeypatch.setattr(curation, "redact_version_with_copies", redact)
         monkeypatch.setattr(curation, "scrub_absent_version", scrub_absent)
-        monkeypatch.setattr(grants, "revoke_grant", issuer("grants.revoke", lambda i: _revoked()))
+        monkeypatch.setattr(grants, "revoke_stored_grant", issuer("grants.revoke", True))
         monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
 
         def will_run(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -890,10 +917,6 @@ class _Copy:
 
     def names(self) -> list[str]:
         return [name for name, _ in self.issued if name != "blacklist.author"]
-
-
-def _revoked() -> Any:
-    return SimpleNamespace(revoked=True)
 
 
 def _versions(redacted_at: datetime | None) -> Any:
@@ -2004,8 +2027,8 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     an entry is not carried, dry run included: no census of the copy and no step runs, and
     its line counts the spellings, names none, and says to tie them again first. One whose
     pinned spellings the copy's directory all ties, in any case, is carried, its rerun's
-    row keeping the pin, and so is one that pins none. A line not carried for another
-    reason says how many spellings a run in the copy misses.
+    row keeping the pin. A line not carried for another reason says how many spellings a
+    run in the copy misses.
 
     The copy's directory may also tie one the store's no longer did when the saga ran, as
     the email of an account released since the backup: a run in the copy would delete the rows
@@ -2013,8 +2036,7 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     the extra spellings. Each such line says to put the copy's directory right, by the
     guide's steps, with every process stopped, and run the apply again, which carries the
     erasure once both tie the same. The run's last line says so too, and not to send
-    `erasure.request` for it, which would delete what the store kept. The line of one that
-    pins none counts the spellings its run takes beside the user id."""
+    `erasure.request` for it, which would delete what the store kept."""
     from server.core.paths import REPO_ROOT
     from server.erasure.app.saga_steps import pinned_spelling_hashes
 
@@ -2079,19 +2101,6 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     assert untied in out and extra in out and copy.issued == [], out
     assert "tie the missing ones to the user again and untie the extra ones" in out, out
     copy.tied.clear()
-    # A line that pins none, an older build's saga's, runs by the copy's directory: where
-    # it ties an email too, the line says that its rows go, before the run and after it.
-    assert ": issued, residue 0\n" in applied(after)
-    ((_, kwargs),) = copy.issued
-    assert pinned_spelling_hashes(kwargs["row"]) is None
-    copy.tied["u1"] = [moved]
-    for apply, status in ((False, "would issue"), (True, "issued, residue 0")):
-        out = applied(after, apply=apply)
-        assert f": {status}; the record pins none of the spellings its saga found" in out, out
-        assert "beside the user id (1): check that the store's tied the same" in out, out
-        assert restore_carry.SPELLINGS_DOC in out and moved not in out, out
-        assert ended == [""]
-    copy.tied.clear()
     # Not carried as an earlier run's: the line says what a run in the copy misses.
     trusted.append(_ledger("completed", ["memory.tombstone"]) | {"completed_at": first})
     later = _erasure(POINT + timedelta(minutes=6))
@@ -2106,10 +2115,111 @@ def test_a_user_erasure_is_not_carried_where_the_copy_ties_no_spelling_its_saga_
     assert "the store's did not when its saga ran (1), whose rows a run in the copy deletes" in out
     assert "untie the extra ones" in out and moved not in out, out
     assert "for each one named, after what its line says to do first" in ended[0], ended
-    # ... or, where the record pins none, takes by the copy's directory.
-    out = applied(later, rc=3)
+
+
+@pytest.mark.parametrize("tied", [[], ["u1@other.example"]])
+def test_a_user_erasure_whose_record_pins_no_spelling_is_not_carried(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    tied: list[str],
+) -> None:
+    """An older build's saga pinned none of the spellings it found the user's rows under.
+    Where the copy's directory ties the user an email, the store's may have tied none; where
+    it ties the user id alone, the store's may have tied one: nothing tells, so no step
+    runs, dry run included, and the line says to compare the accounts before a request. One
+    that pins the spellings and not the addresses is no better. A principal that has one
+    spelling runs: the store found it under no other."""
+    first = (POINT - timedelta(minutes=2)).replace(tzinfo=None)
+    trusted: list[dict[str, Any]] = []
+    ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", trusted)
+    copy = _Copy(monkeypatch, _copy(ch.on("SELECT mirror, namespace FROM", [])))
+    copy.tied["u1"] = tied
+    end = POINT + timedelta(minutes=4)
+
+    def applied(entry: dict[str, Any], *, apply: bool = True, rc: int = 3) -> tuple[str, str]:
+        copy.issued.clear()
+        assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch, backup_end=end) == rc
+        captured = capsys.readouterr()
+        return captured.out, captured.err
+
+    unknown = "the record pins none of the spellings its saga found the user's rows under"
+    after = _erasure(end + timedelta(seconds=CLOCK_MARGIN_S + 1))
+    older = after | {"spelling_hashes": None, "address_hashes": None}
+    for entry in (older, after | {"address_hashes": None}):
+        for apply in (False, True):
+            out, err = applied(entry, apply=apply)
+            assert f"not carried: {unknown}" in out and "no step runs" in out, out
+            assert restore_carry.SPELLINGS_DOC in out and "other.example" not in out, out
+            assert "1 erasures are not carried: send `erasure.request`" in err, err
+            assert copy.issued == []
+    # One not carried for another reason says it too.
+    trusted.append(_ledger("completed", ["memory.tombstone"]) | {"completed_at": first})
+    out, _ = applied(older)
     assert "not carried: the copy holds the completed row of an earlier run of it" in out
-    assert "the record pins none of the spellings" in out and moved not in out, out
+    assert f"; {unknown}" in out and "before it runs" in out, out
+    trusted.clear()
+    out, _ = applied(older | {"scope_value": "sa:bot"}, rc=0)
+    assert ": issued, residue 0\n" in out and [name for name, _ in copy.issued] == ["erasure"]
+
+
+@pytest.mark.parametrize("held_by", ["the store", "the copy"])
+def test_a_user_erasure_is_not_carried_where_the_copy_counts_other_addresses_as_the_users(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    held_by: str,
+) -> None:
+    """The same spellings may hold other addresses of the user: an email the user typed
+    counts as theirs once it is verified, and the alias steps then delete another person's
+    alias at it. Verified after the backup, the store deleted the alias and a run in the
+    copy would leave it; no longer verified when the saga ran, the store kept the alias and
+    the run would delete it. Either is not carried, dry run included, until the copy counts
+    the same. A copy that holds no alias at such an address has none to leave or delete:
+    the erasure runs."""
+    from server.erasure.app.saga_steps import pinned_address_hashes
+
+    ch = RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", trusted := [])
+    copy = _Copy(monkeypatch, _copy(ch.on("SELECT mirror, namespace FROM", [])))
+    end = POINT + timedelta(minutes=4)
+    email = "u1@acme.com"
+    copy.tied["u1"] = [email]
+    store_holds = held_by == "the store"
+    entry = _erasure(end + timedelta(seconds=CLOCK_MARGIN_S + 1)) | {
+        "spelling_hashes": sorted(person_hash("o", "form", s) for s in ("u1", email)),
+        "address_hashes": ADDRESSED if store_holds else [],
+    }
+    copy.counted = set() if store_holds else {email}
+    copy.aliased = [email, "ana@acme.com"]
+    says, does = (
+        ("does not hold 1 of the user's addresses verified", "verify the addresses only the store")
+        if store_holds
+        else ("holds addresses of the user verified that the store's did not", "end the verif")
+    )
+
+    def applied(apply: bool, rc: int) -> str:
+        copy.issued.clear()
+        assert _run(_record(tmp_path, entry), apply=apply, ch=copy.ch, backup_end=end) == rc
+        return capsys.readouterr().out
+
+    for apply in (False, True):
+        out = applied(apply, 3)
+        assert f"not carried: the copy's directory {says}" in out and does in out, out
+        assert restore_carry.SPELLINGS_DOC in out and "acme.com" not in out, out
+        assert copy.issued == []
+    first = (POINT - timedelta(minutes=2)).replace(tzinfo=None)
+    trusted.append(_ledger("completed", ["memory.tombstone"]) | {"completed_at": first})
+    out = applied(True, 3)
+    assert "the completed row of an earlier run of it" in out and does in out, out
+    trusted.clear()
+    # No alias of another person at the address: the run changes nothing by it.
+    copy.aliased = ["ana@acme.com"]
+    assert ": issued, residue 0\n" in applied(True, 0)
+    # Put right, the copy counts the same: the run takes the alias, or leaves it.
+    copy.aliased, copy.counted = [email], {email} if store_holds else set()
+    assert ": issued, residue 0\n" in applied(True, 0)
+    ((_, kwargs),) = copy.issued
+    assert pinned_address_hashes(kwargs["row"]) == entry["address_hashes"]
 
 
 @pytest.mark.parametrize("resumed", [True, False])
@@ -2760,6 +2870,7 @@ def test_a_removed_row_s_label_goes_from_the_store_to_the_rows_an_apply_keeps(
         "carried": RESTORE_CARRY_TRACE,
         "withdrawn": WITHDRAW_VERSION_TRACE,
         "by_max": REDACTED_BY_MAX,
+        "reason_max": REASON_MAX,
     }
     tables = [clickhouse_local.ddl(t) for t in (*_TABLES, "memory_refusals")]
     writers: list[dict[str, Any]] = []
@@ -3338,7 +3449,7 @@ def test_a_stale_summary_of_the_key_alone_retires_nothing_under_the_other_name(
     summary = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
     ch.on(
         "FROM loom.memory FINAL ARRAY JOIN",
-        [summary | {"memory_key": "s", "version": 9, "source": "src:k1"}],
+        [summary | {"memory_key": "s", "version": 9, "source": "src:k1", "gone": 1, "judged": 0}],
     )
     copy = _Copy(monkeypatch, _copy(ch))
 
@@ -3357,6 +3468,115 @@ def test_a_stale_summary_of_the_key_alone_retires_nothing_under_the_other_name(
     out = capsys.readouterr().out
     assert retired == [], out
     assert f"v10 at {_iso(AFTER)}: issued\n" in out
+
+
+@pytest.mark.parametrize(
+    ("case", "judged", "left"),
+    [
+        ("before the delete", True, False),
+        ("judged by it", False, False),
+        ("before an old delete", False, False),
+        ("before a clear", False, False),
+        ("before an entry the record does not prove", False, False),
+        ("after it", False, True),
+        ("after it, the key written again", False, False),
+        ("after it, another user's value of the key live", False, False),
+        ("after it, the key written again later still", False, True),
+    ],
+)
+def test_a_live_summary_a_delete_left_to_judge_is_judged_or_named(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    judged: bool,
+    left: bool,
+) -> None:
+    """The copy holds the store's tombstone of the key at v10, or a later value, and a live
+    summary built from it. Written before the delete with no mark of its judgement, a backup
+    copied it between the two: the carry judges it as the delete did. Written after the
+    delete, it may be a later value's of the key, a live row of which says so, or a copy of
+    the deleted text, or a write the store kept: with no such row it is named and left, and
+    the run exits 3. A delete from before the backup's window judged its summaries before
+    the backup, and a clear judges none."""
+    from server.memory.app import handlers
+
+    summary = {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
+    after = case.startswith("after it")
+    row = summary | {"memory_key": "s", "version": 12 if after else 3, "source": "src:k1"}
+    row |= {"gone": 0, "judged": int(case == "judged by it")}
+    live = {
+        "after it, the key written again": [summary | {"version": 11}],
+        "after it, another user's value of the key live": [
+            summary | {"user_id": "u2", "version": 5},
+            summary | {"namespace": "n~derived", "version": 5},  # the deleted value's own
+        ],
+        "after it, the key written again later still": [summary | {"version": 15}],
+    }.get(case, [])
+    ch = RecordingCH().on("FROM loom.memory FINAL ARRAY JOIN", [row])
+    ch.on(restore_carry._LIVE_SOURCES[:80], [r | {"memory_key": "k1"} for r in live])
+    copy = _Copy(monkeypatch, _copy(ch))
+    asked: list[dict[str, Any]] = []
+
+    async def retire_headless(key: Any, types: Any, **kwargs: Any) -> int:
+        asked.append(kwargs)
+        return len(kwargs["unjudged"])
+
+    monkeypatch.setattr(handlers, "retire_headless", retire_headless)
+    again = max(
+        (int(r["version"]) for r in live if r == summary | {"version": r["version"]}), default=0
+    )
+    copy.heads = {"k1": _head(again) if again else _head(10, tombstoned=True, source_trace="")}
+    entry = _delete(AFTER, "k1", 10)
+    if case == "before an old delete":
+        entry = _delete(POINT - timedelta(days=2), "k1", 10)
+    elif case == "before a clear":
+        entry |= {"removed_types": []}
+    elif case.endswith("does not prove"):
+        entry |= {"unproven": True}
+    for apply in (False, True):
+        asked.clear()
+        rc = _run(_record(tmp_path, entry), apply=apply, ch=copy.ch)
+        captured = capsys.readouterr()
+        assert rc == (3 if left else 0), captured.out
+        found = [k["unjudged"] for k in asked if k["unjudged"]]
+        assert found == ([{("o", *list(summary.values()), "s")}] if judged else [])
+        status = restore_carry.ISSUED if apply else restore_carry.WOULD
+        assert (f": {status}, {restore_carry._DELETED_ROWS}\n" in captured.out) is judged
+        named = "not carried: summaries built from the key, s, were written after the store's"
+        assert (named in captured.out) is left, captured.out
+        assert ("1 summaries of deleted keys are left" in captured.err) is left
+
+
+def test_the_summaries_of_a_key_are_read_with_the_judgement_of_its_delete() -> None:
+    """A summary downgraded by a delete of one source bears that source's mark, and none of
+    its other's; a tombstoned one is gone, and one whose head names the source no longer is
+    not read."""
+    from tests.unit import clickhouse_local
+
+    if clickhouse_local.CLICKHOUSE is None:
+        pytest.skip("no clickhouse binary on PATH")
+    base = {"org": "o", "namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"}
+    base |= {"memory_type": "semantic", "value": '"v"'}
+    both = ["consolidated", "src:k1", "src:k2"]
+    rows = [
+        base | {"memory_key": "s", "version": 3, "tags": both},
+        base | {"memory_key": "s", "version": 4, "tags": [*both, "stale-source:k1"]},
+        base
+        | {"memory_key": "gone", "version": 5, "tags": both[:2]}
+        | {"tombstoned_at": "2026-01-01 00:00:00"},
+        base | {"memory_key": "rebuilt", "version": 3, "tags": both[:2]},
+        base | {"memory_key": "rebuilt", "version": 6, "tags": ["consolidated", "src:k3"]},
+        base | {"memory_key": "plain", "version": 3, "tags": ["src:k1"]},
+    ]
+    setup = [clickhouse_local.ddl("memory"), *(_insert("memory", json.dumps(r)) for r in rows)]
+    keys = [("n", "src:k1"), ("n", "src:k2")]
+    params = {"org": "o", "namespaces": ["n"], "keys": keys}
+    got = clickhouse_local.run(setup, restore_carry._SUMMARIES, params)
+    assert sorted(
+        (r["memory_key"], int(r["version"]), r["source"], int(r["gone"]), int(r["judged"]))
+        for r in got
+    ) == [("gone", 5, "src:k1", 1, 0), ("s", 4, "src:k1", 0, 1), ("s", 4, "src:k2", 0, 0)]
 
 
 def test_an_earlier_apply_s_tombstone_under_the_other_name_is_finished(
@@ -6049,6 +6269,7 @@ def test_a_head_scrubbed_in_place_without_its_history_row_is_redacted_in_a_later
         "anonymized_sha": ANONYMIZED_SHA,
         "anonymized_value": json.dumps(ANONYMIZED_VALUE),
         "by_max": REDACTED_BY_MAX,
+        "reason_max": REASON_MAX,
     }
 
     async def export() -> tuple[list[Any], list[Any]]:
@@ -6075,12 +6296,14 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
     so their marks share a time: each version's entry names the end and the actor of its
     own call, whichever wrote its audit row first, and a copy a call scrubbed takes those
     of the call whose text it holds, its hash's when two calls hold the same. Calls whose
-    actors both end the text are told apart so too, and an actor cut to the mark's length
-    is matched as cut. A version two calls named in the second holds the later one's mark
-    and takes its row (one actor's two rows are not told apart: the first), and a copy the earlier one scrubbed, whose text is on no other
-    version since, the earlier one's. A version whose own call stopped before its row takes none: not
-    another key's, nor another version's of its own key though that call's actor ends its
-    text too, or both hold one text on two values, nor one from before its mark."""
+    actors both end the text are told apart so too, by the length of its reason each row
+    keeps, and an actor or a reason cut to the mark's length is matched as cut. A version
+    two calls named in the second holds the later one's mark and takes its row, and a copy
+    the earlier one scrubbed, whose text is on no other version since, the earlier one's.
+    Two calls that wrote one text, or whose rows say no length and both end it, leave its
+    actor unset. A version whose own call stopped before its row takes none: not another
+    key's, nor another version's of its own key though that call's actor ends its text
+    too, or both hold one text on two values, nor one from before its mark."""
     from server.memory.domain.expire_reasons import (
         ANONYMIZED_REASON,
         ANONYMIZED_SHA,
@@ -6100,74 +6323,92 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
         stored = sha if sha == "0" else sha * 64
         marked.append(_version_row("ns1", key, mid, v, stored, **mark))
 
-    def call(mid: str, v: int, by: str, ts: str) -> None:
-        subject = {"memory_id": mid, "version": v, "redacted_by": by}
+    def call(mid: str, v: int, by: str, ts: str, reason: str | None) -> None:
+        subject: dict[str, Any] = {"memory_id": mid, "version": v, "redacted_by": by}
+        if reason is not None:  # as `audit.input_subject` keeps it, an empty one as it is
+            subject["reason"] = reason and {"chars": len(reason)}
         row = {"org": "o", "namespace": "ns1", "event_type": "memory.redact"}
         calls.append(json.dumps(row | {"ts": ts, "actor": "x", "subject": json.dumps(subject)}))
 
-    ids = [str(uuid.UUID(int=n)) for n in range(1, 14)]
+    ids = [str(uuid.UUID(int=n)) for n in range(1, 18)]
     # k1: the later call's row lands first, and each call scrubbed a copy.
     version("k1", ids[0], 1, "first|alice", "a")
     version("k1", ids[0], 2, "second|team|bob", "b")
     version("k1", ids[0], 3, "first|alice", "a")
     version("k1", ids[0], 4, "second|team|bob", "b")
-    call(ids[0], 2, "team|bob", f"{second}.200")
-    call(ids[0], 1, "alice", f"{second}.900")
+    call(ids[0], 2, "team|bob", f"{second}.200", "second")
+    call(ids[0], 1, "alice", f"{second}.900", "first")
     # k2: `bob` ends both texts, and one call's reason ends in what the other's actor opens.
     version("k2", ids[1], 1, "x|bob", "a")
     version("k2", ids[1], 2, "y|team|bob", "b")
     version("k2", ids[1], 3, "y|team|bob", "b")
-    call(ids[1], 1, "bob", f"{second}.100")
-    call(ids[1], 2, "team|bob", f"{second}.500")
+    call(ids[1], 1, "bob", f"{second}.100", "x")
+    call(ids[1], 2, "team|bob", f"{second}.500", "y")
     # k3: one text from two calls, told apart by the hash each scrubbed.
     version("k3", ids[2], 1, "leak|alice", "a")
     version("k3", ids[2], 2, "leak|alice", "b")
     version("k3", ids[2], 3, "leak|alice", "b")
-    call(ids[2], 1, "alice", f"{second}.100")
-    call(ids[2], 2, "alice", f"{second}.600")
+    call(ids[2], 1, "alice", f"{second}.100", "leak")
+    call(ids[2], 2, "alice", f"{second}.600", "leak")
     # k4: version 1, named by two calls, the later of which marked it again; each scrubbed
     # a copy of its text.
     version("k4", ids[3], 1, "late|team|bob")
     version("k4", ids[3], 2, "late|team|bob")
-    version("k4", ids[3], 3, "early|alice")
-    call(ids[3], 1, "alice", f"{second}.100")
-    call(ids[3], 1, "team|bob", f"{second}.700")
+    version("k4", ids[3], 3, "early|bob")
+    call(ids[3], 1, "bob", f"{second}.100", "early")
+    call(ids[3], 1, "team|bob", f"{second}.700", "late")
     # k5: an actor longer than the mark keeps.
     version("k5", ids[4], 1, "a|alice")
     version("k5", ids[4], 2, f"b|{long[:REDACTED_BY_MAX]}")
     version("k5", ids[4], 3, f"b|{long[:REDACTED_BY_MAX]}")
-    call(ids[4], 1, "alice", f"{second}.100")
-    call(ids[4], 2, "alice", f"{second}.150")
-    call(ids[4], 2, long, f"{second}.200")
+    call(ids[4], 1, "alice", f"{second}.100", "a")
+    call(ids[4], 2, "alice", f"{second}.150", "a")
+    call(ids[4], 2, long, f"{second}.200", "b")
     # k6: no row of its own; k7: a row from before its mark.
     version("k6", ids[5], 1, "gone|alice")
     version("k7", ids[6], 1, "again|alice")
-    call(ids[6], 1, "alice", "2026-01-01 23:59:59.900")
+    call(ids[6], 1, "alice", "2026-01-01 23:59:59.900", "again")
     # k8: version 1's call stopped before its row, version 2's did not.
     version("k8", ids[7], 1, "first|team|bob", "a")
     version("k8", ids[7], 2, "second|bob", "b")
-    call(ids[7], 2, "bob", f"{second}.300")
+    call(ids[7], 2, "bob", f"{second}.300", "second")
     # k9: as k4, both calls by one actor. k10: the later call stopped before its row.
     version("k9", ids[8], 1, "late|alice")
     version("k9", ids[8], 2, "early|alice")
-    call(ids[8], 1, "alice", f"{second}.100")
-    call(ids[8], 1, "alice", f"{second}.700")
+    call(ids[8], 1, "alice", f"{second}.100", "early")
+    call(ids[8], 1, "alice", f"{second}.700", "late")
     version("k10", ids[9], 1, "late|bob")
     version("k10", ids[9], 2, "early|alice")
-    call(ids[9], 1, "alice", f"{second}.100")
+    call(ids[9], 1, "alice", f"{second}.100", "early")
     # k11 and k12: version 2 holds another value, and its call stopped before its row, with
     # the reason and actor of version 1's, or the actor alone of version 1's two. k13: a
     # placeholder hash names no value.
     version("k11", ids[10], 1, "leak|alice", "a")
     version("k11", ids[10], 2, "leak|alice", "b")
-    call(ids[10], 1, "alice", f"{second}.100")
+    call(ids[10], 1, "alice", f"{second}.100", "leak")
     version("k12", ids[11], 1, "late|alice", "a")
     version("k12", ids[11], 2, "leak|alice", "b")
-    call(ids[11], 1, "alice", f"{second}.100")
-    call(ids[11], 1, "alice", f"{second}.700")
+    call(ids[11], 1, "alice", f"{second}.100", "early")
+    call(ids[11], 1, "alice", f"{second}.700", "late")
     version("k13", ids[12], 1, "leak|alice", "a")
     version("k13", ids[12], 2, "leak|alice", "0")
-    call(ids[12], 1, "alice", f"{second}.100")
+    call(ids[12], 1, "alice", f"{second}.100", "leak")
+    # k14: two calls wrote one text, `bob` for the reason `late|team`. k15: as k4, by rows
+    # that say no length. k16: one separator in the text, whose reason and actor it splits.
+    # k17: a reason longer than the mark keeps, and an empty one.
+    version("k14", ids[13], 1, "late|team|bob")
+    call(ids[13], 1, "bob", f"{second}.100", "late|team")
+    call(ids[13], 1, "team|bob", f"{second}.700", "late")
+    version("k15", ids[14], 1, "late|team|bob")
+    call(ids[14], 1, "bob", f"{second}.100", None)
+    call(ids[14], 1, "team|bob", f"{second}.700", None)
+    version("k16", ids[15], 1, "leak|alice")
+    call(ids[15], 1, "carol", f"{second}.100", "leak")
+    call(ids[15], 1, "dave", f"{second}.200", "leak")
+    version("k17", ids[16], 1, f"{'r' * REASON_MAX}|bob", "a")
+    version("k17", ids[16], 2, "|bob", "b")
+    call(ids[16], 1, "bob", f"{second}.100", "r" * (REASON_MAX + 9))
+    call(ids[16], 2, "bob", f"{second}.200", "")
 
     sql = restore_carry._REDACTIONS.format(
         served=SERVED_VALUE,
@@ -6181,6 +6422,7 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
         "anonymized_sha": ANONYMIZED_SHA,
         "anonymized_value": json.dumps(ANONYMIZED_VALUE),
         "by_max": REDACTED_BY_MAX,
+        "reason_max": REASON_MAX,
     }
     setup = [clickhouse_local.ddl(t) for t in ("memory", "memory_versions", "audit_log")]
     setup += [_insert("memory_versions", r) for r in marked]
@@ -6205,7 +6447,7 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
         ("k3", 3): ("00.6", "leak", "alice"),
         ("k4", 1): ("00.7", "late", "team|bob"),
         ("k4", 2): ("00.7", "late", "team|bob"),
-        ("k4", 3): ("00.1", "early", "alice"),
+        ("k4", 3): ("00.1", "early", "bob"),
         ("k5", 1): ("00.1", "a", "alice"),
         ("k5", 2): ("00.2", "b", long),
         ("k5", 3): ("00.2", "b", long),
@@ -6213,16 +6455,21 @@ def test_redactions_of_one_memory_in_one_second_each_keep_their_own_call() -> No
         ("k7", 1): ("", "again", "alice"),
         ("k8", 1): ("", "first|team|bob", ""),
         ("k8", 2): ("00.3", "second", "bob"),
-        ("k9", 1): ("00.1", "late", "alice"),
+        ("k9", 1): ("00.7", "late", "alice"),
         ("k9", 2): ("00.1", "early", "alice"),
         ("k10", 1): ("00.1", "late", "bob"),
         ("k10", 2): ("00.1", "early", "alice"),
         ("k11", 1): ("00.1", "leak", "alice"),
         ("k11", 2): ("", "leak", "alice"),
-        ("k12", 1): ("00.1", "late", "alice"),
+        ("k12", 1): ("00.7", "late", "alice"),
         ("k12", 2): ("", "leak", "alice"),
         ("k13", 1): ("00.1", "leak", "alice"),
         ("k13", 2): ("00.1", "leak", "alice"),
+        ("k14", 1): ("00.1", "late|team|bob", ""),
+        ("k15", 1): ("00.1", "late|team|bob", ""),
+        ("k16", 1): ("00.1", "leak", "alice"),
+        ("k17", 1): ("00.1", "r" * REASON_MAX, "bob"),
+        ("k17", 2): ("00.2", "", "bob"),
     }
 
 
@@ -7603,18 +7850,11 @@ def test_a_carried_revoke_of_a_grant_past_its_expiry_is_skipped(
     expired: bool,
 ) -> None:
     """The backup holds a grant with an expiry that the store revoked afterwards. Once the
-    expiry has passed the grant admits nobody and `grants.revoke` takes no row of it, so the
-    entry is skipped, dry run included; before then it is revoked."""
-    from server.identity.app import grants
-
+    expiry has passed the grant admits nobody, so the entry is skipped, dry run included;
+    before then it is revoked."""
     ends = datetime.now(UTC) + (timedelta(hours=-1) if expired else timedelta(hours=1))
     held = _grants(BEFORE.replace(tzinfo=None), expires_at=ends.replace(tzinfo=None))
     copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.namespace_grants FINAL", held)))
-
-    async def revoke(input_obj: Any) -> Any:
-        return SimpleNamespace(revoked=not expired)
-
-    monkeypatch.setattr(grants, "revoke_grant", revoke)
     record = _record(tmp_path, _revoke(AFTER))
     for apply in (False, True):
         assert _run(record, apply=apply, ch=copy.ch) == 0
@@ -7624,20 +7864,15 @@ def test_a_carried_revoke_of_a_grant_past_its_expiry_is_skipped(
 
 
 @pytest.mark.parametrize("held", ["lasting", "expired", "granted again", "revoked"])
-def test_a_grant_the_store_ended_by_its_expiry_is_named_where_the_copy_holds_it_live(
+def test_a_grant_the_store_ended_by_its_expiry_is_ended_where_the_copy_holds_it_live(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     held: str,
 ) -> None:
     """After the backup an admin gave a lasting grant an expiry, which passed: no revoke
-    ended it, and the copy serves the lasting one again. The expiry ended that grant alone,
-    while a revoke takes the account's grants under every spelling, so the apply revokes
-    nothing: it names the grant, dry run included, and exits 3, until the copy holds it
-    ended. A copy that holds it with its expiry, or an account granted again since, has
-    nothing to end."""
-    from server.identity.app import grants
-
+    ended it, and the copy serves the lasting one again until the apply ends it. A copy that
+    holds it with its expiry, or an account granted again since, has nothing to end."""
     granted, ended = BEFORE.replace(tzinfo=None), AFTER.replace(tzinfo=None)
     heads = {
         "lasting": _grants(granted),
@@ -7645,24 +7880,20 @@ def test_a_grant_the_store_ended_by_its_expiry_is_named_where_the_copy_holds_it_
         "granted again": _grants(ended + timedelta(seconds=1)),
         "revoked": _grants(granted, revoked_at=ended),
     }
-    ch = RecordingCH().on("FROM loom.namespace_grants FINAL", heads[held])
-    copy = _Copy(monkeypatch, _copy(ch))
-
-    async def revoke(input_obj: Any) -> Any:
-        raise AssertionError("no grant is revoked for one that ended by its expiry")
-
-    monkeypatch.setattr(grants, "revoke_grant", revoke)
-    record = _record(tmp_path, _revoke(AFTER) | {"expired": True})
-    left = held == "lasting"
-    for apply in (False, True):
-        assert _run(record, apply=apply, ch=copy.ch) == (3 if left else 0)
-        captured = capsys.readouterr()
-        assert ("not carried: the store's grant ended at its expiry" in captured.out) is left
-        assert ("1 grants the store ended by their expiry" in captured.err) is left
-        assert ("skipped: granted again after its expiry" in captured.out) is (
-            held == "granted again"
-        )
-    assert copy.audits == []
+    copy = _Copy(
+        monkeypatch, _copy(RecordingCH().on("FROM loom.namespace_grants FINAL", heads[held]))
+    )
+    record = _record(tmp_path, _revoke(AFTER))
+    says = {
+        "expired": ["skipped: no live grant in the copy"] * 2,
+        "revoked": ["skipped: no live grant in the copy"] * 2,
+        "granted again": ["skipped: granted again since that grant ended"] * 2,
+        "lasting": [restore_carry.WOULD, restore_carry.ISSUED],
+    }[held]
+    for apply, line in zip((False, True), says, strict=True):
+        assert _run(record, apply=apply, ch=copy.ch) == 0
+        assert f"o/n carol at {_iso(AFTER)}: {line}\n" in capsys.readouterr().out
+    assert copy.names() == (["grants.revoke"] if held == "lasting" else [])
 
 
 @pytest.mark.skipif(
@@ -7689,96 +7920,108 @@ def test_the_export_reads_the_grants_that_ended_by_a_revoke_or_by_their_expiry()
         ),
     ]
     got = clickhouse_local.run(setup, restore_carry._ENDED_GRANTS)
-    assert [(r["subject"], int(r["revoked"]), r["ended_at"]) for r in got] == [
-        ("revoked", 1, "2020-01-01 00:00:00"),
-        ("expired", 0, "2020-01-02 00:00:00"),
+    assert [(r["subject"], r["ended_at"]) for r in got] == [
+        ("revoked", "2020-01-01 00:00:00"),
+        ("expired", "2020-01-02 00:00:00"),
     ]
 
 
 @pytest.mark.parametrize("answer", ["no row", "last admin"])
-def test_a_revoke_that_leaves_the_copys_live_grant_fails(
+def test_a_revoke_that_takes_no_grant_of_the_copy_is_not_called_issued(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
     answer: str,
 ) -> None:
-    """The copy holds the grant live from before the revocation: a revoke that takes no
-    row of it, or one refused for the namespace's last admin, leaves it admitting, and the
-    apply fails it rather than calling it absent."""
+    """The copy held the grant live when the batch was read. One whose expiry passed before
+    its own read under the claim is skipped; one refused for the namespace's last admin
+    still admits, and the apply fails it."""
     from server.core.errors import PreconditionFailedError
     from server.identity.app import grants
 
     granted = _grants(BEFORE.replace(tzinfo=None))
     copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.namespace_grants FINAL", granted)))
 
-    async def revoke(input_obj: Any) -> Any:
+    async def revoke(input_obj: Any) -> bool:
         if answer == "last admin":
             raise PreconditionFailedError("'carol' is the only admin of 'n'")
-        return SimpleNamespace(revoked=False)
+        return False
 
-    monkeypatch.setattr(grants, "revoke_grant", revoke)
-    assert _run(_record(tmp_path, _revoke(AFTER)), apply=True, ch=copy.ch) == 1
+    monkeypatch.setattr(grants, "revoke_stored_grant", revoke)
+    refused = answer == "last admin"
+    assert _run(_record(tmp_path, _revoke(AFTER)), apply=True, ch=copy.ch) == int(refused)
     out = capsys.readouterr().out
-    assert "skipped" not in out
-    if answer == "last admin":
-        assert "failed: the copy holds no other admin of the namespace whose grant does" in out
-    else:
-        assert "failed: grants.revoke took no row of the grant the copy holds live" in out
+    assert ("skipped: no live grant in the copy" in out) is not refused
+    assert (
+        "failed: the copy holds no other admin of the namespace whose grant does" in out
+    ) is refused
     assert copy.audits == []
 
 
-def test_a_grant_an_earlier_entry_s_revoke_took_with_its_account_is_skipped(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize(
+    "ended", [["carol@example.com"], ["carol"], ["carol", "carol@example.com"]]
+)
+def test_the_apply_ends_the_grants_the_record_names_and_no_other_of_their_account(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    ended: list[str],
 ) -> None:
-    """One revoke takes every live grant under the account's spellings: a later entry of
-    the same account, its address after its handle, finds its grant revoked, or no row of
-    it, which the copy read again shows, and is skipped, not failed."""
-    from server.identity.app import grants
+    """The copy still ties an account to its address, with a grant under each. In the store
+    the account was unlinked and one of the two revoked, or both were: the apply ends those
+    the record names, never the other, which `grants.revoke` would take by the copy's
+    directory."""
+    from contextlib import nullcontext
 
+    from server.auth import aliases
+    from server.identity.app import grants
+    from server.identity.store import grants as grants_repo
+
+    stored = grants.revoke_stored_grant
+    account = ["carol", "carol@example.com"]
     granted = BEFORE.replace(tzinfo=None)
-    revoked: set[str] = set()
-    gone: set[str] = set()
+    revoked: dict[str, datetime] = {}
 
     def heads(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         return [
             {"org": o, "namespace": n, "subject": s, "granted_at": granted}
-            | {"revoked_at": NOW.replace(tzinfo=None) if s in revoked else None}
+            | {"revoked_at": revoked.get(s), "expires_at": None}
             for o, n, s in params["keys"]
-            if s not in gone
         ]
 
     copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.namespace_grants FINAL", heads)))
 
-    async def revoke(input_obj: Any) -> Any:
-        took = input_obj.subject not in revoked
-        revoked.update({"carol", "carol@example.com"})
-        return SimpleNamespace(revoked=took)
+    async def find(org: str, namespace: str, subject: str, **_: Any) -> Any:
+        if subject not in account or subject in revoked:
+            return None
+        return grants_repo.GrantState.from_row(
+            {"role": "writer", "status": "active", "granted_by": "ops"}
+        )
 
-    monkeypatch.setattr(grants, "revoke_grant", revoke)
-    address = _revoke(AFTER) | {"subject": "carol@example.com"}
-    assert _run(_record(tmp_path, _revoke(AFTER), address), apply=True, ch=copy.ch) == 0
+    async def insert(row: dict[str, Any], **_: Any) -> None:
+        revoked[row["subject"]] = row["revoked_at"]
+
+    async def tied(org: str, subject: str, **_: Any) -> list[str]:
+        return account
+
+    monkeypatch.setattr(grants, "revoke_stored_grant", stored)
+    monkeypatch.setattr(grants, "admins_change", lambda *_: nullcontext())
+    monkeypatch.setattr(grants, "grant_change", lambda *_: nullcontext())
+    monkeypatch.setattr(grants_repo, "find_any_grant", find)
+    monkeypatch.setattr(grants_repo, "insert_row", insert)
+    monkeypatch.setattr(aliases, "verified_spellings", tied)
+    record = _record(tmp_path, *(_revoke(AFTER) | {"subject": s} for s in ended))
+    assert _run(record, apply=False, ch=copy.ch) == 0
+    assert revoked == {}
     out = capsys.readouterr().out
-    assert f"o/n carol at {_iso(AFTER)}: issued\n" in out
-    assert (
-        f"o/n carol@example.com at {_iso(AFTER)}: "
-        "skipped: revoked with an earlier entry's grant of its account\n"
-    ) in out
-    assert [op for op, _ in copy.audits] == ["grants.revoke"]
-    # The read again finds no row of the address at all: skipped too.
-    revoked.clear()
-    copy.audits.clear()
-
-    async def revoke_gone(input_obj: Any) -> Any:
-        took = input_obj.subject not in gone
-        gone.update({"carol", "carol@example.com"})
-        return SimpleNamespace(revoked=took)
-
-    monkeypatch.setattr(grants, "revoke_grant", revoke_gone)
-    assert _run(_record(tmp_path, _revoke(AFTER), address), apply=True, ch=copy.ch) == 0
-    assert (
-        f"o/n carol@example.com at {_iso(AFTER)}: "
-        "skipped: revoked with an earlier entry's grant of its account\n"
-    ) in capsys.readouterr().out
+    assert [s for s in account if f"o/n {s} at" in out] == sorted(ended)
+    assert _run(record, apply=True, ch=copy.ch) == 0
+    assert sorted(revoked) == sorted(ended)
+    assert capsys.readouterr().out.count(": issued\n") == len(ended)
+    assert [op for op, _ in copy.audits] == ["grants.revoke"] * len(ended)
+    # A second apply finds them ended.
+    assert _run(record, apply=True, ch=copy.ch) == 0
+    assert capsys.readouterr().out.count("skipped: no live grant in the copy") == len(ended)
 
 
 def test_a_second_apply_leaves_the_redactions_an_apply_ended_in_every_org(
@@ -8333,7 +8576,7 @@ def test_the_rows_derived_from_a_shadow_s_key_are_read_where_its_delete_left_the
     e = _delete(AFTER, "k", 10) | {"namespace": "n~derived", "memory_type": "decision"}
     types = {"decision": Removed(10, at), "procedural": Removed(10, at)}
     bound = restore_carry._Bound(10, False, at, types)
-    held, _ = asyncio.run(restore_carry._derived_held(SimpleNamespace(ch=ch), [(e, bound)]))
+    held, _, _ = asyncio.run(restore_carry._derived_held(SimpleNamespace(ch=ch), [(e, bound)]))
     assert held == {restore_carry._entry_at(e)}
     asked = {
         table: [tuple(k) for k in c.params[name]]
@@ -9022,6 +9265,7 @@ def test_the_redactions_read_names_the_head_of_their_key_and_the_call_that_ended
         "anonymized_sha": ANONYMIZED_SHA,
         "anonymized_value": json.dumps(ANONYMIZED_VALUE),
         "by_max": REDACTED_BY_MAX,
+        "reason_max": REASON_MAX,
     }
     # Each version joins one head, its key's, before a row of it is kept.
     joined = clickhouse_local.run(setup, sql.replace(" LIMIT 1 BY memory_id, version", ""), params)
@@ -9419,6 +9663,7 @@ def test_the_redactions_read_leaves_out_only_an_expiry_shell() -> None:
         "anonymized_sha": ANONYMIZED_SHA,
         "anonymized_value": json.dumps(ANONYMIZED_VALUE),
         "by_max": REDACTED_BY_MAX,
+        "reason_max": REASON_MAX,
     }
     got = clickhouse_local.run(setup, sql, params)
     assert sorted(int(r["version"]) for r in got) == [1, 2, 5]
@@ -9699,6 +9944,23 @@ def test_a_redaction_s_actor_is_the_one_its_row_names(
     names, the separator in either part; without one, at its only separator."""
     e = {"redaction_reason": mark} | ({} if actor is None else {"redacted_by": actor})
     assert restore_carry._attribution(e) == want
+
+
+def test_a_profile_s_mark_two_calls_share_names_no_actor(tmp_path: Path) -> None:
+    """Two calls in one second whose reason and actor join to one text mark versions of the
+    namespace alike: a profile version one of them marked beside its own names neither."""
+    mark = "late|team|bob"
+    calls = [_redaction(AFTER) | {"redaction_reason": mark, "redacted_by": "bob"}]
+    calls.append(calls[0] | {"memory_id": str(uuid.uuid4()), "redacted_by": "team|bob"})
+    profile = {k: v for k, v in calls[0].items() if k != "redacted_by"}
+
+    def actor(*entries: dict[str, Any]) -> tuple[str, str]:
+        carries = restore_carry._key_carries(_record(tmp_path, *entries))
+        return restore_carry._attribution(profile, carries["actors"])
+
+    assert actor(calls[0]) == ("late|team", "bob")
+    assert actor(calls[1]) == ("late", "team|bob")
+    assert actor(*calls) == actor(*reversed(calls)) == (mark, "")
 
 
 def test_a_floor_keeps_a_proven_memory_delete_s_reach_over_the_chunks() -> None:

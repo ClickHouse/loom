@@ -475,8 +475,9 @@ async def _key_classes(ch: CHClient, org: str, namespace: str, keys: list[str]) 
 # The most versions one further reading of a history page takes.
 # not a setting: it is the largest `limit` the wire model admits for one page.
 _HISTORY_READ_MAX = 500
-# The characters of a redaction's actor its mark keeps, after the reason's (`reason|actor`).
-# not a setting: `loom restore-carry` splits a mark by it, which a change would misread
+# The characters of a redaction's reason and of its actor its mark keeps (`reason|actor`).
+# not settings: `loom restore-carry` splits a mark by them, which a change would misread
+REASON_MAX = 512
 REDACTED_BY_MAX = 128
 
 
@@ -1123,7 +1124,7 @@ async def _scrub_version(
 
     now = naive_utc_now()
     # A carried redaction writes the store's mark as it is, whatever its separators.
-    mark = reason_mark or f"{reason[:512]}|{redacted_by[:REDACTED_BY_MAX]}"
+    mark = reason_mark or f"{reason[:REASON_MAX]}|{redacted_by[:REDACTED_BY_MAX]}"
     # The named version, its copies on the key and every profile version built from it go
     # in one call: two mutations. A failure after them is reported, and a retry reaches
     # the same rows, since the lookups count redacted versions too.

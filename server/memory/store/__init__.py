@@ -109,6 +109,7 @@ from server.memory.store.key_slices import (
     slice_end,
 )
 from server.memory.store.lifecycle import (
+    CarriedDelete,
     authority_heads,
     bulk_tombstone_scope,
     consolidated_dependents_of,
@@ -293,6 +294,7 @@ __all__ = [
     "reemit_version",
     "_SEQUENTIAL",
     "ActiveRecord",
+    "CarriedDelete",
     "DecisionRecord",
     "KindRecord",
     "WriterRecord",

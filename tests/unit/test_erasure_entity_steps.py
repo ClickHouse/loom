@@ -494,7 +494,7 @@ async def test_a_user_census_binds_the_contact_keys_and_cannot_leave_them_out(
 
 class Directory:
     def __init__(self, monkeypatch: pytest.MonkeyPatch, verified: list[str]) -> None:
-        from server.auth import aliases
+        from server.auth import alias_rows, aliases
 
         self.ensured = 0
         self.unloaded = False
@@ -508,6 +508,9 @@ class Directory:
         async def spellings(org: str, subject: str, **kw: Any) -> list[str]:
             return [subject, *self.verified, *self.claimed]
 
+        async def addresses_of(org: str, names: Any, ch: Any) -> list[str]:
+            return sorted(set(names) & {a.lower() for a in self.verified})
+
         async def ensure() -> None:
             self.ensured += 1
             if self.unloaded:
@@ -515,6 +518,7 @@ class Directory:
 
         monkeypatch.setattr(aliases, "verified_spellings", verified_spellings)
         monkeypatch.setattr(aliases, "spellings", spellings)
+        monkeypatch.setattr(alias_rows, "addresses_of", addresses_of)
         monkeypatch.setattr(entity_key, "ensure", ensure)
 
 
@@ -739,9 +743,9 @@ async def test_the_saga_pins_once_and_records_the_pin_in_its_postgres_ledger_row
     reading the directory, and each run records the person hashes in the Postgres ledger
     row, which keeps the first. Beside them it pins the `form` hashes of the user's
     spellings, the address the account only claims among them, folded as
-    `folded_spellings` reads them, and no spelling in clear: its steps still read the
-    spellings from the directory. A read of the keys inside `pinning_in` writes nothing
-    to the row."""
+    `folded_spellings` reads them, and of the addresses the alias steps take as the user's,
+    that one not among them, and no spelling in clear: its steps still read the spellings
+    from the directory. A read of the keys inside `pinning_in` writes nothing to the row."""
     from server.core import pg
     from server.erasure.store import pg_ledger
 
@@ -764,12 +768,14 @@ async def test_the_saga_pins_once_and_records_the_pin_in_its_postgres_ledger_row
     await saga_steps.pin_person_hashes(ORG, "ana", row)  # type: ignore[arg-type]
     assert saga_steps.pinned_person_hashes(row) == pinned
     assert saga_steps.pinned_spelling_hashes(row) == spelled
+    addressed = [person_hash(ORG, "form", "ana@acme.com")]
+    assert saga_steps.pinned_address_hashes(row) == addressed
     assert "ana@" not in row["detail"]
     assert recorded == [("e1", pinned)] * 2
     with saga_steps.pinning_in(row):
         assert await saga_steps.verified_contact_keys(ORG, "ana") == keyed_hash.contact_keys(pinned)
         assert await saga_steps.folded_spellings(ORG, "ana") == ["ana"]  # the directory's
-    assert await saga_steps.folded_spelling_hashes(ORG, "ana") == [person_hash(ORG, "form", "ana")]
+    assert await saga_steps.spelling_pins(ORG, "ana") == ([person_hash(ORG, "form", "ana")], [])
     unpinned = {"id": "e2", "detail": ""}
     with saga_steps.pinning_in(unpinned):
         assert await saga_steps.verified_contact_keys(ORG, "ana") == []
@@ -790,7 +796,7 @@ async def test_a_run_after_a_step_that_untied_the_spellings_pins_none(
     row: dict[str, Any] = {"id": "e1", "detail": ""}
     await saga_steps.pin_person_hashes(ORG, "ana", row, {"memory.tombstone", untied})  # type: ignore[arg-type]
     assert saga_steps.pinned_person_hashes(row) == []
-    assert saga_steps.pinned_spelling_hashes(row) is None
+    assert saga_steps.pinned_spelling_hashes(row) is saga_steps.pinned_address_hashes(row) is None
     directory.claimed = ["ana@claimed.example.com"]  # before the retire, still tied
     early: dict[str, Any] = {"id": "e2", "detail": ""}
     await saga_steps.pin_person_hashes(ORG, "ana", early, {"memory.tombstone"})  # type: ignore[arg-type]
@@ -813,10 +819,11 @@ def test_a_pin_keeps_the_other_keys_of_the_ledger_detail() -> None:
     assert receipts.with_reach(pinned, [], datetime(2026, 1, 2)) == pinned
     assert saga_steps.pin_detail(None, detail) == detail
     assert saga_steps.pin_detail(None) == ""
-    # The spellings' hashes beside the person hashes, each keeping the other.
-    both = saga_steps.pin_detail(None, pinned, spelling_hashes=["s1", "s2"])
+    # The spellings' and addresses' hashes beside the person hashes, each keeping the others.
+    both = saga_steps.pin_detail(None, pinned, spelling_hashes=["s1", "s2"], address_hashes=["s2"])
     assert saga_steps.pinned_person_hashes({"detail": both}) == ["h1"]
     assert saga_steps.pinned_spelling_hashes({"detail": both}) == ["s1", "s2"]
+    assert saga_steps.pinned_address_hashes({"detail": both}) == ["s2"]
     assert saga_steps.pinned_spelling_hashes({"detail": pinned}) is None
     # a `detail` that is no JSON object is kept as it is, by the pin as by the record
     for kept in ("[1]", "not json"):

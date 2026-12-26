@@ -863,6 +863,23 @@ async def revoke_grant(
     return GrantsRevokeOutput(revoked=True, revoked_at=revoked_at)
 
 
+async def revoke_stored_grant(input: GrantsRevokeInput) -> bool:
+    """End the unended grant stored under `input.subject` as it is spelled, and no other row,
+    where `revoke_grant` also takes the account's rows under its other spellings, the grants
+    of the tokens it minted and its admin grants on the repository's other branches. `loom
+    restore-carry` ends each grant its record names so (`_grant_revoke` there). Refused for
+    the namespace's last admin as `revoke_grant` is. Whether it ended one."""
+    org, namespace, subject = input.org, input.namespace, input.subject
+    async with admins_change(org, namespace), grant_change(org, namespace, subject):
+        row = await grants_repo.find_any_grant(org, namespace, subject)
+        if row is None:
+            return False
+        await _write_revoke(input, subject, row, audited=False)
+    if "@" in subject:
+        await _invitation_gone(org, subject)
+    return True
+
+
 async def _revoke_preview(input: GrantsRevokeInput, *, held: bool) -> GrantsRevokeOutput:
     """A dry run's answer, after every refusal the revoke itself makes: the rows a revoke
     of `everyone` or `public` would withhold, per place the caller reads; nothing for

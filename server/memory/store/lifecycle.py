@@ -1031,30 +1031,54 @@ async def consolidated_dependents_of(
 
 
 async def live_source_keys(
-    org: str, namespace: str, keys: list[str], *, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    keys: list[str],
+    *,
+    ch: _CHClient | None = None,
+    removed: IdentityKey | None = None,
 ) -> set[str]:
     """Which of `keys` have a live head under `namespace`'s target or the target's derived
-    shadow, read from the authority: a key is one across both names."""
+    shadow, read from the authority: a key is one across both names. `removed`, which `loom
+    restore-carry` gives under the ClickHouse authority, is the identity's key a delete took:
+    a row it holds now under either name was written since, and is not counted."""
     if not keys:
         return set()
     names = key_names(namespace)
     if pg.enabled():
         return await pg_memory.live_keys(org, names, keys)
     ch = ch or _default_client()
+    params: dict[str, Any] = {"org": org, "names": names, "keys": keys}
+    since = ""
+    if removed is not None:
+        since = (
+            "AND (agent, user_id, session_id, memory_key) != "
+            "({agent:String}, {uid:String}, {sid:String}, {key:String})"
+        )
+        params |= dict(zip(("agent", "uid", "sid", "key"), removed[2:], strict=True))
     rows = await ch.query_all(
         f"""
         SELECT DISTINCT memory_key FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace IN {{names:Array(String)}}
-          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL
+          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL {since}
         {_SEQUENTIAL}
         """,
-        params={"org": org, "names": names, "keys": keys},
+        params=params,
     )
     return {str(r["memory_key"]) for r in rows}
 
 
 def _sources(tags: Sequence[Any] | None) -> frozenset[str]:
     return frozenset(str(t)[4:] for t in (tags or []) if str(t).startswith("src:"))
+
+
+class CarriedDelete(NamedTuple):
+    """A delete whose summaries `loom restore-carry` judges in a restored copy that holds
+    its tombstone or a later write of the key: the identity's key it removed, and the
+    summaries it left to judge there, which were built before it."""
+
+    removed: IdentityKey
+    summaries: frozenset[IdentityKey]
 
 
 async def downgrade_consolidated_dependents(
@@ -1066,6 +1090,7 @@ async def downgrade_consolidated_dependents(
     served: Callable[[Any], bool] | None = None,
     leave_served: bool = False,
     strict: bool = False,
+    carried: CarriedDelete | None = None,
 ) -> tuple[int, int]:
     """A source memory was deleted. Every live summary built from it either goes with it
     (none of its sources survive, and no person stands behind it where only people change
@@ -1084,7 +1109,9 @@ async def downgrade_consolidated_dependents(
     reads. Returns (tombstoned, downgraded), the rows written (with `served`, those it
     keeps). Best effort, a failed write logged, unless `strict` (`loom restore-carry`,
     under the ClickHouse authority, whose next run finishes the delete): it raises, and it
-    retires what an earlier strict call left (`retire_tombstoned_dependents`)."""
+    retires what an earlier strict call left (`retire_tombstoned_dependents`). With
+    `carried`, a delete made before this call, only its summaries are judged, and a row
+    written since at the key it removed is no source of them."""
     ch = ch or _default_client()
     written: set[IdentityKey] = set()
     tombstoned = downgraded = 0
@@ -1098,6 +1125,7 @@ async def downgrade_consolidated_dependents(
             served=served,
             leave_served=leave_served,
             strict=strict,
+            carried=carried,
         )
         written |= gone | flagged
         tombstoned += len(gone & counted)
@@ -1156,12 +1184,15 @@ async def _judge_dependents(
     served: Callable[[Any], bool] | None,
     leave_served: bool,
     strict: bool = False,
+    carried: CarriedDelete | None = None,
 ) -> tuple[set[IdentityKey], set[IdentityKey], set[IdentityKey], bool]:
     """One round of `downgrade_consolidated_dependents` over the summaries not `done`:
     the keys tombstoned, the keys downgraded, the keys `served` keeps (every one without
     it), and whether a moved or newly protected head refused a batch. A summary is judged
     by its key: a namespace restored into itself holds one memory id under two keys."""
     found = await consolidated_dependents_of(org, namespace, source_key, ch=ch)
+    if carried is not None:
+        found = {k: row for k, row in found.items() if k in carried.summaries}
     counted = {k for k, row in found.items() if served is None or served(row)}
     judged = {
         k: _sources(row["tags"])
@@ -1170,7 +1201,9 @@ async def _judge_dependents(
     }
     if not judged:
         return set(), set(), counted, False
-    live = await live_source_keys(org, namespace, sorted(set().union(*judged.values())), ch=ch)
+    sources = sorted(set().union(*judged.values()))
+    removed = None if carried is None else carried.removed
+    live = await live_source_keys(org, namespace, sources, ch=ch, removed=removed)
     orphaned = [k for k, srcs in judged.items() if not srcs & live]
     stale = [k for k, srcs in judged.items() if srcs & live]
 
