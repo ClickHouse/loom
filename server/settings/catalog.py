@@ -10732,7 +10732,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # the markers no ref knows and one head read, then one insert.
     "memory.instructions_sync": 500,
     # One locate of the repository's keys, the refs, one served-days read and one head
-    # read, then one embedding call of up to 430 short texts (3 s timeout).
+    # read, then one embedding call of up to 430 short texts (3 s timeout). Under a label
+    # scope that reads a label column, also the label columns of every located key (up to
+    # 20,000, one form field of keys a statement), and all of it once more when a head
+    # changed between that read and the head read; not measured.
     "memory.instructions_plan": 4000,
     # Bounded by namespace size.
     "memory.keys": 2000,
