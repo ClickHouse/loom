@@ -1,5 +1,6 @@
-"""A verified decision citation's fields and its one line are read off the decision row
-the citation matched: its origin, and its quote's speaker, said time, offset and link."""
+"""A verified decision citation's fields and its one line are read off the decision reads
+the citation matched: its origin, and its quote's speaker, said time, offset, link and
+source title, from the read whose quote is fullest."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import pytest
 
 from server.assistant.domain.decision_citations import (
     NAME_CHARS,
+    CitedDecision,
     citation_line,
     decision_fields,
     link_at,
@@ -37,18 +39,18 @@ def _said_by(speaker: str) -> dict[str, Any]:
     return {**ROW, "quote": {**QUOTE, "speaker": speaker}}
 
 
-def _cited(node: dict[str, Any]) -> tuple[dict[str, Any], str]:
-    cited = decision_fields(node)
+def _cited(*reads: dict[str, Any]) -> CitedDecision:
+    cited = decision_fields(reads)
     assert cited is not None
     return cited
 
 
 def _fields(node: dict[str, Any]) -> dict[str, Any]:
-    return _cited(node)[0]
+    return _cited(node).fields
 
 
 def _link(node: dict[str, Any]) -> str:
-    return _cited(node)[1]
+    return _cited(node).link
 
 
 def _line(node: dict[str, Any]) -> str:
@@ -64,6 +66,19 @@ def _speaker_shown(speaker: str) -> str:
     return line.removeprefix('Decision, meeting, said by "').removesuffix(
         '" on 4 Mar 2026 (at 12:34)'
     )
+
+
+# Where ROW's quote was said, as a search.query memory hit serves it: with its source's
+# title, without the quoted words or how precisely its time is known.
+FOUND = decision_reads.searched(
+    quote={
+        "source_title": "Weekly planning",
+        **{k: QUOTE[k] for k in ("speaker", "said_at", "offset_start_ms", "link", "link_kind")},
+    },
+    memory_key="decision:0a1b",
+    version=7,
+    origin="meeting",
+)
 
 
 @pytest.mark.parametrize(
@@ -243,6 +258,31 @@ def test_only_a_recording_link_on_the_quotes_own_timeline_opens_at_the_offset(
     assert _link({**ROW, "quote": quote}) == link
 
 
+def test_a_search_query_hit_gives_where_its_quote_was_said_and_its_source_title() -> None:
+    cited = _cited(FOUND)
+    assert cited.title == "Weekly planning"
+    assert (cited.fields["speaker"], cited.fields["offset_ms"]) == ("Ana Diaz", 754_000)
+    assert cited.fields["line"] == 'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+    # It states no time precision, so its recording link opens at the start.
+    assert cited.link == RECORDING
+
+
+def test_the_fullest_quote_gives_the_fields_and_the_first_quote_naming_one_the_title() -> None:
+    bare = decision_reads.search_hit(memory_key="decision:0a1b", version=7, origin="meeting")
+    history = {"version": 7, "value": "Ship the rollout on Monday."}
+    # memory.get's quote, which states its time's precision, wins over a search hit's or
+    # none, in any order; a read that is no decision gives nothing.
+    for reads in ((FOUND, ROW), (ROW, FOUND), (history, bare, FOUND, ROW)):
+        cited = _cited(*reads)
+        assert (cited.link, cited.title) == (f"{RECORDING}#t=754", "Weekly planning")
+        assert cited.fields == _fields(ROW)
+    assert _cited(bare, FOUND).fields == _fields(FOUND)
+    assert _cited(bare, ROW).title == ""
+    # Of equal quotes, the first read's.
+    assert _cited(ROW, _said_by("Sam")).fields["speaker"] == "Ana Diaz"
+    assert _cited(_said_by("Sam"), ROW).fields["speaker"] == "Sam"
+
+
 def test_link_at_appends_whole_seconds_to_a_link_with_no_fragment() -> None:
     assert link_at(RECORDING, 754_999) == f"{RECORDING}#t=754"
     assert link_at(f"{RECORDING}#t=9", 754_000) == f"{RECORDING}#t=9"
@@ -252,10 +292,11 @@ def test_link_at_appends_whole_seconds_to_a_link_with_no_fragment() -> None:
 
 def test_only_a_row_that_names_a_known_origin_is_a_decision() -> None:
     assert _fields(ROW)["origin"] == "meeting"
-    assert decision_fields({"origin": "rumour", "value": "x"}) is None
+    assert decision_fields([{"origin": "rumour", "value": "x"}]) is None
     # A memory.history row names no origin.
-    assert decision_fields({"version": 2, "value": "Shipping.", "confidence": 1.0}) is None
-    assert decision_fields({"source_uri": "handbook/deploys.md", "title": "Deploys"}) is None
+    assert decision_fields([{"version": 2, "value": "Shipping.", "confidence": 1.0}]) is None
+    assert decision_fields([{"source_uri": "handbook/deploys.md", "title": "Deploys"}]) is None
+    assert decision_fields([]) is None
 
 
 def test_said_date_is_the_utc_day() -> None:

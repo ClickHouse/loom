@@ -2898,20 +2898,23 @@ SAID = "2026-03-04T10:12:34+00:00"
 
 
 def _cited_decision(
-    monkeypatch: pytest.MonkeyPatch, tool: str, result: dict[str, Any], version: int
+    monkeypatch: pytest.MonkeyPatch, row: dict[str, Any], searched: dict[str, Any] | None = None
 ) -> dict[str, Any]:
-    """The one checked citation of an answer that reads a decision with `tool`, which
-    answers `result`, and cites its `version`, as the stream's citations event sends it."""
+    """The one checked citation of an answer that reads the decision `row` with
+    loom_memory_get and cites its version 7, as the stream's citations event sends it. The
+    planned loom_memory_search before it answers `searched`, else no results."""
 
     def tools_answer(name: str, _arguments: dict[str, Any]) -> dict[str, Any]:
-        return result if name == tool else {"results": []}
+        if name == "loom_memory_get":
+            return row
+        return searched if name == "loom_memory_search" and searched else {"results": []}
 
     _, events = run_answer(
         monkeypatch,
         "When does the rollout ship?",
         turns=[
-            Turn(calls=[(tool, {"memory_key": DECISION_KEY})]),
-            Turn(f"It ships on Monday [memory:{DECISION_KEY}@v{version}]."),
+            Turn(calls=[("loom_memory_get", {"memory_key": DECISION_KEY})]),
+            Turn(f"It ships on Monday [memory:{DECISION_KEY}@v7]."),
         ],
         tools_answer=tools_answer,
         progress=True,
@@ -2927,7 +2930,8 @@ def test_a_decision_citation_carries_its_quote_and_opens_the_recording_there(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The citation of the decision row read carries the quote's speaker, said time and
-    offset, and its link opens the recording there."""
+    offset, and its link opens the recording there, though the planned search found the
+    decision first and served no quote."""
     quote = decision_reads.quote(
         text="We ship the rollout on Monday.",
         speaker="Ana Diaz",
@@ -2940,16 +2944,22 @@ def test_a_decision_citation_carries_its_quote_and_opens_the_recording_there(
     row = decision_reads.got(
         version=7, value="Ship the rollout on Monday.", origin="meeting", quote=quote
     )
-    cited = _cited_decision(monkeypatch, "loom_memory_get", row, 7)
-    decision = cited["decision"]
-    assert (cited["link"], cited["date"]) == (f"{RECORDING}#t=754", SAID)
-    assert {k: decision[k] for k in ("origin", "speaker", "said_at", "offset_ms")} == {
-        "origin": "meeting",
-        "speaker": "Ana Diaz",
-        "said_at": SAID,
-        "offset_ms": 754_000,
-    }
-    assert decision["line"] == 'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+    hit = decision_reads.search_hit(
+        memory_key=DECISION_KEY, version=7, origin="meeting", valid_at="2026-03-09T08:00:00Z"
+    )
+    for searched in (None, {"results": [hit]}):
+        cited = _cited_decision(monkeypatch, row, searched)
+        decision = cited["decision"]
+        assert (cited["link"], cited["date"]) == (f"{RECORDING}#t=754", SAID)
+        assert {k: decision[k] for k in ("origin", "speaker", "said_at", "offset_ms")} == {
+            "origin": "meeting",
+            "speaker": "Ana Diaz",
+            "said_at": SAID,
+            "offset_ms": 754_000,
+        }
+        assert decision["line"] == (
+            'Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)'
+        )
 
 
 def test_a_decision_whose_quote_the_read_left_out_still_cites_with_none(
@@ -2958,6 +2968,6 @@ def test_a_decision_whose_quote_the_read_left_out_still_cites_with_none(
     row = decision_reads.got(
         version=7, value="Ship the rollout on Monday.", origin="meeting", quote=None
     )
-    cited = _cited_decision(monkeypatch, "loom_memory_get", row, 7)
+    cited = _cited_decision(monkeypatch, row)
     assert (cited["decision"]["speaker"], cited["link"]) == ("", "")
     assert cited["decision"]["line"] == "Decision, meeting"

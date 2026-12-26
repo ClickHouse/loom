@@ -1,15 +1,15 @@
 """The decision a verified memory citation names: where it came from, the speaker, time
-and offset of its quote, the link that opens the quote, and the one line every client shows
-for it. Read off the decision row or search hit the citation matched; a field that read
-lacks is '' or null, never a guess. Pure: no I/O."""
+and offset of its quote, the link that opens the quote, its source's title, and the one
+line every client shows for it. Read off the decision rows and search hits the citation
+matched; a field those reads lack is '' or null, never a guess. Pure: no I/O."""
 
 from __future__ import annotations
 
 import re
 import unicodedata
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any, Final
+from typing import Any, Final, NamedTuple
 
 from server.assistant.domain.read_values import as_iso, as_mapping, as_text
 from server.core.invisible_chars import INVISIBLE
@@ -44,18 +44,30 @@ _DOUBLE_QUOTES: Final = re.compile(
 )
 
 
-def decision_fields(node: Mapping[str, Any]) -> tuple[dict[str, Any], str] | None:
-    """The cited decision's fields, its line included, and the link that opens its quote,
-    for a row or search hit that names a known `origin`; None for any other node. A field
-    of the wrong shape reads as absent."""
-    origin = node.get("origin")
-    if origin not in ORIGINS:
+class CitedDecision(NamedTuple):
+    """A memory citation's decision: `CitationDecision`'s fields, its line included, the
+    link that opens its quote and the title of the source its quote is from."""
+
+    fields: dict[str, Any]
+    link: str
+    title: str
+
+
+def decision_fields(reads: Sequence[Mapping[str, Any]]) -> CitedDecision | None:
+    """The decision a memory citation names, off `reads`, the items that hold its version
+    in the order the answer read them; None when none names a known `origin`. Its fields
+    and link come from the decision whose quote is fullest (`_quote_rank`, the first of
+    equals), its title from the first quote that names its source's, which only a
+    `search.query` hit serves. A field of the wrong shape reads as absent."""
+    decisions = [read for read in reads if read.get("origin") in ORIGINS]
+    if not decisions:
         return None
+    node = max(decisions, key=_quote_rank)
     quote = as_mapping(node.get("quote"))
     offset = _ms(quote.get("offset_start_ms"))
     recording = _recording_file(quote)
     fields = {
-        "origin": origin,
+        "origin": node["origin"],
         "speaker": _one_line(quote.get("speaker")),
         # When the quoted words were said, else the row's `valid_at`: when the decision was
         # made, for one mined from a meeting or a chat when its outcome was said.
@@ -68,7 +80,9 @@ def decision_fields(node: Mapping[str, Any]) -> tuple[dict[str, Any], str] | Non
         display_link(as_text(quote.get("link"))) or "",
         offset if _plays_from_offset(quote, recording) else None,
     )
-    return {**fields, "line": citation_line(fields)}, link
+    quotes = (as_mapping(read.get("quote")) for read in decisions)
+    title = next((t for q in quotes if (t := as_text(q.get("source_title")))), "")
+    return CitedDecision({**fields, "line": citation_line(fields)}, link, title)
 
 
 def link_at(link: str, offset_ms: int | None) -> str:
@@ -107,6 +121,16 @@ def citation_line(d: Mapping[str, Any]) -> str:
     )
     head = f"Decision, {d['origin']}"
     return f"{head}, {said}" if said else head
+
+
+def _quote_rank(decision: Mapping[str, Any]) -> int:
+    """How fully `decision` serves its quote: 2 for a quote that states how precisely its
+    time is known (`memory.get`'s, whose link can open at its offset), 1 for one that does
+    not (a `search.query` hit's), 0 for none (a `memory.search` hit)."""
+    quote = decision.get("quote")
+    if not isinstance(quote, Mapping):
+        return 0
+    return 2 if "time_precision" in quote else 1
 
 
 def _plays_from_offset(quote: Mapping[str, Any], recording_file: int) -> bool:
@@ -216,6 +240,7 @@ def _count(value: object) -> int:
 
 __all__ = [
     "NAME_CHARS",
+    "CitedDecision",
     "citation_line",
     "decision_fields",
     "link_at",

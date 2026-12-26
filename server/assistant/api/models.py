@@ -323,7 +323,13 @@ class AssistantCitation(BaseModel):
     # The fields below are copied from the item of the read a verified citation matched;
     # each is '', empty or false on an unverified or help citation, and where that read
     # carried none.
-    title: str = Field(default="", description="The cited item's title.")
+    title: str = Field(
+        default="",
+        description=(
+            "The cited item's title; for a decision, the title of the source its quote is "
+            "from, which a `search.query` hit serves."
+        ),
+    )
     link: str = Field(
         default="",
         description=(

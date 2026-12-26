@@ -507,6 +507,46 @@ def test_a_decision_with_no_quote_is_dated_when_it_was_made(reads: Reads) -> Non
         assert (cited.date, cited.date_kind, cited.link) == (made, "modified", "")
 
 
+# Where GOT's quote was said, as a search.query memory hit serves it: with its source's
+# title, without how precisely its time is known.
+FOUND = decision_reads.searched(
+    quote={
+        "source_title": "Weekly planning",
+        "speaker": "Ana Diaz",
+        "said_at": SAID,
+        "offset_start_ms": 754_000,
+        "link": RECORDING,
+        "link_kind": "recording",
+    },
+    memory_key=DECISION_KEY,
+    version=7,
+    origin="meeting",
+    valid_at="2026-03-09T08:00:00Z",
+)
+
+
+def _found(*hits: dict[str, Any]) -> Receipt:
+    return _receipt("search.query", {"memory": {"results": list(hits)}}, query="rollout")
+
+
+def test_a_decision_found_by_search_query_cites_its_quote_and_source_title(reads: Reads) -> None:
+    (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [_found(FOUND)])
+    assert cited.verified and cited.decision is not None
+    # The hit states no time precision, so its recording link opens at the start.
+    assert (cited.title, cited.link, cited.date) == ("Weekly planning", RECORDING, SAID)
+    assert (cited.decision.speaker, cited.decision.offset_ms) == ("Ana Diaz", 754_000)
+
+
+def test_a_decision_read_after_its_search_hit_cites_the_rows_quote(reads: Reads) -> None:
+    hit = decision_reads.search_hit(memory_key=DECISION_KEY, version=7, origin="meeting")
+    searched = _receipt("memory.search", {"results": [hit]}, query="rollout")
+    got = _receipt("memory.get", GOT, memory_key=DECISION_KEY)
+    for first, title in ((_found(FOUND), "Weekly planning"), (searched, "")):
+        (cited,), _ = _checked(f"[memory:{DECISION_KEY}@v7]", [first, got])
+        assert cited.decision is not None and cited.decision.speaker == "Ana Diaz"
+        assert (cited.title, cited.link, cited.date) == (title, f"{RECORDING}#t=754", SAID)
+
+
 def test_a_help_citation_carries_no_item_field(reads: Reads) -> None:
     result = {"found": True, "path": "guides/tokens.md", "text": "Mint a token.", "title": "Tokens"}
     (cited,), _ = _checked("[help:docs/guides/tokens.md]", [_receipt("help.get", result)])

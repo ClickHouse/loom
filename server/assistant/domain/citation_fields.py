@@ -2,13 +2,13 @@
 it matched: title, link and dates, the source that wrote it and how far it is graded,
 its lifecycle, where the passage sits, whether it is a discussion and its topic, its
 tags and the start of its text, for a statement its digest and the document sets it read,
-and for a decision its quote (`decision_citations`). A field the item lacks is '' or
-empty, never a guess. Pure: the read that completes them is in the app layer
-(`server.assistant.app.citation_rows`)."""
+and for a decision its quote, read off every item that holds the cited version
+(`decision_citations`). A field the item lacks is '' or empty, never a guess. Pure: the
+read that completes them is in the app layer (`server.assistant.app.citation_rows`)."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
 from server.assistant.domain.decision_citations import decision_fields
@@ -46,12 +46,18 @@ def _count(value: object) -> int:
 
 
 def display_fields(
-    op: str, node: Mapping[str, Any], result: Mapping[str, Any], arguments: Mapping[str, Any]
+    op: str,
+    node: Mapping[str, Any],
+    result: Mapping[str, Any],
+    arguments: Mapping[str, Any],
+    decisions: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """The citation fields `node`, the item of `op`'s `result` a citation matched, carries:
     '' or empty for one it lacks. `arguments` are the call's own, naming the namespace a
-    node names none of, and for a statement its document sets as the op applied them.
-    Never raises on an odd shape."""
+    node names none of, and for a statement its document sets as the op applied them. For
+    a memory citation, `decisions` are the items of every read that holds its version,
+    `node` first: when one is a decision (`decision_fields`), they give the citation its
+    decision, title, link and said date. Never raises on an odd shape."""
     synced = as_mapping(node.get("synced_from"))
     discussion = as_mapping(node.get("discussion"))
     lifecycle = as_mapping(as_mapping(node.get("use_guidance")).get("lifecycle"))
@@ -78,14 +84,14 @@ def display_fields(
     if op == "insights.query":
         fields["sql_digest"] = as_text(result.get("sql_digest"))
         fields["doc_sets"] = _doc_sets(arguments.get("doc_sets"), result.get("doc_sets"))
-    if op.startswith("memory.") and (cited := decision_fields(node)) is not None:
-        # A decision's citation shows its quote's link at its offset and, as its modified
-        # date, the decision's said time.
-        decision, link = cited
+    if (cited := decision_fields(decisions)) is not None:
+        # A decision's citation shows its quote's source title, its link at its offset
+        # and, as its modified date, the decision's said time.
         fields |= {
-            "decision": decision,
-            "link": link,
-            **_dates(decision["said_at"], created),
+            "decision": cited.fields,
+            "title": cited.title or fields["title"],
+            "link": cited.link,
+            **_dates(cited.fields["said_at"], created),
         }
     return fields
 

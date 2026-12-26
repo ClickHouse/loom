@@ -733,7 +733,7 @@ describe("loom.assistant.stream", () => {
     ]);
   });
 
-  it("reads a decision citation's decision, and one of another shape as none", async () => {
+  it("reads a decision citation's decision, and a field or decision of another shape as none", async () => {
     const decision = {
       origin: "meeting",
       speaker: "Ana Diaz",
@@ -745,10 +745,11 @@ describe("loom.assistant.stream", () => {
     };
     const cited = { kind: "memory", text: "[memory:decision:0a1b@v7]", verified: true, ref: "decision:0a1b" };
     const older = { ...cited, decision: { line: "Decision", offset_ms: "12" } };
+    const odd = [-1000, 1.5].map((offset_ms) => ({ ...cited, decision: { ...decision, offset_ms } }));
     const stream = sse(chunk("Seven."), {
       object: "loom.citations",
       id: "chatcmpl-1",
-      citations: [{ ...cited, decision }, older, { ...cited, decision: "a decision" }],
+      citations: [{ ...cited, decision }, older, ...odd, { ...cited, decision: "a decision" }],
     });
     const { loom } = client(() => new Response(body(stream, [])));
     const last = (await collect(loom)).at(-1);
@@ -772,6 +773,15 @@ describe("loom.assistant.stream", () => {
         version: "",
         line: "Decision",
       },
+      ...odd.map(() => ({
+        origin: "meeting",
+        speaker: "Ana Diaz",
+        saidAt: "2026-03-04T10:12:34+00:00",
+        offsetMs: null,
+        recordingFile: 0,
+        version: "7",
+        line: decision.line,
+      })),
       null,
     ]);
   });

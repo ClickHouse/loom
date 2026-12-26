@@ -252,17 +252,22 @@ def cited_nodes(text: str, receipts: Sequence[Receipt]) -> list[dict[str, Any]]:
 def _matched(citation: Citation, receipts: list[Receipt]) -> tuple[dict[str, Any] | None, str]:
     """The display fields of the item `citation` names (`display_fields`), from the
     receipt it binds to: a statement's own call (`_sql_match`), else the first receipt
-    that holds the item. None and the reason when no receipt does."""
+    that holds the item. A memory citation's decision is read off every receipt that
+    holds its version, since a later read can serve its quote more fully. None and the
+    reason when no receipt holds the item."""
     if citation.kind == "sql":
         bound, reason = _sql_match(citation, receipts)
         if bound is None:
             return None, reason
         return display_fields(bound.op, bound.result, bound.result, _applied(bound.arguments)), ""
-    for receipt in receipts:
-        node = _matching_node(citation, receipt)
-        if node is not None:
-            return display_fields(receipt.op, node, receipt.result, receipt.arguments), ""
-    return None, _UNREAD
+    found = ((r, _matching_node(citation, r)) for r in receipts)
+    matches = ((r, node) for r, node in found if node is not None)
+    first = next(matches, None)
+    if first is None:
+        return None, _UNREAD
+    receipt, node = first
+    decisions = [node, *(n for _, n in matches)] if citation.kind == "memory" else []
+    return display_fields(receipt.op, node, receipt.result, receipt.arguments, decisions), ""
 
 
 def _applied(arguments: dict[str, Any]) -> dict[str, Any]:

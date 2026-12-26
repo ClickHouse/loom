@@ -56,7 +56,7 @@ export interface AssistantCitation {
   ref: string;
   /** A verified help citation's section anchor on its page; '' otherwise. */
   anchor: string;
-  /** The cited item's title. */
+  /** The cited item's title; for a decision, the title of the source its quote is from. */
   title: string;
   /** The item's https link at its source; for a decision, its quote's link, at the quote's
    *  offset when the read places the quote on the recording it opens. */
@@ -109,8 +109,8 @@ export interface AssistantCitation {
   /** For live: how many rows the call's reply carried; null otherwise. */
   rowCount: number | null;
   /** For a citation of a decision, where it came from, its quote and the line to show; null
-   *  for any other, and from an older server. Its `link` and `date` are then the quote's
-   *  link at the quote's offset and when it was said. */
+   *  for any other, and from an older server. Its `title`, `link` and `date` are then the
+   *  quote's source title, its link at the quote's offset and when it was said. */
   decision: CitationDecision | null;
 }
 
@@ -739,13 +739,14 @@ function docSetOf(d: Record<string, unknown>): AssistantCitationDocSet {
   };
 }
 
-/** A citation's decision as the server sent it; a field it leaves out reads as empty. */
+/** A citation's decision as the server sent it; a field it leaves out reads as empty, and an
+ *  offset that is no whole count of milliseconds as null. */
 function decisionOf(d: Record<string, unknown>): CitationDecision {
   return {
     origin: text(d.origin),
     speaker: text(d.speaker),
     saidAt: text(d.said_at),
-    offsetMs: typeof d.offset_ms === "number" ? d.offset_ms : null,
+    offsetMs: typeof d.offset_ms === "number" && Number.isInteger(d.offset_ms) && d.offset_ms >= 0 ? d.offset_ms : null,
     recordingFile: count(d.recording_file),
     version: text(d.version),
     line: text(d.line),

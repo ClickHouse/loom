@@ -376,51 +376,47 @@ is stored: the snippet and tags leave only in the response, never on the ledger.
 #### Decision citations
 
 A memory citation that matched a decision carries `decision`; every other citation
-carries null. A decision is a `memory.get` row or a `memory.search` hit that names its
-`origin`; a `memory.history` row names none, so its citation carries no `decision`. The
-fields come from that read alone (`server/assistant/domain/decision_citations.py`), each
-empty where the read did not carry it:
+carries null. A decision is a read that names its `origin`: a `memory.get` row, a
+`memory.search` hit or a memory hit of `search.query`. A `memory.history` row names
+none, so a citation only such rows hold carries no `decision`. The fields are read off
+every read the answer made that holds the cited version
+(`server/assistant/domain/decision_citations.py`), each empty where none carried it:
 
 - `origin`: meeting, chat, document or recorded.
-- `speaker`, `said_at` and `offset_ms`: the decision's quote's, as `memory.get` serves
-  it (a search hit carries no quote), with `recording_file` for a meeting recorded in
-  several files. With no quote time, `said_at` is the row's `valid_at`: when the
-  decision was made.
+- `speaker`, `said_at` and `offset_ms`: the decision's quote's, with `recording_file`
+  for a meeting recorded in several files. With no quote time, `said_at` is the row's
+  `valid_at`: when the decision was made.
 - `version`: the memory version, as a decimal string.
 - `line`: the one line every client shows.
 
-The citation's `link` is then the quote's link, and its `modified_at`, and so its
+The reads serve the quote unevenly. A `memory.get` row serves it whole, with how
+precisely its time is known (`time_precision`). A `search.query` hit serves where it was
+said (speaker, said time, offset, link and its source's title) without the quoted words
+or `time_precision`. A `memory.search` hit serves no quote. So the fields come from the
+read whose quote is fullest, the first of equals: a `memory.get` row wins over the
+planned search that found the decision before it.
+
+The citation's `title` is then the quote's source title, from the first `search.query`
+hit that names one, its `link` the quote's link, and its `modified_at`, and so its
 `date`, the decision's `said_at`. Only a link the read names a recording
 (`link_kind: "recording"`), for a turn whose start the read says is known
 (`time_precision: "turn"`) in a meeting recorded as one file, opens at the quote's
-offset, through a `#t=<seconds>` media fragment.
+offset, through a `#t=<seconds>` media fragment; a `search.query` hit's link opens the
+recording at its start.
 
 The line reads `Decision, meeting, said by "Ana Diaz" on 4 Mar 2026 (at 12:34)`. A part
-the read did not give is left out with its words. The speaker shows as the source labels
+the reads did not give is left out with its words. The speaker shows as the source labels
 them, in double quotes, since no read says which person a name is.
 
-The `speaker` field holds the name on one line: each character that is not printable (a
-control, format, separator, surrogate or private-use character, or one the server's
-Unicode version does not assign) other than a zero width joiner or non-joiner becomes a
-space, and white space is collapsed. The line then folds the name to NFKC, which makes a
-full width `"` ASCII, and drops the combining marks and the characters drawn as nothing
-(`server/core/invisible_chars.py`: joiners and Hangul fillers among them) that follow a
-mark Unicode names a single quotation mark, prime, apostrophe, turned or reversed comma,
-half ring, geresh, saltillo, vertical line, or acute or grave accent. In what is left,
-`"`, each mark Unicode names a double quotation mark, double prime, double apostrophe,
-middle double grave or acute accent, ditto mark or gershayim, and each run of two or
-more of those single marks become a space. So does each other character drawn as
-nothing that is neither a joiner nor a combining mark, such as a Hangul filler, and each
-combining mark that opens the name or follows white space or such a character, with
-only joiners or other such marks between: it sits on no letter, so it shows as a spacing
-accent, and NFKC writes a spacing accent such as the double acute as a space and a
-combining mark. So a name cannot close the quotes around it or add a person to the line.
-A single quote or prime alone stays, as in O'Brien. The line cuts the name to 80
-characters.
+The `speaker` field holds the name on one line. The line folds it to NFKC and turns every
+double quote look-alike, every run of single quote marks and every combining mark on no
+letter into a space, so a name cannot close its quotes; the exact sets are in
+`server/assistant/domain/decision_citations.py`. A single quote alone stays, as in
+O'Brien, and the line cuts the name to 80 characters.
 
 A citation carries no owner or decision maker. `memory.get` serves both with their bases
-and a `memory.search` hit neither, so the model reads them from the row: the instructions
-tell it which read carries a decision's quote, to cite the version whose quote it states,
+and a search hit neither, so the model reads them from the row: the instructions tell it
+which read carries what of a decision's quote, to cite the version whose quote it states,
 to name a decision maker or owner only as a `memory.get` row gives them, marked
 unconfirmed when the basis is `field` or `asserted`, and never to infer either. The server
 builds the line once, so a client shows it and never composes one.

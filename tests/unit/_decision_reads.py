@@ -1,11 +1,12 @@
-"""Decision reads as the memory ops serve them, built from the ops' own output models, so a
-renamed field fails the citation tests that read it."""
+"""Decision reads as memory.get, memory.search and search.query serve them, built from the
+ops' own output models, so a renamed field fails the citation tests that read it."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from server.memory.api.models_crud import MemoryGetOutput
+from server.memory.api.models_loom_search import DecisionQuoteHit
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.api.models_trust import QuoteOut
 
@@ -31,3 +32,12 @@ def search_hit(**fields: Any) -> dict[str, Any]:
         **fields,
     )
     return hit.model_dump(mode="json")
+
+
+def searched(quote: dict[str, Any] | None = None, **fields: Any) -> dict[str, Any]:
+    """One memory hit of a search.query answer: a memory.search hit with, for a decision,
+    where its quote was said (`DecisionQuoteHit`, from `quote`'s fields)."""
+    hit = search_hit(**fields)
+    if quote is not None:
+        hit["quote"] = DecisionQuoteHit(**quote).model_dump(mode="json")
+    return hit
