@@ -816,6 +816,10 @@
       "object"
      ]
     },
+    "cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -836,6 +840,10 @@
      "type": [
       "object"
      ]
+    },
+    "cut.next_live.arguments{}": {
+     "required": true,
+     "type": []
     },
     "cut.next_live.op": {
      "maxLength": 64,
@@ -1002,6 +1010,7 @@
     },
     "doc_sets": {
      "default": null,
+     "maxProperties": 32,
      "required": false,
      "type": [
       "null",
@@ -1045,10 +1054,171 @@
     },
     "doc_sets{}.facets": {
      "default": null,
+     "maxProperties": 16,
      "required": false,
      "type": [
       "null",
       "object"
+     ]
+    },
+    "doc_sets{}.facets{}": {
+     "required": true,
+     "union": [
+      "array",
+      "boolean",
+      "integer",
+      "number",
+      "object",
+      "string"
+     ]
+    },
+    "doc_sets{}.facets{}|array": {
+     "maxItems": 100,
+     "minItems": 1,
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "doc_sets{}.facets{}|array[]": {
+     "required": true,
+     "union": [
+      "boolean",
+      "integer",
+      "number",
+      "string"
+     ]
+    },
+    "doc_sets{}.facets{}|array[]|boolean": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "doc_sets{}.facets{}|array[]|integer": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "doc_sets{}.facets{}|array[]|number": {
+     "required": true,
+     "type": [
+      "number"
+     ]
+    },
+    "doc_sets{}.facets{}|array[]|string": {
+     "maxLength": 256,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "doc_sets{}.facets{}|boolean": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "doc_sets{}.facets{}|integer": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "doc_sets{}.facets{}|number": {
+     "required": true,
+     "type": [
+      "number"
+     ]
+    },
+    "doc_sets{}.facets{}|object": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "doc_sets{}.facets{}|object.gte": {
+     "default": null,
+     "nullable": true,
+     "required": false,
+     "union": [
+      "boolean",
+      "integer",
+      "number",
+      "string"
+     ]
+    },
+    "doc_sets{}.facets{}|object.gte|boolean": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "doc_sets{}.facets{}|object.gte|integer": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "doc_sets{}.facets{}|object.gte|number": {
+     "required": true,
+     "type": [
+      "number"
+     ]
+    },
+    "doc_sets{}.facets{}|object.gte|string": {
+     "maxLength": 256,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "doc_sets{}.facets{}|object.lte": {
+     "default": null,
+     "nullable": true,
+     "required": false,
+     "union": [
+      "boolean",
+      "integer",
+      "number",
+      "string"
+     ]
+    },
+    "doc_sets{}.facets{}|object.lte|boolean": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "doc_sets{}.facets{}|object.lte|integer": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "doc_sets{}.facets{}|object.lte|number": {
+     "required": true,
+     "type": [
+      "number"
+     ]
+    },
+    "doc_sets{}.facets{}|object.lte|string": {
+     "maxLength": 256,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "doc_sets{}.facets{}|string": {
+     "maxLength": 256,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
      ]
     },
     "doc_sets{}.kinds": {
@@ -2000,6 +2170,10 @@
       "object"
      ]
     },
+    "cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -2020,6 +2194,10 @@
      "type": [
       "object"
      ]
+    },
+    "cut.next_live.arguments{}": {
+     "required": true,
+     "type": []
     },
     "cut.next_live.op": {
      "maxLength": 64,
@@ -2811,6 +2989,10 @@
       "object"
      ]
     },
+    "coverage{}": {
+     "required": true,
+     "type": []
+    },
     "created_at": {
      "required": false,
      "type": [
@@ -2854,6 +3036,10 @@
       "object"
      ]
     },
+    "cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -2874,6 +3060,10 @@
      "type": [
       "object"
      ]
+    },
+    "cut.next_live.arguments{}": {
+     "required": true,
+     "type": []
     },
     "cut.next_live.op": {
      "maxLength": 64,
@@ -4640,6 +4830,10 @@
       "object"
      ]
     },
+    "extraction{}": {
+     "required": true,
+     "type": []
+    },
     "facet_explain": {
      "required": false,
      "type": [
@@ -4845,6 +5039,10 @@
       "object"
      ]
     },
+    "fresh.rows[]{}": {
+     "required": true,
+     "type": []
+    },
     "fresh.rows_cut": {
      "required": false,
      "type": [
@@ -4928,6 +5126,10 @@
      "type": [
       "object"
      ]
+    },
+    "graph.cut.next.arguments{}": {
+     "required": true,
+     "type": []
     },
     "graph.cut.next.op": {
      "maxLength": 64,
@@ -5229,6 +5431,10 @@
      "type": [
       "object"
      ]
+    },
+    "graph.nodes[].cut.next.arguments{}": {
+     "required": true,
+     "type": []
     },
     "graph.nodes[].cut.next.op": {
      "maxLength": 64,
@@ -6266,6 +6472,10 @@
       "object"
      ]
     },
+    "items[].coverage{}": {
+     "required": true,
+     "type": []
+    },
     "items[].created_at": {
      "required": false,
      "type": [
@@ -6309,6 +6519,10 @@
       "object"
      ]
     },
+    "items[].cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "items[].cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -6329,6 +6543,10 @@
      "type": [
       "object"
      ]
+    },
+    "items[].cut.next_live.arguments{}": {
+     "required": true,
+     "type": []
     },
     "items[].cut.next_live.op": {
      "maxLength": 64,
@@ -8101,6 +8319,10 @@
       "object"
      ]
     },
+    "items[].extraction{}": {
+     "required": true,
+     "type": []
+    },
     "items[].facet_explain": {
      "required": false,
      "type": [
@@ -8306,6 +8528,10 @@
      "type": [
       "object"
      ]
+    },
+    "items[].fresh.rows[]{}": {
+     "required": true,
+     "type": []
     },
     "items[].fresh.rows_cut": {
      "required": false,
@@ -9141,6 +9367,10 @@
       "null",
       "object"
      ]
+    },
+    "items[].metadata{}": {
+     "required": true,
+     "type": []
     },
     "items[].namespace": {
      "required": false,
@@ -11271,6 +11501,10 @@
       "null",
       "object"
      ]
+    },
+    "metadata{}": {
+     "required": true,
+     "type": []
     },
     "namespace": {
      "required": false,
@@ -14735,6 +14969,10 @@
       "object"
      ]
     },
+    "cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -14755,6 +14993,10 @@
      "type": [
       "object"
      ]
+    },
+    "cut.next_live.arguments{}": {
+     "required": true,
+     "type": []
     },
     "cut.next_live.op": {
      "maxLength": 64,
@@ -14863,6 +15105,10 @@
      "type": [
       "object"
      ]
+    },
+    "receipt.plan{}": {
+     "required": true,
+     "type": []
     },
     "receipt.snapshots": {
      "required": true,
@@ -15244,10 +15490,171 @@
     },
     "facets": {
      "default": null,
+     "maxProperties": 16,
      "required": false,
      "type": [
       "null",
       "object"
+     ]
+    },
+    "facets{}": {
+     "required": true,
+     "union": [
+      "array",
+      "boolean",
+      "integer",
+      "number",
+      "object",
+      "string"
+     ]
+    },
+    "facets{}|array": {
+     "maxItems": 100,
+     "minItems": 1,
+     "required": true,
+     "type": [
+      "array"
+     ]
+    },
+    "facets{}|array[]": {
+     "required": true,
+     "union": [
+      "boolean",
+      "integer",
+      "number",
+      "string"
+     ]
+    },
+    "facets{}|array[]|boolean": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "facets{}|array[]|integer": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "facets{}|array[]|number": {
+     "required": true,
+     "type": [
+      "number"
+     ]
+    },
+    "facets{}|array[]|string": {
+     "maxLength": 256,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "facets{}|boolean": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "facets{}|integer": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "facets{}|number": {
+     "required": true,
+     "type": [
+      "number"
+     ]
+    },
+    "facets{}|object": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "facets{}|object.gte": {
+     "default": null,
+     "nullable": true,
+     "required": false,
+     "union": [
+      "boolean",
+      "integer",
+      "number",
+      "string"
+     ]
+    },
+    "facets{}|object.gte|boolean": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "facets{}|object.gte|integer": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "facets{}|object.gte|number": {
+     "required": true,
+     "type": [
+      "number"
+     ]
+    },
+    "facets{}|object.gte|string": {
+     "maxLength": 256,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "facets{}|object.lte": {
+     "default": null,
+     "nullable": true,
+     "required": false,
+     "union": [
+      "boolean",
+      "integer",
+      "number",
+      "string"
+     ]
+    },
+    "facets{}|object.lte|boolean": {
+     "required": true,
+     "type": [
+      "boolean"
+     ]
+    },
+    "facets{}|object.lte|integer": {
+     "required": true,
+     "type": [
+      "integer"
+     ]
+    },
+    "facets{}|object.lte|number": {
+     "required": true,
+     "type": [
+      "number"
+     ]
+    },
+    "facets{}|object.lte|string": {
+     "maxLength": 256,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "facets{}|string": {
+     "maxLength": 256,
+     "minLength": 1,
+     "required": true,
+     "type": [
+      "string"
      ]
     },
     "fields": {
@@ -15950,6 +16357,10 @@
       "object"
      ]
     },
+    "catalog.constants{}": {
+     "required": true,
+     "type": []
+    },
     "catalog.cut_off": {
      "required": false,
      "type": [
@@ -16052,6 +16463,10 @@
       "object"
      ]
     },
+    "catalog.results[].next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "catalog.results[].next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -16138,6 +16553,10 @@
      "type": [
       "object"
      ]
+    },
+    "conversations{}": {
+     "required": true,
+     "type": []
     },
     "coverage": {
      "required": false,
@@ -16838,6 +17257,10 @@
       "object"
      ]
     },
+    "cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -16858,6 +17281,10 @@
      "type": [
       "object"
      ]
+    },
+    "cut.next_live.arguments{}": {
+     "required": true,
+     "type": []
     },
     "cut.next_live.op": {
      "maxLength": 64,
@@ -16986,6 +17413,10 @@
       "object"
      ]
     },
+    "knowledge.constants{}": {
+     "required": true,
+     "type": []
+    },
     "knowledge.cut": {
      "required": false,
      "type": [
@@ -17021,6 +17452,10 @@
       "object"
      ]
     },
+    "knowledge.cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "knowledge.cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -17041,6 +17476,10 @@
      "type": [
       "object"
      ]
+    },
+    "knowledge.cut.next_live.arguments{}": {
+     "required": true,
+     "type": []
     },
     "knowledge.cut.next_live.op": {
      "maxLength": 64,
@@ -17586,6 +18025,10 @@
       "object"
      ]
     },
+    "knowledge.results[].linked[].node.cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "knowledge.results[].linked[].node.cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -17742,6 +18185,10 @@
       "object"
      ]
     },
+    "knowledge.results[].linked_cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "knowledge.results[].linked_cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -17806,6 +18253,10 @@
      "type": [
       "object"
      ]
+    },
+    "knowledge.results[].quote.next.arguments{}": {
+     "required": true,
+     "type": []
     },
     "knowledge.results[].quote.next.op": {
      "maxLength": 64,
@@ -18256,6 +18707,10 @@
       "object"
      ]
     },
+    "live.constants{}": {
+     "required": true,
+     "type": []
+    },
     "live.live": {
      "const": true,
      "required": false,
@@ -18475,6 +18930,10 @@
       "object"
      ]
     },
+    "memory.constants{}": {
+     "required": true,
+     "type": []
+    },
     "memory.cut": {
      "required": false,
      "type": [
@@ -18510,6 +18969,10 @@
       "object"
      ]
     },
+    "memory.cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "memory.cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -18530,6 +18993,10 @@
      "type": [
       "object"
      ]
+    },
+    "memory.cut.next_live.arguments{}": {
+     "required": true,
+     "type": []
     },
     "memory.cut.next_live.op": {
      "maxLength": 64,
@@ -19075,6 +19542,10 @@
       "object"
      ]
     },
+    "memory.results[].linked[].node.cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "memory.results[].linked[].node.cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -19231,6 +19702,10 @@
       "object"
      ]
     },
+    "memory.results[].linked_cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "memory.results[].linked_cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -19295,6 +19770,10 @@
      "type": [
       "object"
      ]
+    },
+    "memory.results[].quote.next.arguments{}": {
+     "required": true,
+     "type": []
     },
     "memory.results[].quote.next.op": {
      "maxLength": 64,
@@ -19732,6 +20211,10 @@
       "object"
      ]
     },
+    "profile{}": {
+     "required": true,
+     "type": []
+    },
     "searched": {
      "required": false,
      "type": [
@@ -19751,6 +20234,10 @@
       "null",
       "object"
      ]
+    },
+    "tracker{}": {
+     "required": true,
+     "type": []
     },
     "truncated": {
      "required": false,
@@ -20639,6 +21126,10 @@
       "object"
      ]
     },
+    "cut.next.arguments{}": {
+     "required": true,
+     "type": []
+    },
     "cut.next.op": {
      "maxLength": 64,
      "minLength": 1,
@@ -20659,6 +21150,10 @@
      "type": [
       "object"
      ]
+    },
+    "cut.next_live.arguments{}": {
+     "required": true,
+     "type": []
     },
     "cut.next_live.op": {
      "maxLength": 64,

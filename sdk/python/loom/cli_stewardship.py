@@ -519,7 +519,9 @@ def _content_lines(kind: str, read: Mapping[str, Any]) -> list[str]:
     else:
         lines.append(_fact("revision", f"{read.get('revision')}, document id {read.get('doc_id')}"))
         lines.append(_fact("covers", _COVERS))
-        if partial := _partial(read.get("coverage")):
+        # An older server sends the extraction report only as `coverage`.
+        report = read["extraction"] if "extraction" in read else read.get("coverage")
+        if partial := _partial(report):
             lines.append(_fact("partial", partial))
         content = str(read.get("content") or "")
         # The hash covers the title, so the title is part of what is reviewed.

@@ -225,7 +225,8 @@ def test_a_bump_whose_row_is_not_released_fails(capsys: pytest.CaptureFixture[st
     assert _gate(capsys, git, _body("Backward Incompatible Change", BUMP)) == (
         1,
         [
-            "`x.read` contract 2: note has no deprecation row in v1.2.0; announce it a minor release ahead"
+            "`x.read` contract 2: note has no contract 2 deprecation row in v1.2.0; announce "
+            "it a minor release ahead"
         ],
     )
 
@@ -240,8 +241,8 @@ def test_a_same_shape_bump_needs_its_changed_row_released(
     assert _gate(capsys, git, _body("Backward Incompatible Change", entry)) == (
         1,
         [
-            "`x.read` contract 2: note has no deprecation row in v1.2.0; announce it a minor "
-            "release ahead"
+            "`x.read` contract 2: note has no contract 2 deprecation row in v1.2.0; announce "
+            "it a minor release ahead"
         ],
     )
     git.files[("v1.2.0", DEPRECATIONS_FILE)] = _rows(CHANGED_ROW)
@@ -249,6 +250,31 @@ def test_a_same_shape_bump_needs_its_changed_row_released(
         0,
         ["stable contract changes: x.read"],
     )
+
+
+def test_a_row_released_for_an_earlier_rise_announces_no_later_one(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Fails when the row a release carries for the field's rise to contract 2 reads as the
+    announcement of its rise to 3, which no release named."""
+    at_three = NOTE_ROW.replace(", 2,", ", 3,")
+    files = _files(
+        _snap(contract=2),
+        _snap(_OutLessNote, 3),
+        head_rows=_rows(NOTE_ROW, at_three),
+        tag_rows=_rows(NOTE_ROW),
+    )
+    git = _Git(files)
+    body = _body("Backward Incompatible Change", BUMP.replace("contract 2", "contract 3"))
+    assert _gate(capsys, git, body) == (
+        1,
+        [
+            "`x.read` contract 3: note has no contract 3 deprecation row in v1.2.0; announce "
+            "it a minor release ahead"
+        ],
+    )
+    git.files[("v1.2.0", DEPRECATIONS_FILE)] = _rows(NOTE_ROW, at_three)
+    assert _gate(capsys, git, body) == (0, ["stable contract changes: x.read"])
 
 
 def test_a_route_side_that_went_is_announced_by_its_name(
@@ -272,8 +298,8 @@ def test_a_route_side_that_went_is_announced_by_its_name(
     assert _gate(capsys, git, body) == (
         1,
         [
-            "`/v1/x` contract 2: event:hit has no deprecation row in v1.2.0; announce it a "
-            "minor release ahead"
+            "`/v1/x` contract 2: event:hit has no contract 2 deprecation row in v1.2.0; "
+            "announce it a minor release ahead"
         ],
     )
 

@@ -334,6 +334,99 @@ def test_diff_pairs_values_and_branches_by_what_they_hold(
     assert got == [ContractChange("x.read", *change) for change in changes]
 
 
+class _Report(BaseModel):
+    unit: str = ""
+    total: int = 0
+
+
+class _OpenReport(BaseModel):
+    report: dict[str, Any] | None = None
+
+
+class _ModelReport(BaseModel):
+    report: _Report | None = None
+
+
+class _AnyValue(BaseModel):
+    value: Any = ""
+
+
+class _AnyOrNullValue(BaseModel):
+    value: Any | None = ""
+
+
+class _StrValue(BaseModel):
+    value: str = ""
+
+
+class _Sets(BaseModel):
+    sets: dict[str, int] = Field(default_factory=dict, max_length=8)
+    tags: list[str] = Field(default_factory=list)
+
+
+class _FewerSets(BaseModel):
+    sets: dict[str, int] = Field(default_factory=dict, max_length=4)
+    tags: set[str] = Field(default_factory=set)
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "changes"),
+    [
+        # An open map retyped to a model loses the values of every other key.
+        (
+            _OpenReport,
+            _ModelReport,
+            [
+                ("input", "report{}", "removed", True),
+                ("input", "report.total", "added", False),
+                ("input", "report.unit", "added", False),
+                ("output", "report{}", "removed", True),
+                ("output", "report.total", "added", False),
+                ("output", "report.unit", "added", False),
+            ],
+        ),
+        # A value of any type that takes one has lost every other, and one that takes any
+        # gains them: a client may send more, and a reader meets values it did not.
+        (
+            _AnyValue,
+            _StrValue,
+            [("input", "value", "type_changed", True), ("output", "value", "type_changed", True)],
+        ),
+        (
+            _StrValue,
+            _AnyValue,
+            [("input", "value", "type_widened", False), ("output", "value", "type_changed", True)],
+        ),
+        # Any value holds null already.
+        (_AnyValue, _AnyOrNullValue, []),
+        # Fewer keys in a map, or no repeats in a list, narrow what a client may send.
+        (
+            _Sets,
+            _FewerSets,
+            [
+                ("input", "sets", "bound_tightened", True),
+                ("input", "tags", "bound_tightened", True),
+            ],
+        ),
+    ],
+)
+def test_diff_reads_maps_bounds_and_values_of_any_type(
+    old: type[BaseModel], new: type[BaseModel], changes: list[tuple[str, str, str, bool]]
+) -> None:
+    got = diff_contract(_snap(old, old), _snap(new, new))
+    assert got == [ContractChange("x.read", *change) for change in changes]
+
+
+def test_a_map_retyped_to_a_model_needs_a_rise() -> None:
+    old = _snap(_In, _OpenReport)
+    assert check_bumps(old, _snap(_In, _ModelReport), []) == [
+        f"x.read: report{{}} removed is a breaking change; raise contract from 1 to 2 and add "
+        f"its row to {ROWS}"
+    ]
+    risen = _snap(_In, _ModelReport, contract=2)
+    assert check_bumps(old, risen, [_row("report", "changed")]) == []
+
+
 def test_a_route_is_pinned_side_by_side() -> None:
     route = RouteContract("/v1/x", 1, request=_In, response=_Out, error=_Part, events={"hit": _Out})
     entry = route_entry(route)

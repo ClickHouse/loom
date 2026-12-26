@@ -47,13 +47,17 @@ KEPT_KEYS: Final = (
     "maxLength",
     "minItems",
     "maxItems",
+    "minProperties",
+    "maxProperties",
+    "uniqueItems",
+    "multipleOf",
 )
 # The bounds whose rise narrows what a value may hold, and those whose fall does.
-_LOWER_BOUNDS: Final = ("minimum", "exclusiveMinimum", "minLength", "minItems")
-_UPPER_BOUNDS: Final = ("maximum", "exclusiveMaximum", "maxLength", "maxItems")
+_LOWER_BOUNDS: Final = ("minimum", "exclusiveMinimum", "minLength", "minItems", "minProperties")
+_UPPER_BOUNDS: Final = ("maximum", "exclusiveMaximum", "maxLength", "maxItems", "maxProperties")
 # The bounds any change of which narrows what a value may hold, as far as the diff tells.
 # A `const` is compared as a one-value enum (`_values`).
-_EXACT_BOUNDS: Final = ("pattern", "format")
+_EXACT_BOUNDS: Final = ("pattern", "format", "uniqueItems", "multipleOf")
 # What follows a path where a longer one goes on under it.
 _SEPARATORS: Final = frozenset(".[{|")
 # The separators as the body of a pattern's character set, and that set.
@@ -99,9 +103,11 @@ def flatten(model: type[BaseModel], *, side: Side) -> Flat:
     """`model`'s validation schema as one entry per path: `$` for the model, `a.b` for a
     property, `a[]` for a list's items, `a[0]` for a tuple's first, `a{}` for a map's
     values and `a|<type>` for each branch of a union of several types. A nullable value
-    has `null` among its types. A model met again inside itself is cut: the path records
-    the path where it began instead of expanding it. Validation mode for both sides: a
-    model with a wrap serializer has no properties in serialization mode."""
+    has `null` among its types, and a value of any type has no types: an open object
+    (`dict[str, Any]`) is a map whose `{}` holds any value. A model met again inside
+    itself is cut: the path records the path where it began instead of expanding it.
+    Validation mode for both sides: a model with a wrap serializer has no properties in
+    serialization mode."""
     schema = model.model_json_schema(mode="validation")
     defs: dict[str, Any] = schema.get("$defs", {})
     out: Flat = {}
@@ -144,7 +150,8 @@ def flatten(model: type[BaseModel], *, side: Side) -> Flat:
             return
         types = node.get("type", [])
         types = [types] if isinstance(types, str) else list(types)
-        if node.get("_nullable"):
+        # A value of any type is already nullable.
+        if node.get("_nullable") and types:
             types.append("null")
         attrs = {"type": sorted(set(types)), "required": required}
         attrs |= {k: node[k] for k in KEPT_KEYS if k in node}
@@ -154,9 +161,9 @@ def flatten(model: type[BaseModel], *, side: Side) -> Flat:
         need = set(node.get("required", ()))
         for name, sub in (node.get("properties") or {}).items():
             walk(sub, f"{path}.{name}" if path else name, name in need, seen)
-        extra = node.get("additionalProperties")
-        if isinstance(extra, dict):
-            walk(extra, f"{path}{{}}", True, seen)
+        values = _map_values(node, types)
+        if values is not None:
+            walk(values, f"{path}{{}}", True, seen)
         items = node.get("items")
         if isinstance(items, dict):
             walk(items, f"{path}[]", True, seen)
@@ -165,6 +172,24 @@ def flatten(model: type[BaseModel], *, side: Side) -> Flat:
 
     walk(schema, "", True, {})
     return out
+
+
+def _map_values(node: Mapping[str, Any], types: Sequence[str]) -> dict[str, Any] | None:
+    """The schema of the values an object takes under keys it does not name: those its key
+    patterns take, and those of any other key. An open object, `dict[str, Any]`, takes any
+    value (`{}`) under any key, so a model in its place reads as its `{}` path removed.
+    None when the object takes no key it does not name."""
+    values = list((node.get("patternProperties") or {}).values())
+    extra = node.get("additionalProperties")
+    if isinstance(extra, dict):
+        values.append(extra)
+    elif extra is True or (
+        extra is None and not values and "object" in types and "properties" not in node
+    ):
+        values.append({})
+    if not values:
+        return None
+    return values[0] if len(values) == 1 else {"anyOf": values}
 
 
 def _labels(branches: Sequence[dict[str, Any]], defs: Mapping[str, Any]) -> list[str]:
@@ -285,7 +310,8 @@ def top_field(path: str) -> str:
 
 def _types(attrs: Mapping[str, Any]) -> set[str]:
     """What a path may hold: its types, or a union's branches, `null` among them when
-    nullable; a cut recursion holds what its first path holds."""
+    nullable; a cut recursion holds what its first path holds. An empty set is any value
+    (`flatten`)."""
     if "union" in attrs:
         return {*attrs["union"], *(["null"] if attrs.get("nullable") else [])}
     if "recursion" in attrs:
@@ -308,10 +334,11 @@ def _path_changes(
     """How one path changed between two flattened entries, each kind with whether it is
     breaking; `sent` for a side a client sends."""
     out: list[tuple[ChangeKind, bool]] = []
+    # No types is any value: a path that gains its first type loses every other.
     was, now = _types(old), _types(new)
-    if was - now:
+    if now and (not was or was - now):
         out.append(("type_changed", True))
-    elif now - was:
+    elif was and (not now or now - was):
         out.append(("type_widened", False) if sent else ("type_changed", True))
     held, holds = _values(old), _values(new)
     if held is not None or holds is not None:
@@ -463,14 +490,15 @@ def diff_contract(old: Mapping[str, Any], new: Mapping[str, Any]) -> list[Contra
                 if path != "$" and _parent(path) in came:
                     continue
                 attrs = b[path]
-                # A union's new branch is one more value a client may send, never one it
-                # must: its union reads widened.
-                branch = _LAST_SEGMENT.search(path)
+                # A union's new branch, a map's values and a list's items are each a value
+                # a client may send, never one it must: only a property or a tuple's item
+                # can be needed.
+                last = _LAST_SEGMENT.search(path)
                 needed = (
                     sent
                     and attrs["required"]
                     and "default" not in attrs
-                    and not (branch and branch.group().startswith("|"))
+                    and (last is None or last.group()[0] == "." or last.group()[1:-1].isdigit())
                 )
                 kind: ChangeKind = "required_added" if needed else "added"
                 changes.append(ContractChange(key, side, path, kind, needed))

@@ -32,11 +32,10 @@ if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
 from scripts.release.prepare import (  # noqa: E402
-    FINAL,
     NO_ENTRY,
     UNCLASSIFIED,
-    UNRELEASED,
     changelog,
+    released_final,
 )
 from server.operations.deprecations import Deprecation  # noqa: E402
 from server.operations.stable_contracts import (  # noqa: E402
@@ -96,12 +95,10 @@ class _Checkout:
 
 
 def newest_final(tags: Iterable[str]) -> str | None:
-    """The first released final tag of `tags`, listed newest first: a release candidate's
-    (`v1.3.0-rc.1`) is no release, and neither is a final tag whose tag run published
-    nothing (`UNRELEASED`)."""
-    return next(
-        (t for t in tags if FINAL.fullmatch(t.removeprefix("v")) and t not in UNRELEASED), None
-    )
+    """The first released final tag of `tags`, listed newest first (`released_final`): a
+    release candidate's (`v1.3.0-rc.1`) is no release, and neither is a final tag whose
+    tag run published nothing."""
+    return next(filter(released_final, tags), None)
 
 
 def read_rows(source: str) -> list[Deprecation]:
@@ -196,8 +193,9 @@ def _released(
     announced: Mapping[str, set[tuple[str, str]]],
     git: Git,
 ) -> list[str]:
-    """Why each rise is not yet announced: its category and entry, and a row for each of
-    its `announced` fields in the newest release below `fork`."""
+    """Why each rise is not yet announced: its category and entry, and a row at the new
+    contract for each of its `announced` fields in the newest release below `fork`. A row
+    a release carries for an earlier rise announced that rise, not this one."""
     errors: list[str] = []
     for key, b in rises.items():
         if category != BREAKING or f"contract {b}" not in entry:
@@ -219,17 +217,15 @@ def _released(
             for key, b in rises.items()
         ]
     try:
-        released = read_rows(text)
+        held = {(r.op, r.field, r.side, r.contract) for r in read_rows(text)}
     except (SyntaxError, ValueError) as e:
         return [*errors, f"{DEPRECATIONS_FILE} at {tag} cannot be read: {e}"]
     for key, b in rises.items():
         for field, side in sorted(announced[key]):
-            if not any(
-                r.op == entry_name(key) and r.field == field and r.side == side for r in released
-            ):
+            if (entry_name(key), field, side, b) not in held:
                 errors.append(
-                    f"`{entry_name(key)}` contract {b}: {field} has no deprecation row in "
-                    f"{tag}; announce it a minor release ahead"
+                    f"`{entry_name(key)}` contract {b}: {field} has no contract {b} deprecation "
+                    f"row in {tag}; announce it a minor release ahead"
                 )
     return errors
 
