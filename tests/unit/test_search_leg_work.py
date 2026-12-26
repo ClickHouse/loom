@@ -164,14 +164,15 @@ async def test_searches_beside_each_other_keep_their_own_runs(settings_override)
 
 
 class _Sent:
-    """Answers every statement with no rows, keeping the leg word each was sent with."""
+    """Answers every statement with no rows, and a count of the keys a filtered scan
+    ranks the copy rows of with none, keeping the leg word each was sent with."""
 
     def __init__(self) -> None:
         self.words: list[str] = []
 
     async def query_all(self, sql: str, params: Any = None, **kw: Any) -> list[Any]:
         self.words.append(leg_work.comment_word())
-        return []
+        return [{"n": 0}] if "SELECT count() AS n" in sql else []
 
     def legs(self) -> list[str]:
         """The leg each statement sent inside one named, in order: a cache fill shared

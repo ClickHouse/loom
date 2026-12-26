@@ -1010,11 +1010,10 @@ async def _vector_copy_split(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _ivf_build_generations(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Two centroid generation statements of an `ivf` build (`vector_ivf_build`) and of
-    the copy back-fill's check (`vector_copy_backfill`): whether the generation it
-    trained is still stored, which an erasure may have deleted, and the delete of the
-    generations below one but the serving one (`keep`; the check keeps none). Their reads
-    of a generation and of the newest one render through `erasure.chunk_ivf_recentre`."""
+    """Two centroid generation statements of an `ivf` build (`vector_ivf_build`): whether
+    the generation it trained is still stored, which an erasure may have deleted, and the
+    delete of the generations below one but the serving one (`keep`). Their reads of a
+    generation and of the newest one render through `erasure.chunk_ivf_recentre`."""
     from server.knowledge.store import vector_centroids
 
     await vector_centroids.has_generation(ORG, NS, "documents", "", 2, ch=ch)
@@ -4027,7 +4026,7 @@ def _copy_vector_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def _copy_vector_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The reads that take a chunk's vector from a namespace's complete coded copy: a
+    """The reads that take a chunk's vector from a namespace's coded copy: a
     search at a past time (the copy's ranking, after the count of a filter's keys, then
     the hit's row at its key), the lexical leg's distances beside its row read, the three
     statements that order a tie group, bare and narrowed by every tag, by the time Loom
@@ -4037,15 +4036,12 @@ async def _copy_vector_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     label set of the namespace's derived shadow, which has no copy, so each read takes its
     chunks beside the copy."""
     from server.core import naming
-    from server.knowledge.app import lexical_leg, search, vector_copy_fill
+    from server.knowledge.app import lexical_leg, search
     from server.knowledge.app.search import ChunkHit, HybridSearchQuery
     from server.knowledge.domain.near_duplicates import VectorPage
     from server.knowledge.store import chunk_terms, lexical
     from server.knowledge.store import near_duplicates as nd_store
     from server.knowledge.store import vector_copy as copy_repo
-
-    async def complete(org: str, namespaces: Any, *, model: str) -> dict[str, int]:
-        return {ns: 1 for ns in namespaces if not naming.is_shadow(ns)}
 
     async def shadowed(org: str, targets: tuple[str, ...] | None) -> LabelScope:
         return LabelScope(targets=targets, shadows={naming.shadow_of(NS): (7,)})
@@ -4067,8 +4063,7 @@ async def _copy_vector_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         idfs=[1.0],
         avgdl=10.0,
     )
-    before, loader = vector_copy_fill.read_copies, label_scope._loader
-    vector_copy_fill.read_copies = complete  # type: ignore[assignment]
+    loader = label_scope._loader
     if c["shadowed"]:
         label_scope._loader = shadowed
     try:
@@ -4079,15 +4074,11 @@ async def _copy_vector_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ]
         await lexical_leg.distances(query, hits, ch=ch)
         where, common = await search._where(query, ch)
-        await lexical.tie_group(
-            ch, where, lexical_leg._scored(query, common), bits=7, places=3, copy=True
-        )
+        await lexical.tie_group(ch, where, lexical_leg._scored(query, common), bits=7, places=3)
         named = {**common, "query_keys": ["refund"]}
-        await lexical.keys_tie_group(
-            ch, where, named, matched_n=1, places=3, page_rows=4, copy=True
-        )
+        await lexical.keys_tie_group(ch, where, named, matched_n=1, places=3, page_rows=4)
         params = common | chunk_terms.token_params(["refund"]) | {"idfs": [1.0], "avgdl": 10.0}
-        await chunk_terms.group_nearest(ch, where, params, tokens=1, bits=1, places=3, copy=True)
+        await chunk_terms.group_nearest(ch, where, params, tokens=1, bits=1, places=3)
         if f:
             await copy_repo.ranked_in_runs(where, common | {"q": SMALL_VEC}, limit=4, ch=ch)
         uris = ["policies/refunds.md"]
@@ -4108,7 +4099,6 @@ async def _copy_vector_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
                 ch=ch,
             )
     finally:
-        vector_copy_fill.read_copies = before  # type: ignore[assignment]
         label_scope._loader = loader
     # The lookup by address reads its addresses as external data, which the check does not
     # send: the namespace-wide probe is its statement with the digests bound.

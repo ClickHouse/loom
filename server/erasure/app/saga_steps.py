@@ -99,7 +99,7 @@ from server.knowledge.app import (
     org_identity,
     source_claims,
     speaker_documents,
-    vector_copy_backfill,
+    vector_copy_state,
     vector_ivf_maintenance,
 )
 from server.knowledge.app import mirrors as knowledge_mirrors
@@ -1640,7 +1640,7 @@ async def _drop_index_by_ns(spec: IndexSpec, org: str, namespace: _NS, sleep: _S
 
 
 async def _clustered_of(
-    org: str, user_id: str, state: vector_copy_backfill.ClusterState
+    org: str, user_id: str, state: vector_copy_state.ClusterState
 ) -> tuple[list[str], list[str]]:
     """Of the org's namespaces, in its `state`, where the user wrote a document: those
     whose `ivf` build is under way, whose generation goes with the user's erasure, since
@@ -1666,10 +1666,11 @@ async def _clustered_of(
 
 
 async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
-    """Delete every generation of the document centroids of `namespaces`, the copies the
-    back-fill clustered that no read serves yet (`vector_copy_backfill.trained_namespaces`),
-    whose centroids are means of a sample of chunk rows; then each copy's row that names a
-    generation the back-fill trained forgets it (`vector_copy_backfill.forget_clusters`),
+    """Delete every generation of the document centroids of `namespaces`, the copies an
+    earlier build's back-fill clustered that no read serves
+    (`vector_copy_state.trained_namespaces`), whose centroids are means of a sample of chunk
+    rows; then each copy's row that names a generation the back-fill trained forgets it
+    (`vector_copy_state.forget_clusters`),
     and only then each `generation` row a check named one in meanwhile names none,
     keeping only the keys of its detail the next training reads
     (`methods.GENERATION_RETRAIN_KEYS`), so reads scan the copy as one cluster. A saga
@@ -1679,7 +1680,7 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
     keep = set(namespaces)
     with doc_filter_scope(None):
         await memory_steps.delete_document_centroids(org, sorted(keep))
-    await vector_copy_backfill.forget_clusters(org, keep, actor=ERASURE_ACTOR)
+    await vector_copy_state.forget_clusters(org, keep, actor=ERASURE_ACTOR)
     rows = await index_state.read_slots(DOCUMENT_INDEX, [methods.GENERATION_SLOT], org=org)
     for row in rows:
         if row["value"] and row["namespace"] in keep:
@@ -1698,11 +1699,12 @@ async def _forget_centroids(org: str, namespaces: Sequence[str]) -> None:
 
 
 async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: _Sleep) -> None:
-    """Wait until no batch or training of the copy back-fill in these namespaces, or in
-    any of the org for None, can still write: a batch that read a chunk row before
-    `chunks.supersede` ended would write its copy row back after the delete, and a
-    training that sampled it would write centroids the erasure did not see. The
-    back-fill records each one's start on the namespace's `copy/documents` row first."""
+    """Wait until no batch or training of the copy back-fill of a build of the previous
+    release, which may still serve beside this one, in these namespaces, or in any of the
+    org for None, can still write: a batch that read a chunk row before `chunks.supersede`
+    ended would write its copy row back after the delete, and a training that sampled it
+    would write centroids the erasure did not see. The back-fill records each one's start
+    on the namespace's `copy/documents` row first."""
     wait_s = await memory_steps.fill_wait_seconds(memory_steps.COPY_FILL, org, namespaces)
     if wait_s > 0:
         await sleep(wait_s)
@@ -1711,28 +1713,28 @@ async def wait_out_copy_fill(org: str, namespaces: Sequence[str] | None, sleep: 
 async def _step_delete_chunk_ivf_by_user(
     org: str, user_id: str, *, sleep: _Sleep = asyncio.sleep
 ) -> int:
-    """The vector copy rows of the user's chunks. It first waits out every fill of the
-    org, the index builds' and the copy back-fill's: one that read the user's chunk rows
-    before `chunks.supersede` ended has then committed, so the namespaces read next hold
-    its rows, and a training that sampled them has written its centroids. The centroids
-    the copy back-fill trained and no read serves yet, for the namespaces it touches and
-    each whose trained walk is under way, are deleted and their clusters forgotten
-    (`_forget_centroids`). Then each namespace that holds a row of the user, and each
-    where the user wrote a document whose `ivf` build is under way or that serves a
-    generation (`_clustered_of`), is re-centred under its clusters lease before the rows
-    go (`vector_ivf_maintenance.recentre_and_delete`). A saga that stops inside the step
-    finds the same namespaces again by the rows and documents left, and goes on from the
-    clusters its earlier runs moved."""
+    """The vector copy rows of the user's chunks. It first waits out every fill of the org,
+    the index builds' and an earlier build's copy back-fill's: one that read the user's
+    chunk rows before `chunks.supersede` ended has then committed, so the namespaces read
+    next hold its rows, and a training that sampled them has written its centroids. The
+    centroids that back-fill trained and no read serves, for the namespaces the step
+    touches, are deleted and their clusters forgotten (`_forget_centroids`). Then each
+    namespace that holds a row of the user, and each where the user wrote a document whose
+    `ivf` build is under way or that serves a generation (`_clustered_of`), is re-centred
+    under its clusters lease before the rows go
+    (`vector_ivf_maintenance.recentre_and_delete`). A saga that stops inside the step finds
+    the same namespaces again by the rows and documents left, and goes on from the clusters
+    its earlier runs moved."""
     await wait_out_fill(DOCUMENT_INDEX, org, None, sleep)
     await wait_out_copy_fill(org, None, sleep)
     scope = memory_steps.chunk_ivf_of_user(user_id)
     erased = memory_steps.erasable(scope)
     models = await vector_ivf_maintenance.erased_models(org, erased)
-    state = await vector_copy_backfill.cluster_state(org)
-    if trained := vector_copy_backfill.trained_namespaces(state, models):
+    state = await vector_copy_state.cluster_state(org)
+    if trained := vector_copy_state.trained_namespaces(state, models):
         await _forget_centroids(org, trained)
         # a build may have moved on while the centroids were deleted
-        state = await vector_copy_backfill.cluster_state(org)
+        state = await vector_copy_state.cluster_state(org)
     building, serving = await _clustered_of(org, user_id, state)
     return await vector_ivf_maintenance.recentre_and_delete(
         org,

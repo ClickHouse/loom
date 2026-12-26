@@ -147,15 +147,15 @@ async def conflict_backlog(
     ch: Any = None,
     op: str = "conflicts.list",
 ) -> dict[str, dict[str, int]] | None:
-    """The conflicted rows by resolver state and source (`mentor.brief` reads it too, under
-    its own label scope, `label`, read from the store with `ch`; a read through `repo`
-    takes the request's); None when the read fails, noted under `op`."""
+    """The conflicted rows by resolver state and source, under the label scope `label`, or
+    the request's with none (`mentor.brief` reads it too, under its own, from the store
+    with `ch`); None when the read fails, noted under `op`."""
     from server.memory.store import conflicts as conflicts_repo
 
     try:
         if repo is not None:
             split: dict[str, dict[str, int]] = await repo.count_conflict_backlog(
-                org, namespace, scope=scope
+                org, namespace, scope=scope, label=label
             )
             return split
         return await conflicts_repo.count_conflict_backlog(
@@ -209,6 +209,8 @@ async def _attach_claim_order(
     if not claims:
         return
     try:
+        # not a setting: a listing waits this long for the claim dates a bulk update needs;
+        # without them it answers, and each pair is decided on its own
         async with asyncio.timeout(0.75):
             order = await conflict_resolver._assertion_order(input.org, input.namespace, claims)
     except Exception as e:  # noqa: BLE001 — manual review stays available without a bulk suggestion

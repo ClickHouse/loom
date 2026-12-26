@@ -5638,3 +5638,72 @@ def test_a_link_check_answers_on_n_and_404_or_the_same_on_the_base_build(
     scenario.call = call  # type: ignore[method-assign]
     scenario.link_check_across()
     assert len(scenario.failures) == failures
+
+
+_VECTORS_IN_COPY = "441_chunk_vectors_in_copy.sql"
+
+
+@pytest.mark.parametrize(
+    ("carried", "counts", "failures"),
+    [
+        # Both tables beside N-1, then in both once more until the fleet read drops N-1.
+        pytest.param((), ["3 3 3", "3 3 3", "3 3 0"], 0, id="waits-for-the-fleet"),
+        pytest.param((), ["3 3 0", "3 3 0"], 1, id="dropped-beside-n-1"),
+        pytest.param((), ["3 3 3", "3 3 3"], 1, id="kept-once-n-1-stops"),
+        pytest.param((), ["3 3 3", "2 3 0"], 1, id="a-copy-row-missing"),
+        pytest.param((_VECTORS_IN_COPY,), ["3 3 3"], 0, id="base-carries-the-migration"),
+    ],
+)
+def test_n_stores_chunk_vectors_in_the_copy_alone_once_every_process_runs_the_migration(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+    carried: tuple[str, ...],
+    counts: list[str],
+    failures: int,
+) -> None:
+    """Fails when a document N adds beside a replica of a base build without the
+    migration stores a chunk's vector in its copy row alone, when one it adds within
+    REOPEN_WAIT_S of the base build's stop still stores it in loom.chunks too, or when a
+    chunk with a vector has no copy row. The base build starts again after, and the last
+    count repeats."""
+    migrations = tmp_path / "schemas" / "migrations"
+    migrations.mkdir(parents=True)
+    for name in carried:
+        (migrations / name).write_text("SELECT 1;\n")
+    clock = ManualClock()
+    monkeypatch.setattr(mixed_version, "time", clock)
+    monkeypatch.setattr(mixed_version, "mint", lambda org, ns, **_: f"token:{ns}")
+    queued, steps, uris = list(counts), [], []
+
+    def counted(port: int, query: str, params: dict[str, object]) -> str:
+        assert "FROM loom.chunk_ivf" in query and "arrayExists(x -> x != 0, embedding)" in query
+        assert params["uri"] == uris[-1]
+        return queued.pop(0) if len(queued) > 1 else queued[0]
+
+    def call(build: str, op: str, body: dict[str, object], token: str | None = None) -> dict:
+        assert (op, token, body["namespace"]) == (
+            "knowledge.add",
+            "token:mixed-vectors",
+            "mixed-vectors",
+        )
+        steps.append(build)
+        uris.append(str(body["source_uri"]))
+        return {}
+
+    monkeypatch.setattr(mixed_version, "sql", counted)
+    scenario = object.__new__(mixed_version.Scenario)
+    scenario.builds = {  # type: ignore[dict-item]
+        "N-1": SimpleNamespace(
+            tree=tmp_path, stop=lambda: steps.append("stop"), start=lambda: steps.append("start")
+        )
+    }
+    scenario.org, scenario.failures, scenario.ch_port = "org", [], 0
+    scenario.call = call  # type: ignore[method-assign]
+    scenario.chunk_vectors_wait_for_the_fleet()
+    assert len(scenario.failures) == failures, scenario.failures
+    if carried:
+        assert steps == []
+        return
+    assert steps[:2] == ["N", "stop"] and steps[-1] == "start"
+    assert len(set(uris)) == len(uris)
+    assert clock.t <= mixed_version.REOPEN_WAIT_S + 2

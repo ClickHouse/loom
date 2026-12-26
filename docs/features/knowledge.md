@@ -6672,8 +6672,8 @@ would have made it. The other reasons are how the method works and add no note.
 [The search's read of the index](../architecture/clickhouse.md#a-search-through-the-index)
 has the statements and the rule for when an index is read.
 
-A scan of namespaces whose coded copies are complete ranks the copy rows and reads the
-chunk row of each hit. When the copy's nearest rows are of chunks the search no longer
+A scan ranks the copy rows of every namespace but a derived shadow and reads the chunk
+row of each hit. When the copy's nearest rows are of chunks the search no longer
 reads, such as those of an erasure stopped before it deleted their copy rows, the scan
 ranks the copy once more, 16 times as deep; a page still short then is served short,
 with `knowledge: copy_page_short` in `degraded`.
