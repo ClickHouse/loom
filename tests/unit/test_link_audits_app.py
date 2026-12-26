@@ -37,7 +37,7 @@ from typing import Any
 
 import pytest
 
-from server.auth import field_access, reach
+from server.auth import authz, field_access, reach
 from server.auth.context import process_caller
 from server.core import ch_params, label_scope, per_item_scope
 from server.core.ch import sequential_reads_active
@@ -52,7 +52,7 @@ from server.core.field_classes import MASKED, Declaration
 from server.core.label_scope import LabelScope
 from server.core.naming import is_reserved_name
 from server.identity.domain import relations
-from server.knowledge.api.models_link_audits import KnowledgeLinksAuditInput
+from server.knowledge.api.models_link_audits import KnowledgeLinksAuditInput, LinkAuditEnd
 from server.knowledge.api.models_sources import KnowledgeSourceEntry, SourceExtractor
 from server.knowledge.app import (
     copy_freshness,
@@ -80,6 +80,7 @@ from server.knowledge.domain.sources import (
 )
 from server.knowledge.store import documents as documents_store
 from server.knowledge.store import link_audits as store
+from server.knowledge.store import mirrors as mirrors_store
 from server.knowledge.store import source_rules
 from server.knowledge.store import sources as sources_store
 from server.knowledge.store.documents import DocumentRow
@@ -1235,6 +1236,112 @@ async def test_an_end_stored_where_a_field_class_is_hidden_reads_its_title_maske
             "live",
         )
         assert "ci@git.example" not in shown.to.model_dump_json()
+
+
+async def test_an_end_is_masked_by_where_it_is_stored_for_the_admin_alone_too_and_only_when_titled(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a served sample names by its title an end stored in a mirror whose
+    namespace declares a field class hidden from the request, or shows the mirror's name
+    for it; when it names an end by its title to the admin alone whose own grants list no
+    class where the end is stored, or withholds the owner's title or the span from that
+    admin; or when an untitled end stored where a class is hidden reads as masked."""
+    contract = "Contract of ci@git.example"
+    mirror = "acl-" + "1e" * 12
+    eight, nine = "https://tracker.example.com/OPS/8", "https://tracker.example.com/OPS/9"
+    world.docs = {
+        A: _doc(A, "Login fails", "Blocked by OPS-7."),
+        B: _doc(B, "Export stalls", "See OPS-8."),
+        C: _doc(C, "Sync lags", "See OPS-9."),
+    }
+    world.candidates = [
+        _link(A, sample_id="00000000000000a1"),
+        _link(B, eight, "00000000000000b1"),
+        _link(C, nine, "00000000000000c1"),
+    ]
+    stored = {
+        # A copy in a mirror of `legal`, which its node shows.
+        TARGET: Resolved(
+            TARGET, mirror, "legal", mirror_uri(TARGET, OTHER_MIRRORED_ID), "live", title=contract
+        ),
+        eight: Resolved(eight, "ops", "ops", eight, "live", title=contract),
+        nine: Resolved(nine, "ops", "ops", nine, "live"),
+    }
+
+    async def resolve(
+        scope: Any, ends: Mapping[str, Any], owners: Any = (), **_: Any
+    ) -> tuple[dict[str, Resolved], dict[Any, Any]]:
+        """Each link's `to` end as `stored` has it, every other end in the namespace."""
+        found = {
+            k: stored.get(e.address)
+            or Resolved(e.address, NS, NS, e.address, "live", title=e.address)
+            for k, e in ends.items()
+        }
+        return found, {}
+
+    async def owners_of(keys: Any, **_: Any) -> dict[tuple[str, str], str]:
+        return {k: "legal" for k in keys if k == (ORG, mirror)}
+
+    async def admin_of_the_source_alone(org: str, namespace: str, role: Role) -> bool:
+        return namespace == NS
+
+    def to_ends(answer: Any) -> dict[str, LinkAuditEnd]:
+        return {s.owner.address: s.to for s in answer.samples}
+
+    def rest(answer: Any) -> list[tuple[Any, ...]]:
+        return [(s.sample_id, s.owner, s.span, s.from_) for s in answer.samples]
+
+    monkeypatch.setattr(item_links_read, "resolve", resolve)
+    monkeypatch.setattr(mirrors_store, "owners_of", owners_of)
+    # `ops` and `legal` declare a class and the source's namespace none, so no sample of
+    # it is refused.
+    parties_world(
+        monkeypatch,
+        [
+            Declaration("ops", "customer", "contact", "facet:board/customer"),
+            Declaration("legal", "customer", "contact", "facet:contracts/customer"),
+        ],
+    )
+    sample = _input(action="sample", count=3)
+    whole = {
+        A: LinkAuditEnd(address=TARGET, title=contract, namespace="legal", state="live"),
+        B: LinkAuditEnd(address=eight, title=contract, namespace="ops", state="live"),
+        C: LinkAuditEnd(address=nine, title="", namespace="ops", state="live"),
+    }
+    masked = {
+        A: whole[A].model_copy(update={"title": MASKED}),
+        B: whole[B].model_copy(update={"title": MASKED}),
+        C: whole[C],
+    }
+    field_masking._MIRROR_OWNERS.clear()
+    try:
+        alone = await link_audits.handle_knowledge_links_audit(sample)
+        assert to_ends(alone) == whole
+        assert {
+            s.owner.address: (s.owner.title, s.span and s.span.text) for s in alone.samples
+        } == {
+            A: ("Login fails", "OPS-7"),
+            B: ("Export stalls", "OPS-8"),
+            C: ("Sync lags", "OPS-9"),
+        }
+        # The admin alone, an admin of the source's namespace only: the grants it holds
+        # where the ends are stored list no class.
+        with monkeypatch.context() as own:
+            own.setattr(authz, "row_reach", admin_of_the_source_alone)
+            narrower = await link_audits.handle_knowledge_links_audit(sample)
+        assert to_ends(narrower) == masked and rest(narrower) == rest(alone)
+        requests = await requests_with_another_party(
+            monkeypatch, "knowledge.links.audit", org=ORG, namespace=NS
+        )
+        people = [(auth, bound) for auth, bound in requests if not process_caller(auth)]
+        assert len(people) >= 2
+        for auth, bound in people:
+            with acting_as(auth), reach.bound(bound), over_http():
+                seen = await link_audits.handle_knowledge_links_audit(sample)
+            assert to_ends(seen) == masked and rest(seen) == rest(alone)
+            assert "ci@git.example" not in seen.model_dump_json()
+    finally:
+        field_masking._MIRROR_OWNERS.clear()
 
 
 async def test_the_arms_keep_the_hour_of_the_first_draw(

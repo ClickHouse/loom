@@ -1571,6 +1571,9 @@ async def handle_knowledge_legal_hold_release(
 
 
 async def _not_released(hold: Hold, *, dry_run: bool) -> KnowledgeLegalHoldReleaseOutput:
+    """The answer for a hold already released. No hold change is stored, so it answers as
+    a read does (`_answered_stored`): its titles by the field classes, and 503
+    `field_classes_unavailable` where they cannot be read."""
     if not dry_run:
         await record([hold_row(hold)])
     return KnowledgeLegalHoldReleaseOutput(

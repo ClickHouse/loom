@@ -1062,7 +1062,7 @@ def _target_titles(answer: dict[str, Any]) -> list[str | None]:
 
 
 async def test_a_hold_names_a_document_by_address_alone_where_a_field_class_is_hidden_from_the_request(
-    world: HoldsWorld, monkeypatch: pytest.MonkeyPatch
+    world: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when an answer of a hold op (get, its document list, list, or a dry run of
     place, update or release) names a document by its title for a request a field class
@@ -1070,7 +1070,8 @@ async def test_a_hold_names_a_document_by_address_alone_where_a_field_class_is_h
     a person whose call runs through a bot, or a person or a bot on a call a trusted
     caller carries; or when it withholds an address, a target, a count or a state, the
     title of a hold in a namespace that declares no class, or a title from the admin
-    alone; or reads an untitled document or a missing one as masked."""
+    alone; or reads an untitled document or a missing one as masked; or when a place
+    such a request stores names the title, or says the classes were not read."""
     call, notes = "Call with ci@git.example", "Notes on ci@git.example"
     world.source("a")
     world.doc(ONE, title=call)
@@ -1127,6 +1128,18 @@ async def test_a_hold_names_a_document_by_address_alone_where_a_field_class_is_h
         assert seen == masked
     assert world.writes == []
 
+    # A place stored for the first request that runs through a bot answers as its dry run
+    # does. The classes were read, so `degraded` names nothing.
+    auth, bound = next((a, b) for a, b in requests if b.bot)
+    degradations.begin()
+    with acting_as(auth), reach.bound(bound):
+        stored = await legal_holds.handle_knowledge_legal_hold_place(_place_body())
+    assert (stored.placed, stored.hold.hold_id) == (True, "H-8")
+    assert [(t.value, t.title) for t in stored.hold.targets] == [(ONE, MASKED)]
+    assert "ci@git.example" not in stored.model_dump_json()
+    assert [(w["hold_no"], w["state"]) for w in world.writes] == [(8, "active")]
+    assert not any("field_classes_unread" in note for note in degradations.current())
+
 
 async def test_a_stored_hold_answers_with_its_titles_masked_when_the_classes_cannot_be_read(
     world: HoldsWorld, placing: None, monkeypatch: pytest.MonkeyPatch
@@ -1149,6 +1162,10 @@ async def test_a_stored_hold_answers_with_its_titles_masked_when_the_classes_can
             KnowledgeLegalHoldListInput(org=ORG, namespace=NS),
         ),
         (legal_holds.handle_knowledge_legal_hold_place, _place_body(dry_run=True)),
+        (
+            legal_holds.handle_knowledge_legal_hold_update,
+            KnowledgeLegalHoldUpdateInput(**_H7, reason="Matter 2026-15", dry_run=True),
+        ),
         (
             legal_holds.handle_knowledge_legal_hold_release,
             KnowledgeLegalHoldReleaseInput(**_H7, dry_run=True),
