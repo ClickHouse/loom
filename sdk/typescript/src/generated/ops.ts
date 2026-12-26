@@ -18268,12 +18268,12 @@ export interface VectorSearchReportEntry {
   filtered_share?: number | null;
   rate_source: "ledger" | "default";
   recommended?: Array<"exact" | "codes_first" | "hnsw" | "ivf">;
-  cost?: GraphEstimate | null;
+  cost?: BuildEstimate | null;
   flags?: Array<"method_threshold_passed" | "method_not_helping">;
   evaluated_at: string; // date-time
 }
 
-export interface GraphEstimate {
+export interface BuildEstimate {
   storage_bytes: number;
   memory_bytes: number;
   build_seconds: number;

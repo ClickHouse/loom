@@ -1300,6 +1300,13 @@ type BudgetStatusOutput struct {
 	UnpricedOps         Optional[int64]    `json:"unpriced_ops,omitempty"`
 }
 
+// BuildEstimate is a model used by Loom operations.
+type BuildEstimate struct {
+	StorageBytes int64 `json:"storage_bytes"`
+	MemoryBytes  int64 `json:"memory_bytes"`
+	BuildSeconds int64 `json:"build_seconds"`
+}
+
 // BulkSetEntry is a model used by Loom operations.
 type BulkSetEntry struct {
 	DerivedFromRun      *string                       `json:"derived_from_run,omitempty"`
@@ -10992,13 +10999,6 @@ type GraphEdge struct {
 	Derived    Optional[bool]                `json:"derived,omitempty"`
 	Via        Optional[[]string]            `json:"via,omitempty"`
 	Projected  Optional[map[string][]string] `json:"projected,omitempty"`
-}
-
-// GraphEstimate is a model used by Loom operations.
-type GraphEstimate struct {
-	StorageBytes int64 `json:"storage_bytes"`
-	MemoryBytes  int64 `json:"memory_bytes"`
-	BuildSeconds int64 `json:"build_seconds"`
 }
 
 // GraphNode is a model used by Loom operations.
@@ -32291,7 +32291,7 @@ type VectorSearchReportEntry struct {
 	FilteredShare  Optional[float64]       `json:"filtered_share,omitempty"`
 	RateSource     string                  `json:"rate_source"`
 	Recommended    *[]string               `json:"recommended,omitempty"`
-	Cost           Optional[GraphEstimate] `json:"cost,omitempty"`
+	Cost           Optional[BuildEstimate] `json:"cost,omitempty"`
 	Flags          *[]string               `json:"flags,omitempty"`
 	EvaluatedAt    string                  `json:"evaluated_at"`
 }

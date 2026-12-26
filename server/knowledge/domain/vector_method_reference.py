@@ -33,6 +33,7 @@ from server.knowledge.domain.vector_search_option import (
     ONE_CLUSTER,
     WarningCode,
     duration_text,
+    percent,
     words,
 )
 from server.settings import (
@@ -297,7 +298,7 @@ def rarely_served(dry: DryRun, filtered: float | None, cut: float) -> DryRun:
     helping."""
     if filtered is None or filtered < cut:
         return dry
-    text = RARELY_SERVED.format(percent=f"{filtered:.0%}")
+    text = RARELY_SERVED.format(percent=f"{percent(filtered)}%")
     caution = Caution("rarely_served", VECTOR_NOT_HELPING_SETTING, text)
     return dry._replace(warnings=(*dry.warnings, caution))
 

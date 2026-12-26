@@ -57,7 +57,6 @@ from server.knowledge.app import (
 )
 from server.knowledge.app import vector_search_option as option
 from server.knowledge.domain import vector_method_reference as reference
-from server.knowledge.domain import vector_method_report as report
 from server.knowledge.domain import vector_search_option as rules
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.knowledge.store import vector_method_watch as watch_store
@@ -1780,14 +1779,9 @@ async def test_a_graph_over_mostly_filtered_searches_warns_it_is_rarely_served(
     """The dry run of a graph over a scan scope whose legs were filtered on 80 of 100
     reads warns `rarely_served`, naming the not-helping share; under 100 reads the watch
     holds no filtered share, so it does not."""
-    facts = report.ScopeFacts(
-        ORG, NS, "documents", "", "namespace", "codes_first", "codes_first", "codes_first",
-        graphed=True, graph_refused=None, rows=1_000, graph_built=False, reads=reads,
-        filtered=80,
-    )  # fmt: skip
     slots = _report_slots(datetime.now(UTC).replace(microsecond=0), state="clear")
     # The two rows share one detail, as the watch writes them.
-    slots[0].detail.update(filtered_share=report.filtered_share(facts), rarely_served=warned)
+    slots[0].detail.update(filtered_share=0.8 if reads >= 100 else None, rarely_served=warned)
     world.threshold = slots
     answer = await _set(dry_run=True)
     assert answer.dry_run is not None
@@ -1798,6 +1792,24 @@ async def test_a_graph_over_mostly_filtered_searches_warns_it_is_rarely_served(
     [warning] = found
     assert warning.setting == "vector_method_not_helping_share"
     assert warning.text.startswith("80% of this scope's searches in the last hour")
+
+
+@pytest.mark.parametrize(("filtered", "shown"), [(0.3, []), (0.5, ["50%"]), (0.625, ["63%"])])
+async def test_a_listed_scope_warns_rarely_served_from_the_not_helping_share(
+    world: World, monkeypatch: pytest.MonkeyPatch, filtered: float, shown: list[str]
+) -> None:
+    """A scope the report lists carries its filtered share whatever it is: the dry run of
+    a graph warns `rarely_served` only once that share reaches the not-helping share, and
+    words it as a whole percent rounded as every other surface rounds it."""
+    monkeypatch.setattr(settings, "vector_method_not_helping_share", 0.5)
+    slots = _report_slots(datetime.now(UTC).replace(microsecond=0))
+    # The two rows share one detail, as the watch writes them.
+    slots[0].detail["filtered_share"] = filtered
+    world.threshold = slots
+    answer = await _set(dry_run=True)
+    assert answer.dry_run is not None
+    found = [w.text for w in answer.dry_run.warnings if w.code == "rarely_served"]
+    assert [t.split(" of ")[0] for t in found] == shown
 
 
 async def test_a_viewer_reads_no_threshold_and_no_slot_of_the_watch(world: World) -> None:

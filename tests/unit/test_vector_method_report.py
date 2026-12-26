@@ -306,21 +306,28 @@ def test_recommend_names_ivf_where_its_clusters_would_bring_the_scope_under() ->
     and a read of the clusters a build of its rows trains, at the settings' probes, is
     below the report share: past the scan threshold, and where the graph would not fit."""
     big = facts(cls="documents", scope="", kind="namespace", configured="hnsw", rows=3_000_000)
-    big = replace(big, clustered=True, clusters_at=300, model_bytes=7 * GiB)
+    big = replace(big, ivf_settable=True, ivf_build_clusters=300, model_bytes=7 * GiB)
     j = r.judge(big, T, r.Prev())
     assert (j.state, j.recommended) == ("over", ("ivf",))
     assert r.judge(replace(big, model_bytes=GiB), T, r.Prev()).recommended == ("hnsw", "ivf")
     # A graph the deployment refuses is withheld beside it.
     refused = r.judge(replace(big, model_bytes=GiB, graph_refused="memory_budget"), T, r.Prev())
     assert (refused.recommended, refused.graph_refused) == (("ivf",), "memory_budget")
-    # Below the scan threshold a build trains no clusters: the copy would read whole.
-    below = replace(big, rows=2_000_000, clusters_at=0)
+    # Below the scan threshold a build trains no clusters, so `ivf` is not named, even
+    # for a scope serving `exact` past its own threshold, whose copy read whole would be
+    # well under the share.
+    below = replace(big, rows=2_000_000, ivf_build_clusters=0)
     assert r.judge(below, T, r.Prev()).recommended == ()
+    exact = replace(below, configured="exact", serving="exact", scan="exact", rows=250_000)
+    j = r.judge(exact, T, r.Prev())
+    assert (j.state, j.recommended) == ("report", ())
     # Not where the set would not serve it, nor while its own row's graph is to serve.
-    assert r.judge(replace(big, clustered=False), T, r.Prev()).recommended == ()
+    assert r.judge(replace(big, ivf_settable=False), T, r.Prev()).recommended == ()
     assert r.judge(replace(big, pending_build="building"), T, r.Prev()).recommended == ()
     # An `ivf` scope past its share is not told the method it serves.
-    served = _ivf(rows=400_000_000, clusters=32_768, probes=64, clustered=True, clusters_at=32_768)
+    served = _ivf(
+        rows=400_000_000, clusters=32_768, probes=64, ivf_settable=True, ivf_build_clusters=32_768
+    )
     assert "ivf" not in r.judge(served, T, r.Prev()).recommended
 
 

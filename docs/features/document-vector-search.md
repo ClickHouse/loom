@@ -547,13 +547,14 @@ and CPU time per search at its read rate (measured over the last hour, a scope w
 than 100 reads counted at 100), its share of the deployment's scan CPU, and the served
 methods other than the one serving it that would bring it back under the report share,
 cheapest first (the scan, `hnsw`, then `ivf`), with the estimate of the first. `ivf` is
-recommended where the clusters a build of the scope's rows trains, read at
-`LOOM_VECTOR_IVF_PROBES`, would bring it under the report share, where the class serves
-`ivf` (documents), and where the set would take it: never with a graph in place, with
-every vector index turned off, or while a process is below the migration the set waits
-for. The scan an entry recommends is the
-class's, the one `brute_force` reads as: `codes_first`, or `exact` on a table whose
-vector column carries no codec. A graph that is not helping and whose threshold is clear
+recommended past the scan threshold, where a build of the scope's rows trains clusters,
+when those clusters, read at `LOOM_VECTOR_IVF_PROBES`, would bring it under the report
+share, where the class serves `ivf` (documents), and where the set would take it: never
+while a graph may be in place (its `method` row names another method and its build has
+not dropped the graph yet, a failed graph build included), with every vector index
+turned off, or while a process is below the migration the set waits for. The scan an
+entry recommends is the class's, the one `brute_force` reads as: `codes_first`, or
+`exact` on a table whose vector column carries no codec. A graph that is not helping and whose threshold is clear
 is told that scan, since most of its reads scan already. A namespace whose `hnsw` is the
 class default serves the scan, since no graph is built until `hnsw` is set, so its entry
 can recommend `hnsw`. Once `hnsw` is set, a set of it changes nothing until its build

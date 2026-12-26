@@ -38,7 +38,7 @@ import math
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from server.core import limiter_errors, pg
 from server.core.ch import statement_timeout
@@ -64,6 +64,9 @@ from server.settings import settings
 
 # not a setting: the bound the output model documents
 MAX_INCIDENTS = 20
+# The kinds and severities of a listed vector scope's incident (`OpsIncident`).
+_VectorKind = Literal["vector_method_threshold", "vector_method_not_helping"]
+_Severity = Literal["warn", "error"]
 # not a setting: the bound the output model documents
 MAX_SOURCE_SAMPLE = 5
 # A failure streak whose last pass is older is no current incident (the worker stopped,
@@ -272,14 +275,15 @@ def _vector_incidents(entries: Sequence[VectorSearchReportEntry]) -> list[OpsInc
     it."""
     from server.knowledge.app import vector_search_report
 
-    groups: dict[tuple[str, str], list[VectorSearchReportEntry]] = defaultdict(list)
+    groups: dict[tuple[_VectorKind, _Severity], list[VectorSearchReportEntry]] = defaultdict(list)
     for e in entries:
-        kind = (
+        kind: _VectorKind = (
             "vector_method_threshold"
             if e.threshold_state != "clear"
             else "vector_method_not_helping"
         )
-        groups[kind, "error" if e.threshold_state == "over" else "warn"].append(e)
+        severity: _Severity = "error" if e.threshold_state == "over" else "warn"
+        groups[kind, severity].append(e)
     out: list[OpsIncident] = []
     for (kind, severity), listed in groups.items():
         top = min(listed, key=vector_search_report.rank_key)
@@ -288,9 +292,9 @@ def _vector_incidents(entries: Sequence[VectorSearchReportEntry]) -> list[OpsInc
             detail += f" ({more} more {'scope' if more == 1 else 'scopes'})"
         out.append(
             OpsIncident(
-                kind=kind,  # type: ignore[arg-type]
+                kind=kind,
                 subject=f"{top.namespace}/{top.vector_class}/{top.scope}",
-                severity=severity,  # type: ignore[arg-type]
+                severity=severity,
                 detail=detail,
             )
         )

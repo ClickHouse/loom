@@ -660,6 +660,28 @@ def test_a_documents_namespace_past_its_scan_threshold_is_told_ivf_where_a_graph
     assert (row.detail["recommended"], row.detail["graph_refused"]) == ([], "fleet_upgrading")
 
 
+@pytest.mark.parametrize("held", [("hnsw", "failed"), ("brute_force", "queued")])
+def test_a_namespace_that_may_still_hold_a_graph_is_not_told_ivf(
+    world: World, held: tuple[str, str]
+) -> None:
+    """A set of `ivf` is refused while the namespace's partitions may still hold a graph:
+    its `method` row names another method and its `build` row is not `off`, as after a
+    failed graph build or before a scan's build has dropped the graph. Past its scan
+    threshold such a namespace is told `hnsw` alone where the graph fits, and nothing
+    where the budget refuses it."""
+    method, build = held
+    world.values[False] = SlotValues({("big", "method"): method, ("big", "build"): build})
+    world.sizes = [store.Sized("documents", "acme", "big", "", 3_000_000, graphed=True)]
+    run(world)
+    row = written(world)["big", "threshold/documents/"]
+    assert (row.value, row.detail["recommended"]) == ("over", ["hnsw"])
+    world.slots, world.written = world.slot_rows(), []
+    world.graph_bytes = HeldBytes(64 * 1024**3, 0, 0)
+    run(world)
+    row = written(world)["big", "threshold/documents/"]
+    assert (row.detail["recommended"], row.detail["graph_refused"]) == ([], "memory_budget")
+
+
 def test_the_gauge_levels_lapse_once_no_pass_completes(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

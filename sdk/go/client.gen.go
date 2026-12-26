@@ -359,6 +359,9 @@ type BudgetStatusInput = wire.BudgetStatusInput
 // BudgetStatusOutput is a model used by Loom operations.
 type BudgetStatusOutput = wire.BudgetStatusOutput
 
+// BuildEstimate is a model used by Loom operations.
+type BuildEstimate = wire.BuildEstimate
+
 // BulkSetEntry is a model used by Loom operations.
 type BulkSetEntry = wire.BulkSetEntry
 
@@ -2458,9 +2461,6 @@ type GraphCut = wire.GraphCut
 
 // GraphEdge is a model used by Loom operations.
 type GraphEdge = wire.GraphEdge
-
-// GraphEstimate is a model used by Loom operations.
-type GraphEstimate = wire.GraphEstimate
 
 // GraphNode is a model used by Loom operations.
 type GraphNode = wire.GraphNode

@@ -43,8 +43,8 @@ from server.core.vectors.index.methods import MethodPhase
 from server.knowledge.domain.vector_copy import CopyState
 from server.knowledge.domain.vector_method_report import (
     Binding,
+    BuildEstimate,
     Flag,
-    GraphEstimate,
     GraphRefusal,
     PendingBuild,
     RateSource,
@@ -444,7 +444,7 @@ class VectorSearchReportEntry(BaseModel):
     # What a change to the first recommended method takes: an HNSW index's or an `ivf`
     # copy's clusters' estimate; null for a scan, which builds nothing, and with no
     # recommendation.
-    cost: GraphEstimate | None = None
+    cost: BuildEstimate | None = None
     flags: list[Flag] = Field(default_factory=list, max_length=2)
     evaluated_at: datetime
 

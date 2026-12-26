@@ -484,16 +484,17 @@ async def plan(
     stored = values.get((ns, slot("method", cls, scope)), "")
     value = vi.DEFAULT if clear else method
     return Switch(
-        cls, scope, effective, current, stored, value, _graph_in_place(values, ns, cls, scope)
+        cls, scope, effective, current, stored, value, graph_in_place_from(values, ns, cls, scope)
     )
 
 
-def _graph_in_place(
+def graph_in_place_from(
     values: Mapping[tuple[str, str], str], ns: str, cls: VectorClass, scope: str
 ) -> bool:
-    """Whether the scope's partitions of its class's graph table may hold a graph's rows:
-    those of a namespace-wide scope that keeps the bare slots, which the in-place index
-    build fills and drops (`vi.graph_in_place`). No other scope serves a graph."""
+    """Whether the scope's partitions of its class's graph table may hold a graph's rows,
+    from an org's slot values: those of a namespace-wide scope that keeps the bare slots,
+    which the in-place index build fills and drops (`vi.graph_in_place`). No other scope
+    serves a graph. A set of `ivf` is refused while it holds."""
     if slot("method", cls, scope) != vi.METHOD:
         return False
     return vi.graph_in_place(values.get((ns, vi.METHOD)), values.get((ns, vi.BUILD)))
@@ -505,7 +506,7 @@ async def graph_in_place(
     """`Switch.graph_in_place` from the state `method_for` reads; None while it cannot
     be read."""
     values = await state.slot_values(spec, org)
-    return None if values is None else _graph_in_place(values, ns, cls, scope)
+    return None if values is None else graph_in_place_from(values, ns, cls, scope)
 
 
 async def switch(org: str, ns: str, change: Switch, *, spec: vi.IndexSpec, actor: str) -> bool:

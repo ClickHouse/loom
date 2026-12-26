@@ -38,7 +38,7 @@ judgement names the refusal (`GraphRefusal`). Whether a new graph would help wei
 own modelled bytes against the org's share of the memory budget; the budget's refusal,
 which also counts the graphs already held, is the watch's to name. Whether `ivf` would
 help weighs the clusters a build of the scope's rows trains, read at the settings'
-probes.
+probes; below the scan threshold a build trains none, so `ivf` is not named there.
 
 A scope whose searches are mostly filtered, key-range or version-resolved and that no
 graph serves is `rarely_served`: a graph would serve few of its searches, which a dry
@@ -99,7 +99,7 @@ MIN_READS: Final = 100
 REBUILD_BOUND_S: Final = 79_200.0
 
 
-class GraphEstimate(BaseModel):
+class BuildEstimate(BaseModel):
     """What building the first recommended method takes for a scope's rows: an HNSW
     index, or the clusters of an `ivf` copy."""
 
@@ -143,7 +143,7 @@ class ScopeFacts:
     pending_build: PendingBuild | None = None
     # A set of `ivf` would serve the scope: its class serves `ivf`, the scope is a
     # namespace's whole one with no graph in place, and the deployment takes the set.
-    clustered: bool = False
+    ivf_settable: bool = False
     # Vector legs over the scope in the window, and those that were filtered, key-range
     # or version-resolved.
     reads: int = 0
@@ -161,7 +161,7 @@ class ScopeFacts:
     probes: int = 0
     # The clusters an `ivf` build of the scope's rows trains (`ivf.clusters_for`); 0
     # below the scan threshold, where the copy reads as one cluster.
-    clusters_at: int = 0
+    ivf_build_clusters: int = 0
     rate_source: RateSource = "default"
 
 
@@ -392,11 +392,17 @@ def _graph_helps(f: ScopeFacts, t: Thresholds, not_helping: bool) -> bool:
 
 def _ivf_helps(f: ScopeFacts, t: Thresholds) -> bool:
     """Whether clustering the scope's copy would change the scope and help it: a set of
-    `ivf` would serve it (`ScopeFacts.clustered`), it serves another method and waits on
-    no build its own row set, and a read of the clusters a build of its rows trains, at
-    the settings' probes, is below the report share."""
-    share, _ = ivf_share(f.rows, f.clusters_at, t.ivf_probes, t.scan_rows[f.cls])
-    return f.clustered and f.serving != "ivf" and f.pending_build is None and share < t.report
+    `ivf` would serve it (`ScopeFacts.ivf_settable`), it serves another method and waits
+    on no build its own row set, a build of its rows trains clusters (it is past the scan
+    threshold), and a read of them at the settings' probes is below the report share."""
+    share, _ = ivf_share(f.rows, f.ivf_build_clusters, t.ivf_probes, t.scan_rows[f.cls])
+    return (
+        f.ivf_settable
+        and f.ivf_build_clusters > 0
+        and f.serving != "ivf"
+        and f.pending_build is None
+        and share < t.report
+    )
 
 
 def judge(f: ScopeFacts, t: Thresholds, prev: Prev) -> Judgement:

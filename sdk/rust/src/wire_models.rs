@@ -92469,7 +92469,7 @@ pub enum VectorSearchReportEntryRecommendedItem {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct GraphEstimate {
+pub struct BuildEstimate {
     pub storage_bytes: Integer,
     pub memory_bytes: Integer,
     pub build_seconds: Integer,
@@ -92514,7 +92514,7 @@ pub struct VectorSearchReportEntry {
     #[serde(default = "default_vector_search_report_entry_recommended")]
     pub recommended: Vec<VectorSearchReportEntryRecommendedItem>,
     #[serde(default = "default_vector_search_report_entry_cost")]
-    pub cost: Option<GraphEstimate>,
+    pub cost: Option<BuildEstimate>,
     #[serde(default = "default_vector_search_report_entry_flags")]
     pub flags: Vec<VectorSearchReportEntryFlagsItem>,
     pub evaluated_at: String,
@@ -177710,7 +177710,7 @@ fn default_vector_search_report_entry_filtered_share() -> Option<f64> {
 fn default_vector_search_report_entry_recommended() -> Vec<VectorSearchReportEntryRecommendedItem> {
     serde_json::from_str("[]").expect("schema default")
 }
-fn default_vector_search_report_entry_cost() -> Option<GraphEstimate> {
+fn default_vector_search_report_entry_cost() -> Option<BuildEstimate> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_vector_search_report_entry_flags() -> Vec<VectorSearchReportEntryFlagsItem> {

@@ -16,7 +16,9 @@ carries a codec, else `exact`), and never `hnsw` where `knowledge.vector_search_
 would refuse the graph: every index turned off, a process below the migration a set of
 it waits for, a ClickHouse release below the floor or unread, or a graph past the memory
 budget or the org's share of it beside the graphs already held. The slot names the
-refusal in `graph_refused` instead; `ivf` is named only where the set would take it. A
+refusal in `graph_refused` instead. `ivf` is named only where the set would take it:
+never while the namespace's partitions may still hold a graph
+(`methods.graph_in_place_from`), with every index off, or below the set's migration. A
 set weighs a namespace's document graph by its live chunks of the serving model and a
 memory graph, which one build fills for both the `private` and the `shared` scope, by
 the rows its build copies; the pass weighs them so, and reads them only for a namespace
@@ -347,8 +349,8 @@ def _dry_run(method: Method, cls: VectorClass, rows: int, dims: int) -> referenc
     )
 
 
-def _estimate(dry: reference.DryRun) -> report.GraphEstimate:
-    return report.GraphEstimate(
+def _estimate(dry: reference.DryRun) -> report.BuildEstimate:
+    return report.BuildEstimate(
         storage_bytes=dry.storage_bytes,
         memory_bytes=dry.memory_bytes,
         build_seconds=dry.build_seconds,
@@ -430,7 +432,7 @@ class _Judged(NamedTuple):
     prev: report.Prev
     judgement: report.Judgement
     # A graph of the scope's rows, as a dry run of `hnsw` figures it.
-    estimate: report.GraphEstimate
+    estimate: report.BuildEstimate
     # The vector width of the scope's plane.
     width: int
 
@@ -481,10 +483,10 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
                 est.memory_bytes if held is None else _part_of(held, s, graph, namespace_graphs)
             )
         clusters, probes = routes.get((s.org, s.namespace), (0, 0)) if v.generation else (0, 0)
-        clustered = (
+        ivf_settable = (
             "ivf" in methods.SERVED[s.cls]
             and at.kind == "namespace"
-            and v.serving != "hnsw"
+            and not v.graph_in_place
             and no_graph.get(s.cls) not in _IVF_REFUSALS
         )
         f = report.ScopeFacts(
@@ -501,7 +503,7 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
             rows=rows,
             graph_built=v.serving == "hnsw",
             pending_build=v.pending,
-            clustered=clustered,
+            ivf_settable=ivf_settable,
             reads=n,
             filtered=filtered,
             conflict_p95_ms=conflicts.get((s.org, s.namespace)) if s.scope == "private" else None,
@@ -511,7 +513,7 @@ async def _pass(ch: _CHClient | None) -> dict[str, int]:
             model_bytes=est.memory_bytes,
             clusters=clusters,
             probes=probes,
-            clusters_at=_clusters_at(s.cls, rows, width, t) if clustered else 0,
+            ivf_build_clusters=_ivf_build_clusters(s.cls, rows, width, t) if ivf_settable else 0,
             rate_source="ledger" if n >= report.MIN_READS else "default",
         )
         prev = _prev(slots.get((s.org, at.slot_namespace), {}), s.cls, at.slot_scope, now)
@@ -546,6 +548,9 @@ class _Served(NamedTuple):
     generation: int
     # Its graph's rows and parts while it serves `hnsw`.
     graph: store.Graph | None
+    # Its partitions of the graph table may still hold a graph's rows, which refuses a
+    # set of `ivf` (`methods.graph_in_place_from`).
+    graph_in_place: bool
 
 
 def _served(
@@ -563,18 +568,21 @@ def _served(
             continue
         if s.at.kind == "mirror":
             scan = methods.class_scan(s.cls)
-            out.append(_Served(s, scan, scan, None, 0, None))
+            out.append(_Served(s, scan, scan, None, 0, None, False))
             continue
         state = methods.method_from(found, s.namespace, s.cls, s.scope)
         graph = (
             graphs.get((s.cls, s.org, s.namespace, s.scope)) if state.serving == "hnsw" else None
         )
         pending = _pending_build(state) if s.graphed else None
-        out.append(_Served(s, state.configured, state.serving, pending, state.generation, graph))
+        in_place = methods.graph_in_place_from(found, s.namespace, s.cls, s.scope)
+        out.append(
+            _Served(s, state.configured, state.serving, pending, state.generation, graph, in_place)
+        )
     return out
 
 
-def _clusters_at(cls: VectorClass, rows: int, dims: int, t: report.Thresholds) -> int:
+def _ivf_build_clusters(cls: VectorClass, rows: int, dims: int, t: report.Thresholds) -> int:
     """The clusters an `ivf` build of `rows` vectors of `dims` dimensions trains, as the
     method op's dry run counts them; 0 below the scan threshold, where the copy reads as
     one cluster."""

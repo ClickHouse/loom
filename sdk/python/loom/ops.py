@@ -33310,12 +33310,12 @@ class VectorSearchReportEntry(TypedDict, total=False):
     filtered_share: NotRequired[Optional[float]]
     rate_source: Required[Literal["ledger", "default"]]
     recommended: NotRequired[list[Literal["exact", "codes_first", "hnsw", "ivf"]]]
-    cost: NotRequired[Optional["GraphEstimate"]]
+    cost: NotRequired[Optional["BuildEstimate"]]
     flags: NotRequired[list[Literal["method_threshold_passed", "method_not_helping"]]]
     evaluated_at: Required[str]  # date-time as ISO-8601 text
 
 
-class GraphEstimate(TypedDict, total=False):
+class BuildEstimate(TypedDict, total=False):
     "What building the first recommended method takes for a scope's rows: an HNSW"
 
     storage_bytes: Required[int]
