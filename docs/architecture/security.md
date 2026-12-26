@@ -1070,7 +1070,8 @@ authenticated call, from `gates.authorize` in both transports:
    the grant map serves a cached entry younger than
    `LOOM_JWT_REVOCATION_MAX_STALE_SECONDS` (600 s, [above](#tokens)) that no grant
    change has superseded, and otherwise answers 503; the single grant lookup
-   (`authz.grant_role_for`) counts a failed read as no grant.
+   (`authz.grant_role_for`) counts a failed read as no grant, and a service account
+   whose own grant could not be read does not read its creator's.
 
 Both transports call the gate through `authorize_op` (`server/code/app/member_writes.py`),
 which may admit a call the gate refused for its role. An agent of a workload trust calls
