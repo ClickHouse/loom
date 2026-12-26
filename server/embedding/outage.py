@@ -68,8 +68,9 @@ class Outage:
 
     async def probe(self, embedder: Any) -> bool:
         """Sends `PROBE_TEXT` alone after a call the provider did not answer, records the
-        outcome, and says whether the provider answered: an answer says the call's texts
-        were the cause. No answer counts toward `down`. A refused key or a held call is
+        outcome, and says whether the provider answered. An answer says the call's texts
+        were the cause: a batch is then isolated, and a text sent alone waits with no
+        attempt spent. No answer counts toward `down`. A refused key or a held call is
         raised as the call's own would be; any other answer says the provider answers."""
         try:
             await embedder.embed_many([PROBE_TEXT])
@@ -88,9 +89,10 @@ class Outage:
         return True
 
     async def left_alone(self, embedder: Any) -> bool:
-        """Says whether a text sent alone that the provider did not answer is the cause: yes
-        while texts may still go without a probe since the last answered one
-        (`UNPROBED_TEXTS`), else when the provider answers a probe (`probe`)."""
+        """Says whether a text sent alone that the provider did not answer is the cause, so
+        it waits with no attempt spent: yes while texts may still go without a probe since
+        the last answered one (`UNPROBED_TEXTS`), else when the provider answers a probe
+        (`probe`)."""
         if self._unprobed:
             self._unprobed -= 1
             return True

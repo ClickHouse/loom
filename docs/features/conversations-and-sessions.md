@@ -74,23 +74,11 @@ read untitled, so its `title_refused` mark never replaces the caller's keys.
   provider call and stored under one take of the thread's write lock. A turn whose vector
   does not land after the answer, whatever the cause, is left without one: the
   `conversation_embed_repair` worker tries such a turn once, when it is five minutes old and
-  younger than `LOOM_CONVERSATION_EMBED_REPAIR_WINDOW_SECONDS` (a day by default). A turn
-  spends its try only on a failure of its own text: it is too long for the model, or the
-  provider refuses it or answers no call of it while it embeds a probe sent after it. Any
-  other embed failure, which every turn may meet as well (an embedder that refuses the
-  deployment's key or model, sheds calls or fails the probe too, or outbound or gateway
-  settings that refuse its host), stops the walk on that turn, without spending its try,
-  until it ends. The walk reads only namespaces that record conversations, and passes over a
-  suspended or deleting org's turns and those of an org whose model calls are switched off.
-  It leaves for a later pass the turns of a thread whose lock stayed busy, of an identity
-  (the turn's org and whatever of its namespace, writer and user the gateway's identity
-  headers name) whose model call it held, and of an org whose key a metering gateway
-  refuses; until such a hold ends, the passes leave the identity's or the org's turns
-  without a try. The next pass starts before the first turn left, but does not try again a
-  turn after it whose text failed its embed. A turn the walk finds deleted, high or expired
-  costs it no try, and a pass that walks every page it may read steps past the turns it
-  left. How far the first turn the walk left trails the window's end is
-  `loom.conversation.embed_repair_lag_seconds`, and above an hour for 30 minutes it fires
+  younger than `LOOM_CONVERSATION_EMBED_REPAIR_WINDOW_SECONDS` (a day by default), and a
+  turn spends that try only on a failure of its own text ([repair
+  workers](../architecture/failure-and-recovery.md#repair-workers) has the rest of the
+  walk's rules). How far the walk trails is `loom.conversation.embed_repair_lag_seconds`,
+  and above an hour for 30 minutes it fires
   [`LoomConversationEmbedRepairBehind`](../operations/alerts.md#loomconversationembedrepairbehind).
   `conversation.import` embeds before it answers.
 - **The embed is fail-open.** A failed embed still stores the turn, with the error recorded
