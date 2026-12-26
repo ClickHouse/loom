@@ -182,6 +182,8 @@ CACHE_NAMES = frozenset(
         "code.unsandboxed_logged",
         "code.why_horizon",
         "code.workspace",
+        "content.directory",
+        "content.registry",
         "core.fleet_at",
         "egress.allowlist",
         "egress.fleet",

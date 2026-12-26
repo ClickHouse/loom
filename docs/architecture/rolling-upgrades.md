@@ -22220,6 +22220,49 @@ in ClickHouse as before.
      `tests/integration/test_ontology_plan_apply.py` checks N's side, and the
      mixed-version gate checks N-1's (`ontology_files_across`).
 
+911. **An answer label keeps no stored answer** (no migration; wire change: `replays` of
+     `assistant.feedback.submit` in `GET /v1/operations` and `ops.capabilities`). N
+     declares the operation `replays=False`: it neither stores the answer of a keyed call
+     nor reads one, so a repeat of the key runs the handler, which decides the caller's
+     admission again and stores the same label as a newer row. N-1 stores the answer for
+     24 hours and serves it to the same caller with `X-Idempotent-Replay: true`; neither
+     build serves the operation over MCP. A call is answered by the build of the replica
+     it reaches: while both serve, a repeat that reaches an N-1 replica is served the
+     answer N-1 stored for the key, and one that reaches N runs. N takes no in-progress
+     claim for the operation, so a duplicate that reaches N while the first call runs is
+     answered by the handler, and a key reused with another body runs on N; N-1 answers
+     those 503 `IDEMPOTENT_IN_PROGRESS` and 409 `IDEMPOTENT_CONFLICT` for a key whose
+     first call reached N-1. An answer N-1 stored expires unread once every replica runs
+     N, and a rollback needs no step. `tests/unit/test_replay_by_id_row_namespace.py` and
+     `tests/unit/test_idempotency_no_replay_ops.py` check N's side, and the mixed-version
+     gate does not check this rule.
+912. **A move of a document namespace to a scan or to clusters keeps the method it moves
+     from serving until its recall check passes** (no migration; the `build` row of
+     `loom.chunk_vector_state` names the target under `method`, what serves meanwhile
+     under `serving` and a kept graph's figures under `graph`): N writes a set of the
+     documents whole-namespace scope to `exact`, `codes_first` or `ivf` as such a move,
+     checks it in the document index worker and drops the graph only once the move is
+     `ready`. N-1 reads the same row as a method turned off, or for `ivf` as its own
+     build's queued row, and its searches read the target at once. While both serve,
+     N-1's writers write no index row to a namespace whose `method` row is not `hnsw`,
+     so a graph N keeps serving misses the chunks written through N-1 until the move's
+     check passes, for at most the audit period it serves. That window is accepted over
+     serving the scan for every move: only a set made through N while N-1 still serves
+     opens it, N-1's own searches read the target, which holds those chunks, and N's
+     read the target from the check on. N-1's index worker drops the graph of a move to
+     a scan once the `method` row is 90 s old, while N's searches may still plan through
+     it; N's read then answers from the scan, since a graph read of fewer rows than the
+     build counted is no page. N-1's `ivf` build takes a queued move to `ivf` for its own build and
+     writes over its row, leaving the graph's rows in `loom.chunk_vectors`; N's hourly
+     sweep drops them once that build's row is 90 s old (`build.sweep`). A row N-1 wrote
+     for a set to a scan, `hnsw` serving with no graph, reads in N as a move from the
+     scan (`methods.method_from`), which N's check takes to `ready` at its next pass. A
+     rollback needs no step: N-1 turns a move to a scan off and drops its graph, and the
+     graph rows a move to `ivf` leaves under N-1's `ivf` build stay until N serves again
+     or an erasure drops the namespace's index. `tests/unit/test_vector_index_worker.py`
+     checks N's sweep and `tests/unit/test_vector_methods.py` its reading of N-1's row;
+     the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

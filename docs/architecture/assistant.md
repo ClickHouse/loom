@@ -2102,7 +2102,11 @@ cannot be verified gets the 404 of a missing run. So a team's ledger and rules s
 the calls of callers its namespace admits.
 
 Each labeler keeps one label per run:
-a newer label replaces the earlier one, and `retracted` takes no note. The label copies
+a newer label replaces the earlier one, and `retracted` takes no note. The operation keeps
+no stored answer for a keyed call (`replays` false): the asker and audience paths admit the
+caller on no namespace a repeat could be checked on, so a repeat runs and the handler
+decides it again; a repeat after a close stores a newer label, which waits again when it
+is a report. The label copies
 the answer's hash and the namespaces it read, and keeps the fingerprint of the online
 judge's definition in force when it was stored, so a label is read against the answer
 and the judge it saw.

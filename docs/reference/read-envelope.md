@@ -165,6 +165,7 @@ slow, else `warm`; it is absent when no vector read ran or none was measured
 | `credential`              | The live source's stored key could not be read.                                 | no      |
 | `upstream_error`          | The live source answered with an error.                                         | no      |
 | `mapping_changed`         | The live source's tool changed and needs approval.                              | no      |
+| `namespace_unavailable`   | Namespaces being restored or erased were left out; `namespaces` names them.     | no      |
 | `input_unavailable`       | A part this composite part reads from did not return.                           | no      |
 | `input_empty`             | A part this composite part reads from found nothing.                            | yes     |
 | `policy`                  | An access rule denies the leg.                                                  | no      |

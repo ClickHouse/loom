@@ -337,3 +337,159 @@ async def test_a_topic_and_a_near_match_do_not_identify_two_functions(other: str
         row["kind"] = "function"
     result = await CodeClient(_agent(preview)).file_selection("put", namespace="code-lib")
     assert not result.shortlist
+
+
+def _python_preview(*definitions: tuple[str, str, str], **changes: Any) -> dict[str, Any]:
+    preview = _preview(*[(path, symbol) for path, symbol, _ in definitions], **changes)
+    for row, (_, _, opening) in zip(preview["results"], definitions, strict=True):
+        row["body"] = "".join(f"{i}\t{line}\n" for i, line in enumerate(opening.splitlines(), 1))
+        row["kind"] = "class_skeleton" if opening.startswith("class ") else "function"
+    return preview
+
+
+async def test_file_selection_prefers_one_module_function_over_a_method() -> None:
+    preview = _python_preview(
+        ("pkg/cache.py", "pkg.cache::Cache::read", "    def read(self):"),
+        ("pkg/io.py", "pkg.io::read", "async def read(stream):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection("read", namespace="code-lib")
+    assert result.shortlist == ("pkg/io.py",)
+    assert result.preview is preview and result.path is None
+    assert preview["results"][0]["path"] == "pkg/cache.py"
+
+
+@pytest.mark.parametrize(
+    ("query", "path", "symbol", "opening"),
+    [
+        ("frame parsers", "lib/io.py", "lib.io::frameparser", "def frameparser(data):"),
+        ("frame decoding", "lib/frames.py", "lib.frames::decode", "def decode(data):"),
+        ("asset storage", "lib/io.py", "lib.io::Assets::load_assets", "    def load_assets(self):"),
+        (
+            "XML field helpers",
+            "lib/io.py",
+            "lib.io::XMLReader::read_field",
+            "    def read_field(self):",
+        ),
+    ],
+)
+async def test_python_preview_corroborates_a_topic(
+    query: str, path: str, symbol: str, opening: str
+) -> None:
+    preview = _python_preview(
+        ("pkg/api.py", "pkg.api::process", "def process():"),
+        (path, symbol, opening),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+    assert result.shortlist == (path,)
+    assert result.path is None and result.preview is preview
+
+
+async def test_specific_module_name_needs_the_same_phrase_in_its_opening() -> None:
+    preview = _python_preview(
+        ("pkg/frames.py", "pkg.frames::Frame", "class Frame:"),
+        ("pkg/frameparse.py", "", '"""Frame parsing and encoding."""'),
+    )
+    preview["results"][1].update(kind="other", lexical_rank=1)
+    for expected in ("pkg/frameparse.py", "pkg/frames.py"):
+        result = await CodeClient(_agent(preview)).file_selection(
+            "frame parsing and encoding", namespace="code-lib"
+        )
+        assert result.shortlist == (expected,)
+        preview["results"][1]["body"] = "1\timport sys\n"
+
+
+async def test_python_preview_keeps_independent_owners_for_two_questions() -> None:
+    preview = _python_preview(
+        ("pkg/io.py", "pkg.io::read_frame", "def read_frame(stream):"),
+        ("pkg/core.py", "pkg.core::FrameDecoder", "class FrameDecoder:"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(
+        "Where does read_frame get data and where is the frame decoder?", namespace="code-lib"
+    )
+    assert result.shortlist == ("pkg/io.py", "pkg/core.py")
+    assert result.preview is preview and result.path is None
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"via": "vector"},
+        {"namespace": "code-other"},
+        {"path": "src/test_parser.py"},
+        {"path": "src/io.js"},
+        {"next": "code.read expected_commit=" + "b" * 40},
+        {"kind": "other"},
+        {"body": "1\t# def frameparser():\n"},
+        {"body": "1\tdef frameparser_extra():\n"},
+    ],
+)
+async def test_unverified_declaration_cannot_win_a_topic(change: dict[str, Any]) -> None:
+    preview = _python_preview(("pkg/io.py", "pkg.io::frameparser", "def frameparser():"))
+    preview["results"][0].update(change)
+    result = await CodeClient(_agent(preview)).file_selection("frame parsers", namespace="code-lib")
+    assert not result.shortlist
+
+
+async def test_two_matching_declarations_leave_the_choice_open() -> None:
+    preview = _python_preview(
+        ("pkg/io.py", "pkg.io::frameparser", "def frameparser(data):"),
+        ("pkg/api.py", "pkg.api::frameparser", "def frameparser(*args):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection("frame parsers", namespace="code-lib")
+    assert not result.shortlist
+
+
+@pytest.mark.parametrize(
+    "warning", [{"degraded": {"index": "partial"}}, {"note": "Incomplete index"}]
+)
+async def test_file_selection_preserves_warnings_without_a_shortlist(
+    warning: dict[str, Any],
+) -> None:
+    preview = _python_preview(("pkg/io.py", "pkg.io::read", "def read():"), **warning)
+    result = await CodeClient(_agent(preview)).file_selection("read", namespace="code-lib")
+    assert not result.shortlist and result.preview is preview
+
+
+async def test_python_preview_distinguishes_a_named_owner_from_a_noun() -> None:
+    preview = _python_preview(
+        ("pkg/core.py", "pkg.core::Registry::load", "    def load(self):"),
+        ("pkg/view.py", "pkg.view::View::as_view", "    def as_view(self):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection(
+        "how does Registry create a view", namespace="code-lib"
+    )
+    assert result.shortlist == ("pkg/core.py",)
+    other = await CodeClient(_agent(preview)).file_selection(
+        "how do Registry and View interact", namespace="code-lib"
+    )
+    assert not other.shortlist
+
+
+async def test_python_preview_requires_evidence_beyond_a_repeated_identifier() -> None:
+    preview = _python_preview(
+        ("pkg/io.py", "pkg.io::read_frame", "def read_frame(stream):"),
+        ("pkg/core.py", "pkg.core::ReadFrame", "class ReadFrame:"),
+    )
+    for query in ("Where is read_frame?", "Trace read_frame to MissingClass"):
+        result = await CodeClient(_agent(preview)).file_selection(query, namespace="code-lib")
+        assert not result.shortlist
+
+
+@pytest.mark.parametrize("via", ["lexical", "vector"])
+async def test_python_module_and_method_need_both_legs(via: str) -> None:
+    preview = _python_preview(
+        ("pkg/cache.py", "pkg.cache::Cache::read", "    def read(self):"),
+        ("pkg/io.py", "pkg.io::read", "def read(stream):"),
+    )
+    preview["results"][0]["via"] = via
+    result = await CodeClient(_agent(preview)).file_selection("read", namespace="code-lib")
+    assert not result.shortlist
+
+
+async def test_python_declarations_at_module_scope_keep_each_owner() -> None:
+    preview = _python_preview(
+        ("pkg/one.py", "pkg.one::read", "@cached\ndef read(stream):"),
+        ("pkg/two.py", "pkg.two::read", "def read(stream):"),
+    )
+    result = await CodeClient(_agent(preview)).file_selection("read", namespace="code-lib")
+    assert result.shortlist == ("pkg/one.py", "pkg/two.py")

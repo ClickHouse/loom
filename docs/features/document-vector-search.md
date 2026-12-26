@@ -92,13 +92,14 @@ chunks and does not serve below the floor.
 | `default_not_built`   | the method is the class default, which no build reads: the phase is `queued`, and a set of `hnsw` or `ivf` begins the build                                                                                                                                                                                                                                                                                                                                      |
 | `not_built`           | no build has begun                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `building`            | the index is being built, or built again after a change of the embedding model or a worn index                                                                                                                                                                                                                                                                                                                                                                   |
+| `moving`              | the namespace moves to another method, whose recall the index build checks on the namespace's own chunks first: until it passes, the method it moves from serves (`serving` names it), a graph included                                                                                                                                                                                                                                                          |
 | `merging`             | the index is in too many parts, or holds rows outside a graph; ClickHouse's merges fix both                                                                                                                                                                                                                                                                                                                                                                      |
 | `page_size`           | the deployment's default reranker takes a head of 42 hits or more (`LOOM_KNOWLEDGE_SEARCH_RERANK_TOP`), which asks for more candidates than an index read returns                                                                                                                                                                                                                                                                                                |
 | `filtered`            | a source assigned to the namespace has not been verified within the withhold bound (`LOOM_KNOWLEDGE_SOURCE_WORKER_COPY_WITHHOLD_SECONDS`), the namespace's sources could not be read, or a source set to withhold is past its deletion bound ([document sources](../architecture/document-sources.md#a-source-past-its-deletion-bound)), so the search leaves those documents out and scans the namespace; or the caller's reads leave rows of the namespace out |
 | `unverified`          | nothing vouched for the index in the last ten minutes                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `erasure`             | an erasure reset the index, which is built again from an empty partition                                                                                                                                                                                                                                                                                                                                                                                         |
 | `fleet_upgrading`     | a server below this release is still live, so no index is verified until it is gone                                                                                                                                                                                                                                                                                                                                                                              |
-| `recall_check_failed` | the build measured recall below the floor on the namespace's own chunks and does not serve. A rebuild of a worn index whose stamp was fresh keeps that index's graph serving until an hour after the build began, with this reason and `serving` `hnsw`                                                                                                                                                                                                          |
+| `recall_check_failed` | the build measured recall below the floor on the namespace's own chunks and does not serve. A rebuild of a worn index whose stamp was fresh keeps that index's graph serving until an hour after the build began, with this reason and `serving` `hnsw`. A move to another method that falls short keeps the method it moves from serving, a graph until an hour after the move began, with this reason and the recall it measured                               |
 | `materialize_failed`  | the mutation that builds the graphs in the staging table was killed, or an attempt of it still failed an hour after it was created; the build does not serve, and a worn index's graph keeps serving as above                                                                                                                                                                                                                                                    |
 | `queued`              | the build waits for a free build slot (`budget_limit` names the bound); it starts on its own, oldest first                                                                                                                                                                                                                                                                                                                                                       |
 | `held`                | the build filled its staging table, and its graphs would pass the memory budget or the org's share of it, or fit and it waits for a build slot to build them or check their recall (`budget_limit` names which); each pass checks again                                                                                                                                                                                                                          |
@@ -152,7 +153,8 @@ reach such a server after another answered the dry run: the command then says wh
 class's whole namespace the server applied the method to instead and exits 1. The answer
 of a set carries the status after it, `dry_run` and `changed`. Setting the method the
 namespace holds changes nothing, except `hnsw` on a `failed` build, which starts the
-build again. The call is audited.
+build again, and the method of a `failed` move, which starts the move again. The call
+is audited.
 
 A set is refused, and writes nothing, with one sentence:
 
@@ -161,7 +163,6 @@ A set is refused, and writes nothing, with one sentence:
 | 409 `not_eligible`: a ClickHouse replica runs a release older than 26.8.66.20, the oldest Loom runs on, or its release is unread       | `hnsw`          | ClickHouse is upgraded                                                                        |
 | 409 `not_eligible`: the namespace is an access mirror or a code store                                                                  | `hnsw`, `ivf`   | never: Loom keeps those for its own rows                                                      |
 | 409 `not_eligible`: the budget cannot be read: ClickHouse reports no vector index cache size                                           | `hnsw`, `ivf`   | it does                                                                                       |
-| 409 `not_eligible`: the namespace may still hold a graph, which nothing drops once the method is `ivf`                                 | `ivf`           | a scan is set and the index build has dropped the graph, a few minutes later                  |
 | 422 `budget_exceeded` or `org_share_exceeded`: the graph or router would pass the vector index memory budget, or the org's share of it | `hnsw`, `ivf`   | another namespace is set to a scan, or a platform admin raises the setting the sentence names |
 | 422 `budget_exceeded`: every index is switched off for the deployment                                                                  | `hnsw`, `ivf`   | a platform admin unsets `LOOM_VECTOR_INDEX_MEMORY_BUDGET_BYTES` or raises it                  |
 | 503 `rollout_incomplete`: a server below this release is live                                                                          | any, on a write | the rolling upgrade is over and no such server is live                                        |
@@ -177,13 +178,25 @@ index and verifies it. Searches are ranked by a scan until then, and the status 
 `building`. A build that falls short of the floor never serves. When it rebuilds a worn
 index whose stamp was fresh, that index's graph keeps serving for an hour from the
 build's start, the time between two audits, and the scan after that; any other build
-leaves searches scanning. After a set to a scan, searches stop
-reading the index within about 30 seconds and the build drops the index's storage about
-90 seconds later; the documents are untouched. A set to `default` is read the same way
-while the documents default is `hnsw` or `ivf`: no graph or clusters are built yet for a
-namespace that follows the class default, and its dry run and its status say so
-(`default_not_built`). A namespace moves from `hnsw` to `ivf` through a scan: `ivf` is
-refused while a graph may be in place, since nothing drops it once the method is `ivf`.
+leaves searches scanning.
+
+A set to `exact`, `codes_first` or `ivf` moves the namespace to it only once the index
+build has checked its recall on the namespace's own chunks, the same floor as a
+build's: until then the method it moves from serves, the graph included, and the
+status answers `moving`. `exact` passes at the next pass; `codes_first` is read as a
+search reads the coded copy, codes first, and `ivf` through the clusters searches would
+read, or as one cluster before any are built. Once the check passes, searches stop reading the
+graph within about 30 seconds and the build drops the index's storage about 90 seconds
+later; the documents are untouched. An `ivf` build begins after that. A move that falls
+short is `failed` with `recall_check_failed` and the recall it measured, and its graph
+serves until an hour after the move began, the time between two audits, and the scan
+after that, when its storage is dropped. A set to `default` while the documents
+default is `ivf` is a move to `ivf`. A namespace that follows the class default reads
+no clusters, so the move is checked as its searches read: through the class's scan of
+the coded copy. A set to `default` while the documents default is `hnsw` is checked by
+nothing: searches stop reading the index within about 30 seconds and the build drops its
+storage about 90 seconds later, since no graph is built yet for a namespace that follows
+the class default, and its dry run and its status say so (`default_not_built`).
 [The index build](../architecture/clickhouse.md#the-index-row-is-written-first) has the
 statements.
 
