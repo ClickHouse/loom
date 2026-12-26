@@ -21637,6 +21637,7 @@ in ClickHouse as before.
      gate holds the rollout. `tests/unit/test_org_admin_administers_access.py` and
      `tests/integration/test_org_admin_administers_access.py` check N's side; the
      mixed-version gate does not check this rule.
+
 889. **A request's ledger row names no labelled row it touched** (migrations
      `446_idempotency_touched_labelled.sql` and, under the Postgres authority,
      `174_idempotency_touched_labelled.sql`: one `touched_labelled` column on
