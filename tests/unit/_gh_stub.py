@@ -15,8 +15,7 @@ The state file holds:
     prs      pull requests: number, headRefName, isCrossRepository, state (OPEN, CLOSED or
              MERGED), headRefOid, mergedAt, title, body, closer (the closer's type, or
              null), comments ({id, author: login or null, body}) and, once merged,
-             mergeCommit (the commit the REST commits/{sha}/pulls call and the GraphQL
-             associatedPullRequests find it by)
+             mergeCommit (the commit GraphQL's associatedPullRequests finds it by)
     calls    every call's arguments, in order
 """
 
@@ -189,8 +188,8 @@ def add_comment(state: dict[str, Any], pr: dict[str, Any], body: str) -> None:
 
 
 def rest(state: dict[str, Any], path: str, options: dict[str, str], fields: dict[str, str]) -> int:
-    """The REST calls of the ontology workflow: a pull request's comments, a comment edit,
-    and the pull requests a commit belongs to."""
+    """The REST calls of the ontology workflow: a pull request's comments and a comment
+    edit."""
     parts = path.split("/")  # repos/{owner}/{repo}/...
     if parts[3:5] == ["issues", "comments"] and options.get("--method") == "PATCH":
         comment = next(c for p in state["prs"] for c in p["comments"] if c["id"] == int(parts[5]))
@@ -202,18 +201,6 @@ def rest(state: dict[str, Any], path: str, options: dict[str, str], fields: dict
             for c in find_pr(state, parts[4])["comments"]
         ]
         return jq(comments, options.get("--jq"))
-    if parts[3] == "commits" and parts[5] == "pulls":
-        pulls = [
-            {
-                "number": pr["number"],
-                "body": pr["body"],
-                "merged_at": pr["mergedAt"],
-                "base": {"ref": "main"},
-            }
-            for pr in state["prs"]
-            if pr.get("mergeCommit") == parts[4]
-        ]
-        return jq(pulls, options.get("--jq"))
     raise SystemExit(f"stub gh: unsupported call api {path}")
 
 

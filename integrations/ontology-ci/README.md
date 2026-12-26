@@ -13,13 +13,22 @@ The jobs run `python -P -m loom ontology applied` and `python -P -m loom ontolog
 from the `clickhouse-loom` package, and `render.py` here (standard library only) writes the
 comment, the job summary and the flags the resolution lines ask for.
 
-Experimental: the template needs a `clickhouse-loom` release whose CLI has
-`loom ontology apply --base` and `loom ontology applied --source`, and a Loom server of that
-release, which serves `namespace.plan_ontology`, `namespace.apply_ontology` and the
-`files_source` field of `namespace.list_ontology`. No release up to 1.4.2 has them, and with
-one of those every run fails with "No plan: the call to Loom failed (exit 2)". The template
-is tested by `tests/unit/test_ontology_ci.py`, which runs each job's steps against a local
-git origin, a stub gh, the CLI from this repository and a stub Loom server.
+Experimental: no release up to 1.4.2 runs the template, and each part fails in its own
+way on an earlier release:
+
+- `LOOM_REF`, where `render.py` comes from, must be the release that ships this template or
+  a later one. With an earlier one each job fails when it calls `render.py`, the job log
+  names the missing file, and the plan posts no comment.
+- `LOOM_VERSION`'s CLI needs `loom ontology apply --base` and
+  `loom ontology applied --source`. With an earlier one the comment and the summary read
+  "No plan: the call to Loom failed (exit 2)".
+- The server needs `namespace.plan_ontology`, `namespace.apply_ontology` and the
+  `files_source` field of `namespace.list_ontology`. With an earlier one they read "No plan:
+  the call to Loom failed (exit 1)", and the job log reads "this server does not support
+  ontology files yet".
+
+The template is tested by `tests/unit/test_ontology_ci.py`, which runs each job's steps
+against a local git origin, a stub gh, the CLI from this repository and a stub Loom server.
 
 ## Setup
 
@@ -121,11 +130,11 @@ Loom-Ontology: keep-loom entity_type/customer
 `take-file` writes the file's version, `keep-loom` keeps Loom's. Editing the body plans
 again. The term is `KIND/NAME` as the comment prints it, and a name with a space is
 written in double quotes (`entity_type/"Sales Order"`). The last line for a term wins. A
-line is read only from its first character. Any other line that starts `Loom-Ontology:`,
-after any indent or `-`, `*` or `>` marker, is ignored: a bare `NAME`, a list item, or a
-line copied from the comment's source with the code block's indent. The comment and the
-job summary name its line number and the body or commit it is in: a pushed commit message
-cannot be edited, so no line in one may stop a later apply.
+line is read only from its first character. Any other line that starts `Loom-Ontology:`, in
+any letter case and after any indent or `-`, `*` or `>` marker, is ignored: a bare `NAME`, a
+list item, or a line copied from the comment's source with the code block's indent. The
+comment and the job summary name its line number and the body or commit it is in: a pushed
+commit message cannot be edited, so no line in one may stop a later apply.
 
 The plan reads the lines the apply will read, in the same order: those of every default
 branch commit since the one Loom holds, then the pull request body's. A resolution merged
@@ -140,9 +149,12 @@ the file's value or Loom's so the two match.
 
 When a call to Loom fails (a refused token, too many requests, a server that does not
 answer, applied versions it could not read), the comment reads "No plan: the call to Loom
-failed (exit 1); the job log says why. Re-run the job." and the check fails. A pull
-request that deletes or moves the file at `ONTOLOGY_PATH` gets no Loom call: the comment
-names the missing file and the check fails.
+failed (exit 1); the job log says why. Re-run the job." and the check fails. When a git or
+GitHub call fails before the plan, such as the lookup of the commits' pull requests, it
+reads "No plan: a git or GitHub call failed; the job log says why. Re-run the job." and
+Loom is asked for no plan. An apply's summary reads the same lines. A pull request that
+deletes or moves the file at `ONTOLOGY_PATH` gets no Loom call: the comment names the
+missing file and the check fails.
 
 A re-run plans the merge commit of the event that started the run. When Loom has since
 applied a later commit of the default branch, the file at that commit is no base for this

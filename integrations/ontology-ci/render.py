@@ -5,8 +5,8 @@ runs it with the Python the CLI is installed in.
     render.py recorded APPLIED          the commit in `loom ontology applied --json`
     render.py pulls-query SHA...        the GraphQL query for each commit's pull requests
     render.py resolutions DIR           the --take-file and --keep-loom flags
-    render.py plan --rc N --applied-rc N --no-base WHY --dir DIR
-    render.py apply --rc N --applied-rc N --no-base WHY --dir DIR
+    render.py plan --rc N --applied-rc N --fetch-rc N --no-base WHY --dir DIR
+    render.py apply --rc N --applied-rc N --fetch-rc N --no-base WHY --dir DIR
 
 `resolutions` reads what the job fetched to DIR/commits: each commit's message as
 N.SHA.message, N its place from the oldest, and each answer to `pulls-query` as
@@ -14,11 +14,14 @@ K.pulls.json. It writes the flags NUL-separated to DIR/flags and each line it ig
 DIR/ignored. `plan` and `apply` read DIR/applied.json, DIR/plan.json (DIR/answer.json for
 apply) and DIR/ignored, write DIR/comment.md for the pull request, append the summary to
 $GITHUB_STEP_SUMMARY and exit with the job's code: 1 while a term is refused or a conflict
-unresolved, while ONTOLOGY_PATH is not a file, or for a stale plan. A written apply instead
-writes DIR/applied.md and DIR/pulls, the pull requests it applied, one number per line,
-whose earlier comment the job edits. WHY is '' when the run has a base, else `none` (no
-commit recorded), `missing` (the recorded commit is not in this history) or, for a plan,
-`stale` (the recorded commit comes after the merge commit's default branch).
+unresolved, while ONTOLOGY_PATH is not a file, or for a stale plan, else a failed call's
+code. --fetch-rc is that of the first git or GitHub read that failed, 0 for none. A blocked
+apply also writes DIR/pull, the pull request that merged the head commit, which the job
+comments on, empty for a direct push. A written apply instead writes DIR/applied.md and
+DIR/pulls, the pull requests it applied, one number per line, whose earlier comment the job
+edits. WHY is '' when the run has a base, else `none` (no commit recorded), `missing` (the
+recorded commit is not in this history) or, for a plan, `stale` (the recorded commit comes
+after the merge commit's default branch).
 
 Every value from the file or from Loom is shown in a code span cut at 80 characters, and
 every sentence with each ASCII punctuation character backslash-escaped, so nothing in the
@@ -86,6 +89,7 @@ KIND_WORDS = {
     "attribute": "attribute",
 }
 NO_PLAN = "No plan: the call to Loom failed (exit {rc}); the job log says why. Re-run the job."
+NO_FETCH = "No plan: a git or GitHub call failed; the job log says why. Re-run the job."
 NO_FILE = (
     "No plan: {path} is not a file at this commit. Commit it, or set ONTOLOGY_PATH to its path."
 )
@@ -190,7 +194,7 @@ def resolution_lines(body: str, where: str, ignored: list[str]) -> Iterator[tupl
         line = line.rstrip()
         if match := LINE.fullmatch(line):
             yield FLAG[match[1]], match[2] + match[3].removeprefix('"').removesuffix('"')
-        elif line.lstrip(" \t-*>").lower().startswith("loom-ontology"):
+        elif line.lstrip(" \t-*>").lower().startswith("loom-ontology:"):
             ignored.append(f"Ignored line {number} of {where}: write {LINE_FORM}.")
 
 
@@ -252,6 +256,13 @@ def commit_texts(directory: Path) -> Iterator[tuple[str, str]]:
             # message cannot be edited: no byte in it may stop every later apply.
             text = message.read_text(encoding="utf-8", errors="replace")
             yield text, f"commit {sha[:COMMIT_CHARS]}"
+
+
+def head_pull(directory: Path) -> str:
+    """The pull request that merged the head commit, the one a blocked apply comments on,
+    as its number and a line break; '' for a direct push."""
+    pr = merged_pulls(directory).get(os.environ.get("GITHUB_SHA", ""))
+    return f"{int(pr['number'])}\n" if pr else ""
 
 
 def applied_pulls(directory: Path) -> list[int]:
@@ -585,7 +596,7 @@ PullRequestNote = Literal["comment", "applied", ""]
 
 
 def outcome(
-    verb: str, rc: int, applied_rc: int, why: str, directory: Path, now: datetime
+    verb: str, rc: int, applied_rc: int, fetch_rc: int, why: str, directory: Path, now: datetime
 ) -> tuple[Report, int, PullRequestNote]:
     """The report of a run, its exit code, and what the pull request is told of it."""
     # A plan that cannot be made still comments, so no earlier plan stands; a push that
@@ -596,6 +607,8 @@ def outcome(
         return Report([NO_FILE.format(path=code(path))]), 1, on_failure
     if why == "stale":  # the job made no plan: the file at Loom's commit is no base here
         return Report([STALE]), 1, on_failure
+    if fetch_rc:  # the job read no resolution lines, so it asked Loom for no plan
+        return Report([NO_FETCH]), fetch_rc, on_failure
     applied = read_json(directory / "applied.json") if applied_rc == 0 else None
     name = "plan.json" if verb == "plan" else "answer.json"
     answer = plan_answer(read_json(directory / name)) if applied_rc == 0 else None
@@ -631,6 +644,7 @@ def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
         rendering = commands.add_parser(verb)
         rendering.add_argument("--rc", type=int, required=True)
         rendering.add_argument("--applied-rc", type=int, required=True)
+        rendering.add_argument("--fetch-rc", type=int, required=True)
         rendering.add_argument("--no-base", choices=("", *NO_BASE, "stale"), required=True)
         rendering.add_argument("--dir", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -652,12 +666,20 @@ def main(argv: Sequence[str] | None = None, now: datetime | None = None) -> int:
             print(f"::warning::{said}", file=sys.stderr)
         return 0
     done, exit_code, note = outcome(
-        args.command, args.rc, args.applied_rc, args.no_base, args.dir, now or datetime.now(UTC)
+        args.command,
+        args.rc,
+        args.applied_rc,
+        args.fetch_rc,
+        args.no_base,
+        args.dir,
+        now or datetime.now(UTC),
     )
     write_summary(done.summary())
     if note == "comment":
         marker = PLAN_MARKER if args.command == "plan" else APPLY_MARKER
         (args.dir / "comment.md").write_text(done.comment(marker, run_url()), encoding="utf-8")
+        if args.command == "apply":
+            (args.dir / "pull").write_text(head_pull(args.dir / "commits"), encoding="utf-8")
     elif note == "applied":
         write_applied(args.dir)
     return exit_code

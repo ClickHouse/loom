@@ -530,7 +530,7 @@ def test_resolutions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Lines of the body, CRLF ones too; a quoted name with a space; the last line of a term
     wins, in the place it stands; a line that is not one, a bare NAME, one starting with
     `-`, and one indented or after a list or quote marker among them, is reported by number
-    only."""
+    only. A line naming the workflow's file is no resolution line and is not reported."""
     body = (
         "Fixes the deal notes.\r\n"
         "Loom-Ontology: take-file entity_type/customer\r\n"
@@ -546,6 +546,7 @@ def test_resolutions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         "- Loom-Ontology: keep-loom entity_type/deal\n"
         "> loom-ontology: take-file entity_type/deal\n"
         "See the Loom-Ontology: lines above.\n"
+        "loom-ontology.yml: pin LOOM_REF\n"
     )
     monkeypatch.setenv("PR_BODY", body)
     flags, ignored = render.resolutions(tmp_path / "commits")  # none fetched
@@ -663,7 +664,9 @@ def test_applied_pulls_names_each_merged_pull_request_once(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A rebase merge puts several commits of one pull request on the default branch. A
-    pull request into another branch, or one not merged, did not bring its commit."""
+    pull request into another branch, or one not merged, did not bring its commit. A
+    blocked apply comments on the head's pull request, read from the same answers: none
+    for a direct push."""
     monkeypatch.setenv("DEFAULT_BRANCH", "main")
     fetched = [[pull(4)], [pull(4)], [], [pull(6, base="release"), pull(5)], [pull(7, merged=None)]]
     shas = [f"{n:040x}" for n in range(len(fetched))]
@@ -671,6 +674,11 @@ def test_applied_pulls_names_each_merged_pull_request_once(
         (tmp_path / f"{n}.{sha}.message").write_text("")
     (tmp_path / "0.pulls.json").write_text(pulls_answer(dict(zip(shas, fetched, strict=True))))
     assert render.applied_pulls(tmp_path) == [4, 5]
+    heads: list[str] = []
+    for sha in shas:
+        monkeypatch.setenv("GITHUB_SHA", sha)
+        heads.append(render.head_pull(tmp_path))
+    assert heads == ["4\n", "4\n", "", "5\n", ""]
 
 
 def test_dispatch_commands_quote_every_conflict(scope: None) -> None:
@@ -1540,6 +1548,33 @@ def test_refused_token_replaces_the_earlier_comment(lab: Lab) -> None:
     assert "namespace.plan_ontology" not in lab.loom.ops()[2:]
 
 
+def test_a_failed_github_call_replaces_the_earlier_comment(lab: Lab) -> None:
+    """A failed pull request lookup stops the plan with no Loom plan call, and the comment
+    says a GitHub call failed: no earlier "Nothing to change" stands. The apply after the
+    merge writes nothing and says the same in its summary."""
+    applied_once(lab, {"customer": "A paying account."})
+    lab.commit({"README.md": "# Shop, edited\n"})  # not applied: each plan looks it up
+    lab.loom.set("invoice", "A bill.")
+    pr = lab.open_pr({FILE: ontology({"customer": "A paying account.", "invoice": "A bill."})})
+    assert_ok(lab.plan(pr))
+    assert lab.comments(pr)[0].startswith(render.PLAN_MARKER + "\n**Nothing to change: ")
+    state = lab.read_gh()
+    state["fail"] = [["api", "graphql"]]
+    lab.write_gh(state)
+    lab.loom.calls.clear()
+    run = lab.plan(pr)
+    assert run.code == 1, run.output
+    assert lab.comments(pr) == [f"{render.PLAN_MARKER}\n{render.NO_FETCH}\n"]
+    assert run.summary == f"{render.NO_FETCH}\n"
+    assert lab.loom.ops() == ["namespace.list_ontology"]
+    lab.merge(pr)
+    lab.loom.calls.clear()
+    run = lab.apply()
+    assert run.code == 1, run.output
+    assert run.summary == f"{render.NO_FETCH}\n"
+    assert lab.loom.ops() == ["namespace.list_ontology"]
+
+
 def test_unread_applied_versions_plan_and_apply_nothing(lab: Lab) -> None:
     """`applied` exits 1 when the list could not read its files, never as "nothing
     recorded", which would plan with no base."""
@@ -1641,8 +1676,17 @@ def test_failed_push_is_reported_and_the_fix_applies_both(lab: Lab) -> None:
         {FILE: ontology({"customer": "A paying account.", "invoice": "A bill.", "bad_type": "x"})}
     )
     lab.merge(a)
+    state = lab.read_gh()
+    state["calls"] = []
+    lab.write_gh(state)
     run = lab.apply()
     assert run.code == 1, run.output
+    # The pull request to comment on is the head's in the answer the resolutions came from.
+    assert [call[:2] for call in lab.read_gh()["calls"]] == [
+        ["api", "graphql"],
+        ["api", f"repos/{REPO}/issues/{a}/comments"],
+        ["pr", "comment"],
+    ]
     assert "| Refused | `bad_type` (entity type) |" in run.summary
     assert "Fix each refused term in `ontology.yaml` and push again." in run.summary
     [comment] = lab.comments(a)
@@ -1673,9 +1717,14 @@ def test_conflict_is_reported_again_at_the_next_push(lab: Lab) -> None:
     lab.commit({FILE: ontology({"customer": "An account that pays."})})
     assert lab.apply().code == 1
     lab.commit({"README.md": "# Shop, edited\n"})
+    state = lab.read_gh()
+    state["calls"] = []
+    lab.write_gh(state)
     run = lab.apply()
     assert run.code == 1
     assert "| Conflict | `customer` (entity type) |" in run.summary
+    # Direct pushes: no pull request to comment on.
+    assert [call[:2] for call in lab.read_gh()["calls"]] == [["api", "graphql"]]
 
 
 def test_quick_pushes_apply_in_order_and_a_rerun_does_nothing(lab: Lab) -> None:

@@ -152,13 +152,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_BODY: ${{ github.event.pull_request.body }}
         run: |
-          # Every Loom call that fails still gets its comment: the exit code is render.py's.
+          # A Loom, git or GitHub call that fails still leaves a comment saying which failed,
+          # and the exit code is render.py's.
           set +e
           out="$RUNNER_TEMP/loom-ontology"
           mkdir -p "$out/commits"
           # No Loom call without the file: render.py names it.
-          [ -f "$ONTOLOGY_PATH" ]
-          rc=$?
+          rc=0
+          [ -f "$ONTOLOGY_PATH" ] || rc=1
           if [ "$rc" = 0 ]; then
             python -P -m loom ontology applied --namespace "$LOOM_NAMESPACE" \
               --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" --json > "$out/applied.json"
@@ -182,30 +183,38 @@ jobs:
               no_base=stale
               rc=1 # no plan; render.py says why
             else
-              git show "$recorded:$ONTOLOGY_PATH" > "$out/base.yaml" || exit 1
               no_base=""
               base=(--base "$out/base.yaml")
               if [ "$ONTOLOGY_PRUNE" = true ]; then base+=(--prune); fi
-              # The default branch's commits no apply has landed yet: HEAD is the merge
-              # commit, its first parent the default branch.
-              git log --first-parent --reverse --format=%H "$recorded..HEAD^1" > "$out/commits.txt" || exit 1
             fi
           fi
+          frc=0
           if [ "$rc" = 0 ]; then
-            # As in apply: the lines of each of those commits, then this body's, so the plan
-            # resolves what merging would apply.
-            mapfile -t commits < "$out/commits.txt"
-            for i in "${!commits[@]}"; do
-              git log -1 --format=%B "${commits[i]}" > "$out/commits/$i.${commits[i]}.message" || exit 1
-            done
-            # Each commit's pull request, 100 commits to a call: every workflow in the
-            # repository shares GITHUB_TOKEN's 1,000 requests an hour.
-            for ((i = 0; i < ${#commits[@]}; i += 100)); do
-              query=$(python -P "$RENDER" pulls-query "${commits[@]:i:100}") || exit 1
-              gh api graphql -f query="$query" > "$out/commits/$i.pulls.json" || exit 1
-            done
-            python -P "$RENDER" resolutions "$out"
-            rc=$?
+            # The git and GitHub reads, each to a file. The first that fails ends the
+            # subshell, and render.py says a git or GitHub call failed, not Loom.
+            (
+              if [ -z "$no_base" ]; then
+                git show "$recorded:$ONTOLOGY_PATH" > "$out/base.yaml" || exit
+                # The default branch's commits no apply has landed yet: HEAD is the merge
+                # commit, its first parent the default branch.
+                git log --first-parent --reverse --format=%H "$recorded..HEAD^1" > "$out/commits.txt" || exit
+              fi
+              # As in apply: the lines of each of those commits, then this body's, so the
+              # plan resolves what merging would apply.
+              mapfile -t commits < "$out/commits.txt"
+              for i in "${!commits[@]}"; do
+                git log -1 --format=%B "${commits[i]}" > "$out/commits/$i.${commits[i]}.message" || exit
+              done
+              # Each commit's pull request, 100 commits to a call: every workflow in the
+              # repository shares GITHUB_TOKEN's 1,000 requests an hour.
+              for ((i = 0; i < ${#commits[@]}; i += 100)); do
+                query=$(python -P "$RENDER" pulls-query "${commits[@]:i:100}") || exit
+                gh api graphql -f query="$query" > "$out/commits/$i.pulls.json" || exit
+              done
+              python -P "$RENDER" resolutions "$out"
+            )
+            frc=$?
+            rc=$frc
           fi
           if [ "$rc" = 0 ]; then
             mapfile -d '' flags < "$out/flags"
@@ -213,7 +222,8 @@ jobs:
               "${base[@]}" "${flags[@]}" --json > "$out/plan.json"
             rc=$?
           fi
-          python -P "$RENDER" plan --rc "$rc" --applied-rc "$arc" --no-base "$no_base" --dir "$out"
+          python -P "$RENDER" plan --rc "$rc" --applied-rc "$arc" --fetch-rc "$frc" \
+            --no-base "$no_base" --dir "$out"
           code=$?
           ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate --jq "$OWN_COMMENT") || exit 1
           if [ -n "$ids" ]; then
@@ -296,17 +306,15 @@ jobs:
           TAKE_FILE: ${{ inputs.take_file }}
           KEEP_LOOM: ${{ inputs.keep_loom }}
           MARKER: "<!-- loom-ontology-apply -->"
-          MERGED_PR: >-
-            map(select(.merged_at != null and .base.ref == env.DEFAULT_BRANCH)) | .[0].number // empty
         run: |
-          # As in plan: every Loom call that fails still reaches the summary, and the exit
-          # code is render.py's.
+          # As in plan: a Loom, git or GitHub call that fails still leaves a summary saying
+          # which failed, and the exit code is render.py's.
           set +e
           out="$RUNNER_TEMP/loom-ontology"
           mkdir -p "$out/commits"
           # No Loom call without the file: render.py names it.
-          [ -f "$ONTOLOGY_PATH" ]
-          rc=$?
+          rc=0
+          [ -f "$ONTOLOGY_PATH" ] || rc=1
           if [ "$rc" = 0 ]; then
             python -P -m loom ontology applied --namespace "$LOOM_NAMESPACE" \
               --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" --json > "$out/applied.json"
@@ -327,38 +335,51 @@ jobs:
               echo "Already applied: Loom holds ${recorded:0:12}, which includes this commit." >> "$GITHUB_STEP_SUMMARY"
               exit 0
             else
-              git show "$recorded:$ONTOLOGY_PATH" > "$out/base.yaml" || exit 1
               no_base=""
               base=(--base "$out/base.yaml")
               if [ "$ONTOLOGY_PRUNE" = true ]; then base+=(--prune); fi
-              git log --first-parent --reverse --format=%H "$recorded..$GITHUB_SHA" > "$out/commits.txt" || exit 1
             fi
           fi
+          frc=0
           if [ "$rc" = 0 ]; then
-            # The resolutions of each commit since the one Loom holds, oldest first: the body
-            # of the pull request that merged it, else its message. They go to files only.
-            mapfile -t commits < "$out/commits.txt"
-            for i in "${!commits[@]}"; do
-              git log -1 --format=%B "${commits[i]}" > "$out/commits/$i.${commits[i]}.message" || exit 1
-            done
-            # As in plan: 100 commits to a call, since a blocked apply's range grows by one
-            # commit at each push.
-            for ((i = 0; i < ${#commits[@]}; i += 100)); do
-              query=$(python -P "$RENDER" pulls-query "${commits[@]:i:100}") || exit 1
-              gh api graphql -f query="$query" > "$out/commits/$i.pulls.json" || exit 1
-            done
-            python -P "$RENDER" resolutions "$out" || exit 1
+            # As in plan: the git and GitHub reads, the first that fails ending the subshell.
+            (
+              if [ -z "$no_base" ]; then
+                git show "$recorded:$ONTOLOGY_PATH" > "$out/base.yaml" || exit
+                git log --first-parent --reverse --format=%H "$recorded..$GITHUB_SHA" > "$out/commits.txt" || exit
+              fi
+              # The resolutions of each commit since the one Loom holds, oldest first: the
+              # body of the pull request that merged it, else its message. They go to files
+              # only.
+              mapfile -t commits < "$out/commits.txt"
+              for i in "${!commits[@]}"; do
+                git log -1 --format=%B "${commits[i]}" > "$out/commits/$i.${commits[i]}.message" || exit
+              done
+              # As in plan: 100 commits to a call, since a blocked apply's range grows by one
+              # commit at each push.
+              for ((i = 0; i < ${#commits[@]}; i += 100)); do
+                query=$(python -P "$RENDER" pulls-query "${commits[@]:i:100}") || exit
+                gh api graphql -f query="$query" > "$out/commits/$i.pulls.json" || exit
+              done
+              python -P "$RENDER" resolutions "$out"
+            )
+            frc=$?
+            rc=$frc
+          fi
+          if [ "$rc" = 0 ]; then
             mapfile -d '' flags < "$out/flags"
             python -P -m loom ontology apply "$ONTOLOGY_PATH" --namespace "$LOOM_NAMESPACE" \
               "${base[@]}" "${flags[@]}" --source "$GITHUB_REPOSITORY:$ONTOLOGY_PATH" \
               --commit "$GITHUB_SHA" --apply --json > "$out/answer.json"
             rc=$?
           fi
-          python -P "$RENDER" apply --rc "$rc" --applied-rc "$arc" --no-base "$no_base" --dir "$out"
+          python -P "$RENDER" apply --rc "$rc" --applied-rc "$arc" --fetch-rc "$frc" \
+            --no-base "$no_base" --dir "$out"
           code=$?
           if [ -s "$out/comment.md" ]; then
-            # A refused term or a conflict: once on the pull request that merged this commit.
-            pr=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq "$MERGED_PR") || exit 1
+            # A refused term or a conflict: once on the pull request that merged this commit,
+            # which render.py names in DIR/pull from the answers the resolutions came from.
+            pr=$(< "$out/pull")
             if [ -n "$pr" ]; then
               ids=$(gh api "repos/$GITHUB_REPOSITORY/issues/$pr/comments" --paginate --jq "$OWN_COMMENT") || exit 1
               if [ -n "$ids" ]; then
