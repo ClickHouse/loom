@@ -131,12 +131,14 @@ def _discussion(row: DocumentRow, *, include_turns: bool = True, cursor: str | N
 
 def test_turns_come_200_a_page_until_the_last(stored: dict[str, Any]) -> None:
     pages, cursor = [], None
-    while True:
+    for _ in range(4):
         d = _discussion(_row(), cursor=cursor)
         pages.append([t.turn_id for t in d.turns])
         cursor = d.next_turns_cursor
         if cursor is None:
             break
+    else:
+        pytest.fail("the turns cursor did not end")
     assert [len(p) for p in pages] == [200, 200, 50]
     assert pages[1][0] == 201 and pages[2][-1] == 450
     assert d.time_precision == "turn" and d.recording_files == 1
@@ -318,12 +320,14 @@ def test_a_hidden_turn_leaves_the_turns_cursor_counting_the_map_s_turns(
     parts = [(comment if i == 5 else f"Ana: point {i}", True) for i in range(1, 451)]
     _plain_get(monkeypatch, _transcript(stored, parts, [comment]))
     pages, cursor = [], None
-    while True:
+    for _ in range(4):
         out = _get(include_turns=True, turns_cursor=cursor)
         pages.append([t.turn_id for t in out.discussion.turns])
         cursor = out.discussion.next_turns_cursor
         if cursor is None:
             break
+    else:
+        pytest.fail("the turns cursor did not end")
     assert [len(p) for p in pages] == [199, 200, 50]
     assert 5 not in pages[0] and pages[1][0] == 201 and pages[2][-1] == 450
 

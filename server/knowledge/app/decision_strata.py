@@ -961,8 +961,10 @@ async def _scored(
     )
     names.maps = {i: maps[k] for i, k in keys.items() if k in maps}
     every: dict[str, tuple[ds.GoldDecision, ...]] = {}
-    for s in sets.values():  # labels can outlive their item's row, which places the item
+    for s in sets.values():
         settled = ds.settled_set(s.claims, s.labels, s.adjudications, person=names)
+        # An item whose row a re-pin race or partial removal took is in no set, though its
+        # labels remain.
         every |= {i: golds for i, golds in settled.items() if i in s.items}
     items = {
         i: ds.label_item(

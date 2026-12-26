@@ -16,11 +16,12 @@ _DIGEST_HEAD_CHARS = 200
 _DIGEST_WS = re.compile(r"\s+")
 # Quoted strings, then numbers (a vector literal is thousands of them): the
 # shape of a statement is what remains once its literals are masked.
-_DIGEST_LITERALS = re.compile(r"'(?:[^'\\]|\\.)*'|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")
+_STRING = r"'(?:[^'\\]|\\.)*'"
+_DIGEST_LITERALS = re.compile(_STRING + r"|-?\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b")
 # A `--` comment, or a quoted string kept as it is, so a `--` inside one starts no
 # comment. An apostrophe in a comment would otherwise open a literal that runs into the
 # rest of the statement, and two statements that differ there would share a shape.
-_COMMENTS = re.compile(r"('(?:[^'\\]|\\.)*')|--[^\n]*")
+_COMMENTS = re.compile(f"({_STRING})" + r"|--[^\n]*")
 
 
 def _flat(sql: str) -> str:
