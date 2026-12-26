@@ -222,31 +222,43 @@ async def test_a_marker_and_a_label_set_beyond_ascii_are_erased_as_clickhouse_on
     org = unique_org("pg-fold")
     monkeypatch.setattr(memory_names, "_default_client", _NoHistory)
     # The user also goes by a name with a dotless ı, whose capital is not I: RE2 leaves
-    # `YILMAZ`, and so must Postgres under every locale.
-    spellings = [SPELLING, "yılmaz@x.io"]
+    # `YILMAZ`, and so must Postgres under every locale. RE2 rewrites a marker that spells
+    # the user's k and s with the Kelvin sign and the long s, and one that spells their ΐ
+    # by its other code point, and so must Postgres.
+    spellings = [SPELLING, "yılmaz@x.io", "kosé@x.io", "\u0390da@x.io"]
+    by = {
+        "m1": JOSE,
+        "m2": OTHER,
+        "m3": "YILMAZ@x.io",
+        "m4": "\u212aO\u017fÉ@x.io",
+        "m5": "\u1fd3DA@x.io",
+    }
     at = "2026-01-01 00:00:00.000"
-    for n, by in enumerate((JOSE, OTHER, "YILMAZ@x.io"), start=1):
-        trace = f"resolve:keep:human:{by}"
-        await _memory(org, f"m{n}", "human:ann@x.io", journal=n, source_trace=trace, updated_at=at)
+    for n, (key, name) in enumerate(by.items(), start=1):
+        trace = f"resolve:keep:human:{name}"
+        await _memory(org, key, "human:ann@x.io", journal=n, source_trace=trace, updated_at=at)
     await _label_set(org, 1, "docs#1", f"user:{JOSE}")
     await _label_set(org, 2, f"user:{JOSE}/bot#kept")
     await _label_set(org, 3, f"user:{OTHER}", "user:YILMAZ@x.io")
     named = await memory_names.named_memories(org, spellings)
-    assert [ns for ns, _ in named.resolves] == [NS]
+    assert [ns for ns, _ in named.resolves] == [NS] * 3
     marked = [f"source_trace:pg:{t}" for t in ("loom.memory_current", "loom.memory_journal")]
     residue = await steps_pg.pg_residue(org, "user_id", "u", spellings=spellings)
     assert {k: residue[k] for k in (*marked, "pg:loom.label_sets")} == {
-        **dict.fromkeys(marked, 1),
+        **dict.fromkeys(marked, 3),
         "pg:loom.label_sets": 2,
     }
 
-    # The marked memory's head and journal row rewritten, and the person's two label sets.
-    assert await steps_pg.scrub_pg_principals(org, spellings) == 2
+    # The marked memories' heads and journal rows rewritten, and the person's two label sets.
+    assert await steps_pg.scrub_pg_principals(org, spellings) == 6
     assert await steps_pg.delete_pg_label_sets_by_user(org, "u", spellings) == 2
+    erased = f"resolve:keep:human:{ERASED}"
     traces = {
-        "m1": f"resolve:keep:human:{ERASED}",
+        "m1": erased,
         "m2": f"resolve:keep:human:{OTHER}",
         "m3": "resolve:keep:human:YILMAZ@x.io",
+        "m4": erased,
+        "m5": erased,
     }
     heads = await pg.fetch(
         "SELECT memory_key, row->>'source_trace' AS t FROM loom.memory_current WHERE org = $1",

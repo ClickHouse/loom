@@ -1432,16 +1432,17 @@ def test_pg_written_after_counts_a_users_label_sets_under_every_spelling(
     """A user's label sets count by a person entry naming the user under any spelling, as
     the step deletes them, so one written since under the user's address counts, its
     capital beyond ASCII too; a spelling Postgres cannot store is left out. The rerun's
-    check reads the spellings for the step."""
+    check reads the spellings for the step, on the count's one session."""
     from server.core import pg
     from server.erasure.store import steps_pg
 
     asked: list[tuple[str, tuple[Any, ...]]] = []
+    sessions: list[Any] = []
 
     class _Conn:
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, str]]:
             asked.append((sql, args))
-            return [{"v": "U1@EXÄMPLE.com"}]
+            return [{"v": "u1@exÄmple.com"}]
 
         async def fetchval(self, sql: str, *args: Any) -> int:
             asked.append((sql, args))
@@ -1449,6 +1450,7 @@ def test_pg_written_after_counts_a_users_label_sets_under_every_spelling(
 
     @contextlib.asynccontextmanager
     async def dedicated(**k: Any) -> Any:
+        sessions.append(k)
         yield _Conn()
 
     monkeypatch.setattr(pg, "dedicated", dedicated)
@@ -1466,6 +1468,7 @@ def test_pg_written_after_counts_a_users_label_sets_under_every_spelling(
             ("o", ["u1", "u1@exÄmple.com", "u1@exämple.com"], after),
         ),
     ]
+    assert sessions == [{"session_class": "long"}]
 
 
 def test_allow_live_is_refused_on_a_cell(monkeypatch: pytest.MonkeyPatch) -> None:

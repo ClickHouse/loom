@@ -432,6 +432,12 @@ def folded(expr: str) -> str:
     return f'lower({expr} COLLATE "C")'
 
 
+def c_collated(expr: str) -> str:
+    """`expr` read under the "C" collation, whatever the database's locale: a regular
+    expression's `(?i)` then folds ASCII letters alone."""
+    return f'({expr}) COLLATE "C"'
+
+
 def folded_or_wide(column: str, param: str) -> str:
     """Whether `column`, lower-cased as `str.lower()` lowers it, may be `= param` (`$2` or
     `ANY($2::text[])`). `folded` lowers ASCII letters alone, so a text longer in bytes than

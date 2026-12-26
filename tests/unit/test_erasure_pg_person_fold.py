@@ -11,6 +11,7 @@ import ast
 import asyncio
 import contextlib
 import re
+import sys
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -376,31 +377,42 @@ def test_the_held_heads_a_delivery_owes_bind_the_spellings_widened_by_the_docume
 
 # ---- a marker naming the user -----------------------------------------------------------
 
-# Each spelling, with names that fold to it letter by letter as RE2 folds them under `(?i)`
-# and names that do not: a capital beyond ASCII, a sharp s, a dotless ı whose capital is not
-# I, a final sigma, and a Kelvin sign, which folds with the ASCII k.
+# Each spelling, lower-cased as `folded_spellings` gives it, with names that fold to it
+# letter by letter as RE2 folds them under `(?i)` and names that do not: a capital beyond
+# ASCII, a sharp s, a dotless ı whose capital is not I, a final sigma, a `k` and an `s` that
+# fold with the Kelvin sign and the long s, and the simple folds of ΐ and ﬆ, which Python's
+# str methods do not show.
 _MARKER_CASES = {
     "josé@x.io": (["JOSÉ@x.io", "josé@X.IO", "JoSé@x.io"], ["josè@x.io", "JOSE@x.io"]),
     "straße@x.io": (["STRAẞE@x.io", "Straße@x.io"], ["STRASSE@x.io", "strasse@x.io"]),
     "yılmaz@x.io": (["YıLMAZ@x.io", "yılmaz@X.IO"], ["YILMAZ@x.io", "yilmaz@x.io", "yİlmaz@x.io"]),
     "οδος@x.io": (["ΟΔΟΣ@x.io", "οδοσ@x.io", "Οδος@x.io"], ["οδοc@x.io"]),
-    "\u212aim@x.io": (["kim@x.io", "KIM@x.io", "\u212aIM@x.io"], ["kin@x.io"]),
+    "kosé@x.io": (["KOSÉ@x.io", "\u212aO\u017fÉ@x.io"], ["kose@x.io"]),
+    "\u0390da@x.io": (["\u1fd3DA@x.io", "\u0390da@X.IO"], ["\u03cada@x.io", "ida@x.io"]),
+    "ma\ufb06@x.io": (["MA\ufb05@x.io", "ma\ufb06@X.IO"], ["mast@x.io", "MAST@x.io"]),
 }
 
 
 def test_a_marker_pattern_brackets_each_letter_beyond_ascii_by_its_case_class() -> None:
-    """Each letter beyond ASCII is the bracket of every character that folds as it does; a
-    letter with no other case stays as it is, and a spelling of ASCII alone gives the
-    pattern it always gave, so ClickHouse-only binds the same."""
-    assert predicates._any_case("josé@x.io") == "jos[Éé]\\@x\\.io"
-    assert predicates._any_case("straße") == "stra[ßẞ]e"
+    """Each letter beyond ASCII is the bracket of every character that folds as it does,
+    and so are the `k` and the `s` of such a spelling; a letter with no other case stays as
+    it is, and a spelling of ASCII alone gives the pattern it always gave, so
+    ClickHouse-only binds the same and Postgres leaves a Kelvin sign in its marker."""
+    assert predicates._any_case("josé@x.io") == "jo[Ss\u017f][Éé]\\@x\\.io"
+    assert predicates._any_case("straße") == "[Ss\u017f]tra[ßẞ]e"
     assert predicates._any_case("yılmaz") == "yılmaz"
     assert predicates._any_case("οδος") == "[Οο][Δδ][Οο][Σςσ]"
-    assert predicates._any_case("\u212aim") == "[Kk\u212a]im"
+    assert predicates._any_case("kosé") == "[Kk\u212a]o[Ss\u017f][Éé]"
+    assert predicates._any_case("\u1fd3") == predicates._any_case("\u0390") == "[\u0390\u1fd3]"
+    assert predicates._any_case("\u03b0") == "[\u03b0\u1fe3]"
+    assert predicates._any_case("\ufb05") == "[\ufb05\ufb06]"
     assert resolver_pattern(["bo@x.io", "bo"]) == (
         "(?is)(resolve:.*?(?:[^a]|[^s]a|[^:]sa):(?:human:(?:user:)?|process:)?)"
         "(?:bo|bo\\@x\\.io)( \\| |\\nmoved:|$)"
     )
+    # RE2 finds this marker for `kim@x.io`; Postgres under "C" does not.
+    kelvin = "resolve:keep:human:\u212aim@x.io"
+    assert not re.search(resolver_pattern(["kim@x.io"]), kelvin, re.ASCII)
 
 
 @pytest.mark.parametrize("spelling", list(_MARKER_CASES))
@@ -443,6 +455,30 @@ def test_clickhouse_only_reads_a_bracketed_marker_as_it_read_the_spelling() -> N
     assert {r["t"] for r in rows if r["new"]} == folding
 
 
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_each_case_class_holds_every_character_re2_folds_with_it() -> None:
+    """Fails when a bracket holds fewer characters than RE2's `(?i)` matches, as it did
+    for ΐ, ΰ and ﬅ: Postgres under "C" then leaves a marker ClickHouse-only rewrites. For
+    each character with another case, RE2 matches exactly the characters of its bracket,
+    or, with no bracket, the character and its ASCII cases (run on clickhouse-local)."""
+    points = map(chr, range(sys.maxunicode + 1))
+    cased = [c for c in points if len({c, c.lower(), c.upper(), c.casefold()}) > 1]
+    rows = run(
+        [],
+        "SELECT c, arrayStringConcat(arrayFilter(d -> match(d, concat('(?i)^', c, '$')), "
+        "{cased:Array(String)})) AS orbit FROM (SELECT arrayJoin({cased:Array(String)}) AS c)",
+        {"cased": cased},
+    )
+    classes = predicates._case_classes()
+
+    def bracketed(c: str) -> str:
+        if c in classes:
+            return classes[c][1:-1]
+        return "".join(sorted({c, c.lower(), c.upper()})) if c.isascii() else c
+
+    assert {r["c"]: r["orbit"] for r in rows} == {c: bracketed(c) for c in cased}
+
+
 # ---- a label set naming the user --------------------------------------------------------
 
 
@@ -454,7 +490,7 @@ def test_a_users_label_sets_are_deleted_by_the_names_widened_by_their_persons(
     locale (the column's collation is "C"), so it is left for `josé@x.io`, which
     ClickHouse-only's lowerUTF8 deletes. The persons beyond ASCII are read first, on a
     connection of their own, and each name widened by them is deleted."""
-    conn = _WideConn(["JOSÉ@x.io", "JOSÈ@x.io"])
+    conn = _WideConn(["josÉ@x.io", "josÈ@x.io"])
     paged: list[Any] = []
 
     @contextlib.asynccontextmanager
@@ -475,7 +511,7 @@ def test_a_users_label_sets_are_deleted_by_the_names_widened_by_their_persons(
 
 def test_a_users_label_sets_are_counted_by_the_same_widened_names() -> None:
     """The census counts the label sets the delete deletes, by the same names."""
-    conn = _WideConn(["JOSÉ@x.io"])
+    conn = _WideConn(["josÉ@x.io"])
     asked: list[tuple[Any, ...]] = []
 
     async def fetchval(sql: str, *args: Any) -> int:

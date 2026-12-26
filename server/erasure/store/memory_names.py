@@ -34,14 +34,13 @@ from server.core import pg
 from server.core.ch import class_timeout_s, statement_timeout
 from server.core.ch_params import one_of
 from server.core.datetimes import to_naive_utc
-from server.core.pg_registry import folded
+from server.core.pg_registry import c_collated, folded
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store import pg_spellings
 from server.erasure.store.predicates import (
     RESOLVED_BY_USER,
     names_user,
     pg_names_user,
-    pg_resolved,
     resolver_pattern,
 )
 from server.erasure.store.writes_left import tokens_made
@@ -76,10 +75,10 @@ _HISTORY = (
 # revision; the first revision the journal holds of each memory of `$3`, and whether the
 # user or a token they made (`$4`) wrote it; and the heads of the memories `$2` a token the
 # user made (`$3`) wrote. Each writer is folded under "C", the spellings and tokens bound as
-# `pg_spellings` widens them; a marker's pattern is of the spellings as given, read under
-# "C" (`pg_resolved`).
+# `pg_spellings` widens them; a marker's pattern brackets each case of a letter beyond
+# ASCII (`resolver_pattern`), matched against the trace read under "C".
 _PG_WROTE = pg_names_user("actor", "$2")
-_PG_RESOLVED = pg_resolved("payload->'row'->>'source_trace'") + " ~ $3"
+_PG_RESOLVED = c_collated("payload->'row'->>'source_trace'") + " ~ $3"
 _PG_AT = "(payload->'row'->>'updated_at')::timestamp"
 _PG_HEAD_WROTE = pg_names_user(pg_spellings.HEAD_WRITER, "$2")
 _PG_HEADS = (

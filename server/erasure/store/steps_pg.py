@@ -145,7 +145,6 @@ from server.erasure.store.predicates import (
     RESOLVER_ERASED,
     label_actors,
     pg_names_user,
-    pg_resolved,
     resolver_pattern,
 )
 from server.knowledge.domain import corrections as correction_rules
@@ -1951,12 +1950,9 @@ async def _label_set_names(
     """The names a user's label sets are matched by, read on `conn`: the user id and the
     user's spellings (`_person_spellings`), widened by the persons the org's label sets
     name beyond ASCII, so a person entry matches as ClickHouse-only's lowerUTF8 matches it
-    (`pg_spellings`). With no name, nothing is read."""
-    names = _person_spellings(user_id, spellings)
-    if not names:
-        return names
+    (`pg_spellings`)."""
     persons = [str(r["v"]) for r in await conn.fetch(_LABEL_SET_WIDE, org)]
-    return pg_spellings.widened(names, persons)
+    return pg_spellings.widened(_person_spellings(user_id, spellings), persons)
 
 
 async def delete_pg_label_state_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
@@ -1976,15 +1972,13 @@ async def delete_pg_label_state_by_namespace(org: str, namespace: str | Sequence
 
 
 async def delete_pg_label_sets_by_user(org: str, user_id: str, spellings: Sequence[str]) -> int:
-    """The label sets that hold a person entry of one of the user's spellings, lower-cased
-    (`folded_spellings`), in every shadow of the org."""
+    """The label sets that hold a person entry naming the user under one of the names
+    `_label_set_names` gives, in every shadow of the org."""
     if pg.unstorable((org, user_id)):
         return 0  # no row holds what Postgres cannot store
     # The org's label sets: their own connection, with no statement timeout.
     async with pg.dedicated(session_class="long") as conn:
         names = await _label_set_names(conn, org, user_id, spellings)
-    if not names:
-        return 0
     return await _erase_in_pages(org, _DELETE_LABEL_SETS, _LABEL_SET_OF_USER, names, user_id)
 
 
@@ -2806,7 +2800,7 @@ def pg_people() -> dict[str, str]:
         f"({_pg_names_user(WRITER, '$3')} AND (namespace, memory_id) NOT IN "
         "(SELECT * FROM unnest($5::text[], $6::uuid[])))"
     )
-    marked = pg_resolved(f"row->>'{RESOLVER}'") + " ~ $4"
+    marked = pg_registry.c_collated(f"row->>'{RESOLVER}'") + " ~ $4"
     named = " OR ".join([*acts, writer, marked])
     return {"knowledge_heads": pg_document_person("$3"), "memory_current": f"({named})"}
 
@@ -2859,7 +2853,7 @@ def _names_principal(table: str, column: str, made: str, alias: str = "") -> str
     if column == WRITER:
         where, n = _pg_names_user(column, "$2", row), 4
     else:
-        where, n = pg_resolved(f"{row}->>'{column}'") + " ~ $3", 6
+        where, n = pg_registry.c_collated(f"{row}->>'{column}'") + " ~ $3", 6
     where += (
         f" AND ({alias}namespace, {alias}memory_id) IN "
         f"(SELECT * FROM unnest(${n}::text[], ${n + 1}::uuid[]))"
@@ -2906,7 +2900,7 @@ def _erased_principals(table: str, made: str, alias: str = "") -> str:
     for c in MEMORY_PRINCIPALS:
         value = f"{row}->>'{c}'"
         erased = (
-            f"regexp_replace({pg_resolved(value)}, $3, '{RESOLVER_ERASED}', 'g')"
+            f"regexp_replace({pg_registry.c_collated(value)}, $3, '{RESOLVER_ERASED}', 'g')"
             if c == RESOLVER
             else _pg_erased(value)
         )
@@ -5980,8 +5974,8 @@ async def _scope_label_state(
     conn: Any, org: str, scope_type: str, arg: Any, spellings: Sequence[str]
 ) -> dict[str, int]:
     """A scope's label sets and, in a namespace scope, its removal entries and the items
-    of its mirrors; a user's are the sets that hold a person entry of one of the user's
-    spellings."""
+    of its mirrors; a user's are the sets that hold a person entry naming the user under
+    one of the names `_label_set_names` gives."""
     if scope_type != "namespace":
         sets = await conn.fetchval(
             f"SELECT count(*) FROM loom.label_sets WHERE org = $1 AND {_LABEL_SET_OF_SPELLINGS}",
@@ -6187,23 +6181,12 @@ def _subjects_written(
     ]
 
 
-async def _label_sets_written(
-    org: str, user_id: str, steps: set[str], spellings: Sequence[str]
-) -> list[tuple[str, list[str]]]:
-    """The statement counting a user's label sets written after $3, those that name the
-    user under any of the names bound as $2, as `delete_pg_label_sets_by_user` deletes
-    them, with those names (`_label_set_names`, read on a connection of their own); none
-    when `steps` leaves that step out or Postgres cannot store the org or the user."""
-    if PG_CENSUS["pg:loom.label_sets"] not in steps or pg.unstorable((org, user_id)):
-        return []
-    async with pg.dedicated(session_class="long") as conn:
-        names = await _label_set_names(conn, org, user_id, spellings)
-    at = _WRITE_TIMES["loom.label_sets"]
-    sql = (
-        f"SELECT count(*) FROM loom.label_sets WHERE org = $1 AND {_LABEL_SET_OF_SPELLINGS}"
-        f" AND {at} > $3"
-    )
-    return [(sql, names)]
+# A user's label sets written after $3 that name the user under one of the names bound as
+# $2 (`_label_set_names`), as `delete_pg_label_sets_by_user` deletes them.
+_LABEL_SETS_AFTER = (
+    f"SELECT count(*) FROM loom.label_sets WHERE org = $1 AND {_LABEL_SET_OF_SPELLINGS}"
+    f" AND {_WRITE_TIMES['loom.label_sets']} > $3"
+)
 
 
 async def pg_written_after(
@@ -6243,9 +6226,9 @@ async def pg_written_after(
         else {"loom.conversation_states": _STATES_OF_USER}
     )
     # A candidate has no user column: a user scope counts its curator drafts below. A run
-    # read and its item entries name the user in `subjects`, and a label set names its
-    # person under any of the user's spellings: each counted with the access rows
-    # (`_subjects_written`, `_label_sets_written`).
+    # read and its item entries name the user in `subjects`, counted with the access rows
+    # (`_subjects_written`), and a label set names its person under any of the names
+    # `_label_set_names` reads on the count's connection (`_widened_after`).
     skip = (
         set()
         if scope_type == "namespace"
@@ -6281,9 +6264,9 @@ async def pg_written_after(
         else [
             *_access_writes(org, str(scope_value), steps, spellings),
             *_subjects_written(str(scope_value), steps, spellings),
-            *await _label_sets_written(org, str(scope_value), steps, spellings),
         ]
     )
+    label_sets = held and scope_type != "namespace" and PG_CENSUS["pg:loom.label_sets"] in steps
     if not held:
         counted, access = [], []  # no row holds what Postgres cannot store
     drafts = scope_type != "namespace" and "pg_learnings.delete" in steps
@@ -6293,7 +6276,9 @@ async def pg_written_after(
         if scope_type != "namespace" and _PRINCIPALS_STEP in steps
         else []
     )
-    if pg.unstorable(org) or not (counted or by_name or drafts or access or principals):
+    if pg.unstorable(org) or not (
+        counted or by_name or drafts or access or label_sets or principals
+    ):
         return 0
     counts = " + ".join(counted)
     if counted and census.get("pg:loom.memory_journal") in steps:
@@ -6314,8 +6299,31 @@ async def pg_written_after(
             total += sum([len(page) async for page in _orphan_drafts(conn, org, after)])
         for sql, named in access:
             total += int(await conn.fetchval(sql, org, named, after) or 0)
-        if principals:
-            total += await _principals_after(conn, org, principals, spellings, after)
+        total += await _widened_after(
+            conn, org, str(scope_value), spellings, after, label_sets, principals
+        )
+    return total
+
+
+async def _widened_after(
+    conn: Any,
+    org: str,
+    user_id: str,
+    spellings: Sequence[str],
+    after: datetime,
+    label_sets: bool,
+    principals: list[str],
+) -> int:
+    """The user's rows written after `after` that a count finds by names it first widens
+    by the org's values beyond ASCII, read on `conn` (`pg_spellings`): with `label_sets`,
+    the label sets naming the user, as `delete_pg_label_sets_by_user` deletes them, and
+    the memory rows naming `principals` as the principal of an act (`_principals_after`)."""
+    total = 0
+    if label_sets:
+        names = await _label_set_names(conn, org, user_id, spellings)
+        total += int(await conn.fetchval(_LABEL_SETS_AFTER, org, names, after) or 0)
+    if principals:
+        total += await _principals_after(conn, org, principals, spellings, after)
     return total
 
 
