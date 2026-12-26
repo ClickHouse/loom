@@ -1515,6 +1515,40 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::MemoryStackOutput>, crate::CallFailure> {
         self.call("memory.stack", &request, options)
     }
+    /// Call `governance.declassify`.
+    pub fn governance_declassify(
+        &self,
+        request: crate::GovernanceDeclassifyInput,
+    ) -> Result<crate::GovernanceDeclassifyOutput, crate::Error> {
+        self.governance_declassify_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `governance.declassify` with per-request options and metadata.
+    pub fn governance_declassify_with_options(
+        &self,
+        request: crate::GovernanceDeclassifyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::GovernanceDeclassifyOutput>, crate::CallFailure> {
+        self.call("governance.declassify", &request, options)
+    }
+    /// Call `governance.labelled_list`.
+    pub fn governance_labelled_list(
+        &self,
+        request: crate::GovernanceLabelledListInput,
+    ) -> Result<crate::GovernanceLabelledListOutput, crate::Error> {
+        self.governance_labelled_list_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `governance.labelled_list` with per-request options and metadata.
+    pub fn governance_labelled_list_with_options(
+        &self,
+        request: crate::GovernanceLabelledListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::GovernanceLabelledListOutput>, crate::CallFailure> {
+        self.call("governance.labelled_list", &request, options)
+    }
     /// Call `memory.brief`.
     pub fn memory_brief(
         &self,

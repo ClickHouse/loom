@@ -242,8 +242,9 @@ async def test_the_boot_seal_seals_every_table_of_memory_rows_then_rewrites_them
     ]
 
 
-# The statements that delete content keys by name: a memory's and a source's.
-_KEY_DELETES = {"DELETE_CONTENT_KEYS_SQL", "DROP_KEYS"}
+# The statements that delete content keys by name: a memory's, a source's, and a rotated
+# source's.
+_KEY_DELETES = {"DELETE_CONTENT_KEYS_SQL", "DROP_KEYS", "ROTATED_KEYS"}
 _MARK = re.compile(
     r"await (content_keys\.mark_deleted|_mark_keys_deleted)\(conn, org(, saga|, \*sagas)?\)$"
 )
@@ -321,7 +322,7 @@ def test_every_transaction_that_deletes_keys_marks_its_org_last() -> None:
         if found == helpers:
             break
         helpers = found
-    assert helpers == {"_drop_document_keys"}
+    assert helpers == {"_drop_document_keys", "rotate_keys"}
     assert checked == {
         "server/erasure/store/steps_pg.py:_erase_page",
         "server/erasure/store/steps_pg.py:_erase_knowledge_once",
@@ -330,6 +331,7 @@ def test_every_transaction_that_deletes_keys_marks_its_org_last() -> None:
         "server/knowledge/store/pg_documents.py:drop_version",
         "server/knowledge/store/pg_documents.py:_purge_by_uris",
         "server/knowledge/store/pg_documents.py:drop_unbacked",
+        "server/knowledge/store/pg_documents.py:delete_revisions",
     }
 
 

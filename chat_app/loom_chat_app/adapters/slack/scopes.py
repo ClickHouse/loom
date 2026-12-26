@@ -22,7 +22,9 @@ from loom_chat_app.adapters.slack.calls import METHODS, Method
 EVENTS: Final[Mapping[str, frozenset[str]]] = MappingProxyType(
     {
         "agent_session_stopped": frozenset(),
+        "app_home_opened": frozenset(),
         "app_mention": frozenset({"app_mentions:read"}),
+        "assistant_thread_started": frozenset({"assistant:write"}),
         "message.im": frozenset({"im:history"}),
     }
 )

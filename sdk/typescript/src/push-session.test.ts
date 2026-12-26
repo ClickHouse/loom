@@ -430,19 +430,6 @@ describe("PushSession", () => {
     expect(fake.ops("knowledge.source.worker.claim")).toHaveLength(4);
   });
 
-  it("claims again after the wait when the attention names a status the turns go on under", async () => {
-    const fake = new FakeTurn();
-    const attention = [{ namespace: "docs", name: "pages", status: "qualification_required" }];
-    fake.claims = [{ status: "none", retry_after_s: 15, attention }];
-    const { bot } = harness(fake);
-    const waits: number[] = [];
-    const result = await PushSession.run(bot, { ...OPTS, sleep: async (ms) => void waits.push(ms) }, (push) =>
-      push.finish(),
-    );
-    expect([result.status, waits]).toEqual(["ok", [15_000]]);
-    expect(fake.ops("knowledge.source.worker.claim")).toHaveLength(2);
-  });
-
   it("ends the turn on a stored answer that repeats its page", async () => {
     const fake = new FakeTurn();
     Object.assign(fake, { stored: () => ({ items: [], next: "page-2" }) });

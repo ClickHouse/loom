@@ -1620,6 +1620,43 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::MemoryStackOutput>, crate::CallFailure> {
         self.call("memory.stack", &request, options).await
     }
+    /// Call `governance.declassify`.
+    pub async fn governance_declassify(
+        &self,
+        request: crate::GovernanceDeclassifyInput,
+    ) -> Result<crate::GovernanceDeclassifyOutput, crate::Error> {
+        self.governance_declassify_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `governance.declassify` with per-request options and metadata.
+    pub async fn governance_declassify_with_options(
+        &self,
+        request: crate::GovernanceDeclassifyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::GovernanceDeclassifyOutput>, crate::CallFailure> {
+        self.call("governance.declassify", &request, options).await
+    }
+    /// Call `governance.labelled_list`.
+    pub async fn governance_labelled_list(
+        &self,
+        request: crate::GovernanceLabelledListInput,
+    ) -> Result<crate::GovernanceLabelledListOutput, crate::Error> {
+        self.governance_labelled_list_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `governance.labelled_list` with per-request options and metadata.
+    pub async fn governance_labelled_list_with_options(
+        &self,
+        request: crate::GovernanceLabelledListInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::GovernanceLabelledListOutput>, crate::CallFailure> {
+        self.call("governance.labelled_list", &request, options)
+            .await
+    }
     /// Call `memory.brief`.
     pub async fn memory_brief(
         &self,

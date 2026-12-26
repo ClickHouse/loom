@@ -191,15 +191,15 @@ def test_an_answer_for_an_audience_offers_exactly_the_tools_its_gate_serves(
         return tools.Tools("acme", HOME, "t", "r", MEMBERS, **kw)
 
     served = {op.mcp_tool_name for op in assistant_ops() if _served_for_the_audience(op)}
-    assert set(answer_tools(narrowed=True).operations) == served
+    assert set(answer_tools(destination=GROUP.audience).operations) == served
     refused = set(answer_tools().operations) - served
     assert {"loom_insights_query", "loom_namespace_summary", "loom_facts_traverse"} <= refused
     # The set's member read and its search stay offered; a refused member read does not.
     names = {"knowledge.get", "knowledge.search", "insights.query", "namespace.worklist"}
-    listed = answer_tools(narrowed=True).descriptors(names)
+    listed = answer_tools(destination=GROUP.audience).descriptors(names)
     assert {t["function"]["name"] for t in listed} == {"loom_fetch", "loom_knowledge_search"}
     # A refused tool is one the answer cannot call: refused unsent.
-    tool = answer_tools(narrowed=True)
+    tool = answer_tools(destination=GROUP.audience)
     with pytest.raises(AssistantUpstreamError) as unknown:
         _call(tool, "loom_insights_query", {"sql": "SELECT 1", "namespace": PUBLIC})
     assert unknown.value.extra["reason"] == "tool_outside_plan" and offline == []

@@ -108,7 +108,9 @@ built from it is right.
   session, topic segment) finds the evidence.
 - **`judge_calibration.py`** — the LoCoMo judge's TPR / FPR on answers of
   known truth, or the LongMemEval judge's with `--harness longmemeval`, for
-  `--judge-calibration`.
+  `--judge-calibration`. `--mode snapshot` measures one judge fingerprint
+  against people's labels and writes the trust snapshot `--trust-snapshot`
+  reads.
 - **`memoryagentbench.py`** — MemoryAgentBench: accurate retrieval,
   test-time learning, long-range understanding and conflict resolution under
   the incremental protocol. `--memorize knowledge|extract`,

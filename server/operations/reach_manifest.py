@@ -588,6 +588,7 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "erasure.suppressions_remove": (
         "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "experiment.record": ("sdk_method",),
@@ -622,6 +623,16 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
     ),
     "facts.traverse": (
         "sdk_method",
+        "dashboard",
+    ),
+    "governance.declassify": (
+        "sdk_method",
+        "sdk_example",
+        "dashboard",
+    ),
+    "governance.labelled_list": (
+        "sdk_method",
+        "sdk_example",
         "dashboard",
     ),
     "grants.accept_invite": (

@@ -62,8 +62,9 @@ def to_event(
     payload: Mapping[str, Any], envelope_id: str, own_user: str = ""
 ) -> PlatformEvent | None:
     """A message event in a direct conversation with the app, a mention of the app in
-    any conversation, or a person stopping the app's session; None for anything else.
-    An edit says whether it added a mention of `own_user`, the app's own user id."""
+    any conversation, a person stopping the app's session, opening the app's Home tab or
+    starting a conversation in the agent view; None for anything else. An edit says
+    whether it added a mention of `own_user`, the app's own user id."""
     event = payload.get("event")
     if not isinstance(event, Mapping):
         return None
@@ -71,6 +72,10 @@ def to_event(
         return _mention(payload, event, envelope_id)
     if event.get("type") == "agent_session_stopped":
         return _session_stopped(payload, event, envelope_id)
+    if event.get("type") == "app_home_opened":
+        return _home_opened(payload, event, envelope_id)
+    if event.get("type") == "assistant_thread_started":
+        return _thread_started(payload, event, envelope_id)
     if event.get("type") != "message" or event.get("channel_type") != "im":
         return None
     subtype = str(event.get("subtype") or "")
@@ -151,6 +156,51 @@ def _session_stopped(
         "",
         _text(event.get("thread_ts")),
         _text(event.get("user")),
+        datetime.now(UTC),
+        False,
+        "",
+        envelope_id,
+    )
+
+
+def _home_opened(
+    payload: Mapping[str, Any], event: Mapping[str, Any], envelope_id: str
+) -> PlatformEvent | None:
+    """A person opened the app's Home tab; None for its other tabs."""
+    if event.get("tab") != "home" or not _text(event.get("user")):
+        return None
+    return PlatformEvent(
+        "home_opened",
+        NAME,
+        _text(payload.get("team_id")) or _text(event.get("team")),
+        "",
+        "",
+        "",
+        _text(event.get("user")),
+        datetime.now(UTC),
+        False,
+        "",
+        envelope_id,
+    )
+
+
+def _thread_started(
+    payload: Mapping[str, Any], event: Mapping[str, Any], envelope_id: str
+) -> PlatformEvent | None:
+    """A person started a conversation with the app in the agent view: its conversation
+    and thread, and who started it."""
+    channel = _field(event, "assistant_thread", "channel_id")
+    thread = _field(event, "assistant_thread", "thread_ts")
+    if not channel or not thread:
+        return None
+    return PlatformEvent(
+        "conversation_started",
+        NAME,
+        _text(payload.get("team_id")) or _text(event.get("team")),
+        channel,
+        "",
+        thread,
+        _field(event, "assistant_thread", "user_id"),
         datetime.now(UTC),
         False,
         "",

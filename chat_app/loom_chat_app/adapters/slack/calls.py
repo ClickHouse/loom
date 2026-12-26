@@ -41,6 +41,10 @@ METHODS: Final[Mapping[str, Method]] = MappingProxyType(
             "bot", frozenset({"chat:write"}), "POST_JSON", waits=False
         ),
         "apps.connections.open": Method("app", frozenset()),
+        # The suggested prompts of a new conversation in the agent view.
+        "assistant.threads.setSuggestedPrompts": Method(
+            "bot", frozenset({"assistant:write"}), "POST_JSON"
+        ),
         "auth.test": Method("bot", frozenset()),
         "chat.delete": Method("bot", frozenset({"chat:write"}), waits=False),
         "chat.postEphemeral": Method("bot", frozenset({"chat:write"}), "POST_JSON"),
@@ -56,6 +60,8 @@ METHODS: Final[Mapping[str, Method]] = MappingProxyType(
         "reactions.remove": Method("bot", frozenset({"reactions:write"}), waits=False),
         "users.info": Method("bot", _USERS_READ, "GET"),
         "users.list": Method("bot", _USERS_READ, "GET"),
+        # A person's Home tab.
+        "views.publish": Method("bot", frozenset(), "POST_JSON"),
     }
 )
 

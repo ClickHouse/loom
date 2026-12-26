@@ -378,8 +378,9 @@ proxy, and follows no redirect: a `3xx` answers `unavailable: upstream_error`. E
 path parameter is one percent-encoded segment, so `/` and `?` stay inside it; a value
 that is empty or holds a `.` or `..` segment once decoded is refused as
 `param_invalid`, since an upstream may decode `%2F` before it resolves a step up. A
-parameter goes in as the caller sent it: `0`, `false` and `""` are sent, and only an
-absent or null one is left out.
+request whose path and query pass 2,048 characters once percent-encoded is refused as
+`param_invalid` with no parameter named. A parameter goes in as the caller sent it: `0`,
+`false` and `""` are sent, and only an absent or null one is left out.
 
 The rows of a result are its elements when it is a list, else the one value: at most
 `max_rows` of them, one for `get`, each cell the value at its column's path kept when its
