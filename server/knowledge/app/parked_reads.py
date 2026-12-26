@@ -271,11 +271,7 @@ async def _own_chunks(
         query_vec=[],
         top_k=len(refs),
         words=query_words(input),
-        docset=(
-            dataclasses.replace(docset_of(input), facets=input._facets.filters)
-            if input._facets is not None
-            else None
-        ),
+        docset=docset_of(input, input._facets.filters if input._facets is not None else ()),
     )
     # A chunk at its parked version keeps its write time, which met `since_seconds` when
     # the search ran: counted back from now again, the window could leave out only hits

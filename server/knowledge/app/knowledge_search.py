@@ -101,7 +101,7 @@ from server.knowledge.domain import exact_keys, mark_notes, search_cursor
 from server.knowledge.domain import lifecycle as lifecycle_domain
 from server.knowledge.domain.chunking import embedding_text
 from server.knowledge.domain.date_range import date_range
-from server.knowledge.domain.docset import DocSetFilter
+from server.knowledge.domain.docset import DocSetFilter, FacetPredicate
 from server.knowledge.domain.document_review import ReviewRules
 from server.knowledge.domain.documents import check_search_limits
 from server.knowledge.domain.hit_folding import CopyKey, Document
@@ -911,8 +911,8 @@ class SearchRequest:
 
     def docset(self) -> DocSetFilter:
         """The document-set filter every leg of the search reads: the request's literal
-        filter (`docset_of`) and its facet conditions."""
-        return dataclasses.replace(docset_of(self.input), facets=self.facets.filters)
+        filter and its facet conditions (`docset_of`)."""
+        return docset_of(self.input, self.facets.filters)
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
@@ -1381,8 +1381,7 @@ async def compile_links(
     documents a later page serves again, `not_linked` reads theirs alone
     (`link_filters.compile_link_filters`)."""
     if scope is None:
-        # A later page serves what its first answer kept: a source gone since refuses none.
-        scope = await resolve_scope(input, refuse=among is None)
+        scope = await resolve_scope(input)
     input._links = await link_filters.compile_link_filters(
         input, scope.namespaces, scope.sources, among=among
     )
@@ -1756,11 +1755,12 @@ def _narrows(input: KnowledgeSearchInput, name: str) -> bool:
     return gaps_app.filtered(input, (name,))
 
 
-def docset_of(input: KnowledgeSearchInput) -> DocSetFilter:
-    """The document-set filter the request names, which every leg applies. The
+def docset_of(input: KnowledgeSearchInput, facets: tuple[FacetPredicate, ...] = ()) -> DocSetFilter:
+    """The document-set filter the request names, which every leg applies: its literal
+    filter and the facet conditions `facets` (`facet_reads.resolve`). The
     whole-identifier flag without a literal has no effect, so it is dropped."""
     whole = input.contains_whole and input.contains is not None
-    return DocSetFilter(contains=input.contains, contains_whole=whole)
+    return DocSetFilter(contains=input.contains, contains_whole=whole, facets=facets)
 
 
 def _missed(
