@@ -10279,6 +10279,7 @@ class AssistantAskInput(TypedDict, total=False):
     charts: NotRequired[bool]
     citation_retry: NotRequired[bool]
     require_quotes: NotRequired[bool]
+    clarify: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -10304,6 +10305,7 @@ class AssistantAskBody(TypedDict, total=False):
     charts: NotRequired[bool]
     citation_retry: NotRequired[bool]
     require_quotes: NotRequired[bool]
+    clarify: NotRequired[bool]
     include_per_item: NotRequired[Union[bool, Literal["own"], None]]
 
 
@@ -10323,6 +10325,7 @@ class AssistantAskOutput(TypedDict, total=False):
     history_used: NotRequired["AssistantHistoryUsed"]
     charts: NotRequired[list["AssistantChart"]]
     charts_dropped: NotRequired[list["ChartDropped"]]
+    clarification: NotRequired[Optional["Clarification"]]
     completion: NotRequired[Optional["AssistantCompletion"]]
     namespaces_read: NotRequired[Optional[list[str]]]
     namespaces_unread_count: NotRequired[Optional[int]]
@@ -10615,6 +10618,21 @@ class ChartDropped(TypedDict, total=False):
             "rows_cut",
         ]
     ]
+
+
+class Clarification(TypedDict, total=False):
+    "What an answer asks in place of answering a question with two or more readings."
+
+    question: Required[str]
+    choices: Required[list["ClarificationChoice"]]
+    recommended: Required[int]
+
+
+class ClarificationChoice(TypedDict, total=False):
+    "One reading of an ambiguous question, shown as one button."
+
+    label: Required[str]
+    value: Required[str]
 
 
 class AssistantCompletion(TypedDict, total=False):

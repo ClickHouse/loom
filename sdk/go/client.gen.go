@@ -539,6 +539,12 @@ type CitedChunk = wire.CitedChunk
 // CitedDocument is a model used by Loom operations.
 type CitedDocument = wire.CitedDocument
 
+// Clarification is a model used by Loom operations.
+type Clarification = wire.Clarification
+
+// ClarificationChoice is a model used by Loom operations.
+type ClarificationChoice = wire.ClarificationChoice
+
 // ClassStatus is a model used by Loom operations.
 type ClassStatus = wire.ClassStatus
 

@@ -3,7 +3,7 @@ from the body's `loom` object and `assistant.ask` from its own fields, a refused
 is the caller's 422 on both surfaces, a `loom` key the server does not read is named in
 `ignored_args`, and an answer ends with its completion, which says whether a reasoning
 effort was sent and whose prompt-cache figures the answer's own row of `cost.summary` by
-run holds.
+run holds. `clarify` is read, and an answer that asks nothing carries no clarification.
 
 The refusals come before any model call, so they run against any server. The answer
 runs only where `LOOM_TEST_ASSISTANT_OFFLINE=1` states that the server's assistant
@@ -126,8 +126,9 @@ async def test_an_answer_takes_its_options_and_ends_with_its_completion(
 ) -> None:
     _offline_only()
     question = [{"role": "user", "content": "What changed this week?"}]
-    # The offline route takes no reasoning effort: the option is read, and not sent.
-    options = {"answer_chars": 400, "effort": "high", "colour": "red"}
+    # The offline route takes no reasoning effort: the option is read, and not sent. It
+    # calls no tool, so the answer asks nothing in place of answering.
+    options = {"answer_chars": 400, "effort": "high", "clarify": True, "colour": "red"}
 
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=180.0) as client:
         asker = _Asker(client, mint_test_token)
@@ -142,6 +143,7 @@ async def test_an_answer_takes_its_options_and_ends_with_its_completion(
         assert whole.status_code == 200, whole.text
         answered = whole.json()
         assert answered["ignored_args"] == ["loom.colour"]
+        assert answered["clarification"] is None
         got = answered["completion"]
         assert (got["model"], got["request_id"]) == (OFFLINE_MODEL, "opts-whole")
         assert got["effort_applied"] is False
@@ -157,6 +159,7 @@ async def test_an_answer_takes_its_options_and_ends_with_its_completion(
         assert frames[-1] == "[DONE]", f"the stream did not end: {frames[-3:]}"
         sent: list[dict[str, Any]] = [json.loads(f) for f in frames[:-1]]
         assert [f.get("object") for f in sent[-2:]] == ["loom.citations", "loom.done"], sent[-2:]
+        assert sent[-2]["clarification"] is None
         done = sent[-1]
         assert done["ignored_args"] == ["loom.colour"]
         assert done["completion"]["run_id"] == done["id"]

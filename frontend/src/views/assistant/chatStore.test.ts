@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../lib/errors";
 import { humanizeError } from "../../lib/errorWords";
+import { useDock } from "../../lib/assistantDock";
 import {
   NO_READ_WORDS,
   ask,
+  choose,
   endAnnouncement,
   latestStep,
   nextStepWords,
@@ -71,6 +73,102 @@ describe("an answer's completion", () => {
   it("leaves none from a server that sends none, or one without its time", async () => {
     expect((await answered())?.completion).toBeUndefined();
     expect((await answered(done({ cost_usd: 0.01, cost_status: "reported" })))?.completion).toBeUndefined();
+  });
+});
+
+describe("a clarification", () => {
+  const CHOICES = {
+    question: "Which environment do you mean?",
+    choices: [
+      { label: "Production", value: "How many deploys failed in production last week?" },
+      { label: "Staging", value: "How many deploys failed in staging last week?" },
+    ],
+    recommended: 0,
+  };
+  const TEXT = "Which environment do you mean?\n\n1. Production (recommended)\n2. Staging";
+  let bodies: Array<{ messages: { role: string; content: string }[]; loom?: object }> = [];
+
+  beforeEach(() => {
+    resetChat(null);
+    bodies = [];
+    useDock.setState({ open: true, draft: "" });
+    localStorage.setItem("loom_token_v1", "session-token");
+    // The first answer asks which environment is meant; each one after answers.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)));
+        const asked = bodies.length === 1;
+        const body = [
+          { id: "msg-1", choices: [{ delta: { content: asked ? TEXT : "Two failed." } }] },
+          {
+            object: "loom.citations",
+            id: "msg-1",
+            choices: [],
+            citations: [],
+            support: asked ? "none" : "supported",
+            ...(asked ? { clarification: CHOICES } : {}),
+          },
+        ]
+          .map((e) => `data: ${JSON.stringify(e)}\n\n`)
+          .join("");
+        return new Response(`${body}data: [DONE]\n\n`, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }),
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    localStorage.clear();
+  });
+
+  const ended = () => vi.waitFor(() => expect(useChat.getState().answering).toBe(false));
+
+  it("lands on its turn, with the numbered text kept as the answer the history sends", async () => {
+    ask("How many deploys failed last week?", "team");
+    await ended();
+    const turn = useChat.getState().turns.at(-1);
+    expect(turn?.clarification).toEqual(CHOICES);
+    expect(turn?.answer).toBe(TEXT);
+    // Ended in the open panel as the newest turn: its recommended choice takes the focus.
+    expect(useChat.getState().choosing).toBe(turn?.id);
+  });
+
+  it("sends a typed question with clarify true and a choice with clarify false", async () => {
+    ask("How many deploys failed last week?", "team");
+    await ended();
+    const turnId = useChat.getState().turns[0].id;
+    choose(turnId, CHOICES.choices[1].value, "team");
+    await ended();
+    expect(bodies.map((b) => b.loom)).toEqual([{ clarify: true }, { clarify: false }]);
+    // The choice asks as a new turn, and the history holds the choices the answer offered.
+    const turns = useChat.getState().turns;
+    expect(turns.map((t) => t.question)).toEqual([
+      "How many deploys failed last week?",
+      "How many deploys failed in staging last week?",
+    ]);
+    expect(turns[1].chosen).toBe(true);
+    expect(bodies[1].messages.at(-2)).toEqual({ role: "assistant", content: TEXT, speaker: "assistant" });
+    // The older turn's choices are spent: choosing again asks nothing.
+    choose(turnId, CHOICES.choices[0].value, "team");
+    expect(useChat.getState().answering).toBe(false);
+    expect(bodies).toHaveLength(2);
+  });
+
+  it("moves no focus for a clarification that ended with the panel closed", async () => {
+    useDock.setState({ open: false });
+    ask("How many deploys failed last week?", "team");
+    await ended();
+    expect(useChat.getState().turns.at(-1)?.clarification).toEqual(CHOICES);
+    expect(useChat.getState().choosing).toBeNull();
+  });
+
+  it("asks a search question with clarify false: its card has no buttons", async () => {
+    ask("How many deploys failed last week?", "team", { context: null, item: null }, null, { clarify: false });
+    await ended();
+    expect(bodies[0].loom).toEqual({ clarify: false });
   });
 });
 

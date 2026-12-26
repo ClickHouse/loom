@@ -20,10 +20,12 @@ import {
 import { readIndex } from "./storedIndex";
 import {
   amountOf,
+  clarificationOf,
   coverageOf,
   scopeOf,
   type AnswerScope,
   type Citation,
+  type Clarification,
   type Completion,
   type Step,
   type Support,
@@ -43,6 +45,9 @@ export interface Turn {
   context?: AskContext;
   /** Asked with " Cite your sources." after the question ("Ask again with sources"). */
   withSources?: boolean;
+  /** A choice picked from the turn before's clarification: its answer, and its answer asked
+   *  again, may not ask which reading is meant. */
+  chosen?: true;
   answer: string;
   state: TurnState;
   error?: string;
@@ -68,6 +73,10 @@ export interface Turn {
   /** How the answer ran: its cost and time; absent until it ends, and from a server that
    *  sends none. */
   completion?: Completion;
+  /** What the answer asks in place of answering, a question with its choices; its `answer`
+   *  is then the question with the numbered choices, which the next question's history
+   *  sends. Absent for an answer. */
+  clarification?: Clarification;
   /** The card of a starter: Loom's own read, shown above the answer. */
   card?: TurnCard;
   /** Stored only on a turn still answering: its text was complete and its sources were
@@ -210,15 +219,17 @@ function keptCompletion(raw: unknown): Completion | undefined {
   return undefined;
 }
 
-/** A stored turn as it is, its completion only when it reads as one, and of its steps only
- *  those with a label: an older build stored steps with none. */
+/** A stored turn as it is, its completion and its clarification only when each reads as
+ *  one, and of its steps only those with a label: an older build stored steps with none. */
 function keptTurn(t: Turn): Turn {
-  const { completion, steps, ...rest } = t;
+  const { completion, steps, clarification, ...rest } = t;
   const kept = keptCompletion(completion);
+  const asked = clarificationOf(clarification);
   return {
     ...rest,
     ...(Array.isArray(steps) ? { steps: steps.filter((s) => isRecord(s) && typeof s.label === "string") } : {}),
     ...(kept ? { completion: kept } : {}),
+    ...(asked ? { clarification: asked } : {}),
   };
 }
 

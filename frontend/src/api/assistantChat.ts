@@ -210,12 +210,46 @@ export function completionOf(raw: unknown): Completion | null {
     : { costUsd: null, costStatus: "unknown", durationMs };
 }
 
+/** What an answer asks in place of answering a question with two or more readings
+ *  (`loom.citations.clarification`, server/assistant/app/clarify.py): one question, its
+ *  choices in order, each a button's `label` and the whole question it asks (`value`), and
+ *  the index of the recommended one. */
+export interface Clarification {
+  question: string;
+  choices: { label: string; value: string }[];
+  recommended: number;
+}
+
+/** The clarification an event carried, or a stored turn kept; null for none and for one
+ *  that is malformed: no question, a choice without a label and a value, or a recommended
+ *  index that names no choice. */
+export function clarificationOf(raw: unknown): Clarification | null {
+  if (!isRecord(raw) || typeof raw.question !== "string" || !Array.isArray(raw.choices)) return null;
+  const choices = raw.choices.flatMap((c) =>
+    isRecord(c) && typeof c.label === "string" && typeof c.value === "string"
+      ? [{ label: c.label, value: c.value }]
+      : [],
+  );
+  const { recommended } = raw;
+  if (
+    choices.length === 0 ||
+    choices.length !== raw.choices.length ||
+    typeof recommended !== "number" ||
+    !Number.isInteger(recommended) ||
+    recommended < 0 ||
+    recommended >= choices.length
+  )
+    return null;
+  return { question: raw.question, choices, recommended };
+}
+
 export interface ChatHandlers {
   /** Each piece of the answer's text, in order. */
   onText: (text: string) => void;
   /** The answer's citations, checked, its support, the op and setting names it wrote that
-   *  the server neither serves nor documents, what it read, what its searches covered, and
-   *  what its reads covered (null from a server that sends none), once its text is complete. */
+   *  the server neither serves nor documents, what it read, what its searches covered, what
+   *  its reads covered (null from a server that sends none), and what it asks in place of
+   *  answering (null for an answer), once its text is complete. */
   onCitations?: (
     citations: Citation[],
     support: Support,
@@ -223,6 +257,7 @@ export interface ChatHandlers {
     read: { steps: Step[]; cut: boolean; listed: boolean },
     scope: AnswerScope,
     coverage?: ReadCoverage | null,
+    clarification?: Clarification | null,
   ) => void;
   /** What the answer has read so far, while it streams: the whole list each time. */
   onSteps?: (read: { steps: Step[]; cut: boolean; listed: boolean }) => void;
@@ -301,6 +336,7 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
         chunk.not_checked,
       ),
       coverageOf(chunk.coverage),
+      clarificationOf(chunk.clarification),
     );
     return false;
   }
@@ -330,17 +366,20 @@ function readEvent(data: string, on: ChatHandlers, requestId: string): boolean {
 }
 
 /** Ask the assistant in `namespace`, with the whole conversation in `messages` (its last is
- *  the question). Resolves when the answer ends; an abort of `signal` closes the request
- *  and rejects with the abort. */
+ *  the question) and the answer's options in `loom`: `clarify`, whether it may ask which
+ *  reading of an ambiguous question is meant (a server before the option ignores it).
+ *  Resolves when the answer ends; an abort of `signal` closes the request and rejects with
+ *  the abort. */
 export async function streamAssistantChat(
   namespace: string,
   messages: ChatMessage[],
   on: ChatHandlers,
   signal: AbortSignal,
+  loom: { clarify: boolean } = { clarify: false },
 ): Promise<void> {
   const r = await postStreaming(
     CHAT_PATH,
-    { stream: true, messages },
+    { stream: true, messages, loom },
     { "X-Loom-Namespace": namespace, Accept: "text/event-stream" },
     signal,
   );

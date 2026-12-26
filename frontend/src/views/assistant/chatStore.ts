@@ -153,6 +153,10 @@ interface ChatState {
   /** The turn whose text is complete while this tab checks its sources (`loom.text_done`
    *  came, `loom.citations` not yet): never stored. */
   checkingSources: string | null;
+  /** The clarification turn whose recommended choice takes the focus: it ended in the open
+   *  panel as the newest turn. Cleared once the focus moved; never stored, so a turn read
+   *  back moves none. */
+  choosing: string | null;
 }
 
 /** Said about one Ask refused because another tab held the conversation's lock: it goes with
@@ -169,6 +173,7 @@ const blank = {
   notice: null,
   editing: null,
   refused: null,
+  choosing: null,
 };
 
 export const useChat = create<ChatState>(() => ({
@@ -408,6 +413,13 @@ export interface AskOptions {
   /** Asked from outside the panel (the search): a refusal gives the question back to the
    *  panel's field without changing its chip. */
   keepChip?: boolean;
+  /** The answer may ask which reading of an ambiguous question is meant, with choices the
+   *  panel shows as buttons; true by default. The search's card, which has no buttons, asks
+   *  with false. */
+  clarify?: boolean;
+  /** The question is a choice the person picked from a clarification: its answer, and its
+   *  answer asked again, never ask which reading is meant. */
+  chosen?: boolean;
 }
 
 /** Ask `question`, with what the panel's chip says about the page (`asked`): in the
@@ -525,6 +537,7 @@ async function answer(
         question,
         ...(context ? { context } : {}),
         ...(opts.withSources ? { withSources: true } : {}),
+        ...(opts.chosen ? { chosen: true } : {}),
         ...(card ? { card } : {}),
         answer: "",
         state: "answering",
@@ -573,6 +586,12 @@ async function answer(
       useDock.setState({ unread: true });
       announceAssistant("Ask AI's answer is ready");
     } else if (said) announceAssistant(said);
+    // A clarification that ended in the open panel as the newest turn: its recommended
+    // choice takes the focus, so Enter picks it.
+    const turns = useChat.getState().turns;
+    const newest = turns[turns.length - 1];
+    if (change.state === "done" && newest?.id === turnId && newest.clarification && useDock.getState().open)
+      useChat.setState({ choosing: turnId });
   };
   // What ended the answer: null when its stream ended.
   let failure: unknown = null;
@@ -586,7 +605,7 @@ async function answer(
           if (controller === mine) keptBack = null;
           update((t) => ({ answer: t.answer + text }));
         },
-        onCitations: (citations, landed, unknownNames, read, scope, coverage) => {
+        onCitations: (citations, landed, unknownNames, read, scope, coverage, clarification) => {
           support = landed;
           allFound = landed === "supported" && citations.every((c) => c.verified);
           labelled = supportLabel(landed, citations, unknownNames)?.text ?? "";
@@ -599,6 +618,7 @@ async function answer(
             unknownNames,
             scope,
             ...(coverage ? { coverage } : {}),
+            ...(clarification ? { clarification } : {}),
             ...(read.listed ? { steps: read.steps, stepsCut: read.cut } : {}),
           }));
         },
@@ -622,6 +642,7 @@ async function answer(
         onDone: (completion) => update(() => ({ completion })),
       },
       mine.signal,
+      { clarify: (opts.clarify ?? true) && !opts.chosen },
     );
   } catch (e: unknown) {
     failure = e;
@@ -795,7 +816,17 @@ export function retry(turnId: string, namespace: string, { withSources }: { with
     replace: t.id,
     withSources: withSources ?? t.withSources === true,
     fromField,
+    chosen: t.chosen === true,
   });
+}
+
+/** Ask the choice `value` the person picked from turn `turnId`'s clarification, as a new
+ *  turn with the page line that turn was asked with; its answer never asks again which
+ *  reading is meant. Only the newest turn's choices ask: an older one's are spent. */
+export function choose(turnId: string, value: string, namespace: string): void {
+  const t = lastAsked();
+  if (!t || t.id !== turnId || !t.clarification) return;
+  ask(value, namespace, { context: t.context ?? null, item: null }, null, { chosen: true, fromField: false });
 }
 
 /** Put the last question in an empty field to be edited; Ask then answers that turn again,

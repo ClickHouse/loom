@@ -9,7 +9,9 @@
  * may also read, `live: false` runs no live operation, and `charts: false` offers the
  * answer no chart. A citation that fails its check gets the answer one correction turn
  * unless `citationRetry: false`, and `requireQuotes: true` refuses an answer whose doc,
- * memory or live citation carries no verified quote.
+ * memory or live citation carries no verified quote. With `clarify: true` an answer to a
+ * question with two or more readings may ask which one is meant, in place of answering
+ * (`answer.clarification`).
  *
  *     for await (const event of loom.assistant.stream({ namespace, question })) {
  *       if (event.type === "text") process.stdout.write(event.text);
@@ -249,6 +251,16 @@ export interface ChartDropped {
   reason: string;
 }
 
+/** What an answer asks in place of answering a question with two or more readings: one
+ *  `question`, its `choices` in order, each a short `label` and the whole question it asks
+ *  (`value`, to send as the next question when the person picks it), and the index of the
+ *  recommended one. */
+export interface AssistantClarification {
+  question: string;
+  choices: { label: string; value: string }[];
+  recommended: number;
+}
+
 /** The whole answer; `runId` is the `run_id` of its ledger rows. */
 export interface AssistantAnswer {
   text: string;
@@ -308,6 +320,11 @@ export interface AssistantAnswer {
   feedbackRecorded?: boolean;
   /** The characters a label's note may hold then; absent with `feedbackRecorded`. */
   feedbackNoteChars?: number;
+  /** Under `clarify: true`, what the answer asks in place of answering a question with two
+   *  or more readings; its `text` is then the question with the numbered choices, its
+   *  `support` `none`. null for an answer, for one that is malformed, and from a server
+   *  that predates the option. */
+  clarification: AssistantClarification | null;
 }
 
 /** A label on an answer's run; `retracted` withdraws the caller's label. */
@@ -325,9 +342,7 @@ export interface AnswerFeedback {
 /** `textRetry`: the text yielded so far is void, and the answer writes it again; the
  *  answer's text holds only what follows. */
 export type AssistantEvent =
-  | { type: "text"; text: string }
-  | { type: "textRetry" }
-  | { type: "answer"; answer: AssistantAnswer };
+  { type: "text"; text: string } | { type: "textRetry" } | { type: "answer"; answer: AssistantAnswer };
 
 /** One earlier turn. `name` (at most 64 characters) and `speaker` (`asker`, `person` or `bot`
  *  for a user turn, `assistant` for an assistant one) are labels the model reads as data,
@@ -379,6 +394,10 @@ export interface AskInput {
    *  A server that did not apply it (such a citation without a quote) throws
    *  `NotAppliedError` once the answer ends. */
   requireQuotes?: boolean;
+  /** `true` lets an answer to a question with two or more readings ask which one is meant,
+   *  in place of answering (`answer.clarification`); off by default, so only `true` is sent.
+   *  A server that predates the option answers as usual. */
+  clarify?: boolean;
   signal?: AbortSignal;
   /** How long the request, and then each read, waits for data (`DEFAULT_READ_TIMEOUT_MS`). */
   readTimeoutMs?: number;
@@ -420,6 +439,7 @@ export function assistantChat(transport: Transport): AssistantChat {
       ...(input.charts === false ? { charts: false } : {}),
       ...(input.citationRetry === undefined ? {} : { citation_retry: input.citationRetry }),
       ...(input.requireQuotes ? { require_quotes: true } : {}),
+      ...(input.clarify ? { clarify: true } : {}),
     };
     const body = {
       stream: true,
@@ -494,6 +514,7 @@ export function assistantChat(transport: Transport): AssistantChat {
         live: null,
         charts: [],
         chartsDropped: [],
+        clarification: null,
       };
       // What the answer echoed of what it read, as the server sent it.
       const echo: Record<string, unknown> = {};
@@ -740,6 +761,29 @@ function chartOf(c: Record<string, unknown>): AssistantChart | null {
   return { title, mark, x, y, color: color ?? null, receipt, points, lowerBound: c.lower_bound === true, spec };
 }
 
+/** The clarification `loom.citations` carried; null for none and for one that is malformed:
+ *  no question, a choice without a label and a value, or a recommended index that names no
+ *  choice. */
+function clarificationOf(raw: unknown): AssistantClarification | null {
+  if (!isObject(raw) || typeof raw.question !== "string" || !Array.isArray(raw.choices)) return null;
+  const choices = raw.choices.flatMap((c) =>
+    isObject(c) && typeof c.label === "string" && typeof c.value === "string"
+      ? [{ label: c.label, value: c.value }]
+      : [],
+  );
+  const recommended = raw.recommended;
+  if (
+    choices.length === 0 ||
+    choices.length !== raw.choices.length ||
+    typeof recommended !== "number" ||
+    !Number.isInteger(recommended) ||
+    recommended < 0 ||
+    recommended >= choices.length
+  )
+    return null;
+  return { question: raw.question, choices, recommended };
+}
+
 /** A number the server sent, or null when it is none. */
 function numberOrNull(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
@@ -825,6 +869,7 @@ function fold(event: Record<string, unknown>, answer: AssistantAnswer, echo: Rec
       answer.feedbackRecorded = event.feedback_recorded;
       answer.feedbackNoteChars = count(event.feedback_note_chars);
     }
+    answer.clarification = clarificationOf(event.clarification);
     return "";
   }
   if (event.object === "loom.text_retry") {

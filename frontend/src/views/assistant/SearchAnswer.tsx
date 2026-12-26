@@ -39,7 +39,13 @@ export function askFromSearch(question: string, onTurn: (turnId: string) => void
   // leaves the field, so the panel does not ask it again.
   if (useDock.getState().draft === question) useDock.setState({ draft: "" });
   const context = pageContext(st.view, null, useDock.getState().pageOff);
-  ask(question, header, { context, item: null }, null, { fromField: false, keepChip: true, shown: onTurn });
+  // The card has no buttons for choices: its answer never asks which reading is meant.
+  ask(question, header, { context, item: null }, null, {
+    fromField: false,
+    keepChip: true,
+    shown: onTurn,
+    clarify: false,
+  });
   // Said as the panel's Ask about this says it (ask() clears the notice as it starts).
   if (line) {
     useChat.setState({ notice: line });

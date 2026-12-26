@@ -2891,7 +2891,15 @@ so next, "I stopped early; not checked: Searching memories." or, when no call wa
 before any sources, what it
 searched ("Searched: Wiki; all sources") and each part it did not search, with its state and
 any reason ("Not searched: conversations (cut off: ran out of time)"), by
-[one rule](../architecture/assistant.md#what-an-abstention-lists). When the answer's reads
+[one rule](../architecture/assistant.md#what-an-abstention-lists). A question asked in the
+panel may be answered with a question in its place, when it has two or more readings
+([asking which one](../architecture/assistant.md#asking-which-one)): the answer shows that
+question, then one button per reading, in a group named by the question, the recommended one
+reading "· Recommended" and taking the focus when the answer ends in the open panel (not
+when the conversation is opened again from History). The answer lists nothing it searched,
+since it is a question, not an abstention. A button sends its reading's whole question as
+the next turn, which is answered rather than asked about again; the earlier turn's buttons
+are then spent. A question asked from the search's answer card is always answered. When the answer's reads
 were not complete, a source behind or a count withheld, the server's sentence for it follows
 the sources. While it answers, its working line shows the label of its latest step
 ("Searching Issues, Wiki", "Reading Release checklist", then "Writing the answer" once its

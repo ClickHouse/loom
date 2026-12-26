@@ -663,6 +663,7 @@ async def _whole(chunks: AsyncIterator[bytes], held: _Held) -> JSONResponse:
             "history_used": answer.history_used.model_dump(),
             "charts": [c.model_dump() for c in answer.charts],
             "charts_dropped": [d.model_dump() for d in answer.charts_dropped],
+            "clarification": answer.clarification.model_dump() if answer.clarification else None,
             **runtime.feedback_echo(answer),
             "usage": {
                 "prompt_tokens": answer.prompt_tokens,

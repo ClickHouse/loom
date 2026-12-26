@@ -523,7 +523,14 @@ answer's `charts` are the charts it declared over the rows of its own queries, e
 and `spec`, a Vega-Lite v5 spec whose inline values are the rows it plots), and
 `charts_dropped` those it left out, each a `ChartDropped` with `title` and `reason`
 ([charts](../architecture/assistant.md#charts); `()` from an older server);
-`charts=False`, sent in the `loom` object, offers the answer no chart. A
+`charts=False`, sent in the `loom` object, offers the answer no chart. With
+`clarify=True`, sent in the `loom` object, an answer to a question with two or more
+readings may ask which one is meant in place of answering: its `clarification` is an
+`AssistantClarification` (`question`, `choices`, each an `AssistantChoice` with `label` and
+`value`, and `recommended`, the index of one), its `text` the question with the numbered
+choices and its outcome `needs_choice`
+([asking which one](../architecture/assistant.md#asking-which-one)); None for an answer,
+one that is malformed, and from an older server, which answers as usual. A
 verified `live` citation names the call it verified against: `operation` (also its
 `ref`), `operation_title`, `parameter_digest`, `fetched_at`, `row_count`, the live
 `source` and `complete` ([live operations](../architecture/assistant.md#live-operations)).

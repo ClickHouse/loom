@@ -7,7 +7,9 @@ read beside its own, `audience` the reader it is written for: the answer reads o
 what that reader may also read, `live=False` runs no live operation, and `charts=False`
 offers the answer no chart. A citation that fails its check gets the answer one correction
 turn unless `citation_retry=False`, and `require_quotes=True` refuses an answer whose doc,
-memory or live citation carries no verified quote.
+memory or live citation carries no verified quote. With `clarify=True` an answer to a
+question with two or more readings may ask which one is meant, in place of answering
+(`AssistantAnswer.clarification`).
 
     async for event in agent.assistant.stream("When are deploys frozen?"):
         if isinstance(event, AssistantText):
@@ -227,6 +229,25 @@ class ChartDropped:
 
 
 @dataclass(frozen=True)
+class AssistantChoice:
+    """One reading of an ambiguous question: its short `label` and the whole question it
+    asks (`value`), to send as the next question when the person picks it."""
+
+    label: str
+    value: str
+
+
+@dataclass(frozen=True)
+class AssistantClarification:
+    """What an answer asks in place of answering: one `question`, its `choices` in order
+    and the index of the recommended one (`recommended`)."""
+
+    question: str
+    choices: tuple[AssistantChoice, ...]
+    recommended: int
+
+
+@dataclass(frozen=True)
 class AssistantText:
     """The next piece of the answer's text."""
 
@@ -295,7 +316,13 @@ class AssistantAnswer:
 
     `feedback_recorded`: whether its run takes a label (`AssistantClient.feedback`); None
     from a server that does not say, which predates answer feedback. `feedback_note_chars`:
-    the characters a label's note may hold then, 0 when the run takes none."""
+    the characters a label's note may hold then, 0 when the run takes none.
+
+    `clarification`: under `clarify=True`, what the answer asks in place of answering a
+    question with two or more readings (`AssistantClarification`); its `text` is then the
+    question with the numbered choices, its `support` `none` and its outcome
+    `needs_choice`. None for an answer, for one that is malformed, and from a server that
+    predates the option."""
 
     text: str
     run_id: str
@@ -322,6 +349,7 @@ class AssistantAnswer:
     charts_dropped: tuple[ChartDropped, ...] = ()
     feedback_recorded: bool | None = None
     feedback_note_chars: int = 0
+    clarification: AssistantClarification | None = None
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -355,6 +383,7 @@ class _Reading:
     # Whether its run takes a label, None when the server did not say, and the note bound.
     feedback_recorded: bool | None = None
     feedback_note_chars: int = 0
+    clarification: AssistantClarification | None = None
 
     def answer(self) -> AssistantAnswer:
         read, unread = self.echo.get("namespaces_read"), self.echo.get("namespaces_unread_count")
@@ -384,6 +413,7 @@ class _Reading:
             self.charts_dropped,
             self.feedback_recorded,
             self.feedback_note_chars,
+            self.clarification,
         )
 
 
@@ -557,6 +587,31 @@ def _charts_dropped(raw: Any) -> tuple[ChartDropped, ...]:
     )
 
 
+def _clarification(raw: Any) -> AssistantClarification | None:
+    """The clarification `loom.citations` carried; None for none and for one that is
+    malformed: no question, a choice without a label and a value, or a recommended index
+    that names no choice."""
+    if not isinstance(raw, dict) or not isinstance(question := raw.get("question"), str):
+        return None
+    listed, recommended = raw.get("choices"), raw.get("recommended")
+    if not isinstance(listed, list) or not listed:
+        return None
+    if not all(
+        isinstance(c, dict) and isinstance(c.get("label"), str) and isinstance(c.get("value"), str)
+        for c in listed
+    ):
+        return None
+    if (
+        not isinstance(recommended, int)
+        or isinstance(recommended, bool)
+        or not 0 <= recommended < len(listed)
+    ):
+        return None
+    return AssistantClarification(
+        question, tuple(AssistantChoice(c["label"], c["value"]) for c in listed), recommended
+    )
+
+
 def _messages(question: str, history: Sequence[Mapping[str, str]] | None) -> list[dict[str, str]]:
     return [*(dict(m) for m in history or []), {"role": "user", "content": question}]
 
@@ -572,9 +627,11 @@ def _options(
     charts: bool | None,
     citation_retry: bool | None,
     require_quotes: bool,
+    clarify: bool,
 ) -> dict[str, Any]:
     """The answer's options the request sets, and the audience it is read for, for its
-    `loom` object. Charts are on by default, so only `charts=False` is sent."""
+    `loom` object. Charts are on by default, so only `charts=False` is sent, and asking
+    which reading is meant is off, so only `clarify=True` is."""
     named = {
         "answer_chars": answer_chars,
         "turn_key": turn_key,
@@ -586,6 +643,7 @@ def _options(
         "charts": False if charts is False else None,
         "citation_retry": citation_retry,
         "require_quotes": True if require_quotes else None,
+        "clarify": True if clarify else None,
     }
     return {k: v for k, v in named.items() if v is not None}
 
@@ -629,6 +687,7 @@ class AssistantClient:
         charts: bool | None = None,
         citation_retry: bool | None = None,
         require_quotes: bool = False,
+        clarify: bool = False,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
         request_id: str | None = None,
         on_behalf_of: str | None = None,
@@ -659,9 +718,12 @@ class AssistantClient:
         the answer no chart (`AssistantAnswer.charts`). A citation or name that fails its
         check gets the answer one correction turn, which voids the text written so far
         (`AssistantTextRetry`); `citation_retry=False` turns it off. `require_quotes=True`
-        refuses an answer whose doc, memory or live citation carries no verified quote. A
-        refusal before the answer starts raises its typed error; a failure once it has
-        started (The native assistant failing, the answer limit) raises the same way,
+        refuses an answer whose doc, memory or live citation carries no verified quote.
+        `clarify=True` lets an answer to a question with two or more readings ask which
+        one is meant, in place of answering (`AssistantAnswer.clarification`); a server
+        that predates the option answers as usual. A refusal before the answer starts
+        raises its typed error; a failure once it has started (The native assistant
+        failing, the answer limit) raises the same way,
         after the text written so far. A server that did not apply `namespaces`,
         `audience`, `live` or `require_quotes` (a doc, memory or live citation without a
         quote) raises `NotAppliedError` once the answer ends, in place of the answer.
@@ -690,6 +752,7 @@ class AssistantClient:
             charts,
             citation_retry,
             require_quotes,
+            clarify,
         )
         if options:
             body["loom"] = options
@@ -758,6 +821,7 @@ class AssistantClient:
         charts: bool | None = None,
         citation_retry: bool | None = None,
         require_quotes: bool = False,
+        clarify: bool = False,
         read_timeout_s: float = DEFAULT_READ_TIMEOUT_S,
         request_id: str | None = None,
         on_behalf_of: str | None = None,
@@ -778,6 +842,7 @@ class AssistantClient:
             charts=charts,
             citation_retry=citation_retry,
             require_quotes=require_quotes,
+            clarify=clarify,
             read_timeout_s=read_timeout_s,
             request_id=request_id,
             on_behalf_of=on_behalf_of,
@@ -823,6 +888,7 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         recorded = event.get("feedback_recorded")
         reading.feedback_recorded = recorded if isinstance(recorded, bool) else None
         reading.feedback_note_chars = _int(event.get("feedback_note_chars"))
+        reading.clarification = _clarification(event.get("clarification"))
         return ""
     if kind == "loom.chart":
         # One chart per event, in the order the answer declared them.
@@ -888,7 +954,9 @@ def _int(value: Any) -> int:
 __all__ = [
     "AssistantAnswer",
     "AssistantChart",
+    "AssistantChoice",
     "AssistantCitation",
+    "AssistantClarification",
     "AssistantClient",
     "AssistantCompletion",
     "AssistantHistoryUsed",

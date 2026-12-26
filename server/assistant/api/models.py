@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Final, Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from server.assistant.domain.citation_fields import CITATION_TAGS_MAX, SNIPPET_CHARS, DateKind
 from server.assistant.domain.citations import QUOTE_PARSE_CHARS
@@ -171,6 +171,13 @@ class AskOptions(BaseModel):
         description=(
             "Refuse the answer when a doc, memory or live citation carries no verified "
             "quote; false by default."
+        ),
+    )
+    clarify: bool = Field(
+        default=False,
+        description=(
+            "Let the answer ask the person to choose between up to three readings of an "
+            "ambiguous question instead of answering."
         ),
     )
 
@@ -553,6 +560,55 @@ class ChartDropped(BaseModel):
     )
 
 
+# not settings: the wire bounds of a clarification's question, of a choice's label (the
+# button's text) and value (the question the choice asks), and of its choices
+CLARIFY_QUESTION_MAX: Final = 300
+CHOICE_LABEL_MAX: Final = 60
+CHOICE_VALUE_MAX: Final = 300
+CHOICES_MAX: Final = 3
+
+
+class ClarificationChoice(BaseModel):
+    """One reading of an ambiguous question, shown as one button."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: Annotated[str, CONTENT] = Field(
+        min_length=1, max_length=CHOICE_LABEL_MAX, description="The choice's short label."
+    )
+    value: Annotated[str, CONTENT] = Field(
+        min_length=1,
+        max_length=CHOICE_VALUE_MAX,
+        description="The whole question this choice asks, sent as the next question.",
+    )
+
+
+class Clarification(BaseModel):
+    """What an answer asks in place of answering a question with two or more readings."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    question: Annotated[str, CONTENT] = Field(
+        min_length=1, max_length=CLARIFY_QUESTION_MAX, description="The question to the person."
+    )
+    choices: list[ClarificationChoice] = Field(
+        min_length=2, max_length=CHOICES_MAX, description="Two or three readings, in order."
+    )
+    recommended: int = Field(
+        ge=0, le=CHOICES_MAX - 1, description="The index of the recommended choice."
+    )
+
+    @model_validator(mode="after")
+    def _shape(self) -> Self:
+        if self.recommended >= len(self.choices):
+            raise ValueError("recommended must be the index of a choice")
+        if len({c.label.casefold() for c in self.choices}) < len(self.choices):
+            raise ValueError("each choice needs a label of its own")
+        if len({c.value for c in self.choices}) < len(self.choices):
+            raise ValueError("each choice needs a question of its own")
+        return self
+
+
 class AssistantAskOutput(AudienceEcho):
     mirrored: bool = Field(
         default=False,
@@ -617,6 +673,13 @@ class AssistantAskOutput(AudienceEcho):
     charts_dropped: list[ChartDropped] = Field(
         default_factory=list,
         description="The charts it declared and left out, each once, with why.",
+    )
+    clarification: Clarification | None = Field(
+        default=None,
+        description=(
+            "What the answer asks in place of answering, under the clarify option: a "
+            "question, its choices and the recommended one; null for an answer."
+        ),
     )
     completion: AssistantCompletion | None = Field(
         default=None,

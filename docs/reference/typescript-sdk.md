@@ -320,7 +320,7 @@ const status = await loom.knowledge.ingestFile({
 
 `loom.assistant.stream({ namespace, question, history, answerChars, turnKey,
 historyBudgetChars, effort, namespaces, audience, live, citationRetry, requireQuotes,
-signal, readTimeoutMs })` asks the Loom assistant through
+clarify, signal, readTimeoutMs })` asks the Loom assistant through
 `POST /v1/assistant/chat/completions` as the client's token and yields
 `{ type: "text", text }` for each piece of the answer, then
 one `{ type: "answer", answer }` with its `runId`, usage and the citations the server
@@ -380,7 +380,13 @@ it declared over the rows of its own queries (`AssistantChart`: `title`, `mark`,
 values are the rows it plots), read from its `loom.chart` events, and `chartsDropped`
 those it left out (`ChartDropped`: `title` and `reason`;
 [charts](../architecture/assistant.md#charts); `[]` from an older server);
-`charts: false`, sent in the `loom` object, offers the answer no chart. A
+`charts: false`, sent in the `loom` object, offers the answer no chart. With
+`clarify: true`, sent in the `loom` object, an answer to a question with two or more
+readings may ask which one is meant in place of answering: its `clarification`
+(`AssistantClarification`: `question`, `choices`, each a `label` and a `value`, and
+`recommended`, the index of one) holds them, its `text` the question with the numbered
+choices ([asking which one](../architecture/assistant.md#asking-which-one)); `null` for an
+answer, one that is malformed, and from an older server, which answers as usual. A
 `{ type: "textRetry" }` event says the text yielded so far is void: a citation or name
 failed its check and the answer writes its text again in its one correction turn
 ([the correction turn](../architecture/assistant.md#the-correction-turn)), and the

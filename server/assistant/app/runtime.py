@@ -38,6 +38,7 @@ from server.assistant.api.models import (
     AssistantMessage,
     AssistantNotChecked,
     ChartDropped,
+    Clarification,
 )
 from server.assistant.app import (
     agent,
@@ -60,7 +61,7 @@ from server.assistant.domain.answer_set import (
 from server.assistant.domain.limits import MAX_HISTORY, MAX_MESSAGE_CHARS
 from server.assistant.domain.searched import coverage_union, searched
 from server.assistant.domain.steps import host_step, step_of
-from server.assistant.domain.support import UNCHECKED
+from server.assistant.domain.support import NONE, UNCHECKED
 from server.auth import fail_closed, reach, sharing
 from server.auth.answer_tokens import ANSWER_JTI_PREFIX, is_answer_token
 from server.auth.authz import CachedGate, check_authorized
@@ -245,6 +246,8 @@ class Answer:
     # once its checks pass.
     charts: list[AssistantChart] = field(default_factory=list)
     charts_dropped: list[ChartDropped] = field(default_factory=list)
+    # What it asks in place of answering, under the `clarify` option; None for an answer.
+    clarification: Clarification | None = None
     # Whether its record was stored, so its run takes a label, and the note bound then
     # (`_record`); False and 0 until then and for an answer left unrecorded.
     feedback_recorded: bool = False
@@ -1098,7 +1101,12 @@ async def _checked(ticket: Ticket, answer: Answer, *, require_quotes: bool) -> d
     verified; a name the build neither serves nor documents, and that no receipt's result
     holds verbatim, is listed and makes it unsupported. Neither withholds its text, except
     under `require_quotes`: a doc, memory or live citation still unverified then refuses
-    the answer, as does an answer whose checks never ran."""
+    the answer, as does an answer whose checks never ran.
+
+    A clarification (`agent.State.clarification`) is a question, not a claim: its support
+    is `none`, and it carries no citation and no chart, a chart left out included. It
+    gets no correction turn, so a citation or name in it that fails its check refuses
+    the answer."""
     checked = answer.state.checked if answer.state else None
     if checked is None:
         raise AssistantUpstreamError(
@@ -1108,15 +1116,28 @@ async def _checked(ticket: Ticket, answer: Answer, *, require_quotes: bool) -> d
         raise AssistantUpstreamError(
             "the answer holds a citation without a verified quote", reason="unverified_citation"
         )
-    answer.citations, answer.unknown_names = checked.citations, checked.unknown_names
-    await citation_rows.fill(ticket.org, ticket.members, answer.citations)
-    answer.support = evidence.support(
-        "".join(answer.text), checked.receipts, answer.citations, unknown_names=answer.unknown_names
-    )
+    answer.clarification = answer.state.clarification if answer.state else None
+    if answer.clarification is not None and not checked.ok:
+        raise AssistantUpstreamError(
+            "the clarification holds a citation or name that failed its check",
+            reason="unverified_citation" if checked.failures else "unknown_name",
+        )
+    if answer.clarification is None:
+        answer.citations, answer.unknown_names = checked.citations, checked.unknown_names
+        await citation_rows.fill(ticket.org, ticket.members, answer.citations)
+        answer.support = evidence.support(
+            "".join(answer.text),
+            checked.receipts,
+            answer.citations,
+            unknown_names=answer.unknown_names,
+        )
+    else:
+        answer.citations, answer.unknown_names, answer.support = [], [], NONE
     if answer.state is not None:
         answer.wrapped_up = answer.state.wrapped
         answer.not_checked = _not_checked(answer.state)
-        if (charting := answer.state.charting) is not None:
+        charting = answer.state.charting
+        if charting is not None and answer.clarification is None:
             answer.charts, answer.charts_dropped = list(charting.charts), charting.dropped()
             for dropped in answer.charts_dropped:
                 metrics.record_assistant_chart_dropped(dropped.reason)
@@ -1130,6 +1151,7 @@ async def _checked(ticket: Ticket, answer: Answer, *, require_quotes: bool) -> d
         "not_checked": [n.model_dump() for n in answer.not_checked],
         "history_used": answer.history_used.model_dump(),
         "charts_dropped": [d.model_dump() for d in answer.charts_dropped],
+        "clarification": answer.clarification.model_dump() if answer.clarification else None,
         **read_echo(answer),
         "steps": _steps(answer),
     }

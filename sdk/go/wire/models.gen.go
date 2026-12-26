@@ -585,6 +585,7 @@ type AssistantAskInput struct {
 	Charts             *bool               `json:"charts,omitempty"`
 	CitationRetry      *bool               `json:"citation_retry,omitempty"`
 	RequireQuotes      *bool               `json:"require_quotes,omitempty"`
+	Clarify            *bool               `json:"clarify,omitempty"`
 	IncludePerItem     json.RawMessage     `json:"include_per_item,omitempty"`
 }
 
@@ -608,6 +609,7 @@ type AssistantAskOutput struct {
 	HistoryUsed           *AssistantHistoryUsed         `json:"history_used,omitempty"`
 	Charts                *[]AssistantChart             `json:"charts,omitempty"`
 	ChartsDropped         *[]ChartDropped               `json:"charts_dropped,omitempty"`
+	Clarification         Optional[Clarification]       `json:"clarification,omitempty"`
 	Completion            Optional[AssistantCompletion] `json:"completion,omitempty"`
 	NamespacesRead        Optional[[]string]            `json:"namespaces_read,omitempty"`
 	NamespacesUnreadCount Optional[int64]               `json:"namespaces_unread_count,omitempty"`
@@ -1979,6 +1981,19 @@ type CitedDocument struct {
 	Verdict   string  `json:"verdict"`
 	Reason    *string `json:"reason,omitempty"`
 	Missed    *int64  `json:"missed,omitempty"`
+}
+
+// Clarification is a model used by Loom operations.
+type Clarification struct {
+	Question    string                `json:"question"`
+	Choices     []ClarificationChoice `json:"choices"`
+	Recommended int64                 `json:"recommended"`
+}
+
+// ClarificationChoice is a model used by Loom operations.
+type ClarificationChoice struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
 }
 
 // ClassStatus is a model used by Loom operations.

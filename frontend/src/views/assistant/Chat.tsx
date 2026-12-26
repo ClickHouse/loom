@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { Suspense, lazy, useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { CopyButton } from "../../components/CopyButton";
@@ -18,6 +18,7 @@ import {
   CITE_SOURCES,
   ask,
   cancelEdit,
+  choose,
   draftEdited,
   editLast,
   lastAskedOf,
@@ -29,6 +30,7 @@ import {
   useChat,
   type Turn,
 } from "./chatStore";
+import { ChoiceButtons } from "./ChoiceButtons";
 import { Sources } from "./Sources";
 import { MAX_MESSAGE_CHARS, contextLength, pageContext, withContext } from "./pageContext";
 
@@ -199,6 +201,7 @@ export function AssistantChat({
   const trimmed = useChat((s) => s.trimmed);
   const answering = useChat((s) => s.answering);
   const checkingSources = useChat((s) => s.checkingSources);
+  const choosing = useChat((s) => s.choosing);
   const editing = useChat((s) => s.editing);
   // Kept only for an owner, in a browser that lets it save.
   const saved = useChat((s) => !!s.owner && !s.storageOff);
@@ -233,6 +236,7 @@ export function AssistantChat({
   const edit = () => {
     if (editLast()) field.current?.focus();
   };
+  const choiceFocused = useCallback(() => useChat.setState({ choosing: null }), []);
 
   // The shell asks for the field's focus on an open the person started.
   useEffect(() => {
@@ -308,6 +312,10 @@ export function AssistantChat({
                 const numbers = citationNumbers(t.answer);
                 const rows = new Set(listed ? (t.citations ?? []).map((c) => citationKey(c.text)) : []);
                 const rowPrefix = `assistant-${t.id}-source`;
+                // A clarification shows its question as the answer and its choices as buttons,
+                // never the numbered list the answer's text holds for the history.
+                const asked = t.clarification;
+                const questionId = `assistant-${t.id}-clarification`;
                 return (
                   <li key={t.id} className="space-y-2">
                     <div className="rounded-lg bg-surface-2 p-3">
@@ -333,7 +341,23 @@ export function AssistantChat({
                     {t.state !== "card" && (
                       <div className="px-3" aria-busy={t.state === "answering" || undefined}>
                         <p className="section-label">Ask AI</p>
-                        {t.answer && <AnswerText text={t.answer} cite={numberedCitations(numbers, rows, rowPrefix)} />}
+                        {asked ? (
+                          <>
+                            <p id={questionId} className="text-sm text-text whitespace-pre-wrap break-words">
+                              {asked.question}
+                            </p>
+                            <ChoiceButtons
+                              clarification={asked}
+                              labelledBy={questionId}
+                              disabled={!again || !!blocked}
+                              focus={choosing === t.id}
+                              focused={choiceFocused}
+                              onChoose={(value) => choose(t.id, value, namespace)}
+                            />
+                          </>
+                        ) : (
+                          t.answer && <AnswerText text={t.answer} cite={numberedCitations(numbers, rows, rowPrefix)} />
+                        )}
                         {/* The working line: the latest step while the answer reads, never blank. */}
                         {t.state === "answering" && (!t.answer || latestStep(t)) && (
                           <p className={t.answer ? "text-xs text-text-muted" : "text-sm text-text-muted"}>
@@ -358,6 +382,7 @@ export function AssistantChat({
                             numbers={numbers}
                             idPrefix={rowPrefix}
                             namespace={namespace}
+                            clarifying={!!asked}
                           />
                         )}
                         {t.state === "stopped" && <p className="text-xs text-text-muted mt-1">Stopped.</p>}

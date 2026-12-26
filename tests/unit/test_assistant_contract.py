@@ -31,6 +31,7 @@ import pytest
 from loom.assistant import _read, _Reading
 from starlette.responses import JSONResponse, Response
 
+from server.assistant.api.models import AskOptions
 from server.assistant.app import routes, runtime, turn_keys
 from server.assistant.domain import outcomes
 from server.auth.jwt import AuthInfo
@@ -124,9 +125,17 @@ def _refused_tool(_name: str, _arguments: dict[str, Any]) -> Response:
 
 QUESTION = "When do deploys freeze?"
 FOUND = LegCoverage(leg="knowledge", state="searched", hits=1)
-OUTCOMES = ("ok", "ok_partial", "no_answer", "too_broad", "timeout", "error")
+OUTCOMES = ("ok", "ok_partial", "no_answer", "too_broad", "timeout", "error", "needs_choice")
 # The streams played offline: one per outcome, and a supported answer with a chart.
 STREAMS = (*OUTCOMES, "chart")
+CHOICES = {
+    "question": "Which deploys do you mean?",
+    "choices": [
+        {"label": "Production", "value": "When do production deploys freeze?"},
+        {"label": "Staging", "value": "When do staging deploys freeze?"},
+    ],
+    "recommended": 0,
+}
 FREEZES = "SELECT weekday, count() AS n FROM docs_freezes GROUP BY weekday ORDER BY weekday"
 FREEZES_RESULT = {
     "columns": [{"name": "weekday", "type": "String"}, {"name": "n", "type": "UInt64"}],
@@ -199,6 +208,12 @@ def _outcome(name: str) -> dict[str, Any]:
             "clock": ManualClock(t=1000.0),
         },
         "error": {"turns": ["ok"], "tools_answer": _refused_tool},
+        # A question with two readings: the answer asks which one, in place of answering.
+        "needs_choice": {
+            "turns": [Turn(calls=[("loom_clarify", CHOICES)])],
+            "tools_answer": _answering(FOUND),
+            "options": AskOptions(clarify=True),
+        },
         # A supported answer that counts with SQL, cites the statement and charts its rows.
         "chart": {
             "turns": [
