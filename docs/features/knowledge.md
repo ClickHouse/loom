@@ -321,10 +321,9 @@ operation.
   `loom_op`. A failed row of a batch upload, and a failed upload of anyone else, shows
   the job's `ingestion_id` with **Copy** ([retrying a failed job](#retrying-a-failed-job)).
 - `knowledge.catalog` ([reference](../reference/operations/knowledge.md#knowledgecatalog)):
-  `loom sources catalog`, with `--lint` for a card's findings; over MCP, through `loom_op`.
-  Not in the dashboard yet.
-  Each card shows a mirrored source's items as its copies' access lists allow
-  ([catalogue](#catalogue)).
+  in the dashboard, Library → Sources → Catalogue; `loom sources catalog`, with `--lint`
+  for a card's findings; over MCP, through `loom_op`. Each card shows a mirrored source's
+  items as its copies' access lists allow ([catalogue](#catalogue)).
 - `knowledge.composite.set` ([reference](../reference/operations/knowledge.md#knowledgecompositeset)):
   in the dashboard, Library → Sources → Catalogue → **Add from file**, for a namespace
   admin; `loom call knowledge.composite.set --data @composite.json`, with `dry_run=true`
@@ -917,7 +916,7 @@ selected resources are read.
 | ------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [`knowledge.source.list`](../reference/operations/knowledge.md#knowledgesourcelist)               | viewer | The namespace's sources, each with its items and last sync request.                                                                                           |
 | [`knowledge.source.parse_links`](../reference/operations/knowledge.md#knowledgesourceparse_links) | viewer | Read pasted links as items, each with the kind that reads it or why it is unreadable; no store request, nothing written.                                      |
-| [`knowledge.source.inspect`](../reference/operations/knowledge.md#knowledgesourceinspect)         | viewer | One source, its last sync request and the 200 documents the sync worker most recently wrote for it.                                                           |
+| [`knowledge.source.inspect`](../reference/operations/knowledge.md#knowledgesourceinspect)         | viewer | One source, its last sync request and the 200 documents the sync worker most recently wrote for it, less those a read leaves out for the caller.              |
 | [`knowledge.source.add`](../reference/operations/knowledge.md#knowledgesourceadd)                 | writer | Probe the credential or the caller's connection, then store the source; `dry_run` only probes.                                                                |
 | [`knowledge.source.update`](../reference/operations/knowledge.md#knowledgesourceupdate)           | writer | Probe the items it adds with the source's credential or its owner's connection, then store the source with its items added and removed and its new `include`. |
 | [`knowledge.source.check`](../reference/operations/knowledge.md#knowledgesourcecheck)             | writer | Probe a stored source with its own credential or its owner's connection now; writes only a source's release from a turned-off API, with its audit row.        |
@@ -3137,9 +3136,11 @@ release that adds them.
   the reader is shown it then, and counts one gone or no longer shown in
   `withheld.changed_since_page`. The caller's own reads of a card can lift it among the
   first cards it is shown ([catalogue cards](./unified-search.md#catalogue-cards)): a
-  `knowledge.get` of a card's address from its start, by a request that reads as its
-  token's subject alone, leaves a `catalog_card` read receipt under the card's type and
-  name, and a later page of the read leaves none.
+  `knowledge.get` of a card's address from its start leaves a `catalog_card` read receipt
+  under the card's type and name, and a later page of the read leaves none. A request
+  whose receipts would not tell it from another caller's, as the catalogue cards section
+  lists, leaves none either: a person's own token and a bot reading for a person by
+  delegation or acting for them leave one.
 - The lines and their vectors are refreshed at once, after any refresh of the namespace
   the governance worker is running, by `knowledge.source.add`, `knowledge.source.remove`
   and a `knowledge.source.update` of a field a line holds (`description`,
@@ -8368,6 +8369,17 @@ and one that does not run an entity's live call answers `fresh_unavailable`.
 `VALIDATION_FAILED` with `detail.reason` `entity_address`. A document an earlier release
 stored at such an address is still listed, searched, written and deleted, and
 `knowledge.get` reads its address as the entity's.
+
+A caller's write stores no document at a `code:closing/` address, where the code plane
+keeps a pull request's closing links
+([which changes close an issue](code-index/history-and-prs.md#which-changes-close-an-issue)):
+`knowledge.add`, `.upsert`, `.bulk_add`, `.ingest`, `.update_metadata`, `.move`,
+`.restore`, `.dataset_approve` and a draft's publish there answer 422
+`VALIDATION_FAILED` with `detail.reason` `closing_address`, whether or not a document is
+live. A source's sync, `instance.import` and Loom's own rewrites are not refused. A
+document an import or an earlier release stored at such an address is still listed and
+searched; `knowledge.delete` and `.bulk_delete` delete it, and `.dedup_resolve` retires
+it.
 
 ### Expanding hits with links
 

@@ -23,8 +23,8 @@ from pathlib import Path
 from typing import Any, Literal, get_args
 
 import loom
-from loom import cli
 
+from server.cli.login import runs_sdk_command
 from server.memory.domain.labels import Claims, writer_of
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import SYNTHETIC_TOOL_OPS, hidden_from_mcp
@@ -403,7 +403,8 @@ def test_every_command_row_parses() -> None:
         words = shlex.split(row.name)
         # A row is a command; the prose's spans give its flags.
         assert words[0] == "loom" and command(row.name) == row.name, row
-        assert row.where == ("SDK CLI" if words[1] in cli.COMMANDS else "server CLI"), row
+        # `loom` routes the words as `runs_sdk_command` decides, as console_faults does.
+        assert row.where == ("SDK CLI" if runs_sdk_command(words[1:]) else "server CLI"), row
     # test_without_dashboard_guide checks the commands and flags every guide prints, its
     # inline spans included; its console lines are parsed only on the pages that test lists.
     assert not console_faults(GUIDE)

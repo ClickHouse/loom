@@ -225,9 +225,10 @@ an owner's deletion shares with a namespace erasure and an org's deletion
 (`pg_mcp_worker_enrollment.delete_accounts`, mapped to `erasure.request`) is held to
 `source_worker.owner_delete`'s tables by the strict-guard cases in
 `tests/unit/test_connected_account_contracts.py`. The index reset of a provider rebuild
-(`provider_index.reset_derived_index`) empties each table of `INDEX_SPECS` in a loop the
-scan does not follow, so the scan reads only its catalogue index: a strict-guard case in
-`tests/unit/test_provider_rebuild_inventory.py` holds all three tables to
+(`provider_index.reset_derived_index`) empties each index table and its staging table
+(`vector_index_ddl.INDEX_TABLES`) in a loop the scan does not follow, so the scan reads
+only its catalogue index: a strict-guard case in
+`tests/unit/test_provider_rebuild_inventory.py` holds all five tables to
 `provider.index_reset`'s.
 
 The graph deletes of a decision purge (`decision_purge.delete_graph`, whose table arrives in

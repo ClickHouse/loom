@@ -217,6 +217,7 @@ knowledge_bulk_add = Operation(
     idempotent=True,
     required_role=Role.WRITER,
     stores_content=True,
+    contract=1,
     audit=False,
     criticality="batch",
 )
@@ -231,6 +232,10 @@ knowledge_get = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
+    # Contract 2, announced by its rows in `server/operations/deprecations.py`, makes
+    # `coverage` the shared coverage block once a release carries those rows; `extraction`
+    # keeps the extraction report.
+    contract=1,
     # The handler pages the text itself, with `cut.next` reading on. A cut the transport
     # still makes of it leaves out what describes the span the page held.
     reply_shape=ReplyShape(
@@ -400,7 +405,7 @@ knowledge_query = Operation(
     idempotent=True,
     required_role=Role.VIEWER,
     audit=False,
-    maturity="experimental",
+    contract=1,
     # The rows are cut, and each page holds the row ids of the rows it holds; a cut
     # continues by replay.
     reply_shape=ReplyShape(

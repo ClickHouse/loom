@@ -63,12 +63,15 @@ _Pairs = dict[tuple[str, str], tuple[str, str] | None]
 
 # Each count read takes the next ticket when it starts; a cached entry keeps its read's ticket.
 _count_tickets = itertools.count(1)
-# Keyed by (org, namespace, scope, with the backlog split, the caller's credential): (read
-# at, ticket, counts), kept the TTL from the read's start; the setting is live, so a reader
-# checks the age too. The proposals counted leave out the captures another writer's review
-# holds, unless the namespace is the caller's own (`capture_review.visible_to`).
+# Keyed by (org, namespace, scope, with the backlog split, the caller's credential, the
+# principal set it reads as): (read at, ticket, counts), kept the TTL from the read's start;
+# the setting is live, so a reader checks the age too. The proposals counted leave out the
+# captures another writer's review holds, unless the namespace is the caller's own
+# (`capture_review.visible_to`, decided for the credential). The label scope each count is
+# read under follows the request's audience and the roles its token wields on this host,
+# which the principal set holds (`context.principal_of`).
 _count_cache: TtlCache[
-    tuple[str, str, ReadFilters, bool, tuple[str, str]],
+    tuple[str, str, ReadFilters, bool, tuple[str, str], str],
     tuple[float, int, tuple[int, int, int, dict[str, dict[str, int]] | None]],
 ] = TtlCache(
     lambda: settings.memory_conflicts_count_ttl_s, name="memory.review_counts", maxsize=1024
@@ -112,11 +115,21 @@ async def _review_counts_cached(
     fresh: bool = False,
     backlog: bool = False,
 ) -> tuple[int, int, int, dict[str, dict[str, int]] | None]:
-    """Review counts per read scope and caller: conflicted rows, pending proposals and open
-    conflicts (`count_review`), with the row backlog split when `backlog` asks for it
-    (`conflicts.list count_only`); a decision's count reads no split. Whose captures the
-    caller sees is read on a miss only, so a cached count costs no read."""
-    key = (org, namespace, scope, backlog, capture_review.credential())
+    """Review counts per read scope, caller and audience: conflicted rows, pending
+    proposals and open conflicts (`count_review`), with the row backlog split when
+    `backlog` asks for it (`conflicts.list count_only`); a decision's count reads no
+    split. Whose captures the caller sees is read on a miss only, so a cached count costs
+    no read."""
+    from server.auth.context import current_auth, principal_of
+
+    key = (
+        org,
+        namespace,
+        scope,
+        backlog,
+        capture_review.credential(),
+        principal_of(current_auth()),
+    )
     hit = _count_cache.get(key)
     now = time.monotonic()
     if not fresh and hit is not None and now - hit[0] < settings.memory_conflicts_count_ttl_s:
@@ -152,15 +165,12 @@ async def conflict_backlog(
     with `ch`); None when the read fails, noted under `op`."""
     from server.memory.store import conflicts as conflicts_repo
 
+    reads = repo if repo is not None else conflicts_repo
     try:
-        if repo is not None:
-            split: dict[str, dict[str, int]] = await repo.count_conflict_backlog(
-                org, namespace, scope=scope, label=label
-            )
-            return split
-        return await conflicts_repo.count_conflict_backlog(
+        split: dict[str, dict[str, int]] = await reads.count_conflict_backlog(
             org, namespace, scope=scope, label=label, ch=ch
         )
+        return split
     except Exception as e:  # noqa: BLE001 — the counts beside the split still answer
         degradations.partial(op, "backlog_unread", e)
         log.warning("conflicts backlog read failed for %s/%s: %s", org, namespace, e)
@@ -170,8 +180,8 @@ async def conflict_backlog(
 async def conflicted_count(org: str, namespace: str) -> int | None:
     """The live conflicted rows in the caller's read scope: the count the session primer's
     conflicts line reads, from the count the Review queue's Conflicts tab reads (which shows
-    its open conflicts, `open_conflicts`), cached per read scope for
-    `memory_conflicts_count_ttl_s` in an entry of its own (theirs holds the backlog
+    its open conflicts, `open_conflicts`), cached per read scope, credential and principal
+    set for `memory_conflicts_count_ttl_s` in an entry of its own (theirs holds the backlog
     split too). None when it cannot be read, noted as `conflicted_unread`."""
     from server.memory.store import conflicts as conflicts_repo
 
@@ -258,9 +268,9 @@ async def handle_conflicts_list(
         return ConflictsListOutput(rows=[], keys=keys)
     if input.count_only:
         # Every open Conflicts tab and session primer asks for these numbers. One count per
-        # (org, namespace) per `memory_conflicts_count_ttl_s` serves them all, and the count
-        # reads no value column — reading the rows costs ~33 MB per read on a large namespace.
-        # The same read counts the pending proposals.
+        # namespace, caller and audience per `memory_conflicts_count_ttl_s` serves them all,
+        # and the count reads no value column — reading the rows costs ~33 MB per read on a
+        # large namespace. The same read counts the pending proposals.
         total, proposals, open_conflicts, backlog = await _review_counts_cached(
             conflicts_repo, input.org, input.namespace, scope, fresh=input.fresh, backlog=True
         )

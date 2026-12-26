@@ -719,17 +719,24 @@ async def literal_scan(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> 
     """The literal leg: the chunks holding one of `q.literals` as a whole identifier,
     nearest first, `q.top_k` of them. The scan (`_scan`), which ranks a complete copy's
     rows, under that predicate, which the text index prunes (`docset.literal_tokens`): no
-    vector index is read, nor its read recorded. A failure drops the leg, names it in
-    `degraded` and keeps the search. [] without terms, before any statement."""
+    vector index is read, nor its ranking recorded. Its matches can lead the answer, so
+    its statements' time names the tier with the vector leg's (`record_leg`). A failure
+    drops the leg, names it in `degraded` and keeps the search. [] without terms, before
+    any statement."""
+    # Imported here: the index read's module reads this one's query, hit and filters.
+    from server.knowledge.app import vector_index_read
+
     if not q.literals:
         return []
     set_query_tag("knowledge.search.literal")
     try:
-        with leg_work.search_leg("knowledge_literal"):
-            return await _scan(dataclasses.replace(q, literal_leg=True), ch or _default_client())
+        with leg_work.search_leg("knowledge_literal") as work:
+            hits = await _scan(dataclasses.replace(q, literal_leg=True), ch or _default_client())
     except Exception as e:  # noqa: BLE001 — an additive leg never fails the search
         literal_dropped(e)
         return []
+    vector_index_read.record_leg(work)
+    return hits
 
 
 def literal_dropped(reason: object = "") -> None:
@@ -1481,19 +1488,21 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
     two reads drops out and no other version stands in. No vector is read and no hit
     is scored: its distance is 1 and its score 0. A query with no word reads the chunks
     that hold the request's literal (`contains`), and a listing (`q.list_all`) every chunk
-    its filters keep; no hit without one of them."""
+    its filters keep; no hit without one of them. Its statements are a run of the lexical
+    leg, or of the literal leg under a literal predicate (`_leg`)."""
     ch = ch or _default_client()
-    order = await recent_order(q, ch=ch)
-    page, cut_at = order.rows, order.cut_at
-    keys = [source_candidates.chunk_key(r) for r in page]
+    with leg_work.search_leg(_leg(q, "knowledge_lexical")):
+        order = await recent_order(q, ch=ch)
+        page, cut_at = order.rows, order.cut_at
+        keys = [source_candidates.chunk_key(r) for r in page]
+        columns: dict[source_candidates.ChunkKey, dict[str, Any]] = {}
+        for start in range(0, len(keys), 64):
+            batch = keys[start : start + 64]
+            for read in await source_candidates.chunks(
+                q.org, q.embedding_model, batch, ch=ch, mirrored=False
+            ):
+                columns.setdefault(source_candidates.chunk_key(read), read)
     matched = recent_match(q)
-    columns: dict[source_candidates.ChunkKey, dict[str, Any]] = {}
-    for start in range(0, len(keys), 64):
-        batch = keys[start : start + 64]
-        for read in await source_candidates.chunks(
-            q.org, q.embedding_model, batch, ch=ch, mirrored=False
-        ):
-            columns.setdefault(source_candidates.chunk_key(read), read)
     hits = [
         ChunkHit(
             namespace=key[0],

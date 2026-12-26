@@ -1611,6 +1611,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("assistant.ask", false, false, &["namespace", "org"], &[]),
+    ("assistant.feedback.submit", true, false, &["org"], &[]),
     (
         "decision.record",
         true,
@@ -3081,7 +3082,11 @@ pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
 pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "assistant.ask",
-        &[("namespaces", "namespaces_read"), ("audience", "audience")],
+        &[
+            ("live", "live"),
+            ("namespaces", "namespaces_read"),
+            ("audience", "audience"),
+        ],
     ),
     (
         "audit.list",
@@ -3127,6 +3132,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
     (
         "collection.settings_set",
         &[
+            ("assistant_default_namespaces", ""),
             ("attribution_opt_out_add", ""),
             ("attribution_opt_out_remove", ""),
             ("declassify_review", ""),
@@ -3197,6 +3203,7 @@ pub(crate) const APPLIED_FIELDS: &[(&str, &[(&str, &str)])] = &[
         &[
             ("archived_down_rank_factor", ""),
             ("archived_on", ""),
+            ("assistant_default_namespaces", ""),
             ("attribution_opt_out_add", ""),
             ("attribution_opt_out_remove", ""),
             ("classification", "classification"),
@@ -4538,6 +4545,16 @@ pub(crate) const STORES_CONTENT: &[&str] = &[
     "working_memory.append",
     "working_memory.replace",
     "working_memory.set",
+];
+
+/// Each refusal reason with an error kind of its own, with the kind's name: the
+/// kind extends the kind of the reason's code.
+pub(crate) const REASON_CLASSES: &[(&str, &str)] = &[
+    ("delegation_required", "DelegationRequired"),
+    ("derivation_required", "LabelRefused"),
+    ("derivation_unknown", "LabelRefused"),
+    ("derived_from_mirror", "LabelRefused"),
+    ("label_too_wide", "LabelRefused"),
 ];
 
 /// The operations that declare `replays` false: the server keeps no answer of a
@@ -15251,6 +15268,8 @@ pub struct OpCapability {
     pub response_fields: Vec<String>,
     #[serde(default = "default_op_capability_toolsets")]
     pub toolsets: Vec<String>,
+    #[serde(default = "default_op_capability_contract")]
+    pub contract: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -15867,6 +15886,8 @@ pub enum AssistantCitationKind {
     Code,
     #[serde(rename = "sql")]
     Sql,
+    #[serde(rename = "live")]
+    Live,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -15990,6 +16011,16 @@ pub struct AssistantCitation {
     pub sql_digest: String,
     #[serde(default = "default_assistant_citation_doc_sets")]
     pub doc_sets: Vec<CitationDocSet>,
+    #[serde(default = "default_assistant_citation_operation")]
+    pub operation: String,
+    #[serde(default = "default_assistant_citation_operation_title")]
+    pub operation_title: String,
+    #[serde(default = "default_assistant_citation_parameter_digest")]
+    pub parameter_digest: String,
+    #[serde(default = "default_assistant_citation_fetched_at")]
+    pub fetched_at: Option<String>,
+    #[serde(default = "default_assistant_citation_row_count")]
+    pub row_count: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -16066,6 +16097,10 @@ pub struct AssistantCompletion {
     #[serde(default = "default_assistant_completion_effort_applied")]
     pub effort_applied: bool,
     pub outcome: AssistantCompletionOutcome,
+    #[serde(default = "default_assistant_completion_feedback_recorded")]
+    pub feedback_recorded: bool,
+    #[serde(default = "default_assistant_completion_feedback_note_chars")]
+    pub feedback_note_chars: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -16103,6 +16138,8 @@ pub struct AssistantAskOutput {
     pub namespaces_read: Option<Vec<String>>,
     #[serde(default = "default_assistant_ask_output_namespaces_unread_count")]
     pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_assistant_ask_output_live")]
+    pub live: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16244,6 +16281,12 @@ pub struct AssistantAskInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub live: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub include_per_item: Option<Option<IncludePerItem>>,
 }
 impl AssistantAskInput {
@@ -16259,6 +16302,7 @@ impl AssistantAskInput {
             history_budget_chars: None,
             effort: None,
             namespaces: None,
+            live: None,
             include_per_item: None,
         }
     }
@@ -16318,6 +16362,14 @@ impl AssistantAskInput {
         self.namespaces = Some(None);
         self
     }
+    pub fn live(mut self, live: bool) -> Self {
+        self.live = Some(Some(live));
+        self
+    }
+    pub fn live_null(mut self) -> Self {
+        self.live = Some(None);
+        self
+    }
     pub fn include_per_item(mut self, include_per_item: IncludePerItem) -> Self {
         self.include_per_item = Some(Some(include_per_item));
         self
@@ -16332,6 +16384,100 @@ impl AssistantAskInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<AssistantAskOutput>, crate::CallFailure> {
         client.call("assistant.ask", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantFeedbackSubmitOutputLabel {
+    #[serde(rename = "correct")]
+    Correct,
+    #[serde(rename = "partly_correct")]
+    PartlyCorrect,
+    #[serde(rename = "wrong")]
+    Wrong,
+    #[serde(rename = "unsure")]
+    Unsure,
+    #[serde(rename = "retracted")]
+    Retracted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantFeedbackSubmitOutputLabelerKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "automation")]
+    Automation,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantFeedbackSubmitOutput {
+    pub run_id: String,
+    pub label: AssistantFeedbackSubmitOutputLabel,
+    pub labeler_kind: AssistantFeedbackSubmitOutputLabelerKind,
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantFeedbackSubmitInputLabel {
+    #[serde(rename = "correct")]
+    Correct,
+    #[serde(rename = "partly_correct")]
+    PartlyCorrect,
+    #[serde(rename = "wrong")]
+    Wrong,
+    #[serde(rename = "unsure")]
+    Unsure,
+    #[serde(rename = "retracted")]
+    Retracted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantFeedbackSubmitInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub run_id: String,
+    pub label: AssistantFeedbackSubmitInputLabel,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub note: Option<String>,
+}
+impl AssistantFeedbackSubmitInput {
+    pub fn new(run_id: impl Into<String>, label: AssistantFeedbackSubmitInputLabel) -> Self {
+        Self {
+            org: None,
+            run_id: run_id.into(),
+            label,
+            note: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AssistantFeedbackSubmitOutput>, crate::CallFailure> {
+        client
+            .call("assistant.feedback.submit", &self, options)
+            .await
     }
 }
 
@@ -33941,6 +34087,8 @@ pub enum CodeSearchInputBodies {
     Auto,
     #[serde(rename = "none")]
     None,
+    #[serde(rename = "preview")]
+    Preview,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38092,6 +38240,8 @@ pub struct CollectionEntry {
     pub preferred_namespaces: Vec<String>,
     #[serde(default = "default_collection_entry_archived_down_rank_factor")]
     pub archived_down_rank_factor: Option<f64>,
+    #[serde(default = "default_collection_entry_assistant_default_namespaces")]
+    pub assistant_default_namespaces: Vec<String>,
     #[serde(default = "default_collection_entry_attribution_opt_out")]
     pub attribution_opt_out: Option<Vec<OptOutEntryOut>>,
     #[serde(default = "default_collection_entry_facet_person_grouping")]
@@ -38434,6 +38584,12 @@ pub struct CollectionSettingsSetInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub assistant_default_namespaces: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub attribution_opt_out_add: Option<Option<Vec<String>>>,
     #[serde(
         default,
@@ -38503,6 +38659,7 @@ impl CollectionSettingsSetInput {
             archived_on: None,
             preferred_namespaces: None,
             archived_down_rank_factor: None,
+            assistant_default_namespaces: None,
             attribution_opt_out_add: None,
             attribution_opt_out_remove: None,
             facet_person_grouping: None,
@@ -38550,6 +38707,22 @@ impl CollectionSettingsSetInput {
     }
     pub fn archived_down_rank_factor_null(mut self) -> Self {
         self.archived_down_rank_factor = Some(None);
+        self
+    }
+    pub fn assistant_default_namespaces(
+        mut self,
+        assistant_default_namespaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.assistant_default_namespaces = Some(Some(
+            assistant_default_namespaces
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        ));
+        self
+    }
+    pub fn assistant_default_namespaces_null(mut self) -> Self {
+        self.assistant_default_namespaces = Some(None);
         self
     }
     pub fn attribution_opt_out_add(
@@ -47680,6 +47853,20 @@ pub struct DelegationRow {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct DelegationListOutput {
+    #[serde(default = "default_delegation_list_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_delegation_list_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_delegation_list_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_delegation_list_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_delegation_list_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_delegation_list_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_delegation_list_output_set_changed")]
+    pub set_changed: Option<bool>,
     pub org: String,
     pub scope: DelegationListOutputScope,
     pub delegations: Vec<DelegationRow>,
@@ -49467,6 +49654,8 @@ pub struct ErasureListRow {
     pub turns_removed: Option<Integer>,
     #[serde(default = "default_erasure_list_row_decisions_purged")]
     pub decisions_purged: Option<Integer>,
+    #[serde(default = "default_erasure_list_row_decisions_person_removed")]
+    pub decisions_person_removed: Option<Integer>,
     #[serde(default = "default_erasure_list_row_derived_erased")]
     pub derived_erased: Option<std::collections::HashMap<String, Integer>>,
     #[serde(default = "default_erasure_list_row_derived_scrubbed")]
@@ -50001,6 +50190,10 @@ pub struct SpeakerQuotingDecision {
     pub source_uri: String,
     #[serde(default = "default_speaker_quoting_decision_source_class")]
     pub source_class: String,
+    #[serde(default = "default_speaker_quoting_decision_scrub_only")]
+    pub scrub_only: bool,
+    #[serde(default = "default_speaker_quoting_decision_kept")]
+    pub kept: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -50011,6 +50204,10 @@ pub struct SpeakerNamingDecision {
     pub outcome: String,
     #[serde(default = "default_speaker_naming_decision_source_class")]
     pub source_class: String,
+    #[serde(default = "default_speaker_naming_decision_by_field")]
+    pub by_field: bool,
+    #[serde(default = "default_speaker_naming_decision_kept")]
+    pub kept: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -50834,6 +51031,8 @@ pub struct ErasureStatusOutput {
     pub decisions_purged: Option<Integer>,
     #[serde(default = "default_erasure_status_output_decisions_outside_scope")]
     pub decisions_outside_scope: Option<Integer>,
+    #[serde(default = "default_erasure_status_output_decisions_person_removed")]
+    pub decisions_person_removed: Option<Integer>,
     #[serde(default = "default_erasure_status_output_found_after_preview")]
     pub found_after_preview: Option<Integer>,
     #[serde(default = "default_erasure_status_output_name_only_not_erased")]
@@ -54931,6 +55130,20 @@ impl HypothesisRecordInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct IdentityMembersInOutput {
+    #[serde(default = "default_identity_members_in_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_identity_members_in_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_identity_members_in_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_identity_members_in_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_identity_members_in_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_identity_members_in_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_identity_members_in_output_set_changed")]
+    pub set_changed: Option<bool>,
     pub all_members: bool,
     pub unresolved: Integer,
 }
@@ -55855,6 +56068,20 @@ pub struct CatalogTable {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct InsightsCatalogOutput {
+    #[serde(default = "default_insights_catalog_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_insights_catalog_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_insights_catalog_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_insights_catalog_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_insights_catalog_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_insights_catalog_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_insights_catalog_output_set_changed")]
+    pub set_changed: Option<bool>,
     pub tables: Vec<CatalogTable>,
     pub max_result_rows: Integer,
     pub max_execution_s: f64,
@@ -56021,22 +56248,32 @@ pub struct DocSetReport {
 pub struct InsightsQueryOutput {
     #[serde(default = "default_insights_query_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_insights_query_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_insights_query_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_insights_query_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_insights_query_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_insights_query_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_insights_query_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_insights_query_output_set_changed")]
+    pub set_changed: Option<bool>,
     #[serde(default = "default_insights_query_output_columns")]
     pub columns: Vec<AnalysisColumn>,
     #[serde(default = "default_insights_query_output_rows")]
     pub rows: Vec<Vec<Value>>,
     #[serde(default = "default_insights_query_output_row_count")]
     pub row_count: Integer,
-    #[serde(default = "default_insights_query_output_truncated")]
-    pub truncated: bool,
     #[serde(default = "default_insights_query_output_sql_digest")]
     pub sql_digest: String,
     #[serde(default = "default_insights_query_output_doc_sets")]
     pub doc_sets: Vec<DocSetReport>,
     #[serde(default = "default_insights_query_output_statement")]
     pub statement: String,
-    #[serde(default = "default_insights_query_output_coverage")]
-    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -67290,12 +67527,24 @@ pub struct QueryReceipt {
 pub struct KnowledgeQueryOutput {
     #[serde(default = "default_knowledge_query_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_knowledge_query_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_knowledge_query_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_knowledge_query_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_knowledge_query_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_knowledge_query_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_knowledge_query_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_knowledge_query_output_set_changed")]
+    pub set_changed: Option<bool>,
     pub columns: Vec<QueryResultColumn>,
     pub rows: Vec<Vec<Value>>,
     #[serde(default = "default_knowledge_query_output_row_ids")]
     pub row_ids: Vec<Vec<Integer>>,
-    #[serde(default = "default_knowledge_query_output_truncated")]
-    pub truncated: bool,
     pub complete: bool,
     #[serde(default = "default_knowledge_query_output_incomplete")]
     pub incomplete: Vec<String>,
@@ -88150,12 +88399,24 @@ pub struct CitedChunk {
 pub struct SynthesizeCalculation {
     #[serde(default = "default_synthesize_calculation_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_synthesize_calculation_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_synthesize_calculation_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_synthesize_calculation_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_synthesize_calculation_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_synthesize_calculation_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_synthesize_calculation_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_synthesize_calculation_set_changed")]
+    pub set_changed: Option<bool>,
     pub columns: Vec<QueryResultColumn>,
     pub rows: Vec<Vec<Value>>,
     #[serde(default = "default_synthesize_calculation_row_ids")]
     pub row_ids: Vec<Vec<Integer>>,
-    #[serde(default = "default_synthesize_calculation_truncated")]
-    pub truncated: bool,
     pub complete: bool,
     #[serde(default = "default_synthesize_calculation_incomplete")]
     pub incomplete: Vec<String>,
@@ -105476,6 +105737,8 @@ pub struct MemoryHistoryOutput {
     pub rows: Vec<MemoryHistoryRow>,
     #[serde(default = "default_memory_history_output_next_cursor")]
     pub next_cursor: Option<String>,
+    #[serde(default = "default_memory_history_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112987,6 +113250,8 @@ pub struct MemoryRecordHistoryOutput {
     #[serde(default = "default_memory_record_history_output_audience")]
     pub audience: Option<String>,
     pub rows: Vec<MemoryRecordRow>,
+    #[serde(default = "default_memory_record_history_output_coverage")]
+    pub coverage: Option<Coverage>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -122435,6 +122700,10 @@ pub struct NamespaceGetOutput {
     pub preferred_namespaces: Option<Vec<String>>,
     #[serde(default = "default_namespace_get_output_archived_down_rank_factor")]
     pub archived_down_rank_factor: Option<f64>,
+    #[serde(default = "default_namespace_get_output_assistant_default_namespaces")]
+    pub assistant_default_namespaces: Option<Vec<String>>,
+    #[serde(default = "default_namespace_get_output_assistant_max_namespaces")]
+    pub assistant_max_namespaces: Option<Integer>,
     #[serde(default = "default_namespace_get_output_attribution_opt_out")]
     pub attribution_opt_out: Option<Vec<OptOutEntryOut>>,
     #[serde(default = "default_namespace_get_output_facet_person_grouping")]
@@ -126051,6 +126320,12 @@ pub struct NamespaceRegisterInput {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present_nullable"
     )]
+    pub assistant_default_namespaces: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
     pub attribution_opt_out_add: Option<Option<Vec<String>>>,
     #[serde(
         default,
@@ -126159,6 +126434,7 @@ impl NamespaceRegisterInput {
             archived_on: None,
             preferred_namespaces: None,
             archived_down_rank_factor: None,
+            assistant_default_namespaces: None,
             attribution_opt_out_add: None,
             attribution_opt_out_remove: None,
             facet_person_grouping: None,
@@ -126564,6 +126840,22 @@ impl NamespaceRegisterInput {
     }
     pub fn archived_down_rank_factor_null(mut self) -> Self {
         self.archived_down_rank_factor = Some(None);
+        self
+    }
+    pub fn assistant_default_namespaces(
+        mut self,
+        assistant_default_namespaces: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.assistant_default_namespaces = Some(Some(
+            assistant_default_namespaces
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        ));
+        self
+    }
+    pub fn assistant_default_namespaces_null(mut self) -> Self {
+        self.assistant_default_namespaces = Some(None);
         self
     }
     pub fn attribution_opt_out_add(
@@ -143249,14 +143541,6 @@ pub enum CatalogSearchHitEvidence {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub struct SearchOutputNextCall {
-    pub op: String,
-    #[serde(default)]
-    pub arguments: Option<std::collections::HashMap<String, Value>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
 pub struct CatalogSearchHit {
     #[serde(rename = "type")]
     pub r#type: CatalogSearchHitType,
@@ -143279,7 +143563,7 @@ pub struct CatalogSearchHit {
     #[serde(default = "default_catalog_search_hit_evidence")]
     pub evidence: CatalogSearchHitEvidence,
     #[serde(default = "default_catalog_search_hit_next")]
-    pub next: Option<SearchOutputNextCall>,
+    pub next: Option<NextCall>,
     #[serde(default = "default_catalog_search_hit_audience_label")]
     pub audience_label: String,
 }
@@ -143310,8 +143594,18 @@ pub struct SearchOutput {
     pub audience: Option<String>,
     #[serde(default = "default_search_output_coverage")]
     pub coverage: Option<Coverage>,
+    #[serde(default = "default_search_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_search_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_search_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_search_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
     #[serde(default = "default_search_output_namespaces_unread_count")]
     pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_search_output_set_changed")]
+    pub set_changed: Option<bool>,
     #[serde(default = "default_search_output_tracker")]
     pub tracker: Option<std::collections::HashMap<String, Value>>,
     #[serde(default = "default_search_output_live")]
@@ -143320,12 +143614,8 @@ pub struct SearchOutput {
     pub searched: String,
     #[serde(default = "default_search_output_facet_counts")]
     pub facet_counts: Option<std::collections::HashMap<String, FacetFieldCounts>>,
-    #[serde(default = "default_search_output_applied")]
-    pub applied: Vec<Applied>,
     #[serde(default = "default_search_output_abstain_code")]
     pub abstain_code: Option<String>,
-    #[serde(default = "default_search_output_set_changed")]
-    pub set_changed: Option<bool>,
     #[serde(default = "default_search_output_memory")]
     pub memory: std::collections::HashMap<String, Value>,
     #[serde(default = "default_search_output_knowledge")]
@@ -148898,6 +149188,20 @@ pub struct StewardshipReviewRow {
 pub struct StewardshipGetOutput {
     #[serde(default = "default_stewardship_get_output_audience")]
     pub audience: Option<String>,
+    #[serde(default = "default_stewardship_get_output_coverage")]
+    pub coverage: Option<Coverage>,
+    #[serde(default = "default_stewardship_get_output_applied")]
+    pub applied: Vec<Applied>,
+    #[serde(default = "default_stewardship_get_output_truncated")]
+    pub truncated: bool,
+    #[serde(default = "default_stewardship_get_output_cut")]
+    pub cut: Option<Cut>,
+    #[serde(default = "default_stewardship_get_output_ignored_args")]
+    pub ignored_args: Option<Vec<String>>,
+    #[serde(default = "default_stewardship_get_output_namespaces_unread_count")]
+    pub namespaces_unread_count: Option<Integer>,
+    #[serde(default = "default_stewardship_get_output_set_changed")]
+    pub set_changed: Option<bool>,
     pub found: bool,
     #[serde(default = "default_stewardship_get_output_item")]
     pub item: Option<StewardshipItem>,
@@ -160546,6 +160850,9 @@ fn default_op_capability_response_fields() -> Vec<String> {
 fn default_op_capability_toolsets() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_op_capability_contract() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_ops_capabilities_output_ops() -> Vec<OpCapability> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -160779,6 +161086,21 @@ fn default_citation_doc_set_cut() -> String {
 fn default_assistant_citation_doc_sets() -> Vec<CitationDocSet> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_assistant_citation_operation() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_operation_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_parameter_digest() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_assistant_citation_fetched_at() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_citation_row_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_assistant_ask_output_citations() -> Vec<AssistantCitation> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -160821,6 +161143,12 @@ fn default_assistant_completion_turn_key_checked() -> Option<bool> {
 fn default_assistant_completion_effort_applied() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_assistant_completion_feedback_recorded() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_assistant_completion_feedback_note_chars() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_assistant_ask_output_completion() -> Option<AssistantCompletion> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -160828,6 +161156,9 @@ fn default_assistant_ask_output_namespaces_read() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_assistant_ask_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_assistant_ask_output_live() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_audit_list_output_next_cursor() -> Option<String> {
@@ -164639,6 +164970,9 @@ fn default_collection_entry_preferred_namespaces() -> Vec<String> {
 fn default_collection_entry_archived_down_rank_factor() -> Option<f64> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_collection_entry_assistant_default_namespaces() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_collection_entry_attribution_opt_out() -> Option<Vec<OptOutEntryOut>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -165990,6 +166324,27 @@ fn default_admin_consent_list_output_next_cursor() -> String {
 fn default_delegation_consent_link_output_audiences() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_delegation_list_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_delegation_list_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_delegation_list_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_delegation_list_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_delegation_list_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_delegation_list_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_delegation_list_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_delegation_row_kind() -> DelegationRowKind {
     serde_json::from_str("\"person\"").expect("schema default")
 }
@@ -166393,6 +166748,9 @@ fn default_erasure_list_row_turns_removed() -> Option<Integer> {
 fn default_erasure_list_row_decisions_purged() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_erasure_list_row_decisions_person_removed() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_erasure_list_row_derived_erased() -> Option<std::collections::HashMap<String, Integer>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -166529,8 +166887,20 @@ fn default_speaker_quoting_decision_source_uri() -> String {
 fn default_speaker_quoting_decision_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_speaker_quoting_decision_scrub_only() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_quoting_decision_kept() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_speaker_naming_decision_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_speaker_naming_decision_by_field() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_speaker_naming_decision_kept() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_speaker_preview_namespace_decisions_outside_scope() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -166762,6 +167132,9 @@ fn default_erasure_status_output_decisions_purged() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_decisions_outside_scope() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_erasure_status_output_decisions_person_removed() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_erasure_status_output_found_after_preview() -> Option<Integer> {
@@ -167307,6 +167680,27 @@ fn default_hypothesis_record_output_ignored_args() -> Vec<String> {
 fn default_hypothesis_record_output_next() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_identity_members_in_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_identity_members_in_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_identity_members_in_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_identity_members_in_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_identity_members_in_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_identity_members_in_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_identity_members_in_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_inbox_list_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -167355,7 +167749,49 @@ fn default_principal_listed() -> bool {
 fn default_inbox_register_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_insights_catalog_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_insights_catalog_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_insights_catalog_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_insights_catalog_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_insights_catalog_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_insights_catalog_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_insights_catalog_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_insights_query_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_insights_query_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_insights_query_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_insights_query_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_insights_query_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_insights_query_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_insights_query_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_insights_query_output_set_changed() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_insights_query_output_columns() -> Vec<AnalysisColumn> {
@@ -167366,9 +167802,6 @@ fn default_insights_query_output_rows() -> Vec<Vec<Value>> {
 }
 fn default_insights_query_output_row_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
-}
-fn default_insights_query_output_truncated() -> bool {
-    serde_json::from_str("false").expect("schema default")
 }
 fn default_insights_query_output_sql_digest() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -167396,9 +167829,6 @@ fn default_insights_query_output_doc_sets() -> Vec<DocSetReport> {
 }
 fn default_insights_query_output_statement() -> String {
     serde_json::from_str("\"\"").expect("schema default")
-}
-fn default_insights_query_output_coverage() -> Option<Coverage> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_sql_access_grant_user() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -169348,11 +169778,29 @@ fn default_knowledge_outline_output_hidden_omitted() -> Integer {
 fn default_knowledge_query_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_knowledge_query_output_row_ids() -> Vec<Vec<Integer>> {
+fn default_knowledge_query_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_query_output_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_query_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_query_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_query_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_query_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_query_output_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_query_output_row_ids() -> Vec<Vec<Integer>> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_query_output_incomplete() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -173070,11 +173518,29 @@ fn default_knowledge_synthesize_output_clarification() -> String {
 fn default_synthesize_calculation_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_synthesize_calculation_row_ids() -> Vec<Vec<Integer>> {
+fn default_synthesize_calculation_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_synthesize_calculation_applied() -> Vec<Applied> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_synthesize_calculation_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_synthesize_calculation_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_synthesize_calculation_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_synthesize_calculation_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_synthesize_calculation_set_changed() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_synthesize_calculation_row_ids() -> Vec<Vec<Integer>> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_synthesize_calculation_incomplete() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
@@ -175822,6 +176288,9 @@ fn default_memory_history_row_held_for() -> Option<HeldFor> {
 fn default_memory_history_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_history_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_import_totals_written() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -176836,6 +177305,9 @@ fn default_memory_record_row_superseded_at() -> Option<String> {
 }
 fn default_memory_record_row_source_class() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_memory_record_history_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_record_query_output_audience() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
@@ -177953,6 +178425,12 @@ fn default_namespace_get_output_preferred_namespaces() -> Option<Vec<String>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_archived_down_rank_factor() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_assistant_default_namespaces() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_namespace_get_output_assistant_max_namespaces() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_get_output_attribution_opt_out() -> Option<Vec<OptOutEntryOut>> {
@@ -180438,7 +180916,22 @@ fn default_search_output_audience() -> Option<String> {
 fn default_search_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_search_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_search_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_search_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_search_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_search_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_search_output_set_changed() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_search_output_tracker() -> Option<std::collections::HashMap<String, Value>> {
@@ -180496,13 +180989,7 @@ fn default_search_output_facet_counts(
 ) -> Option<std::collections::HashMap<String, FacetFieldCounts>> {
     serde_json::from_str("null").expect("schema default")
 }
-fn default_search_output_applied() -> Vec<Applied> {
-    serde_json::from_str("[]").expect("schema default")
-}
 fn default_search_output_abstain_code() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_search_output_set_changed() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_search_output_memory() -> std::collections::HashMap<String, Value> {
@@ -180535,7 +181022,7 @@ fn default_catalog_search_hit_probe_state() -> Option<CatalogSearchHitProbeState
 fn default_catalog_search_hit_evidence() -> CatalogSearchHitEvidence {
     serde_json::from_str("\"discovery\"").expect("schema default")
 }
-fn default_catalog_search_hit_next() -> Option<SearchOutputNextCall> {
+fn default_catalog_search_hit_next() -> Option<NextCall> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_catalog_search_hit_audience_label() -> String {
@@ -181227,6 +181714,27 @@ fn default_stewardship_assign_output_dry_run() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_stewardship_get_output_audience() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stewardship_get_output_coverage() -> Option<Coverage> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stewardship_get_output_applied() -> Vec<Applied> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_stewardship_get_output_truncated() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_stewardship_get_output_cut() -> Option<Cut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stewardship_get_output_ignored_args() -> Option<Vec<String>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stewardship_get_output_namespaces_unread_count() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_stewardship_get_output_set_changed() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_stewardship_get_output_item() -> Option<StewardshipItem> {

@@ -62,10 +62,12 @@ Then it writes from each build and reads from the other, and checks:
   "users"`) with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry; once N-1
   has stopped, N takes the add past the gate to its probe, which refuses the placeholder
   credential with a 422 `CREDENTIAL_REFUSED` (skipped where N-1 carries the migration);
-- while N-1 serves without a document source's tier columns, N answers a
-  `knowledge.source.update` that sets a tier with a 503 `OVERLOADED` `rollout_incomplete`
-  and a 30-second retry and stores nothing; once N-1 has stopped, N stores the tier and
-  its inspect answers it (skipped where N-1 carries the migration);
+- N-1 without a document source's tier columns names `tier` and `tier_override_reason`
+  in `ignored_args` on a card write it stores, which leaves the source with no tier; while
+  it serves, N answers a `knowledge.source.update` that sets a tier with a 503
+  `OVERLOADED` `rollout_incomplete` and a 30-second retry and stores nothing; once N-1 has
+  stopped, N stores the tier and its inspect answers it (skipped where N-1 carries the
+  migration);
 - while N-1 serves without a live source's tier columns, N answers a `live.source.add`
   that sends a tier with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry
   before its checklist runs, and N-1 takes the add as it takes one without the tier;
@@ -88,6 +90,13 @@ Then it writes from each build and reads from the other, and checks:
   and `POST /v1/compliance/pack` with a 503 `OVERLOADED` `rollout_incomplete` and a
   30-second retry, and N-1 answers `compliance.export` as 404; once N-1 has stopped, N
   plans and streams the pack (beside an N-1 with the table, at once);
+- while N-1 serves without the answer feedback table, N's offline assistant answers with
+  no record (its completion's `feedback_recorded` false, a note bound of 0), N answers
+  `assistant.feedback.submit` with a 503 `OVERLOADED` `rollout_incomplete` and a
+  30-second retry, and N-1 answers it as 404; once N-1 has stopped, N records its next
+  answer and takes its asker's label, and answers a label on the run it left unrecorded
+  as 404 `RESOURCE_NOT_FOUND` (beside an N-1 with the table, it records at once and
+  answers a run no answer recorded as 404);
 - while N-1 serves, N refuses `outbound_hosts_mode=enforce` with a 409
   `fleet_not_ready` and stores nothing, so `ops.capabilities` still answers `egress: off`
   (skipped where N-1 carries the egress gate migration);
@@ -262,6 +271,10 @@ Then it writes from each build and reads from the other, and checks:
   it serves, N refuses a change of the field with a 503, a 30-second retry and reason
   `rollout_incomplete`, and stores nothing; once it stops, N stores the change (skipped
   where N-1 carries the person grouping migration);
+- a default answer set sent to `namespace.register` on N-1 is named in `ignored_args`
+  and not stored; while N-1 serves, N refuses it with a 503, a 30-second retry and
+  reason `rollout_incomplete`, and serves the namespace with an empty set (skipped where
+  N-1 carries the migration);
 - a report filed through N that cites a schema check's result as evidence
   (`schema_check:<result id>`) is served by N with the reference, and N takes more
   evidence on it; a base build that does not know the reference kind serves the report
@@ -610,6 +623,9 @@ PKCE_CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 # How long past the refresh the revoke answers a build may take to read a revocation:
 # one refresh's own time.
 REVOCATION_WAIT_S = 10.0
+# How long N may take to count a process that has just started serving: it beat once
+# before it served, and N reads the list on its next beat.
+BEAT_READ_S = 15.0
 # How long a process may take to adopt an override of a setting: the default of
 # `runtime_overrides_refresh_seconds`, which no build of the gate changes, and one
 # refresh's own time.
@@ -873,6 +889,8 @@ class Server:
         self.log = logs / f"{name}.log"
         self.proc: subprocess.Popen[bytes] | None = None
         self.workers = "off"
+        # When the process last answered healthy: it beat once before it served.
+        self.serving_since = 0.0
 
     def env(self) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("LOOM_")}
@@ -925,6 +943,7 @@ class Server:
                 raise RuntimeError(f"{self.name} exited at boot:\n{self.tail()}")
             with contextlib.suppress(httpx.HTTPError):
                 if httpx.get(f"{self.url}/v1/health", timeout=2).status_code == 200:
+                    self.serving_since = time.monotonic()
                     return
             time.sleep(1)
         raise RuntimeError(f"{self.name} never became healthy:\n{self.tail()}")
@@ -1251,6 +1270,7 @@ class Scenario:
         self.archive_import_waits_for_the_fleet()
         self.archive_confirm_waits_for_its_fields()
         self.recording_scope_waits_for_the_fleet()
+        self.answer_feedback_waits_for_the_fleet()
         self.egress_enforce_waits_for_the_fleet()
         self.egress_implicit_off_waits_for_the_fleet()
         self.document_bound_waits_for_the_fleet()
@@ -1299,6 +1319,7 @@ class Scenario:
         self.derived_relations_across()
         self.findings_across()
         self.person_grouping_waits_for_the_fleet()
+        self.answer_defaults_across()
         self.check_evidence_across()
         self.review_without_revision_across()
         self.facets_dataset_across()
@@ -2482,6 +2503,93 @@ class Scenario:
         finally:
             base.start()
 
+    def answer_feedback_waits_for_the_fleet(self) -> None:
+        """N writes no answer feedback row while a replica of a base build without the
+        table serves: that build's erasure has no step for it. N answers with no record (its
+        completion's `feedback_recorded` false and no note bound, the answers it counts in
+        `loom.answer.record_failures`) and refuses a label 503 `OVERLOADED`
+        `rollout_incomplete` with a 30-second retry before it reads the run, and a base
+        build without the op answers it 404. Once that base build stops, N records its next
+        answer and takes its asker's label, and answers a label on the run it left
+        unrecorded as missing; N-1 then starts again for the cases after this one. That run
+        stands for one N-1 answered, which has no record either. Beside a base build that
+        carries the table, N records an answer at once and answers a run no answer recorded
+        as missing."""
+        op = "assistant.feedback.submit"
+        probe = {"org": self.org, "run_id": "assistant-" + "0" * 32, "label": "wrong"}
+        question = {
+            "org": self.org,
+            "namespace": self.ident["namespace"],
+            "question": "When does the gate deploy?",
+        }
+
+        def asked() -> dict[str, Any]:
+            return self.call("N", "assistant.ask", question)
+
+        def labelled(run_id: str) -> tuple[int, Any]:
+            status, detail = self.answer("N", op, {**probe, "run_id": run_id})
+            return status, detail.get("code")
+
+        def taken(answer: dict[str, Any]) -> tuple[Any, Any]:
+            """What the answer's completion says of its record: whether the run takes a
+            label, and the note bound then."""
+            done = answer.get("completion") or {}
+            return done.get("feedback_recorded"), done.get("feedback_note_chars")
+
+        def recorded(answer: dict[str, Any]) -> bool:
+            return taken(answer)[0] is True and labelled(answer["run_id"])[0] == 200
+
+        missing = (404, "RESOURCE_NOT_FOUND")
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_answer_feedback.sql")):
+            self.check(
+                recorded(asked()),
+                "N records an answer and takes its asker's label beside an N-1 that has the table",
+            )
+            self.check(
+                labelled(probe["run_id"]) == missing,
+                "N answers a label on a run no answer recorded as missing beside an N-1 "
+                "that has the table",
+            )
+            return
+        status, detail = self.answer("N", op, probe)
+        self.check(
+            (status, detail.get("code"), detail.get("retry_after_s"), detail.get("reason"))
+            == (503, "OVERLOADED", 30, "rollout_incomplete"),
+            "N refuses an answer label with a 503 OVERLOADED rollout_incomplete and a "
+            "30-second retry while N-1 serves",
+        )
+        self.check(
+            self.refusal("N-1", op, probe)[0] == 404,
+            "N-1 answers an answer label it does not have as 404",
+        )
+        base = self.builds["N-1"]
+        # The record's gate reads the fleet N holds in memory, which counts a base build
+        # that has just started (an earlier case restarts it) only from N's next beat.
+        time.sleep(max(0.0, base.serving_since + BEAT_READ_S - time.monotonic()))
+        unrecorded = asked()
+        self.check(
+            taken(unrecorded) == (False, 0),
+            "N answers with no record and no note bound while N-1 serves",
+        )
+        base.stop()
+        try:
+            deadline = time.monotonic() + REOPEN_WAIT_S
+            answer = asked()
+            while taken(answer)[0] is not True and time.monotonic() < deadline:
+                time.sleep(2)  # until N reads a fleet without N-1
+                answer = asked()
+            self.check(
+                recorded(answer),
+                "N records an answer and takes its asker's label once N-1 has stopped",
+            )
+            self.check(
+                labelled(unrecorded["run_id"]) == missing,
+                "N answers a label on the run it left unrecorded beside N-1 as missing",
+            )
+        finally:
+            base.start()
+
     def egress_enforce_waits_for_the_fleet(self) -> None:
         """N refuses `outbound_hosts_mode=enforce` at save (409 `fleet_not_ready`) while
         N-1, which runs no outbound host check, serves: it would keep sending to unlisted
@@ -3117,7 +3225,9 @@ class Scenario:
         reads the namespace's entity kinds: an N-1 without the entity pairs table reads no
         such decision. An N-1 that refuses entity addresses answers the dry run 422
         `entity_address_unsupported` with no retry; another N-1's answer is printed, not
-        judged. A base build that carries the entity pairs migration is no such replica."""
+        judged. A base build that carries the entity pairs migration is no such replica:
+        beside it, N takes the dry run past its fleet gate. Whether such an N-1 resolves
+        N's decision alias as N does is not checked here."""
         body = {
             "org": self.org,
             "namespace": self.ident["namespace"],
@@ -3137,7 +3247,12 @@ class Scenario:
             print(f"  note  N-1 answers entity.decide on entity addresses {said}")
         migrations = self.builds["N-1"].tree / "schemas" / "migrations"
         if any(migrations.glob("*_entity_pairs.sql")):
-            print("  skip  entity.decide on entity addresses: N-1 carries the entity pairs table")
+            status, detail = self.answer("N", "entity.decide", {**body, "dry_run": True})
+            self.check(
+                (status, detail.get("reason")) != (503, "rollout_incomplete"),
+                "N takes entity.decide on entity addresses past its fleet gate beside an N-1 "
+                f"with the entity pairs table {(status, detail.get('reason'))}",
+            )
             return
         for dry_run in (True, False):
             status, detail = self.answer("N", "entity.decide", {**body, "dry_run": dry_run})
@@ -5548,6 +5663,42 @@ class Scenario:
             )
         finally:
             base.start()
+
+    def answer_defaults_across(self) -> None:
+        """A default answer set on a mixed fleet, on a namespace of its own so that no
+        other scenario reads its registration. N-1 does not know
+        `assistant_default_namespaces`: its `namespace.register` registers the namespace
+        and names the field in `ignored_args`. While N-1 serves, N refuses a
+        `namespace.register` that sets the field with a 503, a 30-second retry and reason
+        `rollout_incomplete`, before it writes, so N serves the namespace with an empty
+        default set. Skipped where N-1 carries the migration: the fleet is then at it."""
+        migrations = self.builds["N-1"].tree / "schemas" / "migrations"
+        if any(migrations.glob("*_namespace_answer_defaults.sql")):
+            print("  skip  default answer set on N-1: N-1 has the column")
+            return
+        scope = {"org": self.org, "namespace": "mixed-answers"}
+        token = mint(self.org, scope["namespace"])
+        register = {
+            **scope,
+            "owner_email": "owner@example.com",
+            "assistant_default_namespaces": ["mixed"],
+        }
+        old = self.call("N-1", "namespace.register", register, token)
+        self.check(
+            "assistant_default_namespaces" in (old.get("ignored_args") or []),
+            "N-1 names a default answer set it does not know in ignored_args",
+        )
+        status, detail = self.answer("N", "namespace.register", register, token=token)
+        self.check(
+            (status, detail.get("retry_after_s"), detail.get("reason"))
+            == (503, 30, "rollout_incomplete"),
+            "N refuses a default answer set with a 503 and a 30-second retry while N-1 serves",
+        )
+        served = self.call("N", "namespace.get", scope, token)
+        self.check(
+            (served.get("found"), served.get("assistant_default_namespaces")) == (True, []),
+            f"N serves no default answer set while N-1 serves ({served})",
+        )
 
     def check_evidence_across(self) -> None:
         """A report that cites a schema check's result as evidence, filed through N
@@ -8740,8 +8891,9 @@ class Scenario:
         subject = "Logs" if a == "N" else "Backups"
         key = f"retention/{a}"
         for days in (30, 90):
-            body = {**self.ident, "memory_key": f"{key}/{days}"}
-            out = self.call(a, "memory.set", {**body, "value": f"{subject} are kept {days} days."})
+            fact = {"memory_key": f"{key}/{days}", "value": f"{subject} are kept {days} days."}
+            # The second is judged against the first's vector, then read at once: both wait.
+            out = self.call(a, "memory.set", {**self.ident, **fact, "wait_for_verdict": True})
         verdict = self.get(a, f"{key}/90")
         self.check(verdict.get("status") == "conflicted", f"{a} judges the second fact conflicted")
         tags = {"org": self.org, "memory_id": out["memory_id"], "tags": ["touched"]}
@@ -9404,11 +9556,13 @@ class Scenario:
     def source_tier_across(self) -> None:
         """A document source's environment tier on a mixed fleet (rule 855 of
         `docs/architecture/rolling-upgrades.md`): N-1 holds no source, and its rewrite of
-        a source row drops the tier, so N stores none while N-1 serves. N answers an
-        update that sets one with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second
-        retry, the source still with no tier, and once N-1 has stopped stores it and
-        answers it from inspect. The source is retired after the check. A base build that
-        carries the migration is no such replica."""
+        a source row drops the tier, so N stores none while N-1 serves. N-1 does not know
+        `tier` or `tier_override_reason`, and names both in `ignored_args` on a card write
+        it stores, which leaves the source with no tier. N answers an update that sets one
+        with a 503 `OVERLOADED` `rollout_incomplete` and a 30-second retry, the source
+        still with no tier, and once N-1 has stopped stores it and answers it from
+        inspect. The source is retired after the check. A base build that carries the
+        migration is no such replica."""
         from server.knowledge.domain.sources import KnowledgeSource, retired
         from server.knowledge.store import sources as sources_store
 
@@ -9432,6 +9586,16 @@ class Scenario:
         named = {**scope, "name": source.name}
         tiered = {**named, "tier": "production"}
         try:
+            card = {
+                **tiered,
+                "tier_override_reason": "a mixed-version gate check",
+                "description": "The team's ferry notes.",
+            }
+            wrote = self.call("N-1", "knowledge.source.update", card)
+            self.check(
+                {"tier", "tier_override_reason"} <= set(wrote.get("ignored_args") or []),
+                "N-1 names a source's tier and override reason it does not know in ignored_args",
+            )
             status, detail = self.answer("N", "knowledge.source.update", tiered)
             refused = (status, detail.get("code"), detail.get("retry_after_s"))
             self.check(

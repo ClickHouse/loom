@@ -12,7 +12,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 Whether every person in a list is a member of `group`, one of this bot's audience groups.
 
-`POST /v1/identity.members_in` · MCP `loom_identity_members_in` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
+`POST /v1/identity.members_in` · MCP `loom_identity_members_in` · role `viewer` · read · contract 1 (stable)
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -26,6 +26,13 @@ Whether every person in a list is a member of `group`, one of this bot's audienc
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
+| `coverage` | `Coverage \| None` | What the read covered and what it may leave out. |
+| `applied` | `list[Applied]` | Request options served differently from how they were asked. |
+| `truncated` | `bool` | True when the answer was shortened. |
+| `cut` | `Cut \| None` | Where the answer was cut, and the call that reads the rest. |
+| `ignored_args` | `list[str] \| None` | Request fields this server does not read. |
+| `namespaces_unread_count` | `int \| None` | How many namespaces the request named that the read left out because the caller cannot read them or they do not exist, counted alike and never named. |
+| `set_changed` | `bool \| None` | True when the set a continuation reads changed since its first page. |
 | `all_members` | `bool` | True only when every person resolved to a Loom identity in the group. |
 | `unresolved` | `int` | How many persons named no Loom identity, or more than one (an address two accounts verified); spellings that differ only in case count once. |
 

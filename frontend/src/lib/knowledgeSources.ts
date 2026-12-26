@@ -1742,7 +1742,7 @@ export function pullsOffLine(repository: string, n: number): string {
 /** How the reading of a repository's pull requests stands, under its switch and its line
  *  in the source's details; "" when every one is read or none is asked for. */
 export function pullsStatusLine(state: KnowledgeSourceRepositoryState | undefined): string {
-  const since = state?.backfill_stamp ? ` (listed from ${state.backfill_stamp.slice(0, 10)} on)` : "";
+  const since = state?.backfill_stamp ? ` (listed up to ${state.backfill_stamp.slice(0, 10)} so far)` : "";
   switch (state?.pulls_status) {
     case "missing_permission":
       return "Pull requests not read: the GitHub App installation needs the Pull requests: read permission.";
@@ -3211,14 +3211,14 @@ export const DEPENDENCY_WORDS: Record<string, string> = {
  *  assigned source's `copiesWithheld` line: over a status that waits for nobody (`ok`,
  *  `importing`, never run) the badge says the copies are withheld; a status that names
  *  its own remedy keeps its badge. A source blocked for its environment tier has its
- *  `tierCheck`'s line as the tip, which names both tiers. */
+ *  `tierCheck`'s line as the tip, which names both tiers. `now` is the time a pause or a
+ *  deletion is compared against. */
 export function syncBadge(
   sync: KnowledgeSourceSync,
   credentialMode?: string,
   maxDocuments = 0,
   withheld = "",
-  now: number = Date.now(),
-  tierCheck: TierCheck | null = null,
+  { now = Date.now(), tierCheck = null }: { now?: number; tierCheck?: TierCheck | null } = {},
 ): SyncBadge {
   if (withheld && ["", "ok", "importing"].includes(sync.status))
     return { text: "Copies withheld", tone: "warn", tip: withheld };

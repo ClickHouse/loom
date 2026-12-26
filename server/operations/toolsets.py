@@ -128,6 +128,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = CREDENTIAL_INPUT_OPS | frozenset(
         # dashboard page that names both: an agent holding an admin's token must not.
         "delegation.admin_consent.set",
         "delegation.admin_consent.revoke",
+        # A person labels an answer: an agent's own label would count as a person's.
+        "assistant.feedback.submit",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -629,6 +631,9 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         "insights.query",
         # Document counts by facet value, from a typed plan.
         "knowledge.query",
+        # Live operations; a native answer runs approved ones only, each call one tool
+        # call of its budget (`server.assistant.app.tools.Tools._live_refusal`).
+        "live.query",
     }
 )
 # Per op, the arguments an assistant call always carries, whatever the model sent: a
@@ -727,6 +732,9 @@ ASSISTANT_OP_INPUTS: dict[str, frozenset[str]] = {
     "knowledge.query": frozenset(
         {"datasets", "where", "joins", "group_by", "aggregates", "select", "order_by"}
     ),
+    # Its calls alone: the page read a cut result's `next` names is sent back as it came,
+    # never offered (`server.assistant.app.tools._LIVE_PAGE`).
+    "live.query": frozenset({"calls"}),
 }
 
 
@@ -800,6 +808,7 @@ ASSISTANT_CITABLE_OPS: frozenset[str] = frozenset(
         "code.symbol",
         "insights.query",
         "knowledge.query",
+        "live.query",
     }
 )
 ASSISTANT_NO_NAMESPACE_DATA_OPS: frozenset[str] = frozenset(
@@ -834,6 +843,9 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "code.symbol": ("definitions", "presence"),
     "insights.query": ("rows",),
     "knowledge.query": ("rows",),
+    # A call that answered rows is a find; a refused or empty one is not
+    # (`event_args.HIT_FINDS`).
+    "live.query": ("calls",),
     "help.search": ("hits",),
     "grants.list": ("rows",),
     "namespace.audit": ("findings",),

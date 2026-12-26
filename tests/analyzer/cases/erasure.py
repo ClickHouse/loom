@@ -913,6 +913,39 @@ async def _speaker_code_rows(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.count_code_rows(ORG, ["n", "n2"], ["octo"], ch=ch)
 
 
+# A decision a person erasure keeps: its key, a scrubbed record of it, a memory version
+# holding that record's text and a pending proposal it deletes.
+_KEPT_KEY = ("n", "planner", "u1", "-", "k1")
+_KEPT_VERSION = (_KEPT_KEY, 3)
+_KEPT_PROPOSAL = (_KEPT_KEY, "p1")
+
+
+async def _speaker_kept_decisions(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """A person erasure's decisions found and kept by their people fields: the namespaces
+    holding a decision record, the decisions a page of whose stored records hold the
+    person's keys, and those at given keys; the records of a kept decision it rewrites;
+    the live rows holding the person's people tags; the memory ids of the scrubbed memory
+    versions; the delete of the decision's proposals once one is stored; and the census
+    of what the people clear and the scrub left."""
+    from server.memory.store import decision_purge as D
+    from server.memory.store import records
+
+    keys = ["pk-1"]
+    await records.decision_namespaces(ORG, ch=ch)
+    await D.keys_holding(ORG, "n", keys, after=_KEPT_KEY, limit=10, ch=ch)
+    await D.holding_of(ORG, "n", keys, ["k1"], ch=ch)
+    await D.records_holding(ORG, "n", "k1", keys, [_ID], after=_ID, limit=10, ch=ch)
+    await D.tagged_heads(ORG, "n", ["k1"], keys, ch=ch)
+    await D.version_ids(ORG, [_KEPT_VERSION], ch=ch)
+    await D.delete_proposals(ORG, _KEPT_KEY, ["p1"], ch=ch)
+    await D.people_left(ORG, "n", ["k1"], keys, ch=ch)
+    await D.scrub_left(ORG, "n", ["k1"], [_ID], [_KEPT_VERSION], [_KEPT_PROPOSAL], ch=ch)
+
+
+# A proposal is still stored, so the delete of the decision's proposals renders.
+_KEPT_ROWS = rows_by_substring({"FROM loom.decision_proposals WHERE": [{"n": 1}]})
+
+
 # A person erasure's entity rows: one record of a person kind and its address.
 _RECORD = ("n", "employee", "ada")
 _ADDRESS = "entity:employee/ada"
@@ -1099,6 +1132,13 @@ def cases() -> list[Case]:
             _speaker_code_rows,
             {},
             rows=_code_rows(),
+        ),
+        Case(
+            "erasure.speaker_kept_decisions",
+            "server.memory.store.decision_purge",
+            _speaker_kept_decisions,
+            {},
+            rows=_KEPT_ROWS,
         ),
         Case(
             "erasure.entity_person",

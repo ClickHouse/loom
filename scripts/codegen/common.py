@@ -10,7 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any, get_args
 if TYPE_CHECKING:
     from pydantic import BaseModel
 
+    from server.core.refusals import Refusal
     from server.operations.base import Operation
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -175,6 +176,22 @@ def stores_content_ops() -> list[str]:
     from server.operations.registry import ALL_OPERATIONS
 
     return sorted(op.name for op in ALL_OPERATIONS if op.stores_content)
+
+
+def reason_classes(rows: Sequence[Refusal] | None = None) -> dict[str, str]:
+    """Each refusal reason with an SDK class of its own (`server.core.refusals`), with that
+    class, sorted by reason. A class extends the class of one code, so a row whose code is
+    another raises ValueError: the SDKs would raise a class the code does not answer."""
+    from server.core.refusals import REFUSALS, SDK_CLASS_CODES
+
+    out: dict[str, str] = {}
+    for row in REFUSALS if rows is None else rows:
+        if not row.sdk_class:
+            continue
+        if SDK_CLASS_CODES[row.sdk_class] != row.code:
+            raise ValueError(f"{row.reason}: {row.sdk_class} cannot carry code {row.code}")
+        out[row.reason] = row.sdk_class
+    return dict(sorted(out.items()))
 
 
 # How `APPLIED_FIELDS` writes a field of each item of a request's `entries` list.

@@ -64,6 +64,8 @@ from server.erasure.store.predicates import (
     ENTITY_PAIR_PERSON,
     ENTITY_PERSON,
     ENTITY_PERSON_BRANCHES,
+    FEEDBACK_NS_EQ,
+    FEEDBACK_PERSON_UP_TO,
     HANDLE_CALLER_UP_TO,
     HOOK_CALLER_UP_TO,
     JOB_PERSON,
@@ -248,11 +250,13 @@ class Substrate:
         each, whose counts sum to the rows of `predicate(scope_type)`: a user scope's
         `user_branches`, each without the rows of those before it, or the predicate whole;
         none when the scope does not count the table."""
+        pred = self.predicate(scope_type)
+        if pred is None:
+            return ()
         if scope_type == "user_id" and self.user_branches:
             b = self.user_branches
             return tuple(p + "".join(f" AND NOT ({q})" for q in b[:i]) for i, p in enumerate(b))
-        pred = self.predicate(scope_type)
-        return () if pred is None else (pred,)
+        return (pred,)
 
 
 _HOLDS_TEXT = "(answer != '' OR citations != '')"
@@ -685,6 +689,19 @@ _CENSUS: tuple[Substrate, ...] = (
         "read_receipts.delete",
         "read_receipts.delete",
         speaker_step="speaker.receipts",
+    ),
+    # An answer's record names its asker and audience, and every namespace it read with the
+    # items it cited there; a label holds its labeler's words. The namespace scope counts
+    # the rows of answers asked in or reading the namespace (FEEDBACK_NS_EQ). The user
+    # scope counts up to the second the erasure was recorded in, as receipts do: a person
+    # who is still labelling keeps adding rows.
+    Substrate(
+        "loom.answer_feedback",
+        FEEDBACK_PERSON_UP_TO,
+        "answer_feedback.delete",
+        "answer_feedback.delete",
+        ns_pred=FEEDBACK_NS_EQ,
+        sequential=True,
     ),
     # A run's record of the namespaces it read names the reader in `subjects`: a
     # namespace erasure deletes the reads of the namespace (an item's under its mirror), a
@@ -1201,10 +1218,15 @@ _CENSUS: tuple[Substrate, ...] = (
     # the chunk's identity. Its step drops whole partitions, so every row of a namespace
     # in scope leaves, and any row counts.
     Substrate("loom.chunk_vectors", UID, "chunk_vectors.drop", "chunk_vectors.drop"),
+    # The staging table a build of that index fills and checks before it moves the parts
+    # in: the same copies, dropped by the same step before the index table.
+    Substrate("loom.chunk_vectors_staging", UID, "chunk_vectors.drop", "chunk_vectors.drop"),
     # The index table for memory search vectors: a copy of each indexed search
     # document's vector under its identity, scope, key and version. Its step drops whole
     # partitions, so every row of a namespace in scope leaves, and any row counts.
     Substrate("loom.memory_vectors", UID, "memory_vectors.drop", "memory_vectors.drop"),
+    # Its staging table, as the document index's.
+    Substrate("loom.memory_vectors_staging", UID, "memory_vectors.drop", "memory_vectors.drop"),
     # The spelling counts a whole-namespace search reads and its trace shows. No user
     # axis: the user scope counts the namespaces where a search row of the user is still
     # live, whose counts may still hold it, and `memory.retire` rebuilds them.
@@ -1432,12 +1454,13 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # method or state word, counters, version ids and a cursor that is a copy of a
     # `loom.chunks` key; no chunk text and no vector.
     # A namespace erasure deletes its rows after the drop, a user erasure writes its
-    # reset requests there; not counted. The step's census row is `loom.chunk_vectors`.
+    # reset requests there; not counted. The step's census rows are `loom.chunk_vectors`
+    # and its staging table.
     # Under the Postgres authority the state is Postgres's (`pg_vector_state.delete`
     # deletes a namespace's) and this step deletes the rows the ClickHouse table holds.
     "chunk_vectors.drop": ("loom.chunk_vector_state",),
     # The same for the memory index (and its purge and size rows: requests and counts);
-    # its census row is `loom.memory_vectors`.
+    # its census rows are `loom.memory_vectors` and its staging table.
     "memory_vectors.drop": ("loom.memory_vector_state",),
 }
 
@@ -2249,10 +2272,14 @@ def steps_to_reopen(residue: Mapping[str, Any] | str | None, scope_type: str) ->
 # them (`events:<table>`, tables the census does not count in any scope of its own), and
 # the rows of the derived documents, memories and shadow rows it erased or scrubbed
 # (`derived:<table>`), and those of the rows the requester added that it erased
-# (`added:<table>`).
+# (`added:<table>`); a kept decision's scrubbed versions still holding text
+# (`decision_scrub:<table>`) and its rows still holding the person's keys
+# (`decision_people:<table>`).
 SPEAKER_PREFIXES: dict[str, str] = {
     "versions:": "speaker.purge_versions",
     "decisions:": "speaker.decisions",
+    "decision_scrub:": "speaker.decisions",
+    "decision_people:": "speaker.decisions",
     "derived:": "speaker.derived",
     "added:": "speaker.added",
     "notes:": "speaker.rewrite",
@@ -2485,8 +2512,9 @@ async def table_residue(
         # entity as link ends name it and their person asserters, and the entity person
         # keys of their verified emails.
         params |= user_params(org, scope_value, spellings, contact_keys)
-        # Where the count of the user's read receipts and code calls stops
-        # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`).
+        # Where the count of the user's read receipts, code calls and answer feedback stops
+        # (`RECEIPT_READER_UP_TO`, `CODE_CALLER_UP_TO`, `HOOK_CALLER_UP_TO`,
+        # `FEEDBACK_PERSON_UP_TO`).
         params["recorded_at"] = recorded_at()
     # The rows a legal hold keeps are not residue: the document steps skipped them. Of a
     # user's upload records, those of an original a held head not yet published names too.

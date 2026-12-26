@@ -16,11 +16,11 @@ from __future__ import annotations
 import dataclasses
 from dataclasses import dataclass
 
-from server.auth import machines
+from server.auth import machines, reach
 from server.core import ch, environment_tier, request_work
 from server.core.datetimes import utc_now
 from server.core.environment_tier import TierCheck, TierCheckView
-from server.core.errors import AuthInsufficientError, ClaimLostError, OverloadedError
+from server.core.errors import AuthInsufficientError, ClaimLostError
 from server.knowledge.api.models_sources import (
     KnowledgeSourceSync,
     KnowledgeSourceUpdateInput,
@@ -77,16 +77,20 @@ def claim_lost() -> ClaimLostError:
 async def _require_tier_fleet() -> None:
     """A tier is stored once every live replica runs TIER_MIGRATION: an older build's
     rewrite of the row would drop it, and a held source would sync."""
-    if not await machines.fleet_at(ch.get_client(), domain.TIER_MIGRATION):
-        raise OverloadedError(
-            machines.ROLLOUT_INCOMPLETE, retry_after_s=30, reason="rollout_incomplete"
-        )
+    await machines.require_fleet(ch.get_client(), domain.TIER_MIGRATION)
 
 
 async def _is_admin(org: str, namespace: str) -> bool:
     from server.knowledge.app import source_controls  # it imports the sources module
 
     return await source_controls.is_admin(org, namespace)
+
+
+def _admin_required() -> AuthInsufficientError:
+    return AuthInsufficientError(
+        "tier_override_reason: a namespace administrator records a tier override",
+        reason="admin_required",
+    )
 
 
 def _granted(c: TierCheck, reason: str, *, stored: bool = True) -> environment_tier.TierOverride:
@@ -112,10 +116,7 @@ async def admit(
         if not text:
             raise environment_tier.refusal(c, what=what)
         if not await _is_admin(org, namespace):
-            raise AuthInsufficientError(
-                "tier_override_reason: a namespace administrator records a tier override",
-                reason="admin_required",
-            )
+            raise _admin_required()
         o = _granted(c, text, stored=not dry_run)
         c = environment_tier.check(settings.environment_tier, tier, o)
     if tier and not dry_run:
@@ -131,26 +132,28 @@ async def update(
     runs TIER_MIGRATION. A mismatch sent with a reason records the admin's override for
     the pair; one without is stored as sent, and the source is held until resolved. A
     stored override that still binds the pair stays, as does one for the same source tier
-    while the deployment sets none; any other goes."""
+    while the deployment sets none; any other goes. A request narrowed to an audience is
+    no admin's, as an add and the list read it: it records no override (403
+    `admin_required`) and is answered no override's reason."""
     from server.knowledge.app import sources  # it imports this module
 
     domain.changed_alone(input, TIER_FIELDS, reason="tier_alone")
     await sources.require_source_admin(src.org, src.namespace)
     await _require_tier_fleet()
     text = (input.tier_override_reason or "").strip()
+    admin = not reach.narrowed()
     async with sources.sources_lease(src.org, src.namespace):
         fresh = await sources.fresh_under_lease(src, "knowledge.source.update")
         before = fresh.tier
         tier = before if input.tier is None else input.tier
         stored = environment_tier.override_from_json(fresh.tier_override)
         c = environment_tier.check(settings.environment_tier, tier, stored)
+        grants = c.state == "mismatch" and bool(text)
+        if grants and not admin:
+            raise _admin_required()
         # A match or an inherited tier keeps no override; on a deployment that checks
         # nothing, a stored one for the same source tier waits for the next check.
-        o = (
-            _granted(c, text)
-            if c.state == "mismatch" and text
-            else environment_tier.kept_override(c, stored)
-        )
+        o = _granted(c, text) if grants else environment_tier.kept_override(c, stored)
         c = environment_tier.check(settings.environment_tier, tier, o)
         request_work.note_audit(tier_before=before, tier_after=tier)
         row = dataclasses.replace(fresh, tier=tier, tier_override=environment_tier.override_json(o))
@@ -158,7 +161,7 @@ async def update(
             await _write(row)
     return KnowledgeSourceUpdateOutput(
         name=fresh.name,
-        tier_check=environment_tier.view(c, admin=True),
+        tier_check=environment_tier.view(c, admin=admin),
         **await sources.card_update_registration(fresh),
     )
 

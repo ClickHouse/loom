@@ -1,12 +1,17 @@
 """The copies a person erasure leaves outside its reach, over worlds in memory
 (`speaker_world`, `derived_world`): a namespace admin's confirmation records each decision
-and derived row it finds quoting the person outside its reach with the runs of the
-person's words in the row's own sources, a later confirmation whose reach holds the row
+and derived row it finds quoting the person outside its reach, and each decision there it
+would keep with the person removed, with the runs of the person's words in the row's own
+sources, a later confirmation whose reach holds the row
 judges it against those runs with no preview of its sources and marks it, and a
 decision of the preview record whose source was removed before the confirmation is still
 judged on the runs the preview recorded.
 
 A defect these fail on: an outside row left unrecorded (no later preview finds it), a
+decision only an earlier version quotes left unrecorded outside the reach (no later
+confirmation scrubs that version once the rewrite removed its source's words), a decision
+with no record version that names the person left unrecorded outside the reach while the
+preview counts it, a
 record without its runs (a later confirmation keeps a row whose source was rewritten), a
 decision found through an included mirror or a document past the preview's list recorded
 without the runs it was found by, a decision recorded as quoting the person with no hash
@@ -35,6 +40,7 @@ from typing import Any
 
 import pytest
 
+from server.core import keyed_hash
 from server.erasure.app import speaker_derived, speaker_outside, speaker_saga
 from server.erasure.domain import speaker_match as sm
 from server.erasure.domain.person_hash import label_hashes, person_hash
@@ -50,6 +56,7 @@ from server.erasure.store import outside_rows, speaker_items
 from server.erasure.store.outside_rows import Left, OutsideRow
 from server.erasure.store.speaker_items import key_text
 from server.memory.app import speaker_decisions
+from server.memory.domain.decision_verdicts import Judged
 from server.memory.domain.lineage import EXTRACTOR_AGENT
 from tests.unit import derived_world as dw
 from tests.unit import speaker_world as sw
@@ -75,18 +82,6 @@ def _run(
     *, namespaces: tuple[str, ...] = (NS,), reach: DecisionReach = "scope", **req: Any
 ) -> speaker_saga.SpeakerRun:
     return sw.run_of(sw.stored(sw.request(namespaces=namespaces, **req), reach=reach))
-
-
-def _previewed(w: World, *docs: Any) -> None:
-    """The preview record of `docs` under the erasure's id, as `speaker.suppress` copies
-    it: each document's listed turns and the runs of the person's words there."""
-    w.preview(*docs)
-    for (the_id, kind, ns, key), value in list(w.item_store.items()):
-        if the_id == sw.PREVIEW_ID and kind in (
-            speaker_items.PREVIEW_DOC,
-            speaker_items.PREVIEW_RUNS,
-        ):
-            w.item_store[(sw.ERASURE_ID, kind, ns, key)] = value
 
 
 def _quoting(key: str, ns: str) -> Any:
@@ -237,6 +232,29 @@ async def test_a_left_decision_whose_texts_no_longer_hold_what_found_it_is_count
     assert run.detail[OUTSIDE_RECORDED] == {"speaker.decisions": 0}
 
 
+async def test_a_decision_outside_the_reach_only_an_earlier_version_quotes_is_recorded(
+    world: World,
+) -> None:
+    """Kept had the reach held it, and recorded all the same: its earlier version still
+    holds the person's words once the rewrite removes them from its source."""
+    world.add(_planning())
+    there = dataclasses.replace(_quoting("k2", REPO), quoting=False, quoted=frozenset({"r1"}))
+    world.quoting[PLANNING] = [there]
+    world.judged[there.key] = Judged("scrub_only", scrub={"r1": (4,)}, quoted=frozenset({"r1"}))
+    world.decision_versions[there.key] = [
+        sw.version("r1", f"Ana said: {SHIP}", memory_versions=(4,)),
+        sw.version("r2", "The export ships after review", current=True),
+    ]
+    world.stored_keys.add(there.key)
+    run = _run(selection={NS: {PLANNING: ["Ana Ruiz"]}})
+    await speaker_saga.step_decisions(run)
+    assert world.purged_keys == [] and world.kept_changes == []
+    assert run.counts["decisions_outside_scope"] == 1
+    [row] = world.outside.values()
+    assert (row.namespace, row.row_key, row.basis) == (REPO, key_text(there.key), "quotes")
+    assert set(row.runs_sha256) == sm.text_run_hashes(ORG, [SHIP])
+
+
 async def test_a_later_confirmation_that_reaches_it_purges_it_after_its_source_was_rewritten(
     world: World,
 ) -> None:
@@ -255,6 +273,50 @@ async def test_a_later_confirmation_that_reaches_it_purges_it_after_its_source_w
     # Both judged, so neither is listed again; neither is a copy this saga left.
     assert {r.removed_by for r in world.outside.values()} == {sw.ERASURE_ID}
     assert run.counts["decisions_outside_scope"] == 0
+
+
+async def test_a_held_decision_only_an_earlier_version_quotes_stays_with_it_scrubbed(
+    world: World,
+) -> None:
+    """Judged version by version on the recorded runs: its earlier version holds the
+    person's words and its current one does not, so it is kept, not purged."""
+    run = _run(namespaces=(REPO,))
+    key = (REPO, EXTRACTOR_AGENT, "-", "-", "k2")
+    _left_by_earlier(world, run, REPO, key_text(key), "decision")
+    world.decision_texts[key] = [f"Ana said: {SHIP}", "The export ships after review"]
+    world.decision_versions[key] = [
+        sw.version("r1", f"Ana said: {SHIP}", memory_versions=(4,)),
+        sw.version("r2", "The export ships after review", current=True),
+    ]
+    world.stored_keys.add(key)
+    await speaker_saga.step_decisions(run)
+    assert world.purged_keys == []
+    assert world.recorded(speaker_items.DECISION_KEPT)[key_text(key)]["scrub"] == {"r1": [4]}
+    assert {r.removed_by for r in world.outside.values()} == {sw.ERASURE_ID}
+
+
+async def test_every_decision_judgement_takes_the_runs_person_keys(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a decision an earlier erasure left is judged without the emails' keys:
+    one whose owner names the person by such a key alone would be judged as naming no one
+    and keep it."""
+    run = _run(namespaces=(REPO,))
+    key = (REPO, EXTRACTOR_AGENT, "-", "-", "k2")
+    _left_by_earlier(world, run, REPO, key_text(key), "decision")
+    world.decision_texts[key] = [f"Ana said: {SHIP}"]
+    world.stored_keys.add(key)
+    seen: list[frozenset[str]] = []
+    judge = speaker_decisions.judge_keys
+
+    async def spy(org: str, keys: Any, quoted_of: Any, **kw: Any) -> Any:
+        seen.append(frozenset(kw["person_keys"]))
+        return await judge(org, keys, quoted_of, **kw)
+
+    monkeypatch.setattr(speaker_decisions, "judge_keys", spy)
+    await speaker_saga.step_decisions(run)
+    emails = set(keyed_hash.contact_keys(run.scope.emails))
+    assert seen and set(seen) == {await run.person_keys()} and emails <= seen[0]
 
 
 async def test_a_row_another_namespace_holds_is_neither_judged_nor_marked(world: World) -> None:
@@ -279,7 +341,7 @@ async def test_a_previewed_decision_whose_source_was_removed_is_judged_on_the_re
             speaker_items.dumps({"kind": "decision", "source_keys": [PLANNING]})
         )
         world.decision_texts[k] = [f"Decided: {SHIP}"]
-    _previewed(world, _planning())  # and never stored again
+    world.copied_preview(_planning())  # and never stored again
     run = _run(selection={NS: {PLANNING: ["Ana Ruiz"]}})
     await speaker_saga.step_decisions(run)
     assert world.purged_keys == [[here]]
@@ -310,22 +372,22 @@ async def test_a_previewed_decision_whose_source_was_removed_is_judged_on_its_sh
 async def test_a_previewed_decision_the_current_words_found_is_not_judged_again(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The person's current words found the decision in reach and recorded it for the
-    purge: the preview record's entry for it is not judged again, neither its sources'
-    runs nor its texts read."""
+    """The person's current words found the decision, which has no record version, in
+    reach quoting them and recorded it for the purge: the preview record's entry for it is
+    not judged again, neither its sources' runs nor its texts read."""
     world.add(_planning())
-    here = _quoting("k1", NS)
+    here = dataclasses.replace(_quoting("k1", NS), versioned=False)
     world.quoting[PLANNING] = [here]
     world.decision_texts[here.key] = [f"Decided: {SHIP}"]
     world.item_store[(sw.ERASURE_ID, speaker_items.PREVIEW_DERIVED, NS, key_text(here.key))] = (
         speaker_items.dumps({"kind": "decision", "source_keys": [PLANNING]})
     )
     asked: list[Any] = []
-    texts_of = speaker_decisions.texts_of
+    every_text_of = speaker_decisions.every_text_of
 
     async def spy(org: str, keys: Any) -> Any:
         asked.extend(keys)
-        return await texts_of(org, keys)
+        return await every_text_of(org, keys)
 
     loaded: list[Any] = []
     load = speaker_saga.Runs.load
@@ -335,11 +397,61 @@ async def test_a_previewed_decision_the_current_words_found_is_not_judged_again(
         loaded.extend(wanted)
         await load(self, wanted)
 
-    monkeypatch.setattr(speaker_decisions, "texts_of", spy)
+    monkeypatch.setattr(speaker_decisions, "every_text_of", spy)
     monkeypatch.setattr(speaker_saga.Runs, "load", spy_load)
     await speaker_saga.step_decisions(_run(selection={NS: {PLANNING: ["Ana Ruiz"]}}))
     assert world.purged_keys == [[here.key]]
     assert (asked, loaded) == ([], [])
+
+
+async def test_a_previewed_decision_outside_the_reach_only_an_earlier_version_quotes_is_recorded(
+    world: World,
+) -> None:
+    """Judged version by version on the preview's recorded runs: kept had the reach held
+    it, so it is recorded with those runs for a later confirmation to scrub."""
+    there = (REPO, EXTRACTOR_AGENT, "-", "-", "k2")
+    world.item_store[(sw.ERASURE_ID, speaker_items.PREVIEW_DERIVED, NS, key_text(there))] = (
+        speaker_items.dumps({"kind": "decision", "source_keys": [PLANNING]})
+    )
+    world.copied_preview(_planning())
+    world.decision_versions[there] = [
+        sw.version("r1", f"Ana said: {SHIP}", memory_versions=(4,)),
+        sw.version("r2", "The export ships after review", current=True),
+    ]
+    run = _run(selection={NS: {PLANNING: ["Ana Ruiz"]}})
+    await speaker_saga.step_decisions(run)
+    assert world.purged_keys == [] and world.kept_changes == []
+    [row] = world.outside.values()
+    assert (row.namespace, row.row_key, row.basis) == (REPO, key_text(there), "quotes")
+    assert set(row.runs_sha256) == sm.text_run_hashes(ORG, [SHIP])
+    assert run.counts["decisions_outside_scope"] == 1
+
+
+async def test_a_decision_with_no_record_version_naming_the_person_outside_is_recorded(
+    world: World,
+) -> None:
+    """Without `include_naming_decisions` too: the preview counts it outside the scope
+    whatever the request asks, so the confirmation records it, whether the step found it
+    or the preview record holds it. One in reach that only names the person stays."""
+    world.add(_planning())
+    found = dataclasses.replace(_quoting("k2", REPO), quoting=False, naming=True, versioned=False)
+    world.quoting[PLANNING] = [found]
+    previewed = (REPO, EXTRACTOR_AGENT, "-", "-", "k3")
+    here = (NS, EXTRACTOR_AGENT, "-", "-", "k1")
+    for k in (previewed, here):
+        world.item_store[(sw.ERASURE_ID, speaker_items.PREVIEW_DERIVED, NS, key_text(k))] = (
+            speaker_items.dumps({"kind": "decision", "source_keys": [PLANNING]})
+        )
+        world.decision_texts[k] = ["Ana Ruiz owns the export"]
+    world.copied_preview(_planning())
+    run = _run(selection={NS: {PLANNING: ["Ana Ruiz"]}}, names=["Ana Ruiz"])
+    await speaker_saga.step_decisions(run)
+    assert world.purged_keys == [] and world.kept_changes == []
+    assert sorted((r.namespace, r.row_key, r.basis) for r in world.outside.values()) == [
+        (REPO, key_text(found.key), "names"),
+        (REPO, key_text(previewed), "names"),
+    ]
+    assert run.counts["decisions_outside_scope"] == 2
 
 
 async def test_a_replay_records_no_outside_row(world: World) -> None:

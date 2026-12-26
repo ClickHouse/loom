@@ -151,8 +151,11 @@ async def fill_verified_ranges(
     *,
     expected_revisions: dict[str, str] | None = None,
     max_source_bytes: int | None = None,
+    indexed_extents: dict[str, tuple[int, str | None]] | None = None,
 ) -> int:
-    """Fill verified ranges once per path and return the bytes spent reading blobs."""
+    """Fill verified ranges once per path and return the bytes spent reading blobs.
+    A preview can require the entire ranked span to fit in a successfully indexed file."""
+
     cfg = repo_for_namespace(org, ns)
     prefixes = cfg.path_prefixes if cfg is not None else ()
     by_path: dict[str, list[CodeReadRange]] = defaultdict(list)
@@ -177,6 +180,14 @@ async def fill_verified_ranges(
         if (file := files.get(path)) is None:
             continue
         commit = file["indexed_commit"]
+        if indexed_extents is not None:
+            end, revision = indexed_extents.get(path, (0, None))
+            if file.get("index_error") != "" or not 1 <= end <= file.get("loc", 0):
+                continue
+            # A ranked definition needs the same extent revision. A chunk may
+            # carry only a location, in which case the blob anchors those lines.
+            if revision is not None and (not revision or revision != commit):
+                continue
         if expected_revisions is not None and commit != expected_revisions.get(path):
             continue
         for result in ranges:

@@ -40,7 +40,18 @@ class Context:
     text: str
 
 
-Node = Text | Markdown | Context
+@dataclass(frozen=True)
+class Button:
+    """A button whose click comes back as an action event: `action` is its neutral name,
+    such as "stop", and `value` what the event carries. Plain text leaves it out."""
+
+    action: str
+    text: str
+    value: str
+    style: str = ""  # "danger" for one that ends something
+
+
+Node = Text | Markdown | Context | Button
 
 
 @dataclass(frozen=True)
@@ -76,6 +87,9 @@ class Rendered:
     text: str
     vars: Mapping[str, str]
     omitted: int = 0
+    # Nodes of other entries put before the entry's own, such as an answer's delivery
+    # header and late-reply line.
+    header: tuple[Node, ...] = ()
     _: KW_ONLY
     # Not kept on the instance and without a default, so `dataclasses.replace` refuses a
     # call that does not pass it again.

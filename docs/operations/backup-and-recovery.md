@@ -233,18 +233,22 @@ it with every server and worker of the deployment stopped, `LOOM_CH_DATABASE` se
 source's database (a backup holds each table under the name it was taken under), and the
 settings the migrations shape a table's definition from set as the source had them:
 `LOOM_EMBEDDING_DIM` (the width of the embedding model the source served, which sizes the
-vector tables), `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` (the merge settings of `loom.chunks`)
-and `LOOM_CH_REPLICATED_MERGETREE` (the table engine). The restore refuses a table whose
-definition differs from the one in the backup, and its message names the table. The target
-is a fresh database, either on another ClickHouse whose Keeper or `keeper_map_path_prefix`
-is its own, or on the same server after `RENAME DATABASE <db> TO <db>_damaged` (where the
-database engine allows it) and a `DROP TABLE` of each KeeperMap table of the renamed copy,
-whose Keeper paths the restored database takes. Keep the damaged copy until the reconcile
-and the census pass. The target server needs the named collection or backup disk that
-`backup_destination` names, defined as on the server the backups were taken on, and,
-where the source tiered its rows, a storage policy with the warm volume its TTLs move rows
-to (`LOOM_TIERING_WARM_VOLUME_NAME`): ClickHouse refuses to create a table whose TTL
-names a volume its policy lacks, and the restore names that volume.
+vector tables), `LOOM_KNOWLEDGE_TEXT_INDEX_MERGES` (the merge settings of `loom.chunks`),
+`LOOM_CH_REPLICATED_MERGETREE` (the table engine) and, for the codec of the vector tables,
+whether the ClickHouse user may turn on `enable_quantized_codec` and
+`allow_suspicious_codecs` ([gated
+settings](../architecture/clickhouse.md#gated-clickhouse-settings)). The restore refuses a
+table whose definition differs from the one in the backup, and its message names the
+table. The target is a fresh database, either on another ClickHouse whose Keeper or
+`keeper_map_path_prefix` is its own, or on the same server after
+`RENAME DATABASE <db> TO <db>_damaged` (where the database engine allows it) and a
+`DROP TABLE` of each KeeperMap table of the renamed copy, whose Keeper paths the restored
+database takes. Keep the damaged copy until the reconcile and the census pass. The target
+server needs the named collection or backup disk that `backup_destination` names, defined
+as on the server the backups were taken on, and, where the source tiered its rows, a
+storage policy with the warm volume its TTLs move rows to (`LOOM_TIERING_WARM_VOLUME_NAME`):
+ClickHouse refuses to create a table whose TTL names a volume its policy lacks, and the
+restore names that volume.
 
 With `--apply` it:
 
@@ -989,10 +993,11 @@ says; then:
    ClickHouse nothing at a version ClickHouse lacks reads as missing, or at the older
    version ClickHouse holds, and refuses a write or a delete of its source (409, or
    `conflict` for a write or a delete with `expected_revision`), a privacy removal that
-   names it (409, with no removal record written), and a hold release, or the store leg or
-   the stale-copy step of a governance pass, that would close a removal record, or drop a
-   stale-copy entry, at its address (the namespace's release or the source's pass fails with
-   the same 409 and runs again after the reconcile); the reconcile publishes it again.
+   names it (409, with no removal record written), and a hold release, or the store leg, the
+   stale-copy step or the owed thread purges of a governance pass, that would close a
+   removal record, drop a stale-copy entry, or settle an owed purge with nothing purged, at
+   its address (the namespace's release or the source's pass fails with the same 409 and
+   runs again after the reconcile); the reconcile publishes it again.
    After a Postgres restore, the reconcile deletes the head of each document whose privacy
    removal record reads `purged`, with the deliveries and published copies of its address
    and its source's content key, and takes a live one from the org's document count; the

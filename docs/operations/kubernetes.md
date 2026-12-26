@@ -1022,8 +1022,12 @@ latency and server-fault objectives (`objectives`), the ClickHouse pool (`clickh
 missing telemetry and file descriptors (`process`), failing workers, the audit verifier and
 the integrity census (`workers`), the code-index fleet (`code-tiers`), the vector index
 cache (`vector-index`), the CPU of each search leg (`search`), trust surges and sign-up
-floods (`auth`), retention TTLs
-(`retention`) and the usage meter (`meter`).
+floods (`auth`), retention TTLs (`retention`), the usage meter (`meter`), erasure
+compaction (`erasure`), bot run records (`labels`), live legs and live sources (`live`),
+throttled upstreams and catalog probes (`sources`), stale access lists (`access`), the
+governance journal's drain (`governance`), backups and patch folds (`backup`), overdue
+credential rotations (`credentials`), extractors below their precision floor (`links`)
+and assistant answer quality after a change (`answers`).
 With `postgres.host` it adds the Postgres pools, retention sweeps, bloat, wraparound and
 the vacuum horizon (`postgres`), and the delivery pipeline (`delivery`). Each alert's
 runbook is a section of [alerts](./alerts.md), which its `runbook_url` annotation links
@@ -1054,7 +1058,13 @@ searches may average, one for each part whose graph a search loads,
 CPU seconds one search may spend at p95 in a document leg and in a memory leg,
 `signupOrgsPerHour`
 the orgs self-service sign-ups may create in an hour, and `jitOrgsPerHour` the personal
-orgs platform sign-ins may create in an hour.
+orgs platform sign-ins may create in an hour. For `LoomAnswerQualityShift` to fire within
+a day of a build or live-settings change, the 24-hour share of assistant answers that are
+unsupported or have a citation or name that failed its check must exceed
+`answerTrailShiftRatio` times its share over the week before, over at least
+`answerTrailMinAnswers` answers in those 24 hours. Those 24 hours hold the hours before
+the change, so at 1.5 a doubling fires about 12.5 hours after it
+([runbook](./alerts.md#loomanswerqualityshift)).
 `alerts.prometheusRule.labels` adds the labels your Prometheus selects rules by.
 `make check-alerts` renders the rules and runs their promtool tests, and
 `tests/unit/test_alert_inventory.py` fails on a rule without a row in [what to alert

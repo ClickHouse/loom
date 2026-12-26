@@ -70,6 +70,7 @@ from server.core import (
 from server.core.background import create_deferred_task
 from server.core.cell_ch import WHOLE_SQL
 from server.core.ch import heartbeat_slot, query_tag, set_query_tag
+from server.core.datetimes import as_aware_utc, parse_iso_dt
 from server.core.election_fence import Term
 from server.settings import settings
 
@@ -339,8 +340,8 @@ async def read_carried_participants(
 async def read_live(
     ch: Any, *, all_deployments: bool = False, cache: bool = True
 ) -> list[dict[str, Any]]:
-    """Newest live beat per process. Ordinary reads cache this process's kind
-    (`live_rows`), but for a caller that keeps its own read (`cache` off); security
+    """Newest live beat per process. A read of this process's kind is cached
+    (`live_rows`) unless `cache` is off, for a caller that keeps its own read; security
     checks can include every process sharing the database."""
     global _live, _live_seq, _live_cached_seq
     _live_seq += 1
@@ -412,21 +413,34 @@ async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
     the milliseconds since the newest of their beats, kept for good (`_prune`), and whether
     one of them is live, both judged on that store's clock. With no such process the age is
     the time since the epoch."""
+    age_ms, live, _ = await read_below_both(ch, migration, migration)
+    return age_ms, live
+
+
+async def read_below_both(ch: Any, migration: int, later: int) -> tuple[int, bool, bool]:
+    """`read_below(ch, migration)` and whether a process below `later`, a migration no
+    earlier than `migration`, is live, from one read of the processes. Raises on a
+    `later` before `migration`: the read keeps only the processes below `later`."""
+    if later < migration:
+        raise ValueError(f"migration {later} comes before {migration}")
     if pg.enabled():
-        return await pg_instances.below(migration, live_s=live_window_s())
+        return await pg_instances.below(migration, later, live_s=live_window_s())
     row = await ch.query_one(
         f"""
-        SELECT dateDiff('millisecond', max(heartbeat_at), now64(3)) AS newest_age_ms,
-               countIf(heartbeat_at > now64(3) - toIntervalMillisecond({{live:UInt32}})
-                       AND stopped = 0) AS live
+        WITH heartbeat_at > now64(3) - toIntervalMillisecond({{live:UInt32}})
+                 AND stopped = 0 AS beating,
+             schema_version < {{migration:UInt32}} AS older
+        SELECT dateDiff('millisecond', maxIf(heartbeat_at, older), now64(3)) AS newest_age_ms,
+               countIf(beating AND older) AS live,
+               countIf(beating) AS later_live
         FROM {TABLE}
-        WHERE schema_version < {{migration:UInt32}}
+        WHERE schema_version < {{later:UInt32}}
         """,
-        {"live": int(live_window_s() * 1000), "migration": migration},
+        {"live": int(live_window_s() * 1000), "migration": migration, "later": later},
     )
     if row is None:
         raise ValueError(f"{TABLE} returned no row")
-    return int(row["newest_age_ms"]), bool(row["live"])
+    return int(row["newest_age_ms"]), bool(row["live"]), bool(row["later_live"])
 
 
 def live_rows() -> list[dict[str, Any]]:
@@ -449,6 +463,25 @@ def rows_below(rows: Iterable[Mapping[str, Any]], migration: int) -> list[Mappin
 
 def _below(row: Mapping[str, Any], migration: int) -> bool:
     return int(row["schema_version"] or 0) < migration
+
+
+def build_started_s() -> float | None:
+    """Unix seconds of the first start of this build (`settings.build_commit`) among the
+    live processes of this deployment as of the last read. It moves later when the build's
+    oldest live process leaves, so a restart can read as a build change. None without such
+    a read: a process that writes no instance row (the workers child), one before its first
+    beat, or one whose read is older than the live window, whose own start is no change.
+    Reads no store."""
+    starts = [_started_s(r) for r in live_rows() if r.get("build_commit") == settings.build_commit]
+    return min((s for s in starts if s is not None), default=None)
+
+
+def _started_s(row: dict[str, Any]) -> float | None:
+    """A live row's start in Unix seconds: Postgres reads it as a datetime, ClickHouse as
+    a UTC string (the client's session time zone)."""
+    started = row.get("started_at")
+    at = started if isinstance(started, datetime) else parse_iso_dt(started)
+    return None if at is None else as_aware_utc(at).timestamp()
 
 
 def every_live_replica_at(migration: int, live: Sequence[Mapping[str, Any]] | None = None) -> bool:
@@ -685,6 +718,7 @@ __all__ = [
     "TABLE",
     "beat",
     "boot_allowance_s",
+    "build_started_s",
     "cell_beat",
     "cell_row",
     "copy_step",

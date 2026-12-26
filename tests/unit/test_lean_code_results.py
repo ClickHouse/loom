@@ -1304,3 +1304,49 @@ def test_the_review_brief_keeps_complete_over_mcp(complete: bool) -> None:
 
     brief = CodeReviewBriefOutput(source="precomputed", complete=complete).model_dump()
     assert lr.mcp_op_result("code.review_brief", brief, {}, None)["complete"] is complete
+
+
+def _preview_page(*pins: str, **fields: Any) -> dict[str, Any]:
+    rows = [
+        {
+            "path": f"{i}.py",
+            "start_line": 3,
+            "end_line": 9,
+            "body": "3\t    return value\n" if pin else "",
+            "next": f"code.read expected_commit={pin}" if pin else "code.read",
+            "elided": not pin,
+        }
+        for i, pin in enumerate(pins)
+    ]
+    return {"results": rows, "trace_run_id": "run", "matched_files": 0, "abstain": False, **fields}
+
+
+@pytest.mark.parametrize("count", [2, 3])
+def test_preview_shares_one_read_hint_only_for_identical_verified_revisions(count):
+    source = _preview_page(*(["a" * 40] * count), as_of=FRESH)
+    saved = json.dumps(source)
+    args = {"bodies": "preview"}
+    out = lr.mcp_op_result("code.search", source, args, None, toolset="coding")
+    assert out["defaults"]["next"] == "code.read expected_commit=" + "a" * 40
+    assert out["as_of"] == {"commit": FRESH["commit"][:9]}
+    assert out["trace_run_id"] == "run" and "abstain" not in out and "matched_files" not in out
+    for i, row in enumerate(out["results"]):
+        assert row == {
+            "path": f"{i}.py",
+            "start_line": 3,
+            "end_line": 9,
+            "body": "3\t    return value\n",
+        }
+    assert json.dumps(source) == saved
+    assert lr.mcp_op_result("code.search", source, {**args, "explain": True}, None) == source
+
+
+@pytest.mark.parametrize("pins", [(), ("a" * 40,), ("a" * 40, "b" * 40), ("a" * 40, ""), ("", "")])
+def test_preview_keeps_distinct_read_hints_and_nondefault_coverage(pins):
+    source = _preview_page(*pins, as_of={"commit": "e" * 40, "status": "stale"})
+    source.update(matched_files=8, abstain=True, partial=True, partial_reason="deadline")
+    out = lean_code("code.search", source, {"bodies": "preview"})
+    assert "defaults" not in out
+    assert [r["next"] for r in out["results"]] == [r["next"] for r in source["results"]]
+    assert out["matched_files"] == 8 and out["abstain"] and out["partial"]
+    assert out["partial_reason"] == "deadline" and out["as_of"]["status"] == "stale"
