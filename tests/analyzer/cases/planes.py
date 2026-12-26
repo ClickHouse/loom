@@ -2365,8 +2365,10 @@ async def _mentor_evidence(ch: RecordingCH, c: dict[str, Any]) -> None:
         gets=mentor_rules.GETS,
         ch=ch,
     )
-    await mentor_store.indexed_writes(*who, model="fake-ngram-1024", ch=ch)
-    await mentor_store.reported_keys(*who, ch=ch)
+    # The brief resolves its caller's scope first (`mentor.brief_scope`); a plain one here.
+    scope = LabelScope(targets=(NS,))
+    await mentor_store.indexed_writes(*who, model="fake-ngram-1024", scope=scope, ch=ch)
+    await mentor_store.reported_keys(*who, scope=scope, ch=ch)
     await mentor_store.graded_runs(*who, ch=ch)
 
 

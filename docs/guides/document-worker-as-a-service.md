@@ -1352,7 +1352,8 @@ table-check: 8 passed, 1 failed
 | `connect`          | The origin answers with the profile's user and password.                                                                                                                           |
 | `readonly`         | The session's `readonly` setting is 2.                                                                                                                                             |
 | `grants`           | `SHOW GRANTS`, `SHOW GRANTS FINAL` and the enabled roles show read grants only.                                                                                                    |
-| `columns`          | Each mapped column is listed to the user (it exists and the user may select it) with an admitted type, and so is each other column the profile's `fields` keep, whatever its type. |
+| `columns`          | Each mapped column except an object column is listed to the user (it exists and the user may select it) with an admitted type, as is each column `fields` keep, whatever its type. |
+| `object_columns`   | With `body_format: object`: each object column the profile maps is listed to the user with an admitted type ([a manifest of bucket objects](#a-manifest-of-bucket-objects)).       |
 | `access_columns`   | A namespace profile's table has no access column, or the profile sets `acl_columns: ignore`.                                                                                       |
 | `clock`            | No row a listing names has an `updated_at` more than 300 seconds ahead of the table server's clock, so a listing by time names every row.                                          |
 | `unique_id`        | No two rows of the item that a listing names, by an id of 1 to 2,048 bytes, share an id, as the table is read (with `FINAL` when the profile sets it).                             |
@@ -1544,7 +1545,9 @@ contacts the bucket and never receives the credential.
 
 A profile of objects maps these columns in place of `body`, and maps no `body_format`,
 `links` or `facets` column and no `fields`. Each must have a type its row names, as the
-columns of [the table](#the-table) must:
+columns of [the table](#the-table) must, or each turn ends `blocked` with
+`mapping_changed` before it reads; `table-check` names the column and the types it admits
+under `object_columns`:
 
 | Column           | Type                                                       | Holds                                                                                                                                                |
 | ---------------- | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1764,15 +1767,18 @@ its place right before the row and ends as above.
 
 #### Check a manifest against its objects
 
-For a profile of objects, [`table-check`](#check-the-table) checks the objects too, after
-the table's checks. `object_endpoint` resolves each host the turn asks, as a turn does,
-and reads the credential file. `object_rows` reads the 20 newest current rows (`--rows`,
-1 to 10,000), passing over each row a turn would not copy because it is marked deleted
-or private, or the rows each `--row <id>` names. It checks each row's object columns and
-buckets as a turn does, and reads its object whole through the same signed reads,
-checked against the row's size and SHA-256. It reads at most 1 GiB of objects
-(`--max-bytes`), and skips each row whose object would take it past that bound. A row
-it passes is one a turn can read.
+For a profile of objects, [`table-check`](#check-the-table) checks the objects too.
+`object_columns` runs beside the table's `columns` check and passes when each object
+column the profile maps, the optional `recording_link`, `started_at` and `participants`
+included, has a type the [columns table](#a-manifest-of-bucket-objects) names for it,
+such as an unsigned integer for `size_bytes`. After the table's checks, `object_endpoint`
+resolves each host the turn asks, as a turn does, and reads the credential file.
+`object_rows` reads the 20 newest current rows (`--rows`, 1 to 10,000), passing over
+each row a turn would not copy because it is marked deleted or private, or the rows each
+`--row <id>` names. It checks each row's object columns and buckets as a turn does, and
+reads its object whole through the same signed reads, checked against the row's size and
+SHA-256. It reads at most 1 GiB of objects (`--max-bytes`), and skips each row whose
+object would take it past that bound. A row it passes is one a turn can read.
 
 ```bash
 loom-source-sync table-check --profile /etc/loom-source-sync/profiles/recordings.json --rows 50

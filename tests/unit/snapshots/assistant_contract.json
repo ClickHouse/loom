@@ -52,6 +52,8 @@
       "citations",
       "completion",
       "coverage",
+      "feedback_note_chars",
+      "feedback_recorded",
       "history_used",
       "id",
       "model",
@@ -1908,6 +1910,17 @@
           "default": null,
           "description": "The union of the coverage blocks of the answer's searches; null when it made no search that reports one."
         },
+        "feedback_note_chars": {
+          "default": 0,
+          "minimum": 0,
+          "title": "Feedback Note Chars",
+          "type": "integer"
+        },
+        "feedback_recorded": {
+          "default": false,
+          "title": "Feedback Recorded",
+          "type": "boolean"
+        },
         "history_used": {
           "$ref": "#/$defs/AssistantHistoryUsed",
           "description": "How many earlier messages with text the model read, whole or cut, how many were left out to fit the history budget, and how many it read were cut."
@@ -2712,6 +2725,8 @@
           }
         ],
         "coverage": null,
+        "feedback_note_chars": 0,
+        "feedback_recorded": false,
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -2998,6 +3013,8 @@
           "trimmed": {},
           "withheld": {}
         },
+        "feedback_note_chars": 0,
+        "feedback_recorded": false,
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -3309,6 +3326,8 @@
           "trimmed": {},
           "withheld": {}
         },
+        "feedback_note_chars": 0,
+        "feedback_recorded": false,
         "history_used": {
           "cut": 0,
           "left_out": 0,
@@ -3691,6 +3710,8 @@
           "trimmed": {},
           "withheld": {}
         },
+        "feedback_note_chars": 0,
+        "feedback_recorded": false,
         "history_used": {
           "cut": 0,
           "left_out": 0,

@@ -842,6 +842,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     (
+        "knowledge.source.locate",
+        true,
+        false,
+        &["namespace", "org"],
+        &[],
+    ),
+    (
         "knowledge.source.check",
         true,
         false,
@@ -1604,6 +1611,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("assistant.ask", false, false, &["namespace", "org"], &[]),
+    ("assistant.feedback.submit", true, false, &["org"], &[]),
     (
         "decision.record",
         true,
@@ -4565,6 +4573,7 @@ pub(crate) const NO_REPLAY_OPS: &[&str] = &[
     "knowledge.access.explain",
     "knowledge.reports.list",
     "knowledge.source.list_org",
+    "knowledge.source.locate",
     "knowledge.source.push_configure",
     "knowledge.source.push_confirm",
     "knowledge.source.push_status",
@@ -16171,6 +16180,10 @@ pub struct AssistantAskOutput {
     pub namespaces_unread_count: Option<Integer>,
     #[serde(default = "default_assistant_ask_output_live")]
     pub live: Option<bool>,
+    #[serde(default = "default_assistant_ask_output_feedback_recorded")]
+    pub feedback_recorded: bool,
+    #[serde(default = "default_assistant_ask_output_feedback_note_chars")]
+    pub feedback_note_chars: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -16426,6 +16439,100 @@ impl AssistantAskInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<AssistantAskOutput>, crate::CallFailure> {
         client.call("assistant.ask", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantFeedbackSubmitOutputLabel {
+    #[serde(rename = "correct")]
+    Correct,
+    #[serde(rename = "partly_correct")]
+    PartlyCorrect,
+    #[serde(rename = "wrong")]
+    Wrong,
+    #[serde(rename = "unsure")]
+    Unsure,
+    #[serde(rename = "retracted")]
+    Retracted,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantFeedbackSubmitOutputLabelerKind {
+    #[serde(rename = "person")]
+    Person,
+    #[serde(rename = "automation")]
+    Automation,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantFeedbackSubmitOutput {
+    pub run_id: String,
+    pub label: AssistantFeedbackSubmitOutputLabel,
+    pub labeler_kind: AssistantFeedbackSubmitOutputLabelerKind,
+    pub recorded_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum AssistantFeedbackSubmitInputLabel {
+    #[serde(rename = "correct")]
+    Correct,
+    #[serde(rename = "partly_correct")]
+    PartlyCorrect,
+    #[serde(rename = "wrong")]
+    Wrong,
+    #[serde(rename = "unsure")]
+    Unsure,
+    #[serde(rename = "retracted")]
+    Retracted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct AssistantFeedbackSubmitInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub run_id: String,
+    pub label: AssistantFeedbackSubmitInputLabel,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub note: Option<String>,
+}
+impl AssistantFeedbackSubmitInput {
+    pub fn new(run_id: impl Into<String>, label: AssistantFeedbackSubmitInputLabel) -> Self {
+        Self {
+            org: None,
+            run_id: run_id.into(),
+            label,
+            note: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<AssistantFeedbackSubmitOutput>, crate::CallFailure> {
+        client
+            .call("assistant.feedback.submit", &self, options)
+            .await
     }
 }
 
@@ -78254,6 +78361,176 @@ impl KnowledgeSourceLiveInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<KnowledgeSourceLiveOutput>, crate::CallFailure> {
         client.call("knowledge.source.live", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceLocateMatchState0 {
+    #[serde(rename = "indexed")]
+    Indexed,
+    #[serde(rename = "excluded")]
+    Excluded,
+    #[serde(rename = "retired")]
+    Retired,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "withheld")]
+    Withheld,
+    #[serde(rename = "not_seen")]
+    NotSeen,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceLocateMatchState1 {
+    #[serde(rename = "")]
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[allow(clippy::large_enum_variant)]
+#[serde(untagged)]
+pub enum KnowledgeSourceLocateMatchState {
+    Variant0(KnowledgeSourceLocateMatchState0),
+    Variant1(KnowledgeSourceLocateMatchState1),
+}
+impl<'de> Deserialize<'de> for KnowledgeSourceLocateMatchState {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<KnowledgeSourceLocateMatchState0>(value.clone())
+        {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<KnowledgeSourceLocateMatchState1>(value.clone())
+        {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for KnowledgeSourceLocateMatchState",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceLocateHolder {
+    pub entry_id: String,
+    pub created_at: String,
+    pub whole: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceLocateMatch {
+    #[serde(default = "default_knowledge_source_locate_match_source")]
+    pub source: String,
+    #[serde(default = "default_knowledge_source_locate_match_kind")]
+    pub kind: String,
+    #[serde(default = "default_knowledge_source_locate_match_state")]
+    pub state: KnowledgeSourceLocateMatchState,
+    #[serde(default = "default_knowledge_source_locate_match_address")]
+    pub address: String,
+    #[serde(default = "default_knowledge_source_locate_match_reason")]
+    pub reason: String,
+    #[serde(default = "default_knowledge_source_locate_match_rule_id")]
+    pub rule_id: String,
+    #[serde(default = "default_knowledge_source_locate_match_holders")]
+    pub holders: Vec<KnowledgeSourceLocateHolder>,
+    #[serde(default = "default_knowledge_source_locate_match_listing_state")]
+    pub listing_state: String,
+    #[serde(default = "default_knowledge_source_locate_match_seen_at")]
+    pub seen_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeSourceLocateUnrecognisedState {
+    #[serde(rename = "unrecognised")]
+    Unrecognised,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceLocateUnrecognised {
+    #[serde(default = "default_knowledge_source_locate_unrecognised_state")]
+    pub state: KnowledgeSourceLocateUnrecognisedState,
+    pub message: String,
+    #[serde(default = "default_knowledge_source_locate_unrecognised_kinds_not_reading")]
+    pub kinds_not_reading: Vec<String>,
+    #[serde(default = "default_knowledge_source_locate_unrecognised_sources_without_pattern")]
+    pub sources_without_pattern: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceLocateEntry {
+    pub entry: String,
+    #[serde(default = "default_knowledge_source_locate_entry_matches")]
+    pub matches: Vec<KnowledgeSourceLocateMatch>,
+    #[serde(default = "default_knowledge_source_locate_entry_more")]
+    pub more: bool,
+    #[serde(default = "default_knowledge_source_locate_entry_unrecognised")]
+    pub unrecognised: Option<KnowledgeSourceLocateUnrecognised>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceLocateOutput {
+    #[serde(default = "default_knowledge_source_locate_output_entries")]
+    pub entries: Vec<KnowledgeSourceLocateEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeSourceLocateInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    pub entries: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub source: Option<String>,
+}
+impl KnowledgeSourceLocateInput {
+    pub fn new(entries: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            entries: entries.into_iter().map(Into::into).collect(),
+            source: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn source(mut self, source: impl Into<String>) -> Self {
+        self.source = Some(source.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeSourceLocateOutput>, crate::CallFailure> {
+        client.call("knowledge.source.locate", &self, options).await
     }
 }
 
@@ -160764,6 +161041,12 @@ fn default_assistant_ask_output_namespaces_unread_count() -> Option<Integer> {
 fn default_assistant_ask_output_live() -> Option<bool> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_assistant_ask_output_feedback_recorded() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_assistant_ask_output_feedback_note_chars() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_audit_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -171919,6 +172202,55 @@ fn default_knowledge_source_live_output_audience() -> Option<String> {
 }
 fn default_knowledge_source_live_output_document() -> Option<KnowledgeSourceLiveDocument> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_locate_match_source() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_locate_match_kind() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_locate_match_state() -> KnowledgeSourceLocateMatchState {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_locate_match_address() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_locate_match_reason() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_locate_match_rule_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_locate_match_holders() -> Vec<KnowledgeSourceLocateHolder> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_locate_match_listing_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_locate_match_seen_at() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_source_locate_entry_matches() -> Vec<KnowledgeSourceLocateMatch> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_locate_entry_more() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_knowledge_source_locate_unrecognised_state() -> KnowledgeSourceLocateUnrecognisedState {
+    serde_json::from_str("\"unrecognised\"").expect("schema default")
+}
+fn default_knowledge_source_locate_unrecognised_kinds_not_reading() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_locate_unrecognised_sources_without_pattern() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_source_locate_entry_unrecognised() -> Option<KnowledgeSourceLocateUnrecognised>
+{
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_source_locate_output_entries() -> Vec<KnowledgeSourceLocateEntry> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_source_parsed_link_kind() -> String {
     serde_json::from_str("\"\"").expect("schema default")

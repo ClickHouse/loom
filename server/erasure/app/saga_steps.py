@@ -349,6 +349,14 @@ async def _step_delete_read_receipts_by_user(org: str, user_id: str) -> int:
     )
 
 
+async def _step_delete_answer_feedback_by_user(org: str, user_id: str) -> int:
+    """The user's labels and notes, the answers they asked, and answers for them alone,
+    under any spelling the directory ties to the user."""
+    return await ledger_steps.delete_answer_feedback_by_user(
+        org, await folded_spellings(org, user_id)
+    )
+
+
 async def _step_delete_run_reads_by_user(org: str, user_id: str) -> int:
     """The runs' reads that name the user in `subjects`: as end user, token subject, run
     family or one of the request's principals, under any spelling the directory ties to
@@ -2179,6 +2187,7 @@ _LATE_STEPS_NS: tuple[NamespaceStep, ...] = (
     ("run_reads.delete", ledger_steps.delete_run_reads_by_namespace),
     ("pg_run_reads.delete", pg_steps.delete_pg_run_reads_by_namespace),
     ("pg_run_read_items.delete", pg_steps.delete_pg_run_read_items_by_namespace),
+    ("answer_feedback.delete", ledger_steps.delete_answer_feedback_by_namespace),
     ("memory_usage_events.delete", _step_delete_usage_events_by_ns),
     ("search_trace_log.delete", ledger_steps.delete_search_trace_log_by_namespace),
     ("code_search_trace.delete", ledger_steps.delete_code_search_trace_by_namespace),
@@ -2227,6 +2236,7 @@ _LATE_STEPS_USER: tuple[UserStep, ...] = (
     ("run_reads.delete", _step_delete_run_reads_by_user),
     ("pg_run_reads.delete", _step_delete_pg_run_reads_by_user),
     ("pg_run_read_items.delete", _step_delete_pg_run_read_items_by_user),
+    ("answer_feedback.delete", _step_delete_answer_feedback_by_user),
     ("code_search_trace.delete", _step_delete_code_search_trace_by_user),
     ("live_handles.delete", _step_delete_live_handles_by_user),
     ("search_misses.delete", _step_delete_search_misses_by_user),

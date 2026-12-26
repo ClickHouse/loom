@@ -7725,6 +7725,22 @@ fn knowledge_source_parse_links() {
     );
 }
 #[test]
+fn knowledge_source_locate() {
+    let value: clickhouse_loom::KnowledgeSourceLocateInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"entries\":[]}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeSourceLocateOutput = serde_json::from_str("{}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["entries"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.source.locate:entries"
+    );
+}
+#[test]
 fn knowledge_source_check() {
     let value: clickhouse_loom::KnowledgeSourceCheckInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"name\":\"sample\"}")
@@ -12201,6 +12217,27 @@ fn assistant_ask() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "assistant.ask:live"
     );
+    assert_eq!(
+        encoded["feedback_recorded"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "assistant.ask:feedback_recorded"
+    );
+    assert_eq!(
+        encoded["feedback_note_chars"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "assistant.ask:feedback_note_chars"
+    );
+}
+#[test]
+fn assistant_feedback_submit() {
+    let value: clickhouse_loom::AssistantFeedbackSubmitInput =
+        serde_json::from_str("{\"org\":\"sample\",\"run_id\":\"sample\",\"label\":\"correct\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AssistantFeedbackSubmitOutput = serde_json::from_str("{\"run_id\":\"sample\",\"label\":\"correct\",\"labeler_kind\":\"person\",\"recorded_at\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn decision_record() {

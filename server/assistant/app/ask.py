@@ -55,4 +55,6 @@ async def handle_assistant_ask(inp: AssistantAskInput) -> AssistantAskOutput:
         namespaces_read=list(read.namespaces),
         namespaces_unread_count=read.unread_count,
         live=answer.live,
+        feedback_recorded=answer.feedback_recorded,
+        feedback_note_chars=answer.feedback_note_chars,
     )

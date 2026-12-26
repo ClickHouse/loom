@@ -15,6 +15,9 @@ offers the answer no chart.
 
 The answer's `completion` says how it ran: its cost (None when unknown, never 0 for
 unknown), time, usage, ids and the client's outcome.
+
+`feedback` labels an answer's run (`AssistantAnswer.run_id`) once its answer says it takes
+one (`feedback_recorded`).
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ DEFAULT_READ_TIMEOUT_S = 300.0
 _APPLIED = {"namespaces": "namespaces_read", "audience": "audience", "live": "live"}
 # What the answer's last event echoes of what it read.
 _ECHO = ("namespaces_read", "namespaces_unread_count", "audience", "live")
+FEEDBACK_ROUTE = "/v1/assistant.feedback.submit"
 
 
 @dataclass(frozen=True)
@@ -277,7 +281,11 @@ class AssistantAnswer:
     `charts`: the charts it declared over its own query results (`AssistantChart`), in
     the order it declared them; `charts_dropped`: those it left out, each with why
     (`ChartDropped`). The text is the same either way. Both are empty from an older
-    server and when `charts=False` was sent."""
+    server and when `charts=False` was sent.
+
+    `feedback_recorded`: whether its run takes a label (`AssistantClient.feedback`); None
+    from a server that does not say, which predates answer feedback. `feedback_note_chars`:
+    the characters a label's note may hold then, 0 when the run takes none."""
 
     text: str
     run_id: str
@@ -302,6 +310,8 @@ class AssistantAnswer:
     live: bool | None = None
     charts: tuple[AssistantChart, ...] = ()
     charts_dropped: tuple[ChartDropped, ...] = ()
+    feedback_recorded: bool | None = None
+    feedback_note_chars: int = 0
 
     @property
     def verified(self) -> tuple[AssistantCitation, ...]:
@@ -332,6 +342,9 @@ class _Reading:
     charts_dropped: tuple[ChartDropped, ...] = ()
     # What the answer echoed of what it read, as the server sent it.
     echo: dict[str, Any] = field(default_factory=dict)
+    # Whether its run takes a label, None when the server did not say, and the note bound.
+    feedback_recorded: bool | None = None
+    feedback_note_chars: int = 0
 
     def answer(self) -> AssistantAnswer:
         read, unread = self.echo.get("namespaces_read"), self.echo.get("namespaces_unread_count")
@@ -359,6 +372,8 @@ class _Reading:
             live if isinstance(live := self.echo.get("live"), bool) else None,
             self.charts,
             self.charts_dropped,
+            self.feedback_recorded,
+            self.feedback_note_chars,
         )
 
 
@@ -733,6 +748,17 @@ class AssistantClient:
                 return event
         raise AssertionError("unreachable: stream ends with an answer or raises")
 
+    async def feedback(self, run_id: str, label: str, *, note: str | None = None) -> dict[str, Any]:
+        """Label one answer by its run id: `correct`, `partly_correct`, `wrong`, `unsure`, or
+        `retracted` to withdraw your label. The label is stored under the person the token
+        stands for (or acts for), replaces your earlier label on the run, and answers 404 for
+        a run you cannot read."""
+        body: dict[str, Any] = {"org": self._agent.org, "run_id": run_id, "label": label}
+        if note:
+            body["note"] = note
+        out: dict[str, Any] = await self._agent.transport.post(FEEDBACK_ROUTE, body)
+        return out
+
 
 def _read(event: dict[str, Any], reading: _Reading) -> str:
     """Fold one chunk into `reading`; the text it adds. Any other `loom.*` event, such
@@ -755,6 +781,9 @@ def _read(event: dict[str, Any], reading: _Reading) -> str:
         reading.history_used = _history_used(event.get("history_used"))
         reading.charts_dropped = _charts_dropped(event.get("charts_dropped"))
         reading.echo = {k: event[k] for k in _ECHO if k in event}
+        recorded = event.get("feedback_recorded")
+        reading.feedback_recorded = recorded if isinstance(recorded, bool) else None
+        reading.feedback_note_chars = _int(event.get("feedback_note_chars"))
         return ""
     if kind == "loom.chart":
         # One chart per event, in the order the answer declared them.

@@ -206,6 +206,7 @@ _assistant_duplicate_turns: Any = None
 _assistant_wrap_ups: Any = None
 _assistant_recoverable: Any = None
 _assistant_charts_dropped: Any = None
+_answer_record_failures: Any = None
 _agents_provisioned: Any = None
 _delegation: Any = None
 _security_events: Any = None
@@ -885,8 +886,10 @@ def _init_catalog_instruments(meter: Any) -> None:
         description="Records of document source passes, by result (written, waiting while "
         "a replica runs an older build, or failed; up to two per pass of a mirrored "
         "source), and unfolded: one per failed fold of a lapsed worker turn into the "
-        "listing, whatever the source's record count; a later claim can fold that turn "
-        "again, and its counts are lost once the new turn commits",
+        "listing, whatever the source's record count; a fold whose write was not answered "
+        "may have landed, keeping the turn's counts in the listing with no pass recorded, "
+        "else a later claim can fold that turn again, and its counts are lost once the new "
+        "turn commits",
         unit="1",
     )
     _source_hint_events = meter.create_counter(
@@ -2030,6 +2033,7 @@ def _init_assistant_instruments(meter: Any) -> None:
     global _assistant_refusals, _assistant_cost_status, _assistant_first_step
     global _assistant_turn_key_unchecked, _assistant_duplicate_turns
     global _assistant_wrap_ups, _assistant_recoverable, _assistant_charts_dropped
+    global _answer_record_failures
     # Every error the assistant answers, on assistant.ask and on its chat route, before
     # its answer or inside its stream: a rise of one reason names what to fix (a bound,
     # a provider, a grant) without reading the ledger.
@@ -2106,6 +2110,13 @@ def _init_assistant_instruments(meter: Any) -> None:
             " missing_column, non_numeric, too_many_points, too_many_series, too_many_charts"
             " or rows_cut)"
         ),
+        unit="1",
+    )
+    # An answer that streamed whole but left no record to label: no folded asker, a live
+    # replica below the record's migration, a timeout or a failed insert.
+    _answer_record_failures = meter.create_counter(
+        name="loom.answer.record_failures",
+        description="Finished assistant answers whose feedback record was not written",
         unit="1",
     )
 
@@ -2290,6 +2301,17 @@ def record_assistant_first_step(ms: int) -> None:
         return
     try:
         _assistant_first_step.record(ms)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_answer_record_failure() -> None:
+    """One tick of `loom.answer.record_failures`. Never raises."""
+    if _answer_record_failures is None:
+        return
+    try:
+        _answer_record_failures.add(1)
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -3677,9 +3699,11 @@ def record_catalog_request(result: str) -> None:
 @public_only
 def record_source_pass_records(result: str, count: int) -> None:
     """Add `count` records of document source passes. `result`: written, waiting or
-    failed, one per record; or unfolded, one per failed fold of a lapsed worker turn,
-    which a later claim can fold again, and whose counts are lost and record never
-    written once the new turn commits. No org, namespace or source. Never raises."""
+    failed, one per record; or unfolded, one per failed fold of a lapsed worker turn. A
+    fold whose write was not answered may have landed, keeping the turn's counts in the
+    listing with no record; otherwise a later claim can fold the turn again, and its counts
+    are lost and record never written once the new turn commits. No org, namespace or
+    source. Never raises."""
     try:
         if _source_pass_records is not None and count > 0:
             _source_pass_records.add(count, attributes={"result": result})

@@ -154,6 +154,12 @@ class AssistantSettings(BaseModel):
     answer_judge_max_input_tokens: Annotated[int, LIVE] = Field(
         default=32_000, ge=1_000, le=200_000
     )
+    # Characters one answer-feedback note may hold; a longer note is refused (422), never
+    # cut, and 0 refuses every note.
+    answer_feedback_note_chars: Annotated[int, LIVE] = Field(default=2000, ge=0, le=8000)
+    # Days an answer's record and its labels are kept: stamped on each row when written,
+    # and reads also drop rows older than the current value.
+    answer_feedback_retention_days: Annotated[int, LIVE] = Field(default=365, ge=1, le=3650)
 
 
 # ===== Auth ===================================================================
@@ -9648,6 +9654,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # One agent answer: a model turn per tool call (measured p95 10.7 s, at most 15 s
     # over the deployed qualification).
     "assistant.ask": 30000,
+    # A keyed read of the answer row, the labeler's checks and one insert.
+    "assistant.feedback.submit": 400,
     "audit.list": 200,
     # A page of read receipts: the narrow columns of the months its window touches, and
     # the wide columns of the rows it returns.
@@ -10314,6 +10322,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # namespaces, run concurrently. Not measured.
     "knowledge.source.list_org": 800,
     "knowledge.source.live": 8000,
+    # About twenty sequential statements: the sources, their states and the mirror, the
+    # caller's access plan, the stored-link reads, the heads of each namespace, and the
+    # keep-out entries, removal records, exclusion lists, unread rows and copy stamps of
+    # the shown addresses; on a mirror, the copy stream, read until each link has 17
+    # admitted copies, and one access check per 64 of its rows. Not measured.
+    "knowledge.source.locate": 2000,
     # Two reads of the state, the plan of the items past the new cut-off (at most 200,000
     # addresses), the decision counts of at most 5,000 of them and the preview hash in a
     # thread; a confirm adds up to 10 keyed statements under the sources lease, the

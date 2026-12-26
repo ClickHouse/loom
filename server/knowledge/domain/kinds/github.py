@@ -33,6 +33,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Final, Literal
+from urllib.parse import urlsplit
 
 from server.core.datetimes import parse_iso_aware, utc_now
 from server.core.errors import ValidationError
@@ -104,6 +105,10 @@ _USER_NUMBER_RE = re.compile(r"[1-9][0-9]*")
 # assertion.
 _APP_ID_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _ADDRESS_RE = re.compile(r"github://([^/#]+)/([^/#]+)/(issues|pull)/([1-9][0-9]*)")
+# The hosts an issue's or a pull request's web link lives on, and its path there, any
+# page of the item included (`/pull/<n>/files`).
+LINK_HOSTS: Final = frozenset({"github.com", "www.github.com"})
+_LINK_PATH_RE = re.compile(r"/([^/]+)/([^/]+)/(issues|pull)/([1-9][0-9]*)(?:/.*)?")
 COMMIT_SEGMENT = "commit"  # a commit's address segment
 SHA_RE: Final = re.compile(r"[0-9a-f]{40}")  # a full commit hash, as an alias stores it
 # The metadata keys of the facts the kind's default link rules read, each a list of
@@ -170,6 +175,27 @@ def address(full_name: str, number: int) -> str:
 def pull_address(full_name: str, number: int) -> str:
     """`github://<owner>/<repo>/pull/<number>`."""
     return f"{ADDRESS_ROOT}{full_name}/{PULL_SEGMENT}/{number}"
+
+
+def link_addresses(link: str) -> tuple[str, ...]:
+    """The addresses an issue's or a pull request's web link may name the item by: the
+    form its segment names, then the other, since an issue and a pull request share one
+    sequence of numbers and the host serves either at both links. The repository is
+    lower-cased, as the sync stores it. () for any other link."""
+    try:
+        url = urlsplit(link.strip())
+    except ValueError:
+        return ()
+    found = _LINK_PATH_RE.fullmatch(url.path)
+    if url.scheme not in ("https", "http") or url.hostname not in LINK_HOSTS or not found:
+        return ()
+    try:
+        full_name = repository(f"{found[1]}/{found[2]}").lower()
+    except FeedInputError:
+        return ()
+    number = int(found[4])
+    forms = (address(full_name, number), pull_address(full_name, number))
+    return forms[::-1] if found[3] == PULL_SEGMENT else forms
 
 
 def commit_address(full_name: str, sha: str) -> str:
@@ -923,6 +949,7 @@ __all__ = [
     "GITHUB_LINKS_MIGRATION",
     "HEAD_REF_KEY",
     "ITEM_TYPE",
+    "LINK_HOSTS",
     "MAX_DOCUMENT_ID_CHARS",
     "PRIVATE_REPOSITORIES_ATTESTED",
     "PULLS_PERMISSION",
@@ -957,6 +984,7 @@ __all__ = [
     "ignored_label",
     "is_pull",
     "issue_facts",
+    "link_addresses",
     "login_of",
     "node_metadata",
     "nodes_of",

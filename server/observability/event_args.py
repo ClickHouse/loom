@@ -1624,6 +1624,29 @@ def _held(
     return rows if span is None else rows[span[0] : span[1]]
 
 
+def _locate_columns(result: dict[str, Any]) -> dict[str, str]:
+    """What a `knowledge.source.locate` answer found: `out_entries`, how many entries it
+    answered, and `out_states`, its matches by state as `state=count`, a match in an item
+    the caller is not admitted to as `listing` and an entry that names nothing as
+    `unrecognised`. Counts and state codes only: never a link, an address or an entry id."""
+    entries = result.get("entries")
+    if not isinstance(entries, list):
+        return {}
+    states: dict[str, int] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        found = [
+            m.get("state") or "listing" for m in entry.get("matches") or [] if isinstance(m, dict)
+        ]
+        for state in found or (["unrecognised"] if entry.get("unrecognised") else []):
+            states[str(state)] = states.get(str(state), 0) + 1
+    out = {RESULT_PREFIX + "entries": str(len(entries))}
+    if (packed := _numeric_map(states)) is not None:
+        out[RESULT_PREFIX + "states"] = packed
+    return out
+
+
 def _hits_column(op_name: str, result: dict[str, Any]) -> dict[str, str]:
     """`out_hits`: how many rows an assistant op's call found, the summed length of the
     output lists `ASSISTANT_FOUND_FIELD` names for it ("0" on an abstention). The
@@ -1917,6 +1940,17 @@ def _fetched_hash_column(result: dict[str, Any]) -> dict[str, str]:
     return {RESULT_PREFIX + "content_sha256": _clip(sha)} if isinstance(sha, str) and sha else {}
 
 
+# The ops with columns of their own read from their answer alone, and what reads them.
+_ANSWER_COLUMNS: Mapping[str, Callable[[dict[str, Any]], dict[str, str]]] = MappingProxyType(
+    {
+        "context.pack": _pack_size_columns,
+        "knowledge.source.locate": _locate_columns,
+        "memory.for_file": _documents_columns,
+        "search.query": _catalog_column,
+    }
+)
+
+
 def project_result(
     result: Any,
     *,
@@ -1954,8 +1988,8 @@ def project_result(
         out.update(_read_outcome_columns(result))
         out.update(_hits_column(op_name, result))
         out.update(_served_column(op_name, result, carried or {}))
-        if op_name == "memory.for_file":
-            out.update(_documents_columns(result))
+        if (columns := _ANSWER_COLUMNS.get(op_name)) is not None:
+            out.update(columns(result))
         # Before the identifier loop, so the map's entry cap never drops these keys.
         if op_name in COVERAGE_OPS:
             out.update(coverage_columns(result))
@@ -1963,8 +1997,6 @@ def project_result(
             out.update(_rerank_columns(result))
         if op_name in _FOLDING_OPS:
             out.update(_folded_column(op_name, result))
-        if op_name == "search.query":
-            out.update(_catalog_column(result))
         if op_name == "skill.get" and names:
             out.update(_fetched_hash_column(result))
         if op_name == "knowledge.get":
@@ -1972,8 +2004,6 @@ def project_result(
             out.update(_fresh_column(result))
             out.update(_fetch_range_columns(result))
             out.update(_graph_columns(result.get("graph")))
-        if op_name == "context.pack":
-            out.update(_pack_size_columns(result))
         if op_name == "insights.query":
             out.update(_doc_set_columns(result, names=names))
         # A conditional poll returns the same id and version as a read of that revision.

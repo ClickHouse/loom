@@ -52,6 +52,7 @@ from server.llm.client import LLMResult
 from server.llm.fake import FakeLLMClient
 from tests.fixtures.composite_decl import composite_decl
 from tests.integration import _in_process, _knowledge_reports, _linked_items, _live_targets
+from tests.integration._answer_fixtures import finished_answer, rows_of, seed_answer
 from tests.integration._audience_world import person_token
 from tests.integration._eventually import (
     ACL_OPS,
@@ -3587,6 +3588,32 @@ def test_a_report_on_another_namespaces_run_is_answered_as_for_a_missing_run(
     state = got.get("state") or {}
     assert "tenant B" not in (state.get("doing"), state.get("last_action")), state
     assert not [c for c in got.get("check_runs") or [] if c["name"] == "tenant B"], got
+
+
+def test_assistant_feedback_submit_on_another_namespaces_or_orgs_answer_answers_as_missing(
+    control_plane_url, seed, tokens, ch_client
+) -> None:
+    """assistant.feedback.submit names an answer by its org-wide run id. A viewer of B
+    naming an answer asked in A, and another org's token naming it in its own org, are
+    answered exactly as for a run nobody recorded, and no label is stored."""
+    answer = finished_answer(seed.org, seed.ns_a)
+    seed_answer(ch_client, answer, asker="alice@example.com")
+    absent = f"assistant-{uuid.uuid4().hex}"
+    for who, org in (("b_viewer", seed.org), ("other_org", f"{seed.org}-other")):
+        answers = []
+        for run_id in (answer.run_id, absent):
+            r = _post(
+                control_plane_url,
+                tokens[who],
+                "assistant.feedback.submit",
+                {"org": org, "run_id": run_id, "label": "wrong"},
+            )
+            assert not seed.leaked(r.text)
+            detail = r.json().get("detail") or {}
+            message = str(detail.get("message", "")).replace(run_id, "<run>")
+            answers.append((r.status_code, detail.get("code"), message))
+        assert answers[0] == answers[1] and answers[0][0] == 404, (who, answers)
+    assert [r["kind"] for r in rows_of(ch_client, seed.org, answer.run_id)] == ["answer"]
 
 
 def test_the_fleet_read_lists_no_run_of_an_unreadable_namespace(
@@ -20422,6 +20449,216 @@ async def test_knowledge_access_explain_out_of_reach_answers_as_missing(
     assert own[0] == 200 and json.loads(own[1]) == {"reads": False, "codes": ["item_not_found"]}
     for trace in (copy.mirror, copy.source, copy.uri, f"private-{tag}", "private plan"):
         assert trace not in theirs[1] + own[1], trace
+
+
+async def test_knowledge_source_locate_out_of_reach_answers_as_missing(
+    control_plane_url, mint_test_token
+) -> None:
+    """Namespace A holds a mirrored copy its admin is not admitted to. The admin of
+    namespace B asks where Loom stands on the copy's address. Fails when the answer about A
+    differs from the one about a namespace nobody has but the name and the request's id,
+    when the address asked in B places it anywhere, or when either names the source, its
+    mirror or the copy's text; A's admin is told the copy's source and no more (the
+    positive control)."""
+    from server.knowledge.domain.access_list import AccessList
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, tag = unique_org("leak-locate"), uuid.uuid4().hex[:6]
+    ns_a, ns_b, nobody = f"loc-a-{tag}", f"loc-b-{tag}", f"loc-x-{tag}"
+    member = f"member-{tag}@example.com"
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org, ns_a, "a private plan", AccessList(owner=member), name=f"private-{tag}"
+        )
+
+    def admin(ns: str) -> str:
+        return str(
+            mint_test_token(
+                org=org,
+                namespaces=[ns],
+                roles=["admin"],
+                subject=f"admin-{ns}",
+                is_service_account=False,
+                session_id=str(uuid.uuid4()),
+            )
+        )
+
+    def locate(token: str, ns: str, entry: str) -> tuple[int, str]:
+        body = {"org": org, "namespace": ns, "entries": [entry]}
+        r = _post(control_plane_url, token, "knowledge.source.locate", body)
+        rid = r.headers.get("X-Request-ID", "")
+        text = r.text.replace(rid, "<id>") if rid else r.text
+        return r.status_code, text.replace(ns, "<ns>")
+
+    seen = locate(admin(ns_a), ns_a, copy.uri)
+    assert seen[0] == 200, seen
+    [match] = json.loads(seen[1])["entries"][0]["matches"]
+    assert (match["source"], match["state"], match["address"]) == (f"private-{tag}", "", "")
+    admin_b = admin(ns_b)
+    theirs, absent = locate(admin_b, ns_a, copy.uri), locate(admin_b, nobody, copy.uri)
+    assert theirs[0] == 403, theirs
+    assert theirs == absent
+    own = locate(admin_b, ns_b, copy.public_uri)
+    assert own[0] == 200, own
+    [placed] = json.loads(own[1])["entries"][0]["matches"]
+    assert (placed["source"], placed["state"], placed["reason"]) == ("", "not_seen", "not_listed")
+    for trace in (copy.mirror, copy.source, f"private-{tag}", "private plan"):
+        assert trace not in theirs[1] + own[1], trace
+
+
+async def test_knowledge_source_locate_hidden_copies_of_a_link_change_no_byte(
+    control_plane_url, mint_test_token
+) -> None:
+    """A mirror stores one link in 20 copies its namespace admin may read. Three more
+    copies of the link, interleaved with those in address order, admit another person.
+    Fails when the admin's answer for the link changes once the three are written, when it
+    names one of them, or when it does not show the first 16 readable copies with `more`
+    (the positive control)."""
+    from server.knowledge.domain.access_list import AccessList, to_json
+    from tests.integration import _mirrored_copy
+    from tests.integration._consolidation import process_stores
+
+    org, tag = unique_org("leak-locate-copies"), uuid.uuid4().hex[:6]
+    ns, admin_subject = f"loc-{tag}", f"admin-{tag}"
+    link = f"https://pages-{tag}.example.com/plan"
+
+    async def write(copy: _mirrored_copy.MirroredCopy, name: str, reader: str) -> str:
+        uri = f"gdrive:{name}#{copy.source}"
+        await _mirrored_copy.document(
+            org,
+            copy.mirror,
+            uri,
+            f"The plan, copy {name}.",
+            title=f"Plan {name}",
+            access_json=to_json(AccessList(owner=reader)),
+            tags=(f"source-id:{copy.source}",),
+            metadata={"source_link": link},
+        )
+        return uri
+
+    async with process_stores(control_plane_url):
+        copy = await _mirrored_copy.install(
+            org,
+            ns,
+            "The plan.",
+            AccessList(owner=admin_subject),
+            name=f"pages-{tag}",
+            metadata={"source_link": link},
+        )
+        readable = sorted(
+            [copy.uri, *[await write(copy, f"doc-{i:02}", admin_subject) for i in range(19)]]
+        )
+
+    token = str(
+        mint_test_token(
+            org=org,
+            namespaces=[ns],
+            roles=["admin"],
+            subject=admin_subject,
+            is_service_account=False,
+            session_id=str(uuid.uuid4()),
+        )
+    )
+
+    def locate() -> str:
+        body = {"org": org, "namespace": ns, "entries": [link]}
+        r = _post(control_plane_url, token, "knowledge.source.locate", body)
+        assert r.status_code == 200, r.text[:300]
+        rid = r.headers.get("X-Request-ID", "")
+        return r.text.replace(rid, "<id>") if rid else r.text
+
+    before = locate()
+    [entry] = json.loads(before)["entries"]
+    assert [m["address"] for m in entry["matches"]] == readable[:16], before[:300]
+    assert entry["more"] is True and {m["state"] for m in entry["matches"]} == {"indexed"}
+    async with process_stores(control_plane_url):
+        hidden = [
+            await write(copy, name, "someone-else") for name in ("doc-00a", "doc-07a", "doc-15a")
+        ]
+    after = locate()
+    assert after == before
+    for uri in hidden:
+        assert uri not in after, uri
+
+
+async def test_knowledge_source_locate_answers_a_private_channel_message_alike_held_or_not(
+    control_plane_url, mint_test_token, ch_client
+) -> None:
+    """A source reads a private channel for its members, in the workspace its state names.
+    Its namespace admin, no member of the channel, asks where Loom stands on the channel's
+    held message and on a message of the channel never stored, by permalink and by address.
+    Fails when an answer tells that admin an address, a state or a match count beyond the
+    item's listing state, when the held message's answer differs from the unheld one's but
+    for the entry itself, or when an admin of another org is answered otherwise than for a
+    namespace nobody has. The control: a platform admin is told the held message's stored
+    address with its state, and the unheld one `not_seen`."""
+    from server.knowledge.app import mirrors
+    from server.knowledge.store import sources as source_store
+    from tests.integration._consolidation import process_stores
+
+    t = await _private_thread(control_plane_url, mint_test_token, ch_client)
+    team, channel, held_ts = t.uri.removeprefix("slack://").split("/")
+    unheld_ts = t.unwritten.rpartition("/")[2]
+    async with process_stores(t.base):
+        src = await source_store.get_source(t.org, t.ns, t.source)
+        assert src is not None
+        mirror = await mirrors.live_mirror(t.org, t.ns)
+        ids = {src.source_id: src.source_id}
+        state = (await source_store.read_states(t.org, mirror, ids, maps=True))[src.source_id]
+        # The workspace the source reads, so its permalinks resolve to the channel's copies.
+        await source_store.write_state(
+            t.org,
+            mirror,
+            src.source_id,
+            source_id=src.source_id,
+            state_value=state["state_value"],
+            detail={**json.loads(state["detail"]), "slack_config": {"team_id": team}},
+        )
+
+    def permalink(ts: str) -> str:
+        return f"https://acme.slack.com/archives/{channel}/p{ts.replace('.', '')}"
+
+    pairs = ((permalink(held_ts), permalink(unheld_ts)), (t.uri, t.unwritten))
+
+    def answer(who: str, entry: str) -> dict[str, Any]:
+        r = t.call(who, "knowledge.source.locate", {"entries": [entry]})
+        assert r.status_code == 200, (who, r.text[:300])
+        [one] = r.json()["entries"]
+        return dict(one)
+
+    for held, unheld in pairs:
+        seen, never = answer("a", held), answer("a", unheld)
+        assert json.loads(json.dumps(seen).replace(held, unheld)) == never, (seen, never)
+        assert seen["more"] is False and seen["unrecognised"] is None, seen
+        for match in seen["matches"]:
+            shown = {k for k, v in match.items() if v not in ("", [], None)}
+            assert shown <= {"source", "kind", "listing_state"}, match
+        assert t.secret not in json.dumps(seen) and t.uri not in json.dumps(seen["matches"])
+
+    stored = f"{t.uri}#{src.source_id}"
+    [held_match] = [m for m in answer("p", permalink(held_ts))["matches"] if m["address"] == stored]
+    assert held_match["state"] in ("indexed", "withheld"), held_match
+    never_seen = answer("p", permalink(unheld_ts))["matches"]
+    assert {m["state"] for m in never_seen if m["address"].endswith(f"#{src.source_id}")} == {
+        "not_seen"
+    }, never_seen
+
+    other = mint_test_token(
+        org=f"{t.org}-other", namespaces=["*"], roles=["admin", "writer"], subject="mallory"
+    )
+    absent = f"absent-{uuid.uuid4().hex[:6]}"
+
+    def refused(namespace: str) -> tuple[int, str]:
+        body = {"org": t.org, "namespace": namespace, "entries": [permalink(held_ts), t.uri]}
+        r = _post(t.base, other, "knowledge.source.locate", body)
+        rid = r.headers.get("X-Request-ID", "")
+        text = r.text.replace(rid, "<id>") if rid else r.text
+        return r.status_code, text.replace(namespace, "<ns>")
+
+    theirs, nobodys = refused(t.ns), refused(absent)
+    assert theirs[0] >= 400 and theirs == nobodys, (theirs, nobodys)
+    assert t.source not in theirs[1] and src.source_id not in theirs[1], theirs
 
 
 def test_a_link_shared_mirrored_copy_is_discovered_by_no_reader_its_list_does_not_name(

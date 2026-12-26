@@ -198,6 +198,11 @@
           "on_behalf_of",
           "extra_headers"
         ],
+        "feedback": [
+          "run_id",
+          "label",
+          "note"
+        ],
         "stream": [
           "question",
           "history",
@@ -358,6 +363,10 @@
           "class": "AssistantOps",
           "methods": {
             "ask": [
+              "body",
+              "options"
+            ],
+            "feedback_submit": [
               "body",
               "options"
             ]
@@ -1548,6 +1557,10 @@
               "options"
             ],
             "source_live": [
+              "body",
+              "options"
+            ],
+            "source_locate": [
               "body",
               "options"
             ],

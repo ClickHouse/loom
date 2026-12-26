@@ -38,6 +38,7 @@ import numpy as np
 import pytest
 from fastapi import HTTPException
 
+from server.assistant.store import feedback as feedback_store
 from server.auth import (
     agents,
     alias_rows,
@@ -103,6 +104,7 @@ from server.erasure.app import (
     speaker_saga,
 )
 from server.erasure.domain.held_scope import HeldScope, include
+from server.erasure.domain.scopes import SpeakerScope, parse_speaker_scope
 from server.erasure.domain.speaker_match import HashedPerson, runs_record
 from server.erasure.store import (
     census,
@@ -149,6 +151,7 @@ from server.identity.store import namespaces as namespaces_repo
 from server.insights.store import sql_access as sql_access_store
 from server.knowledge.api.models_access_explain import KnowledgeAccessExplainInput
 from server.knowledge.api.models_findings import KnowledgeLinksConfirmInput
+from server.knowledge.api.models_source_locate import KnowledgeSourceLocateInput
 from server.knowledge.api.models_sources import KnowledgeSourceWorkerAssignInput
 from server.knowledge.app import (
     access_explain,
@@ -161,6 +164,7 @@ from server.knowledge.app import (
     restore_reconcile,
     revocation_purge,
     source_access,
+    source_locate,
     source_search,
     vector_ivf_maintenance,
 )
@@ -570,6 +574,21 @@ async def _label_reached_step(client: _SettingsRecorder) -> None:
     assert any("loom.documents" in sql for sql, _ in client.sent)
 
 
+async def _link_check(client: _SettingsRecorder) -> None:
+    """An admin's check of where a link and an address stand: the namespace's sources, their
+    sync states and mirror, the documents that store the link, the heads at the address,
+    the keep-out entries that hold it and the exclusion lists. The namespace has no
+    mirror, so no copy stream runs."""
+    body = KnowledgeSourceLocateInput(
+        org="acme", namespace="docs", entries=["https://example.com/page", "notion:page"]
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("server.knowledge.store.source_documents.get_client", lambda: client)
+        await source_locate.handle_knowledge_source_locate(body)
+    assert any("AS whole_hits" in sql for sql, _ in client.sent)
+    assert any("DISTINCT source_uri, source_link" in sql for sql, _ in client.sent)
+
+
 async def _speaker_census(client: _SettingsRecorder) -> None:
     """The speaker erasure's census of one decision the saga recorded and of the code rows
     of a person matched by an upstream id: the logins a step read before are read again."""
@@ -927,10 +946,32 @@ async def _speaker_outside_judgement(client: _SettingsRecorder) -> None:
     assert run.detail["outside_recorded"] == {"speaker.decisions": 1}
 
 
+def _gated_scope() -> SpeakerScope:
+    """A confirmation's scope of the preview `sw.PREVIEW_ID` that includes a mirror line."""
+    mirrors = {"acl-0123456789abcdef01234567": "include"}
+    req = sw.request(preview_id=sw.PREVIEW_ID, namespaces=["docs"], mirrors=mirrors)
+    return parse_speaker_scope(json.dumps(req))
+
+
 async def _speaker_derived_gate(client: _SettingsRecorder) -> None:
     """The confirmation gate's read of whether a preview record holds a derived row: a
     short answer lets a replica without `speaker.derived` run the saga."""
-    assert not await speaker_derived.holds_derived("acme", sw.PREVIEW_ID, ["docs"])
+    assert not await speaker_derived.holds_derived("acme", _gated_scope())
+
+
+async def _speaker_per_item_gate(client: _SettingsRecorder) -> None:
+    """The confirmation gate's reads of whether a preview record holds a per-item derived
+    row or a copy of the person's behind a mirror line: a short answer lets a replica that
+    keeps a row built from a copy run the saga."""
+    assert not await speaker_derived.holds_per_item("acme", _gated_scope())
+
+
+async def _person_export_per_item_added(client: _SettingsRecorder) -> None:
+    """The person export's read of which added rows the preview recorded as a per-item
+    derived row, which it leaves out when the request admits no per-item row: a short
+    answer serves one."""
+    rows = [("ops", "upload://ops/notes", {"kind": "document"})]
+    assert await speaker_added.recorded_per_item("acme", sw.PREVIEW_ID, rows) == set()
 
 
 async def _speaker_added_step(client: _SettingsRecorder) -> None:
@@ -2005,8 +2046,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     "speaker derived step": _speaker_derived_step,
     "speaker outside judgement": _speaker_outside_judgement,
     "speaker derived gate": _speaker_derived_gate,
+    "speaker per-item gate": _speaker_per_item_gate,
     "speaker derived release runners": _speaker_derived_release,
     "speaker added step": _speaker_added_step,
+    "person export per-item added rows": _person_export_per_item_added,
     "hold release residue": _hold_release_residue,
     # The live grants a person's spellings fold onto, which decide the grants a reconciler
     # writes (`grants.resolve`).
@@ -2272,6 +2315,7 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
         "acme", {"desk": ("user:desk@example.com", "group:support")}
     ),
     "access explanation": _access_explanation,
+    "link check": _link_check,
     "retirement page": lambda c: source_retirements.page(("", ""), ch=c),  # type: ignore[arg-type]
     "identity stream group retirement": lambda c: identity_groups.older_than(
         "acme",
@@ -3125,6 +3169,10 @@ FUNNELS: dict[str, Callable[[_SettingsRecorder], Awaitable[Any]]] = {
     # The shadow's label sets that carry no items: an export leaves every other row behind.
     "export plain label sets": lambda c: instance_export._plain_label_sets(
         c, "acme", "docs~derived"
+    ),
+    # Who may label an assistant answer's run is decided on its answer row.
+    "answer run lookup": lambda c: feedback_store.answer_by_run(
+        "acme", "assistant-" + "0" * 32, retention=365
     ),
     # A grant of a collection to the public confirms only its caller's own dry run, and
     # never a collection whose directory row says restricted.

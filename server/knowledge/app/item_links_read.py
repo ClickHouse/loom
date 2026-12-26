@@ -2393,12 +2393,11 @@ async def owned_ends(
     """The caller's own live links in `namespace` whose `direction` end is one of `ends`,
     by end: rows of `asserters` only (`item_links.owns`), at their stored authority, which
     `authority` filters. Neither another writer's rows on the same end nor the serving
-    rule of an extractor's audit apply: a reader reads those through `neighbours`. No
+    rule of an extractor's audit apply: a reader reads those through `node_links`. No
     reach check: the caller's own gate admitted `namespace` (a worker for its own
     source). No label condition: a caller rewrites or retracts every row it holds and
-    serves none of them; a read that serves links goes through `neighbours`. `limit` rows
-    at most in all. ValueError for an empty class or an empty entry of one, which would
-    read other writers' rows."""
+    serves none of them. `limit` rows at most in all. ValueError for an empty class or an
+    empty entry of one, which would read other writers' rows."""
     prefixes = (asserters,) if isinstance(asserters, str) else tuple(asserters)
     if not prefixes or not all(prefixes):
         raise ValueError("owned_ends: an empty asserter class reads other writers' rows")

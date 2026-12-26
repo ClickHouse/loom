@@ -1574,6 +1574,14 @@ settings:
   # (`answer_judge.fingerprint_in_force`). [live]
   # answer_judge_max_input_tokens: 32000
 
+  # Characters one answer-feedback note may hold; a longer note is refused (422), never
+  # cut, and 0 refuses every note. [live]
+  # answer_feedback_note_chars: 2000
+
+  # Days an answer's record and its labels are kept: stamped on each row when written,
+  # and reads also drop rows older than the current value. [live]
+  # answer_feedback_retention_days: 365
+
   # ===== The code plane: ingest, indexes, search, ask, review =====
 
   # --- switch, test gate and code.ask ---

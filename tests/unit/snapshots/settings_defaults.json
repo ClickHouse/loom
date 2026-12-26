@@ -7,6 +7,8 @@
  "adoption_telemetry_enabled": true,
  "adoption_telemetry_postgres_hosting": "auto",
  "allow_insecure": false,
+ "answer_feedback_note_chars": 2000,
+ "answer_feedback_retention_days": 365,
  "answer_judge_max_input_tokens": 32000,
  "answer_judge_model": "",
  "anthropic_base_url": "https://api.anthropic.com",

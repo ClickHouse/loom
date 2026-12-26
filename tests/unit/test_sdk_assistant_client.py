@@ -1153,3 +1153,43 @@ def test_charts_false_rides_the_loom_object_and_true_is_the_default_left_unsent(
     _collect(_agent(handler), charts=True)
     assert json.loads(sent[0].content)["loom"] == {"charts": False}
     assert "loom" not in json.loads(sent[1].content)
+
+
+@pytest.mark.parametrize(
+    ("echo", "recorded", "chars"),
+    [
+        ({}, None, 0),  # a server that predates answer feedback says nothing
+        ({"feedback_recorded": False, "feedback_note_chars": 0}, False, 0),
+        ({"feedback_recorded": True, "feedback_note_chars": 2000}, True, 2000),
+        ({"feedback_recorded": "yes", "feedback_note_chars": "many"}, None, 0),
+    ],
+)
+def test_the_answer_says_whether_its_run_takes_a_label(
+    echo: dict[str, Any], recorded: bool | None, chars: int
+) -> None:
+    answer = _collect(_agent(lambda r: httpx.Response(200, content=_over_set(**echo))))[-1]
+    assert (answer.feedback_recorded, answer.feedback_note_chars) == (recorded, chars)
+
+
+def test_feedback_posts_the_label_for_the_agents_org() -> None:
+    sent: list[httpx.Request] = []
+    stored = {
+        "run_id": "assistant-" + "a" * 32,
+        "label": "wrong",
+        "labeler_kind": "person",
+        "recorded_at": "2026-03-01T12:00:00",
+    }
+
+    def handler(r: httpx.Request) -> httpx.Response:
+        sent.append(r)
+        return httpx.Response(200, json=stored)
+
+    a = _agent(handler)
+    run_id = stored["run_id"]
+    assert asyncio.run(a.assistant.feedback(run_id, "wrong", note="Off by a week.")) == stored
+    asyncio.run(a.assistant.feedback(run_id, "correct"))
+    assert [r.url.path for r in sent] == ["/v1/assistant.feedback.submit"] * 2
+    assert [json.loads(r.content) for r in sent] == [
+        {"org": "acme", "run_id": run_id, "label": "wrong", "note": "Off by a week."},
+        {"org": "acme", "run_id": run_id, "label": "correct"},
+    ]
