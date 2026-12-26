@@ -25,6 +25,7 @@ class Topic:
     simple: frozenset[str]
     families: frozenset[tuple[str, str]]
     compounds: frozenset[tuple[str, ...]]
+    rivals: frozenset[frozenset[str]]
     members: tuple[tuple[frozenset[str], frozenset[str]], ...]
 
 
@@ -54,9 +55,15 @@ def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
     simple: set[str] = set()
     declared: set[str] = set()
     compounds = set()
+    # Short words such as API can rule out a match even when they cannot
+    # establish one on their own.
+    rivals = {frozenset(_parts(file.stem))}
     for name, qualified, kind in declarations:
         parts = qualified.split("::")
-        names.update(_parts(name))
+        spelling = _parts(name)
+        if len(spelling) >= 2:
+            rivals.add(frozenset(spelling))
+        names.update(spelling)
         for owner in parts[1:-1]:
             names.update(_parts(owner))
         if kind in ("method", "function") and len(parts) > 2:
@@ -85,6 +92,7 @@ def topic(path: str, declarations: Iterable[tuple[str, str, str]]) -> Topic:
         frozenset(simple),
         _families(declared, functions),
         frozenset(compounds),
+        frozenset(rivals),
         members,
     )
 
@@ -152,15 +160,15 @@ def _variants(modules: tuple[Topic, ...], terms: set[str]) -> dict[str, set[tupl
                 for word in terms - {owner}:
                     if action in (word, word.removesuffix("ation")):
                         groups[module.path].add((owner, word))
+                        groups[module.path].add((owner, action))
     return groups
 
 
-def _rival(module: Topic, terms: set[str], phrases: list[tuple[str, str]]) -> bool:
-    """A longer name or compound filename can cover the same topic."""
-    if len(_parts(PurePosixPath(module.path).stem) & terms) >= 2:
+def _rival(module: Topic, subjects: set[tuple[str, str]], phrases: list[tuple[str, str]]) -> bool:
+    """Check the same two words in either order and accept longer names as rivals."""
+    if any(left in name and right in name for name in module.rivals for left, right in subjects):
         return True
-    overlaps: set[str] = set()
-    return _declared(module, terms, phrases, overlaps) or bool(overlaps)
+    return _declared(module, set(), phrases, set())
 
 
 def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
@@ -203,7 +211,10 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
     if winner:
         if competing != {winner}:
             return ()
-        if pair and any(m.path != winner and _rival(m, roots, phrases) for m in modules):
+        if pair and any(
+            m.path != winner and _rival(m, {(_root(words[0]), _root(words[1]))}, phrases)
+            for m in modules
+        ):
             return ()
         return (winner,)
     exact = set(words)
@@ -219,13 +230,10 @@ def match(modules: tuple[Topic, ...], query: str) -> tuple[str, ...]:
             return ()
         path, pairs_found = next(iter(families.items()))
         owners = {owner for owner, _ in pairs_found}
-        # A longer declaration must compete for the action and its owner.
-        # Keep exact competing phrases anywhere in the question.
-        subject = owners | {word for _, word in pairs_found}
         for module in modules:
             if module.path != path and (
                 any(_root(word) in owners for word in module.simple)
-                or _rival(module, subject, phrases)
+                or _rival(module, pairs_found, phrases)
             ):
                 return ()
         return (path,)

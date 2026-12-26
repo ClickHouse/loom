@@ -425,6 +425,8 @@ def test_variants_of_an_action_need_one_declared_type():
         _file("lib/protect.py", _symbol("run_packet_validation")),
         _file("lib/packet_validation.py"),
         _file("lib/packetValidation.ts"),
+        _file("lib/packet_valid.py"),
+        _file("lib/check.py", _symbol("is_packet_valid")),
         _file("lib/packet-validation.go"),
         _file("lib/validation.py"),
         _file("pkg/packet/process.py"),
@@ -440,3 +442,14 @@ def test_a_longer_name_must_cover_the_action_as_well_as_the_type():
     assert _catalog(parser, other).shortlist(query, expected_commit=_HEAD) == ("lib/decode.py",)
     rival = _file("lib/remote.py", _symbol("check_packet_stream_validation"))
     assert not _catalog(parser, rival).shortlist(query, expected_commit=_HEAD)
+
+
+def test_a_short_module_name_also_counts_in_a_rival_declaration():
+    api = _file("src/api.py", _symbol("fetchToken"))
+    assert _catalog(api).shortlist("api token", expected_commit=_HEAD) == ("src/api.py",)
+    for rival in (
+        _file("lib/get_api_token.py"),
+        _file("lib/fetch.py", _symbol("get_api_token")),
+        _file("lib/fetch.py", _symbol("apiToken")),
+    ):
+        assert not _catalog(api, rival).shortlist("api token", expected_commit=_HEAD)
