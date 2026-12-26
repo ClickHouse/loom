@@ -511,10 +511,10 @@ async def test_a_document_at_a_changes_owner_leaves_its_links_and_record(
 async def test_a_catch_up_wave_over_a_document_at_a_changes_owner_leaves_its_rows(
     links: Store, monkeypatch: pytest.MonkeyPatch, actor: str, tags: tuple[str, ...]
 ) -> None:
-    """The alias pass and the repair of a failed wave reach a document at a change's
-    owner through `catch_up_wave`: a failed wave of it marks no record `pending`, a live
-    one takes its lookup alias and a deleted one loses it, and the change's links and
-    record stay as the code plane wrote them."""
+    """A catch-up wave (`catch_up_wave`, which a source's turn and the org's alias walk
+    run) over a document at a change's owner: a failed wave of it marks no record
+    `pending`, a live one takes its lookup alias and a deleted one loses it, and the
+    change's links and record stay as the code plane wrote them."""
     await _batch(_asserted(7, "Closes #12", 107))
     owner = _owner(7)
     record, closes = links.newest_records()[(ORG, NS, owner)], links.live(owner, NS)

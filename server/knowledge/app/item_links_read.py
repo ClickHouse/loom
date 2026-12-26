@@ -2398,8 +2398,9 @@ async def owned_ends(
     for its own source, the code plane's closure readers for the repository's). No label
     condition: the board step rewrites or retracts rows that carry their owner head's
     label columns and serves none of them, and the closure readers (`closing._closure`)
-    serve rows owned under `code:closing/`, which carry no label columns and where no
-    document is written (`document_review.refuse_reserved_address`). `limit` rows at most
+    serve rows owned under `code:closing/`, which carry no label columns and where a
+    caller's write stores no document (`document_review.refuse_reserved_address`). `limit`
+    rows at most
     in all. ValueError for an empty class or an empty entry of one, which would read other
     writers' rows."""
     prefixes = (asserters,) if isinstance(asserters, str) else tuple(asserters)

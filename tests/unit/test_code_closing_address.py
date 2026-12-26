@@ -1,5 +1,5 @@
-"""No document is written at a `code:closing/` address, where the code plane owns each
-change's closing links and derivation record (`pr_links.OWNER_PREFIX`). A write of a
+"""A caller's write stores no document at a `code:closing/` address, where the code plane
+owns each change's closing links and derivation record (`pr_links.OWNER_PREFIX`). A write of a
 caller's text, an ingest, a metadata edit, a move and a restore there answer 422
 `closing_address` before anything is written, whether or not a document is live there.
 A delete removes one an earlier build stored. An exempt route (a source, an import, an

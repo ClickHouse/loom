@@ -21416,30 +21416,35 @@ in ClickHouse as before.
      command line prints as a refusal. Nothing waits for the fleet; the mixed-version
      gate checks that N answers it and that N-1 answers it 404.
 
-881. **No document is written where the code plane keeps a change's closing links**
-     (no migration; no stored form changes). N keeps each merged change's `fixes` links
-     and its derivation record under `code:closing/<change address>` in the code
+881. **A caller's write stores no document where the code plane keeps a change's closing
+     links** (no migration; no stored form changes). N keeps each merged change's `fixes`
+     links and its derivation record under `code:closing/<change address>` in the code
      namespace ([closure in the code plane](links.md#closure-in-the-code-plane)). N
      refuses a caller's document write at such an address, whether or not a document
      is live there, with 422 `closing_address`: an add, an upsert, a bulk add, an
      ingest, a metadata edit, a move, a restore, a data set approval and a draft's
      publish. A delete, a bulk delete, a duplicate resolution and a draft's reject still
      act there. N-1 stores and rewrites a document there. Each of N-1's link waves over
-     that document, a write's, its catch-up's or its alias pass's, replaces the change's
-     record with the document's and tombstones the closing extractor's links; its
-     deletion of the document retracts them and marks the record retracted, a failed
-     wave marks the record `pending` under no source name, and its privacy purge of the
-     document deletes the change's links and record. The change's closure is then empty
-     until the ledger next changes, when N's catch-up reads the records, finds the change
-     behind and derives it again. N lists and searches such a document, refuses its
-     writes and removes it. Every wave of N over it leaves the change's links and record
-     as they are (`item_links_write._beside`): its writes and deletions, its catch-up,
-     and its alias repair, which sends a record N-1's failed wave left `pending` through
-     `catch_up_wave` and so gives the document its alias without writing a record; that
-     record reads `pending`, and the repair visits it at each check, until the closing
-     catch-up derives the change again. N's
-     privacy purge of the document keeps the change's rows (`document_purge`). Nothing is
-     stored, so a rollback needs no step: N-1 then stores at the address again.
+     that document, a write's or a catch-up's, writes the document's record over the
+     change's, as a newer version of the address's one record row, and tombstones the
+     closing extractor's links; its deletion of the document retracts them and marks the
+     record retracted, a failed wave marks the record `pending` under no source name, and
+     its privacy purge of the document deletes the change's links and record. The
+     change's closure is then empty until the ledger next changes, when N's catch-up reads
+     the records, finds the change behind and derives it again. N lists and searches such
+     a document, refuses its writes and removes it. Every wave of N over it leaves the
+     change's links and record as they are (`item_links_write._at_closing_owner`): its
+     writes and deletions, its catch-up, and its alias repair, which sends a record N-1's
+     failed wave left `pending` through `catch_up_wave` and so gives the document its
+     alias without writing a record; that record reads `pending`, and the repair visits it
+     at each check, until the closing catch-up derives the change again. N's privacy
+     purge of the document keeps the closing extractor's links, and keeps the change's
+     record only while no record of the document is newer
+     (`document_purge._closing_records`): where N-1's wave wrote the newest, it deletes
+     the change's versions too, so the closure stays empty until the ledger next changes,
+     rather than serve the change's older record, which the catch-up would read as
+     derived. Nothing is stored, so a rollback needs no step: N-1 then stores at the
+     address again.
      `tests/unit/test_code_closing_address.py`, `tests/unit/test_code_closing.py` and
      `tests/unit/test_document_purge_store.py` check N's side; the mixed-version gate does
      not check this rule.

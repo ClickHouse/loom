@@ -1911,7 +1911,7 @@ def _by_source(items: Iterable[_Derived]) -> dict[tuple[str, str], list[_Derived
     return out
 
 
-def _beside_closing(uri: str) -> bool:
+def _is_closing_owner(uri: str) -> bool:
     """Whether a document at `uri` sits where the code plane owns a change's closing links
     and derivation record (`pr_links.OWNER_PREFIX`): one an exempt route or an earlier
     build stored, since every route but those and a removal refuses the address
@@ -1929,11 +1929,11 @@ class _Gone(NamedTuple):
     actor: str
 
 
-async def _beside(
+async def _at_closing_owner(
     org: str, namespace: str, stored: Sequence[DocumentRow], gone: Sequence[_Gone]
 ) -> None:
     """The documents of `namespace` stored or deleted at a closing owner
-    (`_beside_closing`): a stored one is given its lookup alias and loses its own
+    (`_is_closing_owner`): a stored one is given its lookup alias and loses its own
     source-written links and facet values as `unsourced` does, a deleted one loses every
     row it owns as `_retract` does, and neither touches the code plane's links
     (`Entry.held`) nor the derivation record at the address, which stays the change's."""
@@ -1981,20 +1981,20 @@ async def _apply(
     wrote derived (`keyed`: their `keys` digests by (namespace, address)), the others
     given their lookup alias (`unsourced`), the deleted ones retracted, and those at a
     closing owner, stored or deleted, kept apart from the code plane's rows there
-    (`_beside`); last, what a source removed while they derived wrote is retracted
-    (`_after_removal`). Every route that derives a document's links goes through it."""
-    beside = [(r, a) for r, a in stored if _beside_closing(r.source_uri)]
-    others = [(r, a) for r, a in stored if not _beside_closing(r.source_uri)]
+    (`_at_closing_owner`); last, what a source removed while they derived wrote is
+    retracted (`_after_removal`). Every route that derives a document's links goes
+    through it."""
+    others = [(r, a) for r, a in stored if not _is_closing_owner(r.source_uri)]
     derived = await _derive(org, [(r, a) for r, a in others if written_by_source(r)], keyed=keyed)
     for ns, rows in _by_namespace(r for r, _ in others if not written_by_source(r)).items():
         await unsourced(org, ns, rows)
-    for ns, group in _by_namespace(g for g in gone if not _beside_closing(g.source_uri)).items():
+    for ns, group in _by_namespace(g for g in gone if not _is_closing_owner(g.source_uri)).items():
         entries = [_entry_of(org, ns, g.source_uri, g.prior, g.actor) for g in group]
         await _retract(org, ns, entries, EVERY_ASSERTER)
-    near = _by_namespace(g for g in gone if _beside_closing(g.source_uri))
-    rows_at = _by_namespace(r for r, _ in beside)
-    for ns in sorted(near.keys() | rows_at.keys()):
-        await _beside(org, ns, rows_at.get(ns, []), near.get(ns, []))
+    stored_at_closing = _by_namespace(r for r, _ in stored if _is_closing_owner(r.source_uri))
+    gone_at_closing = _by_namespace(g for g in gone if _is_closing_owner(g.source_uri))
+    for ns in sorted(stored_at_closing.keys() | gone_at_closing.keys()):
+        await _at_closing_owner(org, ns, stored_at_closing.get(ns, []), gone_at_closing.get(ns, []))
     await _after_removal(org, derived)
 
 
@@ -2054,13 +2054,14 @@ async def _mark_pending(
     checked under, which the derive that repairs it keeps (`_recorded`), or with none, as
     for a write that stored no new chunks or a catch-up, the replaced record's `keys`
     part, which still names the profile its chunks were keyed under. Best effort: its
-    own failure is logged. None at a closing owner (`_beside_closing`), whose record is
-    the change's: a live document there whose wave failed has no lookup alias, and the
-    alias pass of `item_derive`, which sends every live document with none through
-    `catch_up_wave`, writes it; a deletion there that failed is not retried, and the rows
-    the document owned stay, at an address a reader finds no document at, until a
-    privacy purge of it or the namespace's erasure."""
-    failed = [f for f in failed if not _beside_closing(f[0])]
+    own failure is logged. None at a closing owner (`_is_closing_owner`), whose record is
+    the change's, so no repair reads a document there again: a write there that failed
+    leaves the document without its lookup alias until an exempt route writes it again
+    (the org's alias walk, a backfill that runs once, reaches it only while unfinished),
+    and a deletion there that failed leaves the rows the document owned, at an address
+    a reader finds no document at, until a privacy purge of it or the namespace's
+    erasure."""
+    failed = [f for f in failed if not _is_closing_owner(f[0])]
     if not failed:
         return
     try:
