@@ -12,11 +12,13 @@ principal of an act on another writer's memory (`steps_pg.pg_residue`,
 another person's `JOSÈ@x.io` (`server/erasure/store/pg_spellings.py`). So do the count and
 the rewrite of the name in a conflict's `resolve:` marker, as ClickHouse-only's RE2 reads
 `predicates.resolver_pattern`, and the count and the delete of the label sets holding a
-person entry of the user (`steps_pg.delete_pg_label_sets_by_user`)."""
+person entry of the user (`steps_pg.delete_pg_label_sets_by_user`). Among many writers
+beyond ASCII, the count reads a bounded number of rows."""
 
 from __future__ import annotations
 
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -86,6 +88,20 @@ async def _memory(org: str, key: str, actor: str, *, journal: int = 0, **acts: s
             row,
         )
     return str(memory_id)
+
+
+async def _memories(org: str, written: list[tuple[str, str]]) -> None:
+    """A head for each (namespace, writer) of `written`."""
+    await pg.execute(
+        "INSERT INTO loom.memory_current (org, namespace, agent, user_id, session_id, "
+        "memory_key, memory_id, version, seq, content_sha256, row) "
+        "SELECT $1, ns, 'a', '-', '-', 'k' || i, gen_random_uuid(), 1, 1, '', "
+        "jsonb_build_object('actor', actor) "
+        "FROM unnest($2::text[], $3::text[]) WITH ORDINALITY AS w(ns, actor, i)",
+        org,
+        [ns for ns, _ in written],
+        [actor for _, actor in written],
+    )
 
 
 class _NoHistory:
@@ -275,3 +291,47 @@ async def test_a_marker_and_a_label_set_beyond_ascii_are_erased_as_clickhouse_on
     assert [r["label_set_id"] for r in sets] == [3]
     residue = await steps_pg.pg_residue(org, "user_id", "u", spellings=spellings)
     assert not any(residue[k] for k in (*marked, "pg:loom.label_sets"))
+
+
+@pytest.mark.parametrize("database", ["C", "en_US.utf8"], indirect=True)
+@pytest.mark.usefixtures("database")
+async def test_the_count_reads_a_bounded_number_of_rows_among_many_writers_beyond_ascii(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Among many writers beyond ASCII, each in every namespace, the count of the memories
+    the person wrote finds them under the Kelvin sign and the dotted capital I, as
+    lowerUTF8 does, and leaves another person whose name differs from theirs only there.
+    It returns the writers that may be the person's, each once, then at most one namespace
+    past the list's bound, however many writers a namespace holds."""
+    org = unique_org("pg-fold")
+    namespaces = [f"ns-{i:03d}" for i in range(writes_left.NAMESPACES_MAX + 20)]
+    others = [f"human:{chr(0x4E00 + 7 * i)}{chr(0x5000 + 3 * i)}@x.io" for i in range(40)]
+    others.append("human:\u212aEMAL.INCE@x.io")  # kemal.ince@x.io
+    mine = [
+        "human:KEMAL.\u0130NCE@x.io",
+        "human:\u212aemal.i\u0307nce@x.io",
+        "process:kemal.i\u0307nce@x.io",
+        "human:user:KEMAL.\u0130NCE@X.IO",
+    ]
+    person = [(ns, mine[i % len(mine)]) for i, ns in enumerate(namespaces[:-10])]
+    person += [(namespaces[0], actor) for actor in mine[1:]]
+    await _memories(org, [(ns, actor) for ns in namespaces for actor in others] + person)
+
+    returned: list[int] = []
+    fetch = pg.fetch
+
+    async def _counted(sql: str, *args: Any) -> Any:
+        rows = await fetch(sql, *args)
+        if "FROM loom.memory_current" in sql:
+            returned.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(pg, "fetch", _counted)
+    # What `kemal.İnce@x.io` lowers to.
+    left = await writes_left.memories_written_left(
+        org, "u", ["kemal.i\u0307nce@x.io"], shown=Shown()
+    )
+    expected = sorted(Counter(ns for ns, _ in person).items())
+    assert left == (expected[: writes_left.NAMESPACES_MAX], True)
+    # The person's four writers and the other Kelvin writer, then the namespaces.
+    assert returned == [len(mine) + 1, writes_left.NAMESPACES_MAX + 1]
