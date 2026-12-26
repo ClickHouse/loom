@@ -48,8 +48,8 @@
   configuration after store proof, with the claimed generation and exact observed pair;
 - `DELETE /cells/v1/operator/cells/<cell>`: `loom cell remove` removes the row of a cell
   that is `attaching` with no placement;
-- `/cells/v1/operator/moves/...`: `loom cell move` opens, reads, takes over, aborts and
-  releases an org's move between cells (`server/router/move_routes.py`);
+- `/cells/v1/operator/moves/...`: `loom cell move` checks, opens, reads, takes over, aborts
+  and releases an org's move between cells (`server/router/move_routes.py`);
 - `GET /livez` and `GET /readyz` (the directory answers, read at most once a second).
 
 Every refusal of a placement writes nothing. A malformed placement body answers 400; the
@@ -93,7 +93,7 @@ from server.clients._http import new_client
 from server.core import cell as cell_state
 from server.core.cell_identity import IDENTITY_BYTES, is_cell_name, is_text
 from server.core.cell_probe import PATH as PROBE_PATH
-from server.router import cell_admin, directory, fingerprints, org_hosts, routing
+from server.router import bodies, cell_admin, directory, fingerprints, org_hosts, routing
 from server.router.identity_routes import IdentityRoutes
 from server.router.limits import (
     ATTACH_BATCH,
@@ -122,40 +122,6 @@ def _refused(
 
 def _bearer(request: Request) -> str:
     return routing.bearer(request.headers.get("authorization", ""))
-
-
-# The digits of the longest Content-Length read as a number: one of more is past any limit.
-_SIZE_DIGITS = 19
-
-
-async def _bounded(request: Request, limit: int = MAX_BODY_BYTES) -> bytes | None:
-    """The request body, or None past `limit` bytes (refused without reading it all). A
-    Content-Length that is not ASCII digits, or has more of them than a size holds, is
-    past it."""
-    size = request.headers.get("content-length")
-    if size is not None and (
-        not (size.isascii() and size.isdigit()) or len(size) > _SIZE_DIGITS or int(size) > limit
-    ):
-        return None
-    raw = b""
-    async for chunk in request.stream():
-        raw += chunk
-        if len(raw) > limit:
-            return None
-    return raw
-
-
-def _parsed(raw: bytes | None) -> Any:
-    if raw is None:
-        return None
-    try:
-        return json.loads(raw)
-    except (ValueError, RecursionError):  # not JSON, or nested past the parser's depth
-        return None
-
-
-async def json_body(request: Request) -> Any:
-    return _parsed(await _bounded(request))
 
 
 def placement_refusal(row: directory.Cell) -> str:
@@ -327,7 +293,7 @@ class Router:
     async def place(self, request: Request) -> JSONResponse:
         if not _bearer(request):
             return _refused(401, "the credential names no cell of this directory")
-        body = await json_body(request)
+        body = await bodies.json_body(request)
         if not isinstance(body, dict):
             return _refused(400, "a placement is a JSON object: org, cell, fingerprint")
         org, name = cell_state.named_org(body.get("org")), body.get("cell")
@@ -619,7 +585,7 @@ class Router:
         body: bytes | None = None
         revoked = ""
         if request.method == "POST" and routing.reads_revoked(table, host, request.url.path):
-            body = await _bounded(request)
+            body = await bodies.bounded(request)
             if body is None:
                 return _refused(413, "a token revocation is a short form")
             # The last `token`, as the cell's own form reading takes it.
@@ -695,7 +661,7 @@ class Router:
             await self._http.aclose()
             self._http = None
 
-    def _operator(self, request: Request) -> JSONResponse | None:
+    def operator_refusal(self, request: Request) -> JSONResponse | None:
         """The refusal of a call that does not carry the router's operator credential.
         It is 512 bits (`lco_` and 128 hex), so it is not guessed online; refusals are
         not rate-limited, since behind an ingress one stranger's refusals would lock
@@ -715,17 +681,13 @@ class Router:
             return None
         return _refused(401, "the operator credential is not the router's")
 
-    def operator_refusal(self, request: Request) -> JSONResponse | None:
-        """`_operator`, for the operator routes another module serves."""
-        return self._operator(request)
-
     async def set_limit(self, request: Request) -> JSONResponse:
         """`loom cell limit`: `{"closed": bool}` and/or `{"placements_max": int | null}`."""
-        if refusal := self._operator(request):
+        if refusal := self.operator_refusal(request):
             return refusal
         if refusal := _malformed_cell_refusal(request):
             return refusal
-        body = _parsed(await _bounded(request, ATTACH_BEGIN_MAX_BYTES))
+        body = bodies.parsed(await bodies.bounded(request, ATTACH_BEGIN_MAX_BYTES))
         if not isinstance(body, dict):
             return _refused(400, "this call's body is a JSON object")
         expected = _control(body)
@@ -751,11 +713,11 @@ class Router:
     async def rotate_credential(self, request: Request) -> JSONResponse:
         """`loom cell credential`: `{"step": "next", "sha256": ...}`, `{"step": "finish"}`
         or `{"step": "revert"}`."""
-        if refusal := self._operator(request):
+        if refusal := self.operator_refusal(request):
             return refusal
         if refusal := _malformed_cell_refusal(request):
             return refusal
-        body = _parsed(await _bounded(request, ATTACH_BEGIN_MAX_BYTES))
+        body = bodies.parsed(await bodies.bounded(request, ATTACH_BEGIN_MAX_BYTES))
         if not isinstance(body, dict):
             return _refused(400, "this call's body is a JSON object")
         expected = _control(body)
@@ -790,11 +752,11 @@ class Router:
         prepare wrote its nonces to are the ones the cell serves from. The first cell
         (its host is the shared host) is probed at LOOM_ROUTER_UPSTREAM_PROBE_URL, never an
         address prepare names; a later cell at its own `probe_url`."""
-        if refusal := self._operator(request):
+        if refusal := self.operator_refusal(request):
             return refusal
         if refusal := _malformed_cell_refusal(request):
             return refusal
-        parsed = _registration(request.path_params["cell"], await json_body(request))
+        parsed = _registration(request.path_params["cell"], await bodies.json_body(request))
         if isinstance(parsed, JSONResponse):
             return parsed
         reg, nonces = parsed
@@ -843,14 +805,14 @@ class Router:
     ) -> dict[str, Any] | JSONResponse:
         """The operator call's JSON object, or its refusal: the credential, then the cell's
         name, then the body (413 past `limit`, 400 when it is no JSON object)."""
-        if refusal := self._operator(request):
+        if refusal := self.operator_refusal(request):
             return refusal
         if refusal := _malformed_cell_refusal(request):
             return refusal
-        raw = await _bounded(request, limit)
+        raw = await bodies.bounded(request, limit)
         if raw is None:
             return _refused(413, f"this call's body is at most {limit} bytes")
-        body = _parsed(raw)
+        body = bodies.parsed(raw)
         if not isinstance(body, dict):
             return _refused(400, "this call's body is a JSON object")
         return body
@@ -891,7 +853,7 @@ class Router:
 
     async def administration_cells(self, request: Request) -> JSONResponse:
         """The operator's closed, bounded fleet census or fresh exact point read."""
-        if refusal := self._operator(request):
+        if refusal := self.operator_refusal(request):
             return refusal
         if "cell" in request.path_params:
             if refusal := _malformed_cell_refusal(request):
@@ -930,7 +892,7 @@ class Router:
     async def operator_cell(self, request: Request) -> JSONResponse:
         """`GET /cells/v1/operator/cells/<cell>`: the cell's row as attach reads it (its
         refusals, its done check and its resume)."""
-        if refusal := self._operator(request):
+        if refusal := self.operator_refusal(request):
             return refusal
         if refusal := _malformed_cell_refusal(request):
             return refusal
@@ -1013,7 +975,7 @@ class Router:
 
     async def addresses(self, request: Request) -> JSONResponse:
         if request.method == "GET":
-            if refused := self._operator(request) or _malformed_cell_refusal(request):
+            if refused := self.operator_refusal(request) or _malformed_cell_refusal(request):
                 return refused
             found = await _read_attaching(request.path_params["cell"])
             if isinstance(found, JSONResponse):
@@ -1987,6 +1949,8 @@ def build_app(router: Router | None = None) -> Starlette:
             Route("/cells/v1/operator/cells", router.administration_cells, methods=["GET"]),
             Route(moves_at, move_routes.open, methods=["POST"]),
             Route(moves_at, move_routes.list, methods=["GET"]),
+            # Before `{move}`, which would take `check` for a move's id.
+            Route(f"{moves_at}/check", move_routes.check, methods=["GET"]),
             Route(f"{moves_at}/{{move}}", move_routes.get, methods=["GET"]),
             Route(f"{moves_at}/{{move}}/owner", move_routes.owner, methods=["POST"]),
             Route(f"{moves_at}/{{move}}/waited", move_routes.waited, methods=["POST"]),

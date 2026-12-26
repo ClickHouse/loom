@@ -138,8 +138,8 @@ def test_every_cascading_child_travels_in_its_parents_unit() -> None:
 
 
 def test_the_registry_is_never_copied() -> None:
-    # A copy would land the source's change_seq in the target's loom.orgs, past the
-    # target's own sequence, and every target process would skip every later sync write.
+    # A copy would land the source's change_seq in the target's loom.orgs, past the target's
+    # own sequence, and every target process would skip every later sync write.
     assert inventory.POSTGRES["orgs"].klass == "registry"
     assert "orgs" not in inventory.cleared(inventory.POSTGRES)
 
@@ -152,16 +152,35 @@ def test_a_kept_table_is_neither_copied_nor_cleared() -> None:
     assert inventory.CLICKHOUSE["loom.audit_log"].klass == "kept"
 
 
-def test_a_refresh_target_is_neither_copied_nor_deleted() -> None:
-    # A refreshable view's next refresh replaces its target whole from the copied sources;
-    # a delete there would wait on a mutation the refresh's exchange never lets finish.
-    targets = {n for n, t in inventory.CLICKHOUSE.items() if t.rule == inventory.REFRESH}
+def test_a_refresh_target_waits_for_the_clock_rule() -> None:
+    # An `APPEND` refresh folds only source rows past the high-water mark its target keeps,
+    # and the copied sources' rows were written at the source before that mark: copied
+    # without the clock rule, X's target rows would stay as they were at the copy. `plan`
+    # refuses an org with rows there until the rule is built, and a clear deletes them.
+    targets = {n for n, t in inventory.CLICKHOUSE.items() if t.klass == "refresh"}
     assert "loom_telemetry.sli_minute" in targets
-    assert targets.isdisjoint(inventory.cleared(inventory.CLICKHOUSE))
+    assert {inventory.CLICKHOUSE[n].rule for n in targets} == {"refresh"}
+    waiting = inventory.waiting(inventory.CLICKHOUSE, inventory.COPIED)
+    assert targets <= set(waiting)
     assert targets.isdisjoint(inventory.copied_now(inventory.CLICKHOUSE, inventory.PRECOPIED))
-    assert targets.isdisjoint(inventory.waiting(inventory.CLICKHOUSE, inventory.COPIED))
+    assert targets <= set(inventory.cleared(inventory.CLICKHOUSE))
     staged = inventory.copied_now(inventory.CLICKHOUSE, inventory.PRECOPIED)
     assert "loom.memory" in staged
+
+
+def test_a_security_mirror_waits_for_the_mirror_rule() -> None:
+    # Only a head's deliveries write a mirror under the Postgres authority, and the mirror
+    # guard refuses any other writer: a copy or a clear of one would fail at its write.
+    from server.core import pg_code_repos, pg_registry
+
+    mirrors = {n for n, t in inventory.CLICKHOUSE.items() if t.rule == inventory.MIRROR}
+    assert mirrors == {pg_code_repos.MIRROR.table, pg_registry.MIRROR.table}
+    assert mirrors <= set(inventory.waiting(inventory.CLICKHOUSE, inventory.COPIED))
+    assert mirrors.isdisjoint(inventory.copied_now(inventory.CLICKHOUSE, inventory.PRECOPIED))
+    assert mirrors.isdisjoint(inventory.cleared(inventory.CLICKHOUSE))
+    # Their Postgres heads are copied by their own rules.
+    assert "namespaces" in inventory.copied_now(inventory.POSTGRES, inventory.PRECOPIED)
+    assert inventory.POSTGRES["code_repos"].rule == "reseal"
 
 
 # Every insert `server/` sends without waiting for it (`wait_for_async_insert = 0`), by

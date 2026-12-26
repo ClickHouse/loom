@@ -1,18 +1,21 @@
 """The copy rules of `loom cell move precopy` (server/cli/cell_move_copy.py) as a state
 model on tests/unit/_cell_move_model.py: one unit of X, copied by a run that a crash can
-end, again by a later pass, while C1 keeps taking X's writes.
+end, again by a later pass, while C1 keeps taking X's writes or deletes the unit's rows.
 
 The copier's steps follow `copy_ch_unit`: C1's fingerprint (F1), the rows, F1 again (F3),
 the unit marked unrecorded at C2, C2's copy deleted, the rows inserted under a token of
 the owner and the attempt, the rows written and C2's fingerprint (F2) judged, the unit
 recorded. A Postgres unit (`copy_pg_unit`) deletes, copies, reads back and records in one
 transaction. Before a run records its first unit, the move's first pass clears X at C2,
-where an earlier move's copy may have left a row in a unit C1 no longer has.
+where an earlier move's copy may have left a row in a unit C1 no longer has. A pass that
+finds a recorded unit C1 no longer lists deletes it at C2 (`drop_ch_unit`: marked
+unrecorded, deleted, then its record; `drop_pg_unit`: one transaction).
 
 Guarantees: a unit C2 records is the rows C2 holds (I7), C2 holds no row of X outside the
-recorded units once the copy is done (I7), and a run with one write at C1, one lost answer
-and one crash still records the unit (I5). Each BROKEN variant removes one rule and
-reaches the violation it names.
+recorded units once the copy is done (I7), a pass that began after C1 deleted rows of X
+leaves C2 holding none of them (I2), and a run with one change at C1, one lost answer and
+one crash still records the unit (I5). Each BROKEN variant removes one rule and reaches
+the violation it names.
 """
 
 from __future__ import annotations
@@ -35,6 +38,7 @@ from tests.unit._cell_move_model import (
 FORGOTTEN = "forgotten"
 ATTEMPTS = 3
 STRAY = "I7: once the copy is done, C2 holds a row of X in a unit no record names"
+VANISHED = "I2: a pass that began after C1 deleted rows of X ends with C2 holding them"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -45,6 +49,7 @@ class Rules:
     attempt_in_token: bool = True
     clear_first: bool = True
     one_transaction: bool = True  # Postgres
+    drop_vanished: bool = True
 
 
 class S(NamedTuple):
@@ -59,7 +64,9 @@ class S(NamedTuple):
     f1: str
     block: frozenset[int]
     written: int
-    writes: int  # C1 writes left
+    changes: int  # C1 writes or deletes left
+    erased: frozenset[int]  # X's rows C1 deleted
+    fresh: bool  # this pass began after C1 deleted rows
     lost: int  # lost answers left
     crashes: int
     passes: int  # precopy passes left after this one
@@ -81,7 +88,9 @@ INIT = S(
     f1="",
     block=frozenset(),
     written=0,
-    writes=1,
+    changes=1,
+    erased=frozenset(),
+    fresh=False,
     lost=1,
     crashes=1,
     passes=1,
@@ -94,13 +103,31 @@ def _retry(s: S) -> S:
     return s._replace(pc="f1", attempt=s.attempt + 1)
 
 
+def _listed(s: S, rules: Rules, copy: str, drop: str) -> S:
+    """A pass's listing of C1's units: the unit is copied while C1 has rows of it, and a
+    recorded unit C1 no longer has is deleted at C2."""
+    if s.c1:
+        return s._replace(pc=copy)
+    if rules.drop_vanished and s.record:
+        return s._replace(pc=drop)
+    return s._replace(pc="done")
+
+
 def _clickhouse(s: S, rules: Rules) -> S:
     """The copier's next step."""
     match s.pc:
         case "start":
             if rules.clear_first and not s.record:
-                return s._replace(pc="f1", c2=frozenset(), stray=frozenset())
-            return s._replace(pc="f1")
+                return s._replace(pc="list", c2=frozenset(), stray=frozenset())
+            return s._replace(pc="list")
+        case "list":
+            return _listed(s, rules, "f1", "drop mark")
+        case "drop mark":
+            return s._replace(pc="drop delete", record=FORGOTTEN)
+        case "drop delete":
+            return s._replace(pc="drop record", c2=frozenset())
+        case "drop record":
+            return s._replace(pc="done", record="")
         case "f1":
             return s._replace(pc="read", f1=fp(s.c1))
         case "read":
@@ -136,8 +163,12 @@ def _postgres(s: S, rules: Rules) -> S:
     match s.pc:
         case "start":
             if rules.clear_first and not s.record:
-                return s._replace(pc="read", c2=frozenset(), stray=frozenset())
-            return s._replace(pc="read")
+                return s._replace(pc="list", c2=frozenset(), stray=frozenset())
+            return s._replace(pc="list")
+        case "list":
+            return _listed(s, rules, "read", "drop")
+        case "drop":  # the unit's rows and its record together
+            return s._replace(pc="done", c2=frozenset(), record="")
         case "read":  # one snapshot of C1
             return s._replace(pc="delete" if not rules.one_transaction else "commit", block=s.c1)
         case "delete":  # committed on its own
@@ -158,17 +189,33 @@ def model(store: str, rules: Rules) -> tuple:
             # A later precopy pass: a new run under a new owner.
             out.go(
                 "precopy again",
-                s._replace(pc="start", owner=s.owner + 1, attempt=1, passes=s.passes - 1),
+                s._replace(
+                    pc="start",
+                    owner=s.owner + 1,
+                    attempt=1,
+                    passes=s.passes - 1,
+                    fresh=bool(s.erased),
+                ),
             )
-        if s.writes:
-            out.go("C1 write", s._replace(c1=s.c1 | {10 + s.writes}, writes=s.writes - 1))
+        if s.changes:
+            out.go("C1 write", s._replace(c1=s.c1 | {10 + s.changes}, changes=s.changes - 1))
+            out.go(
+                "C1 delete",
+                s._replace(c1=frozenset(), erased=s.erased | s.c1, changes=s.changes - 1),
+            )
         if s.pc == "judge" and s.lost and s.written:
             # The insert landed and its answer was lost: the driver sends the same token.
             out.go("answer lost", s._replace(pc="insert", lost=s.lost - 1))
         if s.crashes and s.pc not in ("done", "failed", "start"):
             out.go(
                 "crash",
-                s._replace(pc="start", owner=s.owner + 1, attempt=1, crashes=s.crashes - 1),
+                s._replace(
+                    pc="start",
+                    owner=s.owner + 1,
+                    attempt=1,
+                    crashes=s.crashes - 1,
+                    fresh=bool(s.erased),
+                ),
             )
         return out
 
@@ -177,6 +224,8 @@ def model(store: str, rules: Rules) -> tuple:
             raise Violation(I7_SERVED)
         if s.pc == "done" and s.stray:
             raise Violation(STRAY)
+        if s.pc == "done" and s.fresh and s.c2 & s.erased:
+            raise Violation(VANISHED)
 
     return INIT, steps, check
 
@@ -194,20 +243,23 @@ def test_either_fingerprint_check_alone_catches_a_write_during_the_read(dropped:
 
 
 BROKEN = [
-    # A crash between C2's delete and the record leaves the last pass's record naming
-    # rows C2 no longer holds.
+    # A crash between C2's delete and the record leaves the last pass's record naming rows
+    # C2 no longer holds.
     ("clickhouse", Rules(mark_before_delete=False), I7_SERVED),
     # With neither F3 nor F2, a write at C1 between F1 and the read records F1 over rows
     # that differ from it.
     ("clickhouse", Rules(reread=False, verify=False), I7_SERVED),
-    # An insert token without the attempt: after a lost answer every later attempt's
-    # rows are dropped as the first attempt's, and the unit is never recorded.
+    # An insert token without the attempt: after a lost answer every later attempt's rows
+    # are dropped as the first attempt's, and the unit is never recorded.
     ("clickhouse", Rules(attempt_in_token=False), I5),
     # Without the first pass's clear, an earlier move's row outlives the copy.
     ("clickhouse", Rules(clear_first=False), STRAY),
     ("postgres", Rules(clear_first=False), STRAY),
     # A delete committed apart from its copy leaves the last pass's record over nothing.
     ("postgres", Rules(one_transaction=False), I7_SERVED),
+    # A pass that skips a unit C1 no longer lists leaves the copy of rows C1 deleted.
+    ("clickhouse", Rules(drop_vanished=False), VANISHED),
+    ("postgres", Rules(drop_vanished=False), VANISHED),
 ]
 
 
