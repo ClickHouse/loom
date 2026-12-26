@@ -9691,8 +9691,16 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # Two reads of one namespace's labels in the window and a cached gate check per
     # namespace the page names.
     "assistant.feedback.list": 1000,
-    # A keyed read of the answer row, the labeler's checks and one insert.
-    "assistant.feedback.submit": 400,
+    # A keyed read of the label, a cached gate check per namespace the answer read, an
+    # erasure-ledger read per namespace whose erasure deletes the label (eight at once)
+    # and one insert.
+    "assistant.feedback.close": 400,
+    # A keyed read of the answer row, the labeler's checks and one insert; a person's
+    # `wrong` also files up to 16 review drafts one after another, each a gate check, a
+    # read of the cited item, the report's claim and read, and a fenced insert (an
+    # erasure-ledger read and the insert). The item's namespace's history rules are a
+    # wait the budget does not price.
+    "assistant.feedback.submit": 1500,
     "audit.list": 200,
     # A page of read receipts: the narrow columns of the months its window touches, and
     # the wide columns of the rows it returns.

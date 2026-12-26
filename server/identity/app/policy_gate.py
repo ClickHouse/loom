@@ -64,6 +64,7 @@ _EXEMPT_PREFIXES = ("policy.", "ops.")
 # once it holds the row.
 HANDLER_ASKS: frozenset[str] = frozenset(
     {
+        "assistant.feedback.close",
         "assistant.feedback.submit",
         "audit.list",
         "audit.reads",

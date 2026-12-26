@@ -12488,6 +12488,16 @@ fn assistant_feedback_submit() {
     let value: clickhouse_loom::AssistantFeedbackSubmitOutput = serde_json::from_str("{\"run_id\":\"sample\",\"label\":\"correct\",\"labeler_kind\":\"person\",\"recorded_at\":\"sample\"}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["drafts_opened"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "assistant.feedback.submit:drafts_opened"
+    );
+    assert_eq!(
+        encoded["answer_report"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "assistant.feedback.submit:answer_report"
+    );
 }
 #[test]
 fn assistant_feedback_list() {
@@ -12513,6 +12523,18 @@ fn assistant_feedback_list() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "assistant.feedback.list:next_cursor"
     );
+}
+#[test]
+fn assistant_feedback_close() {
+    let value: clickhouse_loom::AssistantFeedbackCloseInput =
+        serde_json::from_str("{\"org\":\"sample\",\"run_id\":\"sample\",\"labeler\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::AssistantFeedbackCloseOutput =
+        serde_json::from_str("{\"closed\":false}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn decision_record() {

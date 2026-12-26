@@ -444,12 +444,24 @@ export interface AssistantAskOutput {
   live?: boolean | null;
 }
 
+export interface AssistantFeedbackCloseInput {
+  org: string;
+  /** The answer's run id. */
+  run_id: string;
+  /** The labeler of the label to close, as the list and the worklist name it. */
+  labeler: string;
+}
+
+export interface AssistantFeedbackCloseOutput {
+  closed: boolean;
+}
+
 export interface AssistantFeedbackListInput {
   /** Who will read the answer: group:<id>, everyone, public or user:<person>; serves only what both you and they may read */
   audience?: string | null;
   org: string;
   namespace: string;
-  /** Answers finished at or after this time; default 30 days before `until`, or answer_feedback_retention_days before it when `run_id` is set. */
+  /** Answers finished at or after this time; default 30 days before `until`, or answer_feedback_retention_days before it when `run_id` or `open_only` is set. */
   since?: string | null;
   /** Answers finished before this time; default now. */
   until?: string | null;
@@ -461,6 +473,8 @@ export interface AssistantFeedbackListInput {
   run_id?: string;
   /** Return notes; a note shows only when you read every namespace the answer read, otherwise its label comes with note_withheld. */
   include_notes?: boolean;
+  /** Only answers with a waiting answer report; `since` then defaults to the retention window. */
+  open_only?: boolean;
   /** Answers per page, at most 200. */
   limit?: number;
   /** next_cursor of the previous page; empty for the first. */
@@ -492,6 +506,7 @@ export interface AnswerLabelItem {
   note?: string;
   note_withheld?: boolean;
   closed?: boolean;
+  waiting?: boolean;
 }
 
 export interface AnswerCitedItem {
@@ -522,6 +537,8 @@ export interface AssistantFeedbackSubmitOutput {
   label: "correct" | "partly_correct" | "wrong" | "unsure" | "retracted";
   labeler_kind: "person" | "automation";
   recorded_at: string; // date-time
+  drafts_opened?: number;
+  answer_report?: boolean;
 }
 
 export interface AuditListInput {
@@ -30774,6 +30791,7 @@ export type OpName =
   | "admin.users"
   | "agents.connected"
   | "assistant.ask"
+  | "assistant.feedback.close"
   | "assistant.feedback.list"
   | "assistant.feedback.submit"
   | "audit.list"
@@ -31397,6 +31415,7 @@ export interface OpMap {
   "admin.users": { input: AdminUsersInput; output: AdminUsersOutput };
   "agents.connected": { input: AgentsConnectedInput; output: AgentsConnectedOutput };
   "assistant.ask": { input: AssistantAskInput; output: AssistantAskOutput };
+  "assistant.feedback.close": { input: AssistantFeedbackCloseInput; output: AssistantFeedbackCloseOutput };
   "assistant.feedback.list": { input: AssistantFeedbackListInput; output: AssistantFeedbackListOutput };
   "assistant.feedback.submit": { input: AssistantFeedbackSubmitInput; output: AssistantFeedbackSubmitOutput };
   "audit.list": { input: AuditListInput; output: AuditListOutput };
@@ -32020,8 +32039,9 @@ export const OPS: readonly OpSpec[] = [
   { name: "admin.users", group: "admin", method: "users", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false, replays: false },
   { name: "agents.connected", group: "agents", method: "connected", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true, appliedFields: {"reply_offset": ""} },
   { name: "assistant.ask", group: "assistant", method: "ask", idempotent: false, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: false, readOnly: false, replays: false, appliedFields: {"live": "live", "namespaces": "namespaces_read", "audience": "audience"} },
+  { name: "assistant.feedback.close", group: "assistant", method: "feedbackClose", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "assistant.feedback.list", group: "assistant", method: "feedbackList", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 1000, audit: false, readOnly: false, replays: false, appliedFields: {"audience": "audience"} },
-  { name: "assistant.feedback.submit", group: "assistant", method: "feedbackSubmit", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: false },
+  { name: "assistant.feedback.submit", group: "assistant", method: "feedbackSubmit", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 1500, audit: false, readOnly: false },
   { name: "audit.list", group: "audit", method: "list", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true, appliedFields: {"document": "", "document_day": "", "document_source": "", "mirror_purges": "", "term_kind": "", "term_name": "", "reply_offset": ""} },
   { name: "audit.reads", group: "audit", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 2000, audit: false, readOnly: true },
   { name: "blacklist.add", group: "blacklist", method: "add", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 50, audit: true, readOnly: false },

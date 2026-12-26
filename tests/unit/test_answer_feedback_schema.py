@@ -38,6 +38,7 @@ RECORD = AnswerRecord(
     answered_at=datetime(2026, 3, 1),
     answer_sha256="a" * 64,
     namespaces_read=("support", "policies"),
+    citations=ANSWER.citations,
     audience="group:support-leads",
     user_id="ada@example.com",
     actor="human:ada@example.com",
@@ -114,6 +115,8 @@ def test_a_label_keeps_neither_the_citations_nor_the_audience_of_its_answer() ->
 def test_every_read_keeps_a_row_within_both_retention_bounds() -> None:
     for sql in (
         feedback_store._ANSWER_BY_RUN_SQL,
+        feedback_store._LABEL_OF_SQL,
+        feedback_store._OPEN_REPORTS_FROM,
         feedback_store._PAGE_SELECT,
         feedback_store._RUN_ROWS_FROM,
     ):

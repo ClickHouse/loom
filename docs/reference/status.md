@@ -31,7 +31,7 @@ serves is in the [MCP reference](./mcp.md#toolsets).
 | --- | --- | --- |
 | `admin` | 0 | [`admin.users`](operations/admin.md#adminusers) |
 | `agents` | 1 |  |
-| `assistant` | 2 | [`assistant.feedback.list`](operations/assistant.md#assistantfeedbacklist) |
+| `assistant` | 2 | [`assistant.feedback.close`](operations/assistant.md#assistantfeedbackclose), [`assistant.feedback.list`](operations/assistant.md#assistantfeedbacklist) |
 | `audit` | 0 | [`audit.list`](operations/audit.md#auditlist), [`audit.reads`](operations/audit.md#auditreads) |
 | `blacklist` | 1 | [`blacklist.add`](operations/blacklist.md#blacklistadd), [`blacklist.remove`](operations/blacklist.md#blacklistremove), [`blacklist.sweep`](operations/blacklist.md#blacklistsweep) |
 | `calibration` | 0 | [`calibration.get`](operations/calibration.md#calibrationget) |
