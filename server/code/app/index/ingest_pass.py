@@ -518,7 +518,7 @@ async def _drain_leg(plan: RepoPass, result: CodeIngestResult, budget: PassBudge
             cfg.namespace,
             head=plan.head,
             git_dir=cfg.git_dir,
-            budget=int(settings.code_ingest_dependents_drain_per_pass),
+            budget=settings.code_ingest_dependents_drain_per_pass,
             show_file=gitrepo.show_file,
             ingest_file=ingest_file,
             embedding_model=get_embedder().model_name,

@@ -2474,7 +2474,7 @@ class CodeSettings(BaseModel):
     code_ingest_dependents_pending_max: int = 5000
     # Queued dependents an entry's drain leg re-extracts per ingest pass, within its share
     # of the pass time; also what a first index slice's drains share.
-    code_ingest_dependents_drain_per_pass: int = Field(default=2000, ge=1)
+    code_ingest_dependents_drain_per_pass: Annotated[int, LIVE] = Field(default=2000, ge=1)
     # Closure repair: a bare function name the commit added with exactly ONE
     # live definition repo-wide binds its `unresolved` sites at 0.6 without
     # re-parsing; several definitions leave them declined. Capped per commit.

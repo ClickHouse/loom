@@ -2745,7 +2745,7 @@ settings:
   # code_ingest_dependents_pending_max: 5000
 
   # Queued dependents an entry's drain leg re-extracts per ingest pass, within its share
-  # of the pass time; also what a first index slice's drains share. [restart]
+  # of the pass time; also what a first index slice's drains share. [live]
   # code_ingest_dependents_drain_per_pass: 2000
 
   # Closure repair: a bare function name the commit added with exactly ONE live

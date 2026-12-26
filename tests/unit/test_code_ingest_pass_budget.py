@@ -1037,13 +1037,13 @@ def test_the_drain_leg_takes_its_own_budget_within_its_share(
 ) -> None:
     """The drain leg re-extracts up to `code_ingest_dependents_drain_per_pass` paths, not
     the reconciliation's heal batch."""
-    monkeypatch.setattr(settings, "code_ingest_dependents_drain_per_pass", 2000)
+    monkeypatch.setattr(settings, "code_ingest_dependents_drain_per_pass", 7)
     monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 200)
     calls = _wire_drain(monkeypatch)
     result = ingest_budget.CodeIngestResult()
     turn = ingest_budget.PassBudget(started=0.0, stop_after=1e12)
     asyncio.run(w._drain_leg(_plan(_PendingRepo(["src/a.py", "src/b.py"])), result, turn))
-    assert calls == [(2000, 1e12)]
+    assert calls == [(7, 1e12)]
     assert result.dependents_drained == 2
 
 

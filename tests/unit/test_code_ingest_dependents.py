@@ -1550,7 +1550,7 @@ async def test_a_commit_records_each_round_before_it_writes_and_the_step_runs_fr
 
 
 @pytest.mark.asyncio
-async def test_reconcile_heals_with_the_whole_budget_and_leaves_the_queue_to_the_drain_leg(
+async def test_reconcile_heals_with_the_whole_heal_batch_and_leaves_the_queue_to_the_drain_leg(
     monkeypatch,
 ) -> None:
     """The drain leg takes the queued dependents before the walk on every pass, so the
@@ -2457,6 +2457,7 @@ async def test_bootstrap_drains_both_lookups_before_the_next_slice(
     monkeypatch.setattr(settings, "code_ingest_dependents_pending_max", 0)
     monkeypatch.setattr(settings, "code_ingest_dependents_max_files", 0)
     monkeypatch.setattr(settings, "code_ingest_dependents_drain_per_pass", 2)
+    monkeypatch.setattr(settings, "code_reconcile_heal_per_pass", 1)
     monkeypatch.setattr(settings, "code_ingest_round_files", 0)
     modules = ["p0.py", "p1.py", "p2.py"]
     repo = _Repo()
