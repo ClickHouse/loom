@@ -7,12 +7,14 @@ one. A worker runs its turn against each server: the N-1 one is sent `put`, the 
 `put_batch`, and neither, while the roll runs, a document the upstream lists with its
 access list. A fleet-gated setting and an index method change are refused until the
 fleet reports their migration, the back-fill and the queued builds show their progress,
-and a labelled write waits for the label release beside the Deployment settings answer.
-A person erasure that selects a code-host item is refused with the fleet gate's answer
-until every server runs the release that keeps such items out; no op reports that
-release, so the same request, sent again from the preview the refusal kept, is how the
-command learns the rollout ended. The rollback leaves a one-document Remove refused with
-nothing removed, and every source syncing.
+and a labelled write waits for the label release. Meanwhile ClickHouse moves from the
+floor to the next line once `loom upgrade check` finds a fresh backup and a staging soak
+of the release, and the Deployment settings answer shows the version before and after.
+A person erasure, here of a preview that selects a code-host item, is refused with the
+fleet gate's `rollout_incomplete` answer while a server runs an older release; no op
+reports the release that gate waits for, so the same request, sent again from the
+preview the refusal kept, is how the command learns the rollout ended. The rollback
+leaves a one-document Remove refused with nothing removed, and every source syncing.
 """
 
 from __future__ import annotations
@@ -21,7 +23,8 @@ import asyncio
 import functools
 import importlib
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,14 +33,15 @@ from loom.capabilities import Capabilities, write_labels_of
 from loom.erasure import N1_REMOVE_WORDS
 
 from server.auth import machines
+from server.cli import upgrade_check
 from server.cli.settings_cmd import warning_lines
-from server.core import settings_overrides
+from server.core import backup_points, settings_overrides
+from server.core.backup_groups import GROUPS, HeadRow, RestorableSet, restorable_set
 from server.core.errors import PreconditionFailedError, ValidationError
 from server.core.schema import preflight
 from server.erasure.app.suppressions import RETURNS
 from server.insights.app import setting_gates, setting_notices
 from server.knowledge.app import source_worker_budget as budget
-from server.knowledge.app.conformance import CONTRACT_DECLARED, CONTRACT_V2, LINK_PATTERNS
 from server.operations.capabilities import capability_snapshot
 from tests.unit.journey_answers import (
     CALLER,
@@ -69,21 +73,29 @@ CLAIM, STORED, PUT, BATCH, COMMIT = (
 )
 # What each server's claim tells a worker it serves while the roll runs: N's fixed words,
 # without the ones a claim adds once the whole fleet runs N (`access_lists` among them),
-# and N-1's, named as that release served them: none of the batches N adds.
+# and N-1's, spelled as that release served them: none of the batches N adds.
 NEWER_FEATURES = list(budget.WORKER_FEATURES)
 OLDER_FEATURES = [
     "budget_reservations",
-    CONTRACT_V2,
-    budget.PUT_DATES,
-    CONTRACT_DECLARED,
-    LINK_PATTERNS,
+    "contract_v2",
+    "put_dates",
+    "contract_declared",
+    "link_patterns",
 ]
 # The page every reader of the namespace reads, and the page the upstream shares with its
 # owner alone.
 HANDBOOK, SALARIES = "handbook", "salaries"
 ENTRY = "sx_41a2c9e0b7d1"
 LINK = "https://wiki.example.com/pages/offsite-plan"
-CH_BEFORE, CH_AFTER = "26.8.66.20", "26.9.3.17"
+# The ClickHouse the deployment runs: the floor's own patch, the oldest release Loom
+# admits; the release it upgrades to, a patch on the next line; and the line
+# `compatibility` pins while the replicas run both.
+CH_FLOOR = ".".join(map(str, preflight.MIN_PATCH_BY_LINE[preflight.MIN_VERSION]))
+CH_TARGET = f"{preflight.MIN_VERSION[0]}.{preflight.MIN_VERSION[1] + 1}.3.17"
+FLOOR_LINE = ".".join(map(str, preflight.MIN_VERSION))
+# When `loom upgrade check` runs, and the migration head each group's backup is at.
+CHECKED_AT = datetime(2026, 6, 2, 9, 30, tzinfo=UTC)
+BACKUP_HEAD = 356
 # What the setting's notices say on two self-hosted replicas, both active.
 REPLICA_DOWN = setting_notices.REPLICA_DOWN_TEXT.format(
     setting=SETTING, value="bots", active=2, replicas=2
@@ -267,6 +279,18 @@ def _deployment_settings(version: str) -> Answer:
             "notices": [{**notice, "text": REPLICA_DOWN}],
         },
     )
+
+
+def _soak_record(soaked: timedelta) -> str:
+    """Staging's soak record as `loom upgrade soak-record` writes it: both replicas, seen
+    when the check runs, have run `CH_TARGET` for `soaked`."""
+    uptime_s = int(soaked.total_seconds())
+    replicas = [
+        upgrade_check.ReplicaSeen(replica=replica, version=CH_TARGET, uptime_s=uptime_s)
+        for replica in ("3f9a0c2e7b14", "8d21e6f04a9c")
+    ]
+    seen = upgrade_check.SoakObservation(observed_at=CHECKED_AT, replicas=replicas)
+    return upgrade_check.SoakRecord(deployment="staging", observations=[seen]).model_dump_json()
 
 
 def _preview() -> dict[str, Any]:
@@ -543,18 +567,12 @@ def _fleet_gated_changes_apply_once_the_roll_ends(journey: Journey) -> None:
     assert "Applied: whole namespace: configured ivf; serving codes_first; clustering" in out
 
 
-def _labelled_writes_wait_for_the_label_release(journey: Journey) -> None:
+def _labelled_writes_are_refused_while_pending(journey: Journey) -> None:
     """`write_labels` reads `pending` while the label release rolls, and a labelled write
-    is refused with the fleet gate's refusal; Deployment settings names the replica shape
-    that refuses covered reads while one replica is down, and ClickHouse's version against
-    the floor before and after its upgrade; then `write_labels` reads `enforced`."""
-    rolled = {"access_lists": "enforced", SETTING: "bots"}
+    is refused with the fleet gate's refusal."""
     journey.queue(
-        _newer(**rolled),
+        _newer(access_lists="enforced", **{SETTING: "bots"}),
         refused("knowledge.upsert", machines.rollout_refusal()),
-        _deployment_settings(CH_BEFORE),
-        _deployment_settings(CH_AFTER),
-        _newer(**rolled, write_labels="enforced"),
     )
     assert write_labels_of(_capabilities_read(journey)) == "pending"
     err = journey.loom(
@@ -564,23 +582,111 @@ def _labelled_writes_wait_for_the_label_release(journey: Journey) -> None:
     assert "rollout_incomplete" in err, err
     [write] = journey.bodies("knowledge.upsert")
     assert write["labels"] == ["finance"]
-    for version in (CH_BEFORE, CH_AFTER):
-        shown = json.loads(journey.loom("call", "/v1/admin/settings.list").out)
-        assert shown["clickhouse"] == {
-            "version": version,
-            "floor": preflight.floor_of(version),
-            "admitted": True,
-        }
-        [notice] = shown["notices"]
-        assert notice["code"] == "receipts_refused_while_replica_down"
-        assert "Add a third replica" in notice["text"]
+
+
+def _upgrade_check(
+    journey: Journey,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    backed_up: timedelta,
+    soaked: timedelta,
+    exits: int = 0,
+) -> list[str]:
+    """The lines `loom upgrade check --target CH_TARGET` prints on two replicas at the
+    floor, each group's backup taken `backed_up` before the check, and staging's record
+    of `soaked` on the target. The command reads the replicas, the deployment's id and
+    its backups from ClickHouse on the host, so those reads are answered here."""
+    (tmp_path / "soak.json").write_text(_soak_record(soaked))
+    point = CHECKED_AT.replace(tzinfo=None) - backed_up
+    backups = restorable_set(
+        HeadRow(table_group=g, head=BACKUP_HEAD, newest_completed=point, oldest=point)
+        for g in GROUPS
+    )
+
+    def connected(run: Callable[[Any], Awaitable[int]], **_: Any) -> int:
+        return asyncio.run(run(object()))
+
+    async def replicas(ch: Any) -> list[upgrade_check.Seen]:
+        return [upgrade_check.Seen(host, CH_FLOOR, 86_400) for host in ("ch-1", "ch-2")]
+
+    async def production(ch: Any) -> str:
+        return "production"
+
+    async def restorable(ch: Any = None) -> RestorableSet:
+        return backups
+
+    with monkeypatch.context() as patched:
+        patched.setattr(upgrade_check, "run_connected", connected)
+        patched.setattr(upgrade_check, "seen_now", replicas)
+        patched.setattr(upgrade_check, "deployment_id", production)
+        patched.setattr(upgrade_check, "_now", lambda: CHECKED_AT)
+        patched.setattr(backup_points, "restorable", restorable)
+        check = ["upgrade", "check", "--target", CH_TARGET, "--soak-record", "soak.json"]
+        return journey.loom(*check, exits=exits).out.splitlines()
+
+
+def _deployment_settings_show(journey: Journey, version: str) -> None:
+    """Deployment settings shows ClickHouse at `version`, admitted against the floor's
+    patch, and names the replica shape that refuses covered reads while one is down."""
+    shown = json.loads(journey.loom("call", "/v1/admin/settings.list").out)
+    assert shown["clickhouse"] == {"version": version, "floor": CH_FLOOR, "admitted": True}
+    [notice] = shown["notices"]
+    assert notice["code"] == "receipts_refused_while_replica_down"
+    assert "Add a third replica" in notice["text"]
+
+
+def _clickhouse_upgrades_once_backed_up_and_soaked(
+    journey: Journey, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Deployment settings shows ClickHouse at the floor. `loom upgrade check` refuses the
+    next line's release while the backups are three days old and staging has run it for
+    two days; with an hour-old backup of each group and an eight-day soak every line is
+    ok, and the last names the line `compatibility` pins during the roll. Once the
+    replicas run the release, Deployment settings shows it."""
+    journey.queue(_deployment_settings(CH_FLOOR), _deployment_settings(CH_TARGET))
+    _deployment_settings_show(journey, CH_FLOOR)
+    backed_up = timedelta(days=3)
+    stale = _upgrade_check(
+        journey, monkeypatch, tmp_path, backed_up=backed_up, soaked=timedelta(days=2), exits=1
+    )
+    point = (CHECKED_AT - backed_up).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert [line for line in stale if not line.startswith("ok ")] == [
+        "soak period: 7 days",
+        *(
+            f"FAILED  no restorable backup of {g} in the last 24 hours (restorable set at "
+            f"migration head {BACKUP_HEAD}: {point}): run loom backup run --group {g}"
+            for g in GROUPS
+        ),
+        f"FAILED  the soak record shows {CH_TARGET} for 2d, less than the soak period of 7 days",
+    ]
+    fresh = _upgrade_check(
+        journey, monkeypatch, tmp_path, backed_up=timedelta(hours=1), soaked=timedelta(days=8)
+    )
+    assert [line for line in fresh if not line.startswith("ok ")] == [
+        "soak period: 7 days",
+        f"during the roll, set compatibility = '{FLOOR_LINE}' in the profile Loom's users "
+        f"read; keep it until 24 hours after the last replica runs {CH_TARGET} "
+        f"(`loom upgrade window --from {CH_FLOOR}`)",
+    ]
+    assert [line for line in fresh if " backup: " in line] == [
+        f"ok      backup: {g} restorable at migration head {BACKUP_HEAD}, 1h ago" for g in GROUPS
+    ]
+    assert f"ok      soak: {CH_TARGET} ran on staging for 8d" in fresh
+    _deployment_settings_show(journey, CH_TARGET)
+
+
+def _labelled_writes_are_enforced_once_the_release_rolls(journey: Journey) -> None:
+    """Every process runs the label release: `write_labels` reads `enforced`."""
+    journey.queue(_newer(access_lists="enforced", write_labels="enforced", **{SETTING: "bots"}))
     assert write_labels_of(_capabilities_read(journey)) == "enforced"
 
 
-def _code_host_erasure_waits_for_its_release(journey: Journey, tmp_path: Path) -> None:
+def _person_erasure_waits_for_the_fleet(journey: Journey, tmp_path: Path) -> None:
     """A person erasure whose preview selects a code-host issue is refused with the fleet
-    gate's answer, naming the upgrade it waits for, and keeps the preview file; sent again
-    unchanged once every server runs that release, it starts and deletes the file."""
+    gate's `rollout_incomplete` answer, which every person erasure gets while a server runs
+    an older release, and keeps the preview file; sent again unchanged once every server
+    runs the release, it starts and deletes the file."""
     started = {
         "erasure_id": "er-91c2",
         "status": "in_progress",
@@ -659,8 +765,10 @@ def test_a_rolling_upgrade_withholds_permissioned_rows_and_rollback_keeps_source
     _fleet_gated_changes_are_refused(journey, monkeypatch)
     _backfill_and_builds_show_their_progress(journey)
     _fleet_gated_changes_apply_once_the_roll_ends(journey)
-    _labelled_writes_wait_for_the_label_release(journey)
-    _code_host_erasure_waits_for_its_release(journey, tmp_path)
+    _labelled_writes_are_refused_while_pending(journey)
+    _clickhouse_upgrades_once_backed_up_and_soaked(journey, monkeypatch, tmp_path)
+    _labelled_writes_are_enforced_once_the_release_rolls(journey)
+    _person_erasure_waits_for_the_fleet(journey, tmp_path)
     _rollback_keeps_sources_syncing(journey)
 
     # Outcome: no upload carried the permissioned page to an N-1 server, nor to any
