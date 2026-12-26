@@ -1418,11 +1418,12 @@ reserved name from a registered one. A token without a map but with a write clai
 to it the same way: `namespace.register` and `namespace.restore` take a new name only
 inside the claim, as `collection.create` does. So do `code.repo.add` and
 `tracker.source.add`, which make namespaces and name none for the gate, and
-`code.repo.add_branch` for the branch's new namespace, which a role map must name too:
-each refuses a name outside the token's reach with 403 `AUTH_INSUFFICIENT` before it
-checks whether the name is taken, so a free name and a taken one get the same answer. A
-join writes a grant for the token's subject and leaves the token as it was: its map stays
-its ceiling.
+`code.repo.add_branch` for the branch's new namespace: each refuses a name outside the
+token's reach with 403 `AUTH_INSUFFICIENT`, or, for an extra branch of `code.repo.add`,
+lists it in `skipped` with the reason that the token does not write it, before it checks
+whether the name is taken, so a free name and a taken one get the same answer. A join
+writes a grant for the token's subject and leaves the token as it was: its map stays its
+ceiling.
 
 ### Presence across namespaces
 

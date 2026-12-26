@@ -1152,9 +1152,9 @@ async def handle_code_repo_add(input: CodeRepoAddInput) -> CodeRepoAddOutput:
             )
     _require_branch_name(branch)
     namespace = reg.namespace_for(repo, branch, input.name)
-    # Before the branch's remote read: a name outside the token's reach costs no job.
     from server.identity.app.namespace import refuse_unreached_name
 
+    # Before the branch's remote read: a name outside the token's reach costs no job.
     await refuse_unreached_name(input.org, namespace, current_caller()[0])
     classification = input.classification
     # code.repo.add never registers a restricted repository open: a maintainer approves each
