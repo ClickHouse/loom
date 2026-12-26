@@ -202,6 +202,17 @@ in ClickHouse as before.
    stage key until it completes. N-1 on the same stamp continues and completes it, and a
    symbol walk that N-1 completes has no edge walk; on another stamp N-1 restarts the heal
    from the recorded keys, as it does mid-walk.
+   The dependents scan record (`dependents_scans` in `code_index_state`) holds in N a
+   checkpoint that names the step by its revision and files and lists the lookups the step
+   saved and how many it listed. N writes it at once, an exception to this rule that is safe
+   because neither build reads the other's: N-1 names a step by a hash of its listed
+   lookups, which never equals N's name, so each build starts a step the other checkpointed
+   at its first lookup, repeating lookups and skipping none. N-1's extractor re-chunk does
+   not wait while a step is owed, so until the rollout completes a lookup whose targets its
+   writes change is saved again. N cuts a step's ambiguous targets into other batches than
+   N-1 does, and a cursor either build saves is drained by the other as it is. N's
+   `code.index_status` says that its re-chunk is paused and counts the saved lookups only
+   from a checkpoint N wrote for the owed step; N-1's says neither.
    A worker state key of an org whose name holds `/` or `%` is new in N, which writes it
    at once and takes none of N-1's keys as that org's: rule 655 states what restarts.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
