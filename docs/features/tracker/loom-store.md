@@ -263,7 +263,10 @@ loom call tracker.source.set_mapping org=acme name=code store=external
   host document id, so their id follows their address, it refuses 422
   `IDS_FOLLOW_ADDRESSES` and names the count in `ids_follow_addresses`; a sync of their
   source records the ids, or `allow_address_ids: true` accepts them. A dry run answers the
-  filled spec and the count. Any other call refuses `allow_address_ids` with `BAD_INPUT`.
+  filled spec and the count. A `mapping` sent with `store: loom` or a `store_spec` refuses
+  `BAD_INPUT`, `null` included: the binding keeps its mapping for the switch back. Any
+  other call refuses `allow_address_ids` with `BAD_INPUT`, and a call after which the
+  binding reads its external database refuses `store_spec` the same way.
 - **Back to the external database.** `store: external` probes the database the binding
   keeps, with its stored credential, before it switches. An omitted `mapping` keeps the
   stored one; `mapping: null` returns to Loom's views. A binding added on Loom's store
