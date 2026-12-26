@@ -2533,15 +2533,26 @@ Two writes lifted over one delete rarely share a version (each is offset by a ha
 row). When two writes race one delete, lifted or not, which of them wins is not defined. A
 `memory.delete` that commits after the fence read wins, as it does between any two writes.
 A `memory.set` with `if_match_sha256` draws its version after the check, under the key
-lock, so a delete above it landed after the check: it answers 409 instead. A blacklist
-sweep's tombstone is not a delete: a write it caught stays under it. Only that tombstone
-carries the sweep's `expire_reason` marker; every other version drops it (a
-`namespace.rollback` to a time the tombstone held writes it back as it was), and no caller
-may write it. `memory.update` and `memory.update_by_id` revise a row and are not lifted: a
-revision that races a delete stays deleted. If the fence's read fails, the write keeps its
-version; `memory.set`'s answer names the degradation. Under the Postgres authority there is
-no fence: a delete since the write read the key's head refuses its commit, and the write
-starts over with a version drawn after it ([storage authority](storage-authority.md#the-write-path)).
+lock, so a delete above it landed after the check: it answers 409 instead. `memory.update`
+and `memory.update_by_id` revise a row and are not lifted: a revision that races a delete
+stays deleted. If the fence's read fails, the write keeps its version; `memory.set`'s
+answer names the degradation. Under the Postgres authority there is no fence: a delete
+since the write read the key's head refuses its commit, and the write starts over with a
+version drawn after it ([storage authority](storage-authority.md#the-write-path)).
+
+A blacklist sweep's tombstone is not a delete, and no write is lifted over one. The write
+may hold the text the sweep refuses, checked before the pattern was added, or a clean
+rewrite the tombstone would hide. A `memory.set` or `memory.bulk_set` whose key's head is
+such a tombstone it did not read is therefore not inserted: the insert fence compares the
+head the write read with the current one (`memory/store/write_fence.py`), and the write
+starts over, as under the Postgres authority. It reads the head and the patterns again,
+draws its version above the tombstone, and reuses its vectors. A write of the refused text
+then answers 422 (`memory.bulk_set`: `skipped_blacklisted`), one with `if_match_sha256` 409,
+and any other is stored as a new memory, with a new `memory_id`. A write whose key is swept
+at each of `LOOM_PG_ADMISSION_ROUNDS` passes answers 503 `ADMISSION_CONTENDED`, nothing
+stored. Only the sweep's tombstone carries its `expire_reason` marker; every other version
+drops it (a `namespace.rollback` to a time the tombstone held writes it back as it was), and
+no caller may write it.
 
 A copy of the row a write replaces is passed over the same way. `memory.apply`'s label and
 demotion, and the other writes that carry a row's value forward, draw their version when

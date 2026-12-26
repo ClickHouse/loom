@@ -870,8 +870,9 @@ async def _receipt_for_set(w: _SetWrite, ch: Any, verdict: str = "") -> None:
         w.pending = w.pending or error
 
 
-def _timer_sources(w: _SetWrite) -> dict[IdentityKey, MemoryRow | None]:
-    """The source can be served under a different name from the target."""
+def _read_heads(w: _SetWrite) -> dict[IdentityKey, MemoryRow | None]:
+    """The head the write read under each name it lands over: a deleted one too, None for
+    none. The version it is served can be under a different name from its target."""
     heads = {identity_key(w.memory_row): w.head}
     if w.existing is not None and w.existing is not w.head:
         heads[identity_key(w.existing)] = w.existing
@@ -907,7 +908,8 @@ async def _land_plain_clickhouse(w: _SetWrite, ch: Any, *, high: bool, verdict: 
                 await insert_memory_versions(
                     [memory_row],
                     ch=ch,
-                    timer_sources=_timer_sources(w),
+                    read_heads=_read_heads(w),
+                    starts_over=True,
                     on_send=mark_sent,
                     on_inserted=mark_inserted,
                 )
@@ -1497,7 +1499,11 @@ async def _insert_row_and_vector(w: _SetWrite, ch: Any, embedding_row: dict[str,
     async def _insert_memory() -> None:
         with traced("ch.insert.memory", table="loom.memory"):
             await insert_memory_versions(
-                [memory_row], ch=ch, timer_sources=_timer_sources(w), on_inserted=mark_inserted
+                [memory_row],
+                ch=ch,
+                read_heads=_read_heads(w),
+                starts_over=True,
+                on_inserted=mark_inserted,
             )
 
     async def _insert_embedding() -> None:

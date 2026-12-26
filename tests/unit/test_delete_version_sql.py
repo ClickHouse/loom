@@ -237,23 +237,6 @@ async def test_a_write_drawn_after_the_delete_keeps_winning(ch: KeptCH) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_blacklist_sweeps_tombstone_keeps_the_write_under_it(ch: KeptCH) -> None:
-    head = time.time_ns() - 10_000_000_000
-    await ch.insert("loom.memory", [_row("Tuesdays", head)])
-    w = _in_flight_set(head + 5_000_000)
-    swept = {
-        **_row("Tuesdays", time.time_ns()),
-        "tombstoned_at": datetime.now(UTC).replace(tzinfo=None, microsecond=0),
-        "expire_reason": "blacklist.sweep:p1",
-        "status": "tombstoned",  # as the sweep writes it
-    }
-    await ch.insert("loom.memory", [swept])
-    drawn = w.version
-    await set_commit._set_plain_insert(w, ch)
-    assert w.version == drawn and await _read_back(ch) is None
-
-
-@pytest.mark.asyncio
 async def test_two_writes_lifted_over_one_delete_differ_under_clock_skew(
     ch: KeptCH,
 ) -> None:
