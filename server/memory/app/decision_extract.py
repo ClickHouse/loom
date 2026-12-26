@@ -2364,8 +2364,11 @@ async def _reconcile(
     )
     names = cand.named_entities()
     writer = await live_writer_record(org, namespace, key)
+    # The live writer's record ({} for none), whose stated people a run that restates the
+    # decision keeps (`_people_of`).
+    record = svc.parse_record_json(writer.record_json) if writer is not None else {}
+    people = _people_of(source, state, key, record)
     if writer is None:
-        people = _people_of(source, state, key, {})
         peer = await _frozen_restatement(
             org, namespace, key, inp, rolling=may_be_rolling(source.metadata)
         )
@@ -2401,8 +2404,6 @@ async def _reconcile(
         ours = _on_this_document(row, state) and _is_extractor(
             writer.agent, writer.user_id, writer.session_id
         )
-        record = svc.parse_record_json(writer.record_json)
-        people = _people_of(source, state, key, record)
         same = ours and still is True
         if same:
             inp = _restated(rec, inp, record, row)
@@ -2431,8 +2432,9 @@ async def _reconcile(
         if same and not stale_row:
             return await _unchanged(rec, row, t, dry_run=dry_run, frozen=bool(frozen))
         if ours and still is None:
-            again = await _unjudged(rec, row, record, inp, t, dry_run=dry_run, state=state)
-            if again is None:
+            if (
+                again := await _unjudged(rec, row, record, inp, t, dry_run=dry_run, state=state)
+            ) is None:
                 return rec
             inp = again
         if frozen:
