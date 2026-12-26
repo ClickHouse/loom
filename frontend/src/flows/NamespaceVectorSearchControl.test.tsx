@@ -20,6 +20,7 @@ import type {
   VectorClassStatus,
   VectorDryRun,
   VectorScopeStatus,
+  VectorScopeThreshold,
   VectorSearchStatus,
 } from "../api";
 
@@ -62,6 +63,22 @@ function scope(over: Partial<VectorScopeStatus> = {}): VectorScopeStatus {
     ...over,
   };
 }
+
+/** What the threshold watch last found of a scope past its scan threshold: a graph helps. */
+const PAST: VectorScopeThreshold = {
+  threshold_state: "report",
+  evaluated_method: "codes_first",
+  share: 0.85,
+  binding: "vector_rows",
+  recommended: ["hnsw"],
+  scope_vectors: 1,
+  projected_p95_ms: 1,
+  cpu_ms_per_search: 1,
+  scan_cpu_share: 0,
+  rate_source: "ledger",
+  flags: [],
+  evaluated_at: "2026-01-01T00:00:00Z",
+};
 
 /** A status whose classes hold the scopes `scopes` names, each class's default the scan. */
 function answer(
@@ -397,21 +414,7 @@ describe("NamespaceVectorSearchControl", () => {
   // Fails when opening the dialog sends anything before the pick changes, or a pick sends a
   // body that misses the class.
   it("opens on the recommended method and weighs it at once, else sends nothing until a pick", async () => {
-    const threshold = {
-      threshold_state: "report" as const,
-      evaluated_method: "codes_first" as const,
-      share: 0.85,
-      binding: "vector_rows" as const,
-      recommended: ["hnsw" as const],
-      scope_vectors: 1,
-      projected_p95_ms: 1,
-      cpu_ms_per_search: 1,
-      scan_cpu_share: 0,
-      rate_source: "ledger" as const,
-      flags: [],
-      evaluated_at: "2026-01-01T00:00:00Z",
-    };
-    await show(answer({ memory: [scope({ threshold })] }));
+    await show(answer({ memory: [scope({ threshold: PAST })] }));
     await change(MEMORY);
     expect(within(dialog()).getByRole("radio", { name: "Graph index (HNSW)" })).toBeChecked();
     expect(sets()).toEqual([{ org: "dev", namespace: "docs", method: "hnsw", vector_class: "memory", dry_run: true }]);
@@ -420,6 +423,24 @@ describe("NamespaceVectorSearchControl", () => {
     await show(answer({ memory: [scope()] }));
     await change(MEMORY);
     expect(within(dialog()).getByRole("radio", { name: "Compressed scan" })).toBeChecked();
+    expect(sets()).toEqual([]);
+    expect(confirm()).toHaveAttribute("aria-disabled", "true");
+  });
+
+  // Fails when the dialog opens on a method the server refuses now and weighs it: the
+  // watch recommends from its last pass, and an unbuilt default can be refused too.
+  it("opens on no refused method and weighs none, whether recommended or an unbuilt default", async () => {
+    const refused = { hnsw: "The version of every ClickHouse replica could not be read." };
+    await show(answer({ documents: [scope({ threshold: PAST, refused })] }));
+    await change(WHOLE);
+    expect(within(dialog()).getByRole("radio", { name: "Compressed scan" })).toBeChecked();
+    expect(sets()).toEqual([]);
+    cleanup();
+    await show(answer({ documents: [scope({ configured: "hnsw", reason: "default_not_built", refused })] }));
+    await change(WHOLE);
+    const radio = within(dialog()).getByRole("radio", { name: "Graph index (HNSW)" });
+    expect(radio).toBeChecked();
+    expect(radio).toHaveAttribute("aria-disabled", "true");
     expect(sets()).toEqual([]);
     expect(confirm()).toHaveAttribute("aria-disabled", "true");
   });

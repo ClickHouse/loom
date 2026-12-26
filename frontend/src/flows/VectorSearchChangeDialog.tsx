@@ -116,12 +116,12 @@ type Dry = { pick: Choice; answer?: VectorSearchSetAnswer; error?: unknown };
 
 /**
  * The change of one scope's method. It opens on the first method the threshold watch
- * recommends, else the one the scope holds, and offers the class default (which clears the
- * scope's override) while the scope has one. It sends a dry run only once the pick differs
- * from what the scope holds, or at once for a failed build, which Retry build starts again;
- * every new pick aborts the dry run before it, so only the latest answer shows. Confirm
- * sends the same change for real once that dry run answered, with every field it sent
- * applied; Cancel sends nothing.
+ * recommends that the server does not refuse now, else the one the scope holds, and offers
+ * the class default (which clears the scope's override) while the scope has one. It sends a
+ * dry run only once the pick differs from what the scope holds and is not refused, or at
+ * once for a failed build, which Retry build starts again; every new pick aborts the dry run
+ * before it, so only the latest answer shows. Confirm sends the same change for real once
+ * that dry run answered, with every field it sent applied; Cancel sends nothing.
  */
 export function VectorSearchChangeDialog({
   id,
@@ -134,18 +134,24 @@ export function VectorSearchChangeDialog({
   scope: VectorScopeStatus;
   onClose: (changed: boolean) => void;
 }) {
-  const [pick, setPick] = useState<Choice>(() => scope.threshold?.recommended[0] ?? scope.configured);
+  // The method the scope holds: none while it follows a default no build reads, so a pick
+  // of that default's own method is the change that builds it.
+  const current = followsUnbuilt(scope) ? null : scope.configured;
+  // The sentence a method is refused with now; the method the scope holds stays offered.
+  const refusal = (method: VectorSearchMethod) => (method !== current ? scope.refused?.[method] : undefined);
+  // The watch recommends from its last pass, the refusals are of now: skip what they refuse.
+  const [pick, setPick] = useState<Choice>(
+    () => scope.threshold?.recommended.find((m) => !refusal(m)) ?? scope.configured,
+  );
   const [dry, setDry] = useState<Dry | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   // The live region's sentence: the dry run's answer as it lands, cleared while one is out.
   // A failure stays out of it: its alert announces it.
   const [said, setSaid] = useState("");
-  // The method the scope holds: none while it follows a default no build reads, so a pick
-  // of that default's own method is the change that builds it.
-  const current = followsUnbuilt(scope) ? null : scope.configured;
   const again = scope.phase === "failed" && pick === current;
-  const differs = (pick === "default" ? scope.source !== "default" : pick !== current) || again;
+  // A refused pick, which only an unbuilt default the dialog opens on can be, is not weighed.
+  const differs = pick === "default" ? scope.source !== "default" : !refusal(pick) && (pick !== current || again);
   const target = vectorSetTarget(cls.vector_class, scope.scope);
   const options = { vectorClass: cls.vector_class, scope: scope.scope };
 
@@ -193,7 +199,6 @@ export function VectorSearchChangeDialog({
   };
 
   const name = `${CLASS_LABEL[cls.vector_class] ?? cls.vector_class}, ${scopeLabel(scope)}`;
-  const refused = scope.refused ?? {};
   return (
     <Modal
       open
@@ -225,8 +230,7 @@ export function VectorSearchChangeDialog({
               value: m,
               label: METHOD_LABEL[m],
               hint: DOES[m],
-              // Refused now; the method the scope holds stays offered.
-              unavailable: m !== current ? refused[m] : undefined,
+              unavailable: refusal(m),
             })),
           ]}
         />

@@ -22,8 +22,8 @@ FIXTURE = Path(__file__).resolve().parents[2] / "frontend/src/lib/vectorStatusPr
 
 
 def _fixture() -> dict[str, Any]:
-    held: dict[str, Any] = json.loads(FIXTURE.read_text(encoding="utf-8"))
-    return held
+    fixture: dict[str, Any] = json.loads(FIXTURE.read_text(encoding="utf-8"))
+    return fixture
 
 
 def test_the_phase_words_are_the_dashboards_and_cover_every_phase() -> None:
