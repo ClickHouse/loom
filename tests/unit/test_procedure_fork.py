@@ -267,7 +267,8 @@ def test_a_fork_writes_its_copy_under_the_class_its_source_row_is_read_by(
     write declares the class the source row is read by where a request may declare it
     (`imported`, `external`, `derived`, and `imported` for a source that stores none), so
     a copy of a copied procedure is read as copied, and declares none for any other
-    source, as before."""
+    source, whose copy stores the class of the write itself: `asserted` unless its trace
+    implies another."""
     from server.memory.api.models_procedure import ProcedureForkInput
     from server.memory.app.procedure_evolve import handle_procedure_fork
 

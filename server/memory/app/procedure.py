@@ -17,6 +17,7 @@ from server.core import label_scope
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.errors import NotFoundError, ValidationError
+from server.core.ifc import UNTRUSTED_CLASSES
 from server.core.naming import named
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_crud import MemoryGetInput, MemoryListInput, MemorySetInput
@@ -97,7 +98,8 @@ def _write_back_class(read_as: str) -> str | None:
     """The class a write over a procedure's row declares, so the version it writes is read
     by the class the row was (`read_as`) and not by the class of that write: `read_as`
     where a request may declare it (`provenance.is_declarable`), and none for any other
-    row, whose write is classed as before."""
+    row, whose version stores the class of the write itself: `asserted` unless its trace
+    implies another (`provenance.source_class_for`)."""
     return read_as if is_declarable(read_as) else None
 
 
@@ -130,6 +132,19 @@ def _agent_counts(value: dict[str, Any]) -> dict[str, dict[str, int]]:
         for agent, counts in held.items()
         if _agent_of(agent) == agent and isinstance(counts, dict)
     }
+
+
+def _match_agent_counts(
+    by_agent: dict[str, dict[str, int]], read_as: str, agent: str
+) -> dict[str, dict[str, int]]:
+    """The per-agent counts (`_agent_counts`) a match of a row read by the class `read_as`
+    serves: every entry, and for a class the prompt fence marks (`ifc.UNTRUSTED_CLASSES`)
+    the calling `agent`'s alone, if the row holds one. The mapping's keys are names the
+    row holds, served as they are, so the one key a copied row's match serves is the name
+    the call sent."""
+    if read_as not in UNTRUSTED_CLASSES:
+        return by_agent
+    return {agent: by_agent[agent]} if agent in by_agent else {}
 
 
 def _own_fields(held: dict[str, Any], kinds: dict[str, type]) -> dict[str, Any]:
@@ -485,6 +500,7 @@ async def _matched(
         goal_sim = goal_sims.get((hit.namespace or input.namespace, hit.memory_key))
         axes = two_axis_score(float(hit.similarity), goal_sim)
         by_agent = _agent_counts(value)
+        source_class = _row_class(row)
         mark = value.get("quarantined")
         matched.append(hit)
         matches.append(
@@ -512,8 +528,8 @@ async def _matched(
                 score=round(axes + input.tool_boost * overlap + u_weight * utility, 6),
                 for_agent=by_agent.get(input.agent, {}),
                 actor=str(getattr(row, "actor", "") or ""),
-                source_class=_row_class(row),
-                run_stats_by_agent=by_agent,
+                source_class=source_class,
+                run_stats_by_agent=_match_agent_counts(by_agent, source_class, input.agent),
                 rejected_revisions=_rejected_revisions(value),
             )
         )

@@ -139,14 +139,14 @@ class _ProcedureMatch(BaseModel):
     # _procedure_status.
     status: ProcedureStatus = "authored"
     # {at, strikes, reason} when the procedure is struck out.
-    quarantined: dict[str, Any] | None = None
+    quarantined: Annotated[dict[str, Any] | None, CONTENT] = None
     # Steps evolve flagged as disproportionately on failed runs: read as
     # pitfalls for this procedure, not as steps to skip.
     fail_prone_steps: Annotated[list[str], CONTENT] = Field(default_factory=list)
     revision: int = 1
     # Topologies the acceptance gate reverted (digest, reason, before/after
     # success). An agent proposing an edit should not re-propose one of these.
-    rejected_revisions: list[dict[str, Any]] = Field(default_factory=list)
+    rejected_revisions: Annotated[list[dict[str, Any]], CONTENT] = Field(default_factory=list)
     # Share of the caller's `recent_tools` this procedure's action nodes
     # cover (0..1), and the fused ranking score similarity + boost*overlap.
     tool_overlap: float = 0.0
@@ -159,7 +159,8 @@ class _ProcedureMatch(BaseModel):
     # name); None when no goal was given or the row has no key vector.
     goal_similarity: float | None = None
     # {total, ok} for the calling agent (when it is a named agent) and per
-    # agent, folded from the ledger on evolve.
+    # agent, folded from the ledger on evolve. Per agent, a match of a copied row
+    # (`source_class` `imported` or `external`) holds the calling agent's entry alone.
     for_agent: dict[str, int] = Field(default_factory=dict)
     run_stats_by_agent: dict[str, dict[str, int]] = Field(default_factory=dict)
     # Who wrote the procedure (`human:<subject>` / `process:<subject>`); "" when unrecorded.
@@ -344,7 +345,7 @@ class ProcedureEvolveOutput(AudienceEcho):
     # Transitions are "src -> dst" node ids.
     fail_prone_steps: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # Transitions disproportionately on failed runs, as `src -> dst` node ids.
-    fail_prone_transitions: list[str] = Field(default_factory=list)
+    fail_prone_transitions: Annotated[list[str], CONTENT] = Field(default_factory=list)
     # The procedure's folded `{total, ok}` after this call.
     run_stats: dict[str, int] = Field(default_factory=dict)
     # Consecutive failed runs at the end of the trace log, and whether the

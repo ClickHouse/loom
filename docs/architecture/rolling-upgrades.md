@@ -21850,26 +21850,37 @@ in ClickHouse as before.
      serve the text as stored. On every transport N serves the objects of a match in its
      own shape: `graph` through the graph's model, and no graph for one the model
      refuses; `quarantined` and each of `rejected_revisions` as the fields Loom writes
-     there; and `run_stats_by_agent` as the counts under each key that names an agent.
-     N-1 serves the four as the row stores them. N reads a row's run counts the same way
-     on every answer, as `total` and `ok`, each the integer the row holds and 0 for
-     anything else: `run_stats`, `for_agent`, the counts of `run_stats_by_agent` and the
-     `run_stats` of a fork's `forked_from`, and the `status` of a match and of
-     `procedure.locate` follows the `total` they serve. N-1 converts what the row holds,
-     answers every key the row holds in `for_agent` on `procedure.locate` and in a
-     fork's `forked_from`, and fails a read of a row whose `run_stats` it cannot
-     convert; a fork N writes stores the two counts in its lineage, which no procedure
-     op of either build reads. On the version `procedure.evolve` and `procedure.revise`
-     write, and on the copy `procedure.fork` writes, N declares the class the row it
-     read is read by where a request may declare one (`derived`, `external` or
-     `imported`), so the version is read by the class the row was. N-1 declares none: a
-     version it writes stores the class of its own write, both builds read the procedure
-     by that class until a write stores another, and N repairs no such row. For a row
-     whose `run_stats` holds integers and whose graph its model accepts, as every row a
-     procedure op wrote does, the order of the matches, the use guidance a match carries
-     and what `context.pack` and `memory.stack` print of a procedure are the same on
-     both builds. N reads the `source_class` both builds' statements already select, and
-     N-1 reads a version N wrote as it reads any other row, so a rollback needs no step.
+     there; and `run_stats_by_agent` as the counts under each key that names an agent,
+     or, on a match of a copied or unclassed procedure, as the calling agent's entry
+     alone, under the name the call sent. N-1 serves `graph` and `quarantined` as the row
+     stores them, each of `rejected_revisions` as the `revision`, `digest`, `reason`,
+     `before`, `after` and `steps` the row stores, null for one it does not hold, and
+     `run_stats_by_agent` as the two counts under every key whose value is an object,
+     each converted to an integer, on a procedure of any class. N reads a row's run
+     counts the same way on every answer, as `total` and `ok`, each the integer the row
+     holds and 0 for anything else: `run_stats`, `for_agent`, the counts of
+     `run_stats_by_agent` and the `run_stats` of a fork's `forked_from`, and the `status`
+     of a match and of `procedure.locate` follows the `total` they serve. N-1 converts
+     what the row holds, answers every key the row holds in `for_agent` on
+     `procedure.locate` and in a fork's `forked_from`, and fails a read of a row whose
+     `run_stats` it cannot convert; a fork N writes stores the two counts in its lineage,
+     which no procedure op of either build reads. A count the row holds as a digit string
+     or a float is read as 0 by N, so N's `procedure.evolve` folds its runs into that
+     count from 0, where N-1 folded them into the count it converted, or failed on one it
+     could not convert. On the version `procedure.evolve` and `procedure.revise` write,
+     and on the copy `procedure.fork` writes, N declares the class the row it read is
+     read by where a request may declare one (`derived`, `external` or `imported`), so
+     the version is read by the class the row was. N-1 declares none: a version it writes
+     stores the class of its own write, both builds read the procedure by that class
+     until a write stores another, and N repairs no such row. Over an `asserted`,
+     `extracted` or `observed` row neither build declares a class, so the version stores
+     the class of the write itself on both: `asserted` unless its `source_trace` implies
+     another. For a row whose `run_stats` holds integers and whose graph its model
+     accepts, as every row a procedure op wrote does, the order of the matches, the use
+     guidance a match carries and what `context.pack` and `memory.stack` print of a
+     procedure are the same on both builds. N reads the `source_class` both builds'
+     statements already select, and N-1 reads a version N wrote as it reads any other
+     row, so a rollback needs no step.
      `tests/unit/test_procedure_reads_name_their_class.py` and
      `tests/unit/test_procedure_fork.py` check N's side; the mixed-version gate does not
      check this rule.

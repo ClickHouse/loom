@@ -6,9 +6,10 @@ for a row that stores none or a class Loom does not know (`provenance.fenced_cla
 MCP fence then reads a copied procedure's text as data and leaves one written in Loom as
 it is. Each case fails when its read names no class, or when the fence does not know a
 field that holds the procedure's text. `procedure.fork` has its case with the fork's own
-(`test_procedure_fork.py`). A match serves Loom's own shape of the objects its row holds,
-a write over a row declares the class the row is read by, and every answer reads a row's
-run counts the same way."""
+(`test_procedure_fork.py`). A match serves Loom's own shape of the objects its row holds
+and, of the run counts a copied row keeps per agent, the calling agent's alone; a write
+over a row declares the class the row is read by; and every answer reads a row's run
+counts the same way."""
 
 from __future__ import annotations
 
@@ -255,10 +256,12 @@ def test_a_match_names_the_class_its_row_is_read_by(
 def test_a_match_serves_loom_s_own_shape_of_the_objects_its_row_holds(
     monkeypatch: pytest.MonkeyPatch, stored: str
 ) -> None:
-    """A match serves its row's graph through the graph's model, its quarantine mark and
-    each revision its gate rejected as the fields Loom writes there, and the two run
-    counts of each key that names an agent. A key the row's writer chose in any of the
-    four is not in the answer, whatever class the row stores."""
+    """A match serves its row's graph through the graph's model, and its quarantine mark
+    and each revision its gate rejected as the fields Loom writes there: a key the row's
+    writer chose in any of the three is not in the answer, whatever class the row stores.
+    Of the run counts the row keeps per agent, a row written in Loom serves the two counts
+    under each key that names an agent, a key its writer chose included, and a copied row
+    the calling agent's entry alone."""
     graph = _graph() | {CHOSEN: 1}
     graph["nodes"][0][CHOSEN] = CHOSEN
     graph["edges"][0][CHOSEN] = CHOSEN
@@ -282,6 +285,7 @@ def test_a_match_serves_loom_s_own_shape_of_the_objects_its_row_holds(
         ],
         run_stats_by_agent={
             "coder": {"total": 2, "ok": 1, CHOSEN: 3},
+            CHOSEN: {"total": 7, "ok": 7},
             "planner": CHOSEN,
             **dict.fromkeys(("*", "-", ""), {"total": 9, "ok": 9}),
         },
@@ -294,9 +298,36 @@ def test_a_match_serves_loom_s_own_shape_of_the_objects_its_row_holds(
     assert match["graph"] == ProcedureGraph.model_validate(_graph()).model_dump()
     assert match["quarantined"] == mark
     assert match["rejected_revisions"] == [rejected]
-    assert match["run_stats_by_agent"] == {"coder": {"total": 2, "ok": 1}}
+    own = {"coder": {"total": 2, "ok": 1}}
+    named = own | {CHOSEN: {"total": 7, "ok": 7}}
+    assert match.pop("run_stats_by_agent") == (named if stored == "asserted" else own)
     assert match["for_agent"] == {"total": 2, "ok": 1}
     assert CHOSEN not in json.dumps(match)
+
+
+@pytest.mark.parametrize(
+    "stored", ["imported", "external", ""], ids=["imported", "external", "unclassed"]
+)
+def test_a_match_of_a_copied_row_serves_the_calling_agent_s_run_counts_alone(
+    monkeypatch: pytest.MonkeyPatch, stored: str
+) -> None:
+    """Of the run counts its row keeps per agent, a match of a copied row, one that stores
+    no class included, holds the calling agent's entry alone, under the name the call
+    sent: the answer sent over MCP holds no other key of the row's mapping, and a call
+    that names no agent is served an empty one."""
+    own = {"coder": {"total": 2, "ok": 1}}
+    _stub_rows(monkeypatch, stored, run_stats_by_agent=own | {CHOSEN: {"total": 7, "ok": 7}})
+    at = {"org": "o", "namespace": "ns", "situation": "x"}
+    named = asyncio.run(handle_procedure_match(ProcedureMatchInput(agent="coder", **at)))
+    for answer in _sent("procedure.match", named)[:2]:
+        (match,) = answer["matches"]
+        assert match["run_stats_by_agent"] == own
+        assert match["for_agent"] == own["coder"]
+        assert CHOSEN not in json.dumps(answer)
+    unnamed = asyncio.run(handle_procedure_match(ProcedureMatchInput(**at)))
+    (match,) = unnamed.matches
+    assert match.run_stats_by_agent == {} == match.for_agent
+    assert CHOSEN not in json.dumps(_sent("procedure.match", unnamed)[:2])
 
 
 def test_a_match_of_a_row_whose_graph_its_model_refuses_serves_no_graph(
@@ -568,7 +599,8 @@ def test_an_evolve_and_a_revise_write_the_row_back_under_the_class_it_is_read_by
     """`procedure.evolve` and `procedure.revise` write a version of the row they read: it
     declares the class that row is read by where a request may declare it (`imported`,
     `external`, `derived`, and `imported` for a row that stores none), so the version
-    stays what the row was, and declares none over any other row, as before."""
+    stays what the row was, and declares none over any other row, whose version stores
+    the class of the write itself: `asserted` unless its trace implies another."""
     sets = _stub_row(monkeypatch, stored)
     _no_unfolded_runs(monkeypatch)
     at = {"org": "o", "namespace": "ns", "memory_key": KEY}
