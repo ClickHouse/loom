@@ -5,12 +5,14 @@ for such an answer. A turn can replay a provider stream with citations through t
 route's own parser, against the search results the answer's request sent. `tool_call`
 makes one call through an answer's tools without the loop around it. `citations_of`
 checks a text's citations as the answer's check does, and `passing_check` is the check of
-a test that runs `agent.run` itself."""
+a test that runs `agent.run` itself. `composite_call` is one call of a composite read as
+`live.query` answers it, and `composite_receipt` the receipt of a request holding it."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import itertools
 import json
 from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping, Sequence
@@ -26,6 +28,7 @@ from starlette.routing import Route
 
 from server.assistant.api.models import NO_OPTIONS, AskOptions, AssistantCitation, AssistantMessage
 from server.assistant.app import evidence, routes, runtime, tools
+from server.assistant.domain import live_cites
 from server.assistant.domain.answer_set import AnswerSet
 from server.auth import reach
 from server.core.errors import LoomServerError
@@ -295,3 +298,130 @@ async def tool_call(
     record = prepared if isinstance(prepared, tools.CallRecord) else await native.dispatch(prepared)
     native.commit([record])
     return record
+
+
+# A composite read of `NAMESPACE` and the approved digest that serves it.
+COMPOSITE = f"{NAMESPACE}/composite/blocker_fixes"
+COMPOSITE_DIGEST = "c0" * 32
+# What its parts read: two blocker issues, the change that fixes the first, the change
+# counts per target branch and a live source's rows.
+BLOCKERS = ("issue://example/app/1", "issue://example/app/2")
+FIX = "change://example/app/10"
+# An address only the part outside the asker's reach would have read.
+UNREACHED = "https://wiki.example.com/ops/runbook"
+
+
+def _part(
+    part: str, kind: str, status: str, result: dict[str, Any] | None, reason: str | None = None
+) -> dict[str, Any]:
+    """One part of a composite call: its receipt digest is the sha256 of its id and its
+    result, as the live plane's covers them, none for a part that answered nothing."""
+    answered = result is not None
+    digest = hashlib.sha256(json.dumps([part, result], sort_keys=True).encode()).hexdigest()
+    hits = 0 if result is None else 1
+    leg = {"leg": f"part:{part}", "state": "searched" if answered else status, "hits": hits}
+    return {
+        "id": part,
+        "kind": kind,
+        "status": status,
+        **({"reason": reason} if reason else {}),
+        "coverage": {"complete": answered, "legs": [leg]},
+        **({"receipt": digest, "result": result} if answered else {}),
+        "elapsed_ms": 3,
+    }
+
+
+def composite_call(call_id: str = "1") -> dict[str, Any]:
+    """One call of `COMPOSITE` as `live.query` answers it: a search part with a hit for
+    each blocker, a fetch part that read the first blocker and walked its link to `FIX`
+    (a graph node it did not read), a query part's change counts per branch, a live
+    part's rows, a fetch part outside the asker's reach (`not_found`, no result) and a
+    search part skipped. Its status is `partial`, as one part did not answer."""
+    hits = [
+        {
+            "source_uri": uri,
+            "section": "Summary",
+            "title": f"Blocker {n}",
+            "content": f"Blocker {n}: the release build fails. See {UNREACHED} for steps.",
+        }
+        for n, uri in enumerate(BLOCKERS, start=1)
+    ]
+    item = {
+        "found": True,
+        "source_uri": BLOCKERS[0],
+        "namespace": NAMESPACE,
+        "revision": 3,
+        "title": "Blocker 1",
+        "content": "The release build fails on the signing step since the last upgrade.",
+    }
+    node = {
+        "address": FIX,
+        "title": "Pin the signing tool",
+        "kind": "change",
+        "state": "live",
+        "hop": 1,
+    }
+    branches = {
+        "columns": [
+            {"name": "target_branch", "type": "string"},
+            {"name": "changes", "type": "number"},
+        ],
+        "rows": [["main", 4], ["release-1", 2]],
+        "receipt": {
+            "sql": "SELECT target_branch, count() AS changes FROM docs GROUP BY 1",
+            "params": {},
+        },
+        "complete": True,
+    }
+    status = {
+        "op": f"{NAMESPACE}/builds/recent",
+        "source": {"namespace": NAMESPACE, "name": "builds"},
+        "columns": [["branch", "String"], ["failed", "UInt64"]],
+        "rows": [{"branch": "release-1", "failed": 3}],
+        "row_count": 1,
+        "as_of": "2026-03-02T09:30:00Z",
+        "operation_digest": "9f2c",
+    }
+    parts = [
+        _part(
+            "blockers", "search", "ok", {"memory": {"results": []}, "knowledge": {"results": hits}}
+        ),
+        _part(
+            "fixes",
+            "fetch",
+            "ok",
+            {
+                "found": True,
+                "source_uri": "",
+                "items": [item],
+                "graph": {"nodes": [node], "edges": []},
+            },
+        ),
+        _part("branches", "query", "ok", branches),
+        _part("status", "live", "ok", status),
+        _part("ops_target", "fetch", "not_found", None, "not_found"),
+        _part("lines", "search", "skipped", None, "input_empty"),
+    ]
+    return {
+        "id": call_id,
+        "op": COMPOSITE,
+        "status": "partial",
+        "composite": {"name": "blocker_fixes", "digest": COMPOSITE_DIGEST, "receipt": "d1" * 32},
+        "params": {"topic": "release build"},
+        "coverage": {"complete": False, "legs": [p["coverage"]["legs"][0] for p in parts]},
+        "parts": parts,
+        "stats": {"elapsed_ms": 9, "upstream_calls": 1},
+    }
+
+
+def composite_receipt(*calls: dict[str, Any]) -> tools.Receipt:
+    """The receipt of one `live.query` request holding `calls` (one `composite_call` by
+    default), marked as the answer's tools mark it (`live_cites.annotate`)."""
+    result = live_cites.annotate({"request_id": "r", "calls": list(calls or [composite_call()])})
+    return tools.Receipt("live.query", {"calls": []}, result, "model_tool", 1)
+
+
+def part_of(receipt: tools.Receipt, part: str) -> dict[str, Any]:
+    """The part `part` of the first composite call of `receipt`, as the model reads it."""
+    (call, *_) = [c for c in receipt.result["calls"] if "composite" in c]
+    return next(p for p in call["parts"] if p["id"] == part)

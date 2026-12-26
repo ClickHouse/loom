@@ -2,14 +2,18 @@
 is cited by the first 12 hex digits of its own receipt digest, `[live:<12 hex>]`, which
 the live plane computes over the operation, its bound parameters and the whole result: a
 citation names what ran, never what the model asked for. A page read of a call's stored
-result carries no receipt, and its rows are cited by that call's marker. Pure: the
-receipts belong to the app layer."""
+result carries no receipt, and its rows are cited by that call's marker. A composite
+call carries no receipt of its own: each query or live part that answered is cited by
+its own receipt digest (`composite_parts.row_calls`). Pure: the receipts belong to the
+app layer."""
 
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any, Final
+
+from server.assistant.domain import composite_parts
 
 # The hex digits of a receipt digest a citation writes: the grammar's minimum.
 CITE_LEN: Final = 12
@@ -23,6 +27,18 @@ def calls(result: Mapping[str, Any]) -> list[dict[str, Any]]:
     none."""
     found = result.get("calls")
     return [c for c in found if isinstance(c, dict)] if isinstance(found, list) else []
+
+
+def cited_calls(result: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The calls a live citation may name in one `live.query` result: each call
+    (`calls`), then each query or live part of its composite calls, shaped as a call
+    (`composite_parts.row_calls`)."""
+    parts = [
+        row
+        for call in composite_parts.composite_calls(result)
+        for row in composite_parts.row_calls(call)
+    ]
+    return [*calls(result), *parts]
 
 
 def digest(call: Mapping[str, Any]) -> str:
@@ -51,11 +67,12 @@ def succeeded(call: Mapping[str, Any]) -> bool:
 
 
 def annotate(result: dict[str, Any], *, paged: str = "") -> dict[str, Any]:
-    """`result` with each successful call given its `cite` marker. A page read of a
-    stored result answers calls with no receipt: with `paged`, the marker of the call
-    whose stored rows it read, each of them that answered takes that marker, as that
-    call's digest covers every row it read, the stored ones included. Every other call is
-    left as it is. `cite` is not part of the digest, which reads `receipt.digest` alone."""
+    """`result` with each successful call given its `cite` marker, and each query or live
+    part of a composite call that answered given its own. A page read of a stored result
+    answers calls with no receipt: with `paged`, the marker of the call whose stored rows
+    it read, each of them that answered takes that marker, as that call's digest covers
+    every row it read, the stored ones included. Every other call is left as it is.
+    `cite` is not part of the digest, which reads `receipt.digest` alone."""
     found = result.get("calls")
     if not isinstance(found, list):
         return result
@@ -65,9 +82,16 @@ def annotate(result: dict[str, Any], *, paged: str = "") -> dict[str, Any]:
 def _marked(call: Any, paged: str) -> Any:
     if not isinstance(call, dict) or call.get("status") not in _ANSWERED:
         return call
+    if isinstance(call.get("composite"), Mapping):
+        return composite_parts.mark_parts(call, _cite)
     if own := digest(call):
-        return {**call, "cite": f"[live:{own[:CITE_LEN]}]"}
+        return {**call, "cite": _cite(own)}
     return {**call, "cite": paged} if paged else call
+
+
+def _cite(own: str) -> str:
+    """The marker a citation of the call or part whose receipt digest is `own` writes."""
+    return f"[live:{own[:CITE_LEN]}]"
 
 
 def matches(

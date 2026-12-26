@@ -21,7 +21,7 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Final, Literal
+from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict
 
 from server.assistant.api.models import NO_OPTIONS, AskOptions
 from server.assistant.app import catalogue, charts, prompt_cache, service
@@ -30,6 +30,7 @@ from server.assistant.app.search_results import documents
 from server.assistant.app.tools import LIVE_OP, CallRecord, Prepared, Receipt, Tools
 from server.assistant.domain import (
     budgets,
+    composite_parts,
     context,
     corpus,
     corpus_context,
@@ -769,7 +770,16 @@ async def _tool_turn(
 def _retry(state: State, tools: Tools, text: str, checked: Checked) -> list[dict[str, Any]]:
     """The messages a correction turn adds for a final `text` whose check failed: the text
     back, and one message naming each failure, which invites a read when a tool call, a
-    turn to read and one to write are left."""
+    turn to read and one to write are left.
+
+    With the `citation_retry` option on, an answer whose check failed gets one correction
+    turn if it has room for one (`_room`): `loom.text_retry` voids the text so far and the
+    model writes the answer again from these messages. A correction turn that cannot
+    finish ends the answer with its first text (`_restored`): one that asks to read with
+    no turn left to write in or for more tool calls than are left, that repeats a read,
+    whose reads leave no room for the next request, or that the answer would refuse for
+    what the model wrote or a tool returned. A bound it meets anyway or a provider's
+    refusal (`_REFUSES_CORRECTION`) still refuses the answer."""
     reads = (
         state.turns + 2 <= settings.assistant_max_steps
         and tools.calls_used < settings.assistant_max_tool_calls
@@ -831,10 +841,14 @@ def _descriptors(
     tools: Tools, state: State, roster: frozenset[str], options: AskOptions
 ) -> list[dict[str, Any]]:
     """The tools an answer offers: its roster's, with `live.query` when it has live
-    operations, which are the set's, never the question's, as the roster is; then, with
-    a query op among them and its `charts` option on, `loom_chart` last, so the op tools
+    operations or its catalogue holds approved composite reads and its `live` option is
+    not off, which are the set's, never the question's, as the roster is; then, with a
+    query op among them and its `charts` option on, `loom_chart` last, so the op tools
     keep their order, under the chart limits read once for the answer (`state.charting`)."""
-    descriptors = tools.descriptors(roster | {LIVE_OP} if tools.live_operations else roster)
+    cards = state.catalogue.cards if state.catalogue is not None else ()
+    composites = composite_parts.offered(cards) if options.live is not False else []
+    live = bool(tools.live_operations or composites)
+    descriptors = tools.descriptors(roster | {LIVE_OP} if live else roster, composites=composites)
     limits = charts.ChartLimits.current()
     ops = {tools.operations[d["function"]["name"]].name for d in descriptors}
     if not charts.offered(options.charts, limits, ops):
@@ -1003,6 +1017,150 @@ async def _guide(tools: Tools, bound: int) -> str | None:
     return await catalogue.guide(tools.org, tools.namespace)
 
 
+def _answer_tools(
+    org: str,
+    namespace: str,
+    token: str,
+    state: State,
+    members: tuple[str, ...],
+    *,
+    narrowed: bool,
+    clearing: bool,
+    reads_mirrors: bool,
+    live_operations: Mapping[str, Operation] | None,
+) -> Tools:
+    """The answer's tools, whose receipts and calls `state` records: a repeat carries the
+    result it repeats where the route may clear old tool results (`clearing`). Its tool
+    results may hold any namespace of its set's text, and a token that `reads_mirrors`
+    text no namespace names, so each turn is judged by them too (`State.carried`)."""
+    tools = Tools(
+        org,
+        namespace,
+        token,
+        state.run_id,
+        members,
+        narrowed=narrowed,
+        repeat_results=clearing,
+        ends=state.ends,
+        live_operations=live_operations,
+    )
+    state.receipts, state.calls = tools.receipts, tools.calls
+    state.carried.update((org, ns) for ns in tools.members[1:])
+    if reads_mirrors:
+        state.carried.add((org, endpoint_posture.UNNAMED))
+    return tools
+
+
+class _TurnAsks(TypedDict):
+    effort: str
+    thinking: str
+    clear_tool_results: bool
+
+
+def _turn_asks(definition: service.Definition, options: AskOptions) -> _TurnAsks:
+    """What every model turn of the answer asks, read once so a live change applies from
+    the next answer and its turns all ask the same: its `effort`, else the deployment's;
+    the deployment's `thinking` on a route that takes it; and, where the provider may
+    clear old tool results from its context, that it may (`clear_tool_results`), so a
+    repeat carries the result it repeats, which the model may no longer see."""
+    return {
+        "effort": options.effort or settings.assistant_reasoning_effort,
+        "thinking": (
+            settings.assistant_thinking if definition.provider in models.THINKING_PROVIDERS else ""
+        ),
+        "clear_tool_results": (
+            settings.assistant_provider_compaction
+            and definition.provider in models.CLEARING_PROVIDERS
+        ),
+    }
+
+
+def _fitted(
+    state: State, history: list[dict[str, Any]], options: AskOptions
+) -> list[fitting.HistoryItem | fitting.Omission]:
+    """The caller's messages before the question, fitted into the smaller of
+    `history_budget_chars` and `assistant_history_share` of the context bound
+    (`fitting.fit`); what was kept is recorded on `state`."""
+    room = fitting.budget(
+        options.history_budget_chars,
+        settings.assistant_history_share,
+        settings.assistant_max_context_bytes,
+    )
+    earlier, state.history_used = fitting.fit([_history_item(m) for m in history[:-1]], room)
+    return earlier
+
+
+async def _model_turn(
+    state: State,
+    messages: list[dict[str, Any]],
+    descriptors: list[dict[str, Any]],
+    turn: models.Turn,
+    definition: service.Definition,
+    *,
+    size: int,
+    prefix: str | None,
+) -> AsyncGenerator[dict[str, Any]]:
+    """One model turn (`_model`). The turn given `prefix`, the digest of the answer's
+    cached prompt prefix, writes that prefix or waits for the answer writing it, on a
+    route that puts cache markers on it (`prompt_cache.turn`); the host's reads before
+    it never wait."""
+    marker = models.cache_marker(definition.model)
+    gate = (
+        prompt_cache.turn(prefix, prompt_cache.lifetime_s(definition.provider, marker))
+        if prefix is not None and marker is not None
+        else contextlib.nullcontext(None)
+    )
+    async with gate as started:
+        turn.on_stream = started
+        async with contextlib.aclosing(
+            _model(state, messages, descriptors, turn, definition, size=size)
+        ) as output:
+            async for frame in output:
+                yield frame
+
+
+def _correction(
+    state: State,
+    tools: Tools,
+    text: str,
+    checked: Checked,
+    messages: list[dict[str, Any]],
+    descriptors: list[dict[str, Any]],
+    definition: service.Definition,
+    *,
+    took: float,
+    again: bool,
+) -> tuple[_Voided, list[dict[str, Any]]] | None:
+    """The voided first final `text`, which took `took` seconds, and the messages of its
+    correction turn (`_retry`), when its check failed, the answer may correct it
+    (`again`) and the turn has room (`_room`); None otherwise."""
+    if checked.ok or not again:
+        return None
+    retry = _retry(state, tools, text, checked)
+    if not retry or not _room(state, messages + retry, descriptors, definition, took=took):
+        return None
+    return _Voided(text, checked, took), retry
+
+
+def _may_read(state: State, tools: Tools, turn: models.Turn, *, correcting: bool) -> bool:
+    """Whether the calls `turn` asks for run: not on a correction turn that could not
+    finish after them. Text mixed with calls, or a turn past the step budget, raises."""
+    if correcting and (
+        state.turns >= settings.assistant_max_steps
+        or tools.calls_used + len(turn.calls) > settings.assistant_max_tool_calls
+    ):
+        return False
+    if turn.text.strip():
+        raise AssistantUpstreamError(
+            "the model mixed answer text with tool requests", reason="model_failed"
+        )
+    if state.turns >= settings.assistant_max_steps:
+        raise AssistantUpstreamError(
+            "the answer exhausted its model step budget", reason="step_budget"
+        )
+    return True
+
+
 async def run(
     org: str,
     namespace: str,
@@ -1053,56 +1211,26 @@ async def run(
     and two turns of them switch its tools off for the next turn. The calls of one turn,
     and those of the host plan, are sent together (`_dispatch_all`).
 
-    `check` checks the final text's citations and names (`State.checked`). When one
-    fails and the `citation_retry` option is on, the answer gets one correction turn if it
-    has room for one (`_room`): `loom.text_retry` voids the text so far and the model
-    writes the answer again from a message naming each failure. It may read first when a
-    turn and a tool call are left for that. A correction turn that cannot finish ends the
-    answer with its first text: one that asks to read with no turn left to write in or for
-    more tool calls than are left, that repeats a read, whose reads leave no room for the
-    next request, or that the answer would refuse for what the model wrote or a tool
-    returned. A bound it meets anyway or a provider's refusal (`_REFUSES_CORRECTION`)
-    still refuses the answer."""
+    `check` checks the final text's citations and names (`State.checked`); a failed check
+    may get the answer one correction turn (`_retry`)."""
     set_query_tag("assistant.native")
-    room = fitting.budget(
-        options.history_budget_chars,
-        settings.assistant_history_share,
-        settings.assistant_max_context_bytes,
-    )
-    earlier, state.history_used = fitting.fit([_history_item(m) for m in history[:-1]], room)
+    earlier = _fitted(state, history, options)
     # One definition for the whole answer: its tool messages are shaped for its route,
     # so a live change of provider or model applies from the next answer.
     definition = service.current_definition()
     state.model = definition.model
-    # Read once, so every turn asks the same. Where the provider may clear old tool
-    # results from its context, a repeat carries the result it repeats, which the model
-    # may no longer see.
-    effort = options.effort or settings.assistant_reasoning_effort
-    # Read once too, so a live change applies from the next answer and the turns of one
-    # answer all ask the same.
-    thinking = (
-        settings.assistant_thinking if definition.provider in models.THINKING_PROVIDERS else ""
-    )
-    clearing = (
-        settings.assistant_provider_compaction and definition.provider in models.CLEARING_PROVIDERS
-    )
-    tools = Tools(
+    asks = _turn_asks(definition, options)
+    tools = _answer_tools(
         org,
         namespace,
         token,
-        state.run_id,
+        state,
         members,
         narrowed=narrowed,
-        repeat_results=clearing,
-        ends=state.ends,
+        clearing=asks["clear_tool_results"],
+        reads_mirrors=reads_mirrors,
         live_operations=live_operations,
     )
-    state.receipts, state.calls = tools.receipts, tools.calls
-    # Its tool results may hold any namespace of its set's text: each turn is judged by
-    # them too.
-    state.carried.update((org, ns) for ns in tools.members[1:])
-    if reads_mirrors:
-        state.carried.add((org, endpoint_posture.UNNAMED))
     sends_search_results = definition.provider in models.SEARCH_RESULT_PROVIDERS
     plan, roster, system = await _mode(
         tools,
@@ -1120,8 +1248,6 @@ async def run(
     digest = prompt_cache.prefix_digest(
         f"{definition.provider}:{definition.model}", descriptors, system
     )
-    # The marker a route that takes markers puts on the prefix, None with caching off.
-    marker = models.cache_marker(definition.model)
     call_ids = {f"host-context-{index}" for index in range(len(plan))}
     # Host-owned retrieval happens before the first model request. No model must
     # choose to load context, and no secondary model is invoked to make the plan.
@@ -1151,56 +1277,42 @@ async def run(
             step_started = loop.time()
             # Calls refused turn after turn switch the tools off for the next; the same
             # tool list is still sent, so the provider's cached prefix stays warm.
-            turn = models.Turn(
-                tools_off=state.refused_turns >= budgets.TOOLS_OFF_AFTER,
-                effort=effort,
-                thinking=thinking,
-                clear_tool_results=clearing,
-            )
-            # The first model call writes the prefix or waits for the answer writing it;
-            # the host's reads above never wait.
-            gate = (
-                prompt_cache.turn(digest, prompt_cache.lifetime_s(definition.provider, marker))
-                if step == 0 and marker is not None
-                else contextlib.nullcontext(None)
-            )
-            async with gate as started:
-                turn.on_stream = started
-                async with contextlib.aclosing(
-                    _model(state, messages, descriptors, turn, definition, size=size)
-                ) as output:
-                    async for frame in output:
-                        yield frame
+            turn = models.Turn(tools_off=state.refused_turns >= budgets.TOOLS_OFF_AFTER, **asks)
+            async with contextlib.aclosing(
+                _model_turn(
+                    state,
+                    messages,
+                    descriptors,
+                    turn,
+                    definition,
+                    size=size,
+                    prefix=digest if step == 0 else None,
+                )
+            ) as output:
+                async for frame in output:
+                    yield frame
             if not turn.calls:
                 state.checked = checked = await check(turn.text)
-                took = loop.time() - step_started
-                retry = (
-                    []
-                    if checked.ok or not options.citation_retry or voided is not None
-                    else _retry(state, tools, turn.text, checked)
-                )
-                if retry and _room(state, messages + retry, descriptors, definition, took=took):
-                    voided = _Voided(turn.text, checked, took)
+                if correction := _correction(
+                    state,
+                    tools,
+                    turn.text,
+                    checked,
+                    messages,
+                    descriptors,
+                    definition,
+                    took=loop.time() - step_started,
+                    again=options.citation_retry and voided is None,
+                ):
+                    voided, retry = correction
                     yield _void(state, checked)
                     messages += retry
                     continue
                 for frame in _end(state, definition):
                     yield frame
                 return
-            # A correction turn that cannot finish leaves the loop before its reads run.
-            if voided is not None and (
-                state.turns >= settings.assistant_max_steps
-                or tools.calls_used + len(turn.calls) > settings.assistant_max_tool_calls
-            ):
+            if not _may_read(state, tools, turn, correcting=voided is not None):
                 break
-            if turn.text.strip():
-                raise AssistantUpstreamError(
-                    "the model mixed answer text with tool requests", reason="model_failed"
-                )
-            if state.turns >= settings.assistant_max_steps:
-                raise AssistantUpstreamError(
-                    "the answer exhausted its model step budget", reason="step_budget"
-                )
             async with contextlib.aclosing(
                 _tool_turn(
                     tools,

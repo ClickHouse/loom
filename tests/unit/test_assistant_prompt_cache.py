@@ -365,8 +365,8 @@ def test_descriptors_are_never_mutated(monkeypatch: pytest.MonkeyPatch) -> None:
     built: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []
     describe = tools.Tools.descriptors
 
-    def descriptors(self: tools.Tools, names: Any) -> list[dict[str, Any]]:
-        out = describe(self, names)
+    def descriptors(self: tools.Tools, names: Any, **listed: Any) -> list[dict[str, Any]]:
+        out = describe(self, names, **listed)
         built.append((out, copy.deepcopy(out)))
         return out
 

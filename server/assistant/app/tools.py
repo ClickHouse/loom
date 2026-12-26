@@ -360,9 +360,12 @@ class Tools:
             }
         return offered
 
-    def descriptors(self, names: AbstractSet[str]) -> list[dict[str, Any]]:
+    def descriptors(
+        self, names: AbstractSet[str], *, composites: Sequence[Mapping[str, Any]] = ()
+    ) -> list[dict[str, Any]]:
         """The offered tools among `names`, in registry order, so the same names give the
-        same descriptors, byte for byte."""
+        same descriptors, byte for byte; `live.query`'s lists the answer's live operations
+        and the approved composite reads `composites` (`context.live_description`)."""
         tools: list[dict[str, Any]] = []
         for name, op in self.operations.items():
             if op.name not in names:
@@ -387,6 +390,7 @@ class Tools:
                             context.live_description(
                                 self.live_operations,
                                 context_bytes=settings.assistant_max_context_bytes,
+                                composites=composites,
                             )
                             if op.name == LIVE_OP
                             else context.description(op.name, over_a_set=len(self.members) > 1)

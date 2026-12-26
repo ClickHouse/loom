@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
-from typing import Final
+from collections.abc import Mapping, Sequence
+from typing import Any, Final
 
 from server.live.domain.model import Operation
 
@@ -249,6 +249,16 @@ LIVE_DESCRIPTION: Final = (
     "<namespace>/<live source>/<operation> with its typed `params`; each call that "
     "answers carries the `cite` marker a live citation writes."
 )
+# What the model reads about `live.query` when the answer's catalogue holds approved
+# composite reads: how one is called and how its parts are cited
+# (`server.assistant.domain.composite_parts`).
+COMPOSITE_DESCRIPTION: Final = (
+    "A call of an approved composite read, named <namespace>/composite/<name> with its "
+    "`params`, answers each of its parts in `parts`: cite a search or fetch part's hits "
+    "and documents by their doc or memory marker, as the reads they ran, and a query or "
+    "live part's rows by the part's `cite` marker; a part that is not ok or partial holds "
+    "nothing to cite."
+)
 # not a setting: the most UTF-8 bytes of operation lines `live.query`'s description lists,
 # and the most share of the answer's context bound they take, so a set with many
 # operations cannot crowd out the context the description is sent in at every turn; the
@@ -272,24 +282,70 @@ def live_operation(address: str, op: Operation) -> str:
     return f"{line} ({params})" if params else line
 
 
-def live_description(operations: Mapping[str, Operation], *, context_bytes: int) -> str:
-    """`live.query`'s description, listing `operations` by address (`live_operation`) in
-    order while they fit the smaller of `LIVE_LISTED_BYTES` and `LIVE_LISTED_SHARE` of
-    `context_bytes`, the answer's context bound, and counting the rest. A line takes what
-    it adds to the request's JSON, which that bound measures: its escaped UTF-8 bytes and
-    the newline before it."""
-    if not operations:
+def composite_line(card: Mapping[str, Any]) -> str:
+    """One approved composite read as `live.query`'s description lists it, from its
+    catalogue card (`composite_parts.offered`): the address its call names, each
+    parameter's name and type, the required ones marked, and each part's id and kind.
+    Names alone: no description a writer wrote."""
+    view = card["composite"]
+    schema = view.get("params")
+    props = schema.get("properties") if isinstance(schema, Mapping) else None
+    required = schema.get("required") if isinstance(schema, Mapping) else None
+    params = ", ".join(
+        f"{name} {_param_type(prop)}"
+        + (" required" if isinstance(required, list) and name in required else "")
+        for name, prop in (props.items() if isinstance(props, Mapping) else ())
+    )
+    parts = ", ".join(
+        f"{p['id']} {p['kind']}"
+        for p in view.get("parts") or ()
+        if isinstance(p, Mapping)
+        and isinstance(p.get("id"), str)
+        and isinstance(p.get("kind"), str)
+    )
+    line = f"- {view['example']['op']}: composite read"
+    if params:
+        line += f" ({params})"
+    return f"{line}; parts {parts}" if parts else line
+
+
+def _param_type(prop: Any) -> str:
+    """A composite parameter's type as its schema gives it, `strings` for a list."""
+    kind = prop.get("type") if isinstance(prop, Mapping) else None
+    return "strings" if kind == "array" else str(kind or "")
+
+
+def live_description(
+    operations: Mapping[str, Operation],
+    *,
+    context_bytes: int,
+    composites: Sequence[Mapping[str, Any]] = (),
+) -> str:
+    """`live.query`'s description, listing `operations` by address (`live_operation`), then
+    the approved composite reads (`composite_line`) with how their parts are cited
+    (`COMPOSITE_DESCRIPTION`), in order while they fit the smaller of `LIVE_LISTED_BYTES`
+    and `LIVE_LISTED_SHARE` of `context_bytes`, the answer's context bound, and counting
+    the rest. A line takes what it adds to the request's JSON, which that bound measures:
+    its escaped UTF-8 bytes and the newline before it."""
+    if not operations and not composites:
         return LIVE_DESCRIPTION
     room = min(LIVE_LISTED_BYTES, int(context_bytes * LIVE_LISTED_SHARE))
-    listed: list[str] = []
-    for address, op in operations.items():
-        line = live_operation(address, op)
-        # The two quotes `dumps` adds weigh what the escaped newline does.
-        room -= len(json.dumps(line, ensure_ascii=False).encode())
-        if room < 0:
-            break
-        listed.append(line)
-    text = LIVE_DESCRIPTION + " Approved operations:" + "".join("\n" + line for line in listed)
-    if unlisted := len(operations) - len(listed):
-        text += f"\n- and {unlisted} more, not listed"
+    text = LIVE_DESCRIPTION + (f" {COMPOSITE_DESCRIPTION}" if composites else "")
+    sections = (
+        (" Approved operations:", [live_operation(a, op) for a, op in operations.items()]),
+        (" Composite reads:", [composite_line(card) for card in composites]),
+    )
+    for heading, lines in sections:
+        if not lines:
+            continue
+        listed: list[str] = []
+        for line in lines:
+            # The two quotes `dumps` adds weigh what the escaped newline does.
+            room -= len(json.dumps(line, ensure_ascii=False).encode())
+            if room < 0:
+                break
+            listed.append(line)
+        text += heading + "".join("\n" + line for line in listed)
+        if unlisted := len(lines) - len(listed):
+            text += f"\n- and {unlisted} more, not listed"
     return text

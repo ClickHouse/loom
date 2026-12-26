@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 from pydantic import TypeAdapter, ValidationError
@@ -12,7 +12,7 @@ from pydantic import TypeAdapter, ValidationError
 from server.assistant.api.models import AssistantCitation
 from server.assistant.app import citations as citation_names
 from server.assistant.app.tools import LIVE_OP, Receipt
-from server.assistant.domain import context, live_cites, quotes
+from server.assistant.domain import composite_parts, context, live_cites, quotes
 from server.assistant.domain import support as rule
 from server.assistant.domain.citation_fields import SNIPPET_CHARS, display_fields
 from server.assistant.domain.citations import (
@@ -64,9 +64,37 @@ def support(
 
 def _read(receipt: Receipt) -> bool:
     """Whether a receipt is a read the support counts: a live request is one only when a
-    citation may name one of its calls (`live_cites.succeeded`), so neither one every call
-    of which was refused nor one that answered estimates alone, which carry no receipt."""
-    return receipt.op != LIVE_OP or any(map(live_cites.succeeded, live_cites.calls(receipt.result)))
+    citation may name one of its calls or composite parts (`live_cites.succeeded`), or a
+    composite call of it has a search or fetch part that answered, so neither one every
+    call of which was refused nor one that answered estimates alone, which carry no
+    receipt."""
+    if receipt.op != LIVE_OP:
+        return True
+    return any(map(live_cites.succeeded, live_cites.cited_calls(receipt.result))) or any(
+        part["kind"] in composite_parts.READ_KINDS
+        for call in composite_parts.composite_calls(receipt.result)
+        for part in composite_parts.usable_parts(call)
+    )
+
+
+def _with_parts(receipts: Sequence[Receipt]) -> list[Receipt]:
+    """`receipts`, each `live.query` one followed by what each search or fetch part of its
+    composite calls read (`composite_parts.read_bodies`), as a receipt of the op the part
+    ran with no arguments: a part's hits and documents verify a citation as a direct read
+    of its op does, and a rule that reads a call's arguments matches no part. A part
+    that answered nothing holds no body."""
+    out: list[Receipt] = []
+    for receipt in receipts:
+        out.append(receipt)
+        if receipt.op != LIVE_OP:
+            continue
+        out.extend(
+            replace(receipt, op=composite_parts.part_op(part), arguments={}, result=dict(body))
+            for call in composite_parts.composite_calls(receipt.result)
+            for part in composite_parts.usable_parts(call)
+            for body in composite_parts.read_bodies(part)
+        )
+    return out
 
 
 # Only structured result containers are walked. Text, snippets, arbitrary records
@@ -234,14 +262,15 @@ class Match:
 def _live_call(
     citation: Citation, receipts: Sequence[Receipt]
 ) -> tuple[Receipt, dict[str, Any]] | Failure:
-    """The call a live citation names, with its receipt: the first of the calls of this
-    answer's `live.query` receipts that answered (`ok` or `partial`) under a receipt digest
-    starting with the cited one, when they share one digest; else why none."""
+    """The call a live citation names, with its receipt: the first of the calls and
+    composite parts of this answer's `live.query` receipts (`live_cites.cited_calls`) that
+    answered (`ok` or `partial`) under a receipt digest starting with the cited one, when
+    they share one digest; else why none."""
     pool = [
         (receipt, call)
         for receipt in receipts
         if receipt.op == LIVE_OP
-        for call in live_cites.calls(receipt.result)
+        for call in live_cites.cited_calls(receipt.result)
     ]
     hits = live_cites.matches([call for _, call in pool], citation.digest)
     if len(hits) != 1:
@@ -259,12 +288,13 @@ def match(
 ) -> Match:
     """What verifies `citation` among `receipts`, or the failure that leaves it unverified:
     a help citation by its page (`_help`), a statement by the one call it binds to
-    (`_sql_match`), a live citation by the one call its digest names, any other by the
-    items naming its source that returned its section (`_candidates`). A quote must be in
-    the text of the item it is checked against (a live call's rows), and the first item
-    holding it is the one matched; with `require_quotes` a doc, memory or live citation
-    without one fails. `folded` keeps each item's folded text across the citations of one
-    check."""
+    (`_sql_match`), a live citation by the one call or composite part its digest names,
+    any other by the items naming its source that returned its section (`_candidates`),
+    a composite's search and fetch parts read as the reads they ran (`_with_parts`). A
+    quote must be in the text of the item it is checked against (a live call's rows), and
+    the first item holding it is the one matched; with `require_quotes` a doc, memory or
+    live citation without one fails. `folded` keeps each item's folded text across the
+    citations of one check."""
     if citation.kind == "help":
         source = _help(citation, receipts)
         return Match(None, help=source) if source else Match("not_read")
@@ -278,7 +308,9 @@ def match(
             return Match(hit)
         held, text_of = [hit], quotes.call_text
     else:
-        found = [(r, node, ok) for r in receipts for node, ok in _candidates(citation, r)]
+        found = [
+            (r, node, ok) for r in _with_parts(receipts) for node, ok in _candidates(citation, r)
+        ]
         if not found:
             return Match("not_read")
         held, text_of = [(r, node) for r, node, ok in found if ok], quotes.read_text
@@ -378,7 +410,9 @@ def cited_items(
     for citation in parse(text):
         if citation.kind not in ("memory", "doc") or citation.text not in verified:
             continue
-        for receipt in receipts:
+        # A live request holds no memory or document of its own: its composite parts'
+        # reads follow it, each as the read it ran.
+        for receipt in (r for r in _with_parts(receipts) if r.op != LIVE_OP):
             node = _matching_node(citation, receipt)
             if node is None:
                 continue
@@ -441,16 +475,21 @@ def _live_citation(
     citation: Citation, call: Mapping[str, Any], offered: Mapping[str, Operation]
 ) -> AssistantCitation:
     """A verified live citation: what the call it names answered, never its rows, and the
-    title of its operation when the answer `offered` it ('' for one it did not)."""
-    op = str(call.get("op") or "")
-    source, approved, address = call.get("source"), offered.get(op), parse_address(op)
+    title of its operation when the answer `offered` it ('' for one it did not). A
+    composite part's operation is the composite's address and the part's id,
+    `<namespace>/composite/<name>#<part>`, and its parameter digest the composite's
+    approved digest."""
+    address = str(call.get("op") or "")
+    part = call.get("part")
+    op = f"{address}#{part}" if isinstance(part, str) and part else address
+    source, approved, named = call.get("source"), offered.get(op), parse_address(address)
     return AssistantCitation(
         kind="live",
         text=citation.text,
         verified=True,
         quote=citation.quote,
         ref=op,
-        namespace=address[0] if address else "",
+        namespace=named[0] if named else "",
         operation=op,
         operation_title=context.live_title(approved) if approved else "",
         parameter_digest=str(call.get("operation_digest") or ""),
