@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 325 tables + 8 views + 29 materialized views.
+-- Counts: 327 tables + 8 views + 29 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (325)
+-- Tables (327)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2464,6 +2464,24 @@ ENGINE = ReplacingMergeTree(version)
 ORDER BY name
 SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
 
+-- loom.deployment_moves
+CREATE TABLE IF NOT EXISTS loom.deployment_moves
+(
+    `move_id` String,
+    `role` LowCardinality(String),
+    `source` String,
+    `target` String,
+    `from_shape` LowCardinality(String),
+    `to_shape` LowCardinality(String),
+    `state` LowCardinality(String),
+    `started_at` DateTime64(3, 'UTC'),
+    `updated_at` DateTime64(3, 'UTC'),
+    `actor` String DEFAULT ''
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (move_id, role)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
 -- loom.derived_facts
 CREATE TABLE IF NOT EXISTS loom.derived_facts
 (
@@ -3788,7 +3806,9 @@ CREATE TABLE IF NOT EXISTS loom.instance_transfers
     `attempts` UInt8 DEFAULT 0,
     `created_at` DateTime64(3, 'UTC'),
     `updated_at` DateTime64(3, 'UTC'),
-    `expires_at` DateTime64(3, 'UTC')
+    `expires_at` DateTime64(3, 'UTC'),
+    `source` String DEFAULT '',
+    `sealed` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY id
@@ -6359,6 +6379,21 @@ CREATE TABLE IF NOT EXISTS loom.memory_webhooks
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, webhook_id)
+SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
+
+-- loom.move_partitions
+CREATE TABLE IF NOT EXISTS loom.move_partitions
+(
+    `move_id` String,
+    `table_name` String,
+    `partition_id` String,
+    `source_parts` String,
+    `rows` UInt64,
+    `checksum` UInt64,
+    `copied_at` DateTime64(3, 'UTC')
+)
+ENGINE = ReplacingMergeTree(copied_at)
+ORDER BY (move_id, table_name, partition_id)
 SETTINGS non_replicated_deduplication_window = 1000, index_granularity = 8192;
 
 -- loom.namespace_calibration_result
