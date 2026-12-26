@@ -2636,6 +2636,10 @@
       "object"
      ]
     },
+    "entries[].metadata{}": {
+     "required": true,
+     "type": []
+    },
     "entries[].replaces": {
      "default": null,
      "maxItems": 100,
@@ -16259,6 +16263,10 @@
       "object"
      ]
     },
+    "entries[].derived[]{}": {
+     "required": true,
+     "type": []
+    },
     "entries[].derived_from": {
      "default": null,
      "maxItems": 50,
@@ -16583,6 +16591,10 @@
      "type": [
       "object"
      ]
+    },
+    "entries[].value|object{}": {
+     "required": true,
+     "type": []
     },
     "entries[].value|string": {
      "required": true,
@@ -17626,10 +17638,21 @@
       "object"
      ]
     },
+    "value|object{}": {
+     "required": true,
+     "type": []
+    },
     "value|string": {
      "required": true,
      "type": [
       "string"
+     ]
+    },
+    "wait_for_verdict": {
+     "default": false,
+     "required": false,
+     "type": [
+      "boolean"
      ]
     }
    },
@@ -17761,6 +17784,48 @@
      "required": false,
      "type": [
       "boolean"
+     ]
+    },
+    "older": {
+     "required": false,
+     "type": [
+      "array"
+     ]
+    },
+    "older[]": {
+     "required": true,
+     "type": [
+      "object"
+     ]
+    },
+    "older[].by": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "older[].excerpt": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "older[].memory_key": {
+     "required": true,
+     "type": [
+      "string"
+     ]
+    },
+    "older[].source_class": {
+     "required": false,
+     "type": [
+      "string"
+     ]
+    },
+    "older[].stated": {
+     "required": true,
+     "type": [
+      "string"
      ]
     },
     "ontology_notes": {
