@@ -9,6 +9,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from server.identity.domain.ontology_notes import Note
+from server.memory.domain.extraction_prompts import ExtractProfile
 
 if TYPE_CHECKING:
     from server.identity.domain.ontology_layers import OntologySnapshot
@@ -40,6 +41,7 @@ class WorkflowState:
     # (`extraction_policy.effective`), never from the request; "" when none is set.
     operator_policy: str = ""
     max_tokens: int = 4096
+    extract_profile: ExtractProfile | None = None
     extra_tags: list[str] = field(default_factory=list)
     # The downgrade the request declared for every extracted fact (`imported`); None
     # stores the class the fact's trace implies, `extracted`.

@@ -454,6 +454,7 @@
  "memory_extract_declared_source_class",
  "memory_extract_existing_short_limit",
  "memory_extract_observation_date_default",
+ "memory_extract_profile",
  "memory_extract_session_captures",
  "memory_extract_size_segment_chars",
  "memory_extract_size_segment_max",
