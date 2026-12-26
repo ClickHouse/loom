@@ -76,7 +76,7 @@ SAGA_COMPLETED = "completed"
 # Every kind but `declined` resolves; `declined` dismisses.
 _RESOLVING_KINDS = _ACTION_KINDS - {"declined"}
 # The keys a stored resolution action is read back with (`parse_resolution_action`).
-_ACTION_KEYS = ("kind", "ref", "reason", "address", "discussion", "saga")
+_ACTION_KEYS = ("kind", "ref", "reason", "address", "item", "saga")
 
 
 @dataclass(frozen=True)
@@ -480,21 +480,21 @@ def resolution_action_text(
     reason: str,
     address: str = "",
     *,
-    discussion: RemovalItem | Literal[""] = "",
+    item: RemovalItem | Literal[""] = "",
     saga_completed: bool = False,
 ) -> str:
     """The stored text of a resolution action: its JSON with sorted keys. Three keys the
     server sets and never serves are stored only when set: `address`, the item a document
-    action took out; `discussion`, what that item was (`removal_item`) when the action was
-    recorded, which still names it once Loom purged it (`recorded_discussion`); and `saga`
+    action took out; `item`, what that item was (`removal_item`) when the action was
+    recorded, which still names it once Loom purged it (`recorded_item`); and `saga`
     `completed` on a speaker erasure's action once its saga completed with documents left
     waiting on a hold, which the release of the last of them reads
     (`removal_requests.after_waits_done`)."""
     action = {"kind": kind, "ref": ref, "reason": reason}
     if address:
         action["address"] = address
-    if discussion:
-        action["discussion"] = discussion
+    if item:
+        action["item"] = item
     if saga_completed:
         action["saga"] = SAGA_COMPLETED
     return json.dumps(action, sort_keys=True)
@@ -506,7 +506,7 @@ DECLINED_SCRUBBED = resolution_action_text("declined", "", "")
 
 def parse_resolution_action(text: str) -> dict[str, str] | None:
     """A stored resolution action read back: `kind`, `ref`, `reason`, `address`,
-    `discussion` and `saga` ('' when unset). None for '' and for text that is not one."""
+    `item` and `saga` ('' when unset). None for '' and for text that is not one."""
     if not text:
         return None
     try:
@@ -525,13 +525,13 @@ def removal_item(doc_metadata: Mapping[str, Any]) -> RemovalItem | Literal[""]:
     return discussion_kind(doc_metadata) or ("page" if turn_mapped_doc(doc_metadata) else "")
 
 
-def recorded_discussion(text: str, address: str) -> RemovalItem | Literal[""]:
+def recorded_item(text: str, address: str) -> RemovalItem | Literal[""]:
     """What the stored action `text` recorded its item at `address` to be (`removal_item`);
     '' for an action on another item, or one that recorded none."""
     action = parse_resolution_action(text) if address else None
     if action is None or action["address"] != address:
         return ""
-    return next((kind for kind in _REMOVAL_ITEMS if kind == action["discussion"]), "")
+    return next((kind for kind in _REMOVAL_ITEMS if kind == action["item"]), "")
 
 
 # What `check_resolution_action` says for a pairing it refuses, by kind.

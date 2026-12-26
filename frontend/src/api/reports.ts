@@ -47,7 +47,7 @@ export interface ReportRow {
    *  blocks), or (in the detail, to admins) the document a decision cites; "" where the
    *  address is not served, and for a purged document no action recorded. A server one
    *  release behind sends none. */
-  target_discussion?: "" | "meeting" | "chat" | "page";
+  removal_item?: "" | "meeting" | "chat" | "page";
 }
 
 /** One hit of the search a report names. */

@@ -55,8 +55,8 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsUpdateInput,
     KnowledgeReportsUpdateOutput,
     KnowledgeReportTarget,
+    RemovalItemWire,
     ResolutionActionWire,
-    TargetDiscussionWire,
 )
 from server.knowledge.app import document_state, record_writes, report_refs
 from server.knowledge.domain import reports as rules
@@ -279,16 +279,16 @@ def _removal_document(row: dict[str, Any], known: bool) -> str:
     return row["target_key"] if known and own else ""
 
 
-async def _discussions(
+async def _removal_items(
     org: str, namespace: str, items: Sequence[tuple[dict[str, Any], str]]
-) -> list[TargetDiscussionWire]:
+) -> list[RemovalItemWire]:
     """What each removal request's document (a row and the address `_removal_document` or
     a decision's citation gives it, '' for none) is, `meeting`, `chat` or `page`: as the
     action that took it out recorded it, which still names it once it is purged, else as
     the namespace's newest stored row at the address says, deleted or not
     (`rules.removal_item`), all such addresses in one read. '' for a purged document no
     action recorded."""
-    recorded = [rules.recorded_discussion(row["resolution_action"], at) for row, at in items]
+    recorded = [rules.recorded_item(row["resolution_action"], at) for row, at in items]
     unread = {at for (_, at), kind in zip(items, recorded, strict=True) if at and not kind}
     heads = await document_state.head_facts(org, namespace, unread) if unread else {}
     return [
@@ -298,11 +298,11 @@ async def _discussions(
 
 
 def _summary(
-    row: dict[str, Any], *, known: bool = True, discussion: TargetDiscussionWire = ""
+    row: dict[str, Any], *, known: bool = True, removal_item: RemovalItemWire = ""
 ) -> KnowledgeReport:
     """A report's row; `known` False leaves out its document's address and revision, which
     a caller who may not know of the document does not read (`known_documents`).
-    `discussion`: what a removal request's document is (`_discussions`)."""
+    `removal_item`: what a removal request's document is (`_removal_items`)."""
     return KnowledgeReport(
         report_id=row["report_id"],
         version=int(row["version"]),
@@ -317,7 +317,7 @@ def _summary(
         updated_at=row["updated_at"],
         remove_what=row["remove_what"],
         resolution_action=served_action(row["resolution_action"]),
-        target_discussion=discussion,
+        removal_item=removal_item,
     )
 
 
@@ -969,11 +969,11 @@ async def handle_knowledge_reports_get(
             requester_email, cited_document = await removal_requests.admin_fields(row)
     # A decision's item is the document it cites, which only the namespace's admins read.
     document = _removal_document(row, known) or cited_document
-    [discussion] = await _discussions(input.org, input.namespace, [(row, document)])
+    [removal_item] = await _removal_items(input.org, input.namespace, [(row, document)])
     # Words about the target may quote it: the reporter reads their own, and anyone reads
     # the rest only while they read what was reported.
     detail = KnowledgeReportDetail(
-        **_summary(row, known=known, discussion=discussion).model_dump(),
+        **_summary(row, known=known, removal_item=removal_item).model_dump(),
         target_changed=changed,
         problem=row["problem"] if mine or quotable else "",
         suggested_correction=row["suggested_correction"] if mine or quotable else "",
@@ -1074,11 +1074,11 @@ async def handle_knowledge_reports_list(
             targets=[_folded(r, known=_addressed(r, known)) for r in rows], truncated=truncated
         )
     items = [(r, _removal_document(r, _addressed(r, known))) for r in rows]
-    discussions = await _discussions(input.org, input.namespace, items)
+    kinds = await _removal_items(input.org, input.namespace, items)
     return KnowledgeReportsListOutput(
         reports=[
-            _summary(r, known=_addressed(r, known), discussion=discussion)
-            for r, discussion in zip(rows, discussions, strict=True)
+            _summary(r, known=_addressed(r, known), removal_item=kind)
+            for r, kind in zip(rows, kinds, strict=True)
         ],
         truncated=truncated,
     )

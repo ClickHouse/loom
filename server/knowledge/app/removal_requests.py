@@ -315,8 +315,8 @@ async def resolved_columns(
         state: Literal["resolved", "taken"] = "resolved" if progress == "done" else "taken"
         text = rules.resolution_action_text(ra.kind, ref, "", saga_completed=progress == "held")
     else:
-        state, address, discussion = await document_removal_state(row["org"], row, ra.kind)
-        text = rules.resolution_action_text(ra.kind, ref, "", address, discussion=discussion)
+        state, address, item = await document_removal_state(row["org"], row, ra.kind)
+        text = rules.resolution_action_text(ra.kind, ref, "", address, item=item)
     columns: dict[str, Any] = {"state": state, "resolution_action": text}
     if state == "taken":
         columns["assignee"] = maintainer
@@ -359,7 +359,7 @@ def _summary_namespaces(scope_value: str | None) -> list[str]:
 async def document_removal_state(
     org: str, row: dict[str, Any], kind: str
 ) -> tuple[Literal["resolved", "taken"], str, rules.RemovalItem | Literal[""]]:
-    """(state, address, discussion) of a document action on a request: the item the action
+    """(state, address, item) of a document action on a request: the item the action
     took out (the target, or a decision's cited document), whether Loom has done it, and
     what the item is (`rules.removal_item`) as its newest stored row says, which still
     names it once it is purged ('' when it already is). `excluded` resolves once no live
@@ -372,15 +372,15 @@ async def document_removal_state(
     if not address:
         raise _not_recorded()
     head = (await document_state.head_facts(org, namespace, [address])).get(address)
-    discussion = rules.removal_item(head.metadata) if head is not None else ""
+    item = rules.removal_item(head.metadata) if head is not None else ""
     if kind == "excluded":
         if head is not None and not head.deleted:
             raise _not_recorded()
-        return "resolved", address, discussion
+        return "resolved", address, item
     record = await document_removals.removal_of(org, namespace, address)
     if record is None:
         raise _not_recorded()
-    return ("resolved" if record.state in _GONE else "taken"), address, discussion
+    return ("resolved" if record.state in _GONE else "taken"), address, item
 
 
 async def settle_taken(

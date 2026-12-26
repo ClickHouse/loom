@@ -26,7 +26,7 @@ ResolutionActionKindWire = Literal[
 ReportStateWire = Literal["open", "taken", "needs_evidence", "resolved", "dismissed"]
 TargetKindWire = Literal["", "memory", "document"]
 # What a removal request's document is (`reports.removal_item`).
-TargetDiscussionWire = Literal["", "meeting", "chat", "page"]
+RemovalItemWire = Literal["", "meeting", "chat", "page"]
 ReportActionWire = Literal["take", "release", "request_evidence", "resolve", "dismiss", "reopen"]
 # What `knowledge.reports.list` folds its answer by: the revision a report is about.
 GroupByWire = Literal["target"]
@@ -228,14 +228,11 @@ class KnowledgeReport(BaseModel):
         description="For a removal request: what was done, or why it was declined; none"
         " while nothing was.",
     )
-    target_discussion: TargetDiscussionWire = Field(
+    removal_item: RemovalItemWire = Field(
         default="",
-        description="For a removal request: what its document is, meeting for a transcript,"
-        " chat for a chat, issue, change request or email thread, or page for another page"
-        " that names who wrote its blocks, as the action that removed it recorded or else"
-        " its newest stored version says; for a decision, the document it cites, in"
-        " knowledge.reports.get to the namespace's admins only. '' where the address is not"
-        " served, and for a purged document no action recorded.",
+        description="What a removal request's document, or a decision's cited one, is:"
+        " meeting, chat (a chat, issue, change request or email thread) or page; '' where"
+        " not served.",
     )
 
     @model_validator(mode="after")

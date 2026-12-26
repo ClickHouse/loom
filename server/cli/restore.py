@@ -610,8 +610,8 @@ async def _reconciled(
         else:
             if store == "postgres":
                 await _relink_originals(ch, apply=False, steps=steps)
-            code = await _reconcile(
-                store, point, live=live, revoke=revoke, ch=ch, steps=steps, journal=journal
+            code = await _reconcile_dry_run(
+                store, point, live=live, ch=ch, steps=steps, journal=journal
             )
         return journal.exit_code(code) if journal is not None else code
 
@@ -930,6 +930,47 @@ async def _rewind_link_cursors(steps: list[StepTime]) -> None:
     print(f"code-link cursors above their restored generation: {step.rows} deleted, rescanned")
 
 
+def _counted_from(point: datetime) -> datetime:
+    """Where the revisions and redactions a restore lost are counted from:
+    `pg.write_margin()` before the point, since one could draw its time before the point
+    and commit after it, and running either again changes nothing else. Erasures count from
+    the point alone: every step of one ran before its completion, so one completed before
+    the point is in the restored store, and running it again would delete what the user
+    wrote after it."""
+    from server.core import pg
+
+    return point - pg.write_margin()
+
+
+async def _reconcile_dry_run(
+    store: Restored,
+    point: datetime,
+    *,
+    live: bool,
+    ch: Any,
+    steps: list[StepTime],
+    journal: JournalRun | None = None,
+) -> int:
+    """What the applied run past the steps of one store (`_reconcile`) would do, listed;
+    its exit code."""
+    after = _counted_from(point)
+    erasures, still_open, redactions, _indexes = await _listed(store, point, after, steps)
+    if store == "clickhouse":
+        await _print_republication(after)
+    await _documents_dry_run(store, after, ch, steps)
+    return await _dry_run(
+        ch,
+        store,
+        after,
+        live=live,
+        steps=steps,
+        journal=journal,
+        erasures=erasures,
+        still_open=still_open,
+        redactions=redactions,
+    )
+
+
 async def _reconcile(
     store: Restored,
     point: datetime,
@@ -938,36 +979,17 @@ async def _reconcile(
     revoke: bool,
     ch: Any,
     steps: list[StepTime],
-    tally: _Tally | None = None,
+    tally: _Tally,
     journal: JournalRun | None = None,
 ) -> int:
-    """The run past the steps of one store: a dry run with no `tally`, else the applied
-    run, which counts into `tally` for its record (`_applied`)."""
-    from server.core import pg
+    """The applied run past the steps of one store, which counts into `tally` for its
+    record (`_applied`)."""
     from server.memory.app import restore_reconcile
 
-    # Revisions and redactions from `pg.write_margin()` before the point: one could draw its time
-    # before the point and commit after it, and running either again changes nothing
-    # else. Erasures from the point alone: every step of one ran before its completion,
-    # so one completed before the point is in the restored store, and running it again
-    # would delete what the user wrote after it.
-    after = point - pg.write_margin()
+    after = _counted_from(point)
     erasures, still_open, redactions, indexes = await _listed(store, point, after, steps)
     if store == "clickhouse":
         await _print_republication(after)
-    if tally is None:
-        await _documents_dry_run(store, after, ch, steps)
-        return await _dry_run(
-            ch,
-            store,
-            after,
-            live=live,
-            steps=steps,
-            journal=journal,
-            erasures=erasures,
-            still_open=still_open,
-            redactions=redactions,
-        )
     tally.listed = {
         "erasures": len(erasures),
         "open_erasures": len(still_open),

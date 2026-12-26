@@ -106,8 +106,9 @@ places it names:
   model endpoint that carries tenant content, as the inference gateway check reads them:
   `openai_base_url` and `anthropic_base_url` while their provider's key is set or a
   workload token stands in for keys (a job's model may name either provider, and one with
-  neither runs on the fake client), `embedding_base_url`, the local LLM root while the LLM
-  or the assistant uses it (named `Models & keys` when it was set there) and each
+  neither runs on the fake client), `embedding_base_url` while `embedding_provider` is
+  `compatible`, the one embedder that sends there, the local LLM root while the LLM or the
+  assistant uses it (named `Models & keys` when it was set there) and each
   `rerank_endpoints_json` entry; `bedrock_region` while Bedrock serves the LLM, the
   assistant or the embedder or the region is set, `vertex_location` while it is set,
   Gemini's API host while Gemini embeds (named by `embedding_provider`, or by

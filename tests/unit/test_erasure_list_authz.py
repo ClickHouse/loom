@@ -312,7 +312,7 @@ async def _decided(row) -> tuple[bool, bool]:
 
     request_work.begin()
     with repositories_read_once():
-        served = await h._authorize_status_read(row)
+        served = await h._authorize_status_read(row, h._detail_of(row))
     return served, fail_closed.answered_unverified()
 
 
@@ -886,7 +886,7 @@ async def _served(scope: Any, reached: list[str] | None = None) -> bool:
     if reached:
         row["detail"] = json.dumps({"reached": reached})
     # A speaker saga served answers the view its read was decided on.
-    return bool(await h._authorize_status_read(row))
+    return bool(await h._authorize_status_read(row, h._detail_of(row)))
 
 
 # What erasure.status serves each caller, per scope of `_SPEAKER_SCOPES`: an org-wide admin
@@ -924,7 +924,7 @@ _SERVED = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("who", sorted(_SPEAKER_CALLERS))
-async def test_the_status_of_a_speaker_saga_is_served_by_saga_visible(
+async def test_the_status_of_a_speaker_saga_is_served_by_saga_view(
     monkeypatch, classified, who
 ) -> None:
     _speaker_world(monkeypatch, who)
@@ -937,7 +937,7 @@ async def test_the_status_of_a_speaker_saga_is_served_by_saga_visible(
 async def test_a_speaker_saga_is_listed_exactly_when_its_status_is_served(
     monkeypatch, classified, who
 ) -> None:
-    """`_list_scope`'s SQL is `saga_visible`'s set form: a saga is listed to a caller
+    """`_list_scope`'s SQL is `saga_view`'s set form: a saga is listed to a caller
     exactly when erasure.status serves it to them."""
     from server.erasure.app import handlers as h
 
@@ -1423,7 +1423,7 @@ async def test_an_org_admins_user_and_speaker_sagas_keep_their_reads(monkeypatch
     monkeypatch.setattr(ctx, "current_auth", lambda: own)
     monkeypatch.setattr(ctx, "repositories_hidden", AsyncMock(return_value=["code-closed"]))
     user = {"org": "dev", "scope_type": "user_id", "scope_value": "u-1"}
-    assert await h._authorize_status_read(user)
+    assert await h._authorize_status_read(user, {})
     assert await _served(["A"]) and not await _served(["A", "code-closed"])
     where, params = await h._list_scope("dev")
     assert "{sp_hidden:Array(String)}" in where and params["sp_hidden"] == ["R", "code-closed"]

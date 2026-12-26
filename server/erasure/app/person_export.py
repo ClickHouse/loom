@@ -285,22 +285,25 @@ async def _walk(
     with the row that crosses it, and the position at the recorded row of the last row
     served when a later recorded row follows (None otherwise). With `look_ahead`, only
     when a later recorded row serves one: a full page followed only by rows that serve
-    nothing is the last, as if they were not recorded. Each read takes at most the rows
-    the page has room for, so a page that needs one more row reads and loads one, and a
-    full page that looks ahead reads one row at a time until one serves."""
+    nothing is the last, as if they were not recorded. A read takes at most the rows the
+    page has room for, so a page that needs one more row reads and loads one, and a full
+    page that looks ahead reads one row; after a read none of whose rows served, the next
+    takes `_BATCH`, as rows that serve nothing load no text."""
     budget = settings.erasure_export_conversation_max_bytes
     out: list[dict[str, Any]] = []
     size = 0
     end: dict[str, Any] | None = None  # the full page's position, once it is full
+    want = min(_BATCH, limit)
     while True:
-        want = 1 if end is not None else min(_BATCH, limit - len(out))
         batch = list(await read(after, want + 1))
         more = len(batch) > want
         del batch[want:]
-        async with aclosing(serve(batch)) as served:
-            async for i, row in served:
+        served = False
+        async with aclosing(serve(batch)) as rows:
+            async for i, row in rows:
                 if end is not None:
                     return out, end
+                served = True
                 out.append(row)
                 size += _text_bytes(row)
                 if len(out) >= limit or size >= budget:
@@ -310,6 +313,10 @@ async def _walk(
         if not more:
             return out, None
         after = (batch[-1][0], batch[-1][1])
+        if not served:
+            want = _BATCH
+        else:
+            want = 1 if end is not None else min(_BATCH, limit - len(out))
 
 
 def _text_bytes(row: Mapping[str, Any]) -> int:

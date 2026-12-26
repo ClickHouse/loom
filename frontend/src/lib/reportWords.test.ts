@@ -65,13 +65,13 @@ describe("what a removal request's requester reads", () => {
       state: "taken",
       target_kind: "document",
       target_key: "zoom://acme/weekly",
-      target_discussion: "meeting",
+      removal_item: "meeting",
       updated_at: "2026-12-03T10:00:00Z",
       remove_what: "item",
       resolution_action: null,
       ...over,
     }) as ReportDetail;
-  const thread = { target_key: "slack://T1/C1/1700000000.000100", target_discussion: "" as const };
+  const thread = { target_key: "slack://T1/C1/1700000000.000100", removal_item: "" as const };
 
   // Fails when a line says "removed" before Loom removed the item, says it of an exclusion,
   // names a hold where no erasure resolved the request, calls a Slack thread a meeting, or
@@ -118,7 +118,7 @@ describe("what a removal request's requester reads", () => {
     expect(removalAsk(request({ remove_what: "my_words" }))).toBe("remove my words");
     expect(removalAsk(request({}))).toBe("remove this meeting");
     expect(removalAsk(request(thread))).toBe("remove this thread");
-    const decision = { target_kind: "memory" as const, target_key: "export-date", target_discussion: "" as const };
+    const decision = { target_kind: "memory" as const, target_key: "export-date", removal_item: "" as const };
     expect(removalAsk(request(decision))).toBe("remove this meeting or thread");
     expect(removalAsk(request({ ...decision, cited_document: thread.target_key }))).toBe("remove this thread");
     expect(requesterOutcome(request({ ...decision, state: "resolved", resolution_action: { kind: "excluded" } }))).toBe(
@@ -131,22 +131,22 @@ describe("what a removal request's requester reads", () => {
   it("names an issue a thread, as the server says of its document", () => {
     const issue = request({
       target_key: "https://tracker.example.com/acme/billing/issues/12",
-      target_discussion: "chat",
+      removal_item: "chat",
     });
     expect(removalAsk(issue)).toBe("remove this thread");
     expect(requesterOutcome({ ...issue, state: "resolved", resolution_action: { kind: "deleted_for_good" } })).toBe(
       "Done: this thread was removed from Loom on Dec 3, 2026.",
     );
-    const gone = request({ target_key: issue.target_key, target_discussion: "" });
+    const gone = request({ target_key: issue.target_key, removal_item: "" });
     expect(removalAsk(gone)).toBe("remove this meeting or thread");
     // A server one release behind serves no kind.
-    expect(removalAsk(request({ target_discussion: undefined }))).toBe("remove this meeting or thread");
+    expect(removalAsk(request({ removal_item: undefined }))).toBe("remove this meeting or thread");
   });
 
   // Fails when a page that names who wrote its blocks, which Ask to remove names a page, is
   // named a meeting or thread.
   it("names a page a page", () => {
-    const page = request({ target_key: "https://wiki.example.com/acme/Launch-plan-0123", target_discussion: "page" });
+    const page = request({ target_key: "https://wiki.example.com/acme/Launch-plan-0123", removal_item: "page" });
     expect(removalAsk(page)).toBe("remove this page");
     expect(requesterOutcome({ ...page, state: "resolved", resolution_action: { kind: "excluded" } })).toBe(
       "Done: this page is out of Loom's search and agents (Dec 3, 2026).",

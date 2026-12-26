@@ -1879,7 +1879,9 @@ describe("rows found by search", () => {
   // Fails when a row the preview's selection covers offers a leave-out, which would leave
   // nothing out, or a carried one on it, listed or past the rows listed, is counted as a
   // row left out.
-  it("offers no leave-out on a covered row and counts none", async () => {
+  // Fails when a leave-out of a row not listed yet goes uncounted: the request sends it,
+  // and the erasure leaves that row.
+  it("offers no leave-out on a covered row and counts every other one", async () => {
     const covered = added({
       key: "notes/b.md",
       label: "covered_by_selection",
@@ -1900,7 +1902,7 @@ describe("rows found by search", () => {
     expect(screen.getByText(COVERED_LINE)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Continue" }));
     expect(
-      screen.getByText("3 rows added from the identifier search are changed as each label says, less 1 row left out."),
+      screen.getByText("3 rows added from the identifier search are changed as each label says, less 2 rows left out."),
     ).toBeInTheDocument();
   });
 

@@ -855,7 +855,7 @@ async def test_status_of_session_saga_requester_or_namespace_admin(
 async def test_erasure_status_of_a_speaker_saga(
     world: Any, monkeypatch: pytest.MonkeyPatch, who: str, namespaces: list[str], answer: str
 ) -> None:
-    """`speaker_authz.saga_visible` decides a speaker saga's status: an org-wide admin, or
+    """`speaker_authz.saga_view` decides a speaker saga's status: an org-wide admin, or
     an admin of a scope namespace, whose view reaches every scope namespace (R is a
     restricted namespace hidden from each caller here). A refusal is found=False."""
     from tests.unit import speaker_world as sw

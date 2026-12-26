@@ -3355,35 +3355,35 @@ def test_a_removal_request_reaches_every_document_whose_map_names_its_authors(
 
 def test_a_stored_action_keeps_its_address_and_kind_and_reads_without_them() -> None:
     stored = rules.resolution_action_text(
-        "deleted_for_good", "r_7", "", "zoom://acme/abc", discussion="meeting"
+        "deleted_for_good", "r_7", "", "zoom://acme/abc", item="meeting"
     )
     assert json.loads(stored) == {
         "kind": "deleted_for_good",
         "ref": "r_7",
         "reason": "",
         "address": "zoom://acme/abc",
-        "discussion": "meeting",
+        "item": "meeting",
     }
     assert rules.parse_resolution_action(stored) == {
         "kind": "deleted_for_good",
         "ref": "r_7",
         "reason": "",
         "address": "zoom://acme/abc",
-        "discussion": "meeting",
+        "item": "meeting",
         "saga": "",
     }
     assert rules.parse_resolution_action("") is None
     assert rules.parse_resolution_action("not json") is None
     # The kind names the item it took out, and no other.
-    assert rules.recorded_discussion(stored, "zoom://acme/abc") == "meeting"
-    assert rules.recorded_discussion(stored, "zoom://acme/other") == ""
-    assert rules.recorded_discussion(stored, "") == ""
+    assert rules.recorded_item(stored, "zoom://acme/abc") == "meeting"
+    assert rules.recorded_item(stored, "zoom://acme/other") == ""
+    assert rules.recorded_item(stored, "") == ""
     unnamed = rules.resolution_action_text("excluded", "", "", "zoom://acme/abc")
-    assert rules.recorded_discussion(unnamed, "zoom://acme/abc") == ""
+    assert rules.recorded_item(unnamed, "zoom://acme/abc") == ""
     page = rules.resolution_action_text(
-        "excluded", "", "", "https://wiki.example.com/p", discussion="page"
+        "excluded", "", "", "https://wiki.example.com/p", item="page"
     )
-    assert rules.recorded_discussion(page, "https://wiki.example.com/p") == "page"
+    assert rules.recorded_item(page, "https://wiki.example.com/p") == "page"
     served = reports_app.served_action(stored)
     assert served is not None and served.model_dump() == {
         "kind": "deleted_for_good",

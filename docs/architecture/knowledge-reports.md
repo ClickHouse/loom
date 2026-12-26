@@ -586,7 +586,7 @@ names a legal hold. A directory that cannot be read leaves the email empty and n
 `knowledge: requester_email_unread` as degraded.
 
 Every reader of a removal request whose address is served also reads what its document
-is (`target_discussion`): `meeting` for a transcript, `chat` for a chat, issue, change
+is (`removal_item`): `meeting` for a transcript, `chat` for a chat, issue, change
 request or email thread, `page` for another page whose turn map names who wrote its
 blocks; for a decision, the document it cites, in the detail an admin reads. A document
 action records it when an admin resolves the request, so it still names the item once
