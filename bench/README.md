@@ -162,7 +162,12 @@ built from it is right.
   token, judged against fixed thresholds (exit 1 on a failing gate). Reads
   only, with no ClickHouse access and no model call, except that under
   `--op search.query` the server's default reranker ranks each search, which
-  may call a model ([running](../docs/benchmarks/running.md#parity-replay)).
+  may call a model, and that `--judge` asks for the judged phase
+  (`baseline_judged.py`, paid): a judge grades the pooled results of both
+  systems, people grade a seeded sample of its grades, and graded nDCG@k and
+  recall@k per class go through the bench gate, with an order-swapped pairwise
+  comparison under `--pairwise`
+  ([running](../docs/benchmarks/running.md#parity-replay)).
 - **`bot_parity_replay.py`** — a headless bot's parity: a recorded question set
   asked through `assistant.ask` as a person, as a bot on its own token and as the bot's
   delegation token for that person, with the mean overlap of the documents each pair's
@@ -1088,6 +1093,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did `knowledge.search` document ranking regress?                               | `knowledge_retrieval.py` (labelled fixture, per query kind)                   |
 | Where does `knowledge.search` sit on a public passage-retrieval set?           | `beir_knowledge.py` (SciFact ≈ 5K passages; ingest embeds the corpus)         |
 | Does Loom find what a baseline search system found, for the same people?       | `baseline_replay.py` (viewer tokens; only `--op search.query` may spend)      |
+| Are Loom's results as relevant as a baseline search system's, by a judge?      | `baseline_replay.py --judge` (paid; a human audit sample for a gate)          |
 | Which window size should each content class default to?                        | `window_classes.py` (two servers; each class's documents embedded per arm)    |
 | Is a changed function that a memory's code calls worth a second look?          | `dependency_marks.py` (no model; a labelled sample of 50)                     |
 | Did the code plane regress?                                                    | `code_intel_qa.py` (`make bench-code-intel`)                                  |
