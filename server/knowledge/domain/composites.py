@@ -21,8 +21,10 @@ from typing import Any, Final, Literal
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_value
 from server.core.listed_names import quoted_name, shown_name
+from server.core.read_envelope import NARROWING_REASONS, Applied
 from server.knowledge.domain import mark_notes
 from server.knowledge.domain.catalog_card import DESCRIPTION_MAX
+from server.live.domain.outcomes import JSON_VALUE_HINT
 from server.settings.catalog import COMPOSITE_PARTS_CEILING
 
 PartKind = Literal["search", "fetch", "query", "live"]
@@ -628,3 +630,336 @@ def default_fits(kind: ParamType, value: Any) -> bool:
     if kind == "boolean":
         return isinstance(value, bool)
     return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+# ---- running a call
+
+
+# not a setting: the characters of a refused parameter's value a refusal repeats
+_SHOWN_CHARS: Final = 200
+# A parameter type in words, for a refusal's sentence.
+_TYPE_WORDS: Final[Mapping[ParamType, str]] = MappingProxyType(
+    {
+        "string": f"a string of at most {STRING_PARAM_MAX} characters",
+        "integer": "an integer",
+        "number": "a number",
+        "boolean": "true or false",
+        "strings": f"a list of at most {STRINGS_PARAM_MAX} strings",
+    }
+)
+# The kinds of part that answer rows, which a later part selects a column of.
+ROW_KINDS: Final = frozenset({"query", "live"})
+# A fetch's linked items a later part reads: those that still answer.
+_ADDRESS_STATES: Final = frozenset({"live", "revised"})
+# The part statuses that answered, in full or in part; a part that reads from another
+# runs only when each one it reads from answered.
+ANSWERED: Final = frozenset({"ok", "partial"})
+
+
+def _shown(value: Any) -> Any:
+    return value[:_SHOWN_CHARS] if isinstance(value, str) else value
+
+
+def _param_refusal(
+    decl: Declaration, param: str, schema: Mapping[str, Any] | None, value: Any
+) -> ValidationError:
+    """`param_invalid` as a live operation's call answers it: the parameter, its schema
+    (None for a name the composite does not declare), the value sent and a sentence."""
+    if schema is None:
+        takes = ", ".join(p.name for p in decl.params) or "no parameters"
+        text = f"{param[:64]} is not a parameter of this composite read; it takes {takes}."
+    else:
+        type_ = next(p.type for p in decl.params if p.name == param)
+        if value is None:
+            text = f"Parameter {param} is required; it takes {_TYPE_WORDS[type_]}."
+        else:
+            text = f"Parameter {param} takes {_TYPE_WORDS[type_]}; the value sent does not fit."
+        if type_ in ("integer", "number", "boolean") and isinstance(value, str):
+            text += JSON_VALUE_HINT
+    return ValidationError(
+        text, reason="param_invalid", param=param, schema=schema, value=_shown(value)
+    )
+
+
+def _fits(p: Param, value: Any) -> bool:
+    if not default_fits(p.type, value):
+        return False
+    if p.type == "string":
+        return len(value) <= STRING_PARAM_MAX
+    if p.type == "strings":
+        return len(value) <= STRINGS_PARAM_MAX and all(len(v) <= STRING_PARAM_MAX for v in value)
+    return True
+
+
+def bind_params(decl: Declaration, given: Mapping[str, Any]) -> dict[str, Any]:
+    """The call's parameters bound to the declaration's: each one sent, then each default
+    of one left out; an optional one with no default is left out. Raises ValidationError
+    `param_invalid` with `param`, `schema` and `value`, as a live operation's call is
+    refused: an undeclared name (schema None, the value sent), a required one left out
+    (its schema, value None) or a value not of its type and bounds (its schema, the value
+    sent). A string value is repeated to its first 200 characters."""
+    declared = {p.name: p for p in decl.params}
+    if unknown := sorted(set(given) - set(declared)):
+        raise _param_refusal(decl, unknown[0], None, given[unknown[0]])
+    schemas = params_schema(decl)["properties"]
+    bound: dict[str, Any] = {}
+    for p in decl.params:
+        if p.name in given and given[p.name] is not None:
+            if not _fits(p, given[p.name]):
+                raise _param_refusal(decl, p.name, schemas[p.name], given[p.name])
+            bound[p.name] = given[p.name]
+        elif p.required:
+            raise _param_refusal(decl, p.name, schemas[p.name], None)
+        elif p.default is not None:
+            bound[p.name] = p.default
+    return bound
+
+
+def unrun_reason(inputs: Sequence[tuple[str, str | None]]) -> str | None:
+    """Why a part does not run, from the (status, reason) of each part it reads from:
+    `input_unavailable` when one did not answer; `input_empty` when one was itself left
+    out for finding nothing (`input_empty`) and every other answered, so a chain that
+    found nothing narrows the call to its end; None when each one answered."""
+    if all(status in ANSWERED for status, _ in inputs):
+        return None
+    if all(status in ANSWERED or reason == "input_empty" for status, reason in inputs):
+        return "input_empty"
+    return "input_unavailable"
+
+
+def part_sources(part: Part) -> list[str]:
+    """The ids of the earlier parts `part` reads from, each once, in binding order."""
+    return list(dict.fromkeys(b.part for b in part.bindings if b.part))
+
+
+def selects_of(decl: Declaration, part_id: str) -> list[str]:
+    """What the later parts select from part `part_id`, each once."""
+    return list(
+        dict.fromkeys(b.select for p in decl.parts for b in p.bindings if b.part == part_id)
+    )
+
+
+def _resolved(schema: Mapping[str, Any], defs: Mapping[str, Any]) -> Mapping[str, Any]:
+    """`schema` with a `$ref` resolved and, for an optional field, its first branch that
+    is not null."""
+    while "$ref" in schema:
+        schema = defs[str(schema["$ref"]).rsplit("/", 1)[-1]]
+    branch = next((b for b in schema.get("anyOf") or () if b.get("type") != "null"), None)
+    return schema if branch is None else _resolved(branch, defs)
+
+
+def list_bounds(input_schema: Mapping[str, Any], part: Part) -> dict[str, int]:
+    """The most items the op input takes in each list a binding of `part` fills, by the
+    binding's path, from the input model's JSON schema (`maxItems`): the list a `[]`
+    segment maps, else the field the path names. A live part's parameters belong to its
+    operation, which bounds them, so it has none."""
+    if part.kind == "live":
+        return {}
+    defs = input_schema.get("$defs") or {}
+    out: dict[str, int] = {}
+    for b in part.bindings:
+        names = segments(b.path)
+        at: Mapping[str, Any] = input_schema
+        for name in names[: names.index(_LIST)] if _LIST in names else names:
+            found = (_resolved(at, defs).get("properties") or {}).get(name)
+            if found is None:
+                break
+            at = found
+        else:
+            if (most := _resolved(at, defs).get("maxItems")) is not None:
+                out[b.path] = int(most)
+    return out
+
+
+def bind(
+    part: Part,
+    args: Mapping[str, Any],
+    outputs: Mapping[str, Mapping[str, Sequence[Any] | None]],
+    bounds: Mapping[str, int],
+) -> tuple[dict[str, Any], list[Applied]]:
+    """`part`'s request with each binding's value written at its path, a `[]` segment
+    mapping the list into objects as `placeholder_request` does: a parameter's bound value
+    (one left out binds nothing), or what an earlier part answered (`outputs[part][select]`).
+    A list longer than its path's bound (`list_bounds`) is cut to it, noted as an
+    `Applied` entry at `<part>.<path>`."""
+    out = copy.deepcopy(dict(part.request))
+    applied: list[Applied] = []
+    for b in part.bindings:
+        if b.param and b.param not in args:
+            continue
+        value = args[b.param] if b.param else list(outputs[b.part][b.select] or ())
+        most = bounds.get(b.path)
+        if most is not None and isinstance(value, list) and len(value) > most:
+            applied.append(Applied(field=f"{part.id}.{b.path}", requested=len(value), served=most))
+            value = value[:most]
+        _merged(out, _placed(value, segments(b.path)))
+    return out, applied
+
+
+def _key(value: Any) -> Any:
+    """`value` as a set key: a list or an object by its canonical JSON."""
+    if isinstance(value, list | dict):
+        return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return value
+
+
+def _distinct(values: Sequence[Any]) -> list[Any]:
+    seen: set[Any] = set()
+    out: list[Any] = []
+    for v in values:
+        if v is not None and (k := _key(v)) not in seen:
+            seen.add(k)
+            out.append(v)
+    return out
+
+
+def _column_name(column: Any) -> Any:
+    """A column's name: a `{name, type}` object's, a `[name, type]` pair's, or the text."""
+    if isinstance(column, Mapping):
+        return column.get("name")
+    if isinstance(column, list | tuple):
+        return column[0] if column else None
+    return column
+
+
+def _column(name: str, result: Mapping[str, Any]) -> list[Any] | None:
+    """The values of column `name` in a part's rows, in row order: an object row's by
+    name, an array row's by its place among the columns not lifted into `constants`, a
+    lifted one's once. None when the answer has no such column or holds its rows as text."""
+    names = [_column_name(c) for c in result.get("columns") or ()]
+    rows = result.get("rows")
+    if name not in names or not isinstance(rows, list):
+        return None
+    constants = result.get("constants") or {}
+    if name in constants:
+        return [constants[name]] if rows else []
+    at = [n for n in names if n not in constants].index(name)
+    return [
+        row.get(name) if isinstance(row, Mapping) else row[at] if len(row) > at else None
+        for row in rows
+    ]
+
+
+def selected(kind: PartKind, select: str, result: Mapping[str, Any]) -> list[Any] | None:
+    """What a later part reads of a part's result, each value once in the result's order,
+    nulls dropped. `addresses`: a search's document hits' `source_uri`, in rank order (a
+    memory hit has none); a fetch's linked items (`graph.nodes` past hop 0) that still
+    answer (`live` or `revised`). `column:<name>`: that column's values in a query's or a
+    live call's rows; None when the result has no such column."""
+    if select != "addresses":
+        found = _column(select.removeprefix("column:"), result)
+        return None if found is None else _distinct(found)
+    if kind == "search":
+        section = result.get("knowledge")
+        hits = section.get("results") if isinstance(section, Mapping) else None
+        return _distinct([h.get("source_uri") for h in hits or () if isinstance(h, Mapping)])
+    graph = result.get("graph")
+    nodes = graph.get("nodes") if isinstance(graph, Mapping) else None
+    return _distinct(
+        [
+            n.get("address")
+            for n in nodes or ()
+            if isinstance(n, Mapping)
+            and (n.get("hop") or 0) >= 1
+            and n.get("state") in _ADDRESS_STATES
+        ]
+    )
+
+
+def result_count(kind: PartKind, result: Mapping[str, Any]) -> int:
+    """The items a part's result holds: a search's hits in every section, a fetch's found
+    documents, a query's rows, a live call's rows."""
+    if kind == "search":
+        return sum(
+            len(s["results"])
+            for s in result.values()
+            if isinstance(s, Mapping) and isinstance(s.get("results"), list)
+        )
+    if kind == "fetch":
+        items = result.get("items")
+        if isinstance(items, list):
+            return sum(1 for i in items if isinstance(i, Mapping) and i.get("found"))
+        return 1 if result.get("found") else 0
+    if kind == "query":
+        rows = result.get("rows")
+        return len(rows) if isinstance(rows, list) else 0
+    return int(result.get("row_count") or 0)
+
+
+def completeness(
+    kind: PartKind, result: Mapping[str, Any], coverage: Mapping[str, Any] | None
+) -> tuple[str, str | None]:
+    """A search, fetch or query part's status and reason from its result: `partial` for
+    a search whose coverage is not complete, with the reason of its first leg not
+    searched; a fetch whose graph was cut, at the node cap (`hits`) or the reply budget
+    (`bytes`); a query that may not cover its sources (`sources_unread`) or that more rows
+    matched than its limit (`hits`); else `ok`."""
+    if kind == "search" and coverage is not None and coverage.get("complete") is False:
+        legs = [leg for leg in coverage.get("legs") or () if isinstance(leg, Mapping)]
+        unsearched = (
+            leg
+            for leg in legs
+            if leg.get("state") != "searched"
+            and not (leg.get("state") == "skipped" and leg.get("reason") in NARROWING_REASONS)
+        )
+        return "partial", next((leg.get("reason") for leg in unsearched), None)
+    if kind == "fetch" and isinstance(graph := result.get("graph"), Mapping):
+        cut = graph.get("cut")
+        if isinstance(cut, Mapping):
+            return "partial", "hits" if cut.get("reason") == "nodes" else "bytes"
+        if graph.get("truncated"):
+            return "partial", "hits"
+    if kind == "query":
+        if result.get("complete") is False:
+            return "partial", "sources_unread"
+        if result.get("truncated"):
+            return "partial", "hits"
+    return "ok", None
+
+
+def part_reason(code: str) -> str:
+    """A part's reason from an error code, in the lower-case words of a call's reasons:
+    VALIDATION_FAILED is `invalid_request`, any other code lower-cased
+    (`internal_error`, `rate_limited`, `auth_insufficient`)."""
+    return "invalid_request" if code == "VALIDATION_FAILED" else code.lower()
+
+
+def call_status(parts: Sequence[tuple[str, str | None]]) -> Literal["ok", "partial", "unavailable"]:
+    """A composite call's status from its parts' (status, reason): `ok` when every part
+    the call asked for answered whole, `unavailable` when none of them answered, else
+    `partial`. A part skipped because the one it reads from found nothing narrows the call
+    and is not asked for."""
+    asked = [s for s, r in parts if not (s == "skipped" and r in NARROWING_REASONS)]
+    if all(s == "ok" for s in asked):
+        return "ok"
+    if not any(s in ANSWERED for s in asked):
+        return "unavailable"
+    return "partial"
+
+
+def part_receipt(
+    op: str, part_id: str, request: Mapping[str, Any], result: Mapping[str, Any]
+) -> str:
+    """What identifies a part's answer: the hash of its op, its id, its bound request and
+    its whole result."""
+    return sha256_value({"op": op, "part": part_id, "request": request, "result": result})
+
+
+def call_receipt(
+    namespace: str,
+    name: str,
+    digest_: str,
+    params: Mapping[str, Any],
+    part_receipts: Sequence[str | None],
+) -> str:
+    """What identifies a composite call's answer: the hash of the composite, the approved
+    digest that ran, the bound parameters and each part's receipt in order (null for a
+    part that answered nothing)."""
+    return sha256_value(
+        {
+            "composite": f"{namespace}/{name}",
+            "digest": digest_,
+            "params": params,
+            "parts": list(part_receipts),
+        }
+    )

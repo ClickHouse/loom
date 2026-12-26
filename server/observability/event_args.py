@@ -1236,6 +1236,50 @@ def _doc_set_columns(result: Mapping[str, Any], *, names: bool) -> dict[str, str
     return {RESULT_PREFIX + "doc_sets": json.dumps(entries, separators=(",", ":"))}
 
 
+# not a setting: the composite calls and the parts one ledger row names, and the size
+# of its parts column
+_COMPOSITE_CALLS_MAX: Final = 4
+_COMPOSITE_PARTS_MAX: Final = 32
+_COMPOSITE_PARTS_CHARS: Final = 512
+
+
+def _composite_columns(result: Mapping[str, Any], *, names: bool) -> dict[str, str]:
+    """The composite calls of a `live.query` answer: `out_composite`, `<name>@<the
+    digest's first 12 characters>` of the first four, comma-joined; `out_composite_parts`,
+    `<part>=<status>:<ms>` of each part in call order, at most 32 entries and 512
+    characters; `out_composite_part_states`, `<status>=<count>` over every part, sorted.
+    `names` False keeps the counts alone."""
+    calls = [
+        c
+        for c in result.get("calls") or ()
+        if isinstance(c, Mapping) and isinstance(c.get("composite"), Mapping)
+    ]
+    parts = [p for c in calls for p in c.get("parts") or () if isinstance(p, Mapping)]
+    out: dict[str, str] = {}
+    states: dict[str, int] = {}
+    for p in parts:
+        states[str(p.get("status"))] = states.get(str(p.get("status")), 0) + 1
+    if states:
+        out[RESULT_PREFIX + "composite_part_states"] = ",".join(
+            f"{status}={n}" for status, n in sorted(states.items())
+        )
+    if not names or not calls:
+        return out
+    out[RESULT_PREFIX + "composite"] = ",".join(
+        f"{c['composite'].get('name')}@{str(c['composite'].get('digest') or '')[:12]}"
+        for c in calls[:_COMPOSITE_CALLS_MAX]
+    )
+    shown: list[str] = []
+    for p in parts[:_COMPOSITE_PARTS_MAX]:
+        entry = f"{p.get('id')}={p.get('status')}:{p.get('elapsed_ms') or 0}"
+        if len(",".join([*shown, entry])) > _COMPOSITE_PARTS_CHARS:
+            break
+        shown.append(entry)
+    if shown:
+        out[RESULT_PREFIX + "composite_parts"] = ",".join(shown)
+    return out
+
+
 def _json_list(entries: list[Any]) -> str:
     return json.dumps([str(e) for e in entries], ensure_ascii=False, separators=(",", ":"))
 
@@ -1909,13 +1953,23 @@ def _positive(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value > 0
 
 
+def _composite_found(call: Mapping[str, Any]) -> bool:
+    """Whether a part of a composite call answered an item: a leg of its coverage counts
+    hits."""
+    coverage = call.get("coverage")
+    legs = coverage.get("legs") if isinstance(coverage, Mapping) else None
+    return any(isinstance(leg, Mapping) and _positive(leg.get("hits")) for leg in legs or ())
+
+
 # The rules both maps below share.
 _PRESENT: dict[tuple[str, str], Callable[[dict[str, Any]], bool]] = {
     # A presence verdict other than `present` is no find.
     ("code.symbol", "presence"): lambda row: row.get("verdict") == "present",
-    # A live call is a find when it answered rows; a refused or empty one is not.
+    # A live call is a find when it answered rows, a composite call when a part answered
+    # an item; a refused or empty one is not.
     ("live.query", "calls"): lambda row: (
-        row.get("status") in ("ok", "partial") and _positive(row.get("row_count"))
+        row.get("status") in ("ok", "partial")
+        and (_positive(row.get("row_count")) or _composite_found(row))
     ),
 }
 # `out_hits` reads these: the rows of an op's list that are a find only when they say so,
@@ -1970,6 +2024,23 @@ _ANSWER_COLUMNS: Mapping[str, Callable[[dict[str, Any]], dict[str, str]]] = Mapp
 )
 
 
+def _read_columns(op_name: str, result: dict[str, Any], *, names: bool) -> dict[str, str]:
+    """The columns one read op derives from its answer: a document read's deferral, fresh
+    read, range and graph; an analysis's document sets; a live query's composite calls."""
+    if op_name == "knowledge.get":
+        return {
+            **_deferred_column(result),
+            **_fresh_column(result),
+            **_fetch_range_columns(result),
+            **_graph_columns(result.get("graph")),
+        }
+    if op_name == "insights.query":
+        return _doc_set_columns(result, names=names)
+    if op_name == "live.query":
+        return _composite_columns(result, names=names)
+    return {}
+
+
 def project_result(
     result: Any,
     *,
@@ -2018,13 +2089,7 @@ def project_result(
             out.update(_folded_column(op_name, result))
         if op_name == "skill.get" and names:
             out.update(_fetched_hash_column(result))
-        if op_name == "knowledge.get":
-            out.update(_deferred_column(result))
-            out.update(_fresh_column(result))
-            out.update(_fetch_range_columns(result))
-            out.update(_graph_columns(result.get("graph")))
-        if op_name == "insights.query":
-            out.update(_doc_set_columns(result, names=names))
+        out.update(_read_columns(op_name, result, names=names))
         # A conditional poll returns the same id and version as a read of that revision.
         if op_name == "memory.get" and isinstance(unchanged := result.get("unchanged"), bool):
             out[RESULT_PREFIX + "unchanged"] = "true" if unchanged else "false"
