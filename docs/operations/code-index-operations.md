@@ -962,15 +962,22 @@ through other files, indexes it again, or until a first run does.
 A first run indexes the whole tree, with a whole-tree pass's memory and time. Where that may
 not fit `LOOM_CODE_SCIP_PY_HEAP_MB`, raise the heap first, and inside the sandbox
 `LOOM_CODE_SANDBOX_MEMORY_MB` with it: a run that does not fit fails on every pass and
-leaves the watermark unset, so no delta runs again. Then delete the entry's watermark, and
-the next pass starts the first run:
+leaves the watermark unset, so no delta runs again. Then delete the entry's watermark
+between passes, after one ends and before the next starts, and the next pass starts the
+first run:
 
 ```sql
 DELETE FROM loom.code_index_state
 WHERE org = '<org>' AND namespace = '<namespace>' AND state_key = 'scip_commit_py'
 ```
 
-Until that run applies, Python files are read against `scip_commit`, the C++ tier's
+A pass reads the entry's watermark before it indexes the entry and writes it after, so a
+pass running at the DELETE writes it back. The worker's log tells which ran: the first run
+logs `code_scip_py_delta: <namespace> full..<commit> applied`. After the DELETE, a line for
+the entry with a base commit in place of `full`, or with `no Python changes in window`, is a
+pass that wrote the watermark back: delete it again.
+
+Until the first run applies, Python files are read against `scip_commit`, the C++ tier's
 watermark. On an entry with no C++ tier every Python file reads stale. On an entry with a
 C++ tier, a Python file changed since the Python tier last ran reads as current once the C++
 tier has run after the change, though its compiler rows are still the old ones.
