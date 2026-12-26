@@ -232,7 +232,7 @@ to stop admitting unmetered calls while it is fixed.
 
 ## LoomAfterWriteStepBehind
 
-A process has a task of the alert's `step` that a request queued after its answer
+A process has a task of the alert's `step` that a request queued to run after its answer
 (`after_write.schedule`) more than five minutes ago and that has not ended, for 10 minutes
 (`loom.after_write.oldest_step_seconds`). The request was answered; what the step writes is
 late. For a write, that is its search document, its near-duplicate verdict or its entity
@@ -242,10 +242,10 @@ detached task, which drains a queue such as the read batch's, is not counted. Th
 in the process beside its requests and wait on what their statements and model calls wait
 on: the process's ClickHouse pool, the service's inserts, a provider.
 
-First step: a `memory.ask.*` step waits on a model call, each attempt bounded by
-`llm_request_timeout_s`, so look at the model provider first. For another step, the
-statements it still runs, and those it ran in `system.query_log`: each carries its request's
-`log_comment` with the step's name after it.
+First step: `memory.ask.deferred_consistency` waits on the consistency judge's model call,
+each attempt bounded by `llm_request_timeout_s`: look at the model provider. For any other
+step, the statements it still runs, and those it ran in `system.query_log`: each carries its
+request's `log_comment` with the step's name after it.
 
 ```sql
 SELECT elapsed, Settings['log_comment'] AS tag, query

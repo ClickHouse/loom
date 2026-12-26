@@ -93,8 +93,8 @@ def test_a_step_of_a_closed_loop_is_dropped_when_the_next_is_scheduled(monkeypat
 
 @pytest.mark.asyncio
 async def test_a_steps_statements_carry_its_name_after_its_requests_tag() -> None:
-    """The runbook finds a stalled step's statements by the name at the end of their
-    `log_comment`; a detached task starts with none."""
+    """The runbook finds a stalled step's statements by its name after their request's tag
+    in `log_comment`; a detached task starts with none."""
     tags: dict[str, str] = {}
 
     async def tagged(task: str) -> None:
