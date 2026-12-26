@@ -7,8 +7,8 @@ import {
   type OntologyStarter,
   type PlanAction,
   type PlanRequest,
-  type PlanRow,
   planOntology,
+  starterOf,
 } from "../../api/structure";
 import { Alert, ChoiceGroup, type ChoiceOption, Unavailable } from "../../components/ui";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
@@ -18,9 +18,18 @@ import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt } from "../../lib/format";
 import { useMounted } from "../../lib/hooks";
-import { applyRetried, fileBusySeconds, leaseBusy } from "../../lib/ontologyRefusals";
+import { applyRetried, fileBusySeconds, leaseBusy, refusedRows } from "../../lib/ontologyRefusals";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { ReviewTable, addsType, type Choices, planSummary, reviewable, ticked, typesAfter } from "./ReviewTable";
+import {
+  ReviewTable,
+  addsType,
+  type Choices,
+  planSummary,
+  reviewable,
+  ticked,
+  typesAfter,
+  withRefusedRows,
+} from "./ReviewTable";
 
 type Status = NonNullable<PlanRequest["status"]>;
 const STATUSES: ChoiceOption<Status>[] = [
@@ -29,7 +38,6 @@ const STATUSES: ChoiceOption<Status>[] = [
 ];
 // A starter plans create-only: no conflict to choose for.
 const NO_CHOICES: Choices = new Map();
-const SOURCE_PREFIX = "starter:";
 
 const label = (s: OntologyStarter) => `${s.name}@${s.version}`;
 
@@ -38,8 +46,9 @@ const label = (s: OntologyStarter) => `${s.name}@${s.version}`;
 function appliedVersions(entries: readonly OntologyEntry[]): Map<string, number> {
   const applied = new Map<string, number>();
   for (const e of entries) {
-    if (!e.source?.startsWith(SOURCE_PREFIX)) continue;
-    const [name, version] = e.source.slice(SOURCE_PREFIX.length).split("@");
+    const starter = starterOf(e.source);
+    if (starter === null) continue;
+    const [name, version] = starter.split("@");
     applied.set(name, Math.max(applied.get(name) ?? 0, Number(version) || 0));
   }
   return applied;
@@ -73,11 +82,12 @@ function addedWords(written: number, starter: string, status: Status, namespace:
  * one picked and planned against the namespace (`namespace.plan_ontology` with `starter`),
  * and the review table with a checkbox per term to add. A refused term starts unticked and
  * locked, so it never holds Add back; Add applies the ticked terms (`only`) with the plan's
- * `expect`; one refused because a term changed since the preview plans again. "Add as"
- * Accepted or Pending plans again, since a pending term changes nothing until it is
- * accepted. Above the picker, a starter whose newer version adds terms the
- * namespace does not hold says so, from the listed terms' sources, with no call. A viewer
- * previews: Add is unavailable with the apply op's role reason.
+ * `expect`, and a term the apply refuses comes back in the table as refused, unticked and
+ * locked, for the next Add to leave out. "Add as" Accepted or Pending plans again, since a
+ * pending term changes nothing until it is accepted, and leaves the focus on its radio;
+ * only the answer to the latest plan is shown. Above the picker, a starter whose newer
+ * version adds terms the namespace does not hold says so, from the listed terms' sources,
+ * with no call. A viewer previews: Add is unavailable with the apply op's role reason.
  */
 export function StarterDialog({
   scope,
@@ -108,6 +118,9 @@ export function StarterDialog({
   const [busy, setBusy] = useState(false);
   const summary = useRef<HTMLParagraphElement>(null);
   const primary = useRef<HTMLButtonElement>(null);
+  // The number of the latest plan asked for: an answer to an earlier one is dropped, so the
+  // table and Add always follow the starter and the Add as picked last.
+  const latestPlan = useRef(0);
   const mounted = useMounted();
 
   const load = async () => {
@@ -125,13 +138,16 @@ export function StarterDialog({
     void load();
   }, []);
 
-  const replan = async (starter: OntologyStarter, as: Status) => {
+  // `focus`: the summary takes the focus once the plan is shown, after a pick or a Retry,
+  // whose button the plan removes; Add as keeps it on its radio.
+  const replan = async (starter: OntologyStarter, as: Status, focus: boolean) => {
+    const asked = ++latestPlan.current;
     setPlanError(null);
     setApplyError(null);
     setStatus(docsText("ui.structure.starter.checking", { starter: label(starter) }));
     try {
       const answer = await planOntology(scope, { starter: label(starter), status: as });
-      if (!mounted.current) return;
+      if (!mounted.current || asked !== latestPlan.current) return;
       // Terms unticked stay unticked while the plan lists them; a refused one is never ticked.
       setOff((o) => new Set([...o].filter((key) => answer.rows.some((r) => termKey(r) === key))));
       setPlan(answer);
@@ -140,9 +156,9 @@ export function StarterDialog({
           ? planSummary(answer)
           : docsText("ui.structure.starter.nothing", { namespace, starter: label(starter) }),
       );
-      requestAnimationFrame(() => summary.current?.focus());
+      if (focus) requestAnimationFrame(() => summary.current?.focus());
     } catch (err) {
-      if (!mounted.current) return;
+      if (!mounted.current || asked !== latestPlan.current) return;
       setStatus("");
       setPlanError(err);
     }
@@ -153,6 +169,7 @@ export function StarterDialog({
     const only = ticked(plan, off)
       .rows.filter((r) => r.action === "add")
       .map(({ kind, name }) => ({ kind, name }));
+    const planned = latestPlan.current;
     setBusy(true);
     setApplyError(null);
     try {
@@ -163,8 +180,21 @@ export function StarterDialog({
     } catch (err) {
       if (!mounted.current) return;
       setBusy(false);
-      // A term changed since the preview: the table shows the namespace as it is now.
-      if (err instanceof ApiError && err.detail.reason === "plan_refused") await replan(picked, addAs);
+      const rows = refusedRows(err);
+      if (rows?.length) {
+        // A plan asked for since replaces the one this apply sent.
+        if (planned !== latestPlan.current) return;
+        // A term refused now, such as one whose alias another term took since the preview,
+        // takes its row's place. Create-only keeps a term Loom added since (`kept`), so no
+        // row comes back changed since the preview. The summary says the new counts, as
+        // Add may be gone with nothing left to add.
+        const now = withRefusedRows(plan, rows);
+        setPlan(now);
+        setStatus(planSummary(now));
+        setFilter(null);
+        requestAnimationFrame(() => summary.current?.focus());
+        return;
+      }
       setApplyError(err);
       primary.current?.focus();
     }
@@ -182,10 +212,6 @@ export function StarterDialog({
   const writing = plan ? ticked(plan, off) : null;
   const sending = writing ? writing.rows.filter((r) => r.action === "add").length : 0;
   const after = writing ? typesAfter(writing, NO_CHOICES) : null;
-  const showRows = (rows: PlanRow[]) => {
-    setFilter("refused");
-    requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-row="${termKey(rows[0])}"] td`)?.focus());
-  };
   const failure = (err: unknown, read: boolean) => {
     const s = fileBusySeconds(err);
     if (s !== null) return docsText("ui.structure.review.changes_busy", { namespace, s: fmtInt(s) });
@@ -234,7 +260,7 @@ export function StarterDialog({
                 setPlan(null);
                 setOff(new Set());
                 setFilter(null);
-                if (next) void replan(next, addAs);
+                if (next) void replan(next, addAs, true);
               }}
               options={options}
             />
@@ -244,7 +270,7 @@ export function StarterDialog({
                 value={addAs}
                 onChange={(as) => {
                   setAddAs(as);
-                  void replan(picked, as);
+                  void replan(picked, as, false);
                 }}
                 options={STATUSES}
               />
@@ -266,7 +292,7 @@ export function StarterDialog({
                 text={failure(planError, true)}
               />
               {picked && (
-                <Button type="secondary" htmlType="button" onClick={() => void replan(picked, addAs)}>
+                <Button type="secondary" htmlType="button" onClick={() => void replan(picked, addAs, true)}>
                   {docsText("ui.structure.review.retry")}
                 </Button>
               )}
@@ -308,11 +334,7 @@ export function StarterDialog({
       </div>
       <ModalFooter>
         {plan && plan.rows.some((r) => r.action === "refused") && (
-          <Button
-            type="secondary"
-            htmlType="button"
-            onClick={() => showRows(plan.rows.filter((r) => r.action === "refused"))}
-          >
+          <Button type="secondary" htmlType="button" onClick={() => setFilter("refused")}>
             {docsCount("ui.structure.review.refused_open", plan.rows.filter((r) => r.action === "refused").length)}
           </Button>
         )}

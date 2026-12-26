@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `namespace.apply_ontology`
 
-Apply a loom-ontology/1 file as planned now, or as a plan's optional `expect` previewed.
+Apply a loom-ontology/1 file or a starter vocabulary as planned now, or as a plan previewed.
 
 `POST /v1/namespace.apply_ontology` · MCP `loom_namespace_apply_ontology` · role `admin` · idempotent · audited · not listed under the MCP `all` toolset · experimental
 
@@ -618,7 +618,7 @@ List the namespace's vocabulary: its own terms and the seed relations, each at t
 
 ## `namespace.list_ontology_starters`
 
-List the starter vocabularies that plan_ontology and apply_ontology take as starter, with their terms.
+List the starter vocabularies plan_ontology and apply_ontology take, with their terms.
 
 `POST /v1/namespace.list_ontology_starters` · MCP `loom_namespace_list_ontology_starters` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
@@ -682,7 +682,7 @@ Verbs stored in this namespace's facts that its vocabulary does not hold, with t
 
 ## `namespace.plan_ontology`
 
-Preview what applying a loom-ontology/1 file changes in this namespace; writes nothing.
+Preview what a loom-ontology/1 file or a starter vocabulary would change; writes nothing.
 
 `POST /v1/namespace.plan_ontology` · MCP `loom_namespace_plan_ontology` · role `viewer` · read · not listed under the MCP `all` toolset · experimental
 
