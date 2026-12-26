@@ -368,15 +368,15 @@ export async function queueStatus(post, report, queueIds, headers) {
 // The user_id the server reads for a body that sends none.
 const NO_USER = "-";
 
-/** The memory.list of the rows a save inserted, the only rows its tag is on, in
- *  the window's own identity and, at once, in each other one the write's
- *  `answer` says it kept rows in (keptHomes'): keptOf's {n, proposed, titles,
- *  keys}, with the rows the write kept in the person's own memories alone
- *  (asideKeys') it did and did not return, or null when a call failed. The
- *  window's list never reads "*": extracted rows carry the capture's session
- *  id, and a user_id the window did not send reads as the same default on both.
- *  A kept row is stored under its person's user_id, which only its own list
- *  reads. Held rows are included, or the review line would never show. */
+/** Lists the rows a save inserted, the only rows its `save:<id>` tag is on,
+ *  under the window's identity and, in parallel, under each other namespace and
+ *  user_id the write's `answer` names in `withheld.kept_in` (keptHomes).
+ *  Returns keptOf's fields with the answer's kept keys (asideKeys) counted, or
+ *  null when any list fails. The window's list never reads "*": extracted rows
+ *  carry the capture's session id, and a user_id the window did not send reads
+ *  as the same default on both. The server stores a kept row under its
+ *  person's user_id, and only a list sent with that user_id returns it. Held
+ *  rows are included, or the review line would never show. */
 export async function listSaved(post, report, headers, answer = null) {
   const body = {
     org: report.org,

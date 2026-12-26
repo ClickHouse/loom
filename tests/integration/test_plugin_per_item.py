@@ -17,17 +17,20 @@ the next prompt says that Loom keeps nothing from the session. The sessions that
 from it (a subagent, the session resumed, a `claude -p` started from its shell and a fork)
 send only the run's mark too, the child and the fork say that line, and the fork's run
 begins naming the session's run as `parent_run`. The same sessions after a search of a
-namespace with no mirrored source go on sending.
+namespace with no mirrored source go on sending. With a collection's `recall_per_item` and
+`bulk_per_item` at `off`, the packs of a session at `true` leave out a row another reader
+labelled with that collection's copy and name the recall limit in their answers.
 
 A `loom: save` of another session (`tests/e2e/save-session.mjs`) is a write drawn from the
 same reads. Its case holds the server to keeping every memory the save extracts in the
 person's own scope, naming `withheld.kept_in` on each written row, and the save's report to
 listing them where the answer says they are kept and counting them by key: those its lists
-returned and those they left out, at `own` and at `false`. A `loom: save "<sentence>"` says
-so after its key, and the save report names the rows of a bulk write the server kept, and
-where, from the write's answer. The plugin reads the MCP endpoint's `include_per_item` as
-the server reads it, and its SessionStart primer speaks only when that differs from the
-setting (`tests/e2e/per-item-readings.mjs` gives the plugin's readings).
+returned and those they left out, at `own` and at `false`; its lists leave the session
+unflagged. A `loom: save "<sentence>"` says so after its key, and the save report names the
+rows of a bulk write the server kept, and where, from the write's answer. The plugin reads
+the MCP endpoint's `include_per_item` as the server reads it, and its SessionStart primer
+speaks only when that differs from the setting (`tests/e2e/per-item-readings.mjs` gives the
+plugin's readings).
 
 No hook's own read asks for documents (their packs name no `include_knowledge`), so this
 server serves no automatic read a mirrored copy: the flag that a hook's own read sets is
@@ -55,6 +58,7 @@ import pytest
 
 from tests.integration import _in_process, _mirrored_copy
 from tests.integration._audience_world import person_accounts
+from tests.integration._eventually import acl_change_adopted
 from tests.integration._resources import (
     auth_on_sync,
     ch_client_from_env,
@@ -72,6 +76,8 @@ SAVE_DRIVER = E2E / "save-session.mjs"
 READINGS = E2E / "per-item-readings.mjs"
 # The hooks' namespace, and the one that holds the copy, which only the agent's search reads.
 NOTES, ARCHIVE = "notes", "archive"
+# The collection whose own per-item limits the clamp case sets, on a copy of its own.
+HANDBOOK = "col-handbook"
 MCP_PATH = "/mcp?toolset=coding&schema_profile=plugin"
 # What each `automatic_per_item` value sends as `include_per_item`.
 SENT: dict[str, Any] = {"own": "own", "false": False, "true": True}
@@ -153,11 +159,12 @@ def _write(world: dict[str, Any], op: str, body: dict[str, Any], token: str = ""
 @pytest.fixture(scope="module")
 def world(control_plane_url: str) -> dict[str, Any]:
     """An org whose person and second reader hold `notes` and `archive`, a mirrored copy in
-    `archive` whose list names both, the person's sign-in token, the MCP results of the
-    person's `loom_search` of each namespace for the copy's text, the memory the person
-    wrote into `notes` after them (`kept`, its key and answer) and the one the second reader
-    wrote there asking `labelled` after its own search of the copy (`labelled`), whose
-    words the session's first prompt (`prompt`) repeats."""
+    `archive` whose list names both, the sign-in tokens of the person and of the second
+    reader (`other_token`), which claim `HANDBOOK` too, the MCP results of the person's
+    `loom_search` of each namespace for the copy's text, the memory the person wrote into
+    `notes` after them (`kept`, its key and answer) and the one the second reader wrote
+    there asking `labelled` after its own search of the copy (`labelled`), whose `word` the
+    session's first prompt (`prompt`) repeats."""
     from server.auth.jwt import mint_token
     from server.core.ch import get_client
     from server.knowledge.domain.access_list import AccessList
@@ -186,7 +193,7 @@ def world(control_plane_url: str) -> dict[str, Any]:
         mint_token(
             subject,
             org,
-            [NOTES, ARCHIVE],
+            [NOTES, ARCHIVE, HANDBOOK],
             ["writer"],
             ttl_seconds=3600,  # outlasts every session of the module
             is_service_account=False,
@@ -198,6 +205,7 @@ def world(control_plane_url: str) -> dict[str, Any]:
         searches = {ns: _search(c, token, text, ns) for ns in (ARCHIVE, NOTES)}
         assert _search(c, other_token, text, ARCHIVE)["structuredContent"]["mirrored"] is True
     world = {"url": control_plane_url, "org": org, "person": person, "token": token}
+    world |= {"other": other, "other_token": other_token}
     # A word no other row holds, which the session's first prompt repeats.
     word = f"vaultdoor{tag}"
     kept = {"memory_key": f"vault-door-{tag}", "value": f"The {word} stays shut on weekends."}
@@ -212,6 +220,7 @@ def world(control_plane_url: str) -> dict[str, Any]:
             "key": labelled["memory_key"],
             "answer": _write(world, "memory.set", asked, other_token),
         },
+        "word": word,
         "prompt": f"is the {word} shut on weekends",
     }
 
@@ -290,6 +299,36 @@ def _said(printed: list[dict[str, str]]) -> int:
     return sum(PROTECTED_LINE in hook["stdout"] for hook in printed)
 
 
+def _packs(session: dict[str, Any], peritem: str) -> list[dict[str, Any]]:
+    """The `context.pack` requests of the session primer and the prompt recall, once every
+    content read the hooks made before the agent's search names `include_per_item` as
+    `peritem` says (a rendered block none), carries `X-Loom-Read: automatic` and was taken
+    by the server."""
+    from server.core.per_item_scope import CensusClass
+    from server.operations.content import CENSUS
+
+    before = session["requests"][: session["read_at"]]
+    reads = [r for r in before if _op(r) in CENSUS]
+    for r in reads:
+        sent = json.loads(r["body"] or "{}")
+        named = sent.get("include_per_item", "absent")
+        rendered = CENSUS[_op(r)] is CensusClass.RENDERED
+        assert named == ("absent" if rendered else SENT[peritem]), f"{_op(r)}: {named}"
+        assert r["read"] == "automatic", _op(r)
+        status = r.get("status", 0)
+        assert status < 500 and status != 422, f"{_op(r)}: {status} {r.get('answer')}"
+    # By the mode each asks.
+    packs = {json.loads(r["body"]).get("mode"): r for r in reads if _op(r) == "context.pack"}
+    assert {"startup", "task"} <= set(packs), [_op(r) for r in before]
+    assert all(packs[mode].get("status") == 200 for mode in ("startup", "task")), packs
+    return list(packs.values())
+
+
+def _served(packs: list[dict[str, Any]], key: str) -> bool:
+    """Whether one of `packs` serves the memory under `key`."""
+    return any(key in (pack.get("answer") or "") for pack in packs)
+
+
 def _kept_for(world: dict[str, Any], row: dict[str, Any]) -> bool:
     """Whether a written row's answer says it is kept in the person's own scope."""
     withheld = row.get("withheld") or {}
@@ -314,35 +353,77 @@ def test_a_sessions_own_reads_follow_the_setting_and_a_mirrored_search_leaves_on
     row at `own` or `false` or neither serves it at `true`, when a request after the
     search's PostToolUse is anything but the run's mark, or when the next prompt does not
     say that Loom keeps nothing from the session."""
-    from server.core.per_item_scope import CensusClass
-    from server.operations.content import CENSUS
-
     search = world["searches"][ARCHIVE]
     assert search["structuredContent"]["mirrored"] is True, search
     session = _session(world, plugin, ARCHIVE, tmp_path, peritem)
-    requests, read_at = session["requests"], session["read_at"]
-    reads = [r for r in requests[:read_at] if _op(r) in CENSUS]
-    for r in reads:
-        sent = json.loads(r["body"] or "{}")
-        named = sent.get("include_per_item", "absent")
-        rendered = CENSUS[_op(r)] is CensusClass.RENDERED
-        assert named == ("absent" if rendered else SENT[peritem]), f"{_op(r)}: {named}"
-        assert r["read"] == "automatic", _op(r)
-        status = r.get("status", 0)
-        assert status < 500 and status != 422, f"{_op(r)}: {status} {r.get('answer')}"
-    # The session primer's pack and the prompt recall's, by the mode each asks.
-    packs = {json.loads(r["body"]).get("mode"): r for r in reads if _op(r) == "context.pack"}
-    assert {"startup", "task"} <= set(packs), [_op(r) for r in requests[:read_at]]
-    assert all(packs[mode].get("status") == 200 for mode in ("startup", "task")), packs
-    served = {
-        row: any(world[row]["key"] in (pack.get("answer") or "") for pack in packs.values())
-        for row in ("kept", "labelled")
-    }
+    packs = _packs(session, peritem)
+    served = {row: _served(packs, world[row]["key"]) for row in ("kept", "labelled")}
     assert served == {"kept": peritem != "false", "labelled": peritem == "true"}, packs
+    requests, read_at = session["requests"], session["read_at"]
     for r in requests[read_at:]:
         assert not _op(r) or _is_mark(r), f"{_op(r)} sent after the read: {r['body'][:300]}"
     first, second = session["prompts"]
     assert (_said(first), bool(_said(second))) == (0, True), second
+
+
+def test_at_true_a_collection_limit_leaves_its_labelled_row_out_of_the_sessions_packs(
+    world: dict[str, Any], tmp_path: Path
+) -> None:
+    """Fails when, with `HANDBOOK`'s `recall_per_item` and `bulk_per_item` at `off`, a
+    content read the hooks make on their own at `true` names another `include_per_item` or
+    no `X-Loom-Read` mark, when the session primer's or the prompt recall's pack serves the
+    row the second reader labelled with `HANDBOOK`'s copy, which the person's pack served
+    before the limit, when neither serves the person's kept row, or when a pack's answer
+    does not name the recall limit as what left content out."""
+    from server.auth.jwt import mint_token
+    from server.knowledge.domain.access_list import AccessList
+
+    org, tag = world["org"], uuid.uuid4().hex[:8]
+    curator = mint_token(
+        "curator@example.com",
+        org,
+        [HANDBOOK],
+        ["admin"],
+        ttl_seconds=600,
+        is_service_account=False,
+        session_id=str(uuid.uuid4()),
+    )
+    on_handbook = {"org": org, "namespace": HANDBOOK}
+    _call(world, "collection.create", on_handbook, curator)
+    # A collection admits a reader by its grant, beside the token's claim.
+    for subject in (world["person"], world["other"]):
+        grant = {**on_handbook, "subject": subject, "role": "viewer"}
+        _call(world, "grants.create", grant, curator)
+    acl_change_adopted()
+    text = f"the handbook page {uuid.uuid4().hex} names the alarm code of the vault"
+    copy = AccessList(owner=world["person"], emails=(f"{world['other']}@example.com",))
+    _in_process.run(lambda: _mirrored_copy.install(org, HANDBOOK, text, copy, embed=text))
+    with httpx.Client(base_url=world["url"], timeout=60, trust_env=False) as c:
+        searched = _search(c, world["other_token"], text, HANDBOOK)
+    assert searched["structuredContent"]["mirrored"] is True, searched
+    key = f"vault-alarm-{tag}"
+    asked = {
+        "memory_key": key,
+        "value": f"The {world['word']} alarm code is in the handbook.",
+        "per_item_outcome": "labelled",
+        "wait_for_verdict": True,
+    }
+    labelled = _write(world, "memory.set", asked, world["other_token"])
+    assert labelled.get("withheld") is None, labelled
+    acl_change_adopted()  # the row's label set, new to every other server process
+    # Before the limit, the person's own pack that asks for per-item content serves it.
+    pack = {"org": org, "namespace": NOTES, "agent": "claude-code", "query": world["prompt"]}
+    before = _call(world, "context.pack", {**pack, "include_per_item": True})
+    assert key in json.dumps(before), before
+    limits = {"recall_per_item": "off", "bulk_per_item": "off"}
+    stored = _call(world, "collection.settings_set", {**on_handbook, **limits}, curator)
+    assert {name: stored[name] for name in limits} == limits, stored
+    packs = _packs(_session(world, "claude-code", ARCHIVE, tmp_path, "true"), "true")
+    assert (_served(packs, world["kept"]["key"]), _served(packs, key)) == (True, False), packs
+    for answered in packs:
+        entries = json.loads(answered["answer"]).get("applied") or []
+        [entry] = [e for e in entries if e["field"] == "include_per_item"]
+        assert (entry["setting"], entry["reason"]) == ("recall_per_item", "clamped"), entry
 
 
 def test_a_search_of_no_mirrored_source_leaves_the_session_sending(
@@ -458,8 +539,9 @@ def test_a_saves_report_counts_by_key_what_its_write_kept_in_the_persons_own_sco
     the setting says; when they leave one of those memories out at `own` or return one at
     `false`, where the same list at `own` returns them all; when the done event does not
     count the rows those lists kept and, by key, the written rows they returned (`aside`)
-    and those they left out (`unlisted`); or when the next prompt says a memory went to the
-    person's own scope with none counted, or says nothing of one counted."""
+    and those they left out (`unlisted`); when the next prompt says a memory went to the
+    person's own scope with none counted, or says nothing of one counted; or when it says
+    that Loom keeps nothing from the session, which the lists' answers flagged."""
     session = _save(world, "save", peritem, tmp_path)
     [post] = _posts(session, "/v1/memory.set_from_messages")
     written = (post.get("answer") or {}).get("written") or []
@@ -489,6 +571,7 @@ def test_a_saves_report_counts_by_key_what_its_write_kept_in_the_persons_own_sco
     if n:
         assert f"Loom kept {n} {'memory' if n == 1 else 'memories'} from your save: " in line, line
     assert bool(KEPT_ASIDE.search(line)) is bool(shown or unlisted), line
+    assert PROTECTED_LINE not in json.dumps(session["outputs"]["next"]), line
 
 
 def test_a_verbatim_save_kept_in_the_persons_own_scope_says_so_after_its_key(

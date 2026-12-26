@@ -4248,9 +4248,9 @@ ran <program>, on the first run in <F>.` Its pairs are joined by `; `. A
   right after an inline reply, once memory.extraction_status_mine (asked every
   15 seconds) says a deferred batch is done, or every 30 seconds after a post
   whose outcome is unknown until one finds rows, for at most 10 minutes from
-  the post's answer, each request bounded at 15 seconds. Beside the list after
-  an inline reply goes one under each other namespace and user id the reply
-  says it kept rows in (`withheld.kept_in`). It writes the counts
+  the post's answer, each request bounded at 15 seconds. After an inline reply
+  it also sends that list, in parallel, under each other namespace and user id
+  the reply names in `withheld.kept_in`. It writes the counts
   kept and held, the first three titles and the first 20 keys, or why the save
   failed, or that its outcome could not be learned: at the deadline, at
   once for a batch that failed or that the server does not know for the

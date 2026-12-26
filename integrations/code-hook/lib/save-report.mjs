@@ -146,14 +146,13 @@ function keptRows(body) {
   return rows.length ? rows : [body].filter(keptIn);
 }
 
-/** The keys of the rows a write's answer `body` says were kept in the person's own
- *  memories alone: keptRows'. */
+/** The keys of the rows keptRows finds in a write's answer `body`. */
 export function asideKeys(body) {
   return keptRows(body).map(keyOf);
 }
 
-/** Where a write's answer `body` says it kept rows (keptRows'), each
- *  {namespace, user_id} once. */
+/** Each {namespace, user_id} the `withheld.kept_in` of keptRows names in a write's
+ *  answer `body`, once. */
 export function keptHomes(body) {
   const homes = new Map();
   for (const { namespace, user_id } of keptRows(body).map(keptIn)) {
@@ -166,10 +165,11 @@ export function keptHomes(body) {
 
 /** A done event's fields for the memory.list `entries` of a save's rows:
  *  the rows kept and those held for review (`status: "proposed"`), and the
- *  first kept rows' titles and keys. Of the rows the write kept in the person's
- *  own memories alone (`aside`, asideKeys'), `aside` counts the kept rows listed
- *  and `unlisted` those the list did not return at all, which a list that reads
- *  no per-item rows leaves out; one held for review counts as held alone. */
+ *  first kept rows' titles and keys. The `aside` argument holds the keys of the
+ *  rows the write kept in the person's own memories alone (asideKeys). The
+ *  event's `aside` counts those the list returned as kept, and `unlisted` those
+ *  it did not return at all, which a list that reads no per-item rows leaves
+ *  out; one held for review counts as held alone. */
 export function keptOf(entries, aside = []) {
   const kept = entries.filter((e) => e?.status !== "proposed");
   const keptKeys = new Set(kept.map(keyOf));
