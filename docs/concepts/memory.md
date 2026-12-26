@@ -510,9 +510,9 @@ A searchable `memory.set` runs these checks in order:
 6. **Insert** into `loom.memory` and `loom.memory_embeddings`, supersession, entity
    projection and one hash-only row in `loom.audit_log`.
 
-Under ClickHouse alone, a new key's write that does not wait answers `pending` once its
-row is stored, and is judged after the answer: a text close to a pinned peer is then
-stored and flagged `conflicted`, not refused. A write that sends
+A new key's write that does not wait answers `pending` once its row is stored, under the
+Postgres authority once it is committed, and is judged after the answer: a text close to a
+pinned peer is then stored and flagged `conflicted`, not refused. A write that sends
 `wait_for_verdict: true`, or comes over MCP, runs step 5 before step 6
 ([a verdict reached after the answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 

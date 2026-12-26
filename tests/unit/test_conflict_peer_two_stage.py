@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -526,10 +527,14 @@ def _head(key: str, **more: Any) -> dict[str, Any]:
 
 
 def _from_heads(
-    monkeypatch: pytest.MonkeyPatch, ch: _TwoStageCH, heads: dict[str, dict[str, Any]]
+    monkeypatch: pytest.MonkeyPatch,
+    ch: _TwoStageCH,
+    heads: dict[str, dict[str, Any]],
+    **inserted: int,
 ) -> tuple[list[dict[str, Any]], list[tuple[str, ...]]]:
     """`nearest_peer_rows` with stage B from `heads` (a deleted head is absent, as
-    `heads_by_keys` leaves it out), and the keys it asked for."""
+    `heads_by_keys` leaves it out), and the keys it asked for. `inserted`: the check is made
+    once its own row is in (`before_s`, `before_version`)."""
     from server.memory.store import pg_memory
 
     asked: list[tuple[str, ...]] = []
@@ -540,7 +545,7 @@ def _from_heads(
 
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
     out = asyncio.run(
-        cf.nearest_peer_rows(ch, dict(_BASE), write_scope=EVERYWHERE_KEY, from_heads=True)
+        cf.nearest_peer_rows(ch, {**_BASE, **inserted}, write_scope=EVERYWHERE_KEY, from_heads=True)
     )
     return out, asked
 
@@ -571,6 +576,41 @@ def test_stage_b_from_the_heads_keeps_what_the_row_statement_keeps(
     assert out[0]["memory_id"] == "id-keep" and out[0]["value"] == "v keep"
     assert [k[5] for k in asked] == near, "every candidate inside the reach, none past it"
     assert len(ch.calls) == 1 and "{ids:" not in ch.calls[0][0], "no row read in ClickHouse"
+
+
+def test_stage_b_from_the_heads_after_its_own_insert_keeps_pinned_rows_and_rows_before_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when the heads are not held to the rule the statement applies
+    (`written_before`): in the check's own second only a lower version was stored before it,
+    an earlier second was whatever its version, and a later head is a peer only when
+    pinned."""
+    before_s, before_version = 1_800_000_000, 42
+    rows = {
+        "same_second_lower": (0, 41, 0),
+        "same_second_higher": (0, 43, 0),
+        "earlier_second_higher": (-1, 99, 0),
+        "later_second": (1, 1, 0),
+        "later_second_pinned": (1, 1, 1),
+    }
+    ch = _TwoStageCH([(k, 0.01) for k in rows], set())
+    heads = {
+        k: _head(k, created_at=_utc(before_s + ds), version=version, pinned=pinned)
+        for k, (ds, version, pinned) in rows.items()
+    }
+    out, _ = _from_heads(monkeypatch, ch, heads, before_s=before_s, before_version=before_version)
+    assert sorted(r["memory_key"] for r in out) == [
+        "earlier_second_higher",
+        "later_second_pinned",
+        "same_second_lower",
+    ]
+    everyone, _ = _from_heads(monkeypatch, ch, heads)
+    assert len(everyone) == len(rows), "a check before its insert weighs every head"
+
+
+def _utc(seconds: int) -> datetime:
+    """A naive UTC time, as a head stores it, at the whole `seconds`."""
+    return datetime.fromtimestamp(seconds, UTC).replace(tzinfo=None)
 
 
 def test_dropped_heads_leave_fewer_peers(monkeypatch: pytest.MonkeyPatch) -> None:

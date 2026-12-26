@@ -19,8 +19,9 @@ than the check reaches, measured on this process's copy of the vectors it commit
 near the reach is never ruled out on the local copy. Outside the transaction, a row another
 process committed is measured on the vectors its commit staged in Postgres while ClickHouse
 lacks its search document, and on ClickHouse's copy of its text once it is published
-(`_measure`, `embeddings.published_vectors`). A policy generation that moved (a blacklist or
-access change) always sends the write back to its check.
+(`_measure`, `embeddings.published_vectors`); a row whose vectors follow its answer, with
+none staged and no document yet, is out of reach. A policy generation that moved (a
+blacklist or access change) always sends the write back to its check.
 """
 
 from __future__ import annotations
@@ -133,11 +134,12 @@ async def wait_searchable(
     owed: int = pg_memory.SEARCHED,
     seqs: Sequence[int] | None = None,
 ) -> None:
-    """Return once every revision at or below `through` (of `seqs` alone when given) has
-    the `owed` targets (by default both search tables) in ClickHouse; ProjectionBehindError
+    """Return once every revision at or below `through` (of `seqs` alone when given) has the
+    `owed` targets (by default both search tables) in ClickHouse; ProjectionBehindError
     after LOOM_PG_PROJECTION_WAIT_MS, or at `deadline` (monotonic) when the caller shares
     one budget over several. A writer's lease is LOOM_PG_PUBLISH_LEASE_SECONDS: past it,
-    what a writer that stopped left unpublished is published here."""
+    what a writer that stopped left unpublished is published here. A document whose vectors
+    follow its answer is not waited for (`pg_memory.search_backlog`)."""
     from server.memory.app.pg_delivery import deliver_namespace
 
     if deadline is None:
@@ -239,8 +241,9 @@ async def wait_key_published(
 
 async def capture(org: str, namespace: str) -> dict[tuple[str, str], int]:
     """The generations a check in (org, namespace) runs at: everything through them is
-    in ClickHouse, and the commit checks what commits later. A watermark held far back
-    (a writer that stopped before publishing) is first brought up to date."""
+    in ClickHouse but documents whose vectors follow (`pg_memory.capture`), and the commit
+    checks what commits later. A watermark held far back (a writer that stopped before
+    publishing) is first brought up to date."""
     generations, current = await pg_memory.capture(org, namespace)
     return await catch_up(org, namespace, generations, current)
 
@@ -304,11 +307,13 @@ async def _measure(
     and deleted once ClickHouse holds the document) is measured on the stage, with no wait.
     For the other rows the write waits until ClickHouse holds every search document their
     keys' gap revisions owe, then reads ClickHouse's copy: a key published since owes none
-    and is read at once. Nothing else is waited for: not a copy's memory row, not a
-    retirement of older vectors (it tombstones only the versions below its own), not other
-    keys' revisions. A published row is measured on a vector of its own text alone: empty
-    when ClickHouse holds none, None when it cannot tell (`embeddings.published_vectors`).
-    ProjectionBehindError when the write's admission `deadline` passes first."""
+    and is read at once, and one whose vectors follow its answer is not waited for and reads
+    as out of reach (`pg_memory.search_backlog`). Nothing else is waited for: not a copy's
+    memory row, not a retirement of older vectors (it tombstones only the versions below its
+    own), not other keys' revisions. A published row is measured on a vector of its own text
+    alone: empty when ClickHouse holds none, None when it cannot tell
+    (`embeddings.published_vectors`). ProjectionBehindError when the write's admission
+    `deadline` passes first."""
     from server.embedding import get_embedder
 
     model = get_embedder().model_name
@@ -318,7 +323,12 @@ async def _measure(
         keys = {key_in_namespace(r) for r in unstaged}
         seqs = [int(g["seq"]) for g in gap if key_in_namespace(g) in keys]
         await wait_searchable(
-            org, namespace, through, owed=pg_memory.SEARCH_DOC, seqs=seqs, deadline=deadline
+            org,
+            namespace,
+            through,
+            owed=pg_memory.SEARCH_DOC,
+            seqs=seqs,
+            deadline=deadline,
         )
         published = iter(await embeddings.published_vectors(org, namespace, unstaged, model=model))
         vectors = [next(published) if v is None else v for v in vectors]

@@ -4868,6 +4868,50 @@ async def test_the_stage_serves_a_revision_its_own_vectors_or_a_newer_copy_its_c
     assert await pg_memory.staged_vectors(org, ns, [revision(3, a)], "m") == [None]
 
 
+async def test_a_commit_marks_a_delivery_whose_search_document_follows_its_answer(
+    own_pg: Any, org: str
+) -> None:
+    """A revision committed owing its search document with no vectors staged is marked
+    `vectors_follow`; one with its writer's vectors staged, or a stub's empty ones, and one
+    owing no search document are not."""
+    from server.memory.store import pg_memory
+    from server.memory.store.pg_publish import audit_row_for
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    rows = [_written(org, ns, key, f"fact {key}") for key in ("follows", "staged", "stub", "row")]
+    ident = ("org", "namespace", "agent", "user_id", "session_id", "memory_key", "version")
+
+    def document(row: dict[str, Any], vector: list[float]) -> dict[str, Any]:
+        return {
+            **{c: row[c] for c in ident},
+            "embedding_model": "m",
+            "embedding": vector,
+            "memory_key_embedding": vector,
+        }
+
+    owed = pg_memory.MEMORY_ROW | pg_memory.SEARCH_DOC | pg_memory.AUDIT_ROW
+    await pg_memory.commit_versions(
+        rows,
+        [audit_row_for(r, request_id="", writer="") for r in rows],
+        writer="human:test",
+        rules=rules_off(rows),
+        protection=frozenset(),
+        targets=[owed, owed, owed, pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW],
+        documents=[document(rows[1], [0.5, 0.5]), document(rows[2], [])],
+    )
+    marks = await own_pg.fetch(
+        "SELECT j.memory_key, d.vectors_follow FROM loom.memory_deliveries d "
+        "JOIN loom.memory_journal j USING (org, namespace, seq) WHERE d.org = $1",
+        org,
+    )
+    assert {m["memory_key"]: m["vectors_follow"] for m in marks} == {
+        "follows": True,
+        "staged": False,
+        "stub": False,
+        "row": False,
+    }
+
+
 async def test_a_gap_below_the_journals_floor_answers_admission_moved(
     own_pg: Any, org: str
 ) -> None:

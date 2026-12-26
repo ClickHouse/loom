@@ -447,10 +447,10 @@ curl -sX POST http://localhost:7777/v1/memory.set \
 With a real embedder, writing `"Production deploys run Monday to Thursday."` to another
 key with `"wait_for_verdict": true` then answers `conflict_verdict: "conflict"`,
 `peers[0].memory_key: "deploy/window/prod"` and a `next` naming
-`memory.update(memory_key='deploy/window/prod', ...)`. Without it, a new key under
-ClickHouse alone answers `pending`, and both rows read `conflicted` once the check lands.
-Over MCP the same write is the `loom_memory_set` tool, which waits for the verdict
-([who waits](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
+`memory.update(memory_key='deploy/window/prod', ...)`. Without it, a new key answers
+`pending`, and both rows read `conflicted` once the check lands. Over MCP the same write is
+the `loom_memory_set` tool, which waits for the verdict ([who
+waits](conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
 ## Changing and retiring facts
 

@@ -320,14 +320,14 @@ async def _project_set_entities_fail_open(
     entities the caller already extracted. `content_sha256`: the value projected, so
     a projection landing after a revision of the row leaves no edge.
     `answered_at_commit`: the write answered before its publication, so its edges go in
-    once the lanes publish it or its lease ends (`pg_publish.own_write_published`), since
-    every edge close judges a pair by the rows in `loom.memory`.
+    once the lanes publish its row or its lease ends (`pg_publish.own_write_published`),
+    since every edge close judges a pair by the rows in `loom.memory`.
     """
     try:
         from server.memory.app.edge_links import project_memory_set_entities
 
         if answered_at_commit:
-            await pg_publish.own_write_published()
+            await pg_publish.own_write_published(MEMORY_ROW)
         await project_memory_set_entities(
             input,
             memory_key=input.memory_key,
@@ -821,10 +821,16 @@ async def _audit_set_receipt(
         ) from e
 
 
-async def _land_plain_row(w: _SetWrite, ch: Any, *, high: bool) -> int:
+async def _land_plain_row(
+    w: _SetWrite, ch: Any, *, high: bool, document_follows: bool = False
+) -> int:
     """Write the plain row and announce it, and fence a 'high' one whenever it may be in:
     under Postgres committed for the publication lanes, on ClickHouse inserted and lifted
-    above a delete that landed meanwhile. Returns the version it landed at."""
+    above a delete that landed meanwhile. Returns the version it landed at.
+    `document_follows`: the writer inserts the row's search document after the answer
+    (`set_after_answer`). Under Postgres the commit owes that document with no vectors
+    staged: the lanes hold it back for the writer up to `pg_memory.STAGE_MISS_AFTER_S`, then
+    send a stub, which the writer's document replaces."""
     from server.observability.otel import traced
 
     memory_row = w.memory_row
@@ -838,7 +844,8 @@ async def _land_plain_row(w: _SetWrite, ch: Any, *, high: bool) -> int:
         w.generations = dict(w.policy)
         async with fenced_once_committed(_fence, op="memory.set", ch=ch) as answer:
             with traced("pg.commit.memory"):
-                committed = await commit_set_rows(w, [memory_row], MEMORY_ROW | AUDIT_ROW)
+                targets = MEMORY_ROW | AUDIT_ROW | (SEARCH_DOC if document_follows else 0)
+                committed = await commit_set_rows(w, [memory_row], targets)
             answer.mark_committed()
             w.inserted = True
             try:
@@ -1103,7 +1110,8 @@ async def conflict_check(
     """The write config and the conflict check's result for the row `w` holds and its
     vectors: an undecided row or a distilled event disputes nothing, and a held row is not
     demoted. A pinned peer raises nothing here: its verdict is `rejected`. `inserted`: the
-    row is in already, as `check_on_commit` takes it."""
+    row is in already, as `check_on_commit` takes it, which then reads the peers itself: no
+    commit under Postgres is admitted against them (`_pg_peer_rows`)."""
     from server.observability.otel import traced
 
     input, serialized_value, embedding = w.input, w.serialized_value, w.embedding
@@ -1119,7 +1127,7 @@ async def conflict_check(
     ):
         _cfg = await cfg_task
         check_kwargs = _cfg.check_kwargs()
-        if pg.enabled():
+        if pg.enabled() and inserted is None:
             check_kwargs["resolved_policy"] = await _pg_peer_rows(w, _cfg)
         conflict_result = await check_on_commit(
             candidate_rows=w.peer_rows if pg.enabled() else None,
@@ -1165,8 +1173,9 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
     conflict policy, resolved first (an `append_only` namespace, and a row
     `memory_stage.reads_no_peer` names, read no peer). The vectors are scanned with sequential
     consistency: every row the captured watermark counts as published is visible to the
-    check, on any replica. The scoped peers' rows are then read from their heads, which no
-    projection trails; a head that moved since the capture is in the gap the commit reads."""
+    check, on any replica, but one whose vectors follow its answer, which has no document
+    yet. The scoped peers' rows are then read from their heads, which no projection trails;
+    a head that moved since the capture is in the gap the commit reads."""
     from server.core.ch import get_client, sequential_reads
     from server.memory.app.conflicts import namespace_conflict_policy, peer_distance, peer_rows
     from server.memory.domain.conflicts import APPEND_ONLY_POLICY

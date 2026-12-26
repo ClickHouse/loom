@@ -80,12 +80,11 @@ async def remember_and_recall(a: Agent) -> None:
 - **One claim per key.** A key reads like a path (`<scope>/<kind>/<id>`). Writing the same
   key again revises the fact; writing a different key whose value is close to an existing
   fact is checked against it, and the response's `status` and `conflict_verdict` say what
-  happened. With ClickHouse alone, a new key answers `pending`: its check runs after the
-  answer and its verdict lands on the row's `status` (one close to a pinned fact is flagged
-  `conflicted`), and a search finds it once its search document lands, moments later. A
-  write that waits for its verdict (`wait_for_verdict=True`, as in the example, and every
-  write under the Postgres authority) is searchable when it answers, and is refused with
-  `PINNED_CONFLICT` when it conflicts with a pinned fact. [Conflicts and
+  happened. A new key answers `pending`: its check runs after the answer and its verdict
+  lands on the row's `status` (one close to a pinned fact is flagged `conflicted`), and a
+  search finds it once its search document lands, moments later. A write that waits for its
+  verdict (`wait_for_verdict=True`, as in the example) is searchable when it answers, and is
+  refused with `PINNED_CONFLICT` when it conflicts with a pinned fact. [Conflicts and
   refusal](../features/memory/conflicts-and-refusal.md) covers the verdicts.
 - **`user_id` on the read filters to that user's rows.** Without it the search spans the
   whole namespace.

@@ -226,7 +226,7 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
 | `conflict`  | Close to a peer but different.                                                                                                                                                                                                                                 | Yes; both rows `conflicted` and cross-linked.                      |
 | `refines`   | Under `newest_wins`, the same statement with a different fill, unless the peer's `valid_at` is later, its source stands above the new row's, or each key [names its own value](#members-of-a-set-under-newest_wins).                                           | Yes; the replaced peer is superseded.                              |
 | `rejected`  | Close to a pinned peer (a `decision`, a `definition`, a `requirement`, `hypothesis`, `experiment` or `proven_query`, and a restatement of another user's or a shared pinned value under a namespace-wide token excepted), or a changed value for a pinned key. | No. 409 `PINNED_CONFLICT` (a dry run returns the verdict instead). |
-| `pending`   | A new memory under ClickHouse alone, judged after the answer ([below](#a-verdict-reached-after-the-answer)).                                                                                                                                                   | Yes, `active`; the verdict lands on the row after.                 |
+| `pending`   | A new memory judged after the answer ([below](#a-verdict-reached-after-the-answer)).                                                                                                                                                                           | Yes, `active`; the verdict lands on the row after.                 |
 
 - Every verdict but `pending` is deterministic and settled in the response.
 - `dry_run=true` runs the whole check and writes nothing. A text the
@@ -243,14 +243,15 @@ them ([earlier memories near a new one](./writing.md#earlier-memories-near-a-new
 
 ### A verdict reached after the answer
 
-Under ClickHouse alone, `memory.set` of a new key (no live row under it) of a searchable
-type and not `high`, with no `relations`, not stored in a derived shadow by its label
+`memory.set` of a new key (no live row under it) of a searchable type and not `high`, with
+no `relations`, not stored in a derived shadow by its label
 ([labels](../../architecture/labels.md#storing-a-labelled-write)), not pinned, not a
 proposal, no `if_match_sha256`, and a value the row's excerpt holds whole (a longer one is
-chunked, and waits) answers once its `loom.memory` row is stored: `conflict_verdict` is
-`pending`, `peers` and `next` are empty, and the row has no search document yet.
-`memory.get` by key reads it at once. The blacklist, the erased-content, review-rule,
-protection and required-suite refusals and a pinned key still answer on the request.
+chunked, and waits) answers once its row is stored, under the Postgres authority once it is
+committed: `conflict_verdict` is `pending`, `peers` and `next` are empty, and the row has no
+search document yet. `memory.get` by key reads it at once. The blacklist, the
+erased-content, review-rule, protection and required-suite refusals and a pinned key still
+answer on the request.
 
 Who waits:
 
@@ -270,11 +271,10 @@ Who waits:
   the dashboard, and in the coding plugins `loom: save "<sentence>"` and a memory rewritten
   in "review Loom memories", which stays waiting when its new text is refused.
 - A revision, a write with `relations`, a write stored in a shadow, a pinned or proposed
-  write (one a namespace's review rule makes a proposal included), a precondition, a dry
-  run, `memory.bulk_set` and every write under the Postgres authority always answer the
-  verdict. A coalesced SDK set travels as `memory.bulk_set`. Loom's own writes that act on
-  the verdict, such as `memory.move`, `loom import` and the promotion of a reviewed
-  learning, ask for it.
+  write (one a namespace's review rule makes a proposal included), a precondition, a dry run
+  and `memory.bulk_set` always answer the verdict. A coalesced SDK set travels as
+  `memory.bulk_set`. Loom's own writes that act on the verdict, such as `memory.move`,
+  `loom import` and the promotion of a reviewed learning, ask for it.
 - A write that arrives while its process already holds `LOOM_MEMORY_SET_VERDICT_STEPS_MAX`
   (64) writes that answer this way waits too, which slows a writer faster than the checks.
   Each counts from before its insert until its check ends, so writes sent at once cannot
@@ -310,8 +310,10 @@ A walk of the graph (`facts.traverse`) in the same process waits for the step, a
 `LOOM_MEMORY_FACTS_PROJECTION_WAIT_S`. A step that fails or is cancelled before the search
 document is stored, or a process that stops first, leaves the row to the embedding worker,
 which embeds it with no verdict; a later write close to it is judged against it. After a
-hard stop, or while ClickHouse is down, nothing queues the row, so the worker takes it once
-it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); until then
+hard stop, or while ClickHouse is down, nothing queues the row: with ClickHouse alone the
+worker takes it once it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by
+default), and under the Postgres memory authority once the publication lanes sent a stub for
+its document, two seconds after its commit or once ClickHouse is back; until then
 `memory.get` reads it and `memory.search` does not find it. A step that fails records a
 `set.verdict` drop (`step_failed`), and one cancelled at shutdown records one too
 (`cancelled`) ([ingest drops](../../operations/maintenance.md#memory-ingest-drops)).
@@ -319,13 +321,13 @@ it is older than `LOOM_ORPHAN_VECTOR_RECONCILE_GRACE_SECONDS` (600 by default); 
 Such a check judges only the rows stored before its own row, and pinned rows. Of two close
 writes that both answer before their verdict, on any Loom process, the later is judged
 against the earlier once the earlier's search document is stored, which its write does right
-after its embed, and the earlier is never judged against the later. When the earlier's embed
-ends after the later's check, neither flags the other, as with two writes sent at once, and
-`memory.consolidate` finds the pair as it finds other near-duplicates
-([duplicates](#duplicates)). A write that waits for its verdict is judged against the search
-documents stored when its check runs, those of later writes that answered first included. A
-write never retires the row that retired its own since its check, so two writes that each
-refine the other leave one of them served.
+after its embed, under Postgres once the row is published too, and the earlier is never
+judged against the later. When the earlier's embed ends after the later's check, neither
+flags the other, as with two writes sent at once, and `memory.consolidate` finds the pair as
+it finds other near-duplicates ([duplicates](#duplicates)). A write that waits for its
+verdict is judged against the search documents stored when its check runs, those of later
+writes that answered first included. A write never retires the row that retired its own
+since its check, so two writes that each refine the other leave one of them served.
 
 ### Namespace conflict policy
 

@@ -806,7 +806,8 @@ async def row_verdict(
     committed before the check (`wait_searchable`, PROJECTION_BEHIND past
     LOOM_PG_PROJECTION_WAIT_MS), read with sequential consistency as memory.set reads
     its peers: those peers' vectors agree with the heads the check reads, except a parked
-    revision's and, on self-managed replicas, an unconfirmed one's."""
+    revision's, on self-managed replicas an unconfirmed one's, and one whose vectors follow
+    its answer, which ClickHouse lacks until its writer's step inserts its document."""
     from server.core.ch import sequential_reads
     from server.memory.app import pg_admission
     from server.memory.app.conflicts import check_on_commit

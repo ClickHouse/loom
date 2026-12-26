@@ -250,9 +250,9 @@ outcome (refusal, 4xx `rejected`, or `error`) and to attach value-shape advisori
     names no row, id or value, so the narrowed token learns only that its write was
     refused.
 
-    Under ClickHouse alone an ordinary new key whose call does not wait (a call over MCP
-    does) runs this phase after its answer, once its search document is stored, against the
-    rows stored before it and pinned rows, and lands the verdict on its stored row
+    An ordinary new key whose call does not wait (a call over MCP does) runs this phase
+    after its answer, once its search document is stored, against the rows stored before it
+    and pinned rows, and lands the verdict on its stored row
     (`memory/app/set_after_answer.py`; which writes, in [a verdict reached after the
     answer](../features/memory/conflicts-and-refusal.md#a-verdict-reached-after-the-answer)).
 
